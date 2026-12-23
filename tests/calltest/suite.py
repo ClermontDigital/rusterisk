@@ -6,7 +6,7 @@ revoke     the server cannot reach Asterisk, and a phone is revoked
 offline    the server has been stopped
 losing     note the generated files, before the server loses its database
 lost       the server was started without its database
-restarted  phones register, Asterisk is restarted, and the phones are called
+restarted  phones register and talk, Asterisk is restarted, and they call again
 summary    print every result, and fail if any test failed or did not run
 """
 
@@ -19,9 +19,9 @@ from . import api, tests
 from .audio import TONE_A, TONE_B
 from .results import WORK, check, run, summary, wait_until
 from .site import STATE, Site, sip_answers
-from .softphone import place_call
+from .softphone import connect, place_call, talk
 
-REGISTERED = f"{WORK}/registered"
+IN_CALL = f"{WORK}/in-call"
 RESTARTED = f"{WORK}/restarted"
 FILES = f"{WORK}/files.json"
 
@@ -65,6 +65,8 @@ def everything_else(site, first, second):
         group(("5", tests.rings_nobody, site, bystander, tests.strangers),
               ("6", tests.rings_nobody, site, bystander, tests.bad_numbers))
         group(("13a", tests.transfer, site, False), ("13b", tests.transfer, site, True))
+        group(("13c", tests.transfer_comes_back, site, "199"),
+              ("13d", tests.transfer_comes_back, site, "157"))
         group(("1b", tests.emergency_numbers_banned, site), ("8", tests.deleted_extension, site))
         group(("2c", tests.one_way_is_caught, site))
         group(("4", tests.wrong_passwords, site))
@@ -127,15 +129,32 @@ def restarted():
          site.phone("102", TONE_B, tag="-restart", register=3600) as b:
         a.wait_registered()
         b.wait_registered()
-        open(REGISTERED, "w").close()
-        wait_until(lambda: os.path.exists(RESTARTED), 60, "run.sh to restart Asterisk")
-        check(not api.is_up(), "the server is up, so this test proves nothing")
-        wait_until(sip_answers, 60, "Asterisk to answer SIP again")
-        sides = (place_call(a, b, "102", (TONE_A, TONE_B), tests.TALK_SECONDS)
-                 + place_call(b, a, "101", (TONE_B, TONE_A), tests.TALK_SECONDS))
-        for phone in (a, b):
-            check(len(phone.seen("REGISTERING")) == 1, f"{phone.name} registered again")
-        return tests.confirm(sides)
+        run("3c", call_during_stop, a, b)
+        run("3b", calls_after_restart, a, b)
+
+
+def call_during_stop(a, b):
+    connect(a, b, "102")
+    talk(0.5, a, b)
+    open(IN_CALL, "w").close()
+    reasons = [p.wait("CALL_CLOSED", since=p.since, timeout=30).get("param") for p in (a, b)]
+    check(all("reset by peer" in str(r) for r in reasons), f"the phones were not told: {reasons}")
+    wait_until(lambda: os.path.exists(RESTARTED), 60, "run.sh to restart Asterisk")
+    with open(RESTARTED) as f:
+        code = f.read().strip()
+    check(code == "0", f"Asterisk stopped with exit code {code}")
+    return "both phones were told that the call was over, and Asterisk stopped by itself"
+
+
+def calls_after_restart(a, b):
+    wait_until(lambda: os.path.exists(RESTARTED), 60, "run.sh to restart Asterisk")
+    check(not api.is_up(), "the server is up, so this test proves nothing")
+    wait_until(sip_answers, 60, "Asterisk to answer SIP again")
+    sides = (place_call(a, b, "102", (TONE_A, TONE_B), tests.TALK_SECONDS)
+             + place_call(b, a, "101", (TONE_B, TONE_A), tests.TALK_SECONDS))
+    for phone in (a, b):
+        check(len(phone.seen("REGISTERING")) == 1, f"{phone.name} registered again")
+    return tests.confirm(sides)
 
 
 def main():
@@ -154,7 +173,7 @@ def main():
     elif phase == "lost":
         lost()
     elif phase == "restarted":
-        run("3b", restarted)
+        restarted()
     elif phase == "summary":
         return summary()
     else:

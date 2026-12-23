@@ -17,6 +17,7 @@ TESTS = {
     "2c": "The audio check catches a one-way call through Asterisk",
     "2d": "Hold and resume",
     "3a": "Calls work both ways while the server is stopped",
+    "3c": "Stopping Asterisk ends a call in progress cleanly",
     "3b": "Phones can be called after Asterisk restarts, without registering again",
     "4": "Wrong passwords are refused, and do not reveal which devices exist",
     "5": "Callers without a valid login cannot place a call",
@@ -32,11 +33,13 @@ TESTS = {
     "12b": "The longest-call limit holds for the people they called",
     "13a": "Blind transfer",
     "13b": "Attended transfer",
+    "13c": "A transfer to an unknown number comes back",
+    "13d": "A transfer to a busy phone comes back",
     "14": "A phone cannot forward its calls to numbers or channels",
     "15a": "A mobile calls a desk phone",
     "15b": "Desk and mobile ring together, and the mobile answers",
     "15c": "Desk and mobile ring together, and the desk phone answers",
-    "16": "A revoked phone that Asterisk still knows can call 000 and nobody else",
+    "16": "A revoked phone that Asterisk still knows can call 000, and do nothing else",
     "17": "A server that lost its database stops, and calls still work",
 }
 

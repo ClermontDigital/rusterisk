@@ -2,10 +2,11 @@
 #
 # Paths are relative to the repository root.
 
-# Asterisk uses these, and the tests need to know them.
+# Asterisk uses these, and the tests need to know them. The longest call applies
+# to every call in the tests, so it must be well above the longest of them.
 x-times: &times
   RUSTERISK_TEST_RING_SECONDS: "3"
-  RUSTERISK_TEST_MAX_CALL_SECONDS: "9"
+  RUSTERISK_TEST_MAX_CALL_SECONDS: "15"
 
 services:
   server:
