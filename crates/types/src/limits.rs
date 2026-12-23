@@ -115,6 +115,9 @@ pub const NETWORKS_PER_TRUNK: usize = 50;
 /// The shortest prefix that a provider's network can have. A typing mistake such as `/0` would let
 /// everyone in.
 pub const TRUNK_NETWORK_BITS: u8 = 8;
+/// The largest network that desk phones can be on. A larger one has strangers in it, and is most
+/// likely a typing mistake.
+pub const LOCAL_NETWORK_BITS: u8 = 8;
 /// Every call through a trunk needs a second leg for the phone.
 pub const CALLS_PER_TRUNK: u16 = 100;
 

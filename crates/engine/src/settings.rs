@@ -189,9 +189,15 @@ fn net(address: Ipv4Addr, bits: u8) -> Net {
 
 fn local_nets(value: &str) -> Result<Vec<Net>, StartError> {
     let what = "networks with commas between them, such as 192.168.1.0/24";
-    let nets = value
-        .split(',')
-        .map(|net| parse(LOCAL_NETS, net.trim(), what));
+    let nets = value.split(',').map(|net| {
+        let net: Net = parse(LOCAL_NETS, net.trim(), what)?;
+        let least = types::limits::LOCAL_NETWORK_BITS;
+        if net.bits < least {
+            let reason = format!("has to be networks of /{least} or smaller");
+            return Err(wrong(LOCAL_NETS, reason));
+        }
+        Ok(net)
+    });
     nets.collect()
 }
 
@@ -395,6 +401,8 @@ mod tests {
             (LISTEN, "192.168.1"),
             (LOCAL_NETS, "192.168.1.0/33"),
             (LOCAL_NETS, "192.168.1.0/24,"),
+            (LOCAL_NETS, "0.0.0.0/0"),
+            (LOCAL_NETS, "192.168.1.0/24, 128.0.0.0/7"),
             (EMERGENCY_WITHOUT_SIGN_IN, "true"),
             (LOG, "loud"),
             (LOG, "sip"),

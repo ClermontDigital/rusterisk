@@ -439,7 +439,7 @@ If the office address does not exist yet when the engine starts, it tries again 
 |---|---|
 | `RUSTERISK_ADDRESS` | The office address: the one that phones know, written into messages. By default the address of the default route |
 | `RUSTERISK_LISTEN` | The address to listen on, if it is not the office address, for example behind Docker's own network |
-| `RUSTERISK_LOCAL_NETS` | The networks that desk phones can be on, separated by commas. By default all private ranges: `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` |
+| `RUSTERISK_LOCAL_NETS` | The networks that desk phones can be on, separated by commas, each `/8` or smaller. By default all private ranges: `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` |
 | `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` | `yes` or `no`. Whether phones on local networks can call emergency services when their sign-in fails. By default `yes` |
 | `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out |
 | `RUSTERISK_LOG` | How much is logged, such as `info` or `debug` |
