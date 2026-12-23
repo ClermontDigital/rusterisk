@@ -1,0 +1,49 @@
+# What a dependency has to be before it is used. "cargo deny check" runs on every change.
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0459", reason = "SQLite in the server. See docs/BACKLOG.md" },
+]
+
+[licenses]
+version = 2
+# Nothing that asks for the source of the whole program, such as GPL or LGPL.
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+unused-allowed-license = "allow"
+
+[licenses.private]
+ignore = false
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+# C code is a way around everything that Rust checks. Only named libraries may bring any.
+deny = [
+    { crate = "openssl-sys", reason = "rustls does this" },
+    { crate = "native-tls", reason = "rustls does this" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
