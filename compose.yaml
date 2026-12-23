@@ -11,6 +11,10 @@ x-hardening: &hardening
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
+  # Anyone who can reach the SIP port can add to the log, so limit its size.
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
 
 services:
   server:
