@@ -45,6 +45,9 @@ pub enum Input {
     /// Calls to emergency services from before a restart, so that calls back find their way.
     Attempts(Vec<(Timestamp, Entry)>),
     Drain(bool),
+    /// The program is about to end. Every call ends now, also one to emergency services, because a
+    /// phone that knows it can dial again at once. No new call begins.
+    Stop,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +72,7 @@ pub struct Exchange {
     legs: BTreeMap<LegId, u64>,
     /// One for each call: when, and which.
     timers: BTreeSet<(Duration, u64)>,
+    has_stopped: bool,
     /// Numbers are not used again.
     last_call: u64,
     last_leg: u64,
@@ -84,6 +88,7 @@ impl Exchange {
             calls: BTreeMap::new(),
             legs: BTreeMap::new(),
             timers: BTreeSet::new(),
+            has_stopped: false,
             last_call: 0,
             last_leg: 0,
         }
@@ -96,6 +101,7 @@ impl Exchange {
             Input::Signal(event) => self.signal(now, event, out),
             Input::Sound(event) => self.sound(now, event, out),
             Input::Site(site) => self.change_site(site),
+            Input::Stop => self.stop(now, out),
             // For later stages.
             Input::ServerHere(_) | Input::Attempts(_) | Input::Drain(_) => {}
         }
@@ -114,6 +120,16 @@ impl Exchange {
             self.timers.pop_first();
             if let Some(call) = self.take_out(n) {
                 self.step(now, n, out, |office| call.due(office));
+            }
+        }
+    }
+
+    fn stop(&mut self, now: Duration, out: &mut Vec<Output>) {
+        self.has_stopped = true;
+        let calls: Vec<_> = self.calls.keys().copied().collect();
+        for n in calls {
+            if let Some(call) = self.take_out(n) {
+                self.step(now, n, out, |office| call.finish(Cause::HungUp, office));
             }
         }
     }
@@ -213,6 +229,7 @@ impl Exchange {
         }
         match plan(&self.site, &arrival.from, &arrival.dialled) {
             Plan::Emergency(plan) => self.emergency(arrival, &plan, out),
+            _ if self.has_stopped => self.refuse(arrival, Cause::Full, out),
             Plan::Ordinary(plan) if self.legs.len() < limits::LEGS => {
                 self.begin(now, arrival, plan, out);
             }

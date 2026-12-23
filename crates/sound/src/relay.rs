@@ -11,7 +11,10 @@ use types::{
     limits::{EMERGENCY_LEGS, LEGS},
 };
 
-use crate::leg::{Leg, Problem};
+use crate::{
+    leg::{Leg, Packet, Problem},
+    rtcp,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -27,7 +30,7 @@ pub struct Settings {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Out {
     /// The port to send from, where to, and what.
-    pub packets: Vec<(u16, SocketAddr, Vec<u8>)>,
+    pub packets: Vec<Packet>,
     pub events: Vec<SoundEvent>,
 }
 
@@ -41,6 +44,8 @@ pub struct Sound {
     /// Behind a pointer, because each packet takes two of them out and puts them back.
     legs: HashMap<LegId, Box<Leg>>,
     ports: Ports,
+    /// When which leg has to report. One for each in the table.
+    reports: BTreeSet<(Duration, LegId)>,
 }
 
 impl Sound {
@@ -50,6 +55,7 @@ impl Sound {
             settings,
             random,
             legs: HashMap::new(),
+            reports: BTreeSet::new(),
         }
     }
 
@@ -63,9 +69,17 @@ impl Sound {
         out: &mut Out,
     ) {
         let now = now.since_start;
-        let Some(leg) = self.ports.leg(port) else {
+        // Sound comes to the even ports and reports to the odd ones.
+        let is_report = port % 2 == 1;
+        let Some(leg) = self.ports.leg(port & !1) else {
             return;
         };
+        if is_report {
+            self.step(leg, None, out, |leg, _, _| {
+                leg.take_report(now, from, packet);
+            });
+            return;
+        }
         let other = self.legs.get(&leg).and_then(|leg| leg.joined);
         self.step(leg, other, out, |leg, other, out| {
             if let Some(frame) = leg.take(now, from, packet)
@@ -98,24 +112,48 @@ impl Sound {
             }
             SoundOrder::Join { a, b } => self.join(a, b),
             SoundOrder::Close { leg } => {
+                self.step(leg, None, out, |leg, _, out| {
+                    out.packets.extend(leg.report(now, true));
+                });
                 self.remove(leg);
                 self.ports.give_back(leg);
             }
-            SoundOrder::Open { leg, .. }
-            | SoundOrder::Withdraw { leg, .. }
+            SoundOrder::Open { leg, .. } => self.fail(leg, "only desk phones work yet", out),
+            SoundOrder::Withdraw { leg, .. }
             | SoundOrder::Play { leg, .. }
             | SoundOrder::Silence { leg }
             | SoundOrder::Apart { leg }
-            | SoundOrder::Start { leg } => self.fail(leg, "this cannot be done yet", out),
+            | SoundOrder::Start { leg } => {
+                if self.legs.contains_key(&leg) {
+                    self.fail(leg, "this cannot be done yet", out);
+                }
+            }
             SoundOrder::Check { .. } => tracing::error!("legs cannot be compared yet"),
         }
     }
 
-    pub fn due(&mut self, _now: Now, _out: &mut Out) {}
+    pub fn due(&mut self, now: Now, out: &mut Out) {
+        while let Some((at, leg)) = self.reports.pop_first() {
+            if at > now.since_start {
+                self.reports.insert((at, leg));
+                break;
+            }
+            let mut random = [0; 2];
+            self.random.fill(&mut random);
+            let next = now.since_start + rtcp::wait(u16::from_be_bytes(random));
+            let done = self.step(leg, None, out, |leg, _, out| {
+                out.packets.extend(leg.report(now, false));
+                leg.report_at = next;
+            });
+            if done.is_some() {
+                self.reports.insert((next, leg));
+            }
+        }
+    }
 
     /// When to call `due`, counted from the start.
     pub fn next_due(&self) -> Option<Duration> {
-        None
+        self.reports.first().map(|(at, _)| *at)
     }
 
     fn open(&mut self, now: Now, id: LegId, signed_in_from: IpAddr, out: &mut Out) {
@@ -134,6 +172,7 @@ impl Sound {
         };
         let ours = (self.settings.office, port);
         let leg = Leg::new(now.since_start, id, ours, signed_in_from, &mut *self.random);
+        self.reports.insert((leg.report_at, id));
         self.legs.insert(id, Box::new(leg));
     }
 
@@ -151,7 +190,7 @@ impl Sound {
         });
         match made {
             Some(Ok(sdp)) => out.events.push(SoundEvent::Ours { leg, id, sdp }),
-            Some(Err(problem)) => self.report(leg, id, problem, out),
+            Some(Err(problem)) => self.refuse(leg, id, problem, out),
             None => {}
         }
     }
@@ -167,11 +206,11 @@ impl Sound {
     ) {
         let taken = self.step(leg, None, out, |leg, _, _| take(leg, id, sdp));
         if let Some(Err(problem)) = taken {
-            self.report(leg, id, problem, out);
+            self.refuse(leg, id, problem, out);
         }
     }
 
-    fn report(&mut self, leg: LegId, id: OfferId, problem: Problem, out: &mut Out) {
+    fn refuse(&mut self, leg: LegId, id: OfferId, problem: Problem, out: &mut Out) {
         match problem {
             Problem::Unusable(why) => out.events.push(SoundEvent::Unusable { leg, id, why }),
             Problem::OutOfOrder => self.fail(leg, "the round does not fit", out),
@@ -203,7 +242,11 @@ impl Sound {
 
     /// From here on it hears nothing and says nothing.
     fn remove(&mut self, id: LegId) {
-        if let Some(other) = self.legs.remove(&id).and_then(|leg| leg.joined) {
+        let Some(leg) = self.legs.remove(&id) else {
+            return;
+        };
+        self.reports.remove(&(leg.report_at, id));
+        if let Some(other) = leg.joined {
             self.leave(other);
         }
     }
