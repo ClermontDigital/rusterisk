@@ -254,12 +254,19 @@ fn a2h_three_phones_and_two_answer_at_once() {
         // In a storm, one of them may never ring.
         let all_ring = phones.iter().all(|p| is(&office, *p, State::Ringing));
         assert!(all_ring || is_storm, "not all of them ring");
+        if [1, 2].iter().any(|p| !is(&office, *p, State::Ringing)) {
+            close(office);
+            return false;
+        }
         office.answer(1);
         // Up to 4 ms later. That is about how long an answer needs to become known.
         office.run(Duration::from_micros(100 * (seed % 40)));
         office.answer(2);
+        // The slower one can believe for a moment that it has the call.
         office.wait("one to talk, and the others to stop", 2 * PATIENCE, |o| {
-            (0..4).all(|p| has_ended(o, p) || is(o, p, State::Talking))
+            let talking = phones.iter().filter(|p| is(o, **p, State::Talking));
+            let is_quiet = |p| has_ended(o, p) || is(o, p, State::Talking);
+            talking.count() < 2 && (0..4).all(is_quiet)
         });
         let mut talking = phones.to_vec();
         talking.retain(|p| is(&office, *p, State::Talking));
