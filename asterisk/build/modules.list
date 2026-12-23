@@ -1,0 +1,102 @@
+# Every Asterisk module in the image. Nothing else is built.
+#
+# The build turns all modules off, turns these on, and then fails unless the
+# installed modules are exactly this list. One name per line.
+#
+# Left out on purpose, because each one runs commands, starts calls or opens
+# another control channel: app_system, app_originate, app_disa, func_shell,
+# func_env, pbx_spool, res_agi, res_ari, pbx_ael, pbx_lua, and
+# res_pjsip_endpoint_identifier_anonymous.
+
+# Dialplan: load extensions.conf, ring devices, play prompts, call subroutines,
+# tell the server about events, write to the log, take messages.
+pbx_config
+app_dial
+app_playback
+app_stack
+app_userevent
+app_verbose
+app_voicemail
+
+# Dialplan functions: look up extensions, read caller and channel details,
+# compare and filter text, and limit the number and length of calls.
+func_callerid
+func_channel
+func_config
+func_db
+func_groupcount
+func_logic
+func_strings
+func_timeout
+
+# SIP: the channel driver, the stack, and where its objects are stored.
+chan_pjsip
+res_pjproject
+res_pjsip
+res_pjsip_session
+res_pjsip_pubsub
+res_sorcery_astdb
+res_sorcery_config
+res_sorcery_memory
+
+# SIP sign-in: digest authentication, registration, and finding the endpoint by
+# username or by address. There is no anonymous access.
+res_pjsip_acl
+res_pjsip_authenticator_digest
+res_pjsip_endpoint_identifier_ip
+res_pjsip_endpoint_identifier_user
+res_pjsip_registrar
+res_security_log
+
+# SIP calls: media offers, caller ID, phones behind NAT, key presses, transfer,
+# hang-up reasons, diversion details, and OPTIONS inside a call.
+res_pjsip_caller_id
+res_pjsip_diversion
+res_pjsip_dlg_options
+res_pjsip_dtmf_info
+res_pjsip_nat
+res_pjsip_refer
+res_pjsip_rfc3326
+res_pjsip_sdp_rtp
+
+# Message waiting lights.
+res_pjsip_mwi
+res_pjsip_mwi_body_generator
+
+# SIP over WebSocket, for the mobile app.
+res_http_websocket
+res_pjsip_transport_websocket
+
+# SIP message tracing. It is off until someone turns it on at the console.
+res_pjsip_logger
+
+# Media: RTP with ICE and DTLS, encryption, and music on hold.
+res_musiconhold
+res_rtp_asterisk
+res_srtp
+
+# Bridges: two-party calls, calls with more parties, holding, features, and
+# time limits.
+bridge_builtin_features
+bridge_builtin_interval_features
+bridge_holding
+bridge_native_rtp
+bridge_simple
+bridge_softmix
+
+# Codecs, and resampling between them. G.722 is wideband. GSM is only here
+# because the prompts that ship with Asterisk are GSM.
+codec_a_mu
+codec_alaw
+codec_g722
+codec_gsm
+codec_resample
+codec_ulaw
+
+# File formats: WAV for voicemail and music on hold, GSM for prompts.
+format_gsm
+format_wav
+
+# Timing, and call records.
+res_timing_timerfd
+cdr_csv
