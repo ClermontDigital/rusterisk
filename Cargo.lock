@@ -314,6 +314,7 @@ dependencies = [
  "calls",
  "jiff",
  "link",
+ "md-5",
  "proptest",
  "sip",
  "sound",
