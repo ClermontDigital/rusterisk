@@ -6,9 +6,7 @@ use link::{Entry, Store};
 use office::{End, Office, Phone, Setup, State, Weather};
 use types::{Caller, Random, Repeatable};
 
-use crate::common::{
-    SECOND, both_talk, close, connect, has_ended, in_all_weathers, is, open,
-};
+use crate::common::{SECOND, both_talk, close, connect, has_ended, in_all_weathers, is, open};
 
 const SIP: u16 = 5060;
 /// In place of a code, when nothing came at all.
@@ -31,7 +29,8 @@ fn with_a_wrong_password(setup: Setup) -> Option<Office> {
         office.do_with(phone, |phone, now| phone.register(now));
     }
     office.wait("a result for all", office.patience(), |o| {
-        let has_result = |p: &Phone| p.registered_until.is_some() || p.refused_to_register.is_some();
+        let has_result =
+            |p: &Phone| p.registered_until.is_some() || p.refused_to_register.is_some();
         o.phones.iter().all(has_result)
     });
     let refused = |p: &Phone| p.refused_to_register;
@@ -128,7 +127,11 @@ fn from_a_stranger(method: &str, uri: &str, more: &str) -> Vec<u8> {
 #[test]
 fn a_stranger_gets_one_reply_at_most() {
     for (request, came_back) in replies_to_a_stranger() {
-        assert!(came_back.len() <= 1, "{} replies to {request}", came_back.len());
+        assert!(
+            came_back.len() <= 1,
+            "{} replies to {request}",
+            came_back.len()
+        );
     }
 }
 
@@ -137,14 +140,19 @@ fn a_stranger_gets_one_reply_at_most() {
 fn a_stranger_never_gets_more_than_it_sent() {
     for (request, came_back) in replies_to_a_stranger() {
         let bytes: usize = came_back.iter().map(Vec::len).sum();
-        assert!(bytes <= request.len(), "{bytes} bytes for {}: {request}", request.len());
+        assert!(
+            bytes <= request.len(),
+            "{bytes} bytes for {}: {request}",
+            request.len()
+        );
     }
 }
 
 /// What a stranger can send, and everything that came back for it.
 fn replies_to_a_stranger() -> Vec<(String, Vec<Vec<u8>>)> {
     let contact = "Contact: <sip:x@192.168.1.77:5060>\r\n";
-    let short = b"OPTIONS sip:a SIP/2.0\r\nVia: SIP/2.0/UDP h;branch=z9hG4bK1\r\nFrom: <sip:a>;tag=1\r\n\
+    let short =
+        b"OPTIONS sip:a SIP/2.0\r\nVia: SIP/2.0/UDP h;branch=z9hG4bK1\r\nFrom: <sip:a>;tag=1\r\n\
         To: <sip:a>\r\nCall-ID: 1\r\nCSeq: 1 OPTIONS\r\nMax-Forwards: 1\r\n\r\n";
     let requests = [
         from_a_stranger("REGISTER", "sip:192.168.1.2", contact),
@@ -215,7 +223,9 @@ fn nobody_else_can_cancel_a_call() {
     let signed = String::from_utf8(invites.last().unwrap().clone()).unwrap();
     let (head, _) = signed.split_once("\r\n\r\n").unwrap();
     let kept = |line: &&str| {
-        !["Content", "Contact", "Authorization"].iter().any(|name| line.starts_with(name))
+        !["Content", "Contact", "Authorization"]
+            .iter()
+            .any(|name| line.starts_with(name))
     };
     let lines: Vec<&str> = head.split("\r\n").filter(kept).collect();
     let forged = lines.join("\r\n").replace("INVITE", "CANCEL") + "\r\nContent-Length: 0\r\n\r\n";
@@ -320,8 +330,17 @@ fn garbage_does_no_harm() {
                     }
                     _ => {
                         let nasty = [
-                            "99999999999999999999", "-1", "\0", "%", "\r\n", "\"", "<", ";",
-                            "Content-Length: 4294967296\r\n", "\u{fe0f}", ",",
+                            "99999999999999999999",
+                            "-1",
+                            "\0",
+                            "%",
+                            "\r\n",
+                            "\"",
+                            "<",
+                            ";",
+                            "Content-Length: 4294967296\r\n",
+                            "\u{fe0f}",
+                            ",",
                         ];
                         let part = nasty[below(nasty.len())].bytes();
                         bytes.splice(at..at, part);

@@ -232,14 +232,19 @@ fn how_much_100_calls_need() {
     let signed_in = running.memory();
     let mut ways = Vec::new();
     for pair in phones.chunks_mut(2) {
-        let [caller, other] = pair else { unreachable!() };
+        let [caller, other] = pair else {
+            unreachable!()
+        };
         let call = connect(caller, other);
         ways.push((caller.sound.try_clone().unwrap(), call.to_caller));
         ways.push((other.sound.try_clone().unwrap(), call.to_other));
     }
     let start = Instant::now();
     let work = running.work();
-    let speakers: Vec<_> = ways.iter().map(|(s, to)| (s.try_clone().unwrap(), *to)).collect();
+    let speakers: Vec<_> = ways
+        .iter()
+        .map(|(s, to)| (s.try_clone().unwrap(), *to))
+        .collect();
     let speak = std::thread::spawn(move || {
         for n in 0..PACKETS {
             for (socket, to) in &speakers {
@@ -280,8 +285,14 @@ fn how_much_100_calls_need() {
         [50, 99, 100].map(|percent| times[(times.len() - 1) * percent / 100]);
     println!("sound: median {median:?}, 99 % {most:?}, longest {longest:?}");
     println!("packets: {sent} sent, {} heard", times.len());
-    println!("memory: {signed_in:?} with 200 phones, {:?} with 100 calls", running.memory());
+    println!(
+        "memory: {signed_in:?} with 200 phones, {:?} with 100 calls",
+        running.memory()
+    );
     if let (Some(before), Some(after)) = (work, running.work()) {
-        println!("work: {:.1} % of one core", 100.0 * (after - before).as_secs_f64() / time.as_secs_f64());
+        println!(
+            "work: {:.1} % of one core",
+            100.0 * (after - before).as_secs_f64() / time.as_secs_f64()
+        );
     }
 }

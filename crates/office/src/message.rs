@@ -80,7 +80,9 @@ impl Message {
             let (name, value) = line.split_once(':').ok_or(format!("no header: {line}"))?;
             let is_name = |b: u8| b.is_ascii_alphanumeric() || b"-.!%*_+`'~".contains(&b);
             if name.is_empty() || !name.bytes().all(is_name) {
-                return Err(format!("no name of a header, or continued from above: {line:?}"));
+                return Err(format!(
+                    "no name of a header, or continued from above: {line:?}"
+                ));
             }
             headers.push((full_name(name).into(), value.trim().into()));
         }
@@ -216,7 +218,10 @@ impl Message {
         };
         let (cseq, call) = (self.need("CSeq"), self.need("Call-ID"));
         let call: String = call.chars().take(8).collect();
-        format!("{first} (CSeq {cseq}, call {call}, {} bytes)", self.body.len())
+        format!(
+            "{first} (CSeq {cseq}, call {call}, {} bytes)",
+            self.body.len()
+        )
     }
 }
 
@@ -249,7 +254,9 @@ pub fn tag(value: &str) -> Option<&str> {
 
 /// The address in `"Name" <sip:a@b>;tag=x`, or in `sip:a@b;tag=x`.
 pub fn address(value: &str) -> &str {
-    let inside = value.split_once('<').and_then(|(_, rest)| rest.split_once('>'));
+    let inside = value
+        .split_once('<')
+        .and_then(|(_, rest)| rest.split_once('>'));
     let bare = || value.split(';').next().unwrap_or_default().trim();
     inside.map_or_else(bare, |(address, _)| address)
 }
@@ -316,13 +323,17 @@ mod tests {
         ] {
             let wrong = INVITE.replacen(from, to, 1);
             assert_ne!(wrong, INVITE, "{from}");
-            assert!(Message::read(wrong.as_bytes()).is_err(), "{from} became {to}");
+            assert!(
+                Message::read(wrong.as_bytes()).is_err(),
+                "{from} became {to}"
+            );
         }
     }
 
     #[test]
     fn parts_of_a_challenge() {
-        let text = "Digest realm=\"a, nonce=b\", algorithm=MD5, qop=\"auth\",nonce=\"c\", stale=true";
+        let text =
+            "Digest realm=\"a, nonce=b\", algorithm=MD5, qop=\"auth\",nonce=\"c\", stale=true";
         for (name, value) in [
             ("realm", "a, nonce=b"),
             ("algorithm", "MD5"),

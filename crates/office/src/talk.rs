@@ -44,7 +44,11 @@ pub fn describe(address: IpAddr, port: u16, codecs: &[u8], version: u32) -> Stri
 pub fn read(sdp: &str) -> Result<Wanted, String> {
     let mut kinds = String::new();
     let (mut host, mut media) = (None, None);
-    for line in sdp.strip_suffix("\r\n").ok_or("no end of line")?.split("\r\n") {
+    for line in sdp
+        .strip_suffix("\r\n")
+        .ok_or("no end of line")?
+        .split("\r\n")
+    {
         let (kind, value) = line.split_once('=').ok_or(format!("the line {line:?}"))?;
         if value.is_empty() || line.contains(['\r', '\n']) {
             return Err(format!("the line {line:?}"));

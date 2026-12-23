@@ -59,7 +59,11 @@ impl Network {
                 let first = self.below(3);
                 let count = self.counts.entry((packet.from, packet.to)).or_insert(first);
                 *count += 1;
-                if *count % 3 == 0 { vec![] } else { vec![SHORTEST] }
+                if *count % 3 == 0 {
+                    vec![]
+                } else {
+                    vec![SHORTEST]
+                }
             }
             Weather::Storm => {
                 let times = match self.below(30) {
@@ -124,7 +128,15 @@ mod tests {
         let times = |n| all.iter().filter(|arrivals| arrivals.len() == n).count();
         assert!((900..1100).contains(&times(0)), "{} lost", times(0));
         assert!((230..370).contains(&times(2)), "{} doubled", times(2));
-        assert!(all.iter().flatten().all(|delay| *delay < Duration::from_millis(40)));
-        assert!(all.iter().flatten().any(|delay| *delay > Duration::from_millis(38)));
+        assert!(
+            all.iter()
+                .flatten()
+                .all(|delay| *delay < Duration::from_millis(40))
+        );
+        assert!(
+            all.iter()
+                .flatten()
+                .any(|delay| *delay > Duration::from_millis(38))
+        );
     }
 }

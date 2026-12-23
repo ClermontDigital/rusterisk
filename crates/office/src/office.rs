@@ -199,10 +199,14 @@ impl Office {
         for phone in 0..self.phones.len() {
             self.do_with(phone, |phone, now| phone.register(now));
         }
-        self.wait("every phone to sign in", Duration::from_secs(32), |office| {
-            let mut phones = office.phones.iter();
-            phones.all(|phone| phone.registered_until.is_some())
-        });
+        self.wait(
+            "every phone to sign in",
+            Duration::from_secs(32),
+            |office| {
+                let mut phones = office.phones.iter();
+                phones.all(|phone| phone.registered_until.is_some())
+            },
+        );
     }
 
     /// Returns which call of this phone it is.
@@ -227,7 +231,11 @@ impl Office {
         });
     }
 
-    pub fn do_with<T>(&mut self, phone: PhoneId, work: impl FnOnce(&mut Phone, Duration) -> T) -> T {
+    pub fn do_with<T>(
+        &mut self,
+        phone: PhoneId,
+        work: impl FnOnce(&mut Phone, Duration) -> T,
+    ) -> T {
         let now = self.now;
         let done = work(self.phones.get_mut(phone).expect("a phone"), now);
         self.send_from(phone);
@@ -236,7 +244,10 @@ impl Office {
 
     /// A packet that no phone would send, or not from there. Never lost.
     pub fn send_as(&mut self, from: SocketAddr, port: u16, bytes: Vec<u8>) {
-        self.say(format_args!("a stranger at {from} sends {} bytes to {port}", bytes.len()));
+        self.say(format_args!(
+            "a stranger at {from} sends {} bytes to {port}",
+            bytes.len()
+        ));
         self.strangers.entry(from).or_default();
         let to = SocketAddr::from((OFFICE, port));
         let packet = Packet { from, to, bytes };
@@ -279,7 +290,9 @@ impl Office {
     /// How many packets one phone has heard of another one in its last call.
     pub fn heard(&self, listener: PhoneId, speaker: PhoneId) -> u32 {
         let who = u16::try_from(speaker).unwrap_or_default();
-        let heard = self.call(listener).and_then(|call| call.ear.heard.get(&who));
+        let heard = self
+            .call(listener)
+            .and_then(|call| call.ear.heard.get(&who));
         heard.map_or(0, |heard| heard.packets)
     }
 
@@ -301,7 +314,11 @@ impl Office {
         while !is_so(self) {
             if !self.step(end) {
                 let is_storm = self.network.weather() == Weather::Storm;
-                assert!(is_storm, "waited {limit:?} for {what}, until {:?}", self.now);
+                assert!(
+                    is_storm,
+                    "waited {limit:?} for {what}, until {:?}",
+                    self.now
+                );
                 return false;
             }
         }
@@ -319,7 +336,12 @@ impl Office {
         for phone in self.phones.iter().filter(|phone| !phone.is_idle()) {
             wrong.push(format!("{} is still busy", phone.user));
         }
-        assert!(wrong.is_empty(), "{} faults:\n{}", wrong.len(), wrong.join("\n"));
+        assert!(
+            wrong.is_empty(),
+            "{} faults:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
     }
 
     /// Everything that anyone has complained about so far.
@@ -432,7 +454,9 @@ impl Office {
             self.do_with(phone, |it, now| it.received(now, from, &packet.bytes));
         } else if port & !1 == it.sound_port {
             let is_report = port % 2 == 1;
-            self.do_with(phone, |it, now| it.heard(now, from, is_report, &packet.bytes));
+            self.do_with(phone, |it, now| {
+                it.heard(now, from, is_report, &packet.bytes)
+            });
         } else {
             self.lost_its_way(&packet);
         }
@@ -473,10 +497,15 @@ impl Office {
             self.say(format_args!("sip   > calls  {event:?}"));
             self.referee.sip_says(&event);
             let lane = lane_of_event(&event);
-            self.pass_on(Queue::SipToCalls, lane, Event::ToCalls(Input::Signal(event)));
+            self.pass_on(
+                Queue::SipToCalls,
+                lane,
+                Event::ToCalls(Input::Signal(event)),
+            );
         }
         if !out.close.is_empty() {
-            self.astray.push("sip closes a connection, and there is none".into());
+            self.astray
+                .push("sip closes a connection, and there is none".into());
         }
     }
 
@@ -520,7 +549,11 @@ impl Office {
             self.say(format_args!("sound > calls  {event:?}"));
             self.referee.sound_says(&event);
             let lane = lane_of_sound_event(&event);
-            self.pass_on(Queue::SoundToCalls, lane, Event::ToCalls(Input::Sound(event)));
+            self.pass_on(
+                Queue::SoundToCalls,
+                lane,
+                Event::ToCalls(Input::Sound(event)),
+            );
         }
     }
 
@@ -528,7 +561,10 @@ impl Office {
     /// they say can cross. Each queue keeps its order, and there are two of each.
     fn pass_on(&mut self, queue: Queue, lane: Lane, event: Event) {
         let wait = Duration::from_micros(self.network.below(3000));
-        let last = self.queues.entry((queue, lane == Lane::Emergency)).or_default();
+        let last = self
+            .queues
+            .entry((queue, lane == Lane::Emergency))
+            .or_default();
         *last = (*last).max(self.now + wait);
         let at = *last;
         self.at(at, event);
@@ -564,7 +600,11 @@ impl Office {
                 1 => "",
                 _ => " (twice)",
             };
-            self.say(format_args!("{} > {}  {what}{fate}", place(from), place(to)));
+            self.say(format_args!(
+                "{} > {}  {what}{fate}",
+                place(from),
+                place(to)
+            ));
         }
         for delay in arrivals {
             self.at(self.now + delay, Event::Arrives(packet.clone()));
@@ -577,7 +617,8 @@ impl Office {
     }
 
     fn say(&mut self, what: impl Display) {
-        self.trace.push(format!("{:>10.4} {what}", self.now.as_secs_f64()));
+        self.trace
+            .push(format!("{:>10.4} {what}", self.now.as_secs_f64()));
     }
 }
 
