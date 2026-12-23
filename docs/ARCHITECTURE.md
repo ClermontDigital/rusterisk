@@ -153,11 +153,23 @@ Desk phones use plain SIP and RTP, so they belong on a trusted local network or 
 
 ## Waking a mobile phone
 
-Built after the first call works. The outline, so that nothing blocks it:
+A phone in a pocket has no open connection, so it has to be woken before it can ring. This is built after the first call works.
 
-1. The dialplan finds that the extension has a `mobile` list and sends a non-blocking AMI `UserEvent` with an opaque call ID. Desk phones start ringing at once. The mobile leg runs beside them on its own channel, so waiting for it delays nothing.
-2. The server sends a push containing only that call ID.
-3. The app wakes, shows the system call screen, connects and registers.
-4. The dialplan waits a limited time for the registration, rings the device, and falls back to voicemail.
+1. The dialplan finds that the extension has a `mobile` list. Desk phones start ringing at once. The mobile leg runs beside them on its own channel, so waiting for it delays nothing.
+2. The mobile leg sends a non-blocking AMI `UserEvent` with a new call ID, a random lower-case UUID that says nothing about the caller.
+3. The server sends a push that contains only `call_id`: at the top level for Apple, and inside `data` for Google. The Google message is data-only and high priority.
+4. The app shows the system call screen, connects and registers.
+5. The dialplan waits a limited time for a **new** registration, even if an old one is on file, because a suspended phone can look connected. Then it rings the phone. The INVITE carries the same ID in `X-PBX-Call-ID`.
+6. If the phone does not appear in time, the leg ends, and the call follows the no-answer path.
 
 If the server is down, only the push is lost. Desk phones still ring.
+
+| Case | Behaviour |
+|---|---|
+| Caller hangs up before the phone connects | The app asks `GET /api/v1/device/calls/{call_id}` (device only) and gets `{"state":"ringing" or "ended"}`, or 404 `call_not_found` |
+| Answered on another phone | The CANCEL carries `Reason: SIP;cause=200`, so the app does not show a missed call |
+| Phone drops off the network in a call | Mobile devices use an audio timeout of 120 seconds. Their emergency calls never come through here, so this cannot cut one off |
+
+**Pairing QR code:** `<server URL>/pair#code=<code>`. The code is after the `#`, so it is never sent in a web request or written to a proxy log. `ws_url` must be a `wss://` address that phones can reach.
+
+**Feature codes** must never be `*` or `#` followed by an emergency number, such as `*112`.
