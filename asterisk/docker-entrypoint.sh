@@ -1,14 +1,22 @@
 #!/bin/sh
-# Wait for the generated files, bind AMI to the control network, start Asterisk.
+# Check the settings, write the parts of the configuration that depend on them,
+# wait for the generated files, and start Asterisk.
 #
-# AMI_BIND  IPv4 address for AMI. By default it is the address of
-#           "asterisk-control". Set it when using host networking.
+# RUSTERISK_EXTERNAL_ADDRESS  Public IPv4 address or name of the site. Leave it
+#                             empty on a network without NAT.
+# RUSTERISK_LOCAL_NETS        Networks that reach Asterisk without NAT, such as
+#                             192.168.1.0/24,10.8.0.0/16.
+#
+# With host networking:
+# AMI_BIND   IPv4 address for AMI. By default, the address of "asterisk-control".
 set -eu
 umask 027
 
 GENERATED=/etc/asterisk/generated
 RUN=/run/asterisk
 SPOOL=/var/spool/asterisk
+# The last address that RUSTERISK_EXTERNAL_ADDRESS resolved to.
+SAVED_ADDRESS=/var/lib/asterisk/external_address
 
 log() {
     echo "entrypoint: $*"
@@ -22,22 +30,41 @@ fail() {
 # This shell is process 1, which ignores signals it does not handle.
 trap 'log "Stopped before Asterisk started"; exit 143' TERM INT
 
-# --- Generated files ---
+# --- Checks. These values go into config files, so nothing else may pass. ---
 
-missing_files() {
-    for name in manager_users.conf pjsip_devices.conf directory.conf; do
-        [ -r "$GENERATED/$name" ] || printf ' %s' "$name"
-    done
+OCTET='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+IPV4="($OCTET\.){3}$OCTET"
+LABEL='[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+
+# matches PATTERN VALUE: the value is one line, and all of it matches.
+matches() {
+    [ "$(printf '%s\n' "$2" | wc -l)" -eq 1 ] \
+        && printf '%s\n' "$2" | grep -Eqx -e "$1"
 }
 
-waited=0
-while missing=$(missing_files) && [ -n "$missing" ]; do
-    if [ $((waited % 30)) -eq 0 ]; then
-        log "Waiting for the server to write:$missing"
-    fi
-    sleep 1
-    waited=$((waited + 1))
-done
+is_private() {
+    matches "$IPV4" "$1" \
+        && matches '(10|127|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\..*' "$1"
+}
+
+# Asterisk only logs an error if it cannot use an address, and runs without it.
+require_private() {
+    is_private "$2" || fail "$1 must be one private IPv4 address, not: $2"
+    case "$2 $(hostname -I) " in
+        127.* | *" $2 "*) ;;
+        *) fail "$1 is $2, which is not an address of this machine" ;;
+    esac
+}
+
+# networks NAME LIST: print a list of networks separated by commas, now by spaces.
+networks() {
+    printf '%s\n' "$2" | tr -s ', ' '\n' | while read -r net; do
+        [ -n "$net" ] || continue
+        matches "$IPV4/([89]|[12][0-9]|3[0-2])" "$net" \
+            || fail "$1 must be IPv4 networks such as 192.168.1.0/24, not: $net"
+        printf '%s ' "$net"
+    done
+}
 
 # --- AMI address ---
 
@@ -55,28 +82,93 @@ else
         sleep 1
     done
 fi
+require_private AMI_BIND "$ami_bind"
 
-# One plain IPv4 address, so nothing else can get into the config file.
-if [ "$(echo "$ami_bind" | wc -l)" -ne 1 ] \
-    || ! echo "$ami_bind" | grep -Eqx '([0-9]{1,3}\.){3}[0-9]{1,3}'; then
-    fail "The AMI address must be a single IPv4 address, not: $ami_bind"
+# The address phones use: the one that leads to the internet. If nothing does,
+# the first one that is not for AMI. Connecting a UDP socket sends nothing.
+own_address=$(perl -MIO::Socket::INET -e '
+    my $s = IO::Socket::INET->new(Proto => "udp", PeerAddr => "192.0.2.1", PeerPort => 9);
+    print $s->sockhost if $s;')
+if [ -z "$own_address" ]; then
+    own_address=$(hostname -I | tr ' ' '\n' | grep -Ex "$IPV4" | grep -Fvx "$ami_bind" | head -n 1)
 fi
-
-# Asterisk only logs an error if it cannot bind, and then runs without AMI.
-case "$ami_bind" in
-    0.*) fail "AMI must not listen on every address" ;;
-    127.*) ;;
-    *)
-        case " $(hostname -I) " in
-            *" $ami_bind "*) ;;
-            *) fail "$ami_bind is not an address of this container" ;;
-        esac
-        ;;
-esac
+[ "$ami_bind" != "$own_address" ] \
+    || fail "AMI cannot use $ami_bind, because phones use that address"
 
 log "AMI will listen on $ami_bind only"
 echo "bindaddr = $ami_bind" > "$RUN/ami_bind.conf"
+
+# --- Public address and local networks ---
+
+# Find the address of a name. If DNS is down, use the last known address: phones
+# inside the site must not wait for it.
+resolve_external() {
+    for _ in 1 2 3; do
+        address=$(timeout 5 getent ahostsv4 "$1" | awk 'NR == 1 { print $1 }')
+        if [ -n "$address" ]; then
+            echo "$1 $address" > "$SAVED_ADDRESS"
+            echo "$address"
+            return
+        fi
+        sleep 1
+    done
+    [ ! -r "$SAVED_ADDRESS" ] || awk -v name="$1" '$1 == name { print $2 }' "$SAVED_ADDRESS"
+}
+
+external=${RUSTERISK_EXTERNAL_ADDRESS:-}
+if [ -n "$external" ] && ! matches "$IPV4" "$external"; then
+    if [ "${#external}" -gt 253 ] || ! matches "($LABEL\.)+[A-Za-z]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?" "$external"; then
+        fail "RUSTERISK_EXTERNAL_ADDRESS must be one IPv4 address or name, not: $external"
+    fi
+    name=$external
+    external=$(resolve_external "$name")
+    if [ -z "$external" ]; then
+        log "ERROR: $name does not resolve. Phones outside the site will have no audio until this container is restarted" >&2
+    elif ! matches "$IPV4" "$external"; then
+        fail "$name does not resolve to an IPv4 address: $external"
+    fi
+fi
+case "$external" in
+    0.* | 127.*) fail "RUSTERISK_EXTERNAL_ADDRESS cannot be $external" ;;
+esac
+local_nets=$(networks RUSTERISK_LOCAL_NETS "${RUSTERISK_LOCAL_NETS:-}")
+
+: > "$RUN/pjsip_nat.conf"
 echo "ice_deny = $ami_bind/32" > "$RUN/rtp_ice.conf"
+if [ -n "$external" ]; then
+    log "Phones will use $external, except in these networks: ${local_nets:-none}"
+    ! is_private "$external" || log "WARNING: $external is a private address" >&2
+    {
+        echo "external_media_address = $external"
+        echo "external_signaling_address = $external"
+        # Asterisk replaces only addresses that are in a local network, and that
+        # includes its own.
+        for net in "$own_address/32" $local_nets; do
+            echo "local_net = $net"
+        done
+    } > "$RUN/pjsip_nat.conf"
+    {
+        echo "[ice_host_candidates]"
+        echo "$own_address => $external,include_local_address"
+    } >> "$RUN/rtp_ice.conf"
+fi
+
+# --- Generated files ---
+
+missing_files() {
+    for name in manager_users.conf pjsip_devices.conf directory.conf; do
+        [ -r "$GENERATED/$name" ] || printf ' %s' "$name"
+    done
+}
+
+waited=0
+while missing=$(missing_files) && [ -n "$missing" ]; do
+    if [ $((waited % 30)) -eq 0 ]; then
+        log "Waiting for the server to write:$missing"
+    fi
+    sleep 1
+    waited=$((waited + 1))
+done
 
 # --- Start ---
 

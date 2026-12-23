@@ -4,6 +4,8 @@
 #
 # RUSTERISK_API_PORT  Port for the API on this machine. Default 8080.
 # RUSTERISK_WS_URL    WebSocket address the mobile app is told to use.
+#
+# See "Running on a real network" in that file for the rest.
 name: rusterisk
 
 x-hardening: &hardening
@@ -46,6 +48,10 @@ services:
     <<: *hardening
     build: ./asterisk
     user: "10002:10000"
+    environment:
+      RUSTERISK_EXTERNAL_ADDRESS: ${RUSTERISK_EXTERNAL_ADDRESS:-}
+      RUSTERISK_LOCAL_NETS: ${RUSTERISK_LOCAL_NETS:-}
+      AMI_BIND: ${AMI_BIND:-}
     networks:
       phones:
       control:
