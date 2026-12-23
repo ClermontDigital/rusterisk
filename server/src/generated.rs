@@ -300,11 +300,17 @@ type=aor
             reception(),
             with(
                 "102",
-                vec![device("d1111111111111111", DeviceKind::Mobile), device("d1111111111111112", DeviceKind::Mobile)],
+                vec![
+                    device("d1111111111111111", DeviceKind::Mobile),
+                    device("d1111111111111112", DeviceKind::Mobile),
+                ],
             ),
             with(
                 "103",
-                vec![device("d2222222222222222", DeviceKind::Desk), device("d2222222222222223", DeviceKind::Desk)],
+                vec![
+                    device("d2222222222222222", DeviceKind::Desk),
+                    device("d2222222222222223", DeviceKind::Desk),
+                ],
             ),
             with("104", Vec::new()),
         ])

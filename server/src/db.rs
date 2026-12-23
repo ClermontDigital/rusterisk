@@ -197,7 +197,9 @@ impl Db {
         for row in &rows {
             let id: &str = row.try_get("id")?;
             if current.as_ref().is_none_or(|(last, _)| last != id) {
-                stored.extensions.extend(current.take().and_then(|(_, e)| e));
+                stored
+                    .extensions
+                    .extend(current.take().and_then(|(_, e)| e));
                 let extension = extension_from(row, id, &mut stored.problems)?;
                 current = Some((id.to_owned(), extension));
             }
@@ -504,7 +506,9 @@ fn device_from(row: &SqliteRow, problems: &mut Vec<String>) -> Result<Option<Dev
     let name = row.try_get::<Option<&str>, _>("device_name")?;
     let name = name.and_then(|name| {
         let parsed = DeviceName::parse(name);
-        parsed.inspect_err(|_| problem("not shown: invalid name")).ok()
+        parsed
+            .inspect_err(|_| problem("not shown: invalid name"))
+            .ok()
     });
     let platform = row.try_get::<Option<&str>, _>("platform")?;
     Ok(Some(Device {
@@ -559,10 +563,7 @@ mod tests {
         fn new() -> Self {
             let username = DeviceUsername::generate();
             let digest = SipDigest::new(&username, &SipPassword::generate());
-            Self {
-                username,
-                digest,
-            }
+            Self { username, digest }
         }
 
         fn device(&self) -> NewDevice<'_> {
@@ -583,7 +584,8 @@ mod tests {
         let desk = Credentials::new();
         let number = ExtensionNumber::parse(number).unwrap();
         let name = DisplayName::parse("Reception").unwrap();
-        db.create_extension(&Caller::admin(), &number, &name, desk.device()).await?;
+        db.create_extension(&Caller::admin(), &number, &name, desk.device())
+            .await?;
         Ok(desk.username)
     }
 
@@ -596,7 +598,10 @@ mod tests {
         code
     }
 
-    pub(super) async fn pair(db: &Db, code: &SecretHash) -> Result<(DeviceUsername, SecretHash), DbError> {
+    pub(super) async fn pair(
+        db: &Db,
+        code: &SecretHash,
+    ) -> Result<(DeviceUsername, SecretHash), DbError> {
         let phone = Credentials::new();
         let token_hash = SecretHash::of(DeviceToken::generate().expose());
         db.pair(
@@ -682,7 +687,8 @@ mod tests {
     /// The shipped migrations and one more, as a later release would have.
     async fn with_migration(sql: &str) -> (TempDir, Migrator) {
         let dir = tempfile::tempdir().unwrap();
-        for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations")).unwrap() {
+        for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations")).unwrap()
+        {
             let entry = entry.unwrap();
             std::fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
         }
@@ -762,7 +768,10 @@ mod tests {
         assert!(db.device_with_token(&token).await.unwrap().is_none());
         add(&db, "101").await.unwrap();
         assert!(matches!(pair(&db, &unused).await, Err(DbError::NotFound)));
-        assert_eq!(db.extensions().await.unwrap().extensions[0].devices.len(), 1);
+        assert_eq!(
+            db.extensions().await.unwrap().extensions[0].devices.len(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -782,7 +791,10 @@ mod tests {
                 .iter()
                 .all(|r| matches!(r, Ok(_) | Err(DbError::NotFound)))
         );
-        assert_eq!(db.extensions().await.unwrap().extensions[0].devices.len(), 2);
+        assert_eq!(
+            db.extensions().await.unwrap().extensions[0].devices.len(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -864,10 +876,19 @@ mod tests {
         let where_101 = "WHERE kind = 'desk' \
              AND extension_id = (SELECT id FROM extensions WHERE number = '101')";
         // Without the last two a device could be written that calls without a password.
-        for (column, value) in [("username", ""), ("username", "x\n[evil]"), ("digest", ""), ("digest", "x")] {
+        for (column, value) in [
+            ("username", ""),
+            ("username", "x\n[evil]"),
+            ("digest", ""),
+            ("digest", "x"),
+        ] {
             let change = format!("UPDATE devices SET {column} = ? {where_101}");
             let stored = with_bad_row(&change, value).await;
-            let kinds: Vec<_> = stored.extensions[0].devices.iter().map(|d| d.kind).collect();
+            let kinds: Vec<_> = stored.extensions[0]
+                .devices
+                .iter()
+                .map(|d| d.kind)
+                .collect();
             assert_eq!(kinds, [DeviceKind::Mobile], "{column} {value:?}");
         }
     }
@@ -905,7 +926,9 @@ mod tests {
             let row = row.fetch_one(&db.pool).await.unwrap();
             ids.push(row.get::<String, _>("id"));
             let number = ExtensionNumber::parse("101").unwrap();
-            db.delete_extension(&Caller::admin(), &number).await.unwrap();
+            db.delete_extension(&Caller::admin(), &number)
+                .await
+                .unwrap();
         }
         assert_ne!(ids[0], ids[1]);
     }
@@ -925,13 +948,17 @@ mod tests {
         }
         add(&db, "101").await.unwrap();
         db.rename_extension(&by, &number, &name).await.unwrap();
-        db.add_desk_phone(&by, &number, desk.device()).await.unwrap();
+        db.add_desk_phone(&by, &number, desk.device())
+            .await
+            .unwrap();
         let extension = db.extensions().await.unwrap().extensions.remove(0);
         assert_eq!(extension.name, name);
         assert_eq!(extension.devices.len(), 2);
         for _ in 2..MAX_DEVICES_PER_EXTENSION {
             let desk = Credentials::new();
-            db.add_desk_phone(&by, &number, desk.device()).await.unwrap();
+            db.add_desk_phone(&by, &number, desk.device())
+                .await
+                .unwrap();
         }
         let one_more = Credentials::new();
         let result = db.add_desk_phone(&by, &number, one_more.device()).await;

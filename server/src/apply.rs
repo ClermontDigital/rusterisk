@@ -151,8 +151,7 @@ impl Applier {
     /// change. When it has not, the loop keeps trying.
     pub async fn apply(&self) -> bool {
         let mut mine = 0;
-        self.progress
-            .send_modify(|progress| mine = progress.want());
+        self.progress.send_modify(|progress| mine = progress.want());
         let mut progress = self.progress.subscribe();
         let tried = timeout(self.wait, progress.wait_for(|p| p.tried >= mine)).await;
         matches!(tried, Ok(Ok(progress)) if progress.applied >= mine)

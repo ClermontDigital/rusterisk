@@ -88,7 +88,9 @@ impl From<&Device> for DeviceView {
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<ExtensionView>>, ApiError> {
     let stored = state.db.extensions().await?;
-    Ok(Json(stored.extensions.into_iter().map(Into::into).collect()))
+    Ok(Json(
+        stored.extensions.into_iter().map(Into::into).collect(),
+    ))
 }
 
 #[derive(Deserialize)]

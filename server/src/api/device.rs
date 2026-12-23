@@ -3,7 +3,9 @@ use std::time::Instant;
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 
-use super::{AppState, Body, NewCredentials, Outcome, access::SignedIn, error::ApiError, to_the_end};
+use super::{
+    AppState, Body, NewCredentials, Outcome, access::SignedIn, error::ApiError, to_the_end,
+};
 use crate::{
     db::{Caller, DbError, NewMobile, Refusal},
     types::{DeviceName, DeviceToken, Platform, PushTarget, REALM, SecretHash},
@@ -53,20 +55,19 @@ pub async fn pair(
             platform,
             token_hash: &SecretHash::of(token.expose()),
         };
-        let (extension, name) =
-            state
-                .db
-                .pair(&caller, &code, mobile)
-                .await
-                .map_err(|error| match error {
-                    DbError::NotFound => {
-                        let address = caller.address;
-                        state.pair_limit.count_failure(address, Instant::now());
-                        state.record_refusal(Refusal::Pair, address);
-                        ApiError::INVALID_CODE
-                    }
-                    other => other.into(),
-                })?;
+        let (extension, name) = state
+            .db
+            .pair(&caller, &code, mobile)
+            .await
+            .map_err(|error| match error {
+                DbError::NotFound => {
+                    let address = caller.address;
+                    state.pair_limit.count_failure(address, Instant::now());
+                    state.record_refusal(Refusal::Pair, address);
+                    ApiError::INVALID_CODE
+                }
+                other => other.into(),
+            })?;
         let applied = state.applier.apply().await;
         let paired = Paired {
             device_token: token.expose().to_owned(),

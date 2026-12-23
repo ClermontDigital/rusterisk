@@ -126,8 +126,8 @@ async fn talk(stream: TcpStream, shared: Arc<Shared>) -> Option<()> {
         let id = &action["ActionID"];
         let answer = match action["Action"].as_str() {
             "Login" => {
-                signed_in =
-                    action["Username"] == "rusterisk" && action["Secret"] == *shared.secret.lock().unwrap();
+                signed_in = action["Username"] == "rusterisk"
+                    && action["Secret"] == *shared.secret.lock().unwrap();
                 if signed_in {
                     ("Success", "Message: Authentication accepted")
                 } else {

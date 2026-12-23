@@ -237,7 +237,10 @@ mod tests {
             }
         }
         let extensions: Vec<_> = entries(&db, false).await.into_iter().map(|e| e.1).collect();
-        assert_eq!(extensions, ["102", "103", "104"].map(|e| Some(e.to_owned())));
+        assert_eq!(
+            extensions,
+            ["102", "103", "104"].map(|e| Some(e.to_owned()))
+        );
         let refusals = entries(&db, true).await;
         assert_eq!(refusals, vec![("device_sign_in".to_owned(), None); 2]);
         // And changes do not push out refusals.
@@ -285,9 +288,7 @@ mod tests {
         assert!(pair(&db, &code).await.is_err());
         assert!(db.delete_device(&by, &desk).await.is_err());
         assert!(db.delete_extension(&by, &number("101")).await.is_err());
-        let renamed = db
-            .rename_extension(&by, &number("101"), &new_name())
-            .await;
+        let renamed = db.rename_extension(&by, &number("101"), &new_name()).await;
         assert!(renamed.is_err());
         assert_eq!(db.extensions().await.unwrap().extensions, before);
     }

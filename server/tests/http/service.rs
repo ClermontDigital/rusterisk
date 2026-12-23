@@ -32,11 +32,7 @@ async fn shutdown_stops_listening_and_does_not_hang() {
 async fn files_have_the_permissions_in_the_contract() {
     let test = TestServer::start().await;
     test.create("101").await;
-    for name in [
-        "admin-token",
-        "ami-secret",
-        "rusterisk.db",
-    ] {
+    for name in ["admin-token", "ami-secret", "rusterisk.db"] {
         assert_eq!(mode(&test.path("data").join(name)), 0o600, "{name}");
     }
     for name in ["manager_users.conf", "pjsip_devices.conf", "directory.conf"] {

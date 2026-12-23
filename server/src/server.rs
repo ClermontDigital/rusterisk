@@ -1,14 +1,26 @@
 //! Puts the parts together, and takes them down again in order.
 
-use std::{io, net::SocketAddr, path::{Path, PathBuf}};
+use std::{
+    io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 use thiserror::Error;
-use tokio::{net::TcpListener, sync::{Semaphore, watch}, task::JoinHandle, time::timeout};
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, watch},
+    task::JoinHandle,
+    time::timeout,
+};
 use tracing::{error, info, warn};
 
 use crate::{
     ami::{AmiClient, Control, UnsafeHeader},
-    api::{self, Service, limit::{RateLimit, RefusalLimit}},
+    api::{
+        self, Service,
+        limit::{RateLimit, RefusalLimit},
+    },
     apply::{Applier, ApplyError},
     config::Config,
     db::{Db, DbError},
@@ -169,7 +181,9 @@ impl Server {
 /// left, and every phone would stop working.
 async fn refuse_lost_data(config: &Config, database: &Path) -> Result<(), StartError> {
     if config.start_empty {
-        warn!("RUSTERISK_START_EMPTY is set, so lost data goes unnoticed. Remove it after this start");
+        warn!(
+            "RUSTERISK_START_EMPTY is set, so lost data goes unnoticed. Remove it after this start"
+        );
         return Ok(());
     }
     let generated = &config.generated_dir;

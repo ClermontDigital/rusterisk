@@ -145,7 +145,10 @@ async fn a_removal_that_asterisk_does_not_know_of_is_not_called_applied() {
 
     let path = format!("/api/v1/devices/{lost}");
     assert!(!test.admin("DELETE", &path, Value::Null).await.applied());
-    let status = test.admin("GET", "/api/v1/status", Value::Null).await.json();
+    let status = test
+        .admin("GET", "/api/v1/status", Value::Null)
+        .await
+        .json();
     assert_eq!(status["pending"]["reason"], "Asterisk is unreachable.");
     let since = status["pending"]["since"].as_str().unwrap();
     assert!(since >= before.as_str() && since <= rfc3339(SystemTime::now()).as_str());

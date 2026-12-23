@@ -315,11 +315,25 @@ mod tests {
         let devices = "/api/v1/extensions/101/devices";
         for (method, path, token, body, text, expected) in [
             (Method::POST, "/api/v1/extensions", "admin", new, "[102]", 1),
-            (Method::PATCH, extension, "admin", r#"{"name":"New"}"#, "name=New", 1),
+            (
+                Method::PATCH,
+                extension,
+                "admin",
+                r#"{"name":"New"}"#,
+                "name=New",
+                1,
+            ),
             (Method::DELETE, extension, "admin", "", "[101]", 0),
             (Method::POST, devices, "admin", "", "extension=101", 3),
             (Method::POST, "/api/v1/pair", "", phone, "extension=101", 3),
-            (Method::DELETE, "/api/v1/device", "device", "", "extension=101", 1),
+            (
+                Method::DELETE,
+                "/api/v1/device",
+                "device",
+                "",
+                "extension=101",
+                1,
+            ),
         ] {
             let (dir, state) = state().await;
             let number = ExtensionNumber::parse("101").unwrap();
@@ -338,7 +352,10 @@ mod tests {
 
             let options = SqliteConnectOptions::new().filename(dir.path().join("test.db"));
             let mut other = options.connect().await.unwrap();
-            sqlx::query("BEGIN IMMEDIATE").execute(&mut other).await.unwrap();
+            sqlx::query("BEGIN IMMEDIATE")
+                .execute(&mut other)
+                .await
+                .unwrap();
             let request = Request::builder()
                 .method(method.clone())
                 .uri(path)

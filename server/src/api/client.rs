@@ -109,7 +109,10 @@ mod tests {
         assert_eq!(client("", "172.18.0.2", &chain), "172.18.0.2");
         assert_eq!(client("172.18.0.3", "172.18.0.2", &chain), "172.18.0.2");
         assert_eq!(client("172.18.0.2", "172.18.0.2", &chain), "198.51.100.7");
-        assert_eq!(client("172.18.0.0/16", "::ffff:172.18.0.2", &chain), chain[0]);
+        assert_eq!(
+            client("172.18.0.0/16", "::ffff:172.18.0.2", &chain),
+            chain[0]
+        );
         assert_eq!(client("172.18.0.0/16", "172.19.0.2", &chain), "172.19.0.2");
     }
 
@@ -149,7 +152,15 @@ mod tests {
         assert!(contains("2001:db8::/64", "2001:db8::ffff"));
         assert!(!contains("2001:db8::/64", "2001:db8:0:1::"));
         assert!(!contains("0.0.0.0/1", "::1"));
-        for bad in ["", "proxy", "192.0.2.1/33", "192.0.2.1/0", "::/129", "1.2.3.4/-1", "1.2.3.4/"] {
+        for bad in [
+            "",
+            "proxy",
+            "192.0.2.1/33",
+            "192.0.2.1/0",
+            "::/129",
+            "1.2.3.4/-1",
+            "1.2.3.4/",
+        ] {
             assert_eq!(bad.parse::<Network>(), Err(InvalidNetwork), "{bad}");
         }
         assert!("192.0.2.1,".parse::<TrustedProxies>().is_err());
