@@ -2,8 +2,6 @@
 
 use std::{ops::Range, time::Duration};
 
-use types::LegId;
-
 use crate::{
     rtcp::{Clock, Heard, Sent},
     sdp::Codec,
@@ -95,7 +93,6 @@ pub struct Place {
 /// Sound or a digit of one phone, on its way to another.
 #[derive(Debug, Clone)]
 pub struct Frame {
-    pub leg: LegId,
     pub place: Place,
     pub header: Header,
     pub codec: Codec,
@@ -125,7 +122,7 @@ struct Source {
     highest: u64,
     /// The packets up to the highest one. The lowest bit is the highest packet.
     seen: u128,
-    /// Of the newest sound, and when it came.
+    /// Of the last sound, and when it came.
     timestamp: u32,
     at: Duration,
     /// The number after one that did not fit. If that one comes next, the phone began again.
@@ -151,7 +148,7 @@ impl Incoming {
         let ahead = ahead.cast_signed();
         let is_new = (1..=MISSING).contains(&ahead);
         if !is_new && !(-LATE..=0).contains(&ahead) {
-            // One lost packet of an old call must not move everything, so this takes two in a row.
+            // A single stray packet must not move everything, so this takes two in a row.
             if source.after_odd == Some(header.sequence) {
                 return Some(self.begin(now, header));
             }
@@ -190,10 +187,8 @@ impl Incoming {
             } else {
                 self.run += 1;
             }
-            if is_new {
-                source.timestamp = header.timestamp;
-                source.at = now;
-            }
+            source.timestamp = header.timestamp;
+            source.at = now;
         }
         Some(Place {
             run: self.run,
@@ -266,7 +261,6 @@ pub struct Outgoing {
 /// Whose sound we pass on, and how far its numbers are from ours.
 #[derive(Debug, Clone, Copy)]
 struct Speaker {
-    leg: LegId,
     run: u64,
     first: u64,
     sequence: u16,
@@ -302,7 +296,7 @@ impl Outgoing {
         })
     }
 
-    /// Somebody else will speak.
+    /// Somebody else will speak, or the same one after a while.
     pub fn change_speaker(&mut self) {
         self.speaker = None;
     }
@@ -310,19 +304,14 @@ impl Outgoing {
     /// Our header for a frame. `number` is what this phone calls the codec. `None` if the frame is
     /// from before the first one of this speaker that was sent here.
     pub fn pass(&mut self, now: Duration, frame: &Frame, number: u8) -> Option<Header> {
-        let Frame {
-            leg, place, header, ..
-        } = frame;
-        let known = self
-            .speaker
-            .filter(|it| it.leg == *leg && it.run == place.run);
+        let Frame { place, header, .. } = frame;
+        let known = self.speaker.filter(|speaker| speaker.run == place.run);
         let speaker = known.unwrap_or_else(|| {
             // The next packet, and as much later as it really is.
             let passed = ticks(now.saturating_sub(self.at)).max(self.ticks);
             let sequence = self.sequence.wrapping_add(1);
             let timestamp = self.timestamp.wrapping_add(passed);
             Speaker {
-                leg: *leg,
                 run: place.run,
                 first: place.sequence,
                 sequence: sequence.wrapping_sub(header.sequence),
