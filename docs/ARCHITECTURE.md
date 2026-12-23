@@ -110,14 +110,14 @@ A route must state who may call it. A route without a rule is refused.
 | Route | Who | Result |
 |---|---|---|
 | `GET /healthz` | anyone | `200 {"status":"ok"}`, even when Asterisk is down |
-| `GET /api/v1/status` | admin | `{"asterisk":"connected" or "unreachable","pending_changes":bool}` |
+| `GET /api/v1/status` | admin | `{"asterisk":"connected" or "unreachable","pending_changes":bool,"pending":{"since","reason"}}`. `pending` is null when nothing is waiting |
 | `GET /api/v1/extensions` | admin | `[{"number","name","devices":[{"username","kind":"desk" or "mobile","name","platform","created_at"}]}]`, with no secrets. A desk device has null for `name` and `platform` |
 | `POST /api/v1/extensions` | admin | Body `{"number","name"}`. `201` with one desk device: `{"number","name","device":{"username","password","realm"},"applied":bool}` |
 | `DELETE /api/v1/extensions/{number}` | admin | `200 {"applied":bool}`. Removes its devices too |
 | `PATCH /api/v1/extensions/{number}` | admin | Body `{"name"}`. `200 {"applied":bool}` |
 | `POST /api/v1/extensions/{number}/devices` | admin | Adds a desk phone, for example to replace a lost password. `201 {"device":{"username","password","realm"},"applied":bool}` |
 | `POST /api/v1/extensions/{number}/pairing` | admin | `201 {"code","expires_at"}` |
-| `POST /api/v1/pair` | anyone holding a code, rate limited | Body `{"code","device_name","platform":"ios" or "android"}`. `201 {"device_token","extension","name","sip":{"username","password","realm","ws_url"}}` |
+| `POST /api/v1/pair` | anyone holding a code, rate limited | Body `{"code","device_name","platform":"ios" or "android"}`. `201 {"device_token","extension","name","sip":{"username","password","realm","ws_url"},"applied":bool}` |
 | `PUT /api/v1/device/push` | device | Body `{"provider":"apns" or "fcm","token","environment":"sandbox" or "production"}`. `204` |
 | `DELETE /api/v1/device` | device | `200 {"applied":bool}`. Signs this phone out |
 | `DELETE /api/v1/devices/{username}` | admin | `200 {"applied":bool}`. Revokes a lost phone |
@@ -126,7 +126,7 @@ A route must state who may call it. A route without a rule is refused.
 
 `expires_at` is UTC, such as `2026-01-31T09:30:00Z`. A value that breaks a rule gets `400`, a number that is taken gets `409`, and a pairing code that is unknown, used or expired gets `403` with the code `invalid_code`. An extension has at most 10 devices, and pairing one more gets `409`.
 
-`GET /api/v1/status` also gives the reason and start time of a change that is still pending.
+In `GET /api/v1/status`, `since` is when the oldest change that is still waiting was made, and `reason` is a sentence for the admin.
 
 ### Protecting the API
 
