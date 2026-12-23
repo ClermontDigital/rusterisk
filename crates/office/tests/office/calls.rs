@@ -67,9 +67,13 @@ fn a2_a_and_b_sound_both_ways() {
                 "{shown}"
             );
             office.hang_up(caller);
-            office.wait("both to be free", patience, |o| {
+            let are_free = office.wait("both to be free", patience, |o| {
                 has_ended(o, caller) && has_ended(o, callee)
             });
+            if !are_free {
+                close(office);
+                return false;
+            }
         }
         close(office);
         true
@@ -89,7 +93,10 @@ fn a2e_the_other_side_hears_who_hung_up() {
             office.run(3 * SECOND);
             office.hang_up(who);
             let other = 1 - who;
-            office.wait("the other one to hear it", patience, |o| has_ended(o, other));
+            if !office.wait("the other one to hear it", patience, |o| has_ended(o, other)) {
+                close(office);
+                return false;
+            }
             let end = office.state(other).unwrap();
             assert_eq!(end, State::Ended(End::HungUpThere));
             // Nothing is held longer than the messages need.

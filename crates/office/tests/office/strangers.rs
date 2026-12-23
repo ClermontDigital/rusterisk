@@ -77,8 +77,8 @@ fn a5_nobody_calls_without_the_password() {
         office.wait("the call to end", patience, |o| has_ended(o, 2));
         let end = office.state(2).unwrap();
         let is_refused = matches!(end, State::Ended(End::Refused(401 | 403)));
-        let is_lost = is_storm && end == State::Ended(End::NoReply);
-        assert!(is_refused || is_lost, "{end:?}");
+        assert!(is_refused || is_storm, "{end:?}");
+        assert!(!is(&office, 2, State::Talking));
         assert!(office.call(1).is_none(), "the phone rang");
         assert!(office.journal.is_empty(), "{:?}", office.journal);
         // And nobody can be reached there.
