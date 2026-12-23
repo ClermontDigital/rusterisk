@@ -56,6 +56,11 @@ impl ApiError {
         "too_many_devices",
         "This extension has as many devices as it can have. Remove one first.",
     );
+    pub const NO_APP_ADDRESS: Self = Self::new(
+        StatusCode::CONFLICT,
+        "no_app_address",
+        "The server does not know which address the app should use. Set RUSTERISK_WS_URL.",
+    );
     /// The same for a code that never existed, was used, or expired.
     pub const INVALID_CODE: Self = Self::new(
         StatusCode::FORBIDDEN,

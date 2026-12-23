@@ -38,6 +38,8 @@ pub async fn pair(
     let name = DeviceName::parse(&body.device_name)?;
     let platform = Platform::parse(&body.platform)?;
     let code = SecretHash::of(&body.code);
+    // A code made before the setting was removed must not be used up for nothing.
+    let ws_url = state.ws_url.clone().ok_or(ApiError::NO_APP_ADDRESS)?;
     let phone = NewCredentials::generate();
     let token = DeviceToken::generate();
     to_the_end(async move {
@@ -65,7 +67,7 @@ pub async fn pair(
                 username: phone.username.to_string(),
                 password: phone.password.expose().to_owned(),
                 realm: REALM,
-                ws_url: state.ws_url.clone(),
+                ws_url,
             },
         };
         Ok((StatusCode::CREATED, Json(paired)))

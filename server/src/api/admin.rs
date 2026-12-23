@@ -158,6 +158,9 @@ pub async fn start_pairing(
     Path(number): Path<String>,
 ) -> Result<(StatusCode, Json<NewPairingCode>), ApiError> {
     let number = existing_number(&number)?;
+    if state.ws_url.is_none() {
+        return Err(ApiError::NO_APP_ADDRESS);
+    }
     let code = PairingCode::generate();
     let expires_at = SystemTime::now() + state.pairing_code_life;
     state

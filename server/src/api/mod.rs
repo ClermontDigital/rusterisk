@@ -38,7 +38,7 @@ pub struct Service {
     pub applier: Applier,
     pub asterisk: watch::Receiver<Status>,
     pub admin_token: SecretHash,
-    pub ws_url: String,
+    pub ws_url: Option<String>,
     pub pairing_code_life: Duration,
     pub pair_limit: RateLimit,
 }
@@ -229,7 +229,7 @@ mod tests {
             applier,
             asterisk,
             admin_token: SecretHash::of("admin"),
-            ws_url: "ws://localhost:8088/ws".into(),
+            ws_url: None,
             pairing_code_life: Duration::from_secs(600),
             pair_limit: RateLimit::new(10),
         };

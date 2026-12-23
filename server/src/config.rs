@@ -1,12 +1,16 @@
 //! Settings, read once from the environment at start.
 
-use std::{net::SocketAddr, path::PathBuf, str::FromStr, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    str::FromStr,
+    time::Duration,
+};
 
+use axum::http::Uri;
 use thiserror::Error;
 
 use crate::{ami::AmiTiming, apply::ApplyTiming};
-
-const DEFAULT_WS_URL: &str = "ws://localhost:8088/ws";
 
 #[derive(Debug, Error)]
 #[error("{name}: {reason}")]
@@ -22,7 +26,8 @@ pub struct Config {
     pub generated_dir: PathBuf,
     pub ami_addr: String,
     pub listen: SocketAddr,
-    pub ws_url: String,
+    /// Where mobile apps connect. Without it no phone can be paired.
+    pub ws_url: Option<String>,
     pub timing: Timing,
     /// Pairing attempts allowed from one address in a minute.
     pub pair_attempts_per_minute: u32,
@@ -57,7 +62,7 @@ impl Default for Config {
             generated_dir: "/generated".into(),
             ami_addr: "asterisk-control:5038".into(),
             listen: SocketAddr::from(([0, 0, 0, 0], 8080)),
-            ws_url: DEFAULT_WS_URL.into(),
+            ws_url: None,
             timing: Timing::default(),
             pair_attempts_per_minute: 10,
         }
@@ -88,7 +93,7 @@ impl Config {
             config.listen = parse("RUSTERISK_LISTEN", &value)?;
         }
         if let Some(value) = get("RUSTERISK_WS_URL") {
-            config.ws_url = web_socket_url("RUSTERISK_WS_URL", value)?;
+            config.ws_url = Some(app_address("RUSTERISK_WS_URL", value)?);
         }
         if let Some(value) = get("RUSTERISK_APPLY_WAIT_MS") {
             let wait = Duration::from_millis(parse("RUSTERISK_APPLY_WAIT_MS", &value)?);
@@ -101,10 +106,6 @@ impl Config {
             config.timing.apply.wait = wait;
         }
         Ok(config)
-    }
-
-    pub fn ws_url_is_default(&self) -> bool {
-        self.ws_url == DEFAULT_WS_URL
     }
 }
 
@@ -132,20 +133,28 @@ fn host_and_port(name: &'static str, value: String) -> Result<String, ConfigErro
     }
 }
 
-fn web_socket_url(name: &'static str, value: String) -> Result<String, ConfigError> {
-    let rest = value
-        .strip_prefix("wss://")
-        .or_else(|| value.strip_prefix("ws://"));
-    let valid = rest.is_some_and(|rest| {
-        !rest.is_empty() && !rest.starts_with('/') && rest.chars().all(|c| c.is_ascii_graphic())
-    });
-    if valid {
-        Ok(value)
-    } else {
-        Err(ConfigError {
-            name,
-            reason: "must be a ws:// or wss:// address".into(),
-        })
+/// Passwords and calls go over this connection, so it is encrypted unless it stays on this machine.
+fn app_address(name: &'static str, value: String) -> Result<String, ConfigError> {
+    let error = |reason: &str| ConfigError {
+        name,
+        reason: reason.into(),
+    };
+    let not_an_address = "must be an address such as wss://pbx.example/ws";
+    let uri: Uri = value.parse().map_err(|_| error(not_an_address))?;
+    let (Some(scheme), Some(host)) = (uri.scheme_str(), uri.host()) else {
+        return Err(error(not_an_address));
+    };
+    // The parser drops a fragment without a word, and a login has no place here.
+    if host.is_empty() || value.contains(['#', '@']) {
+        return Err(error(not_an_address));
+    }
+    let ip = host.trim_start_matches('[').trim_end_matches(']').parse();
+    let this_machine = host == "localhost" || ip.is_ok_and(|ip: IpAddr| ip.is_loopback());
+    match scheme {
+        "wss" => Ok(value),
+        "ws" if this_machine => Ok(value),
+        "ws" => Err(error("must start with wss://, except on this machine")),
+        _ => Err(error(not_an_address)),
     }
 }
 
@@ -165,12 +174,27 @@ mod tests {
         assert_eq!(config.ami_addr, "asterisk-control:5038");
         assert_eq!(config.listen.to_string(), "0.0.0.0:8080");
         assert_eq!(config.timing.pairing_code_life, Duration::from_secs(600));
-        assert!(config.ws_url_is_default());
+        assert_eq!(config.ws_url, None);
     }
 
     #[test]
     fn empty_variables_count_as_unset() {
         assert_eq!(with("RUSTERISK_LISTEN", "").unwrap().listen.port(), 8080);
+    }
+
+    #[test]
+    fn the_app_address_is_encrypted_or_on_this_machine() {
+        for address in [
+            "wss://pbx.example/ws",
+            "wss://pbx.example:8443",
+            "wss://203.0.113.7/ws",
+            "ws://localhost:8088/ws",
+            "ws://127.0.0.1:8088/ws",
+            "ws://[::1]:8088/ws",
+        ] {
+            let config = with("RUSTERISK_WS_URL", address).unwrap();
+            assert_eq!(config.ws_url.as_deref(), Some(address));
+        }
     }
 
     #[test]
@@ -182,6 +206,14 @@ mod tests {
             ("RUSTERISK_WS_URL", "http://pbx.example/ws"),
             ("RUSTERISK_WS_URL", "wss://"),
             ("RUSTERISK_WS_URL", "wss://pbx.example/a b"),
+            ("RUSTERISK_WS_URL", "wss://pbx.example/ws#x"),
+            ("RUSTERISK_WS_URL", "wss://user@pbx.example/ws"),
+            ("RUSTERISK_WS_URL", "pbx.example"),
+            ("RUSTERISK_WS_URL", "/ws"),
+            ("RUSTERISK_WS_URL", "ws://pbx.example/ws"),
+            ("RUSTERISK_WS_URL", "ws://192.168.1.5:8088/ws"),
+            ("RUSTERISK_WS_URL", "ws://localhost.example/ws"),
+            ("RUSTERISK_WS_URL", "ws://127.0.0.1.example/ws"),
             ("RUSTERISK_APPLY_WAIT_MS", "soon"),
             ("RUSTERISK_APPLY_WAIT_MS", "30000"),
         ] {

@@ -72,11 +72,8 @@ async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     // Listen for signals first, so that one sent during start is not lost.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    if config.ws_url_is_default() {
-        warn!(
-            url = config.ws_url,
-            "RUSTERISK_WS_URL is not set: only apps on this machine will be able to connect"
-        );
+    if config.ws_url.is_none() {
+        warn!("RUSTERISK_WS_URL is not set, so no mobile phone can be paired");
     }
     let server = Server::start(config).await?;
     tokio::select! {

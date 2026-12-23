@@ -148,6 +148,28 @@ async fn pairing_needs_an_extension() {
     }
 }
 
+/// Without this the phone would be paired and then never connect.
+#[tokio::test]
+async fn pairing_needs_an_address_for_the_app() {
+    let mut test = TestServer::start().await;
+    test.create("101").await;
+    let code = test.pairing_code("101").await;
+    test.stop().await;
+    let address = test.config.ws_url.take();
+    test.start_again().await;
+    let path = "/api/v1/extensions/101/pairing";
+    let refused = test.admin("POST", path, Value::Null).await;
+    for response in [refused, test.pair_with(&code).await] {
+        assert_eq!(response.status, 409);
+        assert_eq!(response.error(), "no_app_address");
+    }
+    // The code is still good once the address is there.
+    test.stop().await;
+    test.config.ws_url = address;
+    test.start_again().await;
+    assert_eq!(test.pair_with(&code).await.status, 201);
+}
+
 #[tokio::test]
 async fn devices_cannot_act_on_each_other_or_as_the_admin() {
     let test = TestServer::start().await;

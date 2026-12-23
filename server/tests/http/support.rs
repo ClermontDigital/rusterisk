@@ -52,7 +52,7 @@ impl TestServer {
             generated_dir: dir.path().join("generated"),
             ami_addr: asterisk.addr.to_string(),
             listen: SocketAddr::from(([127, 0, 0, 1], 0)),
-            ws_url: "wss://pbx.example/ws".into(),
+            ws_url: Some("wss://pbx.example/ws".into()),
             pair_attempts_per_minute: 1000,
             timing: Timing {
                 ami: AmiTiming {
