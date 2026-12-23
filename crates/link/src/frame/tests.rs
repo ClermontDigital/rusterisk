@@ -1,0 +1,437 @@
+use std::{fmt::Debug, net::IpAddr};
+
+use proptest::prelude::*;
+use types::{
+    CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionNumber, JournalId, Repeatable,
+    RequestId, TrunkId, TrunkState, limits,
+};
+
+use super::*;
+use crate::{
+    Allow, Broken, EmergencyState, EngineStatus, Entry, PROTOCOL, check,
+    sample::{SMALL, largest, small},
+};
+
+fn frame(json: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(json.len()).unwrap();
+    [&length.to_be_bytes(), json].concat()
+}
+
+fn read<M: Message + Debug>(bytes: &[u8]) -> Result<Option<Result<M, Unreadable>>, FrameError> {
+    let mut reader = Reader::new();
+    reader.add(bytes);
+    reader.next()
+}
+
+/// The only message in these bytes.
+#[track_caller]
+fn read_one<M: Message + Debug>(bytes: &[u8]) -> Result<M, Unreadable> {
+    let mut reader = Reader::<M>::new();
+    reader.add(bytes);
+    let message = reader.next().unwrap().expect("a whole message");
+    assert!(reader.next().unwrap().is_none());
+    message
+}
+
+#[track_caller]
+fn reads_back<M: Message + Debug + PartialEq>(message: &M) {
+    let bytes = write(message).unwrap();
+    assert_eq!(read_one::<M>(&bytes).as_ref(), Ok(message));
+}
+
+fn at(second: i64) -> Timestamp {
+    Timestamp::from_second(1_798_000_000 + second).unwrap()
+}
+
+fn device() -> DeviceId {
+    DeviceId::parse("d3f9c2a81b7e4d605").unwrap()
+}
+
+fn dialled() -> Dialled {
+    Dialled::parse("000").unwrap()
+}
+
+fn orders() -> Vec<Order> {
+    vec![
+        Order::Hello {
+            protocol: PROTOCOL,
+            journal: None,
+            calls_seen: 0,
+            emergency_seen: 0,
+        },
+        Order::Hello {
+            protocol: PROTOCOL,
+            journal: Some(JournalId::generate(&mut Repeatable::new(1))),
+            calls_seen: u64::MAX,
+            emergency_seen: 1,
+        },
+        Order::Alive,
+        Order::Apply {
+            site: Box::new(small()),
+            allow: Allow {
+                remove_all_phones: true,
+                ..Allow::default()
+            },
+        },
+        Order::Status,
+        Order::Seen {
+            store: Store::Emergency,
+            seq: 7,
+        },
+    ]
+}
+
+fn entries() -> Vec<Entry> {
+    let address: IpAddr = "192.168.1.20".parse().unwrap();
+    vec![
+        Entry::Began {
+            n: 1,
+            from: Caller::Device(device()),
+            dialled: Dialled::parse("*97").unwrap(),
+        },
+        Entry::Call {
+            n: 1,
+            from: Caller::Trunk(TrunkId(1)),
+            dialled: Dialled::parse("+61733334444").unwrap(),
+            answered_by: Some(device()),
+            rang: 5,
+            talked: 60,
+            why: Cause::HungUp,
+        },
+        Entry::Emergency {
+            by: Caller::Stranger,
+            address,
+            dialled: dialled(),
+            trunk: None,
+            connected: false,
+        },
+        Entry::Trunk {
+            trunk: TrunkId(1),
+            state: TrunkState::NoReply,
+        },
+        Entry::LimitReached {
+            limit: "legs".into(),
+            device: None,
+        },
+        Entry::RanAlone {
+            from: at(0),
+            to: at(60),
+        },
+    ]
+}
+
+fn events() -> Vec<Event> {
+    let call = CallId::generate(&mut Repeatable::new(1));
+    let mut events = vec![
+        Event::Hello {
+            protocol: PROTOCOL,
+            formats: vec![1],
+            database: Some(DatabaseId::generate(&mut Repeatable::new(2))),
+            revision: 7,
+            journal: JournalId::generate(&mut Repeatable::new(3)),
+        },
+        Event::Alive,
+        Event::Applied {
+            revision: 8,
+            saved: true,
+        },
+        Event::Rejected {
+            revision: 8,
+            why: vec![Broken {
+                row: "site".into(),
+                rule: "a rule".into(),
+            }],
+        },
+        Event::Status(Box::new(status(3))),
+        Event::Done {
+            request: RequestId(1),
+            failed: Some("the disk is full".into()),
+        },
+        Event::Ring {
+            call,
+            extension: ExtensionNumber::parse("101").unwrap(),
+        },
+        Event::RingOver {
+            call,
+            answered: true,
+        },
+    ];
+    events.extend((1..).zip(entries()).map(|(seq, entry)| Event::Journal {
+        store: Store::Calls,
+        seq,
+        at: at(0),
+        entry,
+    }));
+    events
+}
+
+fn status(registered: usize) -> EngineStatus {
+    let mut random = Repeatable::new(4);
+    EngineStatus {
+        version: "0.1.0".into(),
+        revision: 7,
+        saved: true,
+        legs: 2,
+        emergency_legs: 0,
+        memory_mb: 40,
+        registered: (0..registered)
+            .map(|_| DeviceId::generate(&mut random))
+            .collect(),
+        emergency: EmergencyState::NoRoute,
+        dropped: vec![("2001:db8::1".parse().unwrap(), 9)],
+        warnings: vec!["There is no route for 000.".into()],
+    }
+}
+
+#[test]
+fn every_message_reads_back() {
+    orders().iter().for_each(reads_back);
+    events().iter().for_each(reads_back);
+}
+
+/// `tests/` writes these by hand, so they must not change by accident.
+#[test]
+fn how_messages_look() {
+    let json = |message: &Order| serde_json::to_string(message).unwrap();
+    assert_eq!(json(&Order::Alive), r#""Alive""#);
+    let seen = Order::Seen {
+        store: Store::Calls,
+        seq: 7,
+    };
+    assert_eq!(json(&seen), r#"{"Seen":{"store":"Calls","seq":7}}"#);
+    let journal = Event::Journal {
+        store: Store::Emergency,
+        seq: 3,
+        at: at(0),
+        entry: Entry::Emergency {
+            by: Caller::Device(device()),
+            address: "192.168.1.20".parse().unwrap(),
+            dialled: dialled(),
+            trunk: Some(TrunkId(1)),
+            connected: true,
+        },
+    };
+    assert_eq!(
+        serde_json::to_string(&journal).unwrap(),
+        concat!(
+            r#"{"Journal":{"store":"Emergency","seq":3,"at":"2026-12-23T04:26:40Z","entry":"#,
+            r#"{"Emergency":{"by":{"Device":"d3f9c2a81b7e4d605"},"address":"192.168.1.20","#,
+            r#""dialled":"000","trunk":1,"connected":true}}}}"#
+        )
+    );
+    // The file says exactly what a site looks like.
+    let site: serde_json::Value = serde_json::from_str(SMALL).unwrap();
+    assert_eq!(serde_json::to_value(small()).unwrap(), site);
+}
+
+#[test]
+fn the_largest_site_fits() {
+    let site = largest();
+    assert_eq!(check(&site), Ok(()));
+    let order = Order::Apply {
+        site: Box::new(site),
+        allow: Allow::default(),
+    };
+    let bytes = write(&order).unwrap();
+    assert!(bytes.len() < 1_000_000, "{} bytes", bytes.len());
+    reads_back(&order);
+}
+
+#[test]
+fn the_largest_status_and_refusal_fit() {
+    reads_back(&Event::Status(Box::new(status(limits::DEVICES))));
+    // Everything is wrong with this one.
+    let mut site = largest();
+    for extension in &mut site.extensions {
+        extension.mailbox = Some(types::MailboxId(1));
+        for device in &mut extension.devices {
+            device.connection_key = None;
+        }
+    }
+    let why = check(&site).unwrap_err();
+    assert!(why.len() > 1_000);
+    let event = Event::rejected(site.revision, why);
+    reads_back(&event);
+    let Event::Rejected { why, .. } = event else {
+        panic!("{event:?}");
+    };
+    assert_eq!(why.len(), limits::BROKEN_ROWS_TOLD);
+}
+
+#[test]
+fn bytes_can_come_in_any_pieces() {
+    let expected = orders();
+    let bytes: Vec<u8> = expected.iter().flat_map(|o| write(o).unwrap()).collect();
+    for size in [1, 2, 3, 4, 5, 7, 100, bytes.len()] {
+        let mut reader = Reader::<Order>::new();
+        let mut found = Vec::new();
+        for piece in bytes.chunks(size) {
+            reader.add(piece);
+            while let Some(message) = reader.next().unwrap() {
+                found.push(message.unwrap());
+            }
+        }
+        assert_eq!(found, expected, "in pieces of {size}");
+        assert!(reader.next().unwrap().is_none());
+    }
+}
+
+#[test]
+fn hostile_lengths() {
+    let is_refused = |bytes: &[u8]| matches!(read::<Order>(bytes), Err(FrameError::Length(_)));
+    assert!(is_refused(&[0, 0, 0, 0]));
+    assert!(is_refused(&[0xff; 4]));
+    assert!(is_refused(&[0x7f, 0xff, 0xff, 0xff]));
+    assert!(is_refused(b"GET / HTTP/1.1\r\n\r\n"));
+    let longest = |length: usize| u32::try_from(length).unwrap().to_be_bytes();
+    assert!(is_refused(&longest(limits::APPLY_BYTES + 1)));
+    // As long as allowed, and none of it is here yet.
+    assert!(matches!(
+        read::<Order>(&longest(limits::APPLY_BYTES)),
+        Ok(None)
+    ));
+    // The engine sends nothing as long as a site.
+    assert!(matches!(
+        read::<Event>(&longest(limits::MESSAGE_BYTES + 1)),
+        Err(FrameError::Length(_))
+    ));
+    // Less than a length, and nothing at all.
+    assert!(matches!(read::<Order>(&[0, 0, 1]), Ok(None)));
+    assert!(matches!(read::<Order>(&[]), Ok(None)));
+}
+
+#[test]
+fn a_length_is_not_believed_before_the_bytes_are_here() {
+    let mut reader = Reader::<Order>::new();
+    let length = u32::try_from(limits::APPLY_BYTES).unwrap();
+    reader.add(&length.to_be_bytes());
+    assert!(reader.next().unwrap().is_none());
+    assert!(reader.bytes.capacity() < 100);
+}
+
+#[test]
+fn only_a_site_can_be_as_long_as_one() {
+    let mut json = br#"{"Seen":{"store":"Calls","seq":7}}"#.to_vec();
+    json.resize(limits::MESSAGE_BYTES, b' ');
+    assert!(read_one::<Order>(&frame(&json)).is_ok());
+    json.push(b' ');
+    let found = read::<Order>(&frame(&json));
+    assert!(matches!(found, Err(FrameError::Length(_))), "{found:?}");
+}
+
+#[test]
+fn what_is_too_long_is_not_sent() {
+    let event = Event::Done {
+        request: RequestId(1),
+        failed: Some("x".repeat(limits::MESSAGE_BYTES).into()),
+    };
+    assert!(matches!(write(&event), Err(FrameError::Length(_))));
+    let mut site = small();
+    site.zone = "x".repeat(limits::APPLY_BYTES).into();
+    let order = Order::Apply {
+        site: Box::new(site),
+        allow: Allow::default(),
+    };
+    assert!(matches!(write(&order), Err(FrameError::Length(_))));
+}
+
+#[test]
+fn a_message_that_cannot_be_read_does_not_hide_the_next() {
+    for bad in [
+        "{}",
+        "[]",
+        "null",
+        "{",
+        "\"alive\"",
+        "\"Alive\" \"Alive\"",
+        "{\"Seen\":{\"store\":\"Calls\"}}",
+        "{\"Seen\":{\"store\":\"Calls\",\"seq\":-1}}",
+        "{\"Dial\":{\"number\":\"000\"}}",
+        "\0",
+        &"[".repeat(100_000),
+    ] {
+        let mut reader = Reader::<Order>::new();
+        reader.add(&frame(bad.as_bytes()));
+        reader.add(&write(&Order::Alive).unwrap());
+        let first = reader.next().unwrap().unwrap();
+        assert!(matches!(first, Err(Unreadable::Other { .. })), "{first:?}");
+        assert_eq!(reader.next().unwrap(), Some(Ok(Order::Alive)));
+    }
+    let not_text = read_one::<Order>(&frame(&[0xff; 9]));
+    assert!(matches!(not_text, Err(Unreadable::Other { .. })));
+}
+
+#[test]
+fn an_entry_of_a_newer_engine_is_kept() {
+    let json = r#"{"Journal":{"store":"Calls","seq":12,"at":"2026-12-24T01:00:00Z",
+        "entry":{"QueueLeft":{"after":30}}}}"#;
+    let expected = Unreadable::Entry {
+        store: Store::Calls,
+        seq: 12,
+        at: "2026-12-24T01:00:00Z".parse().unwrap(),
+        json: r#"{"QueueLeft":{"after":30}}"#.into(),
+    };
+    assert_eq!(read_one::<Event>(&frame(json.as_bytes())), Err(expected));
+}
+
+#[test]
+fn a_site_that_cannot_be_read_says_which_one_it_was() {
+    let order = |change: fn(&mut serde_json::Value)| {
+        let mut site = serde_json::from_str(SMALL).unwrap();
+        change(&mut site);
+        let allow = Allow::default();
+        let order = serde_json::json!({ "Apply": { "site": site, "allow": allow } });
+        read_one::<Order>(&frame(order.to_string().as_bytes()))
+    };
+    assert!(order(|_| ()).is_ok());
+    for change in [
+        (|site| site["queues"] = true.into()) as fn(&mut serde_json::Value),
+        |site| site["extensions"][0]["number"] = "0101".into(),
+        |site| site["extensions"][0]["devices"][0]["id"] = "anna".into(),
+        |site| site["extensions"][0]["devices"][0]["digest"] = "".into(),
+        |site| site["extensions"][0]["colour"] = "red".into(),
+        |site| site["trunks"][0]["networks"][0] = "203.0.113.0/33".into(),
+        |site| site["trunks"][0]["sign_in"]["realm"] = "x".into(),
+        |site| site["emergency"][0]["number"] = "000".into(),
+        |site| site["trunks"] = serde_json::Value::Null,
+    ] {
+        let found = order(change);
+        assert!(
+            matches!(found, Err(Unreadable::Site { revision: 7, .. })),
+            "{found:?}"
+        );
+    }
+}
+
+/// A newer side may say more, and must still be understood well enough to say that it is newer.
+#[test]
+fn a_newer_hello_is_understood() {
+    let json = r#"{"Hello":{"protocol":2,"journal":null,"calls_seen":0,"emergency_seen":0,
+        "messages_seen":5}}"#;
+    let hello = read_one::<Order>(&frame(json.as_bytes())).unwrap();
+    assert!(matches!(hello, Order::Hello { protocol: 2, .. }));
+}
+
+proptest! {
+    #[test]
+    fn any_bytes_are_survived(bytes in proptest::collection::vec(any::<u8>(), 0..200)) {
+        let mut reader = Reader::<Order>::new();
+        reader.add(&bytes);
+        while let Ok(Some(_)) = reader.next() {}
+        let _ = read::<Event>(&frame(&bytes));
+    }
+
+    #[test]
+    fn a_message_with_one_wrong_byte_is_survived(
+        which in 0..14_usize,
+        place in any::<prop::sample::Index>(),
+        value in any::<u8>(),
+    ) {
+        let mut bytes = write(&events()[which]).unwrap();
+        let place = place.index(bytes.len());
+        bytes[place] = value;
+        let mut reader = Reader::<Event>::new();
+        reader.add(&bytes);
+        while let Ok(Some(_)) = reader.next() {}
+    }
+}

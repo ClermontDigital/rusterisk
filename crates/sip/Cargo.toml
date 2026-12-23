@@ -1,0 +1,27 @@
+[package]
+name = "sip"
+description = "SIP for desk phones, trunks and the app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+faults = []
+
+[dependencies]
+hmac.workspace = true
+link.workspace = true
+md-5.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tracing.workspace = true
+types.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+types = { workspace = true, features = ["testing"] }

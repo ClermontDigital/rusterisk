@@ -1,0 +1,22 @@
+[package]
+name = "sound"
+description = "The sound of calls: SDP, RTP and what passes between two phones"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+faults = []
+
+[dependencies]
+tracing.workspace = true
+types.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+types = { workspace = true, features = ["testing"] }

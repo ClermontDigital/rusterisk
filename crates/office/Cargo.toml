@@ -1,0 +1,22 @@
+[package]
+name = "office"
+description = "A whole office in one process, in fake time. Only for tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+calls.workspace = true
+jiff.workspace = true
+link.workspace = true
+sip.workspace = true
+sound.workspace = true
+types = { workspace = true, features = ["testing"] }
+
+[dev-dependencies]
+proptest.workspace = true
