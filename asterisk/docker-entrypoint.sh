@@ -182,8 +182,9 @@ log "WebSocket will listen on $ws_bind, for these networks only: $ws_networks"
 
 # --- Public address and local networks ---
 
-# Find the address of a name. If DNS is down, use the last known address: phones
-# inside the site must not wait for it.
+# Find the address of a name. DNS may be down, for example when the router is
+# still starting after a power cut. Then use the last known address, because
+# phones inside the site are waiting.
 resolve_external() {
     for _ in 1 2 3; do
         address=$(timeout 5 getent ahostsv4 "$1" | awk 'NR == 1 { print $1 }')
@@ -192,9 +193,14 @@ resolve_external() {
             echo "$address"
             return
         fi
+        [ ! -r "$SAVED_ADDRESS" ] || address=$(awk -v name="$1" '$1 == name { print $2 }' "$SAVED_ADDRESS")
+        if [ -n "$address" ]; then
+            log "WARNING: $1 does not resolve. Using its last known address" >&2
+            echo "$address"
+            return
+        fi
         sleep 1
     done
-    [ ! -r "$SAVED_ADDRESS" ] || awk -v name="$1" '$1 == name { print $2 }' "$SAVED_ADDRESS"
 }
 
 external=${RUSTERISK_EXTERNAL_ADDRESS:-}
