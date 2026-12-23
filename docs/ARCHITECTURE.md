@@ -1,0 +1,120 @@
+# Architecture
+
+This is the contract between the parts of Fasterisk. If code and this page disagree, fix one of them in the same change.
+
+## Principles
+
+1. **Calls do not depend on the management service.** Asterisk runs from files on its own disk. If the server or its database is down, calls keep working.
+2. **Call routing is fixed; only data is generated.** The dialplan is written by hand and shipped in the image. The server never generates dialplan. User input reaches Asterisk only as typed, validated values in data files.
+3. **Asterisk's control port is equivalent to root on the phone system.** AMI listens only on the private `control` network. ARI is not built. The Docker socket is never mounted.
+4. **Everything is denied by default.** No anonymous SIP, no default passwords, no published SIP ports in the development setup.
+5. **Emergency calls come first.** When trunks arrive, emergency numbers are matched before every limit, schedule and cut-off.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `asterisk/` | Image, entrypoint and fixed configuration |
+| `server/` | Management service in Rust: API, database, generated data, AMI client |
+| `tests/` | End-to-end call tests |
+| `compose.yaml` | Development setup |
+
+The mobile app lives in a separate repository.
+
+## Containers
+
+| Service | Networks | Runs as (uid:gid) | Notes |
+|---|---|---|---|
+| `server` | `web`, `control` | 10001:10000 | API on 8080, published on `127.0.0.1` only |
+| `asterisk` | `phones`, `control` | 10002:10000 | SIP on 5060/udp, WebSocket on 8088, AMI on 5038 (control network only) |
+
+`control` is an internal network. On it, Asterisk has the alias `asterisk-control`. Asterisk's entrypoint resolves that alias and binds AMI to that address only. Setting `AMI_BIND` overrides the address, for use with host networking.
+
+Both containers run with a read-only root filesystem, all capabilities dropped, `no-new-privileges`, and tmpfs for scratch space.
+
+| Volume | `server` | `asterisk` |
+|---|---|---|
+| `server-data` | `/data` (rw) | not mounted |
+| `generated` | `/generated` (rw) | `/etc/asterisk/generated` (ro) |
+| `asterisk-lib` | not mounted | `/var/lib/asterisk` (rw) |
+| `asterisk-spool` | not mounted yet | `/var/spool/asterisk` (rw) |
+
+Both images create the `generated` directory as 10001:10000, mode 2750, so the volume gets the right owner whichever container starts first. Files in it are 0640.
+
+## Generated files
+
+The server writes each file to a temporary name in the same directory, then renames it. Asterisk's entrypoint waits until all three exist, and does not otherwise need the server.
+
+**`manager_users.conf`**: one AMI user named `fasterisk`, with a random secret created on first start.
+
+**`pjsip_devices.conf`**: three sections per device, all named after the device username.
+
+```ini
+[d3f9c2a81b7e4d60](endpoint-desk)
+type=endpoint
+auth=d3f9c2a81b7e4d60
+aors=d3f9c2a81b7e4d60
+callerid="Reception" <101>
+
+[d3f9c2a81b7e4d60](auth-base)
+type=auth
+username=d3f9c2a81b7e4d60
+realm=fasterisk
+password_digest=MD5:<hex of md5(username:realm:password)>
+
+[d3f9c2a81b7e4d60](aor-base)
+type=aor
+```
+
+The templates `endpoint-desk`, `endpoint-mobile`, `auth-base` and `aor-base` are fixed and live in `asterisk/config/pjsip.conf`. Desk phones use `endpoint-desk` and the mobile app uses `endpoint-mobile` (WebRTC).
+
+**`directory.conf`**: what the dialplan looks up with `AST_CONFIG`.
+
+```ini
+[101]
+name=Reception
+devices=PJSIP/d3f9c2a81b7e4d60&PJSIP/d0011223344556677
+```
+
+## Types
+
+| Value | Rule |
+|---|---|
+| Extension number | 2 to 6 digits, first digit 1 to 9, and not a known emergency number (106, 110, 111, 112, 117, 118, 119, 911, 933, 999) |
+| Display name | 1 to 40 characters: letters, digits, space, `.`, `'`, `-` |
+| Device username | `d` plus 16 random hex characters. Never derived from the extension |
+| SIP password | 32 random characters, shown once. Only the digest is stored |
+| Pairing code | 128 bits or more, single use, expires after 10 minutes, stored hashed |
+| Device token | 256 bits, shown once, stored hashed |
+
+## API
+
+JSON over HTTP. Errors are `{"error": {"code": "...", "message": "..."}}`. Admin routes need `Authorization: Bearer <admin token>`. The admin token is created on first start in `/data/admin-token` (mode 0600). It is a stopgap until the web GUI has proper sign-in.
+
+A route must state who may call it. A route without a rule is refused.
+
+| Route | Who | Result |
+|---|---|---|
+| `GET /healthz` | anyone | `200 {"status":"ok"}`, even when Asterisk is down |
+| `GET /api/v1/status` | admin | `{"asterisk":"connected" or "unreachable","pending_changes":bool}` |
+| `GET /api/v1/extensions` | admin | List, with devices and no secrets |
+| `POST /api/v1/extensions` | admin | Body `{"number","name"}`. `201` with one desk device: `{"number","name","device":{"username","password","realm"},"applied":bool}` |
+| `DELETE /api/v1/extensions/{number}` | admin | `204`. Removes its devices too |
+| `POST /api/v1/extensions/{number}/pairing` | admin | `201 {"code","expires_at"}` |
+| `POST /api/v1/pair` | anyone holding a code, rate limited | Body `{"code","device_name","platform":"ios" or "android"}`. `201 {"device_token","extension","name","sip":{"username","password","realm","ws_url"}}` |
+| `PUT /api/v1/device/push` | device | Body `{"provider":"apns" or "fcm","token","environment":"sandbox" or "production"}`. `204` |
+| `DELETE /api/v1/device` | device | `204`. Signs this phone out |
+| `DELETE /api/v1/devices/{username}` | admin | `204`. Revokes a lost phone |
+
+`applied` is false when the change is saved but Asterisk could not be told yet. The server keeps retrying.
+
+## Waking a mobile phone
+
+Built after the first call works. The outline, so that nothing blocks it:
+
+1. The dialplan finds that the extension has a mobile device and sends a non-blocking AMI `UserEvent` with an opaque call ID.
+2. The server sends a push containing only that call ID.
+3. The app wakes, shows the system call screen, connects and registers.
+4. The dialplan waits a limited time for the registration, rings the device, and falls back to voicemail.
+
+If the server is down, only the push is lost. Desk phones still ring.
