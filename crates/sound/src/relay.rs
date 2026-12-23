@@ -1,0 +1,283 @@
+//! All legs, their ports, and who hears whom.
+
+use std::{
+    collections::{BTreeSet, HashMap, VecDeque},
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
+
+use types::{
+    Lane, LegId, Net, Now, OfferId, Random, Sdp, SoundEvent, SoundKind, SoundOrder,
+    limits::{EMERGENCY_LEGS, LEGS},
+};
+
+use crate::leg::{Leg, Problem};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// The address that desk phones send their sound to.
+    pub office: IpAddr,
+    /// Where desk phones may be.
+    pub local: Vec<Net>,
+    /// The even ones. The port after each of them is for its reports (RTCP).
+    pub ports: Vec<u16>,
+}
+
+/// What came of one call to `Sound`. The caller empties it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Out {
+    /// The port to send from, where to, and what.
+    pub packets: Vec<(u16, SocketAddr, Vec<u8>)>,
+    pub events: Vec<SoundEvent>,
+}
+
+/// Every phone that is in a call, and the way between them.
+///
+/// Each `Open` is followed by one `Close`. Until then a leg keeps its port, even if it has failed
+/// and is not in the table any more.
+pub struct Sound {
+    settings: Settings,
+    random: Box<dyn Random>,
+    /// Behind a pointer, because each packet takes two of them out and puts them back.
+    legs: HashMap<LegId, Box<Leg>>,
+    ports: Ports,
+}
+
+impl Sound {
+    pub fn new(settings: Settings, random: Box<dyn Random>) -> Self {
+        Self {
+            ports: Ports::new(&settings.ports),
+            settings,
+            random,
+            legs: HashMap::new(),
+        }
+    }
+
+    /// `port` is ours. The packet is changed in place.
+    pub fn received(
+        &mut self,
+        now: Now,
+        port: u16,
+        from: SocketAddr,
+        packet: &mut [u8],
+        out: &mut Out,
+    ) {
+        let now = now.since_start;
+        let Some(leg) = self.ports.leg(port) else {
+            return;
+        };
+        let other = self.legs.get(&leg).and_then(|leg| leg.joined);
+        self.step(leg, other, out, |leg, other, out| {
+            if let Some(frame) = leg.take(now, from, packet)
+                && let Some(other) = other
+            {
+                out.packets.extend(other.send(now, &frame, packet));
+            }
+        });
+    }
+
+    /// Orders for a leg that is closed or has failed are ignored: the exchange may not know yet.
+    pub fn order(&mut self, now: Now, order: SoundOrder, out: &mut Out) {
+        match order {
+            SoundOrder::Open {
+                leg,
+                kind: SoundKind::Desk { signed_in_from },
+                wait: false,
+            } => self.open(now, leg, signed_in_from, out),
+            SoundOrder::MakeOffer { leg, id, like } => {
+                self.speak(leg, id, like, out, Leg::make_offer);
+            }
+            SoundOrder::MakeAnswer { leg, id, like } => {
+                self.speak(leg, id, like, out, Leg::make_answer);
+            }
+            SoundOrder::TakeOffer { leg, id, sdp } => {
+                self.listen(leg, id, &sdp, out, Leg::take_offer);
+            }
+            SoundOrder::TakeAnswer { leg, id, sdp } => {
+                self.listen(leg, id, &sdp, out, Leg::take_answer);
+            }
+            SoundOrder::Join { a, b } => self.join(a, b),
+            SoundOrder::Close { leg } => {
+                self.remove(leg);
+                self.ports.give_back(leg);
+            }
+            SoundOrder::Open { leg, .. }
+            | SoundOrder::Withdraw { leg, .. }
+            | SoundOrder::Play { leg, .. }
+            | SoundOrder::Silence { leg }
+            | SoundOrder::Apart { leg }
+            | SoundOrder::Start { leg } => self.fail(leg, "this cannot be done yet", out),
+            SoundOrder::Check { .. } => tracing::error!("legs cannot be compared yet"),
+        }
+    }
+
+    pub fn due(&mut self, _now: Now, _out: &mut Out) {}
+
+    /// When to call `due`, counted from the start.
+    pub fn next_due(&self) -> Option<Duration> {
+        None
+    }
+
+    fn open(&mut self, now: Now, id: LegId, signed_in_from: IpAddr, out: &mut Out) {
+        let most = match id.lane {
+            Lane::Emergency => EMERGENCY_LEGS,
+            Lane::Ordinary => LEGS,
+        };
+        if self.ports.legs().any(|leg| leg == id) {
+            return self.fail(id, "it is open already", out);
+        }
+        if self.ports.legs().filter(|leg| leg.lane == id.lane).count() >= most {
+            return self.fail(id, "there are too many", out);
+        }
+        let Some(port) = self.ports.take(id) else {
+            return self.fail(id, "no port is free", out);
+        };
+        let ours = (self.settings.office, port);
+        let leg = Leg::new(now.since_start, id, ours, signed_in_from, &mut *self.random);
+        self.legs.insert(id, Box::new(leg));
+    }
+
+    /// Makes an offer or an answer.
+    fn speak(
+        &mut self,
+        leg: LegId,
+        id: OfferId,
+        like: Option<LegId>,
+        out: &mut Out,
+        make: impl FnOnce(&mut Leg, OfferId, Option<&Leg>) -> Result<Sdp, Problem>,
+    ) {
+        let made = self.step(leg, like, out, |leg, like, _| {
+            make(leg, id, like.as_deref())
+        });
+        match made {
+            Some(Ok(sdp)) => out.events.push(SoundEvent::Ours { leg, id, sdp }),
+            Some(Err(problem)) => self.report(leg, id, problem, out),
+            None => {}
+        }
+    }
+
+    /// Takes an offer or an answer.
+    fn listen(
+        &mut self,
+        leg: LegId,
+        id: OfferId,
+        sdp: &Sdp,
+        out: &mut Out,
+        take: impl FnOnce(&mut Leg, OfferId, &Sdp) -> Result<(), Problem>,
+    ) {
+        let taken = self.step(leg, None, out, |leg, _, _| take(leg, id, sdp));
+        if let Some(Err(problem)) = taken {
+            self.report(leg, id, problem, out);
+        }
+    }
+
+    fn report(&mut self, leg: LegId, id: OfferId, problem: Problem, out: &mut Out) {
+        match problem {
+            Problem::Unusable(why) => out.events.push(SoundEvent::Unusable { leg, id, why }),
+            Problem::OutOfOrder => self.fail(leg, "the round does not fit", out),
+        }
+    }
+
+    fn join(&mut self, a: LegId, b: LegId) {
+        let (Some(first), Some(second)) = (self.legs.get(&a), self.legs.get(&b)) else {
+            return;
+        };
+        if a == b || (first.joined == Some(b) && second.joined == Some(a)) {
+            return;
+        }
+        for old in [first.joined, second.joined].into_iter().flatten() {
+            self.leave(old);
+        }
+        for (one, other) in [(a, b), (b, a)] {
+            if let Some(leg) = self.legs.get_mut(&one) {
+                leg.join(other);
+            }
+        }
+    }
+
+    fn leave(&mut self, id: LegId) {
+        if let Some(leg) = self.legs.get_mut(&id) {
+            leg.joined = None;
+        }
+    }
+
+    /// From here on it hears nothing and says nothing.
+    fn remove(&mut self, id: LegId) {
+        if let Some(other) = self.legs.remove(&id).and_then(|leg| leg.joined) {
+            self.leave(other);
+        }
+    }
+
+    fn fail(&mut self, leg: LegId, why: &str, out: &mut Out) {
+        tracing::error!(?leg, "the sound of a phone ends: {why}");
+        self.remove(leg);
+        out.events.push(SoundEvent::Failed { leg });
+    }
+
+    /// Takes the legs that this is about out of the table, works on them and puts them back. If the
+    /// work breaks half-way, they stay out, and no other call is touched. `None` if `id` is gone.
+    fn step<T>(
+        &mut self,
+        id: LegId,
+        other: Option<LegId>,
+        out: &mut Out,
+        work: impl FnOnce(&mut Leg, Option<&mut Leg>, &mut Out) -> T,
+    ) -> Option<T> {
+        let mut leg = self.legs.remove(&id)?;
+        let mut other = other.and_then(|other| self.legs.remove(&other));
+        let result = work(&mut leg, other.as_deref_mut(), out);
+        for leg in [Some(leg), other].into_iter().flatten() {
+            self.legs.insert(leg.id, leg);
+        }
+        Some(result)
+    }
+}
+
+/// Which ports are free, and which leg has which. A port that comes back is used again only after
+/// all others, because sound of the last call may still be on its way.
+struct Ports {
+    free: VecDeque<u16>,
+    used: HashMap<u16, LegId>,
+}
+
+impl Ports {
+    fn new(ports: &[u16]) -> Self {
+        let even = ports
+            .iter()
+            .copied()
+            .filter(|port| *port != 0 && port % 2 == 0);
+        // Each of them once.
+        let ports: BTreeSet<u16> = even.collect();
+        Self {
+            free: ports.into_iter().collect(),
+            used: HashMap::new(),
+        }
+    }
+
+    fn take(&mut self, leg: LegId) -> Option<u16> {
+        let port = self.free.pop_front()?;
+        self.used.insert(port, leg);
+        Some(port)
+    }
+
+    fn give_back(&mut self, leg: LegId) {
+        let mut used = self.used.iter();
+        let port = used.find_map(|(port, user)| (*user == leg).then_some(*port));
+        if let Some(port) = port {
+            self.used.remove(&port);
+            self.free.push_back(port);
+        }
+    }
+
+    fn leg(&self, port: u16) -> Option<LegId> {
+        self.used.get(&port).copied()
+    }
+
+    /// All that were opened and not closed yet.
+    fn legs(&self) -> impl Iterator<Item = LegId> {
+        self.used.values().copied()
+    }
+}
+
+#[cfg(test)]
+mod tests;
