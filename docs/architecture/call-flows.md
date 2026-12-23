@@ -1,5 +1,7 @@
 # Calls, step by step
 
+> This page shows the first release as it will be. The [README](../../README.md) says what works today.
+
 The usual paths through Rusterisk. [ARCHITECTURE.md](../ARCHITECTURE.md) has the exact times, limits and answers.
 
 ## One phone calls another
