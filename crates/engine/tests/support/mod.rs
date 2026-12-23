@@ -24,7 +24,7 @@ pub const LONG: Duration = Duration::from_secs(10);
 pub struct Site {
     folder: TempDir,
     pub phone_port: u16,
-    sound_ports: String,
+    pub sound_ports: String,
 }
 
 impl Site {
@@ -90,6 +90,15 @@ impl Running {
         lines
             .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect()
+    }
+
+    /// How long the processor has worked for it. Only on Linux.
+    pub fn work(&self) -> Option<Duration> {
+        let stat = fs::read_to_string(format!("/proc/{}/stat", self.child.id())).ok()?;
+        // In hundredths of a second, by itself and for it in the kernel.
+        let mut fields = stat.split(' ').skip(13);
+        let mut next = || fields.next()?.parse::<u64>().ok();
+        Some(Duration::from_millis((next()? + next()?) * 10))
     }
 
     /// Whether it ended well, and all it said.
