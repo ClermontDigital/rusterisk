@@ -3,11 +3,17 @@
 //! A route can only be added together with a rule. The guard looks the rule up again for every
 //! request and refuses a route that has none, so a route added some other way stays closed.
 
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Instant,
+};
 
 use axum::{
     Router,
-    extract::{ConnectInfo, FromRequestParts, MatchedPath, Request, State},
+    body::Bytes,
+    extract::{ConnectInfo, FromRequest, FromRequestParts, MatchedPath, Request, State},
     handler::Handler,
     http::{HeaderMap, Method, header::AUTHORIZATION, request::Parts},
     middleware::{Next, from_fn_with_state},
@@ -17,19 +23,33 @@ use axum::{
 use tokio::sync::SemaphorePermit;
 use tracing::{error, info};
 
-use super::{AppState, error::ApiError};
+use super::{AppState, cookie, error::ApiError};
 use crate::{
-    db::{Caller, Refusal, Who},
+    db::{Caller, Refusal, Session, Who},
     types::{DeviceUsername, SecretHash},
 };
+
+/// Marks a request that a page sends by itself, which does not keep a session going.
+const BACKGROUND: &str = "x-rusterisk-background";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     Anyone,
     /// Anyone, a few times a minute. The handler checks the code.
     PairingCode,
+    /// The same, with a setup code.
+    SetupCode,
+    /// Anyone who may still try. The handler checks the password.
+    SignIn,
     Admin,
+    /// An admin, if the site lets administrators play the messages of others.
+    AdminIfAllowed,
+    /// An admin who proves it again. The handler takes `Confirmed`, which checks that.
+    Confirmed,
     Device,
+    /// Anyone with the key from a link in a mail, a few times a minute. The handler takes
+    /// `LinkHash`, and checks that.
+    MailLink,
 }
 
 type Rules = HashMap<(Method, &'static str), Access>;
@@ -94,13 +114,13 @@ impl Guard {
     }
 }
 
-async fn check(State(guard): State<Guard>, mut request: Request, next: Next) -> Response {
+async fn check(State(guard): State<Guard>, request: Request, next: Next) -> Response {
     let started = Instant::now();
     let method = request.method().clone();
     let path = request.extensions().get::<MatchedPath>().cloned();
     let access = guard.rule(&method, path.as_ref());
-    let response = match admit(&guard.state, access, &mut request).await {
-        Ok(_room) => next.run(request).await,
+    let response = match admit(&guard.state, access, request).await {
+        Ok((request, _room)) => next.run(request).await,
         Err(refusal) => refusal.into_response(),
     };
     // The route as written, because the real path may hold what someone typed by mistake.
@@ -113,51 +133,171 @@ async fn check(State(guard): State<Guard>, mut request: Request, next: Next) -> 
     response
 }
 
-/// Lets a request in, or not. What it returns is held until the request is answered.
-async fn admit<'a>(
-    state: &'a AppState,
+/// Lets a request in once all of it has arrived, or not. The permit is for as long as it takes to
+/// answer.
+async fn admit(
+    state: &AppState,
     access: Option<Access>,
-    request: &mut Request,
-) -> Result<Option<SemaphorePermit<'a>>, ApiError> {
+    mut request: Request,
+) -> Result<(Request, Option<SemaphorePermit<'_>>), ApiError> {
     let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
     let ConnectInfo(peer) = peer.ok_or(ApiError::INTERNAL)?;
     let address = state.trusted_proxies.client(peer.ip(), request.headers());
-    let (who, room) = match access {
-        None => {
-            error!("refused a route that has no access rule");
-            return Err(ApiError::NO_RULE);
+    let token = bearer(request.headers());
+    let checks_people = matches!(
+        access,
+        Some(Access::SetupCode | Access::SignIn | Access::Confirmed)
+    );
+    if checks_people && state.sign_in.checks.is_none() {
+        return Err(ApiError::SIGN_IN_OFF);
+    }
+    refuse_other_sites(state, access, token.is_some(), &request)?;
+    let Some(access) = access else {
+        error!("refused a route that has no access rule");
+        return Err(ApiError::NO_RULE);
+    };
+    let room = match access {
+        Access::Anyone => return Ok((request, None)),
+        Access::PairingCode => Some(&state.pairings),
+        // They wait for a place where it matters, which is when a password is hashed.
+        Access::SetupCode | Access::SignIn => None,
+        Access::Admin | Access::AdminIfAllowed | Access::Confirmed => Some(&state.requests),
+        Access::Device => Some(&state.phones),
+        Access::MailLink => Some(&state.links),
+    };
+    let used = !request.headers().contains_key(BACKGROUND);
+    // Before anything is received, so that strangers cannot take the room of others.
+    identify(state, access, token.as_ref(), address, used, &mut request).await?;
+    // A slow sender takes no room.
+    receive_body(state, address, &mut request).await?;
+    let Some(room) = room else {
+        return Ok((request, None));
+    };
+    let room = room.acquire().await.map_err(|_| ApiError::INTERNAL)?;
+    // And again, because that can take half a minute. A session can have ended since, and many
+    // guesses can have come this far together, of which the first have failed.
+    identify(state, access, token.as_ref(), address, false, &mut request).await?;
+    Ok((request, Some(room)))
+}
+
+/// Finds out who is asking and puts that with the request, or refuses. `used` says whether this
+/// keeps a session going.
+async fn identify(
+    state: &AppState,
+    access: Access,
+    token: Option<&SecretHash>,
+    address: IpAddr,
+    used: bool,
+    request: &mut Request,
+) -> Result<(), ApiError> {
+    let mut signed_in: Option<Session> = None;
+    let who = match (access, token) {
+        (Access::PairingCode, _) => {
+            let checked = state.pair_limit.check(address, Instant::now());
+            checked.map_err(ApiError::too_many_attempts)?;
+            Who::PairingCode
         }
-        Some(Access::Anyone) => return Ok(None),
-        Some(Access::PairingCode) => {
-            state
-                .pair_limit
-                .check(address, Instant::now())
-                .map_err(ApiError::too_many_attempts)?;
-            (Who::PairingCode, &state.pairings)
-        }
-        Some(Access::Admin) => {
-            let presented = bearer(request.headers()).ok_or(ApiError::UNAUTHORIZED)?;
-            if !presented.matches(&state.admin_token) {
+        (Access::Anyone | Access::SetupCode | Access::SignIn, _) => Who::Unknown,
+        (Access::Admin | Access::AdminIfAllowed | Access::Confirmed, Some(presented)) => {
+            let right = &state.sign_in.admin_token;
+            let is_right = right.as_ref().is_some_and(|right| presented.matches(right));
+            // Asked every time, because the token ends with the first account.
+            let has_accounts = state.db.has_accounts().await?;
+            if !is_right || has_accounts {
                 state.record_refusal(Refusal::AdminSignIn, address);
-                return Err(ApiError::UNAUTHORIZED);
+                return Err(if has_accounts {
+                    ApiError::ADMIN_TOKEN_ENDED
+                } else {
+                    ApiError::UNAUTHORIZED
+                });
             }
-            (Who::Admin, &state.requests)
+            Who::AdminToken
         }
-        Some(Access::Device) => {
-            let presented = bearer(request.headers()).ok_or(ApiError::UNAUTHORIZED)?;
+        (Access::Admin | Access::AdminIfAllowed | Access::Confirmed, None) => {
+            let id = cookie::read(request.headers(), cookie::SESSION);
+            let id = id.ok_or(ApiError::UNAUTHORIZED)?;
+            let session = state.db.session(&id, used).await?;
+            let session = session.ok_or(ApiError::UNAUTHORIZED)?;
+            let who = Who::Account(session.name.clone());
+            signed_in = Some(session);
+            who
+        }
+        (Access::Device, presented) => {
+            let presented = presented.ok_or(ApiError::UNAUTHORIZED)?;
             // The database compares hashes, so timing says nothing useful about a token.
-            let device = state.db.device_with_token(&presented).await?;
+            let device = state.db.device_with_token(presented).await?;
             let Some(device) = device else {
                 state.record_refusal(Refusal::DeviceSignIn, address);
                 return Err(ApiError::UNAUTHORIZED);
             };
-            (Who::Device(device), &state.requests)
+            Who::Device(device)
+        }
+        (Access::MailLink, presented) => {
+            let checked = state.link_limit.check(address, Instant::now());
+            checked.map_err(ApiError::too_many_attempts)?;
+            let presented = presented.ok_or(ApiError::INVALID_LINK)?;
+            let key = LinkHash(presented.clone());
+            request.extensions_mut().insert(key);
+            Who::MailLink
         }
     };
-    request.extensions_mut().insert(Caller { who, address });
-    // Only after the check, so that strangers cannot keep the admin out.
-    let room = room.acquire().await.map_err(|_| ApiError::INTERNAL)?;
-    Ok(Some(room))
+    // Only now, because it is nobody else's business.
+    if access == Access::AdminIfAllowed && !state.voicemail.rules().admins_play {
+        return Err(ApiError::NOT_ALLOWED);
+    }
+    let session = signed_in.as_ref().map(|session| session.id.clone());
+    let caller = Caller {
+        who,
+        address,
+        session,
+    };
+    let extensions = request.extensions_mut();
+    extensions.insert(caller);
+    if let Some(session) = signed_in {
+        extensions.insert(session);
+    }
+    Ok(())
+}
+
+/// Waits until all of the request has arrived. Behind a proxy, nothing else keeps one client from
+/// having every connection with requests that it never finishes.
+async fn receive_body(
+    state: &AppState,
+    address: IpAddr,
+    request: &mut Request,
+) -> Result<(), ApiError> {
+    let arriving = state.arriving.one_more(address);
+    let _arriving = arriving.ok_or(ApiError::TOO_MANY_AT_ONCE)?;
+    let body = std::mem::take(request.body_mut());
+    let body = Bytes::from_request(Request::new(body), &()).await;
+    let body = body.map_err(|refused| ApiError::from_status(refused.status()))?;
+    *request.body_mut() = body.into();
+    Ok(())
+}
+
+/// A browser sends its cookies along with requests that another site makes it send. It also says
+/// which site that was. Tokens are never sent by themselves, so a request with one is exempt, and so
+/// is pairing, which uses neither. The key of a link is sent like a token.
+fn refuse_other_sites(
+    state: &AppState,
+    access: Option<Access>,
+    has_token: bool,
+    request: &Request,
+) -> Result<(), ApiError> {
+    let from_a_page = match access {
+        Some(Access::SetupCode | Access::SignIn) => true,
+        Some(Access::Admin | Access::AdminIfAllowed | Access::Confirmed) => !has_token,
+        _ => false,
+    };
+    let changes = !matches!(*request.method(), Method::GET | Method::HEAD);
+    if !(from_a_page && changes) {
+        return Ok(());
+    }
+    match &state.sign_in.site {
+        Some(site) if site.sent(request.headers()) => Ok(()),
+        Some(_) => Err(ApiError::WRONG_ORIGIN),
+        None => Err(ApiError::SIGN_IN_OFF),
+    }
 }
 
 /// Hashed straight away, so that the token itself is not passed around.
@@ -181,6 +321,17 @@ impl<S: Sync> FromRequestParts<S> for Caller {
     }
 }
 
+/// The session that the request came with. Handlers for people act on this account.
+impl<S: Sync> FromRequestParts<S> for Session {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        // Missing if the caller used the admin token, which belongs to nobody.
+        let session = parts.extensions.get::<Self>().cloned();
+        session.ok_or(ApiError::NEEDS_ACCOUNT)
+    }
+}
+
 /// The device whose token came with the request. Device handlers act on this and nothing else.
 pub struct SignedIn(pub DeviceUsername);
 
@@ -193,6 +344,20 @@ impl<S: Sync> FromRequestParts<S> for SignedIn {
             // Only if a route that needs a device was given another rule.
             _ => Err(ApiError::INTERNAL),
         }
+    }
+}
+
+/// The key of the link that the request came with. It may turn out not to be valid.
+#[derive(Clone)]
+pub struct LinkHash(pub SecretHash);
+
+impl<S: Sync> FromRequestParts<S> for LinkHash {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        // Only missing if a route for links was given another rule.
+        let key = parts.extensions.get::<Self>().cloned();
+        key.ok_or(ApiError::INTERNAL)
     }
 }
 
@@ -261,6 +426,7 @@ mod tests {
             .filter_map(|line| {
                 let mut cells = line.strip_prefix("| `")?.split(" | ");
                 let route = cells.next()?.strip_suffix('`')?;
+                let route = route.split('?').next()?;
                 let who = cells.next()?;
                 route.contains(" /").then(|| (route.into(), who.into()))
             })
@@ -272,7 +438,12 @@ mod tests {
                 let who = match access {
                     Access::Anyone => "anyone",
                     Access::PairingCode => "anyone holding a code, rate limited",
+                    Access::SetupCode => "anyone holding the setup code, rate limited",
+                    Access::SignIn => "anyone, rate limited",
+                    Access::MailLink => "anyone holding a link, rate limited",
                     Access::Admin => "admin",
+                    Access::AdminIfAllowed => "admin, if the site allows",
+                    Access::Confirmed => "admin, confirmed",
                     Access::Device => "device",
                 };
                 (format!("{method} {path}"), who.into())
@@ -290,13 +461,22 @@ mod tests {
         let router = routes().build(state);
         for ((method, path), access) in rules {
             let wrong = match access {
-                Access::Anyone | Access::PairingCode => continue,
-                Access::Admin => ["", "wrong", "device"],
+                // These have no token to be wrong. For links, see `voicemail`.
+                Access::Anyone
+                | Access::PairingCode
+                | Access::SetupCode
+                | Access::SignIn
+                | Access::MailLink => continue,
+                Access::Admin | Access::AdminIfAllowed | Access::Confirmed => {
+                    ["", "wrong", "device"]
+                }
                 Access::Device => ["", "wrong", "admin"],
             };
             let path = path
                 .replace("{number}", "101")
-                .replace("{username}", "d0011223344556677");
+                .replace("{username}", "d0011223344556677")
+                .replace("{id}", "v0011223344556677")
+                .replace("{name}", "alice");
             for token in wrong {
                 let (code, _) = status(&router, method.clone(), &path, token).await;
                 assert_eq!(code, 401, "{method} {path} with {token:?}");

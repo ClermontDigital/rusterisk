@@ -1,6 +1,10 @@
 use std::time::Instant;
 
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -8,7 +12,8 @@ use super::{
 };
 use crate::{
     db::{Caller, DbError, NewMobile, Refusal},
-    types::{DeviceName, DeviceToken, Platform, PushTarget, REALM, SecretHash},
+    types::{CallId, DeviceName, DeviceToken, Platform, PushTarget, REALM, SecretHash},
+    wake::CallState,
 };
 
 #[derive(Deserialize)]
@@ -99,8 +104,38 @@ pub async fn set_push_target(
     Body(body): Body<Push>,
 ) -> Result<StatusCode, ApiError> {
     let target = PushTarget::parse(&body.provider, &body.token, &body.environment)?;
-    state.db.set_push_target(&device, &target).await?;
-    Ok(StatusCode::NO_CONTENT)
+    state
+        .push_changes
+        .take(&device, Instant::now())
+        .map_err(ApiError::too_many_attempts)?;
+    to_the_end(async move {
+        state.db.set_push_target(&device, &target).await?;
+        state.applier.update_directory();
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct CallView {
+    state: &'static str,
+}
+
+/// The same answer for a call that never was, one that is long over, and one for someone else.
+pub async fn call_state(
+    State(state): State<AppState>,
+    SignedIn(device): SignedIn,
+    Path(call): Path<String>,
+) -> Result<Json<CallView>, ApiError> {
+    let call = CallId::parse(&call).ok_or(ApiError::CALL_NOT_FOUND)?;
+    let extension = state.db.extension_of(&device).await?;
+    let known = extension.and_then(|extension| state.calls.state(&call, &extension));
+    let state = match known.ok_or(ApiError::CALL_NOT_FOUND)? {
+        CallState::Ringing => "ringing",
+        CallState::Answered => "answered",
+        CallState::Ended => "ended",
+    };
+    Ok(Json(CallView { state }))
 }
 
 pub async fn sign_out(

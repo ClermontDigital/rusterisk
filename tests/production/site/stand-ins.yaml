@@ -1,0 +1,30 @@
+# Added to compose.production.yaml in the box. Take out what the real parts can do
+# themselves.
+services:
+  proxy:
+    volumes:
+      # The authorities that it trusts: only the one in the box.
+      - /site/authority.crt:/etc/ssl/certs/ca-certificates.crt:ro
+
+  # The server cannot use a socket for AMI yet, so this one passes it on. It runs
+  # as the same user, with the same read-only volume.
+  server:
+    environment:
+      RUSTERISK_AMI_ADDR: ${RUSTERISK_BRIDGE:-172.30.77}.4:5038
+  ami:
+    image: ${RUSTERISK_PROXY_IMAGE}
+    entrypoint: ["nginx", "-e", "stderr", "-c", "/ami.conf", "-g", "daemon off;"]
+    user: "10001:10000"
+    restart: always
+    read_only: true
+    networks:
+      web: { ipv4_address: "${RUSTERISK_BRIDGE:-172.30.77}.4" }
+    volumes:
+      - ami-socket:/sockets/ami:ro
+      - /site/ami.conf:/ami.conf:ro
+    tmpfs: ["/run/proxy:mode=1777"]
+
+  # Asterisk does not know SIP_PERMIT yet.
+  asterisk:
+    volumes:
+      - /site/pjsip.conf:/etc/asterisk/pjsip.conf:ro

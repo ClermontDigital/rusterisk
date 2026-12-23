@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+import { ApiError } from "./api.ts";
+import { clockHint, explain, waitAfter } from "./errors.ts";
+
+const explained = (code: string, retryAfter: number | null = null) =>
+  explain(new ApiError(code, "The server's own words.", 400, retryAfter));
+
+/** Errors that a person cannot cause with these pages. */
+const NOT_FOR_PEOPLE = [
+  "method_not_allowed",
+  "forbidden",
+  "invalid_code",
+  "call_not_found",
+  "too_large",
+  "no_such_part",
+  "not_json",
+  "bad_request",
+  "invalid_device_name",
+  "invalid_username",
+  "invalid_digest",
+  "invalid_platform",
+  "invalid_provider",
+  "invalid_push_token",
+  "invalid_environment",
+  "invalid_query",
+  "invalid_json",
+  "invalid_body",
+  "gui_off",
+  "admin_token_ended",
+];
+
+test("every error that the server can give to these pages has words of its own", () => {
+  const source = ["api/error.rs", "types.rs", "types/accounts.rs"]
+    .map((file) => readFileSync(new URL(`../../server/src/${file}`, import.meta.url), "utf8"))
+    .join("\n");
+  const codes = [
+    ...source.matchAll(/StatusCode::[A-Z_]+,\s*"([a-z_]+)"/g),
+    ...source.matchAll(/\bcode: "([a-z_]+)"/g),
+    ...source.matchAll(/StatusCode::[A-Z_]+ => \(\s*"([a-z_]+)",/g),
+  ].map((match) => match[1] ?? "");
+  assert.ok(codes.length > 25, `only ${codes.length} found`);
+  const missing = codes.filter(
+    (code) => !NOT_FOR_PEOPLE.includes(code) && explained(code).startsWith("The server's own"),
+  );
+  assert.deepEqual(missing, []);
+});
+
+test("an error that is newer than this page still says something", () => {
+  assert.match(explained("brand_new"), /^The server's own words\. Load the page again/);
+});
+
+test("a fault in the page is not blamed on the person", () => {
+  assert.match(explain(new TypeError("x is undefined")), /^This page has a fault/);
+});
+
+test("too many tries say how long to wait", () => {
+  assert.match(explained("too_many_attempts", 14), /Wait 14 seconds/);
+  assert.match(explained("too_many_attempts"), /Wait 60 seconds/);
+  assert.equal(waitAfter(new ApiError("too_many_attempts", "", 429, 14)), 14_000);
+  assert.equal(waitAfter(new ApiError("wrong_code", "")), 0);
+});
+
+test("a wrong clock is mentioned only when it is wrong enough to matter", () => {
+  assert.equal(clockHint(20_000), "");
+  assert.match(clockHint(-180_000), /3 minutes apart|180 seconds apart/);
+});

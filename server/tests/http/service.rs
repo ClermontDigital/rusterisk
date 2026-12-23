@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -9,7 +8,7 @@ use rusterisk_server::server::Server;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 
-use crate::support::{TestServer, exchange, mode};
+use crate::support::{TestServer, exchange, make_pipe, mode};
 
 #[tokio::test]
 async fn healthz_answers_ok_without_asterisk() {
@@ -17,6 +16,40 @@ async fn healthz_answers_ok_without_asterisk() {
     let response = test.call("GET", "/healthz", "", Value::Null).await;
     assert_eq!(response.status, 200);
     assert_eq!(response.json(), json!({"status": "ok"}));
+}
+
+/// Whatever is wrong with the push settings, desk phones need the service.
+#[tokio::test]
+async fn push_settings_do_not_keep_the_service_from_starting() {
+    let status = async |test: &TestServer| {
+        let status = test.admin("GET", "/api/v1/status", Value::Null).await;
+        status.json()["push"].clone()
+    };
+    let test = TestServer::start().await;
+    let nothing = json!({"apns": "not_configured", "fcm": "not_configured"});
+    assert_eq!(status(&test).await, nothing);
+    let test = TestServer::with(|config| {
+        config.push.apns_key_id = Some("ABC123DEFG".into());
+        config.push.fcm_key_file = Some("/does/not/exist".into());
+    })
+    .await;
+    assert_eq!(
+        status(&test).await,
+        json!({"apns": "failing", "fcm": "failing"})
+    );
+    assert!(test.create("101").await["applied"].as_bool().unwrap());
+
+    let test = TestServer::with(|config| {
+        let pipe = config.data_dir.with_file_name("pipe");
+        make_pipe(&pipe);
+        config.push.fcm_key_file = pipe.to_str().map(str::to_owned);
+    })
+    .await;
+    assert_eq!(
+        status(&test).await,
+        json!({"apns": "not_configured", "fcm": "failing"})
+    );
+    assert!(test.create("101").await["applied"].as_bool().unwrap());
 }
 
 #[tokio::test]
@@ -32,14 +65,27 @@ async fn shutdown_stops_listening_and_does_not_hang() {
 async fn files_have_the_permissions_in_the_contract() {
     let test = TestServer::start().await;
     test.create("101").await;
-    for name in ["admin-token", "ami-secret", "rusterisk.db"] {
+    for name in [
+        "admin-token",
+        "ami-secret",
+        "rusterisk.db",
+        "setup-code",
+        "totp-key",
+    ] {
         assert_eq!(mode(&test.path("data").join(name)), 0o600, "{name}");
     }
-    for name in ["manager_users.conf", "pjsip_devices.conf", "directory.conf"] {
+    for name in [
+        "manager_users.conf",
+        "pjsip_devices.conf",
+        "directory.conf",
+        "voicemail_boxes.conf",
+        "voicemail_callers.conf",
+        "voicemail_erase",
+    ] {
         assert_eq!(mode(&test.path("generated").join(name)), 0o640, "{name}");
     }
     assert_eq!(mode(&test.path("data")), 0o700);
-    assert_eq!(fs::read_dir(test.path("generated")).unwrap().count(), 3);
+    assert_eq!(fs::read_dir(test.path("generated")).unwrap().count(), 6);
 }
 
 #[tokio::test]
@@ -145,17 +191,6 @@ async fn removing_the_last_extension_is_not_a_loss() {
 }
 
 #[tokio::test]
-async fn a_damaged_token_file_stops_the_start() {
-    let mut test = TestServer::start().await;
-    test.stop().await;
-    let path = test.path("data/admin-token");
-    fs::write(&path, "").unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    let error = refused_start(&test).await;
-    assert!(error.contains("admin-token"), "{error}");
-}
-
-#[tokio::test]
 async fn every_refusal_has_the_same_shape() {
     let test = TestServer::start().await;
     let token = test.admin_token();
@@ -163,7 +198,7 @@ async fn every_refusal_has_the_same_shape() {
     let path = "/api/v1/extensions";
     let json_type = "application/json";
     for (method, path, kind, body, status, code) in [
-        ("GET", "/", json_type, "", 404, "not_found"),
+        ("GET", "/", json_type, "", 404, "gui_off"),
         ("GET", "/api/v1/nothing", json_type, "", 404, "not_found"),
         ("PATCH", path, json_type, "{}", 405, "method_not_allowed"),
         ("POST", path, json_type, "", 400, "invalid_json"),
@@ -218,6 +253,27 @@ async fn every_answer_tells_browsers_to_keep_out() {
             "content-security-policy: default-src 'none'; frame-ancestors 'none'",
         ] {
             assert!(response.head.contains(header), "{method} {path}: {header}");
+        }
+    }
+}
+
+/// A browser that was told so would refuse a site that has no encryption, for a year.
+#[tokio::test]
+async fn only_an_encrypted_site_insists_on_encryption() {
+    for (url, expected) in [
+        (Some("https://pbx.example"), true),
+        (Some("http://localhost:8080"), false),
+        (None, false),
+    ] {
+        let test = TestServer::without_asterisk(|config| {
+            config.url = url.map(|url| url.parse().unwrap());
+        })
+        .await;
+        for path in ["/", "/healthz", "/api/v1/status"] {
+            let response = test.call("GET", path, "", Value::Null).await;
+            let header = "strict-transport-security: max-age=31536000\r\n";
+            assert_eq!(response.head.contains(header), expected, "{url:?} {path}");
+            assert_eq!(response.head.contains("strict-transport"), expected);
         }
     }
 }

@@ -1,0 +1,223 @@
+// What the server can show only once must not be lost, whatever someone presses and whatever
+// happens to the page meanwhile.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { ANNA, FINE, held, NO_ANSWER, open, type Page, Refused, server, until } from "./page.ts";
+
+const NEW_PHONE = {
+  number: "102",
+  name: "Kitchen",
+  device: { username: "d2222", password: "the only password", realm: "rusterisk" },
+  applied: true,
+};
+const SCAN = { enrolment: "e1", totp_secret: "ABCDEFGH", totp_url: "otpauth://totp/x?secret=ABCD" };
+const CODES = { recovery_codes: ["first-code", "second-code"] };
+const SIGNED_OUT = new Refused(401, "unauthorized");
+
+async function addExtension(page: Page): Promise<void> {
+  await page.click("Add extension");
+  page.type("Name", "Kitchen");
+  await page.click("Add extension");
+}
+
+async function confirm(page: Page): Promise<void> {
+  await until("the form", () => page.dialog());
+  const password = page.says("Password you have now") ? "Password you have now" : "Your password";
+  page.type(password, "correct horse battery");
+  page.type("Code from your authenticator", "123456");
+}
+
+/** Everything that someone could press by mistake, or that could happen by itself. */
+async function tryToLoseIt(page: Page): Promise<void> {
+  page.escape();
+  page.dialog()?.dispatchEvent(new Event("cancel", { cancelable: true }));
+  history.back();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // The status is asked for, and the answer is that nobody is signed in any more.
+  page.comeBack();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+test("a new phone's password waits, through Cancel, Escape, Back and the end of a session", async () => {
+  const adding = held(() => NEW_PHONE);
+  let isIn = true;
+  const answers = server({
+    "GET session": () => (isIn ? ANNA : { state: "signed_out" }),
+    "GET status": () => (isIn ? FINE : SIGNED_OUT),
+    "POST extensions": adding.answer,
+  });
+  // The page that Back leads to.
+  open("/account", answers);
+  const page = open("/", answers);
+  await addExtension(page);
+  await until("it is on its way", () => page.changes.includes("POST extensions"));
+  // Closing would not stop it.
+  await page.click("Cancel");
+  page.escape();
+  assert.ok(page.has("Adding"), "the dialog is still there");
+  history.back();
+  await page.sees("People who can sign in");
+  assert.ok(!page.dialog());
+  adding.release();
+  await page.sees("the only password");
+
+  isIn = false;
+  await tryToLoseIt(page);
+  assert.ok(page.says("Name"), "the page to sign in is behind it");
+  assert.ok(page.says("You were signed out"));
+  assert.ok(page.says("the only password"));
+  await page.click("I have entered or saved them");
+  await until("it is gone", () => !page.says("the only password"));
+});
+
+test("a desk phone's password waits as well", async () => {
+  const adding = held(() => ({ device: NEW_PHONE.device, applied: false }));
+  const page = open("/extensions/101", server({ "POST extensions/101/devices": adding.answer }));
+  await page.click("Add a desk phone");
+  await page.click("Activity");
+  await page.sees("Nothing has happened yet");
+  adding.release();
+  await page.sees("the only password");
+  await tryToLoseIt(page);
+  assert.ok(page.says("the only password"));
+  // This comes first, because the rest may be below the edge of a small screen.
+  const text = page.dialog()?.textContent ?? "";
+  const warning = text.indexOf("This phone cannot sign in for now");
+  assert.ok(warning > 0 && warning < text.indexOf("Username"));
+});
+
+test("an invitation waits", async () => {
+  const making = held(() => ({ setup_code: "the-setup-code", expires_at: "2026-02-01T09:30:00Z" }));
+  const page = open("/account", server({ "POST accounts": making.answer }));
+  await page.click("Invite another person");
+  await confirm(page);
+  await page.click("Make a setup code");
+  await until("it is on its way", () => page.changes.length > 0);
+  await page.click("Cancel");
+  assert.ok(page.dialog());
+  making.release();
+  await page.sees("the-setup-code");
+  await tryToLoseIt(page);
+  assert.ok(page.says("the-setup-code"));
+});
+
+test("new recovery codes wait, and are closed only after they were saved", async () => {
+  const finishing = held(() => CODES);
+  const page = open(
+    "/account",
+    server({
+      "POST account/authenticator/start": () => SCAN,
+      "POST account/authenticator/finish": finishing.answer,
+    }),
+  );
+  await page.click("Replace authenticator");
+  await confirm(page);
+  await page.click("Continue");
+  await page.sees("Scan this with an authenticator app");
+  page.type("Code from your authenticator", "654321");
+  await page.click("Continue");
+  await until("it is on its way", () => page.changes.length === 2);
+  await page.click("Cancel");
+  page.escape();
+  finishing.release();
+  await page.sees("first-code");
+  await tryToLoseIt(page);
+  await page.click("Finish");
+  await page.sees("Save the codes first");
+  page.field("I have saved these codes").click();
+  await page.click("Finish");
+  await until("they are gone", () => !page.says("first-code"));
+});
+
+async function setUp(page: Page): Promise<void> {
+  await page.sees("Setup code");
+  page.type("Setup code", "abc");
+  page.type("Choose a name", "Anna");
+  page.type("Choose a password", "correct horse battery");
+  await page.click("Continue");
+  await page.sees("Scan this with an authenticator app");
+  page.type("Code from your authenticator", "654321");
+  await page.click("Continue");
+}
+
+test("the recovery codes of a new account wait", async () => {
+  let state: object = { state: "signed_out" };
+  const answers = server({
+    "GET session": () => state,
+    "POST setup/start": () => SCAN,
+    "POST setup/finish": () => {
+      state = ANNA;
+      return CODES;
+    },
+  });
+  // The page that Back leads to.
+  open("/", answers);
+  const page = open("/setup", answers);
+  await setUp(page);
+  await page.sees("first-code");
+  await tryToLoseIt(page);
+  assert.ok(page.says("first-code"));
+  page.field("I have saved these codes").click();
+  await page.click("Finish");
+  await until("the list", () => page.says("Reception") && !page.dialog());
+});
+
+test("someone whose recovery codes were lost on the way learns how to get new ones", async () => {
+  for (const before of ["setup", "signed_out"]) {
+    let tries = 0;
+    let state = before;
+    const page = open(
+      "/setup",
+      server({
+        "GET session": () => ({ state }),
+        "POST setup/start": () => SCAN,
+        "POST setup/finish": () => {
+          tries += 1;
+          state = "signed_out";
+          return tries === 1 ? NO_ANSWER : new Refused(403, "enrolment_ended");
+        },
+      }),
+    );
+    await setUp(page);
+    await page.sees("this page cannot tell whether that worked");
+    await page.click("Continue");
+    await page.sees("choose Replace authenticator on the page Account");
+    assert.ok(page.has("Sign in"), before);
+    page.close();
+  }
+
+  const replacing = open(
+    "/account",
+    server({
+      "POST account/authenticator/start": () => SCAN,
+      "POST account/authenticator/finish": () =>
+        replacing.changes.length === 2 ? NO_ANSWER : new Refused(403, "enrolment_ended"),
+    }),
+  );
+  await replacing.click("Replace authenticator");
+  await confirm(replacing);
+  await replacing.click("Continue");
+  await replacing.sees("Scan this with an authenticator app");
+  replacing.type("Code from your authenticator", "654321");
+  await replacing.click("Continue");
+  await replacing.sees("this page cannot tell whether that worked");
+  await replacing.click("Continue");
+  await replacing.sees("nobody has seen the new recovery codes, so do this once more");
+});
+
+test("a lost answer says what to do about the password that nobody saw", async () => {
+  const page = open("/", server({ "POST extensions": () => NO_ANSWER }));
+  await addExtension(page);
+  await page.sees("remove that phone and add a desk phone");
+  await page.click("Cancel");
+  await until("the dialog is closed", () => !page.dialog());
+});
+
+test("the end of a session is not taken for a lost answer", async () => {
+  const page = open("/", server({ "POST extensions": () => SIGNED_OUT }));
+  await addExtension(page);
+  await page.sees("You were signed out");
+  assert.ok(!page.dialog());
+});

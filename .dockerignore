@@ -1,0 +1,16 @@
+# For server/Dockerfile, which is built from here. The other images have their own folders.
+# Nothing is sent to the build unless it is named, so no secret or local file can end up in it.
+*
+!server/Cargo.toml
+!server/Cargo.lock
+!server/build.rs
+!server/migrations
+!server/src
+!web/package.json
+!web/package-lock.json
+!web/tsconfig.json
+!web/vite.config.ts
+!web/index.html
+!web/fonts
+!web/public
+!web/src

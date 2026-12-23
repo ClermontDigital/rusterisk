@@ -1,0 +1,679 @@
+//! More than one account, and changing or losing what they sign in with.
+
+use std::{
+    io::Write,
+    process::{Command, Output, Stdio},
+};
+
+use serde_json::{Value, json};
+
+use crate::{
+    people::{
+        Authenticator, Browser, PASSWORD, Person, SITE, change, let_pass, sign_in, site,
+        wait_for_the_next_code,
+    },
+    support::{TestServer, mode},
+};
+
+async fn names(test: &TestServer, person: &mut Person) -> Vec<String> {
+    let list = person
+        .call(test, "GET", "/api/v1/accounts", Value::Null)
+        .await;
+    assert_eq!(list.status, 200, "{list:?}");
+    let list = list.json();
+    let list = list.as_array().unwrap().iter();
+    list.map(|account| {
+        assert_eq!(account.as_object().unwrap().len(), 3);
+        assert!(account["created_at"].is_string() && account["last_sign_in_at"].is_string());
+        account["name"].as_str().unwrap().to_owned()
+    })
+    .collect()
+}
+
+async fn start(test: &TestServer, code: &str, name: &str) -> String {
+    let body = json!({"code": code, "name": name, "password": PASSWORD});
+    let mut browser = Browser::default();
+    let started = browser
+        .call(test, "POST", "/api/v1/setup/start", body)
+        .await;
+    match started.status {
+        200 => "started".into(),
+        _ => started.error(),
+    }
+}
+
+#[tokio::test]
+async fn a_setup_code_makes_one_more_account_within_24_hours() {
+    let test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    let code = alice.offer(&test).await;
+    assert_eq!(start(&test, &code, "alice").await, "account_exists");
+    let mut bob = Person::join(&test, "bob", &code).await;
+    assert_eq!(names(&test, &mut bob).await, ["alice", "bob"]);
+    assert_eq!(start(&test, &code, "carol").await, "invalid_setup_code");
+
+    let code = alice.offer(&test).await;
+    for (seconds, expected) in [(86_390, "started"), (10, "invalid_setup_code")] {
+        let sql = format!("UPDATE setup_codes SET expires_at = expires_at - {seconds}");
+        change(&test, &sql).await;
+        assert_eq!(start(&test, &code, "carol").await, expected);
+    }
+}
+
+#[tokio::test]
+async fn deleting_an_account_ends_its_sessions_and_its_setup_codes() {
+    let test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    let mut bob = Person::join(&test, "bob", &alice.offer(&test).await).await;
+    let from_bob = bob.offer(&test).await;
+    assert_eq!(start(&test, &from_bob, "carol").await, "started");
+    let delete = async |person: &mut Person, name: &str| {
+        let body = json!({"confirm": person.confirm()});
+        let path = format!("/api/v1/accounts/{name}");
+        let deleted = person.call(&test, "DELETE", &path, body).await;
+        wait_for_the_next_code(&test).await;
+        match deleted.status {
+            204 => "deleted".into(),
+            _ => deleted.error(),
+        }
+    };
+    assert_eq!(delete(&mut alice, "carol").await, "not_found");
+    assert_eq!(delete(&mut alice, "bob").await, "deleted");
+    assert!(!bob.browser.is_in(&test).await);
+    let refused = sign_in(&test, &mut Browser::default(), bob.credentials()).await;
+    assert_eq!(refused.error(), "sign_in_failed");
+    assert_eq!(start(&test, &from_bob, "carol").await, "invalid_setup_code");
+    assert_eq!(delete(&mut alice, "alice").await, "last_account");
+    assert!(alice.browser.is_in(&test).await);
+}
+
+#[tokio::test]
+async fn a_new_password_ends_the_other_sessions() {
+    let test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    let mut elsewhere = Browser::default();
+    let there = sign_in(&test, &mut elsewhere, alice.credentials()).await;
+    assert_eq!(there.status, 204);
+    wait_for_the_next_code(&test).await;
+    let new = "another good one";
+    let body = json!({"new_password": new, "confirm": alice.confirm()});
+    let changed = alice
+        .call(&test, "PUT", "/api/v1/account/password", body)
+        .await;
+    assert_eq!(changed.status, 204);
+    assert!(alice.browser.is_in(&test).await);
+    assert!(!elsewhere.is_in(&test).await);
+
+    wait_for_the_next_code(&test).await;
+    let old = sign_in(&test, &mut elsewhere, alice.credentials()).await;
+    assert_eq!(old.error(), "sign_in_failed");
+    let mut credentials = alice.credentials();
+    credentials["password"] = json!(new);
+    assert_eq!(
+        sign_in(&test, &mut elsewhere, credentials).await.status,
+        204
+    );
+}
+
+#[tokio::test]
+async fn replacing_the_authenticator() {
+    let test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    let mut elsewhere = Browser::default();
+    let there = sign_in(&test, &mut elsewhere, alice.credentials()).await;
+    assert_eq!(there.status, 204);
+    wait_for_the_next_code(&test).await;
+    // The authenticator is lost, so a recovery code confirms it.
+    let lost = json!({"password": PASSWORD, "recovery_code": alice.recovery_codes[0]});
+    let path = "/api/v1/account/authenticator";
+    let start = format!("{path}/start");
+    let started = alice
+        .call(&test, "POST", &start, json!({"confirm": lost}))
+        .await;
+    assert_eq!(started.status, 200, "{started:?}");
+    let started = started.json();
+    let new = Authenticator::from(&started);
+    let finish = format!("{path}/finish");
+    let body = |code: String| json!({"enrolment": started["enrolment"], "totp": code});
+
+    // Until it has worked, the old one stays.
+    let wrong = alice
+        .call(&test, "POST", &finish, body("000000".into()))
+        .await;
+    assert_eq!(wrong.error(), "wrong_code");
+    let old = sign_in(&test, &mut Browser::default(), alice.credentials()).await;
+    assert_eq!(old.status, 204);
+    // It belongs to the session that started it, and is no use for setting up an account.
+    let theirs = elsewhere
+        .call(&test, "POST", &finish, body(new.code()))
+        .await;
+    assert_eq!(theirs.error(), "enrolment_ended");
+    let setup = "/api/v1/setup/finish";
+    let other = elsewhere.call(&test, "POST", setup, body(new.code())).await;
+    assert_eq!(other.error(), "enrolment_ended");
+
+    let done = alice.call(&test, "POST", &finish, body(new.code())).await;
+    assert_eq!(done.status, 200, "{done:?}");
+    let codes: Vec<String> = serde_json::from_value(done.json()["recovery_codes"].clone()).unwrap();
+    assert_eq!(codes.len(), 10);
+    assert!(alice.browser.is_in(&test).await);
+    assert!(!elsewhere.is_in(&test).await);
+    // The code that proved it has been used.
+    let mut with_new = alice.credentials();
+    with_new["totp"] = json!(new.code());
+    let again = sign_in(&test, &mut alice.browser, with_new.clone()).await;
+    assert_eq!(again.error(), "sign_in_failed");
+    wait_for_the_next_code(&test).await;
+    let old = alice.sign_in(&test).await;
+    assert_eq!(old.error(), "sign_in_failed");
+    with_new["totp"] = json!(new.code());
+    assert_eq!(
+        sign_in(&test, &mut alice.browser, with_new).await.status,
+        204
+    );
+    let recover =
+        |code: &str| json!({"name": "alice", "password": PASSWORD, "recovery_code": code});
+    let old_code = recover(&alice.recovery_codes[1]);
+    let old = sign_in(&test, &mut alice.browser, old_code).await;
+    assert_eq!(old.error(), "sign_in_failed");
+    let new_code = sign_in(&test, &mut alice.browser, recover(&codes[0])).await;
+    assert_eq!(new_code.status, 204);
+}
+
+// Stored secrets
+
+#[tokio::test]
+async fn a_copy_of_the_database_does_not_reveal_authenticators() {
+    let mut test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    let mut bob = Person::join(&test, "bob", &alice.offer(&test).await).await;
+    assert_eq!(mode(&test.path("data/totp-key")), 0o600);
+    // A secret that is moved to another account does not work there.
+    let stolen = "UPDATE accounts SET totp_secret = \
+                  (SELECT totp_secret FROM accounts WHERE name = 'bob') WHERE name = 'alice'";
+    let sql = "CREATE TABLE kept AS SELECT id, totp_secret FROM accounts";
+    let mut db = crate::people::database(&test).await;
+    sqlx::query(sql).execute(&mut db).await.unwrap();
+    change(&test, stolen).await;
+    let mut body = bob.credentials();
+    body["name"] = json!("alice");
+    let moved = sign_in(&test, &mut Browser::default(), body).await;
+    assert_eq!(moved.error(), "sign_in_failed");
+    let back = "UPDATE accounts SET totp_secret = \
+                (SELECT totp_secret FROM kept WHERE kept.id = accounts.id)";
+    change(&test, back).await;
+
+    // Without the key, only recovery codes are left.
+    test.stop().await;
+    let key = test.read("data/totp-key");
+    std::fs::remove_file(test.path("data/totp-key")).unwrap();
+    test.start_again().await;
+    let refused = alice.sign_in(&test).await;
+    assert_eq!(refused.error(), "sign_in_failed");
+    let code = &alice.recovery_codes[0];
+    let body = json!({"name": "alice", "password": PASSWORD, "recovery_code": code});
+    assert_eq!(sign_in(&test, &mut alice.browser, body).await.status, 204);
+
+    test.stop().await;
+    std::fs::write(test.path("data/totp-key"), key).unwrap();
+    test.start_again().await;
+    assert_eq!(bob.sign_in(&test).await.status, 204);
+}
+
+// The command on the machine itself
+
+fn run(test: &TestServer, arguments: &[&str]) -> Output {
+    run_at(test, SITE, arguments)
+}
+
+fn run_at(test: &TestServer, url: &str, arguments: &[&str]) -> Output {
+    command(test, url, arguments).output().unwrap()
+}
+
+fn command(test: &TestServer, url: &str, arguments: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rusterisk-server"));
+    command
+        .args(arguments)
+        .env_clear()
+        .env("RUSTERISK_DATA_DIR", test.path("data"))
+        .env("RUSTERISK_LISTEN", test.config.listen.to_string())
+        .env("RUSTERISK_URL", url);
+    command
+}
+
+/// With someone at the keyboard. Returns whether it worked, what it printed, and what it asked or
+/// complained about.
+fn reset_and_answer(test: &TestServer, name: &str, answer: &str) -> (bool, String, String) {
+    let mut program = command(test, SITE, &["reset-account", name])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // If it asks nothing, it may have ended already.
+    let _ = program.stdin.take().unwrap().write_all(answer.as_bytes());
+    let output = program.wait_with_output().unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (
+        output.status.success(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+fn reset(test: &TestServer, name: &str) -> String {
+    let output = run(test, &["reset-account", name]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains(&format!("{SITE}/setup")) && text.contains(name),
+        "{text}"
+    );
+    let code = text.lines().find_map(|line| line.strip_prefix("    "));
+    code.unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn reset_account_keeps_the_name_and_takes_everything_else() {
+    let test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    let mut bob = Person::join(&test, "bob", &alice.offer(&test).await).await;
+    let from_alice = alice.offer(&test).await;
+    let first = reset(&test, "alice");
+
+    // The service is running, and notices at once.
+    assert!(!alice.browser.is_in(&test).await);
+    assert_eq!(alice.browser.state(&test).await, "signed_out");
+    let refused = sign_in(&test, &mut Browser::default(), alice.credentials()).await;
+    assert_eq!(refused.error(), "sign_in_failed");
+    let recovery = &alice.recovery_codes[0];
+    let body = json!({"name": "alice", "password": PASSWORD, "recovery_code": recovery});
+    let refused = sign_in(&test, &mut Browser::default(), body).await;
+    assert_eq!(refused.error(), "sign_in_failed");
+    // A right attempt from this address, so that the wrong ones above no longer slow it down.
+    let there = sign_in(&test, &mut Browser::default(), bob.credentials()).await;
+    assert_eq!(there.status, 204);
+    wait_for_the_next_code(&test).await;
+    assert_eq!(
+        start(&test, &from_alice, "carol").await,
+        "invalid_setup_code"
+    );
+    assert!(bob.browser.is_in(&test).await);
+    assert_eq!(names(&test, &mut bob).await, ["alice", "bob"]);
+
+    // The one who is left cannot leave too.
+    let body = json!({"confirm": bob.confirm()});
+    let last = bob
+        .call(&test, "DELETE", "/api/v1/accounts/bob", body)
+        .await;
+    assert_eq!(last.error(), "last_account");
+
+    // It can be repeated, and then only the last code works, for this name only.
+    let second = reset(&test, "alice");
+    assert_eq!(start(&test, &first, "alice").await, "invalid_setup_code");
+    assert_eq!(start(&test, &second, "carol").await, "other_account");
+    assert_eq!(start(&test, &second, "bob").await, "other_account");
+    let mut alice = Person::join(&test, "alice", &second).await;
+    assert_eq!(names(&test, &mut alice).await, ["alice", "bob"]);
+    assert_eq!(start(&test, &second, "alice").await, "invalid_setup_code");
+}
+
+/// The command and the service both write to the database, and each has to wait for the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reset_account_works_while_the_service_is_writing() {
+    let test = std::sync::Arc::new(site().await);
+    let mut alice = Person::first(&test, "alice").await;
+    let mut bob = Person::join(&test, "bob", &alice.offer(&test).await).await;
+    let writing = tokio::spawn({
+        let test = test.clone();
+        async move {
+            let mut count = 0;
+            while alice.browser.is_in(&test).await || count < 20 {
+                count += 1;
+                let new = json!({"number": (200 + count).to_string(), "name": "Desk"});
+                let made = bob.call(&test, "POST", "/api/v1/extensions", new).await;
+                assert_eq!(made.status, 201, "{made:?}");
+            }
+            let list = bob.call(&test, "GET", "/api/v1/extensions", Value::Null);
+            assert_eq!(list.await.json().as_array().unwrap().len(), count);
+        }
+    });
+    for _ in 0..5 {
+        reset(&test, "alice");
+    }
+    writing.await.unwrap();
+}
+
+/// Even the only account. There is always one, so the admin token stays off.
+#[tokio::test]
+async fn reset_account_does_not_bring_the_admin_token_back() {
+    let mut test = site().await;
+    let token = test.admin_token();
+    Person::first(&test, "alice").await;
+    reset(&test, "alice");
+    test.stop().await;
+    test.start_again().await;
+    assert!(!test.path("data/admin-token").exists());
+    let refused = test.call("GET", "/api/v1/status", &token, Value::Null);
+    assert_eq!(refused.await.status, 401);
+    assert_eq!(Browser::default().state(&test).await, "signed_out");
+}
+
+#[tokio::test]
+async fn reset_account_explains_what_is_wrong() {
+    let mut test = site().await;
+    let explain = |test: &TestServer, name: &str| {
+        let output = run(test, &["reset-account", name]);
+        assert!(!output.status.success() && output.stdout.is_empty());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    assert!(explain(&test, "alice").contains("setup-code"));
+    let mut alice = Person::first(&test, "alice").await;
+    assert!(explain(&test, "Bob").contains("The accounts are: alice"));
+    assert!(alice.browser.is_in(&test).await);
+    assert!(!run(&test, &["reset-account"]).status.success());
+    // An empty database would later look as if someone had removed all phones.
+    test.stop().await;
+    let database = test.path("data/rusterisk.db");
+    std::fs::remove_file(&database).unwrap();
+    assert!(explain(&test, "alice").contains("no database"));
+    assert!(!database.exists());
+}
+
+/// Only someone at the server gets back in, and only by saying so. Otherwise, whoever can damage an
+/// account could make a new first one.
+///
+/// The service may still be writing down a refusal while this test waits for the command, so it
+/// needs a thread of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn when_the_only_account_is_damaged_someone_at_the_server_can_start_afresh() {
+    for (damage, shown) in [
+        ("UPDATE accounts SET name = 'Not A Name'", "Not A Name"),
+        // A terminal would obey these: escape, new lines, a one-character escape sequence, delete,
+        // and one that turns the direction of the text around.
+        (
+            "UPDATE accounts SET name = CAST(x'1b0d0ac29b7fe280aeff' AS TEXT)",
+            "\"\\u{1b}\\r\\n\\u{9b}\\u{7f}\\u{202e}",
+        ),
+        (
+            // Nothing may refer to an account that does not exist, or the server does not start.
+            "DELETE FROM recovery_codes; DELETE FROM sessions; DELETE FROM known_browsers; \
+             UPDATE accounts SET id = CAST(x'ff' AS TEXT)",
+            "alice",
+        ),
+    ] {
+        let mut test = site().await;
+        let token = test.admin_token();
+        test.create("101").await;
+        let mut alice = Person::first(&test, "alice").await;
+        change(&test, damage).await;
+        let is_shut = async |test: &TestServer| {
+            assert_eq!(Browser::default().state(test).await, "signed_out");
+            let refused = test.call("GET", "/api/v1/status", &token, Value::Null);
+            assert_eq!(refused.await.status, 401);
+            assert!(!test.path("data/setup-code").exists());
+            assert!(!test.path("data/admin-token").exists());
+        };
+        for answer in ["", "\n", "y\n", "YES\n", "no\nyes\n"] {
+            let (worked, said, asked) = reset_and_answer(&test, "alice", answer);
+            assert!(!worked && said.is_empty(), "{answer:?}: {said}");
+            assert!(asked.contains(shown), "{asked}");
+            assert!(asked.contains("nothing was changed"), "{asked}");
+            let obeyed = |c: char| c != '\n' && c.is_control() || c == '\u{202e}';
+            assert!(!asked.contains(obeyed), "{asked:?}");
+        }
+        is_shut(&test).await;
+        test.stop().await;
+        test.start_again().await;
+        is_shut(&test).await;
+        assert_ne!(alice.sign_in(&test).await.status, 204);
+
+        let (worked, said, asked) = reset_and_answer(&test, "alice", "yes\n");
+        assert!(worked, "{asked}");
+        assert!(said.contains("start the server again"), "{said}");
+        let code = test.path("data/setup-code");
+        assert!(said.contains(code.to_str().unwrap()), "{said}");
+        // The one that is running offers nothing.
+        assert!(!code.exists());
+        test.stop().await;
+        test.start_again().await;
+        // Even the same name is free again, and the phones are still there.
+        let mut alice = Person::first(&test, "alice").await;
+        let list = alice.call(&test, "GET", "/api/v1/extensions", Value::Null);
+        assert_eq!(list.await.json()[0]["number"], "101");
+        let record = alice.call(&test, "GET", "/api/v1/audit", Value::Null);
+        let record = record.await.json();
+        let mut entries = record["entries"].as_array().unwrap().iter();
+        let removed = entries.find(|entry| entry["action"] == "delete_account");
+        let removed = removed.unwrap();
+        assert_eq!(removed["who"]["kind"], "command");
+        let account = removed["account"].as_str().unwrap();
+        assert!(account.contains(shown.trim_start_matches('"')), "{account}");
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_account_is_kept_while_there_is_another_one() {
+    let test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    let mut bob = Person::join(&test, "bob", &alice.offer(&test).await).await;
+    change(
+        &test,
+        "UPDATE accounts SET name = 'Not A Name' WHERE name = 'bob'",
+    )
+    .await;
+    let (worked, _, asked) = reset_and_answer(&test, "bob", "yes\n");
+    assert!(!worked);
+    assert!(asked.contains("The accounts are: alice"), "{asked}");
+    assert!(!asked.contains("yes"), "{asked}");
+    // So it can still be repaired.
+    change(
+        &test,
+        "UPDATE accounts SET name = 'bob' WHERE name = 'Not A Name'",
+    )
+    .await;
+    assert_eq!(bob.sign_in(&test).await.status, 204);
+}
+
+/// One that nobody can sign in to does not count.
+#[tokio::test]
+async fn the_last_account_that_works_cannot_be_deleted() {
+    let no_codes = "DELETE FROM recovery_codes \
+                    WHERE account_id = (SELECT id FROM accounts WHERE name = 'bob')";
+    let no_authenticator = "UPDATE accounts SET totp_secret = x'00' WHERE name = 'bob'";
+    let no_password = "UPDATE accounts SET password_hash = 'x' WHERE name = 'bob'";
+    let no_name = "UPDATE accounts SET name = 'Not A Name' WHERE name = 'bob'";
+    for (damage, may_leave) in [
+        (vec![no_name], false),
+        (vec![no_password], false),
+        (vec![no_codes, no_authenticator], false),
+        // Each of these leaves another way in.
+        (vec![no_codes], true),
+        (vec![no_authenticator], true),
+    ] {
+        let test = site().await;
+        let mut alice = Person::first(&test, "alice").await;
+        Person::join(&test, "bob", &alice.offer(&test).await).await;
+        for sql in &damage {
+            change(&test, sql).await;
+        }
+        let body = json!({"confirm": alice.confirm()});
+        let path = "/api/v1/accounts/alice";
+        let left = alice.call(&test, "DELETE", path, body).await;
+        if may_leave {
+            assert_eq!(left.status, 204, "{damage:?}: {left:?}");
+        } else {
+            assert_eq!(left.error(), "last_account", "{damage:?}");
+        }
+        assert_eq!(alice.browser.is_in(&test).await, !may_leave);
+    }
+}
+
+/// Someone may need them in order to repair just that. The service answers one of them while this
+/// test waits, so it needs a thread of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_commands_work_with_a_bad_site_address() {
+    let mut test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    test.config.listen = test.addr();
+    for bad in [
+        "not an address",
+        "http://pbx.example",
+        "https://pbx.example/phones",
+    ] {
+        let healthy = run_at(&test, bad, &["healthcheck"]);
+        assert!(healthy.status.success(), "{bad}: {healthy:?}");
+    }
+    let output = run_at(&test, "http://pbx.example", &["reset-account", "alice"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("give RUSTERISK_URL a valid address"),
+        "{text}"
+    );
+    assert!(!alice.browser.is_in(&test).await);
+    // It says no when it should.
+    test.stop().await;
+    assert!(!run_at(&test, SITE, &["healthcheck"]).status.success());
+}
+
+// The record
+
+#[tokio::test]
+async fn the_record_says_who_changed_what() {
+    let test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    let mut bob = Person::join(&test, "bob", &alice.offer(&test).await).await;
+    let new = json!({"number": "101", "name": "Reception"});
+    let created = bob.call(&test, "POST", "/api/v1/extensions", new).await;
+    let desk = created.json()["device"]["username"].clone();
+    let body = json!({"new_password": "another good one", "confirm": bob.confirm()});
+    bob.call(&test, "PUT", "/api/v1/account/password", body)
+        .await;
+    reset(&test, "bob");
+    let body = json!({"confirm": alice.confirm()});
+    alice
+        .call(&test, "DELETE", "/api/v1/accounts/bob", body)
+        .await;
+    let code = &alice.recovery_codes[0];
+    let body = json!({"name": "alice", "password": PASSWORD, "recovery_code": code});
+    sign_in(&test, &mut alice.browser, body).await;
+    // The authenticator may be in other hands here too.
+    let code = &alice.recovery_codes[1];
+    let body = json!({"confirm": {"password": PASSWORD, "recovery_code": code}});
+    let offered = alice.call(&test, "POST", "/api/v1/accounts", body).await;
+    assert_eq!(offered.status, 201);
+
+    let page = async |alice: &mut Person, query: &str| {
+        let path = format!("/api/v1/audit{query}");
+        alice.call(&test, "GET", &path, Value::Null).await
+    };
+    let all = page(&mut alice, "").await.json();
+    assert_eq!(all["more"], false);
+    let entries = all["entries"].as_array().unwrap();
+    let shown: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            assert_eq!(e.as_object().unwrap().len(), 10);
+            assert!(e["at"].as_str().unwrap().ends_with('Z'));
+            let is_local = e["who"]["kind"] == "command";
+            assert_eq!(e["address"].is_null(), is_local);
+            json!([
+                e["who"]["kind"],
+                e["who"]["name"],
+                e["action"],
+                e["account"],
+                e["extension"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            json!(["account", "alice", "offer_account", null, null]),
+            json!(["account", "alice", "use_recovery_code", "alice", null]),
+            json!(["account", "alice", "sign_in", "alice", null]),
+            json!(["account", "alice", "use_recovery_code", "alice", null]),
+            json!(["account", "alice", "delete_account", "bob", null]),
+            json!(["command", null, "reset_account", "bob", null]),
+            json!(["account", "bob", "change_password", "bob", null]),
+            json!(["account", "bob", "create_extension", null, "101"]),
+            json!(["account", "bob", "create_account", "bob", null]),
+            json!(["account", "alice", "offer_account", null, null]),
+            json!(["account", "alice", "create_account", "alice", null]),
+        ]
+    );
+    assert_eq!(entries[7]["device"], desk);
+
+    // Page by page, nothing is missing and nothing comes twice.
+    let mut pages = Vec::new();
+    let mut before = String::new();
+    loop {
+        let part = page(&mut alice, &format!("?limit=3{before}")).await.json();
+        let part_entries = part["entries"].as_array().unwrap().clone();
+        before = format!("&before={}", part_entries.last().unwrap()["id"]);
+        pages.push(part_entries.len());
+        assert_eq!(
+            &entries[pages.iter().sum::<usize>() - part_entries.len()..][..part_entries.len()],
+            part_entries
+        );
+        if part["more"] == false {
+            break;
+        }
+    }
+    assert_eq!(pages, [3, 3, 3, 2]);
+    for bad in [
+        "?limit=0",
+        "?limit=101",
+        "?limit=x",
+        "?before=x",
+        "?limit=-1",
+    ] {
+        let refused = page(&mut alice, bad).await;
+        assert_eq!(
+            (refused.status, refused.error()),
+            (400, "invalid_query".into())
+        );
+    }
+}
+
+/// An account can be called like something else in the record, and is still told apart.
+#[tokio::test]
+async fn names_in_the_record_are_not_mistaken() {
+    let test = site().await;
+    let mut admin = Person::first(&test, "unknown").await;
+    let guess = json!({"name": "unknown", "password": "wrong password", "totp": "000000"});
+    sign_in(&test, &mut Browser::default(), guess).await;
+    let mut entries = Vec::new();
+    // A refusal is written down after the answer.
+    while entries.len() < 2 {
+        let audit = admin.call(&test, "GET", "/api/v1/audit", Value::Null).await;
+        entries = audit.json()["entries"].as_array().unwrap().clone();
+    }
+    assert_eq!(entries[0]["who"], json!({"kind": "unknown", "name": null}));
+    assert_eq!(entries[0]["refused"], true);
+    assert_eq!(
+        entries[1]["who"],
+        json!({"kind": "account", "name": "unknown"})
+    );
+    assert_eq!(entries[1]["refused"], false);
+}
+
+/// What is kept for a session that has ended is not kept for ever.
+#[tokio::test]
+async fn ended_sessions_are_cleared_away() {
+    let test = site().await;
+    let alice = Person::first(&test, "alice").await;
+    let_pass(&test, 31 * 60).await;
+    assert_eq!(
+        sign_in(&test, &mut Browser::default(), alice.credentials())
+            .await
+            .status,
+        204
+    );
+    let sessions = sqlx::query("SELECT 1 FROM sessions");
+    let sessions = sessions
+        .fetch_all(&mut crate::people::database(&test).await)
+        .await;
+    assert_eq!(sessions.unwrap().len(), 1);
+}

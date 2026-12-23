@@ -1,0 +1,5 @@
+#!/bin/sh
+# Docker Compose for the site in the box, as the script "rusterisk" will call it.
+exec docker compose --progress quiet --project-directory /opt/rusterisk \
+    --file /opt/rusterisk/compose.production.yaml --file /site/stand-ins.yaml \
+    --env-file /etc/rusterisk/site.env --env-file /etc/rusterisk/state "$@"

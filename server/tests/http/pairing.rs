@@ -98,6 +98,34 @@ async fn used_expired_and_invented_codes_look_the_same() {
 }
 
 #[tokio::test]
+async fn a_cancelled_code_pairs_nothing() {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    test.create("102").await;
+    let (cancelled, other) = (
+        test.pairing_code("101").await,
+        test.pairing_code("101").await,
+    );
+    let cancel = async |number: &str, code: &str| {
+        let path = format!("/api/v1/extensions/{number}/pairing");
+        test.admin("DELETE", &path, json!({"code": code})).await
+    };
+    // Only with the extension it was made for.
+    assert_eq!(cancel("102", &cancelled).await.status, 404);
+    assert_eq!(cancel("101", &cancelled).await.status, 204);
+    assert_eq!(test.pair_with(&cancelled).await.status, 403);
+    // Whoever cancels a code learns when a phone was faster.
+    assert_eq!(test.pair_with(&other).await.status, 201);
+    for code in [&cancelled, &other, "invented"] {
+        let late = cancel("101", code).await;
+        assert_eq!((late.status, late.error()), (404, "not_found".into()));
+    }
+    let record = test.admin("GET", "/api/v1/audit", Value::Null).await;
+    assert_eq!(record.body.matches("cancel_pairing").count(), 1);
+    assert!(!record.body.contains(&cancelled));
+}
+
+#[tokio::test]
 async fn a_mistake_in_the_request_does_not_use_up_the_code() {
     let test = TestServer::start().await;
     test.create("101").await;
@@ -204,6 +232,7 @@ async fn devices_cannot_act_on_each_other_or_as_the_admin() {
         ("DELETE", format!("/api/v1/devices/{two_name}")),
         ("DELETE", "/api/v1/extensions/102".to_owned()),
         ("POST", "/api/v1/extensions/102/pairing".to_owned()),
+        ("DELETE", "/api/v1/extensions/102/pairing".to_owned()),
         ("GET", "/api/v1/extensions".to_owned()),
         ("GET", "/api/v1/status".to_owned()),
     ] {
@@ -275,4 +304,25 @@ async fn push_details_are_checked() {
         assert_eq!(response.status, 400);
         assert_eq!(response.error(), code);
     }
+}
+
+#[tokio::test]
+async fn a_phone_cannot_change_its_push_details_all_the_time() {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    let (first, second) = (test.pair("101").await, test.pair("101").await);
+    let change = async |phone: &Value, body: Value| {
+        let token = phone["device_token"].as_str().unwrap();
+        test.call("PUT", "/api/v1/device/push", token, body).await
+    };
+    // A mistake is not a change.
+    assert_eq!(change(&first, json!({})).await.status, 400);
+    for _ in 0..10 {
+        assert_eq!(change(&first, push()).await.status, 204);
+    }
+    let refused = change(&first, push()).await;
+    assert_eq!(refused.status, 429);
+    assert_eq!(refused.error(), "too_many_attempts");
+    assert!(refused.head.contains("retry-after: "));
+    assert_eq!(change(&second, push()).await.status, 204);
 }

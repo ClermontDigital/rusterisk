@@ -1,0 +1,317 @@
+#!/bin/sh
+# Stands in for Docker, and for every other program that "rusterisk" uses to change something.
+# test.py puts it into an empty folder under all their names.
+#
+# Each call is a step, and the parts of a longer one too. The test chooses one step, and what
+# happens there: it fails, or it is done and then everything is killed. The pretend machine is in
+# $WORLD: "volumes/DATA/VOLUME" is a volume, "containers" and "images" hold a file for each.
+#
+# shellcheck disable=SC2012,SC2016
+set -u
+name=${0##*/}
+PATH=$REAL_PATH
+export PATH
+project=rusterisk-site
+images=localhost/rusterisk-site
+printf '%s\n' "$name $*" >> "$WORLD/asked"
+
+wrong() { echo "$*" >> "$WORLD/wrong"; }
+
+# step WHAT: false if this step has to fail. Its number is that of its line, so two that run at the
+# same time, because one feeds the other, never get the same.
+mine=0
+step() {
+  mine=$((mine + 1))
+  echo "$$.$mine $*" >> "$WORLD/steps"
+  count=0
+  while read -r line _; do
+    count=$((count + 1))
+    [ "$line" != "$$.$mine" ] || break
+  done < "$WORLD/steps"
+  doom=
+  # shellcheck disable=SC2153
+  [ "$count" != "$STEP" ] || doom=$DOOM
+  [ "$doom" != fail ] || { echo "$name: made to fail" >&2; return 1; }
+}
+# Everything that the terminal or the power would kill is in one group of processes.
+end_step() {
+  case $doom in
+    '') ;;
+    PIPE) kill -s KILL "$(cat "$WORLD/reader")" ;;
+    HUP) kill -s KILL "$(cat "$WORLD/reader")" 2> /dev/null; kill -s HUP 0 ;;
+    *) kill -s "$doom" 0 ;;
+  esac
+}
+# this WHAT COMMAND...: a step that is one command.
+this() {
+  step "$1" || exit 1
+  shift
+  "$@"
+  result=$?
+  end_step
+  return "$result"
+}
+
+# --- Containers ---
+
+# settings: what the compose file would find in the environment and in the files named for it.
+data=${RUSTERISK_DATA:-} release='' asked=''
+
+mount() { echo "$WORLD/volumes/$data"; }
+make_volumes() {
+  for volume in server-data generated asterisk-lib asterisk-spool voicemail proxy-data; do
+    mkdir -p "$(mount)/$volume"
+  done
+}
+database() { cat "$(mount)/server-data/rusterisk.db" 2> /dev/null; }
+
+# inside SCRIPT ARGUMENT: runs what the script wants to have run in a container.
+inside() {
+  printf '%s\n' "$1" | sed "s|/all|$(mount)|g; s|/tmp/copy|$WORLD/pipe|g" > "$WORLD/inside.$$"
+  rm -f "$WORLD/pipe"
+  PATH=$WORLD/inner:$PATH bash "$WORLD/inside.$$" "${2:-}"
+  result=$?
+  rm -f "$WORLD/pipe" "$WORLD/inside.$$"
+  return "$result"
+}
+# bash calls its script $0, and "sh -c" the first word after it.
+in_container() {
+  if [ "$1" = sh ]; then
+    script=$3
+    [ $# -lt 4 ] || script=$(printf '%s\n' "$3" | sed 's/"\$0"/"$1"/')
+    inside "$script" "${4:-}"
+  else
+    PATH=$WORLD/inner:$PATH "$@"
+  fi
+}
+
+run() {
+  while [ "${1#-}" != "$1" ]; do shift; done
+  service=$1
+  shift
+  swallow
+  this "make a container for $service" touch "$WORLD/once/$data.$$"
+  make_volumes
+  step "$service: $(printf %.30s "$*" | tr '\n' ' ')" || { rm "$WORLD/once/$data.$$"; exit 1; }
+  case $service in
+    backup)
+      if [ "$1" = du ]; then
+        echo "$(cat "$WORLD/used") /all"
+      else
+        rm -rf "$(mount)/site"
+        cp -Rp "$ETC" "$(mount)/site"
+        if [ -e "$WORLD/cut" ]; then in_container "$@" | head -c 20; else in_container "$@"; fi
+      fi ;;
+    restore)
+      rm -rf "$(mount)/site"
+      mkdir "$(mount)/site"
+      case $3 in *"tar -xf - && sync"*) nothing_runs "the data was copied" ;; esac
+      in_container "$@" ;;
+    database)
+      case $1 in
+        snapshot) make_snapshot ;;
+        check-database) [ ! -e "$WORLD/refuses-$RELEASE_NAME" ] && case $(database) in "v$release "* | "v$((release - 1)) "* | '') ;; *) false ;; esac ;;
+        *) wrong "database $*" ;;
+      esac ;;
+    # "server" and "proxy" have a fixed address, so there cannot be two of them.
+    *) wrong "run $service" ;;
+  esac
+  result=$?
+  if [ "$service" = restore ] && [ -d "$ETC/restored" ]; then cp -Rp "$(mount)/site/." "$ETC/restored"; fi
+  end_step
+  rm -rf "$WORLD/once/$data.$$" "$(mount)/site"
+  return "$result"
+}
+
+# As Docker does, which passes on whatever it gets to read. So it would take the answers to questions.
+swallow() { [ "$service" = restore ] || read -r _ || true; }
+
+make_snapshot() {
+  mkdir -p "$(mount)/server-data/snapshot"
+  database > "$(mount)/server-data/snapshot/rusterisk.db"
+}
+
+nothing_runs() {
+  if cat "$WORLD"/containers/* 2> /dev/null | grep -q running; then wrong "$1 while the phones ran"; fi
+}
+is_running() { [ -e "$WORLD/containers/$1" ] && grep -q running "$WORLD/containers/$1"; }
+
+up() {
+  [ -n "${RUSTERISK_NAME:-$(sed -n 's/^RUSTERISK_NAME=//p' "$ETC/site.env")}" ] || { echo "no name" >&2; return 1; }
+  [ "${RUSTERISK_NAME:-}" != new.invalid ] || wrong "started without its settings"
+  for part in proxy server asterisk; do
+    [ -e "$WORLD/images/localhost~$project~$part:$RELEASE_NAME" ] || { echo "no image for $part" >&2; return 1; }
+  done
+  make_volumes
+  for service in relay server asterisk proxy; do
+    [ "$(cat "$WORLD/containers/$service" 2> /dev/null)" != "$RELEASE_NAME $data running" ] || continue
+    this "remove the old $service" rm -f "$WORLD/containers/$service"
+    step "make $service" || return 1
+    echo "$RELEASE_NAME $data made" > "$WORLD/containers/$service"
+    echo "$$" > "$WORLD/ids/$service"
+    end_step
+    step "start $service" || return 1
+    echo "$RELEASE_NAME $data running" > "$WORLD/containers/$service"
+    if [ "$service" = server ]; then
+      # A newer server changes the database, and an older one cannot use it after that.
+      case $(database) in
+        '') echo "v$release new" > "$(mount)/server-data/rusterisk.db" ;;
+        "v$((release - 1)) "*)
+          database | sed "s/^v[0-9]*/v$release/" > "$WORLD/newer"
+          mv "$WORLD/newer" "$(mount)/server-data/rusterisk.db" ;;
+        "v$release "*) ;;
+        *) echo "the server cannot use its database" >&2; return 1 ;;
+      esac
+    fi
+    end_step
+  done
+  [ ! -e "$WORLD/broken-$RELEASE_NAME" ] || { echo "asterisk is unhealthy" >&2; return 1; }
+}
+
+down() {
+  for service in proxy server asterisk relay; do
+    this "stop $service" rm -f "$WORLD/containers/$service"
+  done
+}
+
+compose() {
+  while [ "${1#-}" != "$1" ]; do
+    case $1 in
+      --project-directory) RELEASE_NAME=${2##*/} release=$(echo "$RELEASE_NAME" | cut -d . -f 2) ;;
+      --file | --env-file) [ -r "$2" ] || { echo "no file $2" >&2; exit 1; } ;;
+    esac
+    shift 2
+  done
+  asked=$1
+  shift
+  case $asked in
+    version) echo 2.38.2 ;;
+    config) printf "$images/%s:$RELEASE_NAME\n" proxy server asterisk server ;;
+    build)
+      [ "$RUSTERISK_SERVER_IMAGE" = "$images/server:$RELEASE_NAME" ] || wrong "built as $RUSTERISK_SERVER_IMAGE"
+      this "build $1" touch "$WORLD/images/localhost~$project~$1:$RELEASE_NAME" ;;
+    up) up ;;
+    down) down ;;
+    run) run "$@" ;;
+    pull) for part in proxy server asterisk; do this "fetch $part" touch "$WORLD/images/localhost~$project~$part:$RELEASE_NAME"; done ;;
+    ps)
+      all=$1
+      while [ $# -gt 1 ]; do shift; done
+      if [ "$all" = --all ]; then echo "id-of-$1"; elif is_running "$1"; then cat "$WORLD/ids/$1"; fi ;;
+    restart) this "restart $1" is_running "$1" ;;
+    exec)
+      shift # -T
+      service=$1
+      shift
+      swallow
+      step "in $service: $*" || exit 1
+      if ! is_running "$service"; then echo "$service does not run" >&2; result=1; else
+        result=0
+        case "$*" in
+          "rusterisk-server snapshot") make_snapshot ;;
+          "rusterisk-server check") cat "$WORLD/server-check" 2> /dev/null && result=1 ;;
+          "rm -rf /data/snapshot") rm -rf "$(mount)/server-data/snapshot" ;;
+          *) wrong "exec $service $*" ;;
+        esac
+      fi
+      end_step
+      return "$result" ;;
+    *) wrong "docker compose $asked" ;;
+  esac
+}
+
+docker() {
+  what="$1 ${2:-}"
+  if env | grep -q AGE-SECRET-KEY; then wrong "the key is in the environment"; fi
+  case $what in
+    compose*) shift; compose "$@" ;;
+    version*) cat "$WORLD/docker-version" ;;
+    "inspect --format") echo "started" ;;
+    "logs --since") [ "$3" != started ] || cat "$WORLD/log-${4#id-of-}" 2> /dev/null ;;
+    "info --format")
+      case $3 in *Root*) echo "$WORLD" ;; *Live*) echo true ;; *) wrong "docker $*" ;; esac ;;
+    "builder prune") this "$what" true ;;
+    "container prune")
+      case "$*" in *"label=com.docker.compose.project=$project "*oneoff=True*) ;; *) wrong "docker $*" ;; esac
+      this "$what" sh -c 'rm -f "$1"/once/*' - "$WORLD" ;;
+    "volume ls")
+      echo "${project}_ws-socket"
+      (cd "$WORLD/volumes" && for one in */*; do [ ! -d "$one" ] || echo "${project}_$one"; done) | tr / _ ;;
+    "volume inspect" | "volume rm")
+      one=$(printf '%s\n' "$3" | sed "s/^${project}_\(.*\)_/\1\//")
+      [ -d "$WORLD/volumes/$one" ] || exit 1
+      [ "$2" = rm ] || exit 0
+      if cat "$WORLD"/containers/* 2> /dev/null | grep -q " ${one%/*} "; then wrong "$3 is in use"; exit 1; fi
+      for left in "$WORLD/once/${one%/*}".*; do [ ! -e "$left" ] || { echo "$3 is in use" >&2; exit 1; }; done
+      this "$what $one" rm -r "$WORLD/volumes/$one"
+      rmdir "$WORLD/volumes/${one%/*}" 2> /dev/null ;;
+    "image prune")
+      case "$*" in *"label=com.docker.compose.project=$project") ;; *) wrong "docker $*" ;; esac
+      this "$what" true ;;
+    "image ls") (cd "$WORLD/images" && ls) | tr '~' / ;;
+    "image inspect" | "image rm")
+      one=$WORLD/images/$(echo "$3" | tr / '~')
+      [ -e "$one" ] || exit 1
+      [ "$2" = inspect ] || this "$what $3" rm "$one" ;;
+    *) wrong "docker $*" ;;
+  esac
+}
+
+# --- Everything else ---
+
+case $name in
+  docker) docker "$@" ;;
+  # Later each time, so that no two names are the same.
+  date)
+    read -r count < "$WORLD/clock"
+    echo $((count + 1)) > "$WORLD/clock"
+    echo "2026-05-04-$((count + 1))" ;;
+  df) printf 'Filesystem 1024-blocks Used Available Capacity Mounted\nx 9 9 %s 9%% /\n' "$(cat "$WORLD/free")" ;;
+  flock) [ ! -e "$WORLD/locked" ] || exit 1 ;;
+  # What a power cut would leave: test.py takes the rest away.
+  sync)
+    [ $# -gt 0 ] || set -- all
+    step "sync ${1#"$WORLD"}" || exit 1
+    for one in "$@"; do
+      if [ -d "$one" ]; then
+        # The name is safe now. What is in the file is only if that was saved before.
+        if [ "$one" = "$ETC" ] && [ -e "$ETC/state" ]; then
+          if grep -qx "$(ls -i "$ETC/state" | awk '{ print $1 }')" "$WORLD/durable"; then
+            cp "$ETC/state" "$WORLD/durable-state"
+          else
+            true > "$WORLD/durable-state"
+          fi
+        fi
+      elif [ -e "$one" ]; then
+        ls -i "$one" | awk '{ print $1 }' >> "$WORLD/durable"
+      elif [ "$one" = all ]; then
+        find "$ETC" "$WORLD/sbin" "$WORLD/units" -type f -exec ls -i {} + | awk '{ print $1 }' >> "$WORLD/durable"
+      else exit 1; fi
+    done
+    end_step ;;
+  find)
+    # The one use that deletes nothing and only looks. Kept as a step because it can fail.
+    this "find" find "$@" ;;
+  systemctl)
+    case "$*" in
+      *is-enabled*) [ -e "$WORLD/enabled/${3}" ] ;;
+      *enable*) for unit in "$@"; do :; done; this "$name $*" touch "$WORLD/enabled/$unit" ;;
+      *) this "$name $*" true ;;
+    esac ;;
+  timedatectl) cat "$WORLD/clock-set" ;;
+  ip) case "$*" in *address*) cat "$WORLD/addresses" ;; *) cat "$WORLD/routes" ;; esac ;;
+  timeout) shift; one=$1; shift; exec "$WORLD/bin/$one" "$@" ;;
+  ufw) cat "$WORLD/ufw" 2> /dev/null ;;
+  firewall-cmd) exit 1 ;;
+  openssl)
+    case $1 in
+      s_client) case "$*" in *"-connect 127.0.0.1:443 -servername pbx.example"*) ;; *) wrong "openssl $*" ;; esac ;;
+      x509) cat "$WORLD/certificate" 2> /dev/null ;;
+    esac ;;
+  curl)
+    case "$*" in *"--resolve pbx.example:443:127.0.0.1 https://pbx.example/"*) ;; *) wrong "curl $*" ;; esac
+    [ ! -e "$WORLD/no-pages" ] ;;
+  *)
+    [ "$*" != "-f $ETC/state.new $ETC/state" ] || nothing_runs "the release was changed"
+    this "$name $(printf '%s ' "$@" | sed "s|$WORLD||g")" "$name" "$@" ;;
+esac

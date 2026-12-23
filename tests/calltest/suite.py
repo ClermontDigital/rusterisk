@@ -2,8 +2,11 @@
 
 before     Asterisk is up on empty storage, and the server is not
 online     the server and Asterisk are both up
+long       the longest test. It runs beside the phases from online to offline
 revoke     the server cannot reach Asterisk, and a phone is revoked
 offline    the server has been stopped
+events     /work/events holds what Asterisk has said about waking phones, and
+           /work/asterisk.log what it has logged
 losing     note the generated files, before the server loses its database
 lost       the server was started without its database
 restarted  phones register and talk, Asterisk is restarted, and they call again
@@ -43,7 +46,10 @@ def online():
             return
         first, second = phones
         site.create_all(tests.NUMBERS)
-        site.create("123", mobile=True)
+        for number in ("123", "183", "185", "186", "187"):
+            site.create(number, ["mobile"])
+        site.create("181", ["mobile", "mobile2"], can_wake=True)
+        site.create("184", ["mobile"], can_wake=True)
         site.save()
         everything_else(site, first, second)
     finally:
@@ -55,7 +61,7 @@ def everything_else(site, first, second):
     """Tests in one group share phones, so they take turns. Groups run together."""
     with site.sip(tests.TRUNK, register=True) as trunk, \
          site.phone("105", TONE_B) as bystander, \
-         ThreadPoolExecutor(16) as pool:
+         ThreadPoolExecutor(20) as pool:
 
         def group(*members):
             pool.submit(lambda: [run(*m) for m in members])
@@ -79,25 +85,44 @@ def everything_else(site, first, second):
         group(("11", tests.device_limit, site))
         group(("12a", tests.longest_call, site, "callers"))
         group(("12b", tests.longest_call, site, "called"))
+        group(("12c", tests.limited_changes, site), ("12d", tests.unchanged_behind_nat, site))
         group(("14", tests.forwarding, site, trunk))
+        group(("18a", tests.mobile_registers_again, site),
+              ("18b", tests.one_id_for_all_mobiles, site),
+              ("18c", tests.state_of_a_call, site),
+              ("18d", tests.hung_up_before_mobile, site),
+              ("18e", tests.answered_at_the_desk, site),
+              ("18f", tests.mobile_never_appears, site))
+        group(("18i", tests.mobile_declines, site),
+              ("18m", tests.only_mobile_declines, site),
+              ("18n", tests.mobile_connects_again, site),
+              ("18j", tests.mobile_failed_check, site))
         pool.submit(mobile, site)
 
 
+def passes_next_check():
+    """It needs Asterisk and no server, so it does not matter that the server stops."""
+    wait_until(lambda: os.path.exists(STATE), 180, "the extensions to be ready")
+    return tests.mobile_passes_next_check(Site.load())
+
+
 def mobile(site):
-    with site.phone("123", TONE_A, mobile=True, manual=True) as app, \
-         site.phone("123", TONE_A, manual=True) as desk, \
-         site.phone("124", TONE_B) as other:
-        for phone in (app, desk, other):
-            phone.wait_registered()
-        run("15a", tests.mobile_calls_desk, app, other)
-        run("15b", tests.ring_together, other, app, desk)
-        run("15c", tests.ring_together, other, desk, app)
+    with site.phone("123", TONE_A, manual=True) as desk, site.phone("124", TONE_B) as other:
+        desk.wait_registered()
+        other.wait_registered()
+        with site.phone("123", TONE_A, mobile=True) as app:
+            app.wait_registered()
+            run("15a", tests.mobile_calls_desk, app, other)
+        run("15b", tests.ring_together, site, other, desk, "mobile")
+        run("15c", tests.ring_together, site, other, desk, "desk")
 
 
 def offline():
     """The server is stopped. It could not tell Asterisk about its last change."""
-    with ThreadPoolExecutor(2) as pool:
+    with ThreadPoolExecutor(4) as pool:
         pool.submit(run, "3a", calls_without_server)
+        pool.submit(run, "18g", tests.mobile_without_server, Site.load())
+        pool.submit(run, "18h", tests.open_app_and_lost_server, Site.load())
         pool.submit(run, "16", tests.revoked_phone, Site.load())
 
 
@@ -132,6 +157,7 @@ def restarted():
         b.wait_registered()
         run("3c", call_during_stop, a, b)
         run("3b", calls_after_restart, a, b)
+    run("18l", tests.open_app_without_server, site)
 
 
 def call_during_stop(a, b):
@@ -169,10 +195,14 @@ def main():
     elif phase == "online":
         online()
         return 0 if os.path.exists(STATE) else 1  # the other phases need it
+    elif phase == "long":
+        run("18o", passes_next_check)
     elif phase == "revoke":
         tests.revoke_unheard(Site.load())
     elif phase == "offline":
         offline()
+    elif phase == "events":
+        run("18k", tests.told_once, Site.load())
     elif phase == "losing":
         losing()
     elif phase == "lost":

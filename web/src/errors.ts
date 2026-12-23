@@ -1,0 +1,188 @@
+// What to tell people when something did not work: what happened, and what to do next.
+
+import { ApiError, isRefusal, UNREACHABLE } from "./api.ts";
+import { serverIsAhead } from "./clock.ts";
+import { duration } from "./time.ts";
+
+/** An authenticator code is good for about a minute and a half. */
+const CLOCKS_DIFFER = 45_000;
+
+const TEXTS: Record<string, string> = {
+  unauthorized: "You are signed out. Sign in again and repeat what you did.",
+  sign_in_failed:
+    "The name, the password or the code is wrong. Each code works once, so wait until your " +
+    "authenticator shows the next one, then try again.",
+  confirm_failed:
+    "The password or the code is wrong. Each code works once, so if you have just used this one, " +
+    "wait for the next. After five wrong tries you are signed out.",
+  wrong_code:
+    "That is not the code your authenticator shows now. Wait for the next code and enter it here.",
+  enrolment_ended: "This took more than 10 minutes, or five codes were wrong. Start again.",
+  invalid_setup_code:
+    "This setup code does not work. It may have been used already, or be more than 24 hours old. " +
+    "Check it, or ask for a new one.",
+  other_account:
+    "This setup code is for an account that is there already. Enter the name of that account.",
+  account_exists: "Someone already has this name. Choose another.",
+  last_account:
+    "This is the only account that can sign in, so it has to stay. Invite another person first.",
+  extension_exists: "Another extension has this number. Choose a different one.",
+  too_many_devices:
+    "This extension has 10 phones, and that is the most it can have. Remove one that is no longer " +
+    "used, then try again.",
+  no_app_address:
+    "Mobile phones cannot be paired yet, because the server does not know the address they should " +
+    "connect to. Ask whoever runs the server to set RUSTERISK_WS_URL.",
+  invalid_number:
+    "An extension number has 2 to 6 digits and does not start with 0. Change it and try again.",
+  emergency_number:
+    "This number is kept for emergency calls. Choose a different one for the extension.",
+  invalid_name:
+    "A name has 1 to 40 letters, digits, spaces, dots, apostrophes or hyphens. Remove anything " +
+    "else and try again.",
+  invalid_mail_address:
+    "The server does not take this address. It needs one address without a name, such as " +
+    "reception@example.com, and without accents. Change it and try again.",
+  name_too_long: "This name is too long for some phones. Shorten it and try again.",
+  invalid_account_name:
+    "The name for signing in has 1 to 32 characters: small letters a to z, digits, dots, hyphens " +
+    "and underscores. Change it and try again.",
+  invalid_password: "The password needs 12 to 128 characters. A few words in a row work well.",
+  common_password: "This password is one of the first that someone would guess. Choose another.",
+  not_found: "This is no longer there. Someone else may have removed it. Load the page again.",
+  no_mail_address: "There is no mail address yet. Enter one first, then send a test mail.",
+  mail_not_configured:
+    "This server cannot send mail yet. Ask whoever runs the server to set up the settings that " +
+    "begin with RUSTERISK_SMTP_ and RUSTERISK_MAIL_FROM.",
+  mail_failed:
+    "The mail was NOT sent, because the mail server refused it or did not answer. Try again in a " +
+    "few minutes. If that does not help, ask whoever runs the server to look at its log.",
+  not_allowed:
+    "This site does not let people who sign in here play messages. They can be heard on the " +
+    "phones of the extension, with *97.",
+  message_not_found:
+    "This message is not there any more. Someone may have deleted it, or its time was over.",
+  recording_unavailable:
+    "The recording cannot be read right now. That does not mean that it was deleted. Try again in " +
+    "a minute. If that does not help, ask whoever runs the server to look at its log.",
+  invalid_link: "This link does not work any more.",
+  link_expired: "This link has expired.",
+  needs_account: "Only someone who is signed in with an account can do this. Sign in first.",
+  too_many_requests:
+    "Too many requests came from your network at the same time. Wait a moment and try again.",
+  too_slow: "The server took too long. Wait a moment and try again.",
+  internal:
+    "Something went wrong on the server. Try again. If it keeps happening, ask whoever runs the " +
+    "server to look at its log.",
+  sign_in_off:
+    "Nothing was changed. The server has a problem with a setting or a file that it needs to " +
+    "check who you are. Ask whoever runs the server to look at its log and put that right.",
+  [UNREACHABLE]:
+    "The server does not answer. Check your network connection. If you were changing something, " +
+    "see whether it was done before you try again.",
+
+  // The rest is from these pages, for when what to do next depends on what was asked.
+  sign_in_failed_recovery:
+    "The name, the password or the recovery code is wrong. Check the recovery code, or use " +
+    "another one. Each works once.",
+  confirm_failed_recovery:
+    "The password or the recovery code is wrong. Check the recovery code, or use another one. " +
+    "After five wrong tries you are signed out.",
+  extension_unanswered:
+    "The server did not answer, so this page cannot tell whether the extension was added. If it " +
+    "is in the list now, nobody has seen the password of its phone. Open it, remove that phone " +
+    "and add a desk phone.",
+  phone_unanswered:
+    "The server did not answer, so this page cannot tell whether a phone was added. If there is " +
+    "a new one in the list now, nobody has seen its password. Remove it and add another.",
+  invitation_unanswered:
+    "The server did not answer, so this page cannot tell whether a setup code was made. If it " +
+    "was, nobody has seen it, and it stops working after 24 hours. Make another.",
+  last_step_unanswered:
+    "The server did not answer, so this page cannot tell whether that worked. Check your network " +
+    "connection, then enter the next code.",
+  no_new_link:
+    "No new link can be sent now. If you have a phone of this extension, dial *97 on it to hear " +
+    "the message. Otherwise ask whoever looks after the phone system.",
+  not_the_number:
+    "This is not the number of the extension, so nothing was changed. Type the number to show " +
+    "that you mean it.",
+  password_unanswered:
+    "The server did not answer, so this page cannot tell whether your password was changed. When " +
+    "you sign in the next time, try the new one first, then the old one.",
+  test_mail_unanswered:
+    "The server did not answer, so this page cannot tell whether a test mail was sent. Look in " +
+    "the mail account before you send another.",
+  new_link_unanswered:
+    "The server did not answer, so this page cannot tell whether a new link was sent. Look in " +
+    "your mail in a few minutes, before you ask for another.",
+  authenticator_unsure:
+    "An answer from the server was lost. The new authenticator may count already, but nobody has " +
+    "seen the new recovery codes, so do this once more. Use a code from the new authenticator " +
+    "here, or from the old one if that is refused.",
+};
+
+export function isUnanswered(error: unknown): boolean {
+  return error instanceof ApiError && error.code === UNREACHABLE;
+}
+
+/** Whether what was to be removed is still there for certain. */
+export function isStillThere(error: unknown): boolean {
+  return isRefusal(error) && error.code !== "not_found";
+}
+
+/** Gives a lost answer a code of its own, when what to do next depends on what was asked. */
+export async function ifUnanswered<T>(code: string, answer: Promise<T>): Promise<T> {
+  try {
+    return await answer;
+  } catch (error) {
+    throw isUnanswered(error) ? new ApiError(code, "The server did not answer.") : error;
+  }
+}
+
+/** Gives a refusal a code of its own, when the server's says too little about what was asked. */
+export async function ifRefused<T>(status: number, code: string, answer: Promise<T>): Promise<T> {
+  try {
+    return await answer;
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== status) throw error;
+    throw new ApiError(code, error.message, error.status, error.retryAfter);
+  }
+}
+
+export function explain(error: unknown): string {
+  if (!(error instanceof ApiError)) {
+    return "This page has a fault. Load it again, and repeat what you did.";
+  }
+  if (error.code === "too_many_attempts") {
+    return `There were too many wrong tries. Wait ${duration((error.retryAfter ?? 60) * 1000)}, then try again.`;
+  }
+  if (error.code === "too_many_mails") {
+    return `Too many mails were asked for. Wait ${duration((error.retryAfter ?? 60) * 1000)}, then try again.`;
+  }
+  if (error.code === "wrong_origin") {
+    return (
+      `The server does not accept changes from ${globalThis.location?.origin ?? "this address"}. ` +
+      "Open Rusterisk at the address that is set as RUSTERISK_URL on the server."
+    );
+  }
+  // The server's own words are better than none for a code that is newer than this page.
+  const text = TEXTS[error.code] ?? `${error.message} Load the page again and try once more.`;
+  return CODE_ERRORS.has(error.code) ? text + clockHint(serverIsAhead()) : text;
+}
+
+const CODE_ERRORS = new Set(["sign_in_failed", "confirm_failed", "wrong_code"]);
+
+/** Codes depend on the time, so a wrong clock looks just like a wrong code. */
+export function clockHint(ahead: number): string {
+  if (Math.abs(ahead) < CLOCKS_DIFFER) return "";
+  return (
+    ` The clocks of this device and of the server are ${duration(Math.abs(ahead))} apart. ` +
+    "Codes only work when the clocks of the server and of your authenticator are both right."
+  );
+}
+
+/** Whether the person has to wait before another try, and how long, in milliseconds. */
+export function waitAfter(error: unknown): number {
+  return error instanceof ApiError && error.retryAfter !== null ? error.retryAfter * 1000 : 0;
+}

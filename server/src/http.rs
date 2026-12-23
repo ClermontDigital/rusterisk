@@ -20,15 +20,28 @@ use tokio::{
 };
 use tracing::{debug, warn};
 
+use crate::{
+    api::{client::TrustedProxies, limit::AtOnce},
+    complaints::Complaints,
+};
+
 #[derive(Debug, Clone)]
 pub struct HttpLimits {
     /// Connections open at once. The next one waits until another is closed.
     pub connections: usize,
+    /// Of those, from one address. One more is closed at once. Trusted proxies are not counted,
+    /// because everyone comes through them.
+    pub connections_per_address: usize,
+    /// Requests of one client that are still arriving. This one also counts behind a proxy, and
+    /// one more is refused.
+    pub arriving_per_address: usize,
     /// For the head of a request to arrive. Also how long a connection may stay open unused.
     pub head: Duration,
-    /// Requests worked on at once for the admin and for phones, after their token was checked.
+    /// Requests worked on at once for the admin.
     pub requests: usize,
-    /// The same for pairing. It has its own, because anyone can use it up.
+    /// The same for phones. A stolen one must not be able to delay its own removal.
+    pub phones: usize,
+    /// The same for pairing, which anyone can use up.
     pub pairings: usize,
 }
 
@@ -36,8 +49,11 @@ impl Default for HttpLimits {
     fn default() -> Self {
         Self {
             connections: 256,
+            connections_per_address: 32,
+            arriving_per_address: 32,
             head: Duration::from_secs(10),
             requests: 64,
+            phones: 64,
             pairings: 16,
         }
     }
@@ -48,12 +64,15 @@ pub async fn serve(
     listener: TcpListener,
     app: Router,
     limits: HttpLimits,
+    proxies: TrustedProxies,
     stop: impl Future<Output = ()>,
 ) {
     let mut http = http1::Builder::new();
     http.timer(TokioTimer::new())
         .header_read_timeout(limits.head);
     let slots = Arc::new(Semaphore::new(limits.connections));
+    let open = AtOnce::new(limits.connections_per_address);
+    let mut complaints = Complaints::default();
     let connections = GracefulShutdown::new();
     let mut stop = pin!(stop);
     loop {
@@ -71,6 +90,20 @@ pub async fn serve(
                 }
             },
         };
+        let address = peer.ip().to_canonical();
+        let counted = if proxies.contains(address) {
+            None
+        } else {
+            let counted = open.one_more(address);
+            if counted.is_none() {
+                complaints.add(&format!(
+                    "closed a connection, because {address} has as many as one address can have. \
+                     If that is your proxy, name it in RUSTERISK_TRUSTED_PROXIES"
+                ));
+                continue;
+            }
+            counted
+        };
         let app = TowerToHyperService::new(app.clone());
         let service = service_fn(move |mut request: hyper::Request<Incoming>| {
             request.extensions_mut().insert(ConnectInfo(peer));
@@ -81,7 +114,7 @@ pub async fn serve(
             if let Err(error) = connection.await {
                 debug!(%error, "a connection ended early");
             }
-            drop(slot);
+            drop((slot, counted));
         });
     }
     // Refuse new connections while the last requests are finished.
@@ -97,4 +130,38 @@ async fn accept(
     let slot = slot.map_err(io::Error::other)?;
     let (stream, peer) = listener.accept().await?;
     Ok((stream, peer, slot))
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::{io::AsyncReadExt, time::timeout};
+
+    use super::*;
+    use crate::test_log::capture;
+
+    /// A proxy that the settings do not name looks like one busy client, and phones stop working
+    /// when there are many.
+    #[tokio::test]
+    async fn too_many_connections_from_one_address_are_reported_once() {
+        let (logged, _guard) = capture(tracing::Level::INFO);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let limits = HttpLimits {
+            connections_per_address: 1,
+            ..HttpLimits::default()
+        };
+        let proxies = TrustedProxies::default();
+        let forever = std::future::pending();
+        tokio::spawn(serve(listener, Router::new(), limits, proxies, forever));
+        let _first = TcpStream::connect(addr).await.unwrap();
+        for _ in 0..5 {
+            let mut one_more = TcpStream::connect(addr).await.unwrap();
+            let closed = timeout(Duration::from_secs(20), one_more.read(&mut [0])).await;
+            assert!(matches!(closed.unwrap(), Ok(0) | Err(_)));
+        }
+        let log = logged.text();
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(log.contains("RUSTERISK_TRUSTED_PROXIES"), "{log}");
+        assert!(log.contains("127.0.0.1"), "{log}");
+    }
 }
