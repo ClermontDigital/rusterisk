@@ -19,11 +19,12 @@ use std::{
     process::ExitCode,
     sync::Arc,
     thread,
+    time::Duration,
 };
 
 use crate::{
     exchange::{ExchangeThread, Rules, bell},
-    network::{NetworkThread, Signalling},
+    network::{GOODBYE, NetworkThread, Signalling},
     queue::queue,
     settings::{Settings, StartError},
     sound::{Bridge, Ports, SoundThread},
@@ -37,7 +38,8 @@ use tokio::{
     net::UdpSocket,
     runtime::{self, Runtime},
     signal::unix::{SignalKind, signal},
-    sync::Notify,
+    sync::{Notify, mpsc, oneshot},
+    time,
 };
 use tracing::info;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -53,6 +55,10 @@ fn main() -> ExitCode {
     }
 }
 
+/// How long the engine has to end, once it was asked to or one of its threads has failed. Docker
+/// waits for 10 seconds and then kills it.
+const LONGEST_END: Duration = Duration::from_secs(5);
+
 #[derive(Debug, Error)]
 enum EngineError {
     #[error("cannot start: {0}")]
@@ -62,6 +68,10 @@ enum EngineError {
         thread: &'static str,
         reason: String,
     },
+    #[error("ended without waiting for the calls, because it was asked twice")]
+    AskedTwice,
+    #[error("ended by force, because a thread does not end by itself")]
+    Hangs,
 }
 
 fn run() -> Result<(), EngineError> {
@@ -70,31 +80,39 @@ fn run() -> Result<(), EngineError> {
         .with(tracing_subscriber::fmt::layer().with_ansi(false))
         .with(settings.log.clone())
         .init();
-    let runtime = runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(StartError::System)?;
-    // Before anything else, so that a signal that comes during the start is not lost.
-    let stop = {
-        let _inside = runtime.enter();
-        signals().map_err(StartError::System)?
-    };
+    // Before anything else, so that a signal that comes during the start is not lost. This thread
+    // only listens to them, so that it still hears one when another thread hangs.
+    let listener = new_runtime()?;
+    let asked = listener.block_on(async { signals() });
+    let asked = asked.map_err(StartError::System)?;
+    let runtime = new_runtime()?;
     let engine = Engine::open(&settings, &runtime)?;
     info!("ready for calls");
-    engine.run(runtime, stop)
+    let threads = engine.start(runtime, GOODBYE)?;
+    listener.block_on(threads.watch(asked, LONGEST_END))
 }
 
-/// Ends when the system or a person asks the engine to stop.
-fn signals() -> io::Result<impl Future<Output = ()> + Send + 'static> {
+fn new_runtime() -> Result<Runtime, StartError> {
+    let mut builder = runtime::Builder::new_current_thread();
+    builder.enable_all().build().map_err(StartError::System)
+}
+
+/// Gives something each time the system or a person asks the engine to stop.
+fn signals() -> io::Result<mpsc::Receiver<()>> {
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    Ok(async move {
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
+    let (ask, asked) = mpsc::channel(2);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+            // More than two are not needed.
+            let _ = ask.try_send(());
         }
-        info!("stopping");
-    })
+    });
+    Ok(asked)
 }
 
 /// Everything that is open and ready, before the threads begin.
@@ -163,33 +181,28 @@ fn open_ports(
 }
 
 impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
-    /// Works until `stop` ends, or until one of the threads fails. Then the others end as well,
-    /// because each of them notices when the queue that it reads is over.
-    fn run(
-        self,
-        runtime: Runtime,
-        stop: impl Future<Output = ()> + Send + 'static,
-    ) -> Result<(), EngineError> {
+    fn start(self, runtime: Runtime, goodbye: Duration) -> Result<Threads, StartError> {
         let (bell, rung) = bell();
         let other_bell = bell.clone();
         let network_rung = Arc::new(Notify::new());
         let ring_network = Arc::clone(&network_rung);
         let waker = self.ports.waker();
 
-        let (to_exchange, signals) = queue(move || bell.ring());
-        let (sound_to_exchange, sounds) = queue(move || other_bell.ring());
+        let (to_exchange, from_network) = queue(move || bell.ring());
+        let (sound_to_exchange, from_sound) = queue(move || other_bell.ring());
         let (to_network, network_orders) = queue(move || ring_network.notify_one());
         let (to_sound, sound_orders) = queue(move || {
             // It fails only if the thread is so far behind that it is awake anyway.
             let _ = waker.wake();
         });
+        let (stop, stopped) = oneshot::channel();
 
         let exchange = ExchangeThread {
             rules: self.rules,
             clock: self.clock,
             rung,
-            signals,
-            sounds,
+            from_network,
+            from_sound,
             to_network,
             to_sound,
         };
@@ -207,48 +220,104 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             rung: network_rung,
             orders: network_orders,
             to_exchange,
+            goodbye,
         };
-        let threads = [
-            Thread::start("exchange", move || {
-                exchange.run();
-                Ok(())
-            })?,
-            Thread::start("sound", move || sound.run())?,
-            Thread::start("network", move || {
-                runtime.block_on(network.run(stop));
-                Ok(())
-            })?,
-        ];
-        // Waits for all of them, and tells the first that failed.
-        let ends = threads.map(Thread::end);
-        ends.into_iter().collect()
+        let mut threads = Threads::new(stop);
+        threads.start("exchange", move || {
+            exchange.run();
+            Ok(())
+        })?;
+        threads.start("sound", move || sound.run())?;
+        threads.start("network", move || {
+            // If nobody can ask any more, that counts as asking.
+            let stopped = async { stopped.await.unwrap_or_default() };
+            runtime.block_on(network.run(stopped));
+            Ok(())
+        })?;
+        Ok(threads)
     }
 }
 
-struct Thread {
-    name: &'static str,
-    handle: thread::JoinHandle<io::Result<()>>,
+/// The threads that work. When one of them ends, the others end as well, because each of them
+/// notices when the queue that it reads is over.
+struct Threads {
+    all: Vec<(&'static str, thread::JoinHandle<io::Result<()>>)>,
+    stop: oneshot::Sender<()>,
+    /// Each thread has a copy, and says so when it ends, also by a panic.
+    end: mpsc::Sender<()>,
+    ended: mpsc::Receiver<()>,
 }
 
-impl Thread {
+struct SaysWhenItEnds(mpsc::Sender<()>);
+
+impl Drop for SaysWhenItEnds {
+    fn drop(&mut self) {
+        let _ = self.0.try_send(());
+    }
+}
+
+impl Threads {
+    fn new(stop: oneshot::Sender<()>) -> Self {
+        let (end, ended) = mpsc::channel(8);
+        let all = Vec::new();
+        Self {
+            all,
+            stop,
+            end,
+            ended,
+        }
+    }
+
     fn start(
+        &mut self,
         name: &'static str,
         work: impl FnOnce() -> io::Result<()> + Send + 'static,
-    ) -> Result<Self, StartError> {
+    ) -> Result<(), StartError> {
+        let end = SaysWhenItEnds(self.end.clone());
         let builder = thread::Builder::new().name(name.into());
-        let handle = builder.spawn(work).map_err(StartError::System)?;
-        Ok(Self { name, handle })
+        let handle = builder.spawn(move || {
+            let _end = end;
+            work()
+        });
+        self.all.push((name, handle.map_err(StartError::System)?));
+        Ok(())
     }
 
-    fn end(self) -> Result<(), EngineError> {
-        let reason = match self.handle.join() {
-            Ok(Ok(())) => return Ok(()),
-            Ok(Err(error)) => error.to_string(),
-            // What it said is in the log already.
-            Err(_) => "it panicked".into(),
-        };
-        let thread = self.name;
-        Err(EngineError::Failed { thread, reason })
+    /// Waits until it is asked to stop or a thread fails, and then until all threads have ended.
+    async fn watch(
+        self,
+        mut asked: mpsc::Receiver<()>,
+        longest_end: Duration,
+    ) -> Result<(), EngineError> {
+        let Self {
+            all,
+            stop,
+            end,
+            mut ended,
+        } = self;
+        drop(end);
+        tokio::select! {
+            _ = asked.recv() => info!("stopping"),
+            // The others follow.
+            _ = ended.recv() => {}
+        }
+        let _ = stop.send(());
+        tokio::select! {
+            () = async { while ended.recv().await.is_some() {} } => {}
+            _ = asked.recv() => return Err(EngineError::AskedTwice),
+            () = time::sleep(longest_end) => return Err(EngineError::Hangs),
+        }
+        // Waits for all of them, and tells the first that failed.
+        let ends = all.into_iter().map(|(thread, handle)| {
+            let reason = match handle.join() {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(error)) => error.to_string(),
+                // What it said is in the log already.
+                Err(_) => "it panicked".into(),
+            };
+            Err(EngineError::Failed { thread, reason })
+        });
+        ends.collect::<Vec<_>>().into_iter().collect()
     }
 }
 

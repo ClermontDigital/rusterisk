@@ -2,10 +2,11 @@
 
 use std::{io, net::SocketAddr, pin::pin, sync::Arc, time::Duration};
 
+use calls::Input;
 use sip::{Out, Path, Sip};
 use tokio::{net::UdpSocket, sync::Notify, time};
 use tracing::{error, warn};
-use types::{Now, SignalEvent, SignalOrder, limits::SIP_BYTES_UDP};
+use types::{Now, SignalOrder, limits::SIP_BYTES_UDP};
 
 use crate::{
     complaints::Complaints,
@@ -15,6 +16,9 @@ use crate::{
 
 /// How many messages are read before orders and timers get their turn again.
 const PACKETS_IN_A_ROW: usize = 64;
+/// How long phones have to hear that their calls have ended, when the engine stops. It is enough
+/// for one repeat.
+pub const GOODBYE: Duration = Duration::from_secs(1);
 
 /// `sip::Sip`, or what stands in for it in tests.
 pub trait Signalling: Send + 'static {
@@ -49,24 +53,34 @@ pub struct NetworkThread<S> {
     /// Rings when there is an order, or when the exchange has ended.
     pub rung: Arc<Notify>,
     pub orders: Receiver<SignalOrder>,
-    pub to_exchange: Sender<SignalEvent>,
+    pub to_exchange: Sender<Input>,
+    /// `GOODBYE`, except in tests.
+    pub goodbye: Duration,
 }
 
 impl<S: Signalling> NetworkThread<S> {
-    /// Ends when `stop` does, or when the exchange has ended.
+    /// Ends when the exchange has ended. Once `stop` has ended, the exchange ends all calls, and
+    /// this goes on until the phones know it.
     pub async fn run(mut self, stop: impl Future<Output = ()>) {
         let mut stop = pin!(stop);
+        // When this ends, counted from the start, once it was asked to stop.
+        let mut end = None;
         let mut out = Out::default();
         let mut troubles = Troubles::default();
         // One byte more than allowed, so that `Sip` sees which messages are too long.
         let mut bytes = vec![0; SIP_BYTES_UDP + 1];
-        while !self.orders.is_over() {
+        while !self.orders.is_over() && !self.has_come(end) {
             let due = self.signalling.next_due();
+            let next = [due, end].into_iter().flatten().min();
             tokio::select! {
                 biased;
-                () = &mut stop => break,
+                () = &mut stop, if end.is_none() => {
+                    // If there is no room for it, the exchange hangs and cannot end calls anyway.
+                    let _ = self.to_exchange.send(Input::Stop);
+                    end = Some(self.clock.now().since_start.saturating_add(self.goodbye));
+                }
                 () = self.rung.notified() => {}
-                () = wait(due.map(|due| self.clock.until(due))) => {}
+                () = wait(next.map(|next| self.clock.until(next))) => {}
                 // What is wrong with the socket shows when it is read.
                 _ = self.socket.readable() => {}
             }
@@ -75,11 +89,15 @@ impl<S: Signalling> NetworkThread<S> {
                 self.pass_on(&mut out, &mut troubles);
             }
             self.read(&mut bytes, &mut out, &mut troubles);
-            if due.is_some_and(|due| self.clock.until(due).is_zero()) {
+            if self.has_come(due) {
                 self.signalling.due(self.clock.now(), &mut out);
                 self.pass_on(&mut out, &mut troubles);
             }
         }
+    }
+
+    fn has_come(&self, time: Option<Duration>) -> bool {
+        time.is_some_and(|time| self.clock.until(time).is_zero())
     }
 
     fn read(&mut self, bytes: &mut [u8], out: &mut Out, troubles: &mut Troubles) {
@@ -105,7 +123,7 @@ impl<S: Signalling> NetworkThread<S> {
 
     fn pass_on(&self, out: &mut Out, troubles: &mut Troubles) {
         for event in out.events.drain(..) {
-            if self.to_exchange.send(event).is_err()
+            if self.to_exchange.send(Input::Signal(event)).is_err()
                 && let Some(unsaid) = troubles.queue.add(self.clock.now().since_start)
             {
                 error!(
@@ -154,7 +172,7 @@ async fn wait(time: Option<Duration>) {
 
 #[cfg(test)]
 mod tests {
-    use types::{Cause, Gone, Lane};
+    use types::{Cause, Gone, Lane, SignalEvent};
 
     use super::*;
     use crate::{
@@ -219,7 +237,7 @@ mod tests {
     struct Bench {
         told: Diary<Told>,
         address: SocketAddr,
-        events: Receiver<SignalEvent>,
+        events: Receiver<Input>,
         thread: NetworkThread<StandIn>,
     }
 
@@ -249,6 +267,7 @@ mod tests {
             rung,
             orders,
             to_exchange,
+            goodbye: Duration::from_millis(40),
         };
         let bench = Bench {
             told,
@@ -327,18 +346,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn it_ends_when_asked_and_when_the_exchange_has_ended() {
-        let (asked, orders) = bench(false).await;
-        asked.thread.run(std::future::ready(())).await;
-        assert!(asked.events.is_over());
-        drop(orders);
-
-        let (alone, orders) = bench(false).await;
+    async fn it_ends_when_the_exchange_has_ended() {
+        let (bench, orders) = bench(false).await;
         let end = async { drop(orders) };
-        let run = alone.thread.run(std::future::pending());
+        let run = bench.thread.run(std::future::pending());
         time::timeout(LONG, async { tokio::join!(run, end) })
             .await
             .unwrap();
-        assert!(alone.events.is_over());
+        assert!(bench.events.is_over());
+    }
+
+    #[tokio::test]
+    async fn when_asked_to_stop_it_tells_the_exchange_and_goes_on_for_a_moment() {
+        let (bench, orders) = bench(false).await;
+        let (clock, goodbye) = (bench.thread.clock, bench.thread.goodbye);
+        let (phone, _) = phone();
+        let (address, told, events) = (bench.address, bench.told, bench.events);
+        let run = bench.thread.run(std::future::ready(()));
+        let exchange = async {
+            while events.next() != Some(Input::Stop) {
+                time::sleep(Duration::from_millis(1)).await;
+            }
+            // The end of a call, and the answer of the phone to it.
+            orders
+                .as_ref()
+                .unwrap()
+                .send(order(Lane::Ordinary, 1))
+                .unwrap();
+            phone.send_to(b"x", address).unwrap();
+        };
+        time::timeout(LONG, async { tokio::join!(run, exchange) })
+            .await
+            .unwrap();
+        assert!(clock.now().since_start >= goodbye);
+        let told = told.take();
+        assert_eq!(told.first(), Some(&Told::Order(1)));
+        assert!(
+            matches!(told.get(1..), Some([Told::Received(..)])),
+            "{told:?}"
+        );
     }
 }

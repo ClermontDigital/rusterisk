@@ -2,14 +2,14 @@
 
 use std::{
     net::{IpAddr, SocketAddr},
-    ops::Range,
     time::Duration,
 };
 
-use types::{LegId, OfferId, Random, Sdp, Side, Unusable, limits::SOUND_PACKET_BYTES};
+use types::{LegId, Now, OfferId, Random, Sdp, Side, Unusable, limits::SOUND_PACKET_BYTES};
 
 use crate::{
-    rtp::{Header, Incoming, Outgoing, Place},
+    rtcp,
+    rtp::{Frame, Header, Incoming, Outgoing},
     sdp::{self, Codec, Formats, Origin, Ours, Theirs},
 };
 
@@ -21,22 +21,15 @@ pub enum Problem {
     OutOfOrder,
 }
 
-/// A packet of sound that somebody else may hear.
-#[derive(Debug)]
-pub struct Frame {
-    leg: LegId,
-    place: Place,
-    header: Header,
-    codec: Codec,
-    ticks: u32,
-    /// Where it is in the packet.
-    sound: Range<usize>,
-}
+/// The port to send from, where to, and what.
+pub type Packet = (u16, SocketAddr, Vec<u8>);
 
 #[derive(Debug)]
 pub struct Leg {
     pub id: LegId,
     pub joined: Option<LegId>,
+    /// When the next report to this phone is due.
+    pub report_at: Duration,
     /// Ours. The one after it is for reports.
     port: u16,
     office: IpAddr,
@@ -48,8 +41,13 @@ pub struct Leg {
     theirs: Option<Theirs>,
     /// The port where its sound really comes from. A router can change what the phone said.
     sound_from: Option<u16>,
+    /// The same for its reports.
+    reports_from: Option<u16>,
     incoming: Incoming,
     outgoing: Outgoing,
+    /// What we are called in our reports.
+    name: u64,
+    has_reported: bool,
 }
 
 impl Leg {
@@ -60,26 +58,29 @@ impl Leg {
         signed_in_from: IpAddr,
         random: &mut dyn Random,
     ) -> Self {
-        let mut number = || {
-            let mut bytes = [0; 4];
-            random.fill(&mut bytes);
-            u32::from_be_bytes(bytes)
-        };
-        let [_, _, high, low] = number().to_be_bytes();
         Self {
             id,
             joined: None,
+            report_at: now + rtcp::wait(u16::from_be_bytes(some(random))),
             port,
             office,
             signed_in_from: signed_in_from.to_canonical(),
-            session: number(),
+            session: u32::from_be_bytes(some(random)),
             version: 1,
             round: None,
             ours: None,
             theirs: None,
             sound_from: None,
+            reports_from: None,
             incoming: Incoming::default(),
-            outgoing: Outgoing::new(now, number(), u16::from_be_bytes([high, low]), number()),
+            outgoing: Outgoing::new(
+                now,
+                u32::from_be_bytes(some(random)),
+                u16::from_be_bytes(some(random)),
+                u32::from_be_bytes(some(random)),
+            ),
+            name: u64::from_be_bytes(some(random)),
+            has_reported: false,
         }
     }
 
@@ -91,7 +92,7 @@ impl Leg {
     pub fn make_offer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
         self.begin(id, Side::Us)?;
         let formats = Formats::to_offer(like.and_then(Self::can));
-        self.say(formats, like, None)
+        self.say(formats, like, false)
     }
 
     pub fn take_offer(&mut self, id: OfferId, sdp: &Sdp) -> Result<(), Problem> {
@@ -105,11 +106,11 @@ impl Leg {
     /// answer stays the same if the phone at the other end allows it.
     pub fn make_answer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
         self.go_on(id, Side::Them)?;
-        let theirs = self.theirs.clone().ok_or(Problem::OutOfOrder)?;
+        let offered = self.can().ok_or(Problem::OutOfOrder)?;
         let before = self.ours.as_ref().map(|ours| &ours.formats);
-        let formats = Formats::to_answer(&theirs.formats, like.and_then(Self::can), before)
+        let formats = Formats::to_answer(offered, like.and_then(Self::can), before)
             .ok_or(Problem::Unusable(Unusable::NoCommonCodec))?;
-        self.say(formats, like, Some(&theirs))
+        self.say(formats, like, true)
     }
 
     /// Can come twice for one offer as well, and the last one counts.
@@ -145,11 +146,8 @@ impl Leg {
     }
 
     fn agree(&mut self, theirs: Theirs) {
-        if self
-            .theirs
-            .as_ref()
-            .is_some_and(|old| old.port != theirs.port)
-        {
+        let port = self.theirs.as_ref().map(|theirs| theirs.port);
+        if port.is_some_and(|port| port != theirs.port) {
             self.sound_from = None;
         }
         self.theirs = Some(theirs);
@@ -159,7 +157,7 @@ impl Leg {
         &mut self,
         formats: Formats,
         like: Option<&Self>,
-        offer: Option<&Theirs>,
+        is_answer: bool,
     ) -> Result<Sdp, Problem> {
         // Nothing is cut or put together here, so packets have to come as the other phone wants.
         let length = like.and_then(|like| like.theirs.as_ref());
@@ -174,15 +172,24 @@ impl Leg {
             session: self.session,
             version: self.version,
         };
+        let offer = self.theirs.as_ref().filter(|_| is_answer);
         let text = sdp::write(&origin, &ours, offer);
         self.ours = Some(ours);
         // An offer that is full of other streams can give an answer that is too long.
         Sdp::new(text).ok_or(Problem::Unusable(Unusable::Malformed))
     }
 
-    /// Takes a packet from the network.
+    /// Sound goes to the address that a phone signed in from and comes from there, whatever its SDP
+    /// says.
+    fn is_from_phone(&self, from: SocketAddr, packet: &[u8]) -> bool {
+        from.ip().to_canonical() == self.signed_in_from
+            && from.port() != 0
+            && packet.len() <= SOUND_PACKET_BYTES
+    }
+
+    /// Takes a packet from the network. `None` if nobody should hear it.
     pub fn take(&mut self, now: Duration, from: SocketAddr, packet: &[u8]) -> Option<Frame> {
-        if packet.len() > SOUND_PACKET_BYTES || from.ip().to_canonical() != self.signed_in_from {
+        if !self.is_from_phone(from, packet) {
             return None;
         }
         let (header, sound) = Header::read(packet)?;
@@ -192,14 +199,11 @@ impl Leg {
         if is_silent || sound.is_empty() {
             return None;
         }
-        let ticks = codec.ticks(sound.len());
-        let place = self.incoming.take(now, &header, ticks)?;
+        let place = self.incoming.take(now, &header, codec.ticks(sound.len()))?;
         Some(Frame {
-            leg: self.id,
             place,
             header,
             codec,
-            ticks,
             sound,
         })
     }
@@ -212,24 +216,55 @@ impl Leg {
     }
 
     /// Lets this phone hear a frame that lies in `packet`.
-    pub fn send(
-        &mut self,
-        now: Duration,
-        frame: &Frame,
-        packet: &mut [u8],
-    ) -> Option<(u16, SocketAddr, Vec<u8>)> {
+    pub fn send(&mut self, now: Duration, frame: &Frame, packet: &mut [u8]) -> Option<Packet> {
         let theirs = self.theirs.as_ref().filter(|it| it.direction.hears)?;
         let number = theirs.formats.number_of(frame.codec)?;
         let port = self.sound_from.unwrap_or(theirs.port);
-        let speaker = (frame.leg, frame.place);
-        let header = self
-            .outgoing
-            .pass(now, speaker, &frame.header, number, frame.ticks)?;
+        let header = self.outgoing.pass(now, frame, number)?;
         let packet = header.write(packet, &frame.sound)?;
-        Some((
-            self.port,
-            SocketAddr::new(self.signed_in_from, port),
-            packet,
-        ))
+        Some((self.port, self.address(port), packet))
     }
+
+    /// Takes a report from the network. It came to the port after ours.
+    pub fn take_report(&mut self, now: Duration, from: SocketAddr, packet: &[u8]) {
+        if self.is_from_phone(from, packet)
+            && let Some(clock) = rtcp::read(packet)
+        {
+            self.reports_from = Some(from.port());
+            if let Some(clock) = clock {
+                self.incoming.take_clock(now, clock);
+            }
+        }
+    }
+
+    /// Tells the phone how much of its sound came and how much we sent. The last one also says
+    /// goodbye. `None` as long as there was no sound.
+    pub fn report(&mut self, now: Now, is_last: bool) -> Option<Packet> {
+        let theirs = self.theirs.as_ref()?;
+        let port = self.reports_from.or(theirs.reports_port)?;
+        let sent = self.outgoing.report(now.since_start);
+        let heard = self.incoming.report(now.since_start);
+        let is_useful = match is_last {
+            // Whoever has said nothing says no goodbye either.
+            true => sent.is_some() || self.has_reported,
+            false => sent.is_some() || heard.is_some(),
+        };
+        if !is_useful {
+            return None;
+        }
+        self.has_reported = true;
+        let us = (self.outgoing.source(), self.name);
+        let packet = rtcp::write(now, us, sent, heard, is_last);
+        Some((self.port + 1, self.address(port), packet))
+    }
+
+    fn address(&self, port: u16) -> SocketAddr {
+        SocketAddr::new(self.signed_in_from, port)
+    }
+}
+
+fn some<const N: usize>(random: &mut dyn Random) -> [u8; N] {
+    let mut bytes = [0; N];
+    random.fill(&mut bytes);
+    bytes
 }

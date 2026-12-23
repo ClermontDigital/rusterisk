@@ -1,0 +1,298 @@
+//! A desk phone that does the least that RFC 3261 asks for, and no more.
+
+use std::net::{SocketAddr, UdpSocket};
+
+use md5::{Digest, Md5};
+
+use super::{HERE, LONG};
+
+const SDP_TYPE: &str = "Content-Type: application/sdp\r\n";
+
+pub struct Phone {
+    pub number: &'static str,
+    pub id: &'static str,
+    pub password: &'static str,
+    sip: UdpSocket,
+    pub sound: UdpSocket,
+    engine: SocketAddr,
+    /// Makes every branch and every call a new one.
+    count: u32,
+}
+
+/// A request or an answer.
+#[derive(Debug, Clone)]
+pub struct Message {
+    pub start: String,
+    headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+/// What both sides of a call have to repeat in each later message.
+#[derive(Debug, Clone)]
+pub struct Dialog {
+    call: String,
+    ours: String,
+    theirs: String,
+    /// Where the other side wants to be asked.
+    target: String,
+    sequence: u32,
+}
+
+impl Message {
+    fn parse(text: &str) -> Self {
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.split("\r\n");
+        let start = lines.next().unwrap().into();
+        let headers = lines.map(|line| {
+            let (name, value) = line.split_once(':').unwrap();
+            (name.trim().to_lowercase(), value.trim().into())
+        });
+        Self {
+            start,
+            headers: headers.collect(),
+            body: body.into(),
+        }
+    }
+
+    pub fn all(&self, name: &str) -> impl Iterator<Item = &str> {
+        let found = self.headers.iter().filter(move |(n, _)| n == name);
+        found.map(|(_, value)| value.as_str())
+    }
+
+    pub fn header(&self, name: &str) -> &str {
+        let first = self.all(name).next();
+        first.unwrap_or_else(|| panic!("there is no {name} in {self:?}"))
+    }
+
+    /// What is between the angle brackets of `Contact`.
+    fn contact(&self) -> String {
+        let contact = self.header("contact");
+        let (_, rest) = contact.split_once('<').unwrap();
+        rest.split_once('>').unwrap().0.into()
+    }
+
+    /// Where the other side wants to have the sound.
+    pub fn sound(&self) -> SocketAddr {
+        let line = |start: &str| self.body.lines().find_map(|line| line.strip_prefix(start));
+        let address = line("c=IN IP4 ").unwrap();
+        let port = line("m=audio ").unwrap().split(' ').next().unwrap();
+        format!("{address}:{port}").parse().unwrap()
+    }
+}
+
+/// The value of one part of a challenge, such as `realm`.
+fn part<'a>(challenge: &'a str, name: &str) -> &'a str {
+    let parts = challenge.trim_start_matches("Digest").split(',');
+    let mut parts = parts.filter_map(|part| part.trim().split_once('='));
+    let (_, value) = parts.find(|(n, _)| *n == name).unwrap();
+    value.trim_matches('"')
+}
+
+fn md5(text: &str) -> String {
+    let digest = Md5::digest(text);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+impl Phone {
+    pub fn new(
+        number: &'static str,
+        id: &'static str,
+        password: &'static str,
+        engine: SocketAddr,
+    ) -> Self {
+        let open = || {
+            let socket = UdpSocket::bind((HERE, 0)).unwrap();
+            socket.set_read_timeout(Some(LONG)).unwrap();
+            socket
+        };
+        Self {
+            number,
+            id,
+            password,
+            sip: open(),
+            sound: open(),
+            engine,
+            count: 0,
+        }
+    }
+
+    fn new_word(&mut self) -> String {
+        self.count += 1;
+        format!("{}-{}", self.id, self.count)
+    }
+
+    fn address(&self) -> SocketAddr {
+        self.sip.local_addr().unwrap()
+    }
+
+    /// The offer or the answer: G.711 A and u.
+    pub fn sdp(&self) -> String {
+        let port = self.sound.local_addr().unwrap().port();
+        format!(
+            "v=0\r\no=- 1 1 IN IP4 {HERE}\r\ns=-\r\nc=IN IP4 {HERE}\r\nt=0 0\r\n\
+             m=audio {port} RTP/AVP 8 0\r\na=rtpmap:8 PCMA/8000\r\na=rtpmap:0 PCMU/8000\r\n"
+        )
+    }
+
+    /// The next message, whatever it is.
+    pub fn next(&self) -> Message {
+        let mut bytes = [0; 10_000];
+        let (length, from) = self.sip.recv_from(&mut bytes).unwrap();
+        assert_eq!(from, self.engine);
+        Message::parse(std::str::from_utf8(&bytes[..length]).unwrap())
+    }
+
+    /// The next message has to begin like this. Only a 100 may come before it.
+    pub fn expect(&self, start: &str) -> Message {
+        loop {
+            let message = self.next();
+            if message.start.starts_with(start) {
+                return message;
+            }
+            let instead = &message.start;
+            let number = self.number;
+            assert!(
+                instead.starts_with("SIP/2.0 100"),
+                "{number}: not {start}, but {instead}"
+            );
+        }
+    }
+
+    pub fn hears_nothing(&self) {
+        self.sip.set_nonblocking(true).unwrap();
+        let heard = self.sip.recv_from(&mut [0; 1]);
+        self.sip.set_nonblocking(false).unwrap();
+        assert!(heard.is_err(), "{} heard something", self.number);
+    }
+
+    fn send(&self, text: &str) {
+        self.sip.send_to(text.as_bytes(), self.engine).unwrap();
+    }
+
+    fn request(&self, method: &str, dialog: &Dialog, branch: &str, more: &str, body: &str) {
+        let Dialog {
+            call,
+            ours,
+            theirs,
+            target,
+            sequence,
+        } = dialog;
+        let (id, address, length) = (self.id, self.address(), body.len());
+        self.send(&format!(
+            "{method} {target} SIP/2.0\r\n\
+             Via: SIP/2.0/UDP {address};branch=z9hG4bK{branch};rport\r\n\
+             Max-Forwards: 70\r\n\
+             From: {ours}\r\n\
+             To: {theirs}\r\n\
+             Call-ID: {call}\r\n\
+             CSeq: {sequence} {method}\r\n\
+             Contact: <sip:{id}@{address}>\r\n\
+             {more}Content-Length: {length}\r\n\r\n{body}"
+        ));
+    }
+
+    /// Answers a request of the engine. `to` is what it gets as `To`.
+    pub fn answer(&self, request: &Message, status: &str, to: &str, body: &str) {
+        let vias = request.all("via").map(|via| format!("Via: {via}\r\n"));
+        let vias: String = vias.collect();
+        let (id, address, length) = (self.id, self.address(), body.len());
+        let [from, call, sequence] = ["from", "call-id", "cseq"].map(|name| request.header(name));
+        let kind = if body.is_empty() { "" } else { SDP_TYPE };
+        self.send(&format!(
+            "SIP/2.0 {status}\r\n{vias}From: {from}\r\nTo: {to}\r\nCall-ID: {call}\r\n\
+             CSeq: {sequence}\r\nContact: <sip:{id}@{address}>\r\n\
+             {kind}Content-Length: {length}\r\n\r\n{body}"
+        ));
+    }
+
+    fn proof(&self, challenge: &str, method: &str, target: &str) -> String {
+        let (id, realm, nonce) = (self.id, part(challenge, "realm"), part(challenge, "nonce"));
+        let who = md5(&format!("{id}:{realm}:{}", self.password));
+        let what = md5(&format!("{method}:{target}"));
+        let response = md5(&format!("{who}:{nonce}:00000001:abcdef:auth:{what}"));
+        format!(
+            "Digest username=\"{id}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{target}\", \
+             response=\"{response}\", algorithm=MD5, cnonce=\"abcdef\", nc=00000001, qop=auth"
+        )
+    }
+
+    fn dialog(&mut self, number: &str, target: String) -> Dialog {
+        let (call, tag) = (self.new_word(), self.new_word());
+        let engine = self.engine;
+        Dialog {
+            call,
+            ours: format!("<sip:{}@{engine}>;tag={tag}", self.id),
+            theirs: format!("<sip:{number}@{engine}>"),
+            target,
+            sequence: 1,
+        }
+    }
+
+    pub fn sign_in(&mut self) {
+        let mut dialog = self.dialog(self.id, format!("sip:{}", self.engine));
+        let expires = "Expires: 300\r\n";
+        let branch = self.new_word();
+        self.request("REGISTER", &dialog, &branch, expires, "");
+        let refused = self.expect("SIP/2.0 401");
+        let challenge = refused.header("www-authenticate");
+        let proof = self.proof(challenge, "REGISTER", &dialog.target);
+        dialog.sequence += 1;
+        let more = format!("Authorization: {proof}\r\n{expires}");
+        let branch = self.new_word();
+        self.request("REGISTER", &dialog, &branch, &more, "");
+        self.expect("SIP/2.0 200");
+    }
+
+    /// Up to the moment when the call is signed and on its way.
+    pub fn call(&mut self, number: &str) -> Dialog {
+        let target = format!("sip:{number}@{}", self.engine);
+        let mut dialog = self.dialog(number, target);
+        let branch = self.new_word();
+        self.request("INVITE", &dialog, &branch, SDP_TYPE, &self.sdp());
+        let refused = self.expect("SIP/2.0 401");
+        let mut ended = dialog.clone();
+        ended.theirs = refused.header("to").into();
+        self.request("ACK", &ended, &branch, "", "");
+        let challenge = refused.header("www-authenticate");
+        let proof = self.proof(challenge, "INVITE", &dialog.target);
+        dialog.sequence += 1;
+        let more = format!("Authorization: {proof}\r\n{SDP_TYPE}");
+        let branch = self.new_word();
+        self.request("INVITE", &dialog, &branch, &more, &self.sdp());
+        dialog
+    }
+
+    /// Our call was answered: says so, and knows from then on whom it talks to.
+    pub fn confirm(&mut self, dialog: &mut Dialog, answer: &Message) {
+        dialog.theirs = answer.header("to").into();
+        dialog.target = answer.contact();
+        let branch = self.new_word();
+        self.request("ACK", dialog, &branch, "", "");
+    }
+
+    /// The other side of a call that came in, and what `answer` needs as `To`.
+    pub fn called(&mut self, invite: &Message) -> (Dialog, String) {
+        let to = format!("{};tag={}", invite.header("to"), self.new_word());
+        let dialog = Dialog {
+            call: invite.header("call-id").into(),
+            ours: to.clone(),
+            theirs: invite.header("from").into(),
+            target: invite.contact(),
+            sequence: 1,
+        };
+        (dialog, to)
+    }
+
+    pub fn hang_up(&mut self, dialog: &mut Dialog) {
+        dialog.sequence += 1;
+        let branch = self.new_word();
+        self.request("BYE", dialog, &branch, "", "");
+        self.expect("SIP/2.0 200");
+    }
+
+    /// The other side ends the call.
+    pub fn is_hung_up(&self) {
+        let bye = self.expect("BYE ");
+        self.answer(&bye, "200 OK", bye.header("to"), "");
+    }
+}
