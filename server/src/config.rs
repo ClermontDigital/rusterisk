@@ -4,7 +4,7 @@ use std::{net::SocketAddr, path::PathBuf, str::FromStr, time::Duration};
 
 use thiserror::Error;
 
-use crate::types::Realm;
+use crate::{ami::AmiTiming, apply::ApplyTiming, types::Realm};
 
 const DEFAULT_WS_URL: &str = "ws://localhost:8088/ws";
 
@@ -31,10 +31,10 @@ pub struct Config {
 
 #[derive(Debug, Clone)]
 pub struct Timing {
-    /// How long a request waits for Asterisk to take a change before answering `applied: false`.
-    pub apply_wait: Duration,
+    pub ami: AmiTiming,
+    pub apply: ApplyTiming,
     pub pairing_code_life: Duration,
-    /// Longest any request may take. Must be longer than `apply_wait`.
+    /// Longest any request may take. Must be longer than `apply.wait`.
     pub request: Duration,
     pub shutdown: Duration,
 }
@@ -42,7 +42,8 @@ pub struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Self {
-            apply_wait: Duration::from_secs(3),
+            ami: AmiTiming::default(),
+            apply: ApplyTiming::default(),
             pairing_code_life: Duration::from_secs(600),
             request: Duration::from_secs(30),
             shutdown: Duration::from_secs(5),
@@ -105,7 +106,7 @@ impl Config {
                     reason: format!("must be less than {} ms", config.timing.request.as_millis()),
                 });
             }
-            config.timing.apply_wait = wait;
+            config.timing.apply.wait = wait;
         }
         Ok(config)
     }

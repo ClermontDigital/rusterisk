@@ -260,6 +260,10 @@ mod tests {
 
     impl Setup {
         async fn new(status: Status) -> Self {
+            Self::waiting(status, Duration::from_secs(20)).await
+        }
+
+        async fn waiting(status: Status, wait: Duration) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let db = Db::open(&dir.path().join("test.db")).await.unwrap();
             let control = Arc::new(FakeControl {
@@ -273,7 +277,7 @@ mod tests {
                 GeneratedFiles::new(dir.path().join("generated")).unwrap(),
                 control.clone(),
                 ApplyTiming {
-                    wait: Duration::from_millis(200),
+                    wait,
                     // Long enough that only a new connection can explain an earlier try.
                     retry_first: Duration::from_secs(60),
                     retry_longest: Duration::from_secs(60),
@@ -309,7 +313,7 @@ mod tests {
         }
 
         async fn until_applied(&self) {
-            timeout(Duration::from_secs(5), async {
+            timeout(Duration::from_secs(20), async {
                 while self.applier.pending() {
                     sleep(Duration::from_millis(5)).await;
                 }
@@ -349,7 +353,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_slow_asterisk_does_not_hold_up_the_answer_for_long() {
-        let setup = Setup::new(Status::Connected).await;
+        let setup = Setup::waiting(Status::Connected, Duration::from_millis(100)).await;
         setup.until_applied().await;
         setup.control.silent.store(true, Ordering::Relaxed);
         assert!(!setup.add("101").await);

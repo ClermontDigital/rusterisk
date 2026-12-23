@@ -17,8 +17,8 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-pub use self::protocol::Module;
-use self::protocol::{Action, Decoder, HeaderValue, Message, MessageTooLong, UnsafeHeader};
+use self::protocol::{Action, Decoder, HeaderValue, Message, MessageTooLong};
+pub use self::protocol::{Module, UnsafeHeader};
 use crate::backoff::Backoff;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
