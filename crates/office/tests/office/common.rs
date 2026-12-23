@@ -1,0 +1,107 @@
+//! What both files of tests need.
+
+use std::{ops::Range, time::Duration};
+
+use office::{Office, PhoneId, Setup, State, Weather};
+
+pub const SECOND: Duration = Duration::from_secs(1);
+/// How long a message can take when it has to be sent again a few times.
+pub const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Runs a test in fine weather, then with every third packet lost, and then in storms.
+///
+/// With every third packet lost, each message arrives at the third attempt at the latest, so
+/// everything has to work. A storm can lose every copy of a message. Then a call may fail, but
+/// nothing may be left of it, and it may not happen often.
+pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
+    for (weather, seeds, enough) in [
+        (Weather::Fine, 0..5, 5),
+        (Weather::EveryThird, 0..40, 40),
+        (Weather::Storm, 0..100, 90),
+    ] {
+        let Range { end, .. } = seeds;
+        let good = seeds.filter(|seed| {
+            test(Setup {
+                weather,
+                seed: *seed,
+                ..Setup::default()
+            })
+        });
+        let good = good.count();
+        assert!(good >= enough, "{weather:?}: only {good} of {end} went well");
+    }
+}
+
+pub fn is(office: &Office, phone: PhoneId, state: State) -> bool {
+    office.state(phone) == Some(state)
+}
+
+pub fn has_ended(office: &Office, phone: PhoneId) -> bool {
+    matches!(office.state(phone), None | Some(State::Ended(_)))
+}
+
+pub fn both_talk(office: &Office, a: PhoneId, b: PhoneId) -> bool {
+    is(office, a, State::Talking) && is(office, b, State::Talking)
+}
+
+/// Signs in while the weather is fine, because that is not what the test is about.
+pub fn open_with(setup: Setup, change: impl FnOnce(&mut Office)) -> Office {
+    let weather = setup.weather;
+    let fine = Setup {
+        weather: Weather::Fine,
+        ..setup
+    };
+    let mut office = fine.open();
+    change(&mut office);
+    office.sign_in();
+    office.weather(weather);
+    office
+}
+
+pub fn open(setup: Setup) -> Office {
+    open_with(setup, |_| {})
+}
+
+/// One phone calls the other, and both talk. `false` if a storm was in the way.
+pub fn connect(office: &mut Office, caller: PhoneId, number: &str, callee: PhoneId) -> bool {
+    office.dial(caller, number);
+    office.wait("the phone to ring, or the call to fail", 2 * PATIENCE, |o| {
+        is(o, callee, State::Ringing) || has_ended(o, caller)
+    });
+    if !is(office, callee, State::Ringing) {
+        return false;
+    }
+    office.answer(callee);
+    office.wait("both to talk, or the call to fail", 2 * PATIENCE, |o| {
+        both_talk(o, caller, callee) || has_ended(o, caller) || has_ended(o, callee)
+    });
+    both_talk(office, caller, callee)
+}
+
+/// Everyone who is still in a call hangs up, and nothing may be left.
+pub fn close(mut office: Office) {
+    for phone in 0..office.phones.len() {
+        office.hang_up(phone);
+    }
+    office.close();
+}
+
+/// Both hear each other, without gaps apart from those that the network makes.
+pub fn check_sound(office: &mut Office, a: PhoneId, b: PhoneId, weather: Weather) {
+    let before = [office.heard(a, b), office.heard(b, a)];
+    office.run(10 * SECOND);
+    let after = [office.heard(a, b), office.heard(b, a)];
+    // 500 packets went each way, and each passes the network twice.
+    let enough = match weather {
+        Weather::Fine => 498..=502,
+        Weather::EveryThird => 210..=235,
+        Weather::Storm => 150..=450,
+    };
+    for (before, after) in before.into_iter().zip(after) {
+        let heard = after - before;
+        assert!(
+            enough.contains(&heard),
+            "{heard} of 500 packets came, not {enough:?}"
+        );
+    }
+}

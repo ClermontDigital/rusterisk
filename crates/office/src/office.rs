@@ -90,6 +90,10 @@ pub struct Office {
     trace: Vec<String>,
     /// Packets that went to nobody.
     astray: Vec<String>,
+    /// Where a test sends packets of its own from, and what came back there.
+    strangers: BTreeMap<SocketAddr, Vec<Vec<u8>>>,
+    /// Every message that the phones have sent.
+    pub sent: Vec<Vec<u8>>,
 }
 
 impl Setup {
@@ -177,6 +181,8 @@ impl Setup {
             journal: Vec::new(),
             trace: vec![format!("weather {:?}, seed {}", self.weather, self.seed)],
             astray: Vec::new(),
+            strangers: BTreeMap::new(),
+            sent: Vec::new(),
         }
     }
 }
@@ -224,6 +230,20 @@ impl Office {
         let done = work(self.phones.get_mut(phone).expect("a phone"), now);
         self.send_from(phone);
         done
+    }
+
+    /// A packet that no phone would send, or not from there. Never lost.
+    pub fn send_as(&mut self, from: SocketAddr, port: u16, bytes: Vec<u8>) {
+        self.say(format_args!("a stranger at {from} sends {} bytes to {port}", bytes.len()));
+        self.strangers.entry(from).or_default();
+        let to = SocketAddr::from((OFFICE, port));
+        let packet = Packet { from, to, bytes };
+        self.at(self.now + Duration::from_millis(1), Event::Arrives(packet));
+    }
+
+    /// What has come back to where `send_as` sent from.
+    pub fn came_back(&self, to: SocketAddr) -> &[Vec<u8>] {
+        self.strangers.get(&to).map_or(&[], Vec::as_slice)
     }
 
     pub fn weather(&mut self, weather: Weather) {
@@ -383,6 +403,10 @@ impl Office {
                 sound.received(now, port, from, &mut packet.bytes, out);
             });
         }
+        if let Some(came_back) = self.strangers.get_mut(&to) {
+            came_back.push(packet.bytes);
+            return;
+        }
         let is_there = |phone: &Phone| phone.address.ip() == to.ip();
         let Some(phone) = self.phones.iter().position(is_there) else {
             return self.lost_its_way(&packet);
@@ -513,6 +537,9 @@ impl Office {
 
     fn send(&mut self, from: SocketAddr, to: SocketAddr, bytes: Vec<u8>) {
         let packet = Packet { from, to, bytes };
+        if to == SocketAddr::from((OFFICE, SIP_PORT)) {
+            self.sent.push(packet.bytes.clone());
+        }
         let arrivals = self.network.carry(&packet);
         if from.port() == SIP_PORT {
             let what = Message::read(&packet.bytes).map_or_else(|e| e, |m| m.summary());
