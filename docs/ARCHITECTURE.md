@@ -75,9 +75,17 @@ The templates `endpoint-desk`, `endpoint-mobile`, `auth-base` and `aor-base` are
 name=Reception
 desk=PJSIP/d3f9c2a81b7e4d605
 mobile=PJSIP/d0011223344556677
+
+[d3f9c2a81b7e4d605]
+extension=101
 ```
 
+
 `desk` and `mobile` are lists separated by `&`. Either may be missing. An extension exists if it has a `name`, even when it has no devices: callers then get "no answer", not "unknown number".
+
+Every device has its own section naming its extension. A device without one may call emergency numbers and nothing else. Asterisk reads this file on every call, so a revoked phone loses its calls as soon as the file is written, even if Asterisk cannot be told to reload.
+
+**Never replace good files with empty ones.** If the server finds that its database is new or empty while `pjsip_devices.conf` already lists devices, it writes nothing and stops with a clear message. Starting afresh needs an explicit setting, `RUSTERISK_START_EMPTY=yes`. The three files are one set: any that are missing or different are written again.
 
 **Adding files later.** Existing sites must keep taking calls while they upgrade. New generated files are included with `#tryinclude` and are never added to the list the entrypoint waits for.
 
@@ -103,18 +111,22 @@ A route must state who may call it. A route without a rule is refused.
 |---|---|---|
 | `GET /healthz` | anyone | `200 {"status":"ok"}`, even when Asterisk is down |
 | `GET /api/v1/status` | admin | `{"asterisk":"connected" or "unreachable","pending_changes":bool}` |
-| `GET /api/v1/extensions` | admin | `[{"number","name","devices":[{"username","kind":"desk" or "mobile","name","platform"}]}]`, with no secrets. A desk device has null for `name` and `platform` |
+| `GET /api/v1/extensions` | admin | `[{"number","name","devices":[{"username","kind":"desk" or "mobile","name","platform","created_at"}]}]`, with no secrets. A desk device has null for `name` and `platform` |
 | `POST /api/v1/extensions` | admin | Body `{"number","name"}`. `201` with one desk device: `{"number","name","device":{"username","password","realm"},"applied":bool}` |
 | `DELETE /api/v1/extensions/{number}` | admin | `200 {"applied":bool}`. Removes its devices too |
+| `PATCH /api/v1/extensions/{number}` | admin | Body `{"name"}`. `200 {"applied":bool}` |
+| `POST /api/v1/extensions/{number}/devices` | admin | Adds a desk phone, for example to replace a lost password. `201 {"device":{"username","password","realm"},"applied":bool}` |
 | `POST /api/v1/extensions/{number}/pairing` | admin | `201 {"code","expires_at"}` |
 | `POST /api/v1/pair` | anyone holding a code, rate limited | Body `{"code","device_name","platform":"ios" or "android"}`. `201 {"device_token","extension","name","sip":{"username","password","realm","ws_url"}}` |
 | `PUT /api/v1/device/push` | device | Body `{"provider":"apns" or "fcm","token","environment":"sandbox" or "production"}`. `204` |
 | `DELETE /api/v1/device` | device | `200 {"applied":bool}`. Signs this phone out |
 | `DELETE /api/v1/devices/{username}` | admin | `200 {"applied":bool}`. Revokes a lost phone |
 
-`applied` is false when the change is saved but Asterisk could not be told yet. The server keeps retrying. **A revoked phone can still call until then**, so whoever revoked it must be told. Revoking a phone does not end a call it is already in.
+`applied` is false when the change is saved but Asterisk could not be told yet. The server keeps retrying. Until then a revoked phone may still be able to sign in and ring, so whoever revoked it must be told. It cannot call other people once `directory.conf` is written. Revoking a phone does not end a call it is already in.
 
 `expires_at` is UTC, such as `2026-01-31T09:30:00Z`. A value that breaks a rule gets `400`, a number that is taken gets `409`, and a pairing code that is unknown, used or expired gets `403` with the code `invalid_code`. An extension has at most 10 devices, and pairing one more gets `409`.
+
+`GET /api/v1/status` also gives the reason and start time of a change that is still pending.
 
 ### Protecting the API
 
