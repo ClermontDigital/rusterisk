@@ -876,6 +876,43 @@ fn an_app_has_its_own_kind_of_sound() {
 }
 
 #[test]
+fn before_the_program_ends_every_phone_is_told() {
+    let mut bench = Bench::talking();
+    let caller = || Caller::Device(device("101", 1));
+    // One of these phones rings, and two have not heard of the call yet.
+    bench.call_from(theirs(2), caller(), "103");
+    bench.ours(C, U0);
+    let out = bench.handle(Input::Stop);
+    let expected = [
+        end(A, Cause::HungUp),
+        close(A),
+        end(B, Cause::HungUp),
+        close(B),
+        end(theirs(2), Cause::HungUp),
+        close(theirs(2)),
+        end(C, Cause::HungUp),
+        close(C),
+        close(D),
+        close(ours(4)),
+    ];
+    let who = Some(device("102", 1));
+    assert_eq!(record(&out[..5]), (who, 0, 0, Cause::HungUp));
+    assert_eq!(orders(out), expected);
+    assert!(bench.is_empty());
+    assert_eq!(bench.handle(Input::Stop), []);
+
+    // Nobody can call any more. Phones hear that they can try again.
+    for (n, number) in [(3, "102"), (4, "555")] {
+        let out = orders(bench.call_from(theirs(n), caller(), number));
+        assert_eq!(out, [end(theirs(n), Cause::Full)]);
+    }
+    let out = bench.call_from(theirs(5), caller(), "000");
+    assert_eq!(out[0], end(theirs(5), Cause::NoTrunk));
+    assert!(matches!(out[1], Output::Journal(Store::Emergency, _)));
+    assert!(bench.is_empty());
+}
+
+#[test]
 fn what_comes_after_the_end_means_nothing() {
     let mut bench = Bench::ringing("102");
     bench.gone(A, Gone::Cancelled);
@@ -915,6 +952,15 @@ fn what_comes_twice_or_for_the_wrong_leg_changes_nothing() {
     assert_eq!(bench.answer(A), []);
     assert_eq!(bench.ours(B, U0), [], "it rings already");
     assert_eq!(bench.exchange.legs.len(), 2);
+
+    // Sound that belongs to another round is not told to anyone.
+    let mut bench = Bench::new();
+    bench.call("102");
+    assert_eq!(bench.ours(B, T0), []);
+    assert_eq!(bench.ours(B, U0).len(), 1);
+    bench.answer(B);
+    assert_eq!(bench.ours(A, U0), []);
+    assert_eq!(bench.ours(A, T0).len(), 2);
 }
 
 #[test]
