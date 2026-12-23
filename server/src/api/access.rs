@@ -9,11 +9,7 @@ use axum::{
     Router,
     extract::{ConnectInfo, FromRequestParts, MatchedPath, Request, State},
     handler::Handler,
-    http::{
-        HeaderMap, HeaderValue, Method,
-        header::{AUTHORIZATION, CACHE_CONTROL},
-        request::Parts,
-    },
+    http::{HeaderMap, Method, header::AUTHORIZATION, request::Parts},
     middleware::{Next, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::{MethodFilter, on},
@@ -99,14 +95,10 @@ async fn check(State(guard): State<Guard>, mut request: Request, next: Next) -> 
     let method = request.method().clone();
     let path = request.extensions().get::<MatchedPath>().cloned();
     let access = guard.rule(&method, path.as_ref());
-    let mut response = match admit(&guard.state, access, &mut request).await {
+    let response = match admit(&guard.state, access, &mut request).await {
         Ok(()) => next.run(request).await,
         Err(refusal) => refusal.into_response(),
     };
-    // Several answers hold secrets.
-    response
-        .headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     // The route as written, because the real path may hold what someone typed by mistake.
     let route = path.as_ref().map_or("", MatchedPath::as_str);
     if route != "/healthz" {

@@ -54,6 +54,7 @@ pub fn router(service: Service, longest_request: Duration) -> Router {
             longest_request,
         ))
         .layer(map_response(error::shape_errors))
+        .layer(map_response(error::protect))
 }
 
 fn routes() -> Routes {

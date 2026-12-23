@@ -202,8 +202,26 @@ async fn every_refusal_has_the_same_shape() {
 }
 
 #[tokio::test]
-async fn answers_are_not_cached() {
+async fn every_answer_tells_browsers_to_keep_out() {
     let test = TestServer::start().await;
-    let response = test.admin("GET", "/api/v1/status", Value::Null).await;
-    assert!(response.head.contains("cache-control: no-store"));
+    let token = test.admin_token();
+    for (method, path, token, status) in [
+        ("GET", "/healthz", "", 200),
+        ("GET", "/api/v1/status", token.as_str(), 200),
+        ("GET", "/api/v1/status", "", 401),
+        ("PATCH", "/api/v1/status", &token, 405),
+        ("POST", "/api/v1/extensions", &token, 400),
+        ("GET", "/", "", 404),
+    ] {
+        let response = test.call(method, path, token, Value::Null).await;
+        assert_eq!(response.status, status, "{method} {path}");
+        for header in [
+            "cache-control: no-store",
+            "x-content-type-options: nosniff",
+            "referrer-policy: no-referrer",
+            "content-security-policy: default-src 'none'; frame-ancestors 'none'",
+        ] {
+            assert!(response.head.contains(header), "{method} {path}: {header}");
+        }
+    }
 }
