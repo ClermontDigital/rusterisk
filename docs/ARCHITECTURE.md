@@ -1,6 +1,6 @@
 # Architecture
 
-This is the contract between the parts of Rusterisk. If code and this page disagree, fix one of them in the same change.
+This is the contract between the parts of Rusterisk. If code and this page disagree, fix one of them in the same change. New here? The [architecture guide](architecture/README.md) explains the same design with pictures, and why it is built like this.
 
 > **The engine is being built.** This page says how Rusterisk works when it is finished. The [README](../README.md) says what works today, and the [backlog](BACKLOG.md) what comes later. Until an emergency call has been proven with a real phone line, nobody may rely on Rusterisk for one.
 
