@@ -2,6 +2,9 @@
 //! mistake in `message` cannot hide itself.
 
 mod calls;
+mod hostile;
+mod odd;
+mod registering;
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
@@ -197,6 +200,7 @@ impl World {
     }
 
     /// Everything that went out since the last time, all of it to this address.
+    #[track_caller]
     fn got(&mut self, at: &str) -> Vec<Got> {
         let packets = self.packets.drain(..);
         let to = path(at);
@@ -208,6 +212,7 @@ impl World {
     }
 
     /// The one message that went out since the last time.
+    #[track_caller]
     fn got_one(&mut self, at: &str, what: &str) -> Got {
         let mut got = self.got(at);
         let all: Vec<&str> = got.iter().map(Got::what).collect();
@@ -220,6 +225,7 @@ impl World {
         assert_eq!(self.packets.drain(..).collect::<Vec<_>>(), []);
     }
 
+    #[track_caller]
     fn event(&mut self) -> SignalEvent {
         let event = self.events.pop_front().expect("an event");
         assert_eq!(self.events, [], "one at a time");
@@ -229,6 +235,21 @@ impl World {
     #[track_caller]
     fn no_event(&mut self) {
         assert_eq!(self.events, []);
+    }
+
+    /// Waits and gives the times at which something was sent to this address, and what.
+    #[track_caller]
+    fn repeats(&mut self, seconds: f64, at: &str) -> Vec<(f64, String)> {
+        let (start, end) = (self.now, self.now + Duration::from_secs_f64(seconds));
+        let mut times = Vec::new();
+        while let Some(next) = self.sip.next_due().filter(|next| *next <= end) {
+            self.now = next;
+            self.act(|sip, now, out| sip.due(now, out));
+            let after = (self.now - start).as_secs_f64();
+            times.extend(self.got(at).iter().map(|got| (after, got.what().into())));
+        }
+        self.now = end;
+        times
     }
 
     /// Whether nothing is left of any call.
@@ -298,6 +319,11 @@ impl Phone {
         self.n += 1;
         let (id, at, n) = (self.id, self.at.clone(), self.n);
         let authorization = self.authorization(method, uri);
+        // Phones use one name for all their registrations.
+        let call_id = match method {
+            "REGISTER" => format!("registrations-of-{id}"),
+            _ => format!("{n}@{at}"),
+        };
         let more = match more.contains("\r\n\r\n") {
             true => more.to_owned(),
             false => format!("{more}Content-Length: 0\r\n\r\n"),
@@ -308,7 +334,7 @@ impl Phone {
              Max-Forwards: 70\r\n\
              From: \"A phone\" <sip:{id}@192.168.1.2>;tag=from{n}\r\n\
              To: {to}\r\n\
-             Call-ID: {n}@{at}\r\n\
+             Call-ID: {call_id}\r\n\
              CSeq: {n} {method}\r\n\
              {authorization}{more}"
         )
