@@ -53,6 +53,10 @@ class Site:
         for login in logins.values():
             check(login["realm"] == "rusterisk", f"the realm is {login['realm']}")
 
+    def delete(self, what):
+        gone = self.api("DELETE", f"/api/v1/{what}")
+        check(gone["applied"] is True, f"{what} was deleted, but the change was not applied")
+
     def create_all(self, numbers):
         with ThreadPoolExecutor(4) as pool:
             list(pool.map(self.create, numbers))

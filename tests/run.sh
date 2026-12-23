@@ -26,18 +26,27 @@ if [ "${1:-}" = "--selftest" ]; then
   exit
 fi
 
-# A developer's .env and COMPOSE_ settings must not leak into the test setup.
-unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES
+# A developer's .env and settings must not leak into the test setup.
+unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES \
+  RUSTERISK_API_PORT RUSTERISK_WS_URL RUSTERISK_EXTERNAL_ADDRESS \
+  RUSTERISK_LOCAL_NETS RUSTERISK_TIMEZONE AMI_BIND WS_BIND WS_PERMIT
 compose() {
   docker compose --project-name "$project" --project-directory "$root" \
     --env-file /dev/null --file "$root/compose.yaml" \
     --file "$root/tests/compose.test.yaml" "$@"
 }
-phase() { compose exec -T -e RUSTERISK_TEST_ADDRESSES="$addresses" calltest \
-            python3 -m calltest.suite "$1"; }
+phase() {
+  compose exec -T -e RUSTERISK_TEST_ADDRESSES="${addresses:-}" \
+    -e RUSTERISK_TEST_ASTERISK_FIRST="${first:-}" -e RUSTERISK_TEST_ASTERISK_NOW="${now:-}" \
+    calltest python3 -m calltest.suite "$1"
+}
+# Changes whenever the container is started again.
+asterisk_start() {
+  docker inspect --format '{{.Id}} {{.State.StartedAt}} {{.RestartCount}}' \
+    "$(compose ps --quiet asterisk)"
+}
 
 save_logs() {
-  mkdir -p "$output"
   compose logs --no-color --timestamps >"$output/compose.log" 2>&1 || true
   compose ps --all >"$output/containers.txt" 2>&1 || true
   compose exec -T calltest tar -C /work -c --exclude admin-token --exclude state.json . \
@@ -51,6 +60,8 @@ finish() {
   trap - EXIT INT TERM
   if [ "$status" -ne 0 ]; then
     save_logs
+  else
+    rm -rf "$output"
   fi
   say "Removing the test setup"
   compose down --volumes --timeout 3 >/dev/null 2>&1 || true
@@ -66,18 +77,31 @@ finish() {
 }
 trap finish EXIT
 trap 'exit 130' INT TERM
+mkdir -p "$output"
 
 say "Building images"
 # One at a time: compiling the server and Asterisk together needs a lot of memory.
 for name in calltest asterisk server; do
   compose build --quiet "$name"
 done
+awk -v trunk="$root/tests/test-trunk.conf" '
+  { print }
+  /^; >>> Dial the trunks here/ { marks++; while ((getline line < trunk) > 0) print line }
+  END { exit marks != 1 }' "$root/asterisk/config/extensions.conf" >"$output/extensions.conf" ||
+  { echo "extensions.conf has no single place marked for trunks" >&2; exit 1; }
+chmod 755 "$output" && chmod 644 "$output/extensions.conf"
 compose config --format json |
   docker run --rm --interactive --name "$project-guard" "rusterisk-test-calltest:$RUSTERISK_TEST_RUN" \
     python3 -m calltest.guard "$project"
 
-say "Starting"
+say "Starting Asterisk, before there is a server"
+compose up --detach --no-build asterisk calltest
+first=$(asterisk_start)
+phase before
+
+say "Starting the server"
 compose up --detach --no-build --wait --wait-timeout 90
+now=$(asterisk_start)
 # Copied out as a tar stream because the server image may have no shell. It goes
 # straight to the test container's memory, never to a command line or the host.
 compose cp server:/data/admin-token - | tar -xO |
@@ -93,8 +117,13 @@ if phase online; then
   phase offline
 
   say "Asterisk restarted, server still stopped"
-  compose restart --no-deps --timeout 5 asterisk
-  phase restarted
+  phase restarted &
+  phones=$!
+  while kill -0 "$phones" 2>/dev/null &&
+    ! compose exec -T calltest test -e /work/registered; do sleep 0.2; done
+  compose restart --no-deps --timeout 20 asterisk
+  compose exec -T calltest touch /work/restarted
+  wait "$phones"
 fi
 
 phase summary

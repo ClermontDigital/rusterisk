@@ -1,7 +1,7 @@
 """The tests that need the server and Asterisk. Each takes the site under test.
 
 Numbers that start with 29 belong to devices that have a trunk for emergency
-calls: see tests/extensions.sh. For everyone else there is none.
+calls: see tests/test-trunk.conf. For everyone else there is none.
 """
 
 import csv
@@ -21,7 +21,7 @@ from .softphone import connect, end_call, place_call, talk, wait_for_audio
 
 TALK_SECONDS = 3.0
 RING_SECONDS = float(os.environ.get("RUSTERISK_TEST_RING_SECONDS", 0))
-CALL_SECONDS = float(os.environ.get("RUSTERISK_TEST_CALL_SECONDS", 0))
+CALL_SECONDS = float(os.environ.get("RUSTERISK_TEST_MAX_CALL_SECONDS", 0))
 CALL_RECORDS = "/asterisk-spool/log/cdr-csv/Master.csv"
 AT_ONCE = 1.0  # seconds
 
@@ -290,7 +290,7 @@ def deleted_extension(site):
     with site.sip("122") as leaver:
         before = leaver.register()
         check(before.answered, f"122 should register before it is deleted, got: {before}")
-        site.api("DELETE", "/api/v1/extensions/122", expect=204)
+        site.delete("extensions/122")
         started = time.monotonic()
         wait_until(lambda: leaver.register().refused, 5, "122 to be refused")
         took = time.monotonic() - started
@@ -363,9 +363,7 @@ def emergency_by_transfer(site, trunk):
 
 
 def results(site):
-    site.api("DELETE", f"/api/v1/devices/{site.username('144')}", expect=204)
-    wait_until(lambda: not next(e for e in site.api("GET", "/api/v1/extensions")
-                                if e["number"] == "144")["devices"], 3, "144 to lose its device")
+    site.delete(f"devices/{site.username('144')}")
     cases = {"busy": ("141", 486), "no answer": ("142", 480),
              "offline": ("143", 480), "no devices": ("144", 480)}
 
