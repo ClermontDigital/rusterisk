@@ -9,6 +9,8 @@ use types::{
 
 use super::*;
 
+mod random;
+
 const T0: OfferId = OfferId {
     by: Side::Them,
     n: 0,
