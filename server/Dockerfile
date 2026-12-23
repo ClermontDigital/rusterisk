@@ -1,4 +1,6 @@
-FROM rust:1.91-alpine3.22 AS build
+# Images are named by digest too, so that a tag that moves cannot change what is built. To update
+# one, change the tag and the digest together.
+FROM rust:1.91-alpine3.22@sha256:8efbfb788786eeb127adc581394349c5fb567712156e0f8c2e499acadbc23756 AS build
 # Set to limit the memory a build takes.
 ARG CARGO_BUILD_JOBS
 WORKDIR /src
@@ -15,7 +17,7 @@ COPY src ./src
 RUN touch src/main.rs src/lib.rs && cargo build --release --locked
 
 
-FROM alpine:3.22
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 # The volumes take their owner and mode from these. The group is shared with Asterisk, and the
 # extra bit on /generated gives new files that group.
 RUN install -d -o 10001 -g 10000 -m 0700 /data \
