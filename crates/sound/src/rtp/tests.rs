@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 
 use proptest::prelude::*;
-use types::{Lane, Maker};
 
 use super::*;
 
@@ -17,21 +16,12 @@ fn header(sequence: u16, timestamp: u32, source: u32) -> Header {
     }
 }
 
-fn leg(n: u64) -> LegId {
-    LegId {
-        maker: Maker::Exchange,
-        lane: Lane::Ordinary,
-        n,
-    }
-}
-
 /// One phone that speaks and one that hears it.
 struct Bench {
     now: Duration,
     incoming: Incoming,
     outgoing: Outgoing,
     codec: Codec,
-    speaker: LegId,
 }
 
 impl Bench {
@@ -43,7 +33,6 @@ impl Bench {
             // Both numbers begin again soon.
             outgoing: Outgoing::new(now, 0xffff, 65_530, u32::MAX - 500),
             codec: Codec::Pcma,
-            speaker: leg(1),
         }
     }
 
@@ -53,7 +42,6 @@ impl Bench {
         let (codec, sound) = (self.codec, 12..172);
         let ticks = codec.ticks(sound.len());
         let frame = Frame {
-            leg: self.speaker,
             place: self.incoming.take(self.now, &header, ticks)?,
             header,
             codec,
@@ -176,13 +164,42 @@ fn lost_late_and_doubled_packets() {
     // As late as it can be, and too late.
     let next = bench.next(204, 640 + 16_000, 7).unwrap();
     assert_eq!(from(first, next), (104, 640 + 16_000));
+    let next = bench.next(205, 640 + 16_160, 7).unwrap();
+    assert_eq!(from(first, next), (105, 640 + 16_160));
     let late = bench.next(105, 800, 7).unwrap();
     assert_eq!(from(first, late), (5, 800));
-    assert_eq!(
-        bench.next(205, 640 + 16_160, 7).map(|it| from(next, it)),
-        Some((1, 160))
-    );
+    assert_eq!(bench.next(104, 640, 7), None);
     assert_eq!(bench.next(102, 320, 7), None);
+}
+
+#[test]
+fn what_follows_a_late_packet() {
+    let mut bench = Bench::new();
+    bench.next(100, 0, 7).unwrap();
+    let last = bench.next(102, 320, 7).unwrap();
+    bench.now += FRAME;
+    bench.pass(101, 160, 7).unwrap();
+    // The place after the last one, not after the late one.
+    let next = bench.pass(5000, 5000, 8).unwrap();
+    assert_eq!(from(last, next), (1, 160));
+}
+
+#[test]
+fn the_marker_of_the_phone_stays() {
+    let mut bench = Bench::new();
+    bench.next(100, 0, 7).unwrap();
+    let marked = Header {
+        marker: true,
+        ..header(101, 160, 7)
+    };
+    let place = bench.incoming.take(bench.now, &marked, 160).unwrap();
+    let frame = Frame {
+        place,
+        header: marked,
+        codec: Codec::Pcma,
+        sound: 12..172,
+    };
+    assert!(bench.outgoing.pass(bench.now, &frame, 8).unwrap().marker);
 }
 
 #[test]
@@ -266,6 +283,7 @@ fn digits_keep_the_timestamp_of_the_key() {
     bench.codec = Codec::Pcma;
     let next = bench.next(400, 399 * 160, 7).unwrap();
     assert_eq!(from(first, next), (399, 399 * 160));
+    assert!(!next.marker);
 }
 
 #[test]
@@ -276,7 +294,6 @@ fn another_speaker_goes_on_where_the_last_one_stopped() {
     let last = bench.next(103, 480, 7).unwrap();
     let mut other = std::mem::take(&mut bench.incoming);
     // It has been speaking for a while, but not to this phone.
-    bench.speaker = leg(2);
     bench.outgoing.change_speaker();
     let quiet = header(499, 0, 5);
     bench.incoming.take(bench.now, &quiet, 160).unwrap();
@@ -288,7 +305,6 @@ fn another_speaker_goes_on_where_the_last_one_stopped() {
 
     // The first one again. Only what it says from now on.
     std::mem::swap(&mut bench.incoming, &mut other);
-    bench.speaker = leg(1);
     bench.outgoing.change_speaker();
     let back = bench.next(107, 1120, 7).unwrap();
     assert_eq!(from(first, back), (1, 320));
@@ -300,8 +316,11 @@ fn reports_count_what_came() {
     let mut incoming = Incoming::default();
     let start = Duration::from_secs(1);
     assert_eq!(incoming.report(start), None);
+    // From before the first one, so it does not count.
+    incoming.take(start, &header(65_500, 0, 7), 160).unwrap();
+    assert_eq!(incoming.take(start, &header(65_499, 0, 7), 160), None);
     // Every fourth one is lost, and the last one is late by 10 milliseconds.
-    for n in (0..100u16).filter(|n| n % 4 != 1) {
+    for n in (1..100u16).filter(|n| n % 4 != 1) {
         let late = Duration::from_millis(if n == 99 { 10 } else { 0 });
         let header = header(65_500u16.wrapping_add(n), 160 * u32::from(n), 7);
         let now = start + FRAME * u32::from(n) + late;
@@ -426,10 +445,7 @@ proptest! {
                 }
                 Trouble::NewSource(a, b, c) => (source, sequence, timestamp) = (a, b, c),
                 Trouble::NewTimestamp(new) => timestamp = new,
-                Trouble::NewSpeaker => {
-                    bench.speaker.n += 1;
-                    bench.outgoing.change_speaker();
-                }
+                Trouble::NewSpeaker => bench.outgoing.change_speaker(),
                 _ => {}
             }
             let packet = (sequence, timestamp, source);

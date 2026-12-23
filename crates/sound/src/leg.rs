@@ -146,11 +146,8 @@ impl Leg {
     }
 
     fn agree(&mut self, theirs: Theirs) {
-        if self
-            .theirs
-            .as_ref()
-            .is_some_and(|old| old.port != theirs.port)
-        {
+        let port = self.theirs.as_ref().map(|theirs| theirs.port);
+        if port.is_some_and(|port| port != theirs.port) {
             self.sound_from = None;
         }
         self.theirs = Some(theirs);
@@ -204,7 +201,6 @@ impl Leg {
         }
         let place = self.incoming.take(now, &header, codec.ticks(sound.len()))?;
         Some(Frame {
-            leg: self.id,
             place,
             header,
             codec,
