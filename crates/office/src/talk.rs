@@ -80,7 +80,11 @@ pub fn read(sdp: &str) -> Result<Wanted, String> {
     let mut parts = media.split(' ');
     let (kind, port) = (parts.next(), parts.next());
     let port: u16 = port.and_then(|p| p.parse().ok()).ok_or("no port")?;
-    if kind != Some("audio") || parts.next() != Some("RTP/AVP") || port == 0 || port % 2 != 0 {
+    if kind != Some("audio")
+        || parts.next() != Some("RTP/AVP")
+        || port == 0
+        || !port.is_multiple_of(2)
+    {
         return Err(format!("m={media}"));
     }
     let numbers: Option<Vec<u8>> = parts.map(|n| n.parse().ok()).collect();

@@ -59,7 +59,7 @@ impl Network {
                 let first = self.below(3);
                 let count = self.counts.entry((packet.from, packet.to)).or_insert(first);
                 *count += 1;
-                if *count % 3 == 0 {
+                if count.is_multiple_of(3) {
                     vec![]
                 } else {
                     vec![SHORTEST]
