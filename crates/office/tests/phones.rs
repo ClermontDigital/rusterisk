@@ -2,6 +2,8 @@
 //! up here is one of the phones, and what they complain about is something that phones complain
 //! about.
 
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
 use office::{
