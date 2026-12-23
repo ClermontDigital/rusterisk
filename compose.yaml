@@ -61,7 +61,7 @@ services:
     # On stop, Asterisk hangs up every call and waits up to 15 seconds for them.
     stop_grace_period: 30s
     ulimits:
-      nofile: 8192
+      nofile: 16384
     healthcheck:
       test: ["CMD-SHELL", "asterisk -rx 'pjsip show transports' | grep -q transport-udp"]
       interval: 30s
