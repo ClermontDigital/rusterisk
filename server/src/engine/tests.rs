@@ -1,0 +1,482 @@
+//! These run in real time, because the database does. So the times are short, and a test only
+//! waits for something that comes.
+
+use std::time::Duration;
+
+use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
+use tempfile::TempDir;
+
+use super::*;
+use crate::{
+    db::{Caller, NewDevice, NewMobile},
+    fake_engine::{FakeEngine, Fault},
+    test_log::capture,
+    types::{
+        ConnectionKey, DeviceId, DeviceName, DisplayName, Platform, SecretHash, SipDigest,
+        new_device_id, new_password,
+    },
+    voicemail::office::{number, until},
+};
+
+const QUICK: EngineTiming = EngineTiming {
+    wait: Duration::from_secs(20),
+    retry_first: Duration::from_millis(10),
+    retry_longest: Duration::from_millis(50),
+    remind_every: Duration::from_secs(60),
+    alive_every: Duration::from_millis(20),
+    silent_after: Duration::from_millis(500),
+    answer_within: Duration::from_millis(500),
+};
+
+/// For a change that is not going to be applied.
+const IMPATIENT: EngineTiming = EngineTiming {
+    wait: Duration::from_millis(100),
+    ..QUICK
+};
+
+struct Setup {
+    dir: TempDir,
+    db: Db,
+    fake: FakeEngine,
+    engine: Engine,
+    wakes: mpsc::Receiver<WakeEvent>,
+}
+
+fn settings(fake: &FakeEngine, start_empty: bool) -> EngineSettings {
+    EngineSettings {
+        socket: fake.socket().into(),
+        facts: Facts {
+            zone: "Australia/Brisbane".into(),
+            reach: Reach::default(),
+            has_voicemail: false,
+        },
+        start_empty,
+    }
+}
+
+impl Setup {
+    /// The call engine is up, and has the extension 101 with one desk phone.
+    async fn new() -> Self {
+        let setup = Self::with(QUICK, false).await;
+        setup.fake.start_again();
+        assert!(setup.add("101").await);
+        setup
+    }
+
+    /// The call engine was never started.
+    async fn with(timing: EngineTiming, start_empty: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("test.db")).await.unwrap();
+        let fake = FakeEngine::stopped(dir.path());
+        let (engine, wakes, _) = Engine::start(db.clone(), settings(&fake, start_empty), timing);
+        Self {
+            dir,
+            db,
+            fake,
+            engine,
+            wakes,
+        }
+    }
+
+    /// Adds an extension with a desk phone, and tells nobody.
+    async fn store(&self, extension: &str) {
+        let username = new_device_id();
+        let digest = SipDigest::new(&username, &new_password());
+        let desk = NewDevice {
+            username: &username,
+            digest: &digest,
+        };
+        let name = DisplayName::parse("Reception").unwrap();
+        let (by, number) = (Caller::admin(), number(extension));
+        let added = self.db.create_extension(&by, &number, &name, desk);
+        added.await.unwrap();
+    }
+
+    /// The same as the API does it. Says whether the engine has it.
+    async fn add(&self, extension: &str) -> bool {
+        self.store(extension).await;
+        self.engine.apply().await
+    }
+
+    async fn pair(&self, extension: &str) -> DeviceId {
+        let (by, code) = (Caller::admin(), SecretHash::of("code"));
+        let later = SystemTime::now() + Duration::from_secs(600);
+        let number = number(extension);
+        let offered = self.db.create_pairing_code(&by, &number, &code, later);
+        offered.await.unwrap();
+        let username = new_device_id();
+        let phone = NewMobile {
+            device: NewDevice {
+                username: &username,
+                digest: &SipDigest::new(&username, &new_password()),
+            },
+            name: &DeviceName::parse("Phone").unwrap(),
+            platform: Platform::Ios,
+            token_hash: &SecretHash::of(username.as_str()),
+            connection_key: ConnectionKey::generate().hash(),
+        };
+        self.db.pair(&by, &code, phone).await.unwrap();
+        username
+    }
+
+    async fn remove(&self, device: &DeviceId) -> bool {
+        let by = Caller::admin();
+        self.db.delete_device(&by, device).await.unwrap();
+        self.engine.apply().await
+    }
+
+    /// Changes the database behind the back of the service.
+    async fn sql(&self, statement: &str) {
+        let options = SqliteConnectOptions::new().filename(self.dir.path().join("test.db"));
+        let mut database = options.connect().await.unwrap();
+        let done = sqlx::raw_sql(statement).execute(&mut database);
+        done.await.unwrap();
+    }
+
+    fn reason(&self) -> String {
+        self.engine.pending().unwrap().reason.into_owned()
+    }
+
+    async fn until_reason(&self, reason: &str) {
+        until(|| async {
+            let pending = self.engine.pending();
+            let found = pending.is_some_and(|pending| pending.reason.contains(reason));
+            found.then_some(())
+        })
+        .await;
+    }
+
+    async fn until_nothing_waits(&self) {
+        until(|| async { self.engine.pending().is_none().then_some(()) }).await;
+    }
+
+    async fn until_connected(&self, is_connected: bool) {
+        until(|| async { (self.engine.is_connected() == is_connected).then_some(()) }).await;
+    }
+}
+
+fn has(site: &link::Site, extension: &str) -> bool {
+    let mut extensions = site.extensions.iter();
+    extensions.any(|e| e.number.as_str() == extension)
+}
+
+fn devices(site: &link::Site) -> Vec<&DeviceId> {
+    let devices = site.extensions.iter().flat_map(|e| &e.devices);
+    devices.map(|device| &device.id).collect()
+}
+
+#[tokio::test]
+async fn the_engine_has_the_whole_site() {
+    let setup = Setup::new().await;
+    let phone = setup.pair("101").await;
+    assert!(setup.engine.apply().await);
+    let site = setup.fake.site().unwrap();
+    assert_eq!(&*site.zone, "Australia/Brisbane");
+    assert_eq!(site.extensions.len(), 1);
+    assert_eq!(site.extensions[0].name.as_str(), "Reception");
+    assert_eq!(devices(&site).len(), 2);
+    assert!(devices(&site).contains(&&phone));
+    assert_eq!(setup.engine.pending(), None);
+    assert!(setup.engine.is_connected() && setup.engine.problems().is_empty());
+
+    let before = site.revision;
+    assert!(setup.add("102").await);
+    let site = setup.fake.site().unwrap();
+    assert!(has(&site, "101") && has(&site, "102"));
+    assert!(site.revision > before);
+}
+
+#[tokio::test]
+async fn a_change_waits_for_an_engine_that_is_away() {
+    let setup = Setup::with(IMPATIENT, false).await;
+    assert!(!setup.add("101").await);
+    assert!(!setup.engine.is_connected());
+    assert_eq!(setup.reason(), "The call engine cannot be reached.");
+    let since = setup.engine.pending().unwrap().since;
+    assert!(!setup.add("102").await);
+    assert_eq!(setup.engine.pending().unwrap().since, since, "the oldest");
+
+    setup.fake.start_again();
+    let site = setup.fake.until(|site| has(site, "102")).await;
+    assert!(has(&site, "101"));
+    setup.until_nothing_waits().await;
+    assert!(setup.engine.is_connected());
+}
+
+/// Wherever it stops, nobody hears that a phone is gone while it may still ring.
+#[tokio::test]
+async fn the_engine_can_fail_at_every_step() {
+    for (fault, reason) in [
+        (Fault::SaysNothing, "does not answer"),
+        (Fault::DiesAtOnce, "cannot be reached"),
+        (Fault::DiesAfterHello, "cannot be reached"),
+        (Fault::Freezes, "does not answer"),
+        (Fault::TalksNonsense, "log has the details"),
+        (Fault::DiesBeforeSaving, "cannot be reached"),
+        (Fault::DiesAfterSaving, "cannot be reached"),
+        (Fault::NoAnswer, "does not answer"),
+    ] {
+        let setup = Setup::with(IMPATIENT, false).await;
+        setup.fake.goes_wrong(fault);
+        setup.fake.start_again();
+        assert!(!setup.add("101").await, "{fault:?}");
+        setup.until_reason(reason).await;
+        setup.until_connected(false).await;
+
+        setup.fake.goes_wrong(Fault::None);
+        setup.until_nothing_waits().await;
+        assert!(has(&setup.fake.site().unwrap(), "101"), "{fault:?}");
+    }
+}
+
+/// The buffers between the two are full long before the whole site is written.
+#[tokio::test]
+async fn an_engine_that_does_not_listen_blocks_nothing() {
+    let setup = Setup::with(IMPATIENT, false).await;
+    for n in 200..320 {
+        setup.store(&n.to_string()).await;
+    }
+    setup.fake.goes_wrong(Fault::Freezes);
+    setup.fake.start_again();
+    assert!(!setup.engine.apply().await);
+    setup.until_reason("does not answer").await;
+    setup.fake.goes_wrong(Fault::None);
+    let site = setup.fake.until(|site| has(site, "319")).await;
+    assert_eq!(site.extensions.len(), 120);
+}
+
+#[tokio::test]
+async fn changes_at_the_same_time_are_sent_one_after_the_other() {
+    let setup = Setup::new().await;
+    let added = tokio::join!(
+        setup.add("201"),
+        setup.add("202"),
+        setup.add("203"),
+        setup.add("204"),
+    );
+    assert_eq!(added, (true, true, true, true));
+    let site = setup.fake.site().unwrap();
+    for extension in ["201", "202", "203", "204"] {
+        assert!(has(&site, extension), "{extension}");
+    }
+    let asked = setup.fake.asked();
+    let mut revisions = asked.iter().map(|(site, _)| site.revision);
+    assert!(revisions.is_sorted_by(|a, b| a < b));
+    assert_eq!(setup.engine.pending(), None);
+}
+
+/// A phone was stolen, and another one was paired by a release that had no keys yet.
+#[tokio::test]
+async fn a_row_that_breaks_a_rule_holds_up_nothing_else() {
+    let setup = Setup::new().await;
+    let stolen = setup.pair("101").await;
+    let old = setup.pair("101").await;
+    assert!(setup.engine.apply().await);
+    let no_key = "UPDATE devices SET connection_key = NULL WHERE username =";
+    setup.sql(&format!("{no_key} '{old}'")).await;
+    assert!(setup.remove(&stolen).await);
+    let site = setup.fake.site().unwrap();
+    assert!(!devices(&site).contains(&&stolen));
+    assert!(!devices(&site).contains(&&old));
+    assert_eq!(devices(&site).len(), 1);
+    let problems = setup.engine.problems();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(*problems[0].row, format!("device {old}"));
+    assert!(problems[0].rule.contains("connection key"), "{problems:?}");
+    // Once it is gone, so is the problem.
+    assert!(setup.remove(&old).await);
+    assert!(setup.engine.problems().is_empty());
+}
+
+/// An older engine can have a rule that this server does not know of.
+#[tokio::test]
+async fn a_row_that_the_engine_does_not_like_holds_up_nothing_else() {
+    let setup = Setup::new().await;
+    let stolen = setup.pair("101").await;
+    assert!(setup.engine.apply().await);
+    setup.fake.dislikes(&["extension 102", "extension 103"]);
+    for extension in ["102", "103"] {
+        assert!(setup.add(extension).await);
+    }
+    assert!(setup.remove(&stolen).await);
+    let site = setup.fake.site().unwrap();
+    assert!(has(&site, "101") && !has(&site, "102") && !has(&site, "103"));
+    assert!(!devices(&site).contains(&&stolen));
+    let problems = setup.engine.problems();
+    let rows: Vec<&str> = problems.iter().map(|problem| &*problem.row).collect();
+    assert_eq!(rows, ["extension 102", "extension 103"]);
+
+    // With the next change, it gets another chance.
+    setup.fake.dislikes(&[]);
+    assert!(setup.add("104").await);
+    let site = setup.fake.site().unwrap();
+    assert!(has(&site, "102") && has(&site, "103") && has(&site, "104"));
+    assert!(setup.engine.problems().is_empty());
+}
+
+#[tokio::test]
+async fn the_newest_format_that_both_know_is_used() {
+    let setup = Setup::with(IMPATIENT, false).await;
+    setup.fake.reads(&[7]);
+    setup.fake.start_again();
+    assert!(!setup.add("101").await);
+    setup.until_reason("same release").await;
+    assert!(setup.fake.asked().is_empty());
+    // Phones can still be woken.
+    assert!(setup.engine.is_connected());
+
+    setup.fake.stop();
+    setup.fake.reads(&[link::FORMAT, 7]);
+    setup.fake.start_again();
+    let site = setup.fake.until(|site| has(site, "101")).await;
+    assert_eq!(site.format, link::FORMAT);
+    setup.until_nothing_waits().await;
+}
+
+/// The volume with the database was lost, and the phones would go with it.
+#[tokio::test]
+async fn an_empty_database_takes_no_phones_away() {
+    let before = Setup::new().await;
+    let site = before.fake.site().unwrap();
+    for start_empty in [false, true] {
+        let setup = Setup::with(IMPATIENT, start_empty).await;
+        setup.fake.has(Some(site.clone()));
+        setup.fake.start_again();
+        if start_empty {
+            setup.fake.until(|site| site.extensions.is_empty()).await;
+            setup.until_nothing_waits().await;
+        } else {
+            setup.until_reason("another database").await;
+            assert!(!setup.add("102").await);
+            assert!(setup.reason().contains("RUSTERISK_START_EMPTY=yes"));
+            assert!(setup.fake.asked().is_empty());
+            assert_eq!(setup.fake.site(), Some(site.clone()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_engine_that_restarts_is_told_only_what_it_does_not_know() {
+    let setup = Setup::new().await;
+    let restart = async |site: Option<link::Site>| {
+        setup.fake.stop();
+        setup.until_connected(false).await;
+        setup.fake.has(site);
+        setup.fake.start_again();
+        setup.until_connected(true).await;
+        setup.until_nothing_waits().await;
+        setup.fake.asked().len()
+    };
+    let old = setup.fake.site().unwrap();
+    assert!(setup.add("102").await);
+    let site = setup.fake.site().unwrap();
+    let asked = setup.fake.asked().len();
+    assert_eq!(restart(Some(site)).await, asked);
+    // Its disk is older than what it said before, or empty.
+    assert_eq!(restart(Some(old)).await, asked + 1);
+    assert_eq!(restart(None).await, asked + 2);
+    assert!(has(&setup.fake.site().unwrap(), "102"));
+}
+
+/// Whoever starts this service again may have restored another database.
+#[tokio::test]
+async fn a_server_that_starts_sends_everything() {
+    let setup = Setup::new().await;
+    let asked = setup.fake.asked().len();
+    let again = settings(&setup.fake, false);
+    let (engine, _wakes, _) = Engine::start(setup.db.clone(), again, QUICK);
+    assert!(engine.pending().is_some());
+    until(|| async { engine.pending().is_none().then_some(()) }).await;
+    assert_eq!(setup.fake.asked().len(), asked + 1);
+}
+
+#[tokio::test]
+async fn all_phones_go_only_when_someone_removes_them() {
+    let setup = Setup::new().await;
+    let desk = devices(&setup.fake.site().unwrap())[0].clone();
+    // They are all broken, which nobody has asked for.
+    setup.sql("UPDATE devices SET digest = 'x'").await;
+    setup.engine.update();
+    setup.until_reason("remove all phones").await;
+    assert_eq!(devices(&setup.fake.site().unwrap()), [&desk]);
+    let (_, allow) = setup.fake.asked().pop().unwrap();
+    assert_eq!(allow, Allow::default());
+
+    assert!(setup.remove(&desk).await);
+    assert!(devices(&setup.fake.site().unwrap()).is_empty());
+    let (_, allow) = setup.fake.asked().pop().unwrap();
+    assert!(allow.remove_all_phones && !allow.other_database && !allow.remove_emergency);
+}
+
+#[tokio::test]
+async fn an_engine_that_cannot_save_is_asked_again() {
+    let setup = Setup::new().await;
+    setup.fake.goes_wrong(Fault::CannotSave);
+    // The change is in use, so this is true.
+    assert!(setup.add("102").await);
+    assert_eq!(setup.reason(), NOT_SAVED);
+    let asked = setup.fake.asked().len();
+    until(|| async { (setup.fake.asked().len() > asked).then_some(()) }).await;
+    assert_eq!(setup.reason(), NOT_SAVED);
+    setup.fake.goes_wrong(Fault::None);
+    setup.until_nothing_waits().await;
+}
+
+#[tokio::test]
+async fn the_engine_says_when_phones_have_to_be_woken() {
+    let mut setup = Setup::new().await;
+    let call = ::types::CallId::parse("00000000-0000-4000-8000-000000000001").unwrap();
+    let (extension, answered) = (number("101"), true);
+    setup.fake.says(&Event::Ring {
+        call,
+        extension: extension.clone(),
+    });
+    setup.fake.says(&Event::RingOver { call, answered });
+    let started = WakeEvent::Started { call, extension };
+    assert_eq!(setup.wakes.recv().await, Some(started));
+    let ended = WakeEvent::Ended { call, answered };
+    assert_eq!(setup.wakes.recv().await, Some(ended));
+}
+
+#[tokio::test]
+async fn what_a_push_can_reach_is_part_of_the_site() {
+    let setup = Setup::new().await;
+    let phone = setup.pair("101").await;
+    let token = "SET push_provider = 'fcm', push_token = 'x' WHERE kind = 'mobile'";
+    setup.sql(&format!("UPDATE devices {token}")).await;
+    let can_wake = |site: &link::Site| {
+        let mut devices = site.extensions.iter().flat_map(|e| &e.devices);
+        devices.any(|device| device.id == phone && device.can_wake)
+    };
+    assert!(setup.engine.apply().await);
+    assert!(!can_wake(&setup.fake.site().unwrap()));
+    let asked = setup.fake.asked().len();
+    setup.engine.set_reach(Reach::default());
+    assert!(setup.engine.apply().await);
+    assert_eq!(setup.fake.asked().len(), asked + 1, "that was nothing new");
+    setup.engine.set_reach(Reach {
+        apns: false,
+        fcm: true,
+    });
+    setup.fake.until(can_wake).await;
+}
+
+#[tokio::test]
+async fn both_sides_show_that_they_are_alive() {
+    let setup = Setup::new().await;
+    // For longer than the silence that counts.
+    let alives = setup.fake.alives() + 40;
+    until(|| async { (setup.fake.alives() > alives).then_some(()) }).await;
+    assert_eq!(setup.fake.hellos(), 1, "it is still the same connection");
+    assert!(setup.engine.is_connected());
+}
+
+#[tokio::test]
+async fn the_log_says_once_that_a_phone_may_still_ring() {
+    let (logged, _guard) = capture(tracing::Level::WARN);
+    let setup = Setup::with(IMPATIENT, false).await;
+    setup.add("101").await;
+    setup.add("102").await;
+    let text = "a removed phone may still ring. The call engine: ";
+    assert_eq!(logged.text().matches(text).count(), 1, "{}", logged.text());
+}

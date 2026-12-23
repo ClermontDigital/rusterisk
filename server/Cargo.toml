@@ -7,6 +7,9 @@ description = "Management service for Rusterisk"
 publish = false
 
 [dependencies]
+link = { path = "../crates/link" }
+types = { path = "../crates/types" }
+
 argon2 = "0.6"
 aws-lc-rs = { version = "1", default-features = false, features = ["alloc", "aws-lc-sys"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
@@ -16,9 +19,8 @@ getrandom = "0.4"
 http-body-util = { version = "0.1", features = ["channel"] }
 hyper = { version = "1.13", default-features = false, features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1.22", default-features = false, features = ["server-graceful", "service", "tokio"] }
-jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
+jiff = { version = "0.2", default-features = false, features = ["serde", "std", "tzdb-bundle-always"] }
 lettre = { version = "0.11.26", default-features = false, features = ["aws-lc-rs", "builder", "smtp-transport", "tokio1-rustls", "webpki-roots"] }
-md-5 = "0.11"
 rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -33,7 +35,6 @@ totp-rs = { version = "6.0", default-features = false, features = ["alloc"] }
 tower-http = { version = "0.7", default-features = false, features = ["limit", "timeout"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
-unicode-normalization = { version = "0.1", default-features = false }
 webpki-roots = "1"
 
 [dev-dependencies]

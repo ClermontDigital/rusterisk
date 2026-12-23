@@ -2,57 +2,10 @@
 
 use super::*;
 
-text_type! {
-    /// The folder that Asterisk keeps the messages of one person in. Random, so that knowing an
-    /// extension says nothing about it.
-    MailboxId
-}
-
-impl MailboxId {
-    pub fn generate() -> Self {
-        Self(format!("e{}", random::hex::<8>()))
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        is_letter_and_hex(value, 'e').then(|| Self(value.to_owned()))
-    }
-}
-
-text_type! {
-    /// What this service calls a message.
-    MessageId
-}
-
-impl MessageId {
-    pub fn generate() -> Self {
-        Self(format!("v{}", random::hex::<8>()))
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        is_letter_and_hex(value, 'v').then(|| Self(value.to_owned()))
-    }
-}
-
-fn is_letter_and_hex(value: &str, letter: char) -> bool {
-    value
-        .strip_prefix(letter)
-        .is_some_and(|rest| is_lower_hex(rest, 16))
-}
-
-text_type! {
-    /// What Asterisk calls a message, in the field `msg_id` of its text file: the time, and a
-    /// counter in hex. The name of the file is no name for a message, because it changes.
-    AsteriskId
-}
-
-impl AsteriskId {
-    pub fn parse(value: &str) -> Option<Self> {
-        let (time, counter) = value.split_once('-')?;
-        let valid = (1..=20).contains(&time.len())
-            && time.bytes().all(|b| b.is_ascii_digit())
-            && is_lower_hex(counter, 8);
-        valid.then(|| Self(value.to_owned()))
-    }
+/// A mailbox that nobody has had before. Random, because files can outlive a lost database, and the
+/// next person must not find those of somebody else. The database also refuses one that it knows.
+pub fn new_mailbox() -> MailboxId {
+    MailboxId(u32::from_ne_bytes(random::bytes()).max(1))
 }
 
 text_type! {
@@ -67,11 +20,6 @@ impl CallerNumber {
             && value.bytes().all(|b| b.is_ascii_digit() || b == b'+')
             && value.bytes().any(|b| b.is_ascii_digit());
         valid.then(|| Self(value.to_owned()))
-    }
-
-    /// The same for every way of writing it, with or without the plus.
-    pub fn digits(&self) -> String {
-        self.0.chars().filter(char::is_ascii_digit).collect()
     }
 }
 
@@ -129,116 +77,14 @@ impl LinkKey {
     }
 }
 
-/// Where Asterisk keeps a message inside a mailbox.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Folder {
-    Inbox,
-    Old,
-    Work,
-    Family,
-    Friends,
-    Cust1,
-    Cust2,
-    Cust3,
-    Cust4,
-    Cust5,
-    Urgent,
-}
-
-impl Folder {
-    pub const ALL: [Self; 11] = [
-        Self::Inbox,
-        Self::Old,
-        Self::Work,
-        Self::Family,
-        Self::Friends,
-        Self::Cust1,
-        Self::Cust2,
-        Self::Cust3,
-        Self::Cust4,
-        Self::Cust5,
-        Self::Urgent,
-    ];
-
-    /// The name of the directory, and also what AMI calls it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Inbox => "INBOX",
-            Self::Old => "Old",
-            Self::Work => "Work",
-            Self::Family => "Family",
-            Self::Friends => "Friends",
-            Self::Cust1 => "Cust1",
-            Self::Cust2 => "Cust2",
-            Self::Cust3 => "Cust3",
-            Self::Cust4 => "Cust4",
-            Self::Cust5 => "Cust5",
-            Self::Urgent => "Urgent",
-        }
-    }
-
-    /// Someone has to listen to a message before they can put it into one of the others.
-    pub fn is_heard(self) -> bool {
-        !matches!(self, Self::Inbox | Self::Urgent)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn names_of_mailboxes_and_messages() {
-        let mailbox = MailboxId::generate();
-        assert_eq!(MailboxId::parse(mailbox.as_str()), Some(mailbox));
-        let message = MessageId::generate();
-        assert_eq!(MessageId::parse(message.as_str()), Some(message));
-        for bad in [
-            "",
-            "e",
-            "e5b1f0c3d2a497e6",
-            "e5b1f0c3d2a497e688",
-            "E5b1f0c3d2a497e68",
-            "e5B1f0c3d2a497e68",
-            "v5b1f0c3d2a497e68",
-            "e5b1f0c3d2a497e6/",
-            "e../../../../etc/",
-            "e5b1f0c3d2a497e6\n",
-        ] {
-            assert_eq!(MailboxId::parse(bad), None, "{bad:?}");
-        }
-        assert_eq!(MessageId::parse("e5b1f0c3d2a497e68"), None);
-    }
-
-    #[test]
-    fn names_that_asterisk_gives() {
-        for good in ["1766570000-00000001", "1-ffffffff"] {
-            assert_eq!(AsteriskId::parse(good).unwrap().as_str(), good);
-        }
-        for bad in [
-            "",
-            "-",
-            "-00000001",
-            "1766570000",
-            "1766570000-0001",
-            "1766570000-0000000G",
-            "1766570000-00000001\r\nAction: Reload",
-            "-1766570000-00000001",
-            "111111111111111111111-00000001",
-        ] {
-            assert_eq!(AsteriskId::parse(bad), None, "{bad:?}");
-        }
-    }
-
-    #[test]
     fn numbers_of_callers() {
-        for (text, digits) in [
-            ("101", "101"),
-            ("+61412345678", "61412345678"),
-            ("0", "0"),
-            ("61+4", "614"),
-        ] {
-            assert_eq!(CallerNumber::parse(text).unwrap().digits(), digits);
+        for good in ["101", "+61412345678", "0"] {
+            assert_eq!(CallerNumber::parse(good).unwrap().as_str(), good);
         }
         for bad in [
             "",

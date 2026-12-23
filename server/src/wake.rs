@@ -1,7 +1,7 @@
 //! Calls to mobile phones, which have to be woken before they can ring.
 //!
-//! `docs/ARCHITECTURE.md` describes the whole of it. The dialplan says when such a call starts and
-//! when its ringing ends. A phone that has been woken can ask which of the two is the case.
+//! `docs/ARCHITECTURE.md` describes the whole of it. The call engine says when such a call starts
+//! and when its ringing ends. A phone that has been woken can ask which of the two is the case.
 
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -13,10 +13,9 @@ use tokio::{sync::mpsc, task::JoinSet, time::interval};
 use tracing::error;
 
 use crate::{
-    ami::{EmergencyCall, WakeEvent},
-    apply::Applier,
     complaints::Complaints,
     db::{Db, Sleeper},
+    engine::Engine,
     push::{Dead, Pusher},
     types::{CallId, ExtensionNumber},
 };
@@ -32,6 +31,19 @@ const MAX_CALLS: usize = 1_000;
 /// Calls for which phones are being woken at the same time. That takes a second, or half a minute
 /// at most when Apple or Google does not answer.
 const MAX_WAKING: usize = 256;
+
+/// What the call engine says about a call for which phones have to be woken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WakeEvent {
+    Started {
+        call: CallId,
+        extension: ExtensionNumber,
+    },
+    Ended {
+        call: CallId,
+        answered: bool,
+    },
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallState {
@@ -65,7 +77,7 @@ impl Calls {
             let first = calls
                 .iter()
                 .min_by_key(|(_, call)| (call.state == CallState::Ringing, call.started));
-            if let Some(first) = first.map(|(id, _)| id.clone()) {
+            if let Some(first) = first.map(|(id, _)| *id) {
                 calls.remove(&first);
             }
         }
@@ -121,13 +133,13 @@ impl Calls {
     }
 }
 
-/// Keeps track of calls and wakes the phones they are for, until nothing more can come from
-/// Asterisk.
+/// Keeps track of calls and wakes the phones they are for, until nothing more can come from the
+/// call engine.
 pub async fn follow_calls(
     mut events: mpsc::Receiver<WakeEvent>,
     calls: Arc<Calls>,
     db: Db,
-    applier: Applier,
+    engine: Engine,
     pusher: Arc<Pusher>,
 ) {
     let mut sweep = interval(SWEEP_EVERY);
@@ -142,7 +154,7 @@ pub async fn follow_calls(
                 None => return,
                 Some(WakeEvent::Started { call, extension }) => {
                     let now = Instant::now();
-                    if !calls.start(call.clone(), extension.clone(), now) {
+                    if !calls.start(call, extension.clone(), now) {
                         continue;
                     }
                     if waking.len() >= MAX_WAKING {
@@ -155,7 +167,7 @@ pub async fn follow_calls(
                         until: now + pusher.useful(),
                         calls: calls.clone(),
                         db: db.clone(),
-                        applier: applier.clone(),
+                        engine: engine.clone(),
                         pusher: pusher.clone(),
                     };
                     waking.spawn(wake.everyone());
@@ -176,7 +188,7 @@ struct Wake {
     until: Instant,
     calls: Arc<Calls>,
     db: Db,
-    applier: Applier,
+    engine: Engine,
     pusher: Arc<Pusher>,
 }
 
@@ -208,27 +220,11 @@ impl Wake {
             return;
         };
         match self.db.forget_push_target(&sleeper, since).await {
-            Ok(true) => self.applier.update_directory(),
+            Ok(true) => self.engine.update(),
             Ok(false) => {}
             Err(error) => {
                 error!(%error, %device, "a push token that no longer works was not forgotten");
             }
-        }
-    }
-}
-
-/// Puts emergency calls in the audit record until nothing more can come from Asterisk.
-pub async fn record_emergencies(mut calls: mpsc::Receiver<EmergencyCall>, db: Db) {
-    while let Some(call) = calls.recv().await {
-        let record = db.record_emergency_call(&call.number, call.device.as_ref(), call.connected());
-        if let Err(error) = record.await {
-            let EmergencyCall {
-                number,
-                device,
-                result,
-            } = call;
-            // Then at least the log has it.
-            error!(%error, number, ?device, result, "an emergency call is missing from the audit record");
         }
     }
 }

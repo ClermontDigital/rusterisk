@@ -8,7 +8,7 @@ use std::{net::IpAddr, time::SystemTime};
 use sqlx::{Row, SqliteConnection};
 
 use super::{Db, DbError, from_unix_seconds, unix_seconds};
-use crate::types::{AccountName, DeviceUsername, SecretHash};
+use crate::types::{AccountName, DeviceId, SecretHash};
 
 /// Who is asking, and from where.
 #[derive(Debug, Clone)]
@@ -36,7 +36,7 @@ pub enum Who {
     Account(AccountName),
     /// Whoever has the token that works until there is an account.
     AdminToken,
-    Device(DeviceUsername),
+    Device(DeviceId),
     /// Someone with a pairing code, which may turn out not to be valid.
     PairingCode,
     /// Someone with the key from a link in a mail, which may turn out not to be valid.
@@ -98,10 +98,8 @@ pub(super) enum Action {
     PlayVoicemail,
     MarkVoicemail,
     DeleteVoicemail,
-    /// With `*97`.
+    /// Someone heard or deleted messages with `*97`.
     ListenVoicemail,
-    /// Found later, without knowing which phone it was.
-    VoicemailChangedByPhone,
 }
 
 impl Action {
@@ -131,7 +129,6 @@ impl Action {
             Self::MarkVoicemail => "mark_voicemail",
             Self::DeleteVoicemail => "delete_voicemail",
             Self::ListenVoicemail => "listen_voicemail",
-            Self::VoicemailChangedByPhone => "voicemail_changed_by_phone",
         }
     }
 
@@ -143,8 +140,7 @@ impl Action {
             Self::PlayVoicemail
             | Self::MarkVoicemail
             | Self::DeleteVoicemail
-            | Self::ListenVoicemail
-            | Self::VoicemailChangedByPhone => VOICEMAIL,
+            | Self::ListenVoicemail => VOICEMAIL,
             _ => CHANGE,
         }
     }
@@ -251,7 +247,7 @@ impl Db {
         by: &Caller,
         action: Action,
         extension: &str,
-        device: Option<&DeviceUsername>,
+        device: Option<&DeviceId>,
     ) -> Result<(), DbError> {
         let entry = Entry {
             kind: action.kind(),
@@ -259,7 +255,7 @@ impl Db {
             who: by.who.kind_and_name(),
             address: Some(by.address),
             extension: Some(extension),
-            device: device.map(DeviceUsername::as_str),
+            device: device.map(DeviceId::as_str),
             ..Entry::default()
         };
         self.write(connection, &entry).await
@@ -326,7 +322,7 @@ impl Db {
     pub async fn record_emergency_call(
         &self,
         number: &str,
-        device: Option<&DeviceUsername>,
+        device: Option<&DeviceId>,
         connected: bool,
     ) -> Result<(), DbError> {
         let mut tx = self.begin().await?;
@@ -334,7 +330,7 @@ impl Db {
             "SELECT number FROM extensions \
              WHERE id = (SELECT extension_id FROM devices WHERE username = ?)",
         )
-        .bind(device.map(DeviceUsername::as_str))
+        .bind(device.map(DeviceId::as_str))
         .fetch_optional(&mut *tx)
         .await?;
         // Whatever is stored there must not keep the call out of the record.
@@ -342,7 +338,7 @@ impl Db {
             .as_ref()
             .map(|row| row.try_get("number").map(String::from_utf8_lossy))
             .transpose()?;
-        let device = device.map(DeviceUsername::as_str);
+        let device = device.map(DeviceId::as_str);
         let entry = Entry {
             kind: EMERGENCY,
             action: if connected {
@@ -368,9 +364,9 @@ impl Db {
         connection: &mut SqliteConnection,
         action: Action,
         extension: &str,
-        device: Option<&DeviceUsername>,
+        device: Option<&DeviceId>,
     ) -> Result<(), DbError> {
-        let device = device.map(DeviceUsername::as_str);
+        let device = device.map(DeviceId::as_str);
         let entry = Entry {
             kind: action.kind(),
             action: action.as_str(),
@@ -551,7 +547,7 @@ mod tests {
     async fn an_emergency_call_names_the_phone_and_the_number() {
         let (_dir, db) = open().await;
         let phone = add(&db, "101").await.unwrap();
-        let removed = DeviceUsername::generate();
+        let removed = new_device_id();
         for (device, connected) in [(Some(&phone), true), (Some(&removed), false), (None, false)] {
             db.record_emergency_call("112", device, connected)
                 .await
@@ -614,7 +610,7 @@ mod tests {
         let code = new_code(&db, "101", MINUTE).await;
         let before = entries(&db, CHANGE).await;
         let by = Caller::admin();
-        let nobody = DeviceUsername::generate();
+        let nobody = new_device_id();
         assert!(pair(&db, &code).await.is_err());
         assert!(add(&db, "101").await.is_err());
         assert!(db.delete_extension(&by, &number("102")).await.is_err());

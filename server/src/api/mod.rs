@@ -30,7 +30,7 @@ use axum::{
     middleware::map_response,
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::Semaphore;
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
 use tracing::error;
 
@@ -42,13 +42,14 @@ use self::{
     web::WebFiles,
 };
 use crate::{
-    ami::Status,
-    apply::Applier,
     db::{Db, NewDevice, Refusal},
+    engine::Engine,
     mail::Mailer,
     push::Pusher,
     signin::{Checks, SignIn, site::SiteUrl},
-    types::{AccountName, DeviceUsername, MessageId, SipDigest, SipPassword},
+    types::{
+        AccountName, DeviceId, MessageId, Secret, SipDigest, new_device_id, new_password,
+    },
     voicemail::Voicemail,
     wake::Calls,
 };
@@ -61,8 +62,7 @@ pub const ONE_PLAY: Duration = Duration::from_secs(10 * 60);
 
 pub struct Service {
     pub db: Db,
-    pub applier: Applier,
-    pub asterisk: watch::Receiver<Status>,
+    pub engine: Engine,
     pub calls: Arc<Calls>,
     pub pusher: Arc<Pusher>,
     pub voicemail: Arc<Voicemail>,
@@ -85,7 +85,7 @@ pub struct Service {
     pub links: Semaphore,
     /// Requests of each client that are still arriving. They have no room yet.
     pub arriving: AtOnce,
-    pub push_changes: Budget<DeviceUsername>,
+    pub push_changes: Budget<DeviceId>,
     /// Who plays which message, once it is in the audit record.
     pub playing: Recent<(String, MessageId)>,
 }
@@ -323,8 +323,8 @@ struct Outcome {
 }
 
 impl Service {
-    async fn tell_asterisk(&self) -> Json<Outcome> {
-        let applied = self.applier.apply().await;
+    async fn tell_engine(&self) -> Json<Outcome> {
+        let applied = self.engine.apply().await;
         Json(Outcome { applied })
     }
 
@@ -364,22 +364,22 @@ struct Health {
     status: &'static str,
 }
 
-/// Says that this service is up. Asterisk being down is not a reason to restart it.
+/// Says that this service is up. The engine being down is not a reason to restart it.
 async fn healthz() -> Json<Health> {
     Json(Health { status: "ok" })
 }
 
 /// What a new phone needs to sign in. The password exists only here and in the answer.
 struct NewCredentials {
-    username: DeviceUsername,
-    password: SipPassword,
+    username: DeviceId,
+    password: Secret,
     digest: SipDigest,
 }
 
 impl NewCredentials {
     fn generate() -> Self {
-        let username = DeviceUsername::generate();
-        let password = SipPassword::generate();
+        let username = new_device_id();
+        let password = new_password();
         let digest = SipDigest::new(&username, &password);
         Self {
             username,
@@ -423,7 +423,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
 }
 
 /// Runs a change to its end even if the caller hangs up. Otherwise the database could be changed
-/// without anyone telling Asterisk.
+/// without anyone telling the engine.
 async fn to_the_end<T: Send + 'static>(
     change: impl Future<Output = Result<T, ApiError>> + Send + 'static,
 ) -> Result<T, ApiError> {

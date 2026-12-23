@@ -26,7 +26,7 @@ use tracing::{error, info};
 use super::{AppState, cookie, error::ApiError};
 use crate::{
     db::{Caller, Refusal, Session, Who},
-    types::{DeviceUsername, SecretHash},
+    types::{DeviceId, SecretHash},
 };
 
 /// Marks a request that a page sends by itself, which does not keep a session going.
@@ -333,7 +333,7 @@ impl<S: Sync> FromRequestParts<S> for Session {
 }
 
 /// The device whose token came with the request. Device handlers act on this and nothing else.
-pub struct SignedIn(pub DeviceUsername);
+pub struct SignedIn(pub DeviceId);
 
 impl<S: Sync> FromRequestParts<S> for SignedIn {
     type Rejection = ApiError;

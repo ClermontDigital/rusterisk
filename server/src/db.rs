@@ -9,6 +9,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use link::Broken;
 use sqlx::{
     ConnectOptions, Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
     migrate::Migrator,
@@ -19,15 +20,17 @@ use sqlx::{
 use thiserror::Error;
 
 use crate::{
-    random,
+    random, site,
     types::{
-        DeviceKind, DeviceName, DeviceUsername, DisplayName, ExtensionNumber, MailboxId, Platform,
-        PushTarget, SecretHash, SipDigest,
+        DatabaseId, DeviceId, DeviceKind, DeviceName, DisplayName, ExtensionNumber, KeyHash,
+        MailboxId, Platform, PushTarget, SecretHash, SipDigest, kind_name, kind_named, new_mailbox,
     },
 };
 
 mod accounts;
 mod audit;
+mod files;
+mod mail;
 mod push;
 mod voicemail;
 
@@ -38,18 +41,19 @@ pub use self::{
         SetUp, SetupFor, StoredAccount,
     },
     audit::{AuditEntry, Caller, Refusal, Who},
+    files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
+    mail::{Claim, DueMail, DueNotice, Patience},
     push::Sleeper,
     voicemail::{
-        AddressGone, ConfirmTarget, DueMail, Found, FoundMessage, LinkedMessage, MailOptions,
-        Message, MessagePlace, NEARLY_FULL, NewLink, Owner, VoicemailChange, VoicemailSettings,
-        Wanted, WantedChange,
+        ConfirmTarget, LinkedMessage, MailOptions, Message, MessagePlace, NewLink, Owner,
+        VoicemailChange, VoicemailSettings, Wanted,
     },
 };
 
 static MIGRATIONS: Migrator = sqlx::migrate!();
 
-/// Keeps the lines in Asterisk's files short, and one extension from ringing without end.
-pub const MAX_DEVICES_PER_EXTENSION: i64 = 10;
+/// Keeps one extension from ringing without end.
+const MAX_DEVICES_PER_EXTENSION: usize = ::types::limits::DEVICES_PER_EXTENSION;
 
 #[derive(Debug, Error)]
 pub enum DbError {
@@ -64,6 +68,9 @@ pub enum DbError {
     /// Whoever asked for this was let in, but no longer would be.
     #[error("the session or the admin token has ended")]
     NotLetIn,
+    /// The engine would have to refuse something because of this change.
+    #[error("{}: {}", .0.row, .0.rule)]
+    BreaksRule(Broken),
     /// The key from a mail is unknown, or was ended.
     #[error("the link is not valid")]
     InvalidLink,
@@ -83,7 +90,7 @@ pub enum DbError {
 }
 
 pub struct NewDevice<'a> {
-    pub username: &'a DeviceUsername,
+    pub username: &'a DeviceId,
     pub digest: &'a SipDigest,
 }
 
@@ -92,6 +99,8 @@ pub struct NewMobile<'a> {
     pub name: &'a DeviceName,
     pub platform: Platform,
     pub token_hash: &'a SecretHash,
+    /// Always made together with the password.
+    pub connection_key: KeyHash,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,7 +108,7 @@ pub struct Extension {
     pub number: ExtensionNumber,
     pub name: DisplayName,
     pub devices: Vec<Device>,
-    /// `None` when what is stored is no name for a mailbox. Calls do not depend on it.
+    /// `None` when what is stored is no mailbox. Calls do not depend on it.
     pub mailbox: Option<Mailbox>,
     /// There is hardly any room left for new messages.
     pub nearly_full: bool,
@@ -116,25 +125,54 @@ pub struct Mailbox {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
-    pub username: DeviceUsername,
+    pub username: DeviceId,
     pub kind: DeviceKind,
     pub name: Option<DeviceName>,
     pub platform: Option<Platform>,
     pub digest: SipDigest,
+    /// Every app has one, except those that were paired before there were any.
+    pub connection_key: Option<KeyHash>,
     /// The provider whose pushes can wake it, if it has sent a token.
     pub woken_by: Option<&'static str>,
     pub created_at: SystemTime,
 }
 
-/// What is stored, as far as it is valid. One bad row must not keep the rest from Asterisk: the
+/// What is stored, as far as it is valid. One bad row must not keep the rest from the engine: the
 /// next change may be the removal of a stolen phone.
 #[derive(Debug, Default)]
 pub struct Stored {
     pub extensions: Vec<Extension>,
-    /// Mailboxes that nobody has any more, whose files have to go.
-    pub erase: Vec<MailboxId>,
-    /// What was left out or replaced, for the log.
-    pub problems: Vec<String>,
+    /// Whether there are any phones at all, valid or not.
+    pub has_phones: bool,
+    /// What was left out or replaced.
+    pub problems: Vec<Broken>,
+}
+
+/// Says which site this is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SiteId {
+    pub database: DatabaseId,
+    pub revision: u64,
+}
+
+/// A change to what the engine is told.
+struct SiteChange {
+    tx: Transaction<'static, Sqlite>,
+    /// What was broken before. It is no reason to refuse this change, which may repair it, or
+    /// remove a stolen phone.
+    before: Vec<Broken>,
+}
+
+impl SiteChange {
+    /// Refuses it if it breaks a rule that nothing broke before.
+    async fn commit(mut self) -> Result<(), DbError> {
+        let after = site::broken(read_extensions(&mut self.tx).await?);
+        if let Some(new) = after.into_iter().find(|row| !self.before.contains(row)) {
+            return Err(DbError::BreaksRule(new));
+        }
+        self.tx.commit().await?;
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -217,6 +255,33 @@ impl Db {
         }
     }
 
+    async fn begin_site_change(&self, by: &Caller) -> Result<SiteChange, DbError> {
+        let mut tx = self.begin_for(by).await?;
+        let before = site::broken(read_extensions(&mut tx).await?);
+        Ok(SiteChange { tx, before })
+    }
+
+    /// Everything the engine has to know, with a new revision. It is higher than any before, also
+    /// after the database was restored from a backup.
+    pub async fn next_site(&self) -> Result<(SiteId, Stored), DbError> {
+        let mut tx = self.begin().await?;
+        let row = sqlx::query(
+            "UPDATE site SET revision = max(revision + 1, ?) RETURNING database, revision",
+        )
+        .bind(unix_seconds(SystemTime::now()))
+        .fetch_one(&mut *tx)
+        .await?;
+        let database = DatabaseId::parse(text(&row, "database")?.unwrap_or_default());
+        let id = SiteId {
+            database: database.map_err(|_| DbError::Corrupt("name of the database"))?,
+            revision: u64::try_from(row.try_get::<i64, _>("revision")?)
+                .map_err(|_| DbError::Corrupt("revision"))?,
+        };
+        let stored = read_extensions(&mut tx).await?;
+        tx.commit().await?;
+        Ok((id, stored))
+    }
+
     /// Adds an extension with one desk phone.
     pub async fn create_extension(
         &self,
@@ -226,7 +291,9 @@ impl Db {
         desk: NewDevice<'_>,
     ) -> Result<(), DbError> {
         let id = format!("e{}", random::hex::<8>());
-        let mut tx = self.begin_for(by).await?;
+        let mut change = self.begin_site_change(by).await?;
+        let tx = &mut change.tx;
+        let mailbox = add_mailbox(tx).await?;
         sqlx::query(
             "INSERT INTO extensions (id, number, name, mailbox, voicemail, created_at) \
              VALUES (?, ?, ?, ?, 1, ?)",
@@ -234,61 +301,21 @@ impl Db {
         .bind(&id)
         .bind(number.as_str())
         .bind(name.as_str())
-        .bind(MailboxId::generate().as_str())
+        .bind(mailbox.0)
         .bind(unix_seconds(SystemTime::now()))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(already_exists)?;
-        add_device(&mut tx, &id, &desk, None).await?;
+        add_device(tx, &id, &desk, None).await?;
         let (number, device) = (number.as_str(), Some(desk.username));
-        self.record(&mut tx, by, Action::CreateExtension, number, device)
+        self.record(tx, by, Action::CreateExtension, number, device)
             .await?;
-        tx.commit().await?;
-        Ok(())
+        change.commit().await
     }
 
     /// Every extension in order of number, each with its desk phones first.
     pub async fn extensions(&self) -> Result<Stored, DbError> {
-        // Together, so the answer is one moment in time.
-        let mut tx = self.pool.begin().await?;
-        let erase = voicemail::to_erase(&mut tx).await?;
-        let rows = sqlx::query(
-            "SELECT e.id, e.number, e.name AS display_name, \
-                    e.mailbox, e.voicemail, e.desk_listening, \
-                    (SELECT count(*) FROM voicemail v WHERE v.extension_id = e.id \
-                     AND v.heard = 0 AND v.wanted IS NULL) AS new_messages, \
-                    d.username, d.kind, d.name AS device_name, d.platform, d.digest, d.created_at, \
-                    d.push_provider, d.push_token, d.push_environment \
-             FROM extensions e LEFT JOIN devices d ON d.extension_id = e.id \
-             ORDER BY length(e.number), e.number, d.kind, d.created_at, d.username",
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-        tx.commit().await?;
-
-        let mut stored = Stored {
-            erase,
-            ..Stored::default()
-        };
-        let mut current: Option<(&[u8], Option<Extension>)> = None;
-        for row in &rows {
-            // Compared as they are, so that two bad ones are not taken for the same.
-            let id: &[u8] = row.try_get("id")?;
-            if current.as_ref().is_none_or(|(last, _)| *last != id) {
-                stored
-                    .extensions
-                    .extend(current.take().and_then(|(_, e)| e));
-                let extension = extension_from(row, id, &mut stored.problems)?;
-                current = Some((id, extension));
-            }
-            if let Some((_, Some(extension))) = &mut current {
-                extension
-                    .devices
-                    .extend(device_from(row, &mut stored.problems)?);
-            }
-        }
-        stored.extensions.extend(current.and_then(|(_, e)| e));
-        Ok(stored)
+        read_extensions(&mut *self.pool.acquire().await?).await
     }
 
     pub async fn rename_extension(
@@ -297,18 +324,17 @@ impl Db {
         number: &ExtensionNumber,
         name: &DisplayName,
     ) -> Result<(), DbError> {
-        let mut tx = self.begin_for(by).await?;
+        let mut change = self.begin_site_change(by).await?;
+        let tx = &mut change.tx;
         let result = sqlx::query("UPDATE extensions SET name = ? WHERE number = ?")
             .bind(name.as_str())
             .bind(number.as_str())
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         found(result.rows_affected())?;
         let action = Action::RenameExtension;
-        self.record(&mut tx, by, action, number.as_str(), None)
-            .await?;
-        tx.commit().await?;
-        Ok(())
+        self.record(tx, by, action, number.as_str(), None).await?;
+        change.commit().await
     }
 
     pub async fn delete_extension(
@@ -316,18 +342,17 @@ impl Db {
         by: &Caller,
         number: &ExtensionNumber,
     ) -> Result<(), DbError> {
-        let mut tx = self.begin_for(by).await?;
-        voicemail::erase_mailbox_of(&mut tx, number).await?;
+        let mut change = self.begin_site_change(by).await?;
+        let tx = &mut change.tx;
+        voicemail::erase_mailbox_of(tx, number).await?;
         let result = sqlx::query("DELETE FROM extensions WHERE number = ?")
             .bind(number.as_str())
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         found(result.rows_affected())?;
         let action = Action::DeleteExtension;
-        self.record(&mut tx, by, action, number.as_str(), None)
-            .await?;
-        tx.commit().await?;
-        Ok(())
+        self.record(tx, by, action, number.as_str(), None).await?;
+        change.commit().await
     }
 
     pub async fn add_desk_phone(
@@ -336,18 +361,18 @@ impl Db {
         number: &ExtensionNumber,
         desk: NewDevice<'_>,
     ) -> Result<(), DbError> {
-        let mut tx = self.begin_for(by).await?;
+        let mut change = self.begin_site_change(by).await?;
+        let tx = &mut change.tx;
         let row = sqlx::query("SELECT id FROM extensions WHERE number = ?")
             .bind(number.as_str())
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut **tx)
             .await?
             .ok_or(DbError::NotFound)?;
-        add_device(&mut tx, row.try_get("id")?, &desk, None).await?;
+        add_device(tx, row.try_get("id")?, &desk, None).await?;
         let (number, device) = (number.as_str(), Some(desk.username));
-        self.record(&mut tx, by, Action::AddDeskPhone, number, device)
+        self.record(tx, by, Action::AddDeskPhone, number, device)
             .await?;
-        tx.commit().await?;
-        Ok(())
+        change.commit().await
     }
 
     pub async fn create_pairing_code(
@@ -408,7 +433,8 @@ impl Db {
         code: &SecretHash,
         mobile: NewMobile<'_>,
     ) -> Result<(ExtensionNumber, DisplayName), DbError> {
-        let mut tx = self.begin().await?;
+        let mut change = self.begin_site_change(by).await?;
+        let tx = &mut change.tx;
         // Finding the code and using it up is one statement, so only one request can have it.
         let row = sqlx::query(
             "DELETE FROM pairing_codes WHERE code_hash = ? AND expires_at > ? \
@@ -416,36 +442,36 @@ impl Db {
         )
         .bind(code.to_hex())
         .bind(unix_seconds(SystemTime::now()))
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or(DbError::NotFound)?;
         let id: &str = row.try_get("extension_id")?;
         let extension = sqlx::query("SELECT number, name FROM extensions WHERE id = ?")
             .bind(id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?;
         let number = ExtensionNumber::parse(extension.try_get("number")?)
             .map_err(|_| DbError::Corrupt("extension number"))?;
         let name = DisplayName::parse(extension.try_get("name")?)
             .map_err(|_| DbError::Corrupt("extension name"))?;
-        add_device(&mut tx, id, &mobile.device, Some(&mobile)).await?;
+        add_device(tx, id, &mobile.device, Some(&mobile)).await?;
         let device = Some(mobile.device.username);
-        self.record(&mut tx, by, Action::Pair, number.as_str(), device)
+        self.record(tx, by, Action::Pair, number.as_str(), device)
             .await?;
-        tx.commit().await?;
+        change.commit().await?;
         Ok((number, name))
     }
 
     pub async fn device_with_token(
         &self,
         token: &SecretHash,
-    ) -> Result<Option<DeviceUsername>, DbError> {
+    ) -> Result<Option<DeviceId>, DbError> {
         sqlx::query("SELECT username FROM devices WHERE token_hash = ?")
             .bind(token.to_hex())
             .fetch_optional(&self.pool)
             .await?
             .map(|row| {
-                DeviceUsername::parse(row.try_get("username")?)
+                DeviceId::parse(row.try_get("username")?)
                     .map_err(|_| DbError::Corrupt("device username"))
             })
             .transpose()
@@ -454,27 +480,27 @@ impl Db {
     pub async fn delete_device(
         &self,
         by: &Caller,
-        username: &DeviceUsername,
+        username: &DeviceId,
     ) -> Result<(), DbError> {
-        let mut tx = self.begin_for(by).await?;
+        let mut change = self.begin_site_change(by).await?;
+        let tx = &mut change.tx;
         let row = sqlx::query(
             "SELECT number FROM extensions \
              WHERE id = (SELECT extension_id FROM devices WHERE username = ?)",
         )
         .bind(username.as_str())
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or(DbError::NotFound)?;
         sqlx::query("DELETE FROM devices WHERE username = ?")
             .bind(username.as_str())
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         // Whatever is stored there must not keep the phone from being removed.
         let number = String::from_utf8_lossy(row.try_get("number")?);
-        self.record(&mut tx, by, Action::DeleteDevice, &number, Some(username))
+        self.record(tx, by, Action::DeleteDevice, &number, Some(username))
             .await?;
-        tx.commit().await?;
-        Ok(())
+        change.commit().await
     }
 }
 
@@ -507,6 +533,58 @@ async fn migrate(path: &Path, migrations: &Migrator) -> Result<(), DbError> {
     Ok(())
 }
 
+async fn read_extensions(connection: &mut SqliteConnection) -> Result<Stored, DbError> {
+    // One statement, so the answer is one moment in time.
+    let rows = sqlx::query(
+        "SELECT e.id, e.number, e.name AS display_name, \
+                e.mailbox, e.voicemail, e.desk_listening, \
+                (SELECT count(*) FROM voicemail v WHERE v.extension_id = e.id \
+                 AND v.heard = 0 AND v.wanted IS NULL) AS new_messages, \
+                d.username, d.kind, d.name AS device_name, d.platform, d.digest, d.created_at, \
+                d.connection_key, d.push_provider, d.push_token, d.push_environment \
+         FROM extensions e LEFT JOIN devices d ON d.extension_id = e.id \
+         ORDER BY length(e.number), e.number, d.kind, d.created_at, d.username",
+    )
+    .fetch_all(connection)
+    .await?;
+
+    let mut stored = Stored::default();
+    let mut current: Option<(&[u8], Option<Extension>)> = None;
+    for row in &rows {
+        // Compared as they are, so that two bad ones are not taken for the same.
+        let id: &[u8] = row.try_get("id")?;
+        if current.as_ref().is_none_or(|(last, _)| *last != id) {
+            stored
+                .extensions
+                .extend(current.take().and_then(|(_, e)| e));
+            let extension = extension_from(row, id, &mut stored.problems)?;
+            current = Some((id, extension));
+        }
+        stored.has_phones |= text(row, "username")?.is_some();
+        if let Some((_, Some(extension))) = &mut current {
+            extension
+                .devices
+                .extend(device_from(row, &mut stored.problems)?);
+        }
+    }
+    stored.extensions.extend(current.and_then(|(_, e)| e));
+    Ok(stored)
+}
+
+/// Remembers the number of a mailbox for good, so that nobody else ever gets it.
+async fn add_mailbox(connection: &mut SqliteConnection) -> Result<MailboxId, DbError> {
+    loop {
+        let mailbox = new_mailbox();
+        let added = sqlx::query("INSERT INTO mailboxes (id) VALUES (?) ON CONFLICT DO NOTHING")
+            .bind(mailbox.0)
+            .execute(&mut *connection)
+            .await?;
+        if added.rows_affected() > 0 {
+            return Ok(mailbox);
+        }
+    }
+}
+
 /// Adds a desk phone, or a mobile phone when its details are given.
 async fn add_device(
     connection: &mut SqliteConnection,
@@ -518,26 +596,28 @@ async fn add_device(
         .bind(extension_id)
         .fetch_one(&mut *connection)
         .await?;
-    if row.try_get::<i64, _>("devices")? >= MAX_DEVICES_PER_EXTENSION {
+    let devices = usize::try_from(row.try_get::<i64, _>("devices")?).unwrap_or(usize::MAX);
+    if devices >= MAX_DEVICES_PER_EXTENSION {
         return Err(DbError::TooManyDevices);
     }
     let kind = if mobile.is_some() {
-        DeviceKind::Mobile
+        DeviceKind::App
     } else {
         DeviceKind::Desk
     };
     sqlx::query(
         "INSERT INTO devices \
-         (username, extension_id, kind, name, platform, digest, token_hash, created_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+         (username, extension_id, kind, name, platform, digest, token_hash, connection_key, \
+          created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(device.username.as_str())
     .bind(extension_id)
-    .bind(kind.as_str())
+    .bind(kind_name(kind))
     .bind(mobile.map(|m| m.name.as_str()))
     .bind(mobile.map(|m| m.platform.as_str()))
     .bind(device.digest.expose())
     .bind(mobile.map(|m| m.token_hash.to_hex()))
+    .bind(mobile.map(|m| m.connection_key.to_hex()))
     .bind(unix_seconds(SystemTime::now()))
     .execute(connection)
     .await?;
@@ -551,30 +631,39 @@ fn text<'r>(row: &'r SqliteRow, column: &str) -> Result<Option<&'r str>, DbError
     Ok(bytes.map(|bytes| std::str::from_utf8(bytes).unwrap_or("\0")))
 }
 
-/// `None` when Asterisk cannot be given this extension.
+/// Something about a row that whoever looks after the phones should know.
+fn problem(row: String, rule: &str) -> Broken {
+    Broken {
+        row: row.into(),
+        rule: rule.into(),
+    }
+}
+
+/// `None` when the engine cannot be given this extension.
 fn extension_from(
     row: &SqliteRow,
     id: &[u8],
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Broken>,
 ) -> Result<Option<Extension>, DbError> {
     let id = String::from_utf8_lossy(id);
     let Ok(number) = ExtensionNumber::parse(text(row, "number")?.unwrap_or_default()) else {
-        problems.push(format!("left out extension {id:?}: invalid number"));
+        let row = format!("extension {id:?}");
+        problems.push(problem(row, "Left out: its number is not valid."));
         return Ok(None);
     };
     let name = match DisplayName::parse(text(row, "display_name")?.unwrap_or_default()) {
         Ok(name) => name,
         // Better that callers see a number than that nobody can call.
         Err(_) => {
-            problems.push(format!("extension {id:?} shows its number: invalid name"));
+            let row = format!("extension {number}");
+            problems.push(problem(row, "Shows its number: its name is not valid."));
             DisplayName::from(&number)
         }
     };
-    let mailbox = text(row, "mailbox")?.and_then(MailboxId::parse);
+    let mailbox = mailbox_from(row)?;
     if mailbox.is_none() {
-        problems.push(format!(
-            "extension {id:?} has no voicemail: invalid mailbox"
-        ));
+        let row = format!("extension {number}");
+        problems.push(problem(row, "Has no voicemail: its mailbox is not valid."));
     }
     let mailbox = match mailbox {
         Some(id) => Some(Mailbox {
@@ -594,29 +683,37 @@ fn extension_from(
     }))
 }
 
-/// `None` when Asterisk cannot be given this device, or the row is an extension without devices.
-fn device_from(row: &SqliteRow, problems: &mut Vec<String>) -> Result<Option<Device>, DbError> {
+fn mailbox_from(row: &SqliteRow) -> Result<Option<MailboxId>, DbError> {
+    let mailbox: Option<i64> = row.try_get("mailbox")?;
+    let mailbox = mailbox.and_then(|id| u32::try_from(id).ok());
+    Ok(mailbox.filter(|id| *id > 0).map(MailboxId))
+}
+
+/// `None` when the engine cannot be given this device, or the row is an extension without devices.
+fn device_from(row: &SqliteRow, problems: &mut Vec<Broken>) -> Result<Option<Device>, DbError> {
     let Some(stored_username) = text(row, "username")? else {
         return Ok(None);
     };
-    let mut problem = |what| problems.push(format!("{what} of device {stored_username:?}"));
-    let Ok(username) = DeviceUsername::parse(stored_username) else {
-        problem("left out: invalid username");
+    let mut problem =
+        |rule| problems.push(problem(format!("device {}", shown(stored_username)), rule));
+    let Ok(username) = DeviceId::parse(stored_username) else {
+        problem("Left out: its username is not valid.");
         return Ok(None);
     };
     let Ok(digest) = SipDigest::parse(text(row, "digest")?.unwrap_or_default()) else {
-        problem("left out: invalid password digest");
+        problem("Left out: the digest of its password is not valid.");
         return Ok(None);
     };
-    let Some(kind) = DeviceKind::parse(text(row, "kind")?.unwrap_or_default()) else {
-        problem("left out: invalid kind");
+    let Some(kind) = kind_named(text(row, "kind")?.unwrap_or_default()) else {
+        problem("Left out: it is no kind of phone.");
         return Ok(None);
     };
-    // Asterisk is not told these two.
+    let connection_key = text(row, "connection_key")?.and_then(|key| KeyHash::parse(key).ok());
+    // The engine is not told these two.
     let name = text(row, "device_name")?.and_then(|name| {
         let parsed = DeviceName::parse(name);
         parsed
-            .inspect_err(|_| problem("not shown: invalid name"))
+            .inspect_err(|_| problem("Shown without its name, which is not valid."))
             .ok()
     });
     let platform = text(row, "platform")?;
@@ -626,7 +723,7 @@ fn device_from(row: &SqliteRow, problems: &mut Vec<String>) -> Result<Option<Dev
             let provider = text(row, "push_provider")?.unwrap_or_default();
             let environment = text(row, "push_environment")?.unwrap_or_default();
             let target = PushTarget::parse(provider, token, environment);
-            let target = target.inspect_err(|_| problem("not woken: invalid push target"));
+            let target = target.inspect_err(|_| problem("Not woken: its token is not valid."));
             target.ok().map(|target| target.provider())
         }
     };
@@ -636,9 +733,19 @@ fn device_from(row: &SqliteRow, problems: &mut Vec<String>) -> Result<Option<Dev
         name,
         platform: platform.and_then(|platform| Platform::parse(platform).ok()),
         digest,
+        connection_key,
         woken_by,
         created_at: from_unix_seconds(row.try_get("created_at")?),
     }))
+}
+
+/// A name that may be anything, in one line and not too long.
+fn shown(name: &str) -> String {
+    if DeviceId::parse(name).is_ok() {
+        name.to_owned()
+    } else {
+        format!("{:?}", name.chars().take(40).collect::<String>())
+    }
 }
 
 fn already_exists(error: sqlx::Error) -> DbError {
@@ -672,17 +779,17 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::types::{DeviceToken, PairingCode, SipPassword};
+    use crate::types::{DeviceToken, PairingCode, new_password};
 
     struct Credentials {
-        username: DeviceUsername,
+        username: DeviceId,
         digest: SipDigest,
     }
 
     impl Credentials {
         fn new() -> Self {
-            let username = DeviceUsername::generate();
-            let digest = SipDigest::new(&username, &SipPassword::generate());
+            let username = new_device_id();
+            let digest = SipDigest::new(&username, &new_password());
             Self { username, digest }
         }
 
@@ -700,7 +807,7 @@ mod tests {
         (dir, db)
     }
 
-    pub(super) async fn add(db: &Db, number: &str) -> Result<DeviceUsername, DbError> {
+    pub(super) async fn add(db: &Db, number: &str) -> Result<DeviceId, DbError> {
         let desk = Credentials::new();
         let number = ExtensionNumber::parse(number).unwrap();
         let name = DisplayName::parse("Reception").unwrap();
@@ -721,7 +828,7 @@ mod tests {
     pub(super) async fn pair(
         db: &Db,
         code: &SecretHash,
-    ) -> Result<(DeviceUsername, SecretHash), DbError> {
+    ) -> Result<(DeviceId, SecretHash), DbError> {
         let phone = Credentials::new();
         let token_hash = SecretHash::of(DeviceToken::generate().expose());
         db.pair(
@@ -1112,7 +1219,7 @@ mod tests {
                 .iter()
                 .map(|d| d.kind)
                 .collect();
-            assert_eq!(kinds, [DeviceKind::Mobile], "{column} {value:?}");
+            assert_eq!(kinds, [DeviceKind::App], "{column} {value:?}");
         }
     }
 
