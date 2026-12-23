@@ -210,7 +210,8 @@ fn log_filter(value: &str) -> Result<Targets, StartError> {
 fn sound_ports(value: &str) -> Result<RangeInclusive<u16>, StartError> {
     let range = value.split_once('-').and_then(|(first, last)| {
         let (first, last): (u16, u16) = (first.parse().ok()?, last.parse().ok()?);
-        (first > 0 && first < last && first.is_multiple_of(2) && last % 2 == 1).then_some(first..=last)
+        (first > 0 && first < last && first.is_multiple_of(2) && last % 2 == 1)
+            .then_some(first..=last)
     });
     let what = "an even port and a later odd one, such as 10000-10039";
     range.ok_or_else(|| wrong(SOUND_PORTS, format_args!("has to be {what}, not {value:?}")))
