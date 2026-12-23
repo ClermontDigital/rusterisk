@@ -14,6 +14,7 @@ import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from . import api
 from .audio import TONE_A, TONE_B, measure
 from .results import WORK, Failed, check, wait_until
 from .sip import SipPhone, challenge, forward, reject, ring
@@ -377,6 +378,7 @@ def revoke_unheard(site):
 
 def revoked_phone(site):
     check(os.path.exists(f"{WORK}/revoked"), "295 could not be revoked, see above")
+    check(not api.is_up(), "the server is still up, so this test proves nothing")
     with site.sip(TRUNK, register=True) as trunk, site.sip("154", register=True) as other, \
          site.sip("295") as phone:
         for number in ("154", "199"):

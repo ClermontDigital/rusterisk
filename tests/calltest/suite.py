@@ -95,12 +95,7 @@ def offline():
     """The server is stopped. It could not tell Asterisk about its last change."""
     with ThreadPoolExecutor(2) as pool:
         pool.submit(run, "3a", calls_without_server)
-        pool.submit(run, "16", without_server, tests.revoked_phone)
-
-
-def without_server(test, *args):
-    check(not api.is_up(), "the server is still up, so this test proves nothing")
-    return test(Site.load(), *args)
+        pool.submit(run, "16", tests.revoked_phone, Site.load())
 
 
 def losing():
@@ -110,7 +105,7 @@ def losing():
 
 def lost():
     with open(FILES) as f:
-        run("17", without_server, tests.lost_database, json.load(f))
+        run("17", tests.lost_database, Site.load(), json.load(f))
 
 
 def calls_without_server():
