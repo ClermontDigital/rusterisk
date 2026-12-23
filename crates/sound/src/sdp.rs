@@ -447,3 +447,6 @@ pub fn write(origin: &Origin, ours: &Ours, offer: Option<&Theirs>) -> String {
         direction.name(),
     )
 }
+
+#[cfg(test)]
+mod tests;
