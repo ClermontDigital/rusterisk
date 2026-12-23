@@ -45,7 +45,7 @@ Both images create the `generated` directory as 10001:10000, mode 2750, so the v
 
 The server writes each file to a temporary name in the same directory, then renames it. Asterisk's entrypoint waits until all three exist, and does not otherwise need the server.
 
-**`manager_users.conf`**: one AMI user named `rusterisk`, with a random secret created on first start and kept in `/data/ami-secret` (mode 0600). It has `write = system` and nothing else, which is the least that allows a reload.
+**`manager_users.conf`**: one AMI user named `rusterisk`, with a random secret created on first start and kept in `/data/ami-secret` (mode 0600). It has `write = config` and no `read`, which is enough to reload and does not allow loading modules, adding dialplan or changing Asterisk's database. It also has `deny` for everyone and `permit` for the control network only. A later feature that needs more gets it only with a reason written here.
 
 **`pjsip_devices.conf`**: three sections per device, all named after the device username.
 
@@ -147,9 +147,12 @@ Production is a Linux host. Asterisk uses the host's network, because publishing
 | `RUSTERISK_EXTERNAL_ADDRESS` | Public address or name of the site. Empty on a network without NAT |
 | `RUSTERISK_LOCAL_NETS` | Networks that reach Asterisk directly, separated by commas |
 | `RUSTERISK_TIMEZONE` | Site time zone, such as `Australia/Brisbane`. Used for schedules, voicemail times and call records |
-| `AMI_BIND` | Address for AMI with host networking. Never a public one |
+| `AMI_BIND` | Address for AMI with host networking. A public address is refused |
+| `WS_BIND` | Address for port 8088 with host networking. A public address is refused |
 
-A TLS proxy accepts `wss://` connections from mobile apps and passes them to port 8088. Port 8088 itself is never public.
+A TLS proxy accepts `wss://` connections from mobile apps and passes them to port 8088. Port 8088 itself is never public: the entrypoint binds it to a private address, and Asterisk accepts it only from the proxy. The proxy passes on only `/ws` with the `sip` subprotocol, and limits connections per address.
+
+Desk phones use plain SIP and RTP, so they belong on a trusted local network or a VPN, never on the open internet. Encrypted desk phones are planned.
 
 ## Waking a mobile phone
 
