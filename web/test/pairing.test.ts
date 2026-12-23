@@ -1,0 +1,201 @@
+// Pairing a mobile phone. "It rings now" and "this code has ended" must be true when they are said.
+
+import assert from "node:assert/strict";
+import { mock, test } from "node:test";
+
+import type { Device, Platform, ServiceState, Status } from "../src/api.ts";
+import {
+  FINE,
+  held,
+  NO_ANSWER,
+  open,
+  type Page,
+  RECEPTION,
+  Refused,
+  server,
+  until,
+  words,
+} from "./page.ts";
+
+const PAIRING = { code: "the-code", expires_at: new Date(Date.now() + 600_000).toISOString() };
+const phone = (username: string): Device => ({
+  username,
+  kind: "mobile",
+  name: "Anna's iPhone",
+  platform: "ios",
+  created_at: "2026-01-31T09:30:00Z",
+});
+
+/** A server on which phones can be paired while the page is open. */
+function site(change: { status?: Partial<Status>; cancel?: () => unknown } = {}) {
+  const devices: Device[] = [...RECEPTION.devices];
+  const cancelled: unknown[] = [];
+  const answers = server({
+    "GET status": () => ({ ...FINE, ...change.status }),
+    "GET extensions": () => [{ ...RECEPTION, devices: [...devices] }],
+    "POST extensions/101/pairing": () => PAIRING,
+    "DELETE extensions/101/pairing": ({ code }) => {
+      cancelled.push(code);
+      return change.cancel?.();
+    },
+  });
+  return { answers, devices, cancelled };
+}
+
+const CANCEL = "Cancel the code and close";
+
+async function showCode(page: Page): Promise<void> {
+  await page.click("Pair a mobile phone");
+  await page.click("Show the code");
+  await page.sees("scan this code");
+}
+
+/** The page looks for the phone every few seconds. The tests do not wait for that. */
+async function nextLook(): Promise<void> {
+  const real = globalThis.setTimeout;
+  const quick = (act: () => void, wait = 0) => real(act, wait > 1000 ? 1 : wait);
+  mock.method(globalThis, "setTimeout", quick);
+}
+
+test("a phone that was paired since the page was opened is not taken for the new one", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  const { answers, devices } = site();
+  const page = open("/extensions/101", answers);
+  await page.sees("Pair a mobile phone");
+  devices.push(phone("d-by-someone-else"));
+  await showCode(page);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.ok(page.says("scan this code"), "the code is still there");
+  devices.push(phone("d-new"));
+  await page.sees("Anna's iPhone now rings when someone calls 101");
+});
+
+test("a phone that Asterisk does not know about does not ring yet", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  for (const status of [{ pending_changes: true }, { asterisk: "unreachable" as const }]) {
+    const { answers, devices } = site({ status });
+    const page = open("/extensions/101", answers);
+    await showCode(page);
+    devices.push(phone("d-new"));
+    await page.sees("it does not ring yet");
+    assert.ok(!page.says("now rings"));
+  }
+});
+
+test("a phone that cannot be woken is not said to ring when its app is closed", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  const RINGS = "Anna's phone now rings when someone calls 101.";
+  const ONLY_OPEN = "When someone calls 101, Anna's phone rings while the app is open.";
+  // The other service is the opposite each time, because it says nothing about this phone.
+  const cases: [ServiceState, ServiceState, string, string | null][] = [
+    ["ready", "not_configured", RINGS, null],
+    ["not_configured", "ready", ONLY_OPEN, "It does not ring when the app is closed."],
+    ["failing", "ready", ONLY_OPEN, "It may not ring when the app is closed."],
+  ];
+  const services: [Platform, keyof Status["push"], keyof Status["push"]][] = [
+    ["ios", "apns", "fcm"],
+    ["android", "fcm", "apns"],
+  ];
+  for (const [platform, own, other] of services) {
+    for (const [state, opposite, says, but] of cases) {
+      const push = { [own]: state, [other]: opposite } as Status["push"];
+      const { answers, devices } = site({ status: { push } });
+      const page = open("/extensions/101", answers);
+      await showCode(page);
+      devices.push({ ...phone("d-new"), name: "Anna's phone", platform });
+      await page.sees(says);
+      const said = words(page.dialog());
+      assert.equal(said.includes("now rings"), state === "ready", `${platform} ${state}`);
+      if (but !== null) assert.ok(said.includes(but), `${platform} ${state}: ${said}`);
+    }
+  }
+});
+
+test("the keyboard and a screen reader find the code that took the place of the button", async (t) => {
+  const focused = () => words(document.activeElement);
+  const { answers } = site();
+  let life = 600_000;
+  const page = open("/extensions/101", {
+    ...answers,
+    "POST extensions/101/pairing": () => ({
+      code: `code-${life}`,
+      expires_at: new Date(Date.now() + life).toISOString(),
+    }),
+  });
+  await showCode(page);
+  await until("the code is read", () => focused().startsWith("In the Rusterisk app"));
+
+  // Someone was at a button that goes when the code is too old, and then asks for another.
+  document.querySelector<HTMLElement>("dialog .time-left + .buttons button")?.focus();
+  assert.equal(focused(), "Copy as a link");
+  const later = Date.now() + 700_000;
+  t.mock.method(Date, "now", () => later);
+  await until("the code is too old", () => focused().startsWith("This code is too old"));
+  t.mock.restoreAll();
+  life = 500_000;
+  await page.click("Show a new code");
+  await until("the new code is read", () => focused().startsWith("In the Rusterisk app"));
+
+  await page.click(CANCEL);
+  await until("it is closed", () => !page.dialog());
+});
+
+test("closing the dialog cancels the code", async () => {
+  const { answers, cancelled } = site();
+  const page = open("/extensions/101", answers);
+  await showCode(page);
+  assert.ok(page.says("the code stops working when you close it"));
+  await page.click(CANCEL);
+  await until("it is closed", () => !page.dialog());
+  assert.deepEqual(cancelled, ["the-code"]);
+  // Nothing to cancel, and nothing asked.
+  await page.click("Pair a mobile phone");
+  await page.click("Cancel");
+  await until("it is closed again", () => !page.dialog());
+  assert.equal(cancelled.length, 1);
+});
+
+test("a code that could not be cancelled is not said to have ended", async () => {
+  const { answers } = site({ cancel: () => NO_ANSWER });
+  const page = open("/extensions/101", answers);
+  await showCode(page);
+  page.escape();
+  await page.sees("The code could not be cancelled, so it works until");
+  await page.click("Close");
+  await until("it is closed", () => !page.dialog());
+});
+
+test("when a phone was faster than closing, the list shows it", async () => {
+  const { answers, devices } = site({ cancel: () => new Refused(404, "not_found") });
+  const page = open("/extensions/101", answers);
+  await showCode(page);
+  devices.push(phone("d-new"));
+  await page.click(CANCEL);
+  await page.sees("username d-new");
+  assert.ok(!page.dialog());
+});
+
+test("leaving the page cancels the code, even before it was shown", async () => {
+  const { answers, cancelled } = site();
+  const offering = held(() => PAIRING);
+  open("/", answers);
+  const page = open("/extensions/101", answers);
+  await showCode(page);
+  history.back();
+  await until("it is cancelled", () => cancelled.length === 1);
+
+  const slow = open("/extensions/101", {
+    ...answers,
+    "POST extensions/101/pairing": offering.answer,
+  });
+  await slow.click("Pair a mobile phone");
+  await slow.click("Show the code");
+  await until("it is on its way", () => slow.changes.length === 1);
+  history.back();
+  await slow.sees("Search by number");
+  offering.release();
+  await until("it is cancelled as well", () => cancelled.length === 2);
+});

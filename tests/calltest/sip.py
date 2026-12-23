@@ -6,7 +6,9 @@ many calls at once, and treat incoming calls in any way a test needs. It sends
 no audio: calls that need audio use softphone.py.
 """
 
+import base64
 import hashlib
+import os
 import queue
 import re
 import secrets
@@ -14,6 +16,7 @@ import socket
 import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from .softphone import PhoneError, local_address_towards
@@ -103,6 +106,7 @@ class Call:
     cseq: int
     ended: threading.Event = field(default_factory=threading.Event)
     ended_at: float = None
+    bye: Message = None  # what the other side ended the call with
     notices: list = field(default_factory=list)  # progress of a transfer
 
     def hangup(self):
@@ -113,6 +117,10 @@ class Call:
     def over(self):
         self.ended_at = time.monotonic()
         self.ended.set()
+
+    def offer_again(self, contact):
+        """Send a new offer with this address, as phones do to keep a call up or move it."""
+        return self._send("INVITE", "Content-Type: application/sdp\r\n", self.phone._sdp(), contact)
 
     def transfer(self, number, replacing=None):
         """Ask the other side to call a number, or to join another of our calls."""
@@ -149,10 +157,10 @@ class Call:
             time.sleep(0.01)
         return []
 
-    def _send(self, method, extra=""):
+    def _send(self, method, extra="", body="", contact=None):
         head = {"from": self.local, "to": self.remote, "call-id": self.id}
-        extra += f"Contact: <{self.phone.contact}>\r\n"
-        attempt = self.phone.request(method, self.target, head, extra, cseq=self.cseq + 1)
+        extra += f"Contact: <{contact or self.phone.contact}>\r\n"
+        attempt = self.phone.request(method, self.target, head, extra, body, cseq=self.cseq + 1)
         self.cseq += 2 if attempt.signed is not None else 1
         return attempt
 
@@ -165,6 +173,7 @@ class Incoming:
         self.at = time.monotonic()
         self.to = f"{invite.get('to')};tag={secrets.token_hex(6)}"
         self.cancelled = threading.Event()
+        self.cancel = None  # the request that stopped the ringing
         self.call = None
 
     def reply(self, status, extra="", body=""):
@@ -179,6 +188,45 @@ class Incoming:
                          self.invite.get("from"), contact[1], 1)
         self.phone.calls[self.call.id] = self.call
         self.phone.reply_with_audio(self.invite, self.to)
+
+    @property
+    def answered_elsewhere(self):
+        """Whether the caller's side said so when it stopped the ringing."""
+        return any(name == "reason" and re.search(r"\bSIP\s*;\s*cause\s*=\s*200\b", value)
+                   for name, value in self.cancel.headers)
+
+
+class Dialling:
+    """A call that is being placed while the test does something else.
+
+    Leaving the with block hangs up, whether or not anyone has answered.
+    """
+
+    def __init__(self, phone, target):
+        self.started = time.monotonic()
+        self._stop = threading.Event()
+        self._pool = ThreadPoolExecutor(1)
+        self._attempt = self._pool.submit(phone.invite, target, 30, True, self._stop)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.hang_up()
+        self._pool.shutdown()
+
+    def wait(self, timeout):
+        """Wait for the final answer."""
+        try:
+            return self._attempt.result(timeout)
+        except TimeoutError:
+            raise PhoneError(f"the call had no final answer after {timeout} s") from None
+
+    def hang_up(self):
+        self._stop.set()
+        attempt = self._attempt.result()
+        if attempt.call:
+            attempt.call.hangup()
 
 
 def answer(incoming):
@@ -213,13 +261,14 @@ class SipPhone:
     on_call decides what happens to incoming calls. The default answers them.
     """
 
+    transport = "UDP"
+
     def __init__(self, server, username="anonymous", password=None, on_call=answer, port=5060):
         self.server, self.port = server, port
         self.username, self.password = username, password
         self.on_call = on_call
         self.ip, _ = local_address_towards(server)
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind((self.ip, 0))
+        self.sock = self._open()
         self.sock.settimeout(0.2)
         self.local = f"{self.ip}:{self.sock.getsockname()[1]}"
         self.contact = f"sip:{username}@{self.local}"
@@ -236,6 +285,10 @@ class SipPhone:
         return self
 
     def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        """Hang up and disconnect, without unregistering."""
         for call in list(self.calls.values()):
             call.hangup()
         self._closing = True
@@ -255,16 +308,21 @@ class SipPhone:
                             f"Contact: <{self.contact}>\r\nExpires: {expires}\r\n",
                             timeout=timeout)
 
-    def invite(self, target, timeout=8, keep=False):
+    def dialling(self, target):
+        """Start a call and carry on. Use it in a with statement."""
+        return Dialling(self, target)
+
+    def invite(self, target, timeout=8, keep=False, stop=None):
         """Call sip:<target>@server with the target sent exactly as given.
 
         An answered call is hung up straight away, unless keep is set. A call
-        that gets no final answer in time is cancelled.
+        that gets no final answer in time is cancelled, and so is one that is
+        still ringing when the event "stop" is set.
         """
         uri = f"sip:{target}@{self.server}"
         head = self._head(uri)
         extra = f"Contact: <{self.contact}>\r\nContent-Type: application/sdp\r\n"
-        attempt = self.request("INVITE", uri, head, extra, self._sdp(), timeout)
+        attempt = self.request("INVITE", uri, head, extra, self._sdp(), timeout, stop=stop)
         if attempt.answered:
             final = attempt.responses[-1]
             contact = re.search(r"<([^>]+)>", final.get("contact"))
@@ -292,14 +350,14 @@ class SipPhone:
         return (f"v=0\r\no=- 1 1 IN IP4 {self.ip}\r\ns=-\r\nc=IN IP4 {self.ip}\r\n"
                 "t=0 0\r\nm=audio 29998 RTP/AVP 0 8 9\r\na=sendrecv\r\n")
 
-    def request(self, method, uri, head, extra="", body="", timeout=5, cseq=1):
+    def request(self, method, uri, head, extra="", body="", timeout=5, cseq=1, stop=None):
         started = time.monotonic()
-        attempt = Attempt(self._transact(method, uri, head, extra, body, cseq, timeout))
+        attempt = Attempt(self._transact(method, uri, head, extra, body, cseq, timeout, stop))
         if attempt.status in (401, 407) and self.password:
             header = self._authorization(method, uri, attempt.first[-1])
             if header:
                 attempt.signed = self._transact(method, uri, head, extra + header, body,
-                                                cseq + 1, timeout)
+                                                cseq + 1, timeout, stop)
         attempt.seconds = time.monotonic() - started
         return attempt
 
@@ -334,15 +392,23 @@ class SipPhone:
 
     def _request(self, method, uri, head, extra, body, cseq, branch):
         return (f"{method} {uri} SIP/2.0\r\n"
-                f"Via: SIP/2.0/UDP {self.local};branch={branch};rport\r\n"
+                f"Via: SIP/2.0/{self.transport} {self.local};branch={branch};rport\r\n"
                 f"Max-Forwards: 70\r\nFrom: {head['from']}\r\nTo: {head['to']}\r\n"
                 f"Call-ID: {head['call-id']}\r\nCSeq: {cseq} {method}\r\n"
                 f"{extra}Content-Length: {len(body)}\r\n\r\n{body}").encode()
 
+    def _open(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind((self.ip, 0))
+        return sock
+
     def _send(self, data):
         self.sock.sendto(data, (self.server, self.port))
 
-    def _transact(self, method, uri, head, extra, body, cseq, timeout):
+    def _receive(self):
+        return self.sock.recv(65536)
+
+    def _transact(self, method, uri, head, extra, body, cseq, timeout, stop=None):
         """Send one request and collect the responses up to the final one."""
         branch = "z9hG4bK" + secrets.token_hex(8)
         request = self._request(method, uri, head, extra, body, cseq, branch)
@@ -356,7 +422,8 @@ class SipPhone:
         cancelled = False
         while True:
             now = time.monotonic()
-            if now >= deadline:
+            hung_up = stop and stop.is_set() and responses and not cancelled
+            if now >= deadline or hung_up:
                 if method != "INVITE" or cancelled or not responses:
                     return responses
                 # Do not leave the far end ringing.
@@ -394,7 +461,7 @@ class SipPhone:
     def _read(self):
         while not self._closing:
             try:
-                message = self._parse(self.sock.recv(65536).decode("utf-8", "replace"))
+                message = self._parse(self._receive().decode("utf-8", "replace"))
             except TimeoutError:
                 continue
             except OSError:
@@ -453,10 +520,125 @@ class SipPhone:
             for incoming in self.incoming:
                 if incoming.invite.get("call-id") == call_id and not incoming.call:
                     incoming.reply("487 Request Terminated")
+                    incoming.cancel = request
                     incoming.cancelled.set()
         else:
             self.reply(request, "200 OK")
             if method == "BYE" and call:
+                call.bye = request
                 call.over()
             elif method == "NOTIFY" and call and "sipfrag" in request.get("content-type"):
                 call.notices.append(request.body.strip())
+
+
+class EchoPhone(SipPhone):
+    """Sends back all the sound that it gets.
+
+    So the phone that it talks to hears itself, if sound gets through both ways.
+    """
+
+    def __init__(self, *args, **options):
+        super().__init__(*args, **options)
+        self._sound = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._sound.bind((self.ip, 0))
+        self._sound.settimeout(0.2)
+        self._echo = threading.Thread(target=self._send_back, daemon=True)
+        self._echo.start()
+
+    def close(self):
+        super().close()
+        self._echo.join()
+        self._sound.close()
+
+    def _sdp(self):
+        return super()._sdp().replace(" 29998 ", f" {self._sound.getsockname()[1]} ")
+
+    def _send_back(self):
+        while not self._closing:
+            try:
+                packet, sender = self._sound.recvfrom(2048)
+                self._sound.sendto(packet, sender)
+            except OSError:  # nothing came, or nobody is there any more
+                continue
+
+
+class AppPhone(SipPhone):
+    """Connects as the mobile app does, with SIP over WebSocket (RFC 7118).
+
+    It rings, but it cannot answer: that needs encrypted audio, which is what
+    MobilePhone in softphone.py is for.
+
+    While answers_checks is False, it ignores Asterisk when that checks the
+    connection, like an app that the phone has suspended.
+    """
+
+    transport = "WS"
+
+    def __init__(self, server, username, password, on_call=ring, port=8088,
+                 answers_checks=True):
+        self.answers_checks = answers_checks
+        self.passed = []  # when it answered a check
+        self._unread = b""
+        self._sending = threading.Lock()
+        super().__init__(server, username, password, on_call, port)
+        self.contact += ";transport=ws"
+
+    def _open(self):
+        sock = socket.create_connection((self.server, self.port), 5)
+        key = base64.b64encode(os.urandom(16)).decode()
+        sock.sendall((f"GET /ws HTTP/1.1\r\nHost: {self.server}:{self.port}\r\n"
+                      "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                      f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+                      "Sec-WebSocket-Protocol: sip\r\n\r\n").encode())
+        while b"\r\n\r\n" not in self._unread:
+            data = sock.recv(65536)
+            if not data:
+                break
+            self._unread += data
+        head, _, self._unread = self._unread.partition(b"\r\n\r\n")
+        if b" 101 " not in head.split(b"\r\n")[0]:
+            sock.close()
+            raise PhoneError(f"no WebSocket: {head[:80]!r}")
+        return sock
+
+    def _send(self, data, kind=1):
+        size = len(data)
+        length = bytes([0x80 | size]) if size < 126 else b"\xfe" + size.to_bytes(2)
+        mask = os.urandom(4)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        with self._sending:
+            self.sock.sendall(bytes([0x80 | kind]) + length + mask + masked)
+
+    def _receive(self):
+        """The next message. Asterisk sends each one in a single frame."""
+        while (frame := self._next_frame()) is None:
+            data = self.sock.recv(65536)
+            if not data:
+                raise ConnectionError("Asterisk closed the connection")
+            self._unread += data
+        kind, data = frame
+        if kind == 9:  # ping
+            self._send(data, 10)
+        return data if kind in (1, 2) else b""
+
+    def _handle(self, request):
+        if request.method == "OPTIONS":
+            if not self.answers_checks:
+                return
+            self.passed.append(time.monotonic())
+        super()._handle(request)
+
+    def _next_frame(self):
+        data = self._unread
+        if len(data) < 2:
+            return None
+        size, start = data[1] & 0x7F, 2
+        if size >= 126:
+            start = 4 if size == 126 else 10
+            if len(data) < start:
+                return None
+            size = int.from_bytes(data[2:start])
+        if len(data) < start + size:
+            return None
+        self._unread = data[start + size:]
+        return data[0] & 0x0F, data[start:start + size]

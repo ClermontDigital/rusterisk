@@ -1,0 +1,7 @@
+#!/bin/sh
+# /usr/local/sbin/rusterisk: runs the command of the release that is in use.
+release=$(sed -n 's/^RELEASE=//p' /etc/rusterisk/state) && [ -x "/opt/rusterisk/${release:-none}/rusterisk" ] || {
+  echo "Rusterisk is not installed completely. See docs/INSTALL.md." >&2
+  exit 1
+}
+exec "/opt/rusterisk/$release/rusterisk" "$@"

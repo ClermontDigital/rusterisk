@@ -1,0 +1,117 @@
+// Warns before a session ends, so that nobody loses what they were typing.
+
+import { useEffect, useState } from "react";
+
+import { api, type SessionState } from "./api.ts";
+import { serverNow } from "./clock.ts";
+import { clockTime, timeLeft } from "./time.ts";
+import { Dialog } from "./ui/dialog.tsx";
+import { Button } from "./ui/form.tsx";
+import { useServerNow } from "./ui/hooks.ts";
+
+const WARN_BEFORE = 2 * 60_000;
+/** When the server did not answer. */
+const TRY_AGAIN = 5_000;
+
+interface Props {
+  expiresAt: string;
+  /** Learns when the session ends now: everything that is done puts it off. */
+  onAsk: () => Promise<SessionState | null>;
+  onSignOut: () => void;
+}
+
+export function SessionEnd({ expiresAt, onAsk, onSignOut }: Props) {
+  const [warnedFor, setWarnedFor] = useState<string | null>(null);
+  const [accepted, setAccepted] = useState<string | null>(null);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const check = async () => {
+      const left = Date.parse(expiresAt) - serverNow();
+      if (left > WARN_BEFORE) {
+        timer = setTimeout(check, left - WARN_BEFORE + 1000);
+        return;
+      }
+      // What this page knows may be old, because it asks only now.
+      const session = await onAsk();
+      if (session === null) timer = setTimeout(check, TRY_AGAIN);
+      else if (session.state === "signed_in" && session.expires_at === expiresAt) {
+        setWarnedFor(expiresAt);
+      }
+    };
+    void check();
+    return () => clearTimeout(timer);
+  }, [expiresAt, onAsk]);
+
+  if (warnedFor !== expiresAt || accepted === expiresAt) return null;
+  return (
+    <Warning
+      expiresAt={expiresAt}
+      onStay={async () => {
+        // Not in the background, so this counts as use.
+        await api.status(false);
+        const session = await onAsk();
+        if (session?.state === "signed_in" && session.expires_at === expiresAt) {
+          return false;
+        }
+        return true;
+      }}
+      onAccept={() => setAccepted(expiresAt)}
+      onEnd={onAsk}
+      onSignOut={onSignOut}
+    />
+  );
+}
+
+interface WarningProps {
+  expiresAt: string;
+  /** False when the session has reached its longest time. */
+  onStay: () => Promise<boolean>;
+  onAccept: () => void;
+  onEnd: () => Promise<unknown>;
+  onSignOut: () => void;
+}
+
+function Warning({ expiresAt, onStay, onAccept, onEnd, onSignOut }: WarningProps) {
+  const [isLast, setIsLast] = useState(false);
+  const left = timeLeft(expiresAt, useServerNow(1000));
+  const isOver = left === null;
+  useEffect(() => {
+    if (isOver) void onEnd();
+  }, [isOver, onEnd]);
+
+  const stay = async () => {
+    try {
+      if (!(await onStay())) setIsLast(true);
+    } catch {
+      // The page says by itself that the server does not answer, or that the session is over.
+    }
+  };
+  return isLast ? (
+    <Dialog title="You have to sign in again soon" onClose={onAccept}>
+      <p>
+        You have been signed in for 12 hours, and that is the longest. Finish what you are doing
+        before {clockTime(expiresAt)}, then sign in again.
+      </p>
+      <div className="buttons">
+        <Button look="main" onClick={onAccept}>
+          Go on
+        </Button>
+        <Button onClick={onSignOut}>Sign out now</Button>
+      </div>
+    </Dialog>
+  ) : (
+    <Dialog title="Are you still there?" onClose={stay}>
+      <p>
+        You will be signed out in <span className="count">{left ?? "0:00"}</span>, because nothing
+        was done here for a while.
+      </p>
+      <div className="buttons">
+        <Button look="main" onClick={stay}>
+          Stay signed in
+        </Button>
+        <Button onClick={onSignOut}>Sign out now</Button>
+      </div>
+    </Dialog>
+  );
+}

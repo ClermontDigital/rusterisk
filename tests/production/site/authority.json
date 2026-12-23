@@ -1,0 +1,12 @@
+{
+  "pebble": {
+    "listenAddress": "0.0.0.0:4000",
+    "managementListenAddress": "0.0.0.0:4001",
+    "certificate": "/site/authority.crt",
+    "privateKey": "/site/authority.key",
+    "httpPort": 80,
+    "tlsPort": 443,
+    "ocspResponderURL": "",
+    "profiles": { "default": { "description": "4 minutes", "validityPeriod": 240 } }
+  }
+}

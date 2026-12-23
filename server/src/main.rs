@@ -6,10 +6,10 @@ use std::{
     time::Duration,
 };
 
-use rusterisk_server::{config::Config, server::Server};
+use rusterisk_server::{config::Config, server::Server, signin::reset};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info, warn};
-use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 fn main() -> ExitCode {
     let config = match Config::from_env() {
@@ -19,37 +19,47 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match env::args().nth(1).as_deref() {
-        None => serve(config),
-        Some("healthcheck") => match healthcheck(config.listen) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("{error}");
-                ExitCode::FAILURE
-            }
-        },
-        Some(_) => {
-            eprintln!("usage: rusterisk-server [healthcheck]");
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    match arguments[..] {
+        [] => serve(config),
+        ["healthcheck"] => finish(healthcheck(config.listen)),
+        ["reset-account", name] => finish(reset_account(&config, name)),
+        _ => {
+            eprintln!("usage: rusterisk-server [healthcheck | reset-account <name>]");
             ExitCode::FAILURE
         }
     }
 }
 
-fn serve(config: Config) -> ExitCode {
-    let filter = match env::var("RUSTERISK_LOG") {
-        Ok(value) if !value.is_empty() => value.parse::<Targets>(),
-        _ => "info".parse(),
-    };
-    let filter = match filter {
-        Ok(filter) => filter,
+fn finish<E: std::fmt::Display>(result: Result<(), E>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("RUSTERISK_LOG: {error}");
-            return ExitCode::FAILURE;
+            eprintln!("{error}");
+            ExitCode::FAILURE
         }
-    };
+    }
+}
+
+fn reset_account(config: &Config, name: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let reset = reset::reset_account(config, name, ask);
+    println!("{}", runtime.block_on(reset)?);
+    Ok(())
+}
+
+/// Not on the standard output, which has only the result.
+fn ask(question: &str) -> bool {
+    eprint!("{question}");
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer).is_ok() && answer.trim() == "yes"
+}
+
+fn serve(config: Config) -> ExitCode {
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().with_ansi(false))
-        .with(filter)
+        .with(config.log.clone())
         .init();
 
     let runtime = match tokio::runtime::Runtime::new() {
@@ -59,7 +69,10 @@ fn serve(config: Config) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run(config)) {
+    let result = runtime.block_on(run(config));
+    // A disk that hangs can keep a thread for ever.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             error!(%error, "stopped with an error");
@@ -72,8 +85,14 @@ async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     // Listen for signals first, so that one sent during start is not lost.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
+    for problem in &config.ignored {
+        error!(
+            "{problem}. This setting counts as not set until it is corrected and the server \
+             started again. Phones and calls carry on"
+        );
+    }
     if config.ws_url.is_none() {
-        warn!("RUSTERISK_WS_URL is not set, so no mobile phone can be paired");
+        warn!("there is no valid RUSTERISK_WS_URL, so no mobile phone can be paired");
     }
     let mut server = Server::start(config).await?;
     let failed = tokio::select! {

@@ -2,7 +2,8 @@ use std::{
     fs,
     net::SocketAddr,
     path::{Path, PathBuf},
-    time::Duration,
+    process::Command,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use rusterisk_server::{
@@ -10,6 +11,8 @@ use rusterisk_server::{
     apply::ApplyTiming,
     config::{Config, Timing},
     server::Server,
+    time::rfc3339,
+    voicemail::{VoicemailRules, VoicemailTiming},
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -19,7 +22,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::fake_ami::FakeAmi;
+use crate::{fake_ami::FakeAmi, sample::Sample};
 
 /// Long enough for a busy machine. Nothing waits this long when it works.
 pub const PATIENCE: Duration = Duration::from_secs(20);
@@ -46,6 +49,7 @@ impl TestServer {
 
     pub async fn without_asterisk(change: impl FnOnce(&mut Config)) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("voicemail/boxes")).unwrap();
         let asterisk = FakeAmi::stopped(dir.path().join("generated"));
         let mut config = Config {
             data_dir: dir.path().join("data"),
@@ -54,6 +58,13 @@ impl TestServer {
             listen: SocketAddr::from(([127, 0, 0, 1], 0)),
             ws_url: Some("wss://pbx.example/ws".into()),
             pair_attempts_per_minute: 1000,
+            voicemail: VoicemailRules {
+                dir: dir.path().join("voicemail"),
+                // The disk that this runs on may have less free than a site should have.
+                free_to_record: 1,
+                free_to_move: 1,
+                ..VoicemailRules::default()
+            },
             timing: Timing {
                 ami: AmiTiming {
                     retry_first: Duration::from_millis(10),
@@ -65,6 +76,10 @@ impl TestServer {
                     retry_first: Duration::from_millis(10),
                     retry_longest: Duration::from_millis(50),
                     ..ApplyTiming::default()
+                },
+                voicemail: VoicemailTiming {
+                    pause: Duration::from_millis(5),
+                    ..VoicemailTiming::default()
                 },
                 request: PATIENCE * 2,
                 ..Timing::default()
@@ -147,7 +162,60 @@ impl TestServer {
         let body = json!({"number": number, "name": "Reception"});
         let response = self.admin("POST", "/api/v1/extensions", body).await;
         assert_eq!(response.status, 201, "{response:?}");
-        response.json()
+        let created = response.json();
+        if created["applied"] == true {
+            // The answer does not wait for voicemail, but tests that look at the files have to.
+            until(async || {
+                let status = self.admin("GET", "/api/v1/status", Value::Null).await;
+                let status = status.json();
+                status["pending_changes"] == false || status["asterisk"] == "unreachable"
+            })
+            .await;
+        }
+        created
+    }
+
+    /// Adds a desk phone and returns its username.
+    pub async fn create_device(&self, number: &str) -> String {
+        let path = format!("/api/v1/extensions/{number}/devices");
+        let response = self.admin("POST", &path, Value::Null).await;
+        assert_eq!(response.status, 201, "{response:?}");
+        response.json()["device"]["username"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    /// The mailbox that takes messages for this extension, as Asterisk knows it.
+    pub fn mailbox(&self, number: &str) -> String {
+        let directory = self.read("generated/directory.conf");
+        let (_, entry) = directory.split_once(&format!("[{number}]\n")).unwrap();
+        let mut lines = entry.lines().take_while(|line| !line.starts_with('['));
+        let mailbox = lines.find_map(|line| line.strip_prefix("voicemail="));
+        mailbox.expect("voicemail is on").to_owned()
+    }
+
+    /// Someone leaves a message for this extension. Returns its ID here once it is known.
+    pub async fn leave(&self, number: &str, sample: &Sample) -> String {
+        self.asterisk.leave(&self.mailbox(number), sample);
+        let left_at = rfc3339(UNIX_EPOCH + Duration::from_secs(sample.origtime));
+        let path = format!("/api/v1/extensions/{number}/voicemail");
+        let known = async {
+            loop {
+                let shown = self.admin("GET", &path, Value::Null).await.json();
+                let messages = shown["messages"].as_array().unwrap();
+                let found = messages
+                    .iter()
+                    .find(|message| message["left_at"] == left_at);
+                if let Some(message) = found {
+                    return message["id"].as_str().unwrap().to_owned();
+                }
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(PATIENCE, known)
+            .await
+            .expect("the message is found")
     }
 
     pub async fn pairing_code(&self, number: &str) -> String {
@@ -188,6 +256,18 @@ pub async fn until(condition: impl AsyncFn() -> bool) {
     })
     .await
     .expect("this becomes true");
+}
+
+/// So many seconds ago, as Asterisk writes it.
+pub fn ago(seconds: u64) -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    now.as_secs() - seconds
+}
+
+/// A named pipe. Reading it takes for ever, because nobody writes to it.
+pub fn make_pipe(path: &Path) {
+    let made = Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
 }
 
 /// The permission bits of a file or directory.
@@ -231,10 +311,46 @@ impl Response {
 pub async fn exchange(addr: SocketAddr, request: &[u8]) -> Response {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     stream.write_all(request).await.unwrap();
+    read_answer(stream).await
+}
+
+/// A request that has been let in, while its body is still on the way.
+pub struct Held {
+    stream: TcpStream,
+    body: String,
+}
+
+impl Held {
+    /// The server says "100 Continue" when it starts to wait for the body, which is after it has
+    /// checked who is asking.
+    pub async fn open(addr: SocketAddr, head: &str, body: &Value) -> Self {
+        let body = body.to_string();
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let head = format!(
+            "{head}Host: test\r\nConnection: close\r\nContent-Type: application/json\r\n\
+             Expect: 100-continue\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let go_on = "HTTP/1.1 100 Continue\r\n\r\n";
+        let mut answer = vec![0; go_on.len()];
+        stream.read_exact(&mut answer).await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&answer), go_on);
+        Self { stream, body }
+    }
+
+    pub async fn finish(mut self) -> Response {
+        self.stream.write_all(self.body.as_bytes()).await.unwrap();
+        read_answer(self.stream).await
+    }
+}
+
+async fn read_answer(mut stream: TcpStream) -> Response {
     let mut answer = Vec::new();
     // The server may close while there is still unread input, which is an error after the answer.
     let _ = stream.read_to_end(&mut answer).await;
-    let answer = String::from_utf8(answer).unwrap();
+    // Only a recording is not text.
+    let answer = String::from_utf8_lossy(&answer);
     let (head, body) = answer.split_once("\r\n\r\n").expect("a complete answer");
     Response {
         status: head[9..12].parse().unwrap(),

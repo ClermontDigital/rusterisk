@@ -32,7 +32,19 @@ pub fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn bytes<const N: usize>() -> [u8; N] {
+/// The bytes that `to_hex` wrote, if this is that and has the right length.
+pub fn from_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let mut bytes = [0; N];
+    if text.len() != 2 * N || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    for (place, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * place..2 * place + 2], 16).ok()?;
+    }
+    Some(bytes)
+}
+
+pub fn bytes<const N: usize>() -> [u8; N] {
     let mut buffer = [0; N];
     // Without a source of randomness there is no safe way to continue.
     getrandom::fill(&mut buffer).expect("the operating system has no random generator");
@@ -48,6 +60,10 @@ mod tests {
         assert_eq!(to_hex(&[0, 15, 255]), "000fff");
         assert_eq!(hex::<8>().len(), 16);
         assert_ne!(hex::<8>(), hex::<8>());
+        assert_eq!(from_hex("000fff"), Some([0, 15, 255]));
+        for bad in ["000ff", "000fffaa", "000f+f", "00é0f"] {
+            assert_eq!(from_hex::<3>(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -1,0 +1,401 @@
+// What the pages show has to be what the server has, and people have to find their way.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { Device, Extension, SessionState } from "../src/api.ts";
+import {
+  ANNA,
+  FINE,
+  focusOn,
+  held,
+  NO_ANSWER,
+  open,
+  type Page,
+  RECEPTION,
+  Refused,
+  server,
+  until,
+  VOICEMAIL,
+  words,
+} from "./page.ts";
+
+const PHONE: Device = {
+  username: "d-lost",
+  kind: "mobile",
+  name: "Anna's iPhone",
+  platform: "ios",
+  created_at: "2025-06-15T12:00:00Z",
+};
+const NEW_PHONE = { ...PHONE, username: "d-new", created_at: "2026-01-31T12:00:00Z" };
+/** The buttons that remove a phone. */
+const REMOVE = '.rows button[aria-label^="Remove"]';
+const TWO_PHONES: Extension = { ...RECEPTION, devices: [PHONE, NEW_PHONE] };
+
+test("a change whose answer was lost shows in the list, whether it was made or not", async () => {
+  const list: Extension[] = [RECEPTION];
+  const page = open(
+    "/",
+    server({
+      "GET extensions": () => [...list],
+      "POST extensions": () => {
+        list.push({ ...RECEPTION, number: "102", name: "Kitchen" });
+        return NO_ANSWER;
+      },
+    }),
+  );
+  await page.click("Add extension");
+  page.type("Name", "Kitchen");
+  await page.click("Add extension");
+  await page.sees("102 Kitchen");
+});
+
+test("what others changed shows when someone comes back to the page", async () => {
+  let name = "Reception";
+  const page = open("/", server({ "GET extensions": () => [{ ...RECEPTION, name }] }));
+  await page.click("Delete extension 101");
+  await page.sees("Nobody can call Reception on 101 any more");
+  name = "Someone else";
+  page.comeBack();
+  // Also where someone is about to say yes to something.
+  await page.sees("Nobody can call Someone else on 101 any more");
+});
+
+test("nobody is asked to remove a phone without knowing which one", async () => {
+  let devices = [PHONE, NEW_PHONE];
+  const page = open(
+    "/extensions/101",
+    server({
+      "GET extensions": () => [{ ...TWO_PHONES, devices }],
+      "DELETE devices/d-lost": () => {
+        devices = [NEW_PHONE];
+        return { applied: true };
+      },
+    }),
+  );
+  await page.sees("Anna's iPhone");
+  const labels = [...document.querySelectorAll(REMOVE)].map((button) =>
+    button.getAttribute("aria-label"),
+  );
+  assert.equal(new Set(labels).size, 2, String(labels));
+  assert.match(labels[0] ?? "", /username d-lost, added .*2025/);
+
+  document.querySelector<HTMLElement>(REMOVE)?.focus();
+  document.querySelector<HTMLElement>(REMOVE)?.click();
+  await until("the question", () => page.dialog());
+  const question = words(page.dialog());
+  assert.match(question, /Added.*2025/);
+  assert.match(question, /d-lost/);
+  assert.match(question, /more than one phone with this name/);
+  await page.click("Remove phone");
+  await page.sees("username d-lost, cannot sign in any more");
+  await until("the phone is gone", () => document.querySelectorAll(REMOVE).length === 1);
+  // The button that had the focus is gone too.
+  assert.equal(document.activeElement?.tagName, "H1");
+});
+
+test("when a removal was refused, the page says that the phone is still there", async () => {
+  let why = "sign_in_off";
+  const page = open(
+    "/extensions/101",
+    server({
+      "GET extensions": () => [TWO_PHONES],
+      "GET status": () => ({ ...FINE, ignored_settings: ["RUSTERISK_URL"] }),
+      "DELETE devices/d-lost": () => {
+        if (why === "sign_in_off") return new Refused(503, why);
+        return why === "" ? NO_ANSWER : new Refused(404, why);
+      },
+      "DELETE extensions/101": () => new Refused(503, "sign_in_off"),
+    }),
+  );
+  await page.sees("nothing can be changed here. A lost phone cannot be removed either.");
+  document.querySelector<HTMLElement>(REMOVE)?.click();
+  await page.click("Remove phone");
+  await page.sees("This phone was NOT removed. Whoever has it can still use it.");
+  assert.ok(page.says("Nothing was changed."));
+  // It is not said when it may not be so.
+  for (const [code, says] of [
+    ["", "see whether it was done"],
+    ["not_found", "Someone else may have removed it"],
+  ] as const) {
+    why = code;
+    await page.click("Remove phone");
+    await until(says, () => words(page.dialog()).includes(says));
+    assert.ok(!page.says("NOT removed"), code);
+  }
+  await page.click("Keep it");
+  await page.click("Delete extension");
+  await page.click("Delete extension 101");
+  await page.sees("Extension 101 was NOT deleted. Whoever has a phone of it can still use that.");
+});
+
+const NOT_DONE = "If you were changing something, it was not done.";
+const UNSURE = "This page cannot tell whether your last change was done.";
+const SIGNED_OUT = new Refused(401, "unauthorized");
+
+async function rename(page: Page): Promise<void> {
+  await page.click("Rename");
+  await until("the form", () => page.dialog());
+  await page.click("Rename");
+}
+
+test("after a sign-out, the page says whether a change was done only when it knows", async () => {
+  let isIn = true;
+  let asked = 0;
+  const only = (answer: () => unknown) => () => (isIn ? answer() : SIGNED_OUT);
+  const answers = server({
+    "GET session": () => (isIn ? ANNA : { state: "signed_out" }),
+    "GET status": () => {
+      asked += 1;
+      return isIn ? FINE : SIGNED_OUT;
+    },
+    "GET extensions": only(() => [RECEPTION]),
+    "GET extensions/101/voicemail": only(() => VOICEMAIL),
+  });
+
+  // Refused for that reason, so it was not done.
+  let page = open("/extensions/101", { ...answers, "PATCH extensions/101": () => SIGNED_OUT });
+  await rename(page);
+  await page.sees(NOT_DONE);
+
+  // On its way when the page heard of it from something else.
+  const renaming = held(() => ({ applied: true }));
+  page = open("/extensions/101", { ...answers, "PATCH extensions/101": renaming.answer });
+  await rename(page);
+  await until("it is on its way", () => page.changes.length === 1);
+  isIn = false;
+  page.comeBack();
+  await page.sees(UNSURE);
+  assert.ok(!page.says(NOT_DONE));
+  // The answer comes too late for the page that asked, and must not wake it up again.
+  asked = 0;
+  renaming.release();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(asked, 0);
+
+  // Its answer was lost, and the page hears of the sign-out when it looks what became of it.
+  isIn = true;
+  const losing = () => {
+    isIn = false;
+    return NO_ANSWER;
+  };
+  page = open("/extensions/101", { ...answers, "PATCH extensions/101": losing });
+  await rename(page);
+  await page.sees(UNSURE);
+
+  // Lost, and since then the page could load the voicemail, but not the name.
+  isIn = true;
+  let isLost = false;
+  let messages = 0;
+  page = open("/extensions/101", {
+    ...answers,
+    // The bad news comes last.
+    "GET extensions": only(async () => {
+      if (!isLost) return [RECEPTION];
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return NO_ANSWER;
+    }),
+    "GET extensions/101/voicemail": only(() => {
+      messages += 1;
+      return VOICEMAIL;
+    }),
+    "PATCH extensions/101": () => {
+      isLost = true;
+      return NO_ANSWER;
+    },
+  });
+  await rename(page);
+  await until("the messages are loaded again", () => messages === 2);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  isIn = false;
+  page.comeBack();
+  await page.sees(UNSURE);
+
+  // Lost as well, but the page has shown since then what became of it.
+  isIn = true;
+  let listed = 0;
+  page = open("/extensions/101", {
+    ...answers,
+    "GET extensions": only(() => {
+      listed += 1;
+      return [RECEPTION];
+    }),
+    "PATCH extensions/101": () => NO_ANSWER,
+  });
+  await rename(page);
+  await page.sees("see whether it was done");
+  await until("the list is loaded again", () => listed === 2);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  isIn = false;
+  page.comeBack();
+  await page.sees(NOT_DONE);
+});
+
+test("after a lost answer, a new password is not said to be the old one", async () => {
+  let isIn = true;
+  const page = open(
+    "/account",
+    server({
+      "GET session": () => (isIn ? ANNA : { state: "signed_out" }),
+      "PUT account/password": () => NO_ANSWER,
+    }),
+  );
+  await page.click("Change password");
+  page.type("New password", "correct horse battery");
+  page.type("Password you have now", "old password 12");
+  page.type("Code from your authenticator", "123456");
+  await page.click("Change password");
+  await page.sees("cannot tell whether your password was changed");
+  // The page loads the accounts and the status meanwhile, and neither says anything about it.
+  page.comeBack();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  isIn = false;
+  page.comeBack();
+  await page.sees(UNSURE);
+  await page.sees("try the new one first, then the old one");
+  assert.ok(!page.says(NOT_DONE));
+});
+
+test("a search is still there after Back, but not when someone asks for all extensions", async () => {
+  const kitchen = { ...RECEPTION, number: "102", name: "Kitchen" };
+  const page = open("/", server({ "GET extensions": () => [RECEPTION, kitchen] }));
+  await page.sees("Kitchen");
+  page.type("Search by number, name or phone", "recep");
+  await until("only one is found", () => !page.says("Kitchen"));
+  document.querySelector<HTMLElement>(".entry")?.click();
+  await page.sees("Pair a mobile phone");
+  history.back();
+  await page.sees("1 of 2 extensions");
+  assert.ok(!page.says("Kitchen"));
+  document.querySelector<HTMLElement>(".entry")?.click();
+  await page.click("All extensions");
+  await page.sees("Kitchen");
+});
+
+test("skipping to the page does not add a step to Back", async () => {
+  const page = open("/");
+  await page.sees("Reception");
+  const before = [location.href, history.length];
+  await page.click("Skip to the page");
+  assert.equal(document.activeElement?.tagName, "MAIN");
+  assert.deepEqual([location.href, history.length], before);
+});
+
+test("a page that could not be loaded has a button to try again", async () => {
+  for (const [path, route] of [
+    ["/", "GET extensions"],
+    ["/extensions/101", "GET extensions"],
+    ["/activity", "GET audit"],
+    ["/account", "GET accounts"],
+  ] as const) {
+    let works = false;
+    const right = server();
+    const page = open(path, {
+      ...right,
+      [route]: (...asked) => (works ? right[route]?.(...asked) : new Refused(503, "too_slow")),
+    });
+    await page.sees("The server took too long");
+    works = true;
+    await page.click("Try again");
+    await until(`${path} is loaded`, () => !page.has("Try again"));
+    assert.ok(!page.says("The server took too long"), `${path}: ${words(document.body)}`);
+    // The button that had the focus is gone.
+    await focusOn("H1");
+  }
+});
+
+test("newer activity does not leave a gap above older entries", async () => {
+  const entry = (id: number) => ({
+    id,
+    at: "2026-01-31T09:30:00Z",
+    refused: false,
+    action: "delete_extension",
+    who: { kind: "account", name: "anna" },
+    extension: String(id),
+    address: null,
+    device: null,
+    account: null,
+    number: null,
+  });
+  let newest = 104;
+  let asked = 0;
+  const page = open(
+    "/activity",
+    server({
+      "GET audit": () => {
+        asked += 1;
+        const top = asked === 1 ? newest : asked === 2 ? 102 : newest;
+        return { entries: [entry(top), entry(top - 1)], more: true };
+      },
+    }),
+  );
+  await page.sees("extension 103");
+  await page.click("Show older activity");
+  await page.sees("extension 101");
+  newest = 110;
+  page.comeBack();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(asked, 2);
+  assert.ok(page.says("extension 104"));
+});
+
+test("this tab notices when another one signed in as someone else, or out", async () => {
+  let session: SessionState = ANNA;
+  const page = open("/", server({ "GET session": () => session }));
+  await page.sees("anna");
+  await page.click("Add extension");
+  session = { ...ANNA, account: { name: "ben" } };
+  page.comeBack();
+  await until("the new name", () => words(document.querySelector(".who-name")) === "ben");
+  assert.ok(!page.dialog(), "what anna had begun is not left for ben");
+  session = { state: "signed_out" };
+  page.comeBack();
+  await page.sees("You were signed out");
+});
+
+test("signing in does not seem to do nothing when the server goes away", async () => {
+  let isIn = false;
+  let answers = true;
+  const page = open(
+    "/",
+    server({
+      "GET session": () => (!answers ? NO_ANSWER : isIn ? ANNA : { state: "signed_out" }),
+      "POST session": () => {
+        isIn = true;
+        answers = false;
+        return undefined;
+      },
+    }),
+  );
+  await page.sees("I cannot sign in");
+  page.type("Name", "anna");
+  page.type("Password", "correct horse battery");
+  page.type("Code from your authenticator", "123456");
+  await page.click("Sign in");
+  await page.sees("The Rusterisk server does not answer");
+  answers = true;
+  await page.click("Try again");
+  await page.sees("Reception");
+});
+
+test("a wrong recovery code does not send anyone to the authenticator that they lost", async () => {
+  const page = open(
+    "/",
+    server({
+      "GET session": () => ({ state: "signed_out" }),
+      "GET status": () => FINE,
+      "POST session": () => new Refused(403, "sign_in_failed"),
+    }),
+  );
+  await page.sees("I cannot sign in");
+  page.type("Name", "anna");
+  page.type("Password", "correct horse battery");
+  page.type("Code from your authenticator", "123456");
+  await page.click("Sign in");
+  await page.sees("wait until your authenticator shows the next one");
+  await page.click("Use a recovery code instead");
+  page.type("Recovery code", "abcd");
+  await page.click("Sign in");
+  await page.sees("Check the recovery code, or use another one");
+  assert.ok(!page.says("wait until your authenticator"));
+});

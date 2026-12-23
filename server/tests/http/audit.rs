@@ -12,10 +12,10 @@ async fn open(test: &TestServer) -> SqliteConnection {
 }
 
 /// Each entry as `who action extension device`, oldest first.
-async fn entries(test: &TestServer, refused: bool) -> Vec<String> {
-    let sql = "SELECT who, action, extension, device, address, at FROM audit \
-               WHERE refused = ? ORDER BY id";
-    let rows = sqlx::query(sql).bind(refused);
+async fn entries(test: &TestServer, kind: &str) -> Vec<String> {
+    let sql = "SELECT coalesce(who_name, who_kind) AS who, action, extension, device, address, at \
+               FROM audit WHERE kind = ? ORDER BY id";
+    let rows = sqlx::query(sql).bind(kind);
     let rows = rows.fetch_all(&mut open(test).await).await.unwrap();
     rows.iter()
         .map(|row| {
@@ -49,17 +49,17 @@ async fn every_change_is_recorded() {
     assert!(test.admin("DELETE", path, Value::Null).await.applied());
 
     let expected = [
-        format!("admin create_extension 101 {desk}"),
-        "admin rename_extension 101 -".to_owned(),
-        format!("admin add_desk_phone 101 {added}"),
-        "admin offer_pairing 101 -".to_owned(),
+        format!("admin-token create_extension 101 {desk}"),
+        "admin-token rename_extension 101 -".to_owned(),
+        format!("admin-token add_desk_phone 101 {added}"),
+        "admin-token offer_pairing 101 -".to_owned(),
         format!("pairing-code pair 101 {phone}"),
         format!("{phone} delete_device 101 {phone}"),
-        format!("admin delete_device 101 {desk}"),
-        "admin delete_extension 101 -".to_owned(),
+        format!("admin-token delete_device 101 {desk}"),
+        "admin-token delete_extension 101 -".to_owned(),
     ];
-    assert_eq!(entries(&test, false).await, expected);
-    assert!(entries(&test, true).await.is_empty());
+    assert_eq!(entries(&test, "change").await, expected);
+    assert!(entries(&test, "refusal").await.is_empty());
 }
 
 #[tokio::test]
@@ -75,10 +75,10 @@ async fn refused_sign_ins_are_recorded_but_not_every_one() {
         assert_eq!(phone.await.status, 401);
         assert_eq!(test.pair_with("guess").await.status, 403);
     }
-    until(async || entries(&test, true).await.len() >= 3).await;
-    let mut refused = entries(&test, true).await;
+    until(async || entries(&test, "refusal").await.len() >= 3).await;
+    let mut refused = entries(&test, "refusal").await;
     refused.sort();
     let expected = ["admin_sign_in", "device_sign_in", "pair"];
     assert_eq!(refused, expected.map(|what| format!("unknown {what} - -")));
-    assert!(entries(&test, false).await.is_empty());
+    assert!(entries(&test, "change").await.is_empty());
 }

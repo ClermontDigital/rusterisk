@@ -1,0 +1,289 @@
+// Draws the pages for a test, in a small stand-in for a browser, with a server that says what the
+// test wants. What only a real browser can show, such as sizes and colours, is not tested here.
+
+import assert from "node:assert/strict";
+import { afterEach } from "node:test";
+
+import { Window } from "happy-dom";
+import { createElement } from "react";
+
+import type {
+  Account,
+  Extension,
+  LinkedMessage,
+  Message,
+  SessionState,
+  Status,
+  Voicemail,
+} from "../src/api.ts";
+
+const window = new Window({ url: "https://pbx.example/" });
+Object.assign(window, { isSecureContext: true, scrollTo() {} });
+for (const name of [
+  "window",
+  "document",
+  "location",
+  "history",
+  "navigator",
+  "isSecureContext",
+  "addEventListener",
+  "removeEventListener",
+  "dispatchEvent",
+  "scrollTo",
+  "Event",
+  "Node",
+  "HTMLElement",
+  "HTMLIFrameElement",
+  "HTMLMediaElement",
+]) {
+  const value = (window as unknown as Record<string, unknown>)[name];
+  const isMethod = /^[a-z]/.test(name) && typeof value === "function";
+  Object.defineProperty(globalThis, name, {
+    value: isMethod ? value.bind(window) : value,
+    configurable: true,
+    writable: true,
+  });
+}
+
+// These look for a document as soon as they are loaded.
+const { createRoot } = await import("react-dom/client");
+const { App } = await import("../src/app.tsx");
+
+export const ANNA: Extract<SessionState, { state: "signed_in" }> = {
+  state: "signed_in",
+  account: { name: "anna" },
+  expires_at: new Date(Date.now() + 1_800_000).toISOString(),
+};
+export const FINE: Status = {
+  asterisk: "connected",
+  pending_changes: false,
+  pending: null,
+  push: { apns: "ready", fcm: "ready" },
+  mail: "ready",
+  voicemail: { state: "ready", bytes: 12_000_000, limit: 2_000_000_000 },
+  ignored_settings: [],
+};
+export const RECEPTION: Extension = {
+  number: "101",
+  name: "Reception",
+  devices: [
+    {
+      username: "d1111",
+      kind: "desk",
+      name: null,
+      platform: null,
+      created_at: "2026-01-31T09:30:00Z",
+    },
+  ],
+  nearly_full: false,
+};
+export const MESSAGE: Message = {
+  id: "v1",
+  left_at: "2026-01-31T09:30:00Z",
+  seconds: 42,
+  from: { number: "0412345678", name: null },
+  heard: false,
+  delete_on: "2026-05-01",
+};
+export const VOICEMAIL: Voicemail = {
+  on: true,
+  desk_listening: true,
+  mail_to: null,
+  mail_confirmed: false,
+  mail_recording: false,
+  mail_link: false,
+  nearly_full: false,
+  messages: [],
+};
+export const LINKED: LinkedMessage = {
+  extension: { number: "101", name: "Reception" },
+  message: MESSAGE,
+  expires_at: "2026-02-07T09:30:00Z",
+};
+const ACCOUNT: Account = {
+  name: "anna",
+  created_at: "2026-01-30T09:30:00Z",
+  last_sign_in_at: "2026-01-31T09:30:00Z",
+};
+
+/** What the server answers with: a body, or a refusal. */
+export class Refused {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string) {
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** The network is down, or the answer is lost on its way. */
+export const NO_ANSWER = new Refused(0, "");
+
+type Answer = (body: Record<string, unknown>, headers: Record<string, string>) => unknown;
+
+/** One for each route, such as "GET session". A test changes what it is about. */
+export type Server = Record<string, Answer>;
+
+export function server(answers: Server = {}): Server {
+  return {
+    "GET session": () => ANNA,
+    "GET status": () => FINE,
+    "GET extensions": () => [RECEPTION],
+    "GET extensions/101/voicemail": () => VOICEMAIL,
+    "GET accounts": () => [ACCOUNT],
+    "GET audit": () => ({ entries: [], more: false }),
+    ...answers,
+  };
+}
+
+/** An answer that waits until the test lets it go. */
+export function held(answer: () => unknown): { answer: Answer; release: () => void } {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { answer: () => released.then(answer), release };
+}
+
+const moment = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+/**
+ * Waits until something is so. After that, the page has a moment for what follows when it shows
+ * something new, such as moving the focus. A person is never faster than that, but a test is.
+ */
+export async function until(what: string, isSo: () => unknown): Promise<void> {
+  for (let tries = 0; tries < 300; tries += 1) {
+    if (isSo()) return void (await moment());
+    await moment();
+  }
+  assert.fail(`never happened: ${what}\n\nThe page says:\n${words(document.body)}`);
+}
+
+/** The page moves the focus a moment after it shows something new. */
+export async function focusOn(tag: string): Promise<void> {
+  await until(`the focus is on ${tag}`, () => document.activeElement?.tagName === tag);
+}
+
+/** What keeps names apart from the text around them cannot be seen or heard. */
+const APART = /[\u2068\u2069]/g;
+
+/** The text of a part of the page, with single spaces. */
+export function words(element: Element | null | undefined): string {
+  return (element?.textContent ?? "").replace(APART, "").replace(/\s+/g, " ").trim();
+}
+
+/** What a screen reader calls it. */
+export function nameOf(element: Element): string {
+  const label = element.getAttribute("aria-label");
+  return label === null ? words(element) : label.replace(APART, "");
+}
+
+export class Page {
+  /** Every change that was asked for, such as "POST extensions". */
+  readonly changes: string[] = [];
+  #server: Server;
+  readonly close: () => void;
+
+  constructor(path: string, server: Server) {
+    this.#server = server;
+    globalThis.fetch = async (input, init) => this.#fetch(String(input), init ?? {});
+    history.pushState(null, "", path);
+    const container = document.createElement("div");
+    document.body.replaceChildren(container);
+    const root = createRoot(container);
+    root.render(createElement(App));
+    this.close = () => root.unmount();
+  }
+
+  async #fetch(address: string, init: RequestInit): Promise<Response> {
+    const method = init.method ?? "GET";
+    const path = address.replace("/api/v1/", "").replace(/\?.*/, "");
+    const what = `${method} ${path}`;
+    if (method !== "GET") this.changes.push(what);
+    const answer = this.#server[what];
+    if (answer === undefined) return refuse(new Refused(404, "not_found"));
+    const body = await answer(
+      typeof init.body === "string" ? JSON.parse(init.body) : {},
+      (init.headers ?? {}) as Record<string, string>,
+    );
+    init.signal?.throwIfAborted();
+    if (body === NO_ANSWER) throw new TypeError("no network");
+    if (body instanceof Refused) return refuse(body);
+    if (body instanceof Blob) return new Response(body);
+    return body === undefined ? new Response(null, { status: 204 }) : Response.json(body);
+  }
+
+  says(text: string): boolean {
+    return words(document.body).includes(text);
+  }
+
+  /** Waits for a text, wherever it is. */
+  async sees(text: string): Promise<void> {
+    await until(`"${text}" is there`, () => this.says(text));
+  }
+
+  dialog(): HTMLDialogElement | null {
+    return [...document.querySelectorAll("dialog")].at(-1) ?? null;
+  }
+
+  /** In the dialog when there is one, because the rest of the page is out of reach then. */
+  #find(selector: string, name: string): HTMLElement | undefined {
+    const within = this.dialog() ?? document.body;
+    return [...within.querySelectorAll<HTMLElement>(selector)].find(
+      (element) => nameOf(element) === name,
+    );
+  }
+
+  has(name: string): boolean {
+    return this.#find("a, button", name) !== undefined;
+  }
+
+  async click(name: string): Promise<void> {
+    await until(`"${name}" can be pressed`, () => this.has(name));
+    const element = this.#find("a, button", name);
+    // As in a browser, where it stays there after a click.
+    element?.focus();
+    element?.click();
+  }
+
+  field(label: string): HTMLInputElement {
+    const found = this.#find("label", label) as HTMLLabelElement | undefined;
+    const input = found?.querySelector("input") ?? document.getElementById(found?.htmlFor ?? "");
+    assert.ok(input, `there is a field "${label}"`);
+    return input as HTMLInputElement;
+  }
+
+  /** React learns about it only when it does not come from its own code. */
+  type(label: string, text: string): void {
+    const input = this.field(label);
+    const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set;
+    set?.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  /** What Escape does to a dialog in a browser. */
+  escape(): void {
+    const dialog = this.dialog();
+    if (dialog?.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
+  }
+
+  /** The person goes to another tab and comes back. */
+  comeBack(): void {
+    document.dispatchEvent(new Event("visibilitychange"));
+  }
+}
+
+let page: Page | null = null;
+
+/** Opens one page. The one before is closed, because there is only one window. */
+export function open(path: string, answers: Server = server()): Page {
+  page?.close();
+  page = new Page(path, answers);
+  return page;
+}
+
+afterEach(() => page?.close());
+
+function refuse({ status, code }: Refused): Response {
+  return Response.json({ error: { code, message: `The server says ${code}.` } }, { status });
+}

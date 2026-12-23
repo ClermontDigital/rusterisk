@@ -7,6 +7,7 @@ import time
 
 WORK = "/work"
 RESULTS = f"{WORK}/results.jsonl"
+GENERATED = "/generated"  # the files that the server writes for Asterisk
 
 TESTS = {
     "0": "Asterisk waits for a server that starts later, on empty storage",
@@ -31,6 +32,8 @@ TESTS = {
     "11": "The limit per device counts calls it starts, not calls it receives",
     "12a": "The longest-call limit holds for callers",
     "12b": "The longest-call limit holds for the people they called",
+    "12c": "A call that has reached its limit for changes goes on, and ends normally",
+    "12d": "A phone behind NAT that changes nothing does not use up that limit",
     "13a": "Blind transfer",
     "13b": "Attended transfer",
     "13c": "A transfer to an unknown number comes back",
@@ -40,6 +43,21 @@ TESTS = {
     "15b": "Desk and mobile ring together, and the mobile answers",
     "15c": "Desk and mobile ring together, and the desk phone answers",
     "16": "A revoked phone that Asterisk still knows can call 000, and nothing else",
+    "18a": "A desk phone rings at once, and a mobile once it has registered again",
+    "18b": "All mobiles of an extension get the same call ID, and each call a new one",
+    "18c": "The server tells an app if its call still rings, and tells no other extension",
+    "18d": "A mobile that appears after the caller hung up does not ring",
+    "18e": "A call answered at the desk is not a missed call on the mobile",
+    "18f": "A mobile that never registers again rings late, on its old registration",
+    "18g": "A desk phone with a mobile still rings while the server is stopped",
+    "18h": "An open app rings late when the network to the server has failed",
+    "18i": "A mobile that declines does not end the call for the desk phone",
+    "18j": "A mobile whose connection failed a check rings once it has connected again",
+    "18k": "The server is told once when each call starts to ring, and once when it stops",
+    "18l": "An open app rings at once when Asterisk knows that the server is stopped",
+    "18m": "A call ends at once when its only phone declines",
+    "18n": "A mobile that answers 503 and connects again can still take the call",
+    "18o": "A mobile that failed a check rings once it has passed the next one",
     "17": "A server that lost its database stops, and calls still work",
 }
 
@@ -76,9 +94,10 @@ def run(test, function, *args):
     with _output:
         with open(RESULTS, "a") as f:
             f.write(json.dumps(result) + "\n")
-        print(f"{'PASS' if ok else 'FAIL'}  {test:<3} {TESTS[test]} ({result['seconds']} s)")
-        for line in detail.splitlines():
-            print(f"          {line}")
+        # In one piece, because two phases can run at the same time.
+        lines = [f"{'PASS' if ok else 'FAIL'}  {test:<3} {TESTS[test]} ({result['seconds']} s)"]
+        lines += [f"          {line}" for line in detail.splitlines()]
+        print("\n".join(lines) + "\n", end="", flush=True)
     return ok
 
 

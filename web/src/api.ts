@@ -1,0 +1,450 @@
+// Every request to the server goes through here.
+
+import { learnServerTime } from "./clock.ts";
+
+export type Platform = "ios" | "android";
+
+export interface Device {
+  username: string;
+  kind: "desk" | "mobile";
+  name: string | null;
+  platform: Platform | null;
+  created_at: string;
+}
+
+export interface Extension {
+  number: string;
+  name: string;
+  devices: Device[];
+  /** The mailbox has so many new messages that there is little room for more. */
+  nearly_full: boolean;
+}
+
+export interface Message {
+  id: string;
+  left_at: string;
+  seconds: number;
+  /** No number when the caller hid it, and a name only for our own phones. */
+  from: { number: string | null; name: string | null };
+  heard: boolean;
+  /** A day in the time zone of the site, such as "2027-03-24". */
+  delete_on: string;
+}
+
+export interface VoicemailSettings {
+  on: boolean;
+  /** Whether desk phones may play the messages. Off for a desk that several people use. */
+  desk_listening: boolean;
+  mail_to: string | null;
+  mail_recording: boolean;
+  mail_link: boolean;
+}
+
+export interface Voicemail extends VoicemailSettings {
+  mail_confirmed: boolean;
+  nearly_full: boolean;
+  /** Whether the site lets people who sign in here play messages. A server may not say. */
+  can_play?: boolean;
+  messages: Message[];
+}
+
+/** What someone with a link from a mail may see. */
+export interface LinkedMessage {
+  extension: { number: string; name: string };
+  message: Message;
+  expires_at: string;
+}
+
+/** What a desk phone signs in with. The server cannot show the password again. */
+export interface PhoneLogin {
+  username: string;
+  password: string;
+  realm: string;
+}
+
+export interface Applied {
+  applied: boolean;
+}
+
+export interface NewPhone extends Applied {
+  device: PhoneLogin;
+}
+
+export interface NewExtension extends NewPhone {
+  number: string;
+  name: string;
+}
+
+export interface Pairing {
+  code: string;
+  expires_at: string;
+}
+
+export interface Status {
+  asterisk: "connected" | "unreachable";
+  pending_changes: boolean;
+  pending: { since: string; reason: string } | null;
+  /** What wakes iPhones, and what wakes Android phones. */
+  push: { apns: ServiceState; fcm: ServiceState };
+  mail: ServiceState;
+  voicemail: { state: "ready" | "full" | "unreadable"; bytes: number; limit: number };
+  /** Settings of the server that are not valid, so that it works as if they were not there. */
+  ignored_settings: string[];
+}
+
+export type ServiceState = "ready" | "not_configured" | "failing";
+
+export type SessionState =
+  | { state: "setup" }
+  | { state: "signed_out" }
+  /** The server has a problem that keeps everyone from signing in. */
+  | { state: "off" }
+  | { state: "signed_in"; account: { name: string }; expires_at: string };
+
+export interface Account {
+  name: string;
+  created_at: string;
+  last_sign_in_at: string | null;
+}
+
+export interface Invitation {
+  setup_code: string;
+  expires_at: string;
+}
+
+/** An authenticator that is being added, and does not count until it has shown a code. */
+export interface Enrolment {
+  enrolment: string;
+  totp_secret: string;
+  totp_url: string;
+}
+
+export interface RecoveryCodes {
+  recovery_codes: string[];
+}
+
+export interface AuditEntry {
+  id: number;
+  at: string;
+  refused: boolean;
+  action: string;
+  who: { kind: string; name: string | null };
+  address: string | null;
+  extension: string | null;
+  device: string | null;
+  account: string | null;
+  number: string | null;
+}
+
+export interface AuditPage {
+  entries: AuditEntry[];
+  more: boolean;
+}
+
+export type SecondFactor = { totp: string } | { recovery_code: string };
+
+export type Confirmation = { password: string } & SecondFactor;
+
+/** Why something did not work. `code` is the server's, or one of the two below. */
+export class ApiError extends Error {
+  readonly code: string;
+  readonly status: number;
+  /** Seconds to wait, when the server asks for that. */
+  readonly retryAfter: number | null;
+
+  constructor(code: string, message: string, status = 0, retryAfter: number | null = null) {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+    this.status = status;
+    this.retryAfter = retryAfter;
+  }
+}
+
+/** No answer, or one from something in between, such as a proxy. */
+export const UNREACHABLE = "unreachable";
+/** An answer that this page does not understand. */
+export const UNEXPECTED = "unexpected";
+
+const TIMEOUT = 30_000;
+/** A message can be 3 minutes long, which is 3 MB, and not every phone has a good connection. */
+const RECORDING_TIMEOUT = 120_000;
+
+/** Changes that are on their way. */
+let underWay = 0;
+/** Changes whose answer was lost, until the page has loaded what shows how they ended. */
+let lost: { shownBy: string | undefined }[] = [];
+
+/**
+ * Whether the page knows how every change ended. Only then may it say that something was not done.
+ * Nothing shows whether a new password counts, so after a lost answer that is not known for good.
+ */
+export function knowsAllEndings(): boolean {
+  return underWay === 0 && lost.length === 0;
+}
+
+/** Whether the server itself said no. After any other error, a change may have been made. */
+export function isRefusal(error: unknown): error is ApiError {
+  if (!(error instanceof ApiError) || error.code === UNEXPECTED) return false;
+  const isClear = ["sign_in_off", "mail_failed"].includes(error.code);
+  return (error.status >= 400 && error.status < 500) || isClear;
+}
+
+let whenSignedOut: () => void = () => {};
+
+/** Called when the server says that nobody is signed in any more. */
+export function onSignedOut(listener: () => void): void {
+  whenSignedOut = listener;
+}
+
+const whenChangeFailed = new Set<() => void>();
+
+/**
+ * Called when a change did not work, or when nobody knows because the answer was lost. What a page
+ * shows may be wrong then. The answer stops the calls.
+ */
+export function onFailedChange(listener: () => void): () => void {
+  whenChangeFailed.add(listener);
+  return () => {
+    whenChangeFailed.delete(listener);
+  };
+}
+
+interface Options {
+  body?: object;
+  /** The page asks by itself, so this must not keep a session going. */
+  background?: boolean;
+  signal?: AbortSignal | undefined;
+  /** Goes on when the page is closed, and has nothing to say about who is signed in. */
+  parting?: boolean;
+  /** For a change: what has to be loaded to see how it ended. Without it, no page shows that. */
+  shownBy?: string;
+  /** The answer is for the page itself, and people do not see it. */
+  unseen?: boolean;
+  /** From a link in a mail. It counts instead of the session, which is then not sent. */
+  key?: string;
+  /**
+   * The answer is sound and not JSON. It is fetched and not played from its address, because only a
+   * request can carry a key, and only a request can keep it out of the browser's cache.
+   */
+  recording?: boolean;
+}
+
+async function request<T>(method: string, path: string, options: Options = {}): Promise<T> {
+  // Signing in and out is nothing that people have to look for afterwards.
+  const isWork = path !== "session" && !options.parting;
+  try {
+    if (method !== "GET") return await (isWork ? change : send)<T>(method, path, options);
+    return await (options.unseen ? send : load)<T>(method, path, options);
+  } catch (error) {
+    // Only now, when it is known how a change ended that was refused for this reason.
+    const isSignedOut = error instanceof ApiError && error.status === 401;
+    if (isSignedOut && !options.parting) whenSignedOut();
+    if (method !== "GET") for (const listener of whenChangeFailed) listener();
+    throw error;
+  }
+}
+
+async function load<T>(method: string, path: string, options: Options): Promise<T> {
+  // What was lost after this was asked for may not be in the answer.
+  const before = lost;
+  const answer = await send<T>(method, path, options);
+  lost = lost.filter((change) => change.shownBy !== path || !before.includes(change));
+  return answer;
+}
+
+async function change<T>(method: string, path: string, options: Options): Promise<T> {
+  underWay += 1;
+  try {
+    return await send<T>(method, path, options);
+  } catch (error) {
+    if (!isRefusal(error)) lost = [...lost, { shownBy: options.shownBy }];
+    throw error;
+  } finally {
+    underWay -= 1;
+  }
+}
+
+async function send<T>(method: string, path: string, options: Options): Promise<T> {
+  const headers: Record<string, string> = {};
+  // Changes need it even without a body: it keeps other sites from sending them.
+  if (method !== "GET") headers["Content-Type"] = "application/json";
+  if (options.background) headers["X-Rusterisk-Background"] = "1";
+  if (options.key !== undefined) headers.Authorization = `Bearer ${options.key}`;
+  const timeout = AbortSignal.timeout(options.recording ? RECORDING_TIMEOUT : TIMEOUT);
+  const init: RequestInit = {
+    method,
+    headers,
+    cache: "no-store",
+    credentials: options.key === undefined ? "same-origin" : "omit",
+    redirect: "error",
+    keepalive: options.parting === true,
+    signal: options.signal ? either(options.signal, timeout) : timeout,
+  };
+  if (options.body) init.body = JSON.stringify(options.body);
+
+  const sent = Date.now();
+  try {
+    const answer = await fetch(`/api/v1/${path}`, init);
+    learnServerTime(answer.headers.get("Date"), sent, Date.now());
+    if (answer.ok && options.recording) return (await answer.blob()) as T;
+    if (answer.ok) return readJson<T>(answer.status, await answer.text());
+    throw readError(answer.status, await answer.text(), answer.headers.get("Retry-After"));
+  } catch (error) {
+    if (options.signal?.aborted || error instanceof ApiError) throw error;
+    throw new ApiError(UNREACHABLE, "The server did not answer.");
+  }
+}
+
+/** A link from a mail can open on an old phone. Safari before 17.4 has to do without the limit. */
+function either(signal: AbortSignal, timeout: AbortSignal): AbortSignal {
+  return "any" in AbortSignal ? AbortSignal.any([signal, timeout]) : signal;
+}
+
+function readJson<T>(status: number, text: string): T {
+  if (text === "") return undefined as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new ApiError(UNEXPECTED, "The server's answer makes no sense.", status);
+  }
+}
+
+/** Reads the server's own errors, and gives the ones that a proxy makes a code as well. */
+export function readError(status: number, text: string, retryAfter: string | null): ApiError {
+  const seconds = Number.parseInt(retryAfter ?? "", 10);
+  const wait = Number.isNaN(seconds) ? null : seconds;
+  try {
+    const { error } = JSON.parse(text) as { error: { code: unknown; message: unknown } };
+    if (typeof error.code === "string" && typeof error.message === "string") {
+      return new ApiError(error.code, error.message, status, wait);
+    }
+  } catch {
+    // Not from the server itself.
+  }
+  const code = status >= 502 && status <= 504 ? UNREACHABLE : UNEXPECTED;
+  return new ApiError(code, `The answer was ${status}.`, status, wait);
+}
+
+/**
+ * The server does not say which part was wrong. But a recovery code needs other advice than the
+ * code from an authenticator, which someone who uses a recovery code may have lost.
+ */
+async function proving<T>(confirm: Confirmation, answer: Promise<T>): Promise<T> {
+  try {
+    return await answer;
+  } catch (error) {
+    const isWrong =
+      error instanceof ApiError && ["sign_in_failed", "confirm_failed"].includes(error.code);
+    if (!isWrong || !("recovery_code" in confirm)) throw error;
+    throw new ApiError(`${error.code}_recovery`, error.message, error.status, error.retryAfter);
+  }
+}
+
+const seg = encodeURIComponent;
+
+/** Where the list of extensions and their phones is, and the voicemail of one of them. */
+const LIST = "extensions";
+const voicemailOf = (number: string) => `extensions/${seg(number)}/voicemail`;
+
+const SESSION_STATES = ["setup", "signed_out", "off", "signed_in"];
+
+export const api = {
+  session: async () => {
+    const answer = await request<SessionState>("GET", "session", { background: true });
+    // Everything else on the page depends on this one.
+    if (SESSION_STATES.includes(answer?.state)) return answer;
+    throw new ApiError(UNEXPECTED, "The server's answer makes no sense.");
+  },
+  signIn: async (name: string, confirm: Confirmation) => {
+    await proving(confirm, request<void>("POST", "session", { body: { name, ...confirm } }));
+    // Whoever signs in has been told what this page did not know.
+    lost = [];
+  },
+  signOut: () => request<void>("DELETE", "session"),
+
+  startSetup: (code: string, name: string, password: string) =>
+    request<Enrolment>("POST", "setup/start", { body: { code, name, password } }),
+  finishSetup: (enrolment: string, totp: string) =>
+    request<RecoveryCodes>("POST", "setup/finish", { body: { enrolment, totp } }),
+
+  status: (background: boolean, signal?: AbortSignal) =>
+    request<Status>("GET", "status", { background, signal }),
+
+  extensions: (background: boolean, signal?: AbortSignal) =>
+    request<Extension[]>("GET", LIST, { background, signal }),
+  /** The same, for the notices to find out which phones there are. */
+  extensionsUnseen: (signal: AbortSignal) =>
+    request<Extension[]>("GET", LIST, { background: true, unseen: true, signal }),
+  addExtension: (number: string, name: string) =>
+    request<NewExtension>("POST", "extensions", { body: { number, name }, shownBy: LIST }),
+  renameExtension: (number: string, name: string) =>
+    request<Applied>("PATCH", `extensions/${seg(number)}`, { body: { name }, shownBy: LIST }),
+  deleteExtension: (number: string) =>
+    request<Applied>("DELETE", `extensions/${seg(number)}`, { shownBy: LIST }),
+  addDeskPhone: (number: string) =>
+    request<NewPhone>("POST", `extensions/${seg(number)}/devices`, { shownBy: LIST }),
+  offerPairing: (number: string) => request<Pairing>("POST", `extensions/${seg(number)}/pairing`),
+  /** A phone may have used the code meanwhile. The answer is "not_found" then. */
+  cancelPairing: (number: string, code: string, parting = false) =>
+    request<void>("DELETE", `extensions/${seg(number)}/pairing`, { body: { code }, parting }),
+  removePhone: (username: string) =>
+    request<Applied>("DELETE", `devices/${seg(username)}`, { shownBy: LIST }),
+  newPerson: (number: string, name: string) =>
+    request<Applied>("POST", `extensions/${seg(number)}/new-person`, {
+      body: { name },
+      shownBy: LIST,
+    }),
+
+  voicemail: (number: string, background: boolean, signal?: AbortSignal) =>
+    request<Voicemail>("GET", voicemailOf(number), { background, signal }),
+  changeVoicemail: (number: string, change: Partial<VoicemailSettings>) =>
+    request<Applied>("PATCH", voicemailOf(number), {
+      body: change,
+      shownBy: voicemailOf(number),
+    }),
+  sendTestMail: (number: string) => request<void>("POST", `${voicemailOf(number)}/test-mail`),
+  recording: (id: string, signal: AbortSignal) =>
+    request<Blob>("GET", `voicemail/${seg(id)}/audio`, { recording: true, signal }),
+  markHeard: (number: string, id: string) =>
+    request<void>("PUT", `voicemail/${seg(id)}/heard`, { shownBy: voicemailOf(number) }),
+  deleteMessage: (number: string, id: string) =>
+    request<void>("DELETE", `voicemail/${seg(id)}`, { shownBy: voicemailOf(number) }),
+
+  audit: (before: number | null, background = false, signal?: AbortSignal) =>
+    request<AuditPage>("GET", before === null ? "audit" : `audit?before=${before}`, {
+      background,
+      signal,
+    }),
+
+  accounts: (background: boolean, signal?: AbortSignal) =>
+    request<Account[]>("GET", "accounts", { background, signal }),
+  invite: (confirm: Confirmation) =>
+    proving(confirm, request<Invitation>("POST", "accounts", { body: { confirm } })),
+  removeAccount: (name: string, confirm: Confirmation) =>
+    proving(confirm, request<void>("DELETE", `accounts/${seg(name)}`, { body: { confirm } })),
+  changePassword: (new_password: string, confirm: Confirmation) =>
+    proving(confirm, request<void>("PUT", "account/password", { body: { new_password, confirm } })),
+  startAuthenticator: (confirm: Confirmation) =>
+    proving(
+      confirm,
+      request<Enrolment>("POST", "account/authenticator/start", { body: { confirm } }),
+    ),
+  finishAuthenticator: (enrolment: string, totp: string) =>
+    request<RecoveryCodes>("POST", "account/authenticator/finish", { body: { enrolment, totp } }),
+};
+
+/**
+ * For someone who has a link from a mail, and often no account. Whether anyone is signed in here
+ * makes no difference to these, and they say nothing about it.
+ */
+export const linkApi = {
+  message: (key: string, signal?: AbortSignal) =>
+    send<LinkedMessage>("GET", "voicemail-link", { key, signal }),
+  recording: (key: string, signal: AbortSignal) =>
+    send<Blob>("GET", "voicemail-link/audio", { key, recording: true, signal }),
+  markHeard: (key: string) => send<void>("PUT", "voicemail-link/heard", { key }),
+  /** Mails a new link for the same message. This works with one that has expired. */
+  renew: (key: string) => send<void>("POST", "voicemail-link/renew", { key }),
+  confirmAddress: (key: string) => send<void>("POST", "voicemail-link/confirm", { key }),
+};

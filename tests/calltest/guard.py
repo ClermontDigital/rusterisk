@@ -2,16 +2,19 @@
 
 Reads `docker compose config --format json` on standard input. Everything the
 run creates must belong to its own project, and nothing may be published on
-the host, so a developer's running setup is left alone. The one file that may
-come from the host is the test dialplan, which this run wrote.
+the host, so a developer's running setup is left alone. The only files that may
+come from the host are those that this run wrote.
 """
 
 import json
 import sys
 
 
+WRITTEN = ("extensions.conf", "manager.conf", "apple.p8")
+
+
 def problems(config, project):
-    dialplan = f"/tests/output/{project}/extensions.conf"
+    written = tuple(f"/tests/output/{project}/{name}" for name in WRITTEN)
     for name, service in config["services"].items():
         if "container_name" in service:
             yield f"service {name} has a fixed container name"
@@ -22,7 +25,7 @@ def problems(config, project):
         if not service.get("image", "").startswith("rusterisk-test-"):
             yield f"service {name} does not use a test image name"
         for mount in service.get("volumes", []):
-            ours = mount.get("source", "").endswith(dialplan) and mount.get("read_only")
+            ours = mount.get("source", "").endswith(written) and mount.get("read_only")
             if mount["type"] == "bind" and not ours:
                 yield f"service {name} mounts {mount['source']} from the host"
     for kind in ("volumes", "networks"):

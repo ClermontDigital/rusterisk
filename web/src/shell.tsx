@@ -1,0 +1,133 @@
+// What is around every page once someone is signed in.
+
+import { type MouseEvent, useCallback, useMemo, useRef, useState } from "react";
+
+import { api, type SessionState } from "./api.ts";
+import type { Farewell } from "./app.tsx";
+import { notices } from "./notices.ts";
+import { AccountPage } from "./pages/account.tsx";
+import { ActivityPage } from "./pages/activity.tsx";
+import { ExtensionPage } from "./pages/extension.tsx";
+import { ExtensionsPage } from "./pages/extensions.tsx";
+import { UnknownPage } from "./pages/unknown.tsx";
+import type { Route } from "./route.ts";
+import { SessionEnd } from "./session-end.tsx";
+import { type Site, SiteContext } from "./site.ts";
+import { useStatus } from "./status.ts";
+import { FormError } from "./ui/form.tsx";
+import { useAction } from "./ui/hooks.ts";
+import { DoneIcon } from "./ui/icons.tsx";
+import { Link } from "./ui/navigation.tsx";
+import { NoPhoneLine, Notices } from "./ui/notices.tsx";
+
+interface Props {
+  route: Route;
+  session: Extract<SessionState, { state: "signed_in" }>;
+  onAsk: () => Promise<SessionState | null>;
+  onLeave: (why: Farewell) => void;
+}
+
+const PAGES = [
+  { path: "/", label: "Extensions", pages: ["extensions", "extension"] },
+  { path: "/activity", label: "Activity", pages: ["activity"] },
+  { path: "/account", label: "Account", pages: ["account"] },
+];
+
+export function Shell({ route, session, onAsk, onLeave }: Props) {
+  const { status, answers, removals, paired, refresh, watchRemoval } = useStatus();
+  const [message, setMessage] = useState<{ text: string; page: string } | null>(null);
+  const page = route.page === "extension" ? route.number : route.page;
+  const account = session.account.name;
+
+  const say = useCallback((text: string) => {
+    setMessage({ text, page: location.pathname });
+  }, []);
+  const main = useRef<HTMLElement>(null);
+  const skip = (event: MouseEvent) => {
+    // Not by the address, or the next Back would seem to do nothing.
+    event.preventDefault();
+    main.current?.focus();
+  };
+  const site: Site = useMemo(
+    () => ({
+      account,
+      status,
+      refreshStatus: refresh,
+      say,
+      watchRemoval: (what) => {
+        // Nothing that says "done" may stand beside this.
+        setMessage(null);
+        watchRemoval(what);
+      },
+      leave: onLeave,
+    }),
+    [account, status, refresh, say, watchRemoval, onLeave],
+  );
+  const signOut = useAction(async () => {
+    await api.signOut();
+    onLeave("signed-out");
+  });
+
+  return (
+    <SiteContext value={site}>
+      {/* biome-ignore lint/a11y/useValidAnchor: it does lead to a part of the page. */}
+      <a href="#main" className="skip" onClick={skip}>
+        Skip to the page
+      </a>
+      <NoPhoneLine status={status} />
+      <header className="masthead">
+        <div className="inside">
+          <Link href="/" className="name">
+            Rusterisk
+          </Link>
+          <nav aria-label="Pages">
+            {PAGES.map(({ path, label, pages }) => (
+              <Link
+                key={path}
+                href={path}
+                aria-current={pages.includes(route.page) ? "page" : undefined}
+              >
+                {label}
+              </Link>
+            ))}
+          </nav>
+          <div className="who">
+            <span className="who-name">{account}</span>
+            <button type="button" onClick={() => signOut.submit()}>
+              Sign out
+            </button>
+          </div>
+        </div>
+      </header>
+      <main id="main" ref={main} tabIndex={-1} className="inside">
+        <Notices list={notices(status, answers, removals, paired)} />
+        <FormError error={signOut.error} />
+        <div role="status">
+          {message?.page === location.pathname && (
+            <p className="done">
+              <DoneIcon />
+              <span>{message.text}</span>
+            </p>
+          )}
+        </div>
+        <Page key={page} route={route} />
+      </main>
+      <SessionEnd expiresAt={session.expires_at} onAsk={onAsk} onSignOut={signOut.submit} />
+    </SiteContext>
+  );
+}
+
+function Page({ route }: { route: Route }) {
+  switch (route.page) {
+    case "extensions":
+      return <ExtensionsPage />;
+    case "extension":
+      return <ExtensionPage number={route.number} />;
+    case "activity":
+      return <ActivityPage />;
+    case "account":
+      return <AccountPage />;
+    default:
+      return <UnknownPage />;
+  }
+}

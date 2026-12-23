@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+import type { AuditEntry } from "./api.ts";
+import { describe } from "./audit.ts";
+
+const ENTRY: AuditEntry = {
+  id: 1,
+  at: "2026-01-31T09:30:00Z",
+  refused: false,
+  action: "rename_extension",
+  who: { kind: "account", name: "anna" },
+  address: "192.0.2.1",
+  extension: "101",
+  device: null,
+  account: null,
+  number: null,
+};
+const text = (entry: Partial<AuditEntry>) => describe({ ...ENTRY, ...entry }).text;
+
+test("every action that the server records has a sentence", () => {
+  const source = readFileSync(new URL("../../server/src/db/audit.rs", import.meta.url), "utf8");
+  const names = (type: string) => {
+    const start = source.indexOf(`impl ${type} {`);
+    const body = source.slice(start, source.indexOf("\n}\n", start));
+    return [...body.matchAll(/=> "([a-z_]+)"/g)].map((match) => match[1] ?? "");
+  };
+  const changes = names("Action");
+  const refusals = names("Refusal");
+  assert.ok(changes.length >= 15 && refusals.length >= 6);
+  for (const action of changes) assert.doesNotMatch(text({ action }), /something else/, action);
+  for (const action of refusals) {
+    assert.doesNotMatch(text({ action, refused: true }), /^Something was refused/, action);
+  }
+});
+
+test("a change says who did what", () => {
+  assert.equal(text({}), "anna renamed extension 101");
+  assert.equal(
+    text({ action: "delete_device", device: "d1" }),
+    "anna removed the phone d1 from extension 101",
+  );
+  assert.equal(
+    text({ action: "delete_device", device: "d1", who: { kind: "device", name: "d1" } }),
+    "The phone d1 signed out of extension 101",
+  );
+  assert.equal(
+    text({ action: "reset_account", account: "ben", who: { kind: "command", name: null } }),
+    "Someone at the server reset the account ben",
+  );
+  assert.equal(text({ action: "delete_account", account: "ben" }), "anna removed the account ben");
+  assert.equal(text({ action: "sign_in", account: "anna", extension: null }), "anna signed in");
+  assert.equal(
+    text({ action: "delete_account", account: "anna" }),
+    "anna removed their own account",
+  );
+});
+
+test("a refused sign-in is not blamed on the account that was tried", () => {
+  const who = { kind: "unknown", name: null };
+  const refused = { action: "sign_in", refused: true, who, extension: null };
+  assert.equal(
+    text({ ...refused, account: "anna" }),
+    "Someone tried to sign in as anna and failed",
+  );
+  assert.equal(text(refused), "Someone tried to sign in with a name that has no account");
+  assert.equal(describe({ ...ENTRY, ...refused }).kind, "refused");
+  // The owner may have mistyped the code, or someone else knows the password.
+  assert.match(
+    text({ ...refused, action: "second_factor", account: "anna" }),
+    /^Someone gave the right password for anna but a wrong code\. If it was not the owner/,
+  );
+});
+
+test("an emergency call says whether it connected", () => {
+  const call = { who: { kind: "device", name: "d1" }, number: "000", address: null };
+  assert.equal(
+    text({ ...call, action: "emergency_call_failed" }),
+    "Extension 101 called 000, and the call did not connect",
+  );
+  assert.equal(
+    text({ ...call, action: "emergency_call", extension: null, device: "d1" }),
+    "The phone d1 called 000",
+  );
+  assert.equal(
+    text({ ...call, action: "emergency_call_failed", extension: null }),
+    "An unknown phone called 000, and the call did not connect",
+  );
+  assert.equal(describe({ ...ENTRY, ...call, action: "emergency_call" }).kind, "emergency");
+});
+
+test("the record says what was done with voicemail, and by whom", () => {
+  assert.equal(
+    text({ action: "play_voicemail" }),
+    "anna played a voicemail message of extension 101",
+  );
+  assert.equal(
+    text({ action: "mark_voicemail", who: { kind: "mail-link", name: null } }),
+    "Someone with a link from a mail marked a voicemail message of extension 101 as heard",
+  );
+  assert.equal(
+    text({ action: "listen_voicemail", who: { kind: "device", name: "d1" } }),
+    "The phone d1 opened the voicemail of extension 101",
+  );
+  const unknown = { who: { kind: "unknown", name: null }, extension: null };
+  assert.match(
+    text({ ...unknown, action: "voicemail_link", refused: true }),
+    /^Someone tried a link to voicemail/,
+  );
+  for (const action of [
+    "delete_voicemail",
+    "change_voicemail",
+    "confirm_mail",
+    "new_person",
+    "voicemail_changed_by_phone",
+  ]) {
+    assert.doesNotMatch(text({ action }), /something else/, action);
+  }
+});
+
+test("an action that is newer than this page still says something", () => {
+  assert.equal(text({ action: "set_schedule" }), "anna did something else: set schedule");
+});

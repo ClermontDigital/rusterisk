@@ -2,7 +2,7 @@
 
 use std::{
     fs::{self, File, OpenOptions, Permissions},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::Path,
 };
@@ -27,10 +27,7 @@ pub fn write_atomic(path: &Path, contents: &str, mode: u32) -> io::Result<()> {
         return Err(io::Error::other("not a path to a file"));
     };
     let temporary = dir.join(format!(".{}.tmp", name.to_string_lossy()));
-    match fs::remove_file(&temporary) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
+    remove(&temporary)?;
     let written = write_new(&temporary, contents, mode)
         .and_then(|()| fs::rename(&temporary, path))
         // Without this a power cut could bring the old file back.
@@ -54,26 +51,80 @@ fn write_new(path: &Path, contents: &str, mode: u32) -> io::Result<()> {
     file.sync_all()
 }
 
+/// Reads a file up to this many bytes. Anything else in its place is refused, such as a named pipe,
+/// which holds whoever opens it until someone writes to it.
+pub fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "this is not a regular file",
+        ));
+    }
+    let mut contents = Vec::new();
+    File::open(path)?.take(limit).read_to_end(&mut contents)?;
+    Ok(contents)
+}
+
+/// Far more than a secret takes.
+const MAX_SECRET: u64 = 1024;
+
+pub fn is_secret(text: &str) -> bool {
+    is_lower_hex(text, 64)
+}
+
+pub fn new_secret() -> String {
+    random::hex::<32>()
+}
+
+/// Reads a 256-bit secret. `None` if there is no such file.
+pub fn load_secret(path: &Path) -> io::Result<Option<String>> {
+    load(path, is_secret)
+}
+
+pub fn save_secret(path: &Path, secret: &str) -> io::Result<()> {
+    write_atomic(path, &format!("{secret}\n"), 0o600)
+}
+
 /// Reads a 256-bit secret, or makes one the first time.
 pub fn load_or_create_secret(path: &Path) -> io::Result<String> {
-    match fs::read_to_string(path) {
-        Ok(text) => {
-            let secret = text.trim();
-            if !is_lower_hex(secret, 64) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "this is not a secret made by this service. Delete the file to get a new one",
-                ));
-            }
-            fs::set_permissions(path, Permissions::from_mode(0o600))?;
-            Ok(secret.to_owned())
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let secret = random::hex::<32>();
-            write_atomic(path, &format!("{secret}\n"), 0o600)?;
-            Ok(secret)
-        }
-        Err(error) => Err(error),
+    load_or_create(path, is_secret, new_secret)
+}
+
+/// Reads one line of secret text, or makes it the first time.
+pub fn load_or_create(
+    path: &Path,
+    is_valid: impl Fn(&str) -> bool,
+    make: impl Fn() -> String,
+) -> io::Result<String> {
+    if let Some(secret) = load(path, is_valid)? {
+        return Ok(secret);
+    }
+    let secret = make();
+    save_secret(path, &secret)?;
+    Ok(secret)
+}
+
+fn load(path: &Path, is_valid: impl Fn(&str) -> bool) -> io::Result<Option<String>> {
+    let text = match read_regular(path, MAX_SECRET) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        text => String::from_utf8(text?).unwrap_or_default(),
+    };
+    let secret = text.trim();
+    if !is_valid(secret) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "this is not a secret made by this service. Delete the file to get a new one",
+        ));
+    }
+    fs::set_permissions(path, Permissions::from_mode(0o600))?;
+    Ok(Some(secret.to_owned()))
+}
+
+/// Deletes a file, if there is one.
+pub fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -140,6 +191,25 @@ mod tests {
             fs::write(&path, text).unwrap();
             assert!(load_or_create_secret(&path).is_err());
         }
+    }
+
+    /// Opening a pipe that nobody writes to would wait for ever.
+    #[test]
+    fn only_regular_files_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        for path in [pipe.as_path(), dir.path()] {
+            let error = read_regular(path, 10).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(load_or_create_secret(path).is_err());
+        }
+        let path = dir.path().join("file");
+        fs::write(&path, "0123456789abc").unwrap();
+        assert_eq!(read_regular(&path, 10).unwrap(), b"0123456789");
+        let missing = read_regular(&dir.path().join("missing"), 10);
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

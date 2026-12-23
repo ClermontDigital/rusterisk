@@ -61,6 +61,14 @@ macro_rules! secret_type {
     };
 }
 
+mod accounts;
+mod voicemail;
+
+pub use self::{accounts::*, voicemail::*};
+
+/// For codes that someone may have to type. It has no letters that are easily misread.
+const CODE_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+
 text_type! {
     /// The number people dial to reach someone in the office.
     ExtensionNumber
@@ -253,12 +261,9 @@ secret_type! {
 }
 
 impl PairingCode {
-    /// No letters that are easily misread, in case someone has to type it.
-    const ALPHABET: &'static [u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
-
     /// 26 characters of 5 bits each: 130 bits.
     pub fn generate() -> Self {
-        Self(random::from_alphabet(Self::ALPHABET, 26))
+        Self(random::from_alphabet(CODE_ALPHABET, 26))
     }
 }
 
@@ -340,6 +345,33 @@ impl Platform {
     }
 }
 
+/// Names one call to a mobile phone: a random lower-case UUID from the dialplan. Whoever knows it
+/// can ask about the call, so it is never logged.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct CallId(String);
+
+impl CallId {
+    pub fn parse(value: &str) -> Option<Self> {
+        let groups: Vec<&str> = value.split('-').collect();
+        let valid = groups.len() == 5
+            && [8, 4, 4, 4, 12]
+                .into_iter()
+                .zip(&groups)
+                .all(|(len, group)| is_lower_hex(group, len));
+        valid.then(|| Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for CallId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CallId(hidden)")
+    }
+}
+
 /// Where to send a push that wakes one phone.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PushTarget {
@@ -386,9 +418,14 @@ impl PushTarget {
                 });
             }
         };
+        let token = match provider {
+            // Hexadecimal, so both ways of writing it are the same token.
+            "apns" => token.to_ascii_lowercase(),
+            _ => token.to_owned(),
+        };
         Ok(Self {
             provider,
-            token: token.to_owned(),
+            token,
             environment,
         })
     }
@@ -630,7 +667,11 @@ mod tests {
     fn push_targets() {
         let apns = "ab".repeat(32);
         assert!(PushTarget::parse("apns", &apns, "sandbox").is_ok());
-        assert!(PushTarget::parse("fcm", "abc:APA91b_-x", "production").is_ok());
+        let google = PushTarget::parse("fcm", "abc:APA91b_-x", "production").unwrap();
+        assert_eq!(google.token(), "abc:APA91b_-x");
+        // One phone must not count as two because its token was written in another way.
+        let small = PushTarget::parse("apns", &"0aB".repeat(30), "sandbox").unwrap();
+        assert_eq!(small.token(), "0ab".repeat(30));
         for (provider, token, environment, code) in [
             ("apn", apns.as_str(), "sandbox", "invalid_provider"),
             ("apns", "../../x", "sandbox", "invalid_push_token"),

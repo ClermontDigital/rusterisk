@@ -12,28 +12,34 @@ import os
 import secrets
 import socket
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 from . import api
 from .audio import TONE_A, TONE_B, measure
-from .results import WORK, Failed, check, wait_until
-from .sip import SipPhone, challenge, forward, reject, ring
+from .results import GENERATED, WORK, Failed, check, wait_until
+from .sip import EchoPhone, SipPhone, challenge, forward, reject, ring
 from .site import asterisk
-from .softphone import PhoneError, connect, end_call, place_call, talk, wait_for_audio
+from .softphone import (PhoneError, connect, end_call, place_call, talk, wait_for_audio,
+                        wait_for_recording)
 
 TALK_SECONDS = 3.0
-# Set once for Asterisk and the tests together, in compose.test.yaml.
+# Set once for the engine and the tests together.
 RING_SECONDS = float(os.environ["RUSTERISK_TEST_RING_SECONDS"])
 CALL_SECONDS = float(os.environ["RUSTERISK_TEST_MAX_CALL_SECONDS"])
 CALL_RECORDS = "/asterisk-spool/log/cdr-csv/Master.csv"
-GENERATED = "/generated"
 AT_ONCE = 1.0  # seconds
+# A call may keep at most this many changes. A phone that changes networks often
+# must still be followed.
+MOST_CHANGES = int(os.environ.get("RUSTERISK_TEST_MOST_CHANGES") or 0)
+FEW_CHANGES = 20
 
 EMERGENCY = "000 0000 106 110 111 112 117 118 119 911 933 999".split()
 TRUNK = "299"
 NUMBERS = """
-    103 104 105 121 122 131 132 133 141 142 143 144 151 152 154 155 156 157 158
-    161 162 163 164 165 166 171 172 124 291 292 293 294 295 299
+    103 104 105 107 108 121 122 131 132 133 141 142 143 144 151 152 154 155 156 157 158
+    161 162 163 164 165 166 171 172 182 124 291 292 293 294 295 299
 """.split()
 
 
@@ -119,15 +125,27 @@ def mobile_calls_desk(mobile, desk):
     return two_way(mobile, desk, "124", (TONE_A, TONE_B))
 
 
-def ring_together(caller, answers, other):
+def ring_together(site, caller, desk, answered_by):
     """Both of 123's phones ring. One answers, and the other stops."""
+    app = site.phone("123", TONE_A, mobile=True, manual=True, tag=f"-{answered_by}-answers")
+    answers, other = (app, desk) if answered_by == "mobile" else (desk, app)
+    since = desk.mark()
     other.since = other.mark()
-    sides = place_call(caller, answers, "123", (TONE_B, TONE_A), TALK_SECONDS, before_answer=(
-        lambda: other.wait("CALL_INCOMING", since=other.since, timeout=3)))
-    stopped = other.wait("CALL_CLOSED", since=other.since, timeout=1)
-    check(not other.seen("CALL_ESTABLISHED", since=other.since), "both phones took the call")
-    check(stopped["at"] < answers.wait("CALL_CLOSED", since=answers.since)["at"] - 1,
-          f"{other.name} went on ringing during the call")
+
+    def wake():
+        desk.wait("CALL_INCOMING", since=since, timeout=AT_ONCE)
+        app.start()  # where a push would wake it
+
+    try:
+        sides = place_call(
+            caller, answers, "123", (TONE_B, TONE_A), TALK_SECONDS, after_dial=wake,
+            before_answer=lambda: other.wait("CALL_INCOMING", since=other.since, timeout=3))
+        stopped = other.wait("CALL_CLOSED", since=other.since, timeout=1)
+        check(not other.seen("CALL_ESTABLISHED", since=other.since), "both phones took the call")
+        check(stopped["at"] < answers.wait("CALL_CLOSED", since=answers.since)["at"] - 1,
+              f"{other.name} went on ringing during the call")
+    finally:
+        app.stop()
     return f"{other.name} rang too, and stopped\n{confirm(sides)}"
 
 
@@ -394,6 +412,329 @@ def emergency_by_transfer(site, trunk):
                 f"and 000 was still up at {time.monotonic() - started:.1f} s")
 
 
+# -- waking a mobile phone -------------------------------------------------
+#
+# The server tries to send a push, which leads nowhere. Where one would wake the
+# app, the tests connect and register a new one. 182 makes the calls.
+#
+#   181  a desk phone and two mobiles that a push can wake
+#   184  a mobile that a push can wake. Its desk phone is not connected
+#   185  a desk phone and a mobile that no push can wake
+#   186  a mobile that no push can wake. Its desk phone is not connected
+#   187  the same, for the test that takes half a minute
+
+PUSH_SECONDS = 0.3  # No push wakes a phone faster than this.
+WAKE_SECONDS = 1.5  # How soon a mobile must ring once it has registered.
+# When a mobile that a push can wake rings on its registration from before the
+# call, if no newer one came.
+OLD_SECONDS = RING_SECONDS * 2 / 3
+# Asterisk checks a connection as soon as a phone registers, and gives it 3 s.
+CHECK_SECONDS = 4
+CHECK_EVERY = 30  # qualify_frequency in pjsip.conf
+# How soon a call must end once its only phone has declined. It takes about 0.3 s.
+# If Asterisk waited for the phone instead, it would take almost RING_SECONDS.
+DECLINED_SECONDS = RING_SECONDS / 2
+
+
+def rings(phone, timeout, who):
+    try:
+        return phone.wait_incoming(timeout=timeout)
+    except PhoneError:
+        raise Failed(f"{who} did not ring within {timeout} s") from None
+
+
+@contextmanager
+def calling_181(site):
+    """A call that rings the desk phone. The mobiles have not been woken yet."""
+    with site.sip("181", register=True, on_call=ring) as desk, site.sip("182") as caller, \
+         caller.dialling("181") as call:
+        at_desk = rings(desk, AT_ONCE, "the desk phone")
+        time.sleep(PUSH_SECONDS)
+        yield call, at_desk
+
+
+def call_id(incoming):
+    value = incoming.invite.get("x-pbx-call-id")
+    try:
+        good = uuid.UUID(value).version == 4 and str(uuid.UUID(value)) == value
+    except ValueError:
+        good = False
+    check(good, f"X-PBX-Call-ID is not a random UUID in lower case: {value!r}")
+    return value
+
+
+def call_state(site, number, call, mobile="mobile"):
+    """What the server tells an app: ringing, answered, ended, or an error code."""
+    reply = api.call("GET", f"/api/v1/device/calls/{call}", site.devices[number][mobile]["token"],
+                     expect=(200, 404))
+    return reply.get("state") or reply["error"]["code"]
+
+
+def wait_for_state(site, call, state, number="181", mobile="mobile2"):
+    """Ask as a mobile of the extension, by default one that was woken and never connected."""
+    wait_until(lambda: call_state(site, number, call, mobile) == state, 2,
+               f"the server to say that the state of the call is {state}")
+
+
+def too_late(site):
+    with site.app("181", "mobile2") as late:
+        time.sleep(1)
+        check(not late.incoming, "a mobile that came too late rang")
+
+
+def mobile_registers_again(site):
+    site.needs_wake("181")
+    with site.app("181") as asleep:
+        time.sleep(1)  # so that this registration is clearly older than the call
+        with calling_181(site) as (call, at_desk):
+            time.sleep(0.5)  # Asterisk looks four times a second
+            check(not asleep.incoming, "the mobile rang on its registration from before the call")
+            started = time.monotonic()
+            with site.app("181") as awake:
+                rang = rings(awake, WAKE_SECONDS, "the mobile that registered again").at
+            # Later, it would ring even if Asterisk could not tell a new registration
+            # from an old one.
+            check(rang - call.started < OLD_SECONDS,
+                  f"the mobile rang only {rang - call.started:.1f} s after the call began")
+            check(not at_desk.cancelled.is_set(), "the desk phone stopped ringing")
+    return (f"the desk phone rang after {at_desk.at - call.started:.1f} s, "
+            f"and the mobile {rang - started:.1f} s after it connected")
+
+
+def one_id_for_all_mobiles(site):
+    found = []
+    for _ in range(2):
+        with calling_181(site), site.app("181") as one, site.app("181", "mobile2") as two:
+            ids = [call_id(rings(p, WAKE_SECONDS, w)) for p, w in
+                   ((one, "the first mobile"), (two, "the second mobile"))]
+        check(ids[0] == ids[1], f"one call had two IDs: {ids[0]} and {ids[1]}")
+        found.append(ids[0])
+    check(found[0] != found[1], f"two calls had the same ID: {found[0]}")
+    return f"one call was {found[0]}, and the next {found[1]}"
+
+
+def state_of_a_call(site):
+    with calling_181(site) as (call, _), site.app("181") as app:
+        this = call_id(rings(app, WAKE_SECONDS, "the mobile"))
+        for mobile in ("mobile", "mobile2"):
+            state = call_state(site, "181", this, mobile)
+            check(state == "ringing", f"while it rang, {mobile} was told: {state}")
+        for number, asked, what in (("183", this, "another extension"),
+                                    ("181", str(uuid.uuid4()), "a call that never was")):
+            state = call_state(site, number, asked)
+            check(state == "call_not_found", f"for {what}, the answer was: {state}")
+        attempt = call.wait(RING_SECONDS + 3)
+        check(attempt.status == 480, f"nobody answered, and the caller got: {attempt}")
+        wait_for_state(site, this, "ended")
+        state = call_state(site, "183", this)
+        check(state == "call_not_found", f"after it ended, another extension was told: {state}")
+    return "ringing, then ended when nobody answered. Another extension got 404"
+
+
+def hung_up_before_mobile(site):
+    with calling_181(site) as (call, _):
+        with site.app("181") as app:
+            incoming = rings(app, WAKE_SECONDS, "the first mobile")
+            call.hang_up()
+            check(incoming.cancelled.wait(2), "the first mobile went on ringing")
+            check(not incoming.answered_elsewhere,
+                  "the first mobile was told that someone answered, so it shows no missed call")
+        wait_for_state(site, call_id(incoming), "ended")
+        too_late(site)
+    return "the server said that the call had ended, and the second mobile did not ring"
+
+
+def answered_at_the_desk(site):
+    with calling_181(site) as (call, at_desk), site.app("181") as app:
+        incoming = rings(app, WAKE_SECONDS, "the first mobile")
+        at_desk.answer()
+        attempt = call.wait(2)
+        check(attempt.answered, f"the desk phone answered, and the caller got: {attempt}")
+        check(incoming.cancelled.wait(2), "the first mobile went on ringing")
+        reasons = [v for n, v in incoming.cancel.headers if n == "reason"]
+        check(incoming.answered_elsewhere, f"the mobile shows a missed call. Reason: {reasons}")
+        wait_for_state(site, call_id(incoming), "answered")
+        too_late(site)
+        check(not attempt.call.ended.is_set(), "the call was cut off")
+    return f"the first mobile was told: {', '.join(reasons)}. The second did not ring"
+
+
+def rings_on_old_registration(phone, call):
+    incoming = rings(phone, OLD_SECONDS + 1, "the mobile that did not register again")
+    after = incoming.at - call.started
+    check(after > OLD_SECONDS - 0.3,
+          f"the mobile rang on its registration from before the call after only {after:.1f} s")
+    call_id(incoming)
+    return after
+
+
+def mobile_never_appears(site):
+    """184 has only a mobile that looks connected. 181 has a desk phone as well."""
+    site.needs_wake("184")
+    with site.app("184") as asleep, site.sip("182") as caller:
+        time.sleep(1)
+        with caller.dialling("184") as alone, calling_181(site) as (beside, _):
+            rang = rings_on_old_registration(asleep, alone)
+            alone, beside = (c.wait(RING_SECONDS + 3) for c in (alone, beside))
+        for attempt in (alone, beside):
+            check(attempt.status == 480, f"nobody answered, and the caller got: {attempt}")
+        check(alone.seconds > RING_SECONDS - 0.5,
+              f"the mobile rang until only {alone.seconds:.1f} of {RING_SECONDS:.0f} s")
+        check(beside.seconds > RING_SECONDS - 0.5,
+              f"the desk phone rang for only {beside.seconds:.1f} of {RING_SECONDS:.0f} s")
+    return (f"rang on its old registration after {rang:.1f} s. 480 after {alone.seconds:.1f} s, "
+            f"and after {beside.seconds:.1f} s with a desk phone that rang all the time")
+
+
+def mobile_without_server(site):
+    """Only the push is lost. A mobile that registers by itself still rings."""
+    check(not api.is_up(), "the server is still up, so this test proves nothing")
+    with calling_181(site) as (call, at_desk):
+        with site.app("181") as app:
+            call_id(rings(app, WAKE_SECONDS, "a mobile that connected by itself"))
+        check(not at_desk.cancelled.is_set(), "the desk phone stopped ringing")
+        at_desk.answer()
+        attempt = call.wait(2)
+        check(attempt.answered, f"the desk phone answered, and the caller got: {attempt}")
+    return f"the desk phone rang after {at_desk.at - call.started:.1f} s, and could answer"
+
+
+def open_app_and_lost_server(site):
+    """The network failed before the server stopped, so Asterisk has not noticed yet."""
+    check(not api.is_up(), "the server is still up, so this test proves nothing")
+    site.needs_wake("184")
+    with site.app("184") as app, site.sip("182") as caller:
+        time.sleep(1)  # so that this registration is clearly older than the call
+        with caller.dialling("184") as call:
+            rang = rings_on_old_registration(app, call)
+    return f"it rang after {rang:.1f} s"
+
+
+def open_app_without_server(site):
+    """Asterisk knows that no push can come now. So there is nothing to wait for."""
+    check(not api.is_up(), "the server is still up, so this test proves nothing")
+    site.needs_wake("184")
+    with site.app("184") as app, site.sip("182") as caller:
+        time.sleep(1)  # so that this registration is clearly older than the call
+        with caller.dialling("184") as call:
+            incoming = rings(app, AT_ONCE, "the open app")
+            call_id(incoming)
+    return f"it rang after {incoming.at - call.started:.1f} s"
+
+
+def mobile_declines(site):
+    """The desk phone goes on ringing. When it is answered, the call counts as answered."""
+    with site.sip("185", register=True, on_call=ring) as desk, \
+         site.app("185", on_call=reject("603 Decline")) as app, site.sip("182") as caller:
+        time.sleep(1)  # so that its registration is clearly older than the call
+        with caller.dialling("185") as call:
+            at_mobile = rings(app, AT_ONCE, "the mobile that no push can wake")
+            at_desk = rings(desk, AT_ONCE, "the desk phone")
+            this = call_id(at_mobile)
+            time.sleep(1)
+            state = call_state(site, "185", this)
+            check(state == "ringing", f"while the desk phone rang, the app was told: {state}")
+            check(len(app.incoming) == 1, "the mobile rang again after it had declined")
+            at_desk.answer()
+            attempt = call.wait(2)
+            check(attempt.answered, f"the desk phone answered, and the caller got: {attempt}")
+            wait_for_state(site, this, "answered", "185", "mobile")
+    return (f"the mobile rang after {at_mobile.at - call.started:.1f} s and declined. "
+            "Then the desk phone answered, and the server said so")
+
+
+def only_mobile_declines(site):
+    """No phone is left that could ring, so the caller must not hear ringing any more."""
+    with site.app("186") as app, site.sip("182") as caller, caller.dialling("186") as call:
+        incoming = rings(app, AT_ONCE, "the mobile")
+        incoming.reply("603 Decline")
+        declined = time.monotonic()
+        attempt = call.wait(RING_SECONDS + 3)
+        took = time.monotonic() - declined
+        check(attempt.status == 480, f"the mobile declined, and the caller got: {attempt}")
+        check(took < DECLINED_SECONDS, f"the caller heard ringing for another {took:.1f} s")
+        check(len(app.incoming) == 1, "the mobile rang again after it had declined")
+    return f"the caller got {attempt.responses[-1]} {took:.1f} s later"
+
+
+def mobile_connects_again(site):
+    """The app answers 503, drops its connection, and comes back on another one.
+
+    To Asterisk, the 503 is the same as a call that it could not send. If the
+    connection only closed, Asterisk would go on ringing it, and the phone would not
+    ring again: see "Waking a mobile phone" in docs/ARCHITECTURE.md.
+    """
+    again = site.phone("186", TONE_A, mobile=True, manual=True, tag="-again")
+    try:
+        again.launch()  # before the call, because it can take a while on a slow machine
+        with site.sip("182") as caller, site.app("186") as app, \
+             caller.dialling("186") as call:
+            incoming = rings(app, AT_ONCE, "the mobile")
+            this = call_id(incoming)
+            incoming.reply("503 Service Unavailable")
+            time.sleep(0.5)  # Asterisk looks four times a second
+            check(len(app.incoming) == 1, "the mobile rang again on the connection that had failed")
+            app.close()
+            again.sign_in()
+            rang = again.wait("CALL_INCOMING", timeout=RING_SECONDS)["at"]
+            again.answer()
+            attempt = call.wait(RING_SECONDS)
+            check(attempt.answered, f"the mobile answered, and the caller got: {attempt}")
+            check(attempt.progress == [180], f"the caller did not only hear ringing: {attempt}")
+            wait_for_state(site, this, "answered", "186", "mobile")
+            check(not attempt.call.ended.is_set(), "the call was cut off")
+    finally:
+        again.stop()
+    return f"it rang again {rang - incoming.at:.1f} s later and answered. The caller got: {attempt}"
+
+
+def mobile_passes_next_check(site):
+    """The app was suspended for a moment, and has not registered again since."""
+    with site.app("187", answers_checks=False) as app, site.sip("182") as caller:
+        time.sleep(CHECK_EVERY - RING_SECONDS / 2)
+        app.answers_checks = True
+        with caller.dialling("187") as call:
+            rang = rings(app, RING_SECONDS, "the mobile that passed the next check").at
+        check(app.passed and app.passed[0] < rang,
+              "the mobile rang on a connection that had failed a check")
+        check(call.started < app.passed[0],
+              "the check came before the call, so this test proves nothing")
+    return f"it rang {rang - app.passed[0]:.1f} s after it had passed the check"
+
+
+def mobile_failed_check(site):
+    """Asterisk knows that the connection is dead, so it waits for another one."""
+    with site.app("186", answers_checks=False) as asleep, site.sip("182") as caller:
+        time.sleep(CHECK_SECONDS)
+        with caller.dialling("186") as call:
+            time.sleep(1)
+            check(not asleep.incoming, "the mobile rang on a connection that had failed a check")
+            started = time.monotonic()
+            with site.app("186") as awake:
+                rang = rings(awake, WAKE_SECONDS, "the mobile that connected again").at
+    return f"it rang {rang - started:.1f} s after it had connected again"
+
+
+def told_once(site):
+    """Everything that Asterisk said about waking phones, from all the tests before."""
+    with open(f"{WORK}/events") as f:
+        events = [json.loads(line) for line in f if line.startswith("{")]
+    calls = {}
+    for event in events:
+        calls.setdefault(event["CallID"], []).append(event)
+    for this, told in calls.items():
+        names = [event["UserEvent"] for event in told]
+        check(names == ["WakePhones", "WakeEnded"], f"for the call {this}, it said: {names}")
+        check(told[1]["Result"] in ("answered", "ended"), f"the result was {told[1]['Result']}")
+    # Tests 15b and 15c call 123. First the mobile answers, and then the desk phone.
+    results = [told[1]["Result"] for told in calls.values() if told[0]["Extension"] == "123"]
+    check(results == ["answered", "answered"], f"the results of the two calls to 123: {results}")
+    extensions = {told[0]["Extension"] for told in calls.values()}
+    check(extensions == {"123", "181", "184", "185", "186", "187"},
+          f"events only for {extensions}")
+    return f"{len(calls)} calls, and two events for each"
+
+
 # -- when the server is in trouble -----------------------------------------
 
 
@@ -545,6 +886,59 @@ def longest_call(site, side):
         check(all(abs(t - CALL_SECONDS) < 1.5 for t in took),
               f"ended after {took[0]:.1f} s and {took[1]:.1f} s, not {CALL_SECONDS} s")
         return f"with the limit at {CALL_SECONDS:.0f} s, both ended after {took[0]:.1f} s"
+
+
+def address_kept(site, tag, users, host=None):
+    """Call, give each of these users as the address of the caller, and talk.
+
+    Then the other side hangs up. Asterisk tells the caller at the address that the
+    call has kept. Return the user in it. host is the address that the caller
+    believes it has, if that is not the real one.
+    """
+    check(MOST_CHANGES, "RUSTERISK_TEST_MOST_CHANGES does not say what the limit is")
+    with site.phone("108", TONE_A, tag=tag) as other, site.sip("107", kind=EchoPhone) as phone:
+        host = host or phone.local
+        phone.contact = f"sip:start@{host}"
+        other.wait_registered()
+        attempt = phone.invite("108", keep=True)
+        check(attempt.answered, f"no call: {attempt}")
+        for count, user in enumerate(users, 1):
+            answer = attempt.call.offer_again(f"sip:{user}@{host}")
+            check(answer.answered, f"offer {count} of {len(users)} was refused: {answer}")
+        talked = talk(2, other)
+        other.hangup()
+        check(attempt.call.ended.wait(3), "the caller was not told that the other side hung up")
+        other.wait("CALL_CLOSED", timeout=5)
+        wait_for_recording(other.wav)
+        heard = measure(other.wav, last=talked).seconds[TONE_A]
+        check(heard >= 0.8 * talked,
+              f"after {count} offers, sound came back for {heard:.1f} of {talked:.1f} s")
+    return attempt.call.bye.start.split("@")[0].removeprefix("BYE sip:")
+
+
+def limited_changes(site):
+    """The limit is there to bound the memory that one call uses.
+
+    That is not measured here, because all calls share it. The address that the call
+    has kept shows where it stopped, whatever else is going on.
+    """
+    count = MOST_CHANGES + 10
+    kept = address_kept(site, "-limit", [f"change{n}" for n in range(1, count + 1)])
+    check(kept in [f"change{n}" for n in range(FEW_CHANGES, MOST_CHANGES + 1)],
+          f"of {count} changes, the call kept the address {kept}, "
+          f"not one from {FEW_CHANGES} to {MOST_CHANGES}")
+    return f"of {count} changes, the call kept {kept}. It still had sound both ways, and ended"
+
+
+def unchanged_behind_nat(site):
+    """Phones send the same offer again to keep a call up. That must not count.
+
+    This one does not know its real address, like most phones.
+    """
+    count = MOST_CHANGES + 10
+    kept = address_kept(site, "-nat", ["start"] * count, "192.0.2.1:5060")
+    check(kept == "start", f"the call kept the address {kept}")
+    return f"after {count} offers, the call still had sound both ways, and ended"
 
 
 def forwarding(site, trunk):

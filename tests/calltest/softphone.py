@@ -92,6 +92,12 @@ class Softphone:
         return f"aufile,{path}"
 
     def start(self):
+        self.launch()
+        self.sign_in()
+        return self
+
+    def launch(self):
+        """Start baresip, without an account yet."""
         os.makedirs(self.dir, exist_ok=True)
         rate = 48000 if isinstance(self.source, int) else 8000
         # audio_path points nowhere on purpose. baresip plays ringback and busy
@@ -133,10 +139,10 @@ statmode_default off
         self._connect()
         threading.Thread(target=self._read_events, daemon=True).start()
 
+    def sign_in(self):
         # The account is added over the control connection, not from the
         # accounts file, so that no registration event can be missed.
         self.command("uanew", self._account())
-        return self
 
     def _account(self):
         register = self.register if self.password else 0
@@ -261,9 +267,9 @@ class MobilePhone(Softphone):
         self._relay = socket.create_server((self.ip, 0))
         self._links = []
 
-    def start(self):
+    def launch(self):
         threading.Thread(target=self._accept, daemon=True).start()
-        return super().start()
+        super().launch()
 
     def stop(self):
         super().stop()
@@ -366,16 +372,19 @@ class Side:
                    f"any sound for {self.heard.loud:.1f} s)"))
 
 
-def connect(caller, callee, number, port=None, before_answer=None):
+def connect(caller, callee, number, port=None, before_answer=None, after_dial=None):
     """Make a call, and return once both phones say it is up and audio arrives.
 
-    A manual callee is answered once it rings. before_answer runs just before.
+    A manual callee is answered once it rings. after_dial runs while the call is
+    being set up, and before_answer just before a manual callee answers.
     """
     for phone in (caller, callee):
         phone.since = phone.mark()
         if os.path.exists(phone.wav):
             os.remove(phone.wav)
     caller.dial(number, port)
+    if after_dial:
+        after_dial()
     if callee.manual:
         callee.wait("CALL_INCOMING", since=callee.since, timeout=5)
         if before_answer:
@@ -432,9 +441,9 @@ def end_call(first, second, tones, talked):
     )
 
 
-def place_call(caller, callee, number, tones, seconds=4.0, port=None, before_answer=None):
+def place_call(caller, callee, number, tones, seconds=4.0, port=None, **hooks):
     """Call, talk for a while, hang up, and measure both recordings."""
-    connect(caller, callee, number, port, before_answer)
+    connect(caller, callee, number, port, **hooks)
     return end_call(caller, callee, tones, talk(seconds, caller, callee))
 
 

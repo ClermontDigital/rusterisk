@@ -12,6 +12,7 @@ class ApiError(Exception):
 
 
 def call(method, path, token=None, body=None, expect=200, timeout=5):
+    """expect is the status that the test needs, or several in a tuple."""
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -22,7 +23,7 @@ def call(method, path, token=None, body=None, expect=200, timeout=5):
             status, text = response.status, response.read()
     except urllib.error.HTTPError as e:
         status, text = e.code, e.read()
-    if status != expect:
+    if status not in (expect if isinstance(expect, tuple) else (expect,)):
         raise ApiError(f"{method} {path}: expected {expect}, got {status} {text[:200]!r}")
     return json.loads(text) if text else None
 

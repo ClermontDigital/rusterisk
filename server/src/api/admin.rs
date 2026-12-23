@@ -23,6 +23,23 @@ pub struct StatusView {
     asterisk: &'static str,
     pending_changes: bool,
     pending: Option<PendingView>,
+    push: PushView,
+    mail: &'static str,
+    voicemail: VoicemailView,
+    ignored_settings: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+struct PushView {
+    apns: &'static str,
+    fcm: &'static str,
+}
+
+#[derive(Serialize)]
+struct VoicemailView {
+    state: &'static str,
+    bytes: u64,
+    limit: u64,
 }
 
 #[derive(Serialize)]
@@ -40,10 +57,22 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
         since: rfc3339(pending.since),
         reason: pending.reason,
     });
+    let voicemail = state.voicemail.health();
     Json(StatusView {
         asterisk,
         pending_changes: pending.is_some(),
         pending,
+        push: PushView {
+            apns: state.pusher.apple().as_str(),
+            fcm: state.pusher.google().as_str(),
+        },
+        mail: state.mailer.state().as_str(),
+        voicemail: VoicemailView {
+            state: voicemail.state.as_str(),
+            bytes: voicemail.bytes,
+            limit: state.voicemail.rules().space,
+        },
+        ignored_settings: state.ignored_settings.clone(),
     })
 }
 
@@ -52,6 +81,7 @@ pub struct ExtensionView {
     number: String,
     name: String,
     devices: Vec<DeviceView>,
+    nearly_full: bool,
 }
 
 /// Leaves the digest out: it is as good as the password.
@@ -70,6 +100,7 @@ impl From<Extension> for ExtensionView {
             number: extension.number.to_string(),
             name: extension.name.to_string(),
             devices: extension.devices.iter().map(DeviceView::from).collect(),
+            nearly_full: extension.nearly_full,
         }
     }
 }
@@ -154,7 +185,7 @@ pub async fn create(
 }
 
 /// A number that breaks the rules cannot exist, so it is not found.
-fn existing_number(number: &str) -> Result<ExtensionNumber, ApiError> {
+pub fn existing_number(number: &str) -> Result<ExtensionNumber, ApiError> {
     ExtensionNumber::parse(number).map_err(|_| ApiError::NOT_FOUND)
 }
 
@@ -245,6 +276,27 @@ pub async fn start_pairing(
         expires_at: rfc3339(expires_at),
     };
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+#[derive(Deserialize)]
+pub struct CancelPairing {
+    code: String,
+}
+
+/// The code is in the body, because addresses end up in the logs of proxies.
+pub async fn cancel_pairing(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(number): Path<String>,
+    Body(body): Body<CancelPairing>,
+) -> Result<StatusCode, ApiError> {
+    let number = existing_number(&number)?;
+    let code = SecretHash::of(&body.code);
+    state
+        .db
+        .cancel_pairing_code(&caller, &number, &code)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn revoke_device(
