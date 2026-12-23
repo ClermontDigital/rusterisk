@@ -338,23 +338,31 @@ fn sound_goes_to_where_it_comes_from() {
     // Something that is no sound does not count either.
     bench.packet(10002, "192.168.1.30:7000", b"hello, is this RTP?");
     assert_eq!(to(&mut bench), B_AT);
-    // A router has given it another port, and later one more.
-    for port in [7000, 7002] {
-        let from = format!("192.168.1.30:{port}");
-        bench.heard(10002, &from, &rtp(8, port, 0, 1, b"1"));
-        assert_eq!(to(&mut bench), from);
+    // A router has given it another port. The first one that sound comes from counts.
+    let first = "192.168.1.30:7000";
+    bench.heard(10002, first, &rtp(8, 1, 0, 1, b"1"));
+    assert_eq!(to(&mut bench), first);
+    // Someone else behind the same address can neither take the sound away nor talk into the call.
+    for from in [B_AT, "192.168.1.30:7002", "[::ffff:192.168.1.30]:7004"] {
+        assert_eq!(bench.packet(10002, from, &rtp(8, 2, 0, 1, b"1")), []);
+        assert_eq!(to(&mut bench), first, "{from}");
     }
     // The same address written as IPv6, as a socket for both kinds gives it.
-    let from = "[::ffff:192.168.1.30]:7004";
-    bench.heard(10002, from, &rtp(8, 7004, 0, 1, b"1"));
-    assert_eq!(to(&mut bench), "192.168.1.30:7004");
-    // Packets that only keep the way open have no sound, or a number that nobody knows.
-    for (from, packet) in [
-        ("192.168.1.30:7006", rtp(8, 7005, 0, 1, b"")),
-        ("192.168.1.30:7008", rtp(20, 7006, 0, 1, b"1")),
-    ] {
+    let from = "[::ffff:192.168.1.30]:7000";
+    bench.heard(10002, from, &rtp(8, 2, 0, 1, b"1"));
+    assert_eq!(to(&mut bench), first);
+}
+
+/// They have no sound, or a number that nobody knows.
+#[test]
+fn packets_that_only_keep_the_way_open_show_where_the_phone_is() {
+    for packet in [rtp(8, 1, 0, 1, b""), rtp(20, 1, 0, 1, b"1")] {
+        let mut bench = Bench::new([10000, 10002]);
+        bench.call("8", "8");
+        let from = "192.168.1.30:7006";
         assert_eq!(bench.packet(10002, from, &packet), []);
-        assert_eq!(to(&mut bench), from);
+        assert_eq!(bench.heard(10000, A_AT, &rtp(8, 1, 0, 1, b"1")).to, from);
+        assert_eq!(bench.packet(10002, B_AT, &rtp(8, 2, 0, 1, b"1")), []);
     }
 }
 
@@ -771,6 +779,10 @@ fn reports() {
     assert_eq!(bench.packet(10001, "192.168.1.20:7001", &theirs), []);
     assert_eq!(bench.packet(10001, "192.168.1.20:7003", &[9; 28]), []);
     assert_eq!(bench.packet(10001, "192.168.1.99:7005", &theirs), []);
+    // Nor to someone else behind the same address, whose clock does not count either.
+    let mut others = theirs.clone();
+    others[10..14].fill(5);
+    assert_eq!(bench.packet(10001, "192.168.1.20:7007", &others), []);
     let [(_, to_a, a), _] = round(&mut bench);
     assert_eq!(to_a, "192.168.1.20:7001");
     // The clock of the phone comes back.
