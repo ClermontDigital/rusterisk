@@ -1,0 +1,626 @@
+use std::{
+    collections::BTreeMap,
+    fmt::Display,
+    net::{Ipv4Addr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+
+use calls::{Exchange, Input, Output};
+use link::{Device, Entry, Extension, FORMAT, Site, Store};
+use sip::{Path, Sip};
+use sound::Sound;
+use types::{
+    DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionNumber, Lane, LegId, Net, Now, Random,
+    Repeatable, Secret, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp,
+};
+
+use crate::{
+    message::Message,
+    network::{Network, Packet, Weather},
+    phone::{Call, Login, Phone, Port, State},
+    referee::Referee,
+};
+
+const OFFICE: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 2);
+const SIP_PORT: u16 = 5060;
+const FIRST_SOUND_PORT: u16 = 10000;
+/// More at the same moment means that a part goes round in circles.
+const STEPS_AT_ONCE: u32 = 20_000;
+/// Longer than anything that a call can leave behind. The last message of a call is repeated for
+/// 32 seconds at most, and what is left of it stays for another 32.
+const EVERYTHING_IS_OVER: Duration = Duration::from_secs(70);
+
+/// Which phone, counted from 0 in the order of `Setup::extensions`.
+pub type PhoneId = usize;
+
+pub struct Setup {
+    /// Numbers, and how many phones each of them has.
+    pub extensions: Vec<(&'static str, usize)>,
+    pub weather: Weather,
+    pub seed: u64,
+    pub ring: Duration,
+    /// How many legs can have sound at the same time.
+    pub sound_legs: u16,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            extensions: vec![("101", 1), ("102", 1)],
+            weather: Weather::Fine,
+            seed: 1,
+            ring: Duration::from_secs(30),
+            sound_legs: 20,
+        }
+    }
+}
+
+enum Event {
+    Arrives(Packet),
+    ToSip(SignalOrder),
+    ToSound(SoundOrder),
+    ToCalls(Input),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Queue {
+    ToSip,
+    ToSound,
+    SipToCalls,
+    SoundToCalls,
+}
+
+pub struct Office {
+    now: Duration,
+    sip: Sip,
+    exchange: Exchange,
+    sound: Sound,
+    network: Network,
+    pub phones: Vec<Phone>,
+    /// What happens next. The number keeps things in order that happen at the same time.
+    due: BTreeMap<(Duration, u64), Event>,
+    events: u64,
+    steps_now: u32,
+    /// When the last message of each queue arrives. The next one cannot overtake it.
+    queues: BTreeMap<(Queue, bool), Duration>,
+    sound_ports: Vec<u16>,
+    referee: Referee,
+    pub journal: Vec<(Store, Entry)>,
+    trace: Vec<String>,
+    /// Packets that went to nobody.
+    astray: Vec<String>,
+}
+
+impl Setup {
+    pub fn open(self) -> Office {
+        let mut random = Repeatable::new(self.seed);
+        let mut seed = || {
+            let mut bytes = [0; 8];
+            random.fill(&mut bytes);
+            u64::from_le_bytes(bytes)
+        };
+        let office = SocketAddr::from((OFFICE, SIP_PORT));
+        let mut phones = Vec::new();
+        let mut ids = Repeatable::new(seed());
+        let extensions = self.extensions.iter().map(|(number, count)| {
+            let devices = (0..*count).map(|_| {
+                let id = DeviceId::generate(&mut ids);
+                let password = format!("password-of-{id}");
+                let who = u16::try_from(phones.len()).expect("not that many phones");
+                let last = u8::try_from(101 + who).expect("not that many phones");
+                let address = SocketAddr::from(([192, 168, 1, last], SIP_PORT));
+                let login = Login {
+                    user: id.as_str().into(),
+                    password: password.clone(),
+                };
+                phones.push(Phone::new(who, login, address, office, seed()));
+                Device {
+                    digest: SipDigest::new(&id, &Secret::parse(&password).expect("a password")),
+                    id,
+                    kind: DeviceKind::Desk,
+                    connection_key: None,
+                    can_wake: false,
+                    may_listen: false,
+                }
+            });
+            Extension {
+                number: ExtensionNumber::parse(number).expect("an extension"),
+                name: DisplayName::parse(&format!("Phone {number}")).expect("a name"),
+                devices: devices.collect(),
+                mailbox: None,
+            }
+        });
+        let site = Site {
+            format: FORMAT,
+            extensions: extensions.collect(),
+            database: DatabaseId::parse(&"5a".repeat(16)).expect("an ID"),
+            revision: 1,
+            zone: "Australia/Brisbane".into(),
+            trunks: Vec::new(),
+            emergency: Vec::new(),
+        };
+        link::check(&site).expect("a site that follows the rules");
+        let site = Arc::new(site);
+        let local: Vec<Net> = vec!["192.168.0.0/16".parse().expect("a network")];
+        let sip = sip::Settings {
+            office,
+            local: local.clone(),
+            emergency_without_sign_in: true,
+        };
+        let calls = calls::Settings {
+            ring: self.ring,
+            ..calls::Settings::default()
+        };
+        let sound_ports: Vec<u16> = (0..self.sound_legs)
+            .map(|n| FIRST_SOUND_PORT + 2 * n)
+            .collect();
+        let sound = sound::Settings {
+            office: OFFICE.into(),
+            local,
+            ports: sound_ports.clone(),
+        };
+        let mut random = || Box::new(Repeatable::new(seed()));
+        Office {
+            now: Duration::ZERO,
+            sip: Sip::new(sip, site.clone(), random()),
+            exchange: Exchange::new(calls, site, random()),
+            sound: Sound::new(sound, random()),
+            network: Network::new(self.weather, self.seed),
+            phones,
+            due: BTreeMap::new(),
+            events: 0,
+            steps_now: 0,
+            queues: BTreeMap::new(),
+            sound_ports,
+            referee: Referee::default(),
+            journal: Vec::new(),
+            trace: vec![format!("weather {:?}, seed {}", self.weather, self.seed)],
+            astray: Vec::new(),
+        }
+    }
+}
+
+impl Office {
+    pub fn now(&self) -> Duration {
+        self.now
+    }
+
+    /// Every phone signs in. It has to work.
+    pub fn sign_in(&mut self) {
+        for phone in 0..self.phones.len() {
+            self.do_with(phone, |phone, now| phone.register(now));
+        }
+        self.wait("every phone to sign in", Duration::from_secs(32), |office| {
+            let mut phones = office.phones.iter();
+            phones.all(|phone| phone.registered_until.is_some())
+        });
+    }
+
+    /// Returns which call of this phone it is.
+    pub fn dial(&mut self, phone: PhoneId, number: &str) -> usize {
+        self.say(format_args!("phone {phone} dials {number}"));
+        self.do_with(phone, |phone, now| phone.dial(now, number))
+    }
+
+    pub fn answer(&mut self, phone: PhoneId) {
+        self.say(format_args!("phone {phone} answers"));
+        self.do_with(phone, |phone, now| {
+            let last = phone.calls.len().saturating_sub(1);
+            phone.answer(now, last);
+        });
+    }
+
+    pub fn hang_up(&mut self, phone: PhoneId) {
+        self.say(format_args!("phone {phone} hangs up"));
+        self.do_with(phone, |phone, now| {
+            let last = phone.calls.len().saturating_sub(1);
+            phone.hang_up(now, last);
+        });
+    }
+
+    pub fn do_with<T>(&mut self, phone: PhoneId, work: impl FnOnce(&mut Phone, Duration) -> T) -> T {
+        let now = self.now;
+        let done = work(self.phones.get_mut(phone).expect("a phone"), now);
+        self.send_from(phone);
+        done
+    }
+
+    pub fn weather(&mut self, weather: Weather) {
+        self.say(format_args!("the weather is {weather:?}"));
+        self.network.change(weather);
+    }
+
+    pub fn phone(&self, phone: PhoneId) -> &Phone {
+        self.phones.get(phone).expect("a phone")
+    }
+
+    /// The last call of a phone.
+    pub fn call(&self, phone: PhoneId) -> Option<&Call> {
+        self.phone(phone).calls.last()
+    }
+
+    pub fn state(&self, phone: PhoneId) -> Option<State> {
+        self.call(phone).map(|call| call.state)
+    }
+
+    /// How many packets one phone has heard of another one in its last call.
+    pub fn heard(&self, listener: PhoneId, speaker: PhoneId) -> u32 {
+        let who = u16::try_from(speaker).unwrap_or_default();
+        let heard = self.call(listener).and_then(|call| call.ear.heard.get(&who));
+        heard.map_or(0, |heard| heard.packets)
+    }
+
+    /// Lets time pass.
+    pub fn run(&mut self, time: Duration) {
+        let end = self.now + time;
+        while self.step(end) {}
+    }
+
+    /// Lets time pass until it is so, and returns how much. Fails if it takes longer than `limit`.
+    pub fn wait(
+        &mut self,
+        what: impl Display,
+        limit: Duration,
+        is_so: impl Fn(&Self) -> bool,
+    ) -> Duration {
+        let start = self.now;
+        while !is_so(self) {
+            assert!(
+                self.step(start + limit),
+                "waited {limit:?} for {what}, until {:?}",
+                self.now
+            );
+        }
+        self.now - start
+    }
+
+    /// Everyone has hung up. Fails if something is left of a call, or if anyone complains.
+    pub fn close(mut self) {
+        self.run(EVERYTHING_IS_OVER);
+        let mut wrong = self.wrong();
+        wrong.extend(self.referee.left());
+        for phone in self.phones.iter().filter(|phone| !phone.is_idle()) {
+            wrong.push(format!("{} is still busy", phone.user));
+        }
+        assert!(wrong.is_empty(), "{} faults:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// Everything that anyone has complained about so far.
+    pub fn wrong(&self) -> Vec<String> {
+        let phones = self.phones.iter().flat_map(|phone| &phone.complaints);
+        let all = phones.chain(&self.referee.fouls).chain(&self.astray);
+        all.cloned().collect()
+    }
+
+    /// Nothing is left open, although not everything is over yet.
+    pub fn is_free(&self) -> bool {
+        self.referee.left().is_empty()
+    }
+
+    // --- What happens ---
+
+    /// The next thing that happens before `end`.
+    fn step(&mut self, end: Duration) -> bool {
+        let next = self.due.first_key_value().map(|((at, _), _)| *at);
+        let parts = [
+            next,
+            self.sip.next_due(),
+            self.exchange.next_due(),
+            self.sound.next_due(),
+        ];
+        let phones = self.phones.iter().map(Phone::next_due);
+        let at = parts.into_iter().chain(phones).flatten().min();
+        let Some(at) = at.filter(|at| *at <= end) else {
+            self.now = end;
+            return false;
+        };
+        if at > self.now {
+            (self.now, self.steps_now) = (at, 0);
+        }
+        self.steps_now += 1;
+        assert!(
+            self.steps_now < STEPS_AT_ONCE,
+            "goes round in circles: sip wants to be woken at {:?}, calls at {:?}, sound at {:?}",
+            self.sip.next_due(),
+            self.exchange.next_due(),
+            self.sound.next_due()
+        );
+        let is_due = |at: Option<Duration>| at.is_some_and(|at| at <= self.now);
+        if is_due(next) {
+            if let Some((_, event)) = self.due.pop_first() {
+                self.happens(event);
+            }
+        } else if is_due(self.sip.next_due()) {
+            self.with_sip(|sip, now, out| sip.due(now, out));
+        } else if is_due(self.exchange.next_due()) {
+            self.with_calls(Input::Due);
+        } else if is_due(self.sound.next_due()) {
+            self.with_sound(|sound, now, out| sound.due(now, out));
+        } else {
+            for phone in 0..self.phones.len() {
+                if is_due(self.phone(phone).next_due()) {
+                    self.do_with(phone, Phone::due);
+                    break;
+                }
+            }
+        }
+        true
+    }
+
+    fn happens(&mut self, event: Event) {
+        match event {
+            Event::Arrives(packet) => self.arrives(packet),
+            Event::ToSip(order) => {
+                self.referee.sip_hears(&order);
+                self.with_sip(|sip, now, out| sip.order(now, order, out));
+            }
+            Event::ToSound(order) => {
+                self.referee.sound_hears(&order);
+                self.with_sound(|sound, now, out| sound.order(now, order, out));
+            }
+            Event::ToCalls(input) => {
+                if let Input::Signal(event) = &input {
+                    self.referee.calls_hear(event);
+                }
+                self.with_calls(input);
+            }
+        }
+    }
+
+    fn arrives(&mut self, mut packet: Packet) {
+        let Packet { from, to, .. } = packet;
+        let port = to.port();
+        if to == SocketAddr::from((OFFICE, SIP_PORT)) {
+            let path = Path::Udp {
+                socket: 0,
+                remote: from,
+            };
+            return self.with_sip(|sip, now, out| sip.received(now, path, &packet.bytes, out));
+        }
+        if to.ip() == OFFICE && self.sound_ports.contains(&(port & !1)) {
+            return self.with_sound(|sound, now, out| {
+                sound.received(now, port, from, &mut packet.bytes, out);
+            });
+        }
+        let is_there = |phone: &Phone| phone.address.ip() == to.ip();
+        let Some(phone) = self.phones.iter().position(is_there) else {
+            return self.lost_its_way(&packet);
+        };
+        let it = self.phone(phone);
+        if port == it.address.port() {
+            self.do_with(phone, |it, now| it.received(now, from, &packet.bytes));
+        } else if port & !1 == it.sound_port {
+            let is_report = port % 2 == 1;
+            self.do_with(phone, |it, now| it.heard(now, from, is_report, &packet.bytes));
+        } else {
+            self.lost_its_way(&packet);
+        }
+    }
+
+    fn lost_its_way(&mut self, packet: &Packet) {
+        let Packet { from, to, bytes } = packet;
+        let start: String = String::from_utf8_lossy(bytes).chars().take(60).collect();
+        self.astray.push(format!(
+            "{:?}: a packet from {from} to {to}, where nobody is: {start:?}",
+            self.now
+        ));
+    }
+
+    // --- The parts ---
+
+    fn moment(&self) -> Now {
+        // The start of 2027 in Brisbane, so that a mistake with UTC shows.
+        let start = Timestamp::from_second(1_798_725_600).expect("a time");
+        Now {
+            since_start: self.now,
+            wall: start + self.now,
+        }
+    }
+
+    fn with_sip(&mut self, work: impl FnOnce(&mut Sip, Now, &mut sip::Out)) {
+        let (now, mut out) = (self.moment(), sip::Out::default());
+        work(&mut self.sip, now, &mut out);
+        for (path, bytes) in out.packets {
+            let Path::Udp { socket: 0, remote } = path else {
+                self.astray.push(format!("sip sends to {path:?}"));
+                continue;
+            };
+            let from = SocketAddr::from((OFFICE, SIP_PORT));
+            self.send(from, remote, bytes);
+        }
+        for event in out.events {
+            self.say(format_args!("sip   > calls  {event:?}"));
+            self.referee.sip_says(&event);
+            let lane = lane_of_event(&event);
+            self.pass_on(Queue::SipToCalls, lane, Event::ToCalls(Input::Signal(event)));
+        }
+        if !out.close.is_empty() {
+            self.astray.push("sip closes a connection, and there is none".into());
+        }
+    }
+
+    fn with_calls(&mut self, input: Input) {
+        let (now, mut out) = (self.moment(), Vec::new());
+        self.exchange.handle(now, input, &mut out);
+        for output in out {
+            match output {
+                Output::Signal(order) => {
+                    self.say(format_args!("calls > sip    {order:?}"));
+                    self.referee.calls_order(&order);
+                    let lane = lane_of_order(&order);
+                    self.pass_on(Queue::ToSip, lane, Event::ToSip(order));
+                }
+                Output::Sound(order) => {
+                    self.say(format_args!("calls > sound  {order:?}"));
+                    self.referee.calls_order_sound(&order);
+                    let lane = lane_of_sound(&order);
+                    self.pass_on(Queue::ToSound, lane, Event::ToSound(order));
+                }
+                Output::Journal(store, entry) => {
+                    self.say(format_args!("journal        {entry:?}"));
+                    self.referee.written(&entry);
+                    self.journal.push((store, entry));
+                }
+                Output::Tell(event) => self.say(format_args!("calls > server {event:?}")),
+            }
+        }
+    }
+
+    fn with_sound(&mut self, work: impl FnOnce(&mut Sound, Now, &mut sound::Out)) {
+        let (now, mut out) = (self.moment(), sound::Out::default());
+        work(&mut self.sound, now, &mut out);
+        for (port, to, bytes) in out.packets {
+            if !self.sound_ports.contains(&(port & !1)) {
+                self.astray.push(format!("sound sends from port {port}"));
+            }
+            self.send(SocketAddr::from((OFFICE, port)), to, bytes);
+        }
+        for event in out.events {
+            self.say(format_args!("sound > calls  {event:?}"));
+            self.referee.sound_says(&event);
+            let lane = lane_of_sound_event(&event);
+            self.pass_on(Queue::SoundToCalls, lane, Event::ToCalls(Input::Sound(event)));
+        }
+    }
+
+    /// In the engine, the parts run in threads of their own. So this takes up to 3 ms, and what
+    /// they say can cross. Each queue keeps its order, and there are two of each.
+    fn pass_on(&mut self, queue: Queue, lane: Lane, event: Event) {
+        let wait = Duration::from_micros(self.network.below(3000));
+        let last = self.queues.entry((queue, lane == Lane::Emergency)).or_default();
+        *last = (*last).max(self.now + wait);
+        let at = *last;
+        self.at(at, event);
+    }
+
+    // --- The network ---
+
+    fn send_from(&mut self, phone: PhoneId) {
+        let Some(it) = self.phones.get_mut(phone) else {
+            return;
+        };
+        let (address, sound) = (it.address, it.sound_address());
+        for (port, to, bytes) in std::mem::take(&mut it.out) {
+            let from = match port {
+                Port::Sip => address,
+                Port::Sound => sound,
+                Port::Reports => SocketAddr::new(sound.ip(), sound.port() + 1),
+            };
+            self.send(from, to, bytes);
+        }
+    }
+
+    fn send(&mut self, from: SocketAddr, to: SocketAddr, bytes: Vec<u8>) {
+        let packet = Packet { from, to, bytes };
+        let arrivals = self.network.carry(&packet);
+        if from.port() == SIP_PORT {
+            let what = Message::read(&packet.bytes).map_or_else(|e| e, |m| m.summary());
+            let fate = match arrivals.len() {
+                0 => " (lost)",
+                1 => "",
+                _ => " (twice)",
+            };
+            self.say(format_args!("{} > {}  {what}{fate}", place(from), place(to)));
+        }
+        for delay in arrivals {
+            self.at(self.now + delay, Event::Arrives(packet.clone()));
+        }
+    }
+
+    fn at(&mut self, at: Duration, event: Event) {
+        self.events += 1;
+        self.due.insert((at, self.events), event);
+    }
+
+    fn say(&mut self, what: impl Display) {
+        self.trace.push(format!("{:>10.4} {what}", self.now.as_secs_f64()));
+    }
+}
+
+impl Drop for Office {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("\nWhat happened:\n{}\n", self.trace.join("\n"));
+            for wrong in self.wrong() {
+                eprintln!("{wrong}");
+            }
+        }
+    }
+}
+
+/// `.2` for the office, `.101` for the first phone.
+fn place(address: SocketAddr) -> String {
+    let text = address.ip().to_string();
+    let last = text.rsplit('.').next().unwrap_or_default();
+    format!(".{last}")
+}
+
+fn lane_of(leg: &LegId) -> Lane {
+    leg.lane
+}
+
+fn lane_of_event(event: &SignalEvent) -> Lane {
+    match event {
+        SignalEvent::Called { leg, .. }
+        | SignalEvent::Rings { leg, .. }
+        | SignalEvent::Answered { leg, .. }
+        | SignalEvent::Refused { leg, .. }
+        | SignalEvent::Confirmed { leg }
+        | SignalEvent::Gone { leg, .. }
+        | SignalEvent::Offered { leg, .. }
+        | SignalEvent::Accepted { leg, .. }
+        | SignalEvent::Rejected { leg, .. }
+        | SignalEvent::Transfer { leg, .. } => lane_of(leg),
+        SignalEvent::Registered { .. }
+        | SignalEvent::Unregistered { .. }
+        | SignalEvent::Contact { .. }
+        | SignalEvent::Trunk { .. } => Lane::Ordinary,
+    }
+}
+
+fn lane_of_order(order: &SignalOrder) -> Lane {
+    match order {
+        SignalOrder::Call { leg, .. }
+        | SignalOrder::Progress { leg, .. }
+        | SignalOrder::Answer { leg, .. }
+        | SignalOrder::End { leg, .. }
+        | SignalOrder::Offer { leg, .. }
+        | SignalOrder::Accept { leg, .. }
+        | SignalOrder::Reject { leg, .. }
+        | SignalOrder::TransferResult { leg, .. } => lane_of(leg),
+        SignalOrder::Check { lane, .. } => *lane,
+    }
+}
+
+fn lane_of_sound(order: &SoundOrder) -> Lane {
+    match order {
+        SoundOrder::Open { leg, .. }
+        | SoundOrder::MakeOffer { leg, .. }
+        | SoundOrder::MakeAnswer { leg, .. }
+        | SoundOrder::TakeOffer { leg, .. }
+        | SoundOrder::TakeAnswer { leg, .. }
+        | SoundOrder::Join { a: leg, .. }
+        | SoundOrder::Close { leg }
+        | SoundOrder::Withdraw { leg, .. }
+        | SoundOrder::Play { leg, .. }
+        | SoundOrder::Silence { leg }
+        | SoundOrder::Apart { leg }
+        | SoundOrder::Start { leg } => lane_of(leg),
+        SoundOrder::Check { lane, .. } => *lane,
+    }
+}
+
+fn lane_of_sound_event(event: &SoundEvent) -> Lane {
+    match event {
+        SoundEvent::Ours { leg, .. }
+        | SoundEvent::Unusable { leg, .. }
+        | SoundEvent::Failed { leg }
+        | SoundEvent::Direction { leg, .. }
+        | SoundEvent::FirstSound { leg }
+        | SoundEvent::Quiet { leg, .. }
+        | SoundEvent::Ready { leg }
+        | SoundEvent::Played { leg }
+        | SoundEvent::Digit { leg, .. } => lane_of(leg),
+    }
+}
