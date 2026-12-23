@@ -5,6 +5,7 @@
 
 pub mod ami;
 pub mod api;
+pub mod apply;
 mod backoff;
 mod conf;
 pub mod config;
