@@ -14,7 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .audio import TONE_A, TONE_B, measure
-from .results import WORK, check, wait_until
+from .results import WORK, Failed, check, wait_until
 from .sip import SipPhone, challenge, forward, reject, ring
 from .site import asterisk
 from .softphone import connect, end_call, place_call, talk, wait_for_audio
@@ -313,13 +313,15 @@ def emergency_numbers(site):
                      and a.seconds < AT_ONCE)
 
     def unrecorded():
-        with open(CALL_RECORDS, newline="") as f:
-            recorded = {row[2] for row in csv.reader(f) if row[1] == "121"}
-        return [n for n in EMERGENCY if n not in recorded]
+        recorded = set()
+        if os.path.exists(CALL_RECORDS):
+            with open(CALL_RECORDS, newline="") as f:
+                recorded = {row[2] for row in csv.reader(f) if row[1] == "121"}
+        return " ".join(n for n in EMERGENCY if n not in recorded)
     try:
         wait_until(lambda: not unrecorded(), 3, "call records")
-    except Exception:
-        check(False, f"no call record for {' '.join(unrecorded())}")
+    except Failed:
+        raise Failed(f"no call record for {unrecorded()}") from None
     return detail
 
 
