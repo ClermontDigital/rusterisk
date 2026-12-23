@@ -9,6 +9,8 @@ mod network;
 mod queue;
 mod settings;
 mod sound;
+#[cfg(test)]
+mod test_support;
 mod world;
 
 use std::{
@@ -249,3 +251,6 @@ impl Thread {
         Err(EngineError::Failed { thread, reason })
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -151,3 +151,194 @@ async fn wait(time: Option<Duration>) {
         None => std::future::pending().await,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use types::{Cause, Gone, Lane};
+
+    use super::*;
+    use crate::{
+        queue::queue,
+        test_support::{Diary, HERE, LONG, hear, leg, phone},
+    };
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Told {
+        Received(Path, usize),
+        Order(u64),
+        Due,
+    }
+
+    /// Answers each message with its length and an event. At the first one, it gives itself an
+    /// order and a timer.
+    struct StandIn {
+        told: Diary<Told>,
+        order_itself: Option<Sender<SignalOrder>>,
+        due: Option<Duration>,
+    }
+
+    impl Signalling for StandIn {
+        fn received(&mut self, now: Now, path: Path, bytes: &[u8], out: &mut Out) {
+            self.told.add(Told::Received(path, bytes.len()));
+            let answer = bytes.len().to_string();
+            out.packets.push((path, answer.into()));
+            let (leg, why) = (leg(Lane::Ordinary, 1), Gone::HungUp);
+            out.events.push(SignalEvent::Gone { leg, why });
+            if let Some(orders) = self.order_itself.take() {
+                orders.send(order(Lane::Ordinary, 1)).unwrap();
+                orders.send(order(Lane::Emergency, 2)).unwrap();
+                self.due = Some(now.since_start);
+            }
+        }
+
+        fn order(&mut self, _: Now, order: SignalOrder, _: &mut Out) {
+            let SignalOrder::End { leg, .. } = order else {
+                unreachable!()
+            };
+            self.told.add(Told::Order(leg.n));
+        }
+
+        fn due(&mut self, _: Now, _: &mut Out) {
+            self.due = None;
+            self.told.add(Told::Due);
+        }
+
+        fn next_due(&self) -> Option<Duration> {
+            self.due
+        }
+    }
+
+    fn order(lane: Lane, n: u64) -> SignalOrder {
+        let why = Cause::HungUp;
+        SignalOrder::End {
+            leg: leg(lane, n),
+            why,
+        }
+    }
+
+    struct Bench {
+        told: Diary<Told>,
+        address: SocketAddr,
+        events: Receiver<SignalEvent>,
+        thread: NetworkThread<StandIn>,
+    }
+
+    /// With `orders`, the test keeps the exchange's end. Without, the stand-in has it until the
+    /// first message comes.
+    async fn bench(gives_itself_orders: bool) -> (Bench, Option<Sender<SignalOrder>>) {
+        let rung = Arc::new(Notify::new());
+        let ring = Arc::clone(&rung);
+        let (order, orders) = queue(move || ring.notify_one());
+        let (to_exchange, events) = queue(|| {});
+        let socket = UdpSocket::bind((HERE, 0)).await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let told = Diary::default();
+        let (inside, outside) = if gives_itself_orders {
+            (Some(order), None)
+        } else {
+            (None, Some(order))
+        };
+        let thread = NetworkThread {
+            signalling: StandIn {
+                told: told.clone(),
+                order_itself: inside,
+                due: None,
+            },
+            clock: Clock::start(),
+            socket,
+            rung,
+            orders,
+            to_exchange,
+        };
+        let bench = Bench {
+            told,
+            address,
+            events,
+            thread,
+        };
+        (bench, outside)
+    }
+
+    #[tokio::test]
+    async fn messages_come_in_whole_and_answers_go_back() {
+        let (bench, orders) = bench(false).await;
+        let (phone, from) = phone();
+        // The last two are too long, and `Sip` has to see that.
+        let sent = [0, 1, SIP_BYTES_UDP, SIP_BYTES_UDP + 1, SIP_BYTES_UDP + 500];
+        for length in sent {
+            phone.send_to(&vec![b'x'; length], bench.address).unwrap();
+        }
+        let answers = tokio::task::spawn_blocking(move || {
+            let answers = sent.map(|_| hear(&phone));
+            drop(orders);
+            answers
+        });
+        bench.thread.run(std::future::pending()).await;
+        let expected = [0, 1, SIP_BYTES_UDP, SIP_BYTES_UDP + 1, SIP_BYTES_UDP + 1];
+        let remote = from;
+        let path = Path::Udp { socket: 0, remote };
+        let told = expected.map(|length| Told::Received(path, length));
+        assert_eq!(bench.told.take(), told);
+        let answers = answers.await.unwrap();
+        assert_eq!(
+            answers,
+            expected.map(|n| (n.to_string().into(), bench.address))
+        );
+        assert_eq!(std::iter::from_fn(|| bench.events.next()).count(), 5);
+        assert!(bench.events.is_over());
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_messages_holds_up_neither_orders_nor_timers() {
+        let (bench, _) = bench(true).await;
+        let (phone, _) = phone();
+        for _ in 0..150 {
+            phone.send_to(b"x", bench.address).unwrap();
+        }
+        // The queue is over once both orders are taken, so the thread ends by itself.
+        let run = bench.thread.run(std::future::pending());
+        time::timeout(LONG, run).await.unwrap();
+        let told = bench.told.take();
+        let place = |entry| told.iter().position(|told| *told == entry).unwrap();
+        assert_eq!(place(Told::Order(2)) + 1, place(Told::Order(1)));
+        assert!(place(Told::Order(1)) <= PACKETS_IN_A_ROW + 2);
+        assert!(place(Told::Due) <= 2 * PACKETS_IN_A_ROW + 3);
+    }
+
+    #[tokio::test]
+    async fn a_timer_runs_without_any_message() {
+        let (mut bench, orders) = bench(false).await;
+        let due = Duration::from_millis(40);
+        bench.thread.signalling.due = Some(due);
+        let clock = bench.thread.clock;
+        let run = bench.thread.run(std::future::pending());
+        let told = bench.told.clone();
+        let watch = async move {
+            while told.0.lock().unwrap().is_empty() {
+                time::sleep(Duration::from_millis(1)).await;
+            }
+            assert!(clock.now().since_start >= due);
+            drop(orders);
+        };
+        time::timeout(LONG, async { tokio::join!(run, watch) })
+            .await
+            .unwrap();
+        assert_eq!(bench.told.take(), [Told::Due]);
+    }
+
+    #[tokio::test]
+    async fn it_ends_when_asked_and_when_the_exchange_has_ended() {
+        let (asked, orders) = bench(false).await;
+        asked.thread.run(std::future::ready(())).await;
+        assert!(asked.events.is_over());
+        drop(orders);
+
+        let (alone, orders) = bench(false).await;
+        let end = async { drop(orders) };
+        let run = alone.thread.run(std::future::pending());
+        time::timeout(LONG, async { tokio::join!(run, end) })
+            .await
+            .unwrap();
+        assert!(alone.events.is_over());
+    }
+}

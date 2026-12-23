@@ -200,3 +200,184 @@ struct Troubles {
     reading: Complaints,
     sending: Complaints,
 }
+
+#[cfg(test)]
+mod tests {
+    use types::Lane;
+
+    use super::*;
+    use crate::{
+        queue::queue,
+        test_support::{Diary, HERE, free_ports, hear, leg, phone},
+    };
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Told {
+        Received(u16, SocketAddr, usize),
+        Order(u64),
+        Due,
+    }
+
+    /// Sends each packet back from the port after the one it came to, with its first byte changed.
+    struct StandIn {
+        told: Diary<Told>,
+        orders: Option<Sender<SoundOrder>>,
+        /// Ends the thread after this many packets.
+        most: usize,
+        due: Option<Duration>,
+    }
+
+    impl Bridge for StandIn {
+        fn received(
+            &mut self,
+            now: Now,
+            port: u16,
+            from: SocketAddr,
+            packet: &mut [u8],
+            out: &mut Out,
+        ) {
+            self.told.add(Told::Received(port, from, packet.len()));
+            packet[0] = b'!';
+            out.packets.push((port + 1, from, packet.to_vec()));
+            let leg = leg(Lane::Ordinary, 1);
+            out.events.push(SoundEvent::Failed { leg });
+            self.most -= 1;
+            if self.due.is_none() {
+                self.due = Some(now.since_start);
+                self.order_itself(1);
+            }
+            if self.most == 0 {
+                self.orders = None;
+            }
+        }
+
+        fn order(&mut self, _: Now, order: SoundOrder, _: &mut Out) {
+            let SoundOrder::Close { leg } = order else {
+                unreachable!()
+            };
+            self.told.add(Told::Order(leg.n));
+        }
+
+        fn due(&mut self, _: Now, _: &mut Out) {
+            self.due = Some(Duration::MAX);
+            self.told.add(Told::Due);
+        }
+
+        fn next_due(&self) -> Option<Duration> {
+            self.due
+        }
+    }
+
+    impl StandIn {
+        fn order_itself(&self, n: u64) {
+            let leg = leg(Lane::Ordinary, n);
+            let orders = self.orders.as_ref().unwrap();
+            orders.send(SoundOrder::Close { leg }).unwrap();
+        }
+    }
+
+    struct Bench {
+        told: Diary<Told>,
+        ports: RangeInclusive<u16>,
+        events: Receiver<SoundEvent>,
+        thread: SoundThread<StandIn>,
+    }
+
+    /// The thread ends after `most` packets.
+    fn bench(ports: u16, most: usize) -> Bench {
+        let (open, ports) = free_ports(ports);
+        let waker = open.waker().unwrap();
+        let (order, orders) = queue(move || waker.wake().unwrap());
+        let (to_exchange, events) = queue(|| {});
+        let told = Diary::default();
+        let thread = SoundThread {
+            bridge: StandIn {
+                told: told.clone(),
+                orders: Some(order),
+                most,
+                due: None,
+            },
+            clock: Clock::start(),
+            ports: open,
+            orders,
+            to_exchange,
+        };
+        Bench {
+            told,
+            ports,
+            events,
+            thread,
+        }
+    }
+
+    #[test]
+    fn sound_comes_in_and_leaves_through_the_port_that_was_named() {
+        let bench = bench(4, 3);
+        let (phone, address) = phone();
+        let second = bench.ports.start() + 2;
+        let too_long = SOUND_PACKET_BYTES + 1;
+        for length in [too_long, 1, too_long, 172, SOUND_PACKET_BYTES] {
+            phone.send_to(&vec![b'x'; length], (HERE, second)).unwrap();
+        }
+        bench.thread.run().unwrap();
+        let received = bench.told.take().into_iter();
+        let received = received.filter(|told| matches!(told, Told::Received(..)));
+        // What is too long is dropped whole, and does not come in cut off.
+        let expected = [1, 172, SOUND_PACKET_BYTES];
+        assert_eq!(
+            received.collect::<Vec<_>>(),
+            expected.map(|length| Told::Received(second, address, length))
+        );
+        for length in expected {
+            let (packet, from) = hear(&phone);
+            assert_eq!((packet.len(), packet[0]), (length, b'!'));
+            assert_eq!(from, (HERE, second + 1).into());
+        }
+        assert_eq!(std::iter::from_fn(|| bench.events.next()).count(), 3);
+        assert!(bench.events.is_over());
+    }
+
+    #[test]
+    fn a_flood_at_one_port_holds_up_neither_another_port_nor_orders_nor_timers() {
+        let bench = bench(4, 101);
+        let (first, second) = (*bench.ports.start(), bench.ports.start() + 2);
+        let (noisy, _) = phone();
+        for _ in 0..100 {
+            noisy.send_to(b"x", (HERE, first)).unwrap();
+        }
+        let (quiet, address) = phone();
+        quiet.send_to(b"x", (HERE, second)).unwrap();
+        bench.thread.run().unwrap();
+        let told = bench.told.take();
+        let place = |entry| told.iter().position(|told| *told == entry).unwrap();
+        // A few rounds, because the last packet may still be on its way when the first is read.
+        let soon = 5 * PACKETS_IN_A_ROW;
+        assert!(place(Told::Received(second, address, 1)) <= soon);
+        assert!(place(Told::Order(1)) <= soon);
+        assert!(place(Told::Due) <= soon);
+        // The poll names a port only once, and still nothing was forgotten.
+        assert_eq!(told.len(), 101 + 2);
+    }
+
+    #[test]
+    fn it_ends_when_the_exchange_has_ended() {
+        let mut bench = bench(2, usize::MAX);
+        let orders = bench.thread.bridge.orders.take();
+        let end = std::thread::spawn(move || drop(orders));
+        bench.thread.run().unwrap();
+        end.join().unwrap();
+        assert!(bench.events.is_over());
+    }
+
+    #[test]
+    fn a_port_that_is_taken_is_named() {
+        let (open, ports) = free_ports(4);
+        let taken = ports.start() + 1;
+        drop(open);
+        let _taken = std::net::UdpSocket::bind((HERE, taken)).unwrap();
+        let error = Ports::open(HERE, ports).err().unwrap().to_string();
+        let expected = format!("UDP port {taken} on 127.0.0.1 cannot be opened: ");
+        assert!(error.starts_with(&expected), "{error}");
+        assert!(error.contains("Another program uses it"), "{error}");
+    }
+}

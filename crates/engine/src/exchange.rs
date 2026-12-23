@@ -137,3 +137,195 @@ impl<R: Rules> ExchangeThread<R> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use types::{Gone, Lane, limits::QUEUE_MESSAGES};
+
+    use super::*;
+    use crate::{
+        queue::queue,
+        test_support::{Diary, leg},
+    };
+
+    /// Keeps what it is told, and lets the thread end after `most` of it.
+    struct StandIn {
+        told: Diary<(Input, Now)>,
+        most: usize,
+        due: Option<Duration>,
+        answers: Vec<Output>,
+        other_ends: Option<(Sender<SignalEvent>, Sender<SoundEvent>)>,
+    }
+
+    impl Rules for StandIn {
+        fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>) {
+            self.told.add((input, now));
+            out.append(&mut self.answers);
+            self.most -= 1;
+            if self.most == 0 {
+                self.other_ends = None;
+            }
+        }
+
+        fn next_due(&self) -> Option<Duration> {
+            self.due
+        }
+    }
+
+    struct Bench {
+        thread: ExchangeThread<StandIn>,
+        network: Receiver<SignalOrder>,
+        sound: Receiver<SoundOrder>,
+    }
+
+    impl Bench {
+        fn new(most: usize, due: Option<Duration>) -> Self {
+            let (bell, rung) = bell();
+            let other_bell = bell.clone();
+            let (signal, signals) = queue(move || bell.ring());
+            let (sounds_in, sounds) = queue(move || other_bell.ring());
+            let (to_network, network) = queue(|| {});
+            let (to_sound, sound) = queue(|| {});
+            let rules = StandIn {
+                told: Diary::default(),
+                most,
+                due,
+                answers: Vec::new(),
+                other_ends: Some((signal, sounds_in)),
+            };
+            let thread = ExchangeThread {
+                rules,
+                clock: Clock::start(),
+                rung,
+                signals,
+                sounds,
+                to_network,
+                to_sound,
+            };
+            Self {
+                thread,
+                network,
+                sound,
+            }
+        }
+
+        fn signal(&self, lane: Lane, n: u64) {
+            let (network, _) = self.thread.rules.other_ends.as_ref().unwrap();
+            network.send(signal(lane, n)).unwrap();
+        }
+
+        fn sound(&self, lane: Lane, n: u64) {
+            let (_, sound) = self.thread.rules.other_ends.as_ref().unwrap();
+            sound.send(sound_event(lane, n)).unwrap();
+        }
+
+        /// Runs the thread to its end and gives what it was told.
+        fn run(self) -> Vec<Input> {
+            let told = self.thread.rules.told.clone();
+            self.thread.run();
+            told.take().into_iter().map(|(input, _)| input).collect()
+        }
+    }
+
+    fn signal(lane: Lane, n: u64) -> SignalEvent {
+        let why = Gone::HungUp;
+        SignalEvent::Gone {
+            leg: leg(lane, n),
+            why,
+        }
+    }
+
+    fn sound_event(lane: Lane, n: u64) -> SoundEvent {
+        SoundEvent::Failed { leg: leg(lane, n) }
+    }
+
+    #[test]
+    fn emergency_calls_come_first_and_the_two_queues_take_turns() {
+        let bench = Bench::new(8, None);
+        for n in 0..3 {
+            bench.signal(Lane::Ordinary, n);
+        }
+        for n in 0..3 {
+            bench.sound(Lane::Ordinary, n);
+        }
+        bench.signal(Lane::Emergency, 7);
+        bench.sound(Lane::Emergency, 7);
+        let expected = [
+            Input::Signal(signal(Lane::Emergency, 7)),
+            Input::Sound(sound_event(Lane::Emergency, 7)),
+            Input::Signal(signal(Lane::Ordinary, 0)),
+            Input::Sound(sound_event(Lane::Ordinary, 0)),
+            Input::Signal(signal(Lane::Ordinary, 1)),
+            Input::Sound(sound_event(Lane::Ordinary, 1)),
+            Input::Signal(signal(Lane::Ordinary, 2)),
+            Input::Sound(sound_event(Lane::Ordinary, 2)),
+        ];
+        assert_eq!(bench.run(), expected);
+    }
+
+    #[test]
+    fn a_timer_that_stays_due_does_not_hold_up_messages() {
+        let bench = Bench::new(6, Some(Duration::ZERO));
+        for n in 0..3 {
+            bench.signal(Lane::Ordinary, n);
+        }
+        let expected = (0..3).flat_map(|n| [Input::Due, Input::Signal(signal(Lane::Ordinary, n))]);
+        assert_eq!(bench.run(), expected.collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_timer_runs_when_it_is_due_and_not_before() {
+        let due = Duration::from_millis(40);
+        let bench = Bench::new(1, Some(due));
+        let told = bench.thread.rules.told.clone();
+        bench.thread.run();
+        let told = told.take();
+        let (input, now) = &told[0];
+        assert_eq!((told.len(), input), (1, &Input::Due));
+        assert!(now.since_start >= due);
+    }
+
+    #[test]
+    fn it_ends_when_either_of_the_others_has_ended() {
+        for network_ends in [true, false] {
+            let mut bench = Bench::new(usize::MAX, None);
+            let (network, sound) = bench.thread.rules.other_ends.take().unwrap();
+            let still_there: Box<dyn std::any::Any> = if network_ends {
+                drop(network);
+                Box::new(sound)
+            } else {
+                drop(sound);
+                Box::new(network)
+            };
+            assert_eq!(bench.run(), []);
+            drop(still_there);
+        }
+    }
+
+    #[test]
+    fn orders_reach_the_right_thread_and_what_does_not_fit_stops_nothing() {
+        let mut bench = Bench::new(2, None);
+        let close = SoundOrder::Close {
+            leg: leg(Lane::Ordinary, 1),
+        };
+        let end = SignalOrder::End {
+            leg: leg(Lane::Ordinary, 1),
+            why: types::Cause::HungUp,
+        };
+        let too_many = vec![Output::Sound(close.clone()); QUEUE_MESSAGES + 1];
+        bench.thread.rules.answers = too_many;
+        bench.thread.rules.answers.push(Output::Signal(end.clone()));
+        bench.signal(Lane::Ordinary, 1);
+        bench.signal(Lane::Ordinary, 2);
+        let (network, sound) = (bench.network, bench.sound);
+        bench.thread.run();
+        assert_eq!(network.next(), Some(end));
+        assert_eq!(network.next(), None);
+        let closed = std::iter::from_fn(|| sound.next());
+        assert_eq!(
+            closed.filter(|order| *order == close).count(),
+            QUEUE_MESSAGES
+        );
+        assert!(network.is_over() && sound.is_over());
+    }
+}
