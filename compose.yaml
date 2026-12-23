@@ -4,6 +4,8 @@
 #
 # RUSTERISK_API_PORT  Port for the API on this machine. Default 8080.
 # RUSTERISK_WS_URL    WebSocket address the mobile app is told to use.
+#
+# See "Running on a real network" in that file for the rest.
 name: rusterisk
 
 x-hardening: &hardening
@@ -11,6 +13,8 @@ x-hardening: &hardening
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
+  # A core dump would hold passwords and call audio.
+  ulimits: { core: 0 }
   # Anyone who can reach the SIP port can add to the log, so limit its size.
   logging:
     driver: json-file
@@ -21,6 +25,8 @@ services:
     <<: *hardening
     build: ./server
     user: "10001:10000"
+    mem_limit: 512m
+    pids_limit: 1024
     environment:
       RUSTERISK_WS_URL: ${RUSTERISK_WS_URL:-}
     networks: [web, control]
@@ -46,6 +52,17 @@ services:
     <<: *hardening
     build: ./asterisk
     user: "10002:10000"
+    # Measured without audio: 920 call legs used 270 MB and 970 threads, and 2000
+    # connected mobile phones used 200 MB and 2040 threads.
+    mem_limit: 1g
+    pids_limit: 4096
+    environment:
+      RUSTERISK_EXTERNAL_ADDRESS: ${RUSTERISK_EXTERNAL_ADDRESS:-}
+      RUSTERISK_LOCAL_NETS: ${RUSTERISK_LOCAL_NETS:-}
+      RUSTERISK_TIMEZONE: ${RUSTERISK_TIMEZONE:-UTC}
+      AMI_BIND: ${AMI_BIND:-}
+      WS_BIND: ${WS_BIND:-}
+      WS_PERMIT: ${WS_PERMIT:-}
     networks:
       phones:
       control:
@@ -60,8 +77,7 @@ services:
       - /tmp:mode=1777,size=16m,noexec,nosuid,nodev
     # On stop, Asterisk hangs up every call and waits up to 15 seconds for them.
     stop_grace_period: 30s
-    ulimits:
-      nofile: 8192
+    ulimits: { core: 0, nofile: 16384 }
     healthcheck:
       test: ["CMD-SHELL", "asterisk -rx 'pjsip show transports' | grep -q transport-udp"]
       interval: 30s
