@@ -1,0 +1,79 @@
+# Development setup. See docs/ARCHITECTURE.md for how the parts fit together.
+#
+#   docker compose up --build
+#
+# RUSTERISK_API_PORT  Port for the API on this machine. Default 8080.
+# RUSTERISK_WS_URL    WebSocket address the mobile app is told to use.
+name: rusterisk
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  server:
+    <<: *hardening
+    build: ./server
+    user: "10001:10000"
+    environment:
+      RUSTERISK_WS_URL: ${RUSTERISK_WS_URL:-}
+    networks: [web, control]
+    ports:
+      - "127.0.0.1:${RUSTERISK_API_PORT:-8080}:8080"
+    volumes:
+      - server-data:/data
+      - generated:/generated
+    tmpfs:
+      - /tmp:mode=1777,size=16m,noexec,nosuid,nodev
+    healthcheck:
+      test: ["CMD", "rusterisk-server", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 1s
+
+  # No ports are published: SIP must not be open to the network by accident.
+  # It does not depend on "server". It waits only for the generated files, and
+  # after that calls work without the server.
+  asterisk:
+    <<: *hardening
+    build: ./asterisk
+    user: "10002:10000"
+    networks:
+      phones:
+      control:
+        # AMI listens on the address of this name, and nowhere else.
+        aliases: [asterisk-control]
+    volumes:
+      - generated:/etc/asterisk/generated:ro
+      - asterisk-lib:/var/lib/asterisk
+      - asterisk-spool:/var/spool/asterisk
+    tmpfs:
+      - /run/asterisk:uid=10002,gid=10000,mode=0750,size=1m,noexec,nosuid,nodev
+      - /tmp:mode=1777,size=16m,noexec,nosuid,nodev
+    # On stop, Asterisk hangs up every call and waits up to 15 seconds for them.
+    stop_grace_period: 30s
+    ulimits:
+      nofile: 8192
+    healthcheck:
+      test: ["CMD-SHELL", "asterisk -rx 'pjsip show transports' | grep -q transport-udp"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 1s
+
+networks:
+  web:
+  phones:
+  control:
+    internal: true
+
+volumes:
+  server-data:
+  generated:
+  asterisk-lib:
+  asterisk-spool:
