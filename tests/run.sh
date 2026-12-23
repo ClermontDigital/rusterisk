@@ -29,7 +29,8 @@ fi
 # A developer's .env and settings must not leak into the test setup.
 unset COMPOSE_FILE COMPOSE_PROFILES COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES \
   RUSTERISK_API_PORT RUSTERISK_WS_URL RUSTERISK_EXTERNAL_ADDRESS \
-  RUSTERISK_LOCAL_NETS RUSTERISK_TIMEZONE AMI_BIND WS_BIND WS_PERMIT
+  RUSTERISK_LOCAL_NETS RUSTERISK_TIMEZONE RUSTERISK_TRUSTED_PROXIES \
+  RUSTERISK_START_EMPTY AMI_BIND WS_BIND WS_PERMIT
 compose() {
   docker compose --project-name "$project" --project-directory "$root" \
     --env-file /dev/null --file "$root/compose.yaml" \
