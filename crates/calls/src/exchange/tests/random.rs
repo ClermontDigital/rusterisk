@@ -138,6 +138,8 @@ struct Ledger {
     is_joined: bool,
     /// For a caller: why phones have stopped ringing.
     reasons: Vec<Cause>,
+    /// For a caller: when the time is up.
+    until: Duration,
 }
 
 /// A leg as sip has it.
@@ -162,6 +164,7 @@ struct Town {
     sound: BTreeSet<LegId>,
     last_leg: u64,
     offers: u32,
+    has_stopped: bool,
     /// Emergency legs first, because they have queues of their own.
     from_sip: [VecDeque<SignalEvent>; 2],
     from_sound: VecDeque<SoundEvent>,
@@ -187,6 +190,7 @@ impl Town {
             sound: BTreeSet::new(),
             last_leg: 0,
             offers: 0,
+            has_stopped: false,
             from_sip: Default::default(),
             from_sound: VecDeque::new(),
             to_sip: Default::default(),
@@ -362,6 +366,12 @@ impl Town {
         true
     }
 
+    fn stop(&mut self) {
+        self.has_stopped = true;
+        self.step(Input::Stop);
+        assert!(self.bench.is_empty());
+    }
+
     fn sip_does(&mut self, order: SignalOrder) {
         match order {
             SignalOrder::Call { leg, .. } => {
@@ -436,7 +446,8 @@ impl Town {
     /// Writes down an event, unless its leg is dead, and says what it has to lead to.
     fn record(&mut self, input: &Input) -> Must {
         match input {
-            Input::Due => Must::Due,
+            Input::Due => self.expected_of_due(),
+            Input::Stop => Must::FinishAll,
             Input::Signal(SignalEvent::Called {
                 leg,
                 from,
@@ -449,7 +460,12 @@ impl Town {
                     ..Ledger::default()
                 };
                 assert!(self.ledger.insert(*leg, new).is_none());
-                self.expected_of(from, dialled, sdp.is_some())
+                let must = self.expected_of(from, dialled, sdp.is_some());
+                if let Must::Ring { .. } = must {
+                    let until = self.bench.now + Settings::default().ring;
+                    self.ledger.get_mut(leg).unwrap().until = until;
+                }
+                must
             }
             Input::Signal(SignalEvent::Rings { leg, early }) if self.is_ringing(*leg) => {
                 let leg = self.ledger.get_mut(leg).unwrap();
@@ -459,12 +475,14 @@ impl Town {
             }
             Input::Signal(SignalEvent::Answered { leg, sdp }) if self.is_ringing(*leg) => {
                 let known = self.ledger.get_mut(leg).unwrap();
-                let sdp = sdp.clone().or(known.early.take());
-                known.is_answered = sdp.is_some();
-                match sdp {
-                    Some(sdp) => Must::Take { leg: *leg, sdp },
-                    None => self.lost(*leg, Cause::NoCodec),
-                }
+                let Some(sdp) = sdp.clone().or(known.early.take()) else {
+                    return self.lost(*leg, Cause::NoCodec);
+                };
+                known.is_answered = true;
+                let caller = known.caller.unwrap();
+                let until = self.bench.now + limits::LONGEST_CALL;
+                self.ledger.get_mut(&caller).unwrap().until = until;
+                Must::Take { leg: *leg, sdp }
             }
             Input::Signal(SignalEvent::Refused { leg, why, .. }) if self.is_alive(*leg) => {
                 self.ledger.get_mut(leg).unwrap().in_signalling = false;
@@ -497,7 +515,7 @@ impl Town {
             Input::Signal(SignalEvent::Offered { leg, .. } | SignalEvent::Transfer { leg, .. })
                 if self.is_alive(*leg) =>
             {
-                Must::GoOn
+                Must::Reply
             }
             _ => Must::Nothing,
         }
@@ -506,6 +524,9 @@ impl Town {
     fn expected_of(&self, from: &Caller, dialled: &Dialled, offers: bool) -> Must {
         if EMERGENCY_NUMBERS.contains(&dialled.as_str()) {
             return Must::Emergency;
+        }
+        if self.has_stopped {
+            return Must::Refuse(Cause::Full);
         }
         let mut devices = self.site.extensions.iter().flat_map(|e| &e.devices);
         let Caller::Device(id) = from else {
@@ -528,6 +549,26 @@ impl Town {
             0 => Must::Refuse(Cause::Offline),
             count => Must::Ring { count },
         }
+    }
+
+    fn expected_of_due(&self) -> Must {
+        let is_due = |leg: &LegId| self.ledger[leg].until <= self.bench.now;
+        let (answered, unanswered): (Vec<_>, Vec<_>) =
+            self.callers().filter(is_due).partition(|caller| {
+                let mut phones = self.phones_of(*caller);
+                phones.any(|phone| self.ledger[&phone].is_answered)
+            });
+        Must::Due {
+            unanswered: unanswered.len(),
+            too_long: answered.len(),
+        }
+    }
+
+    /// Those that wait or talk.
+    fn callers(&self) -> impl Iterator<Item = LegId> {
+        let is_caller = |leg: &Ledger| leg.in_sound && leg.caller.is_none();
+        let legs = self.ledger.iter().filter(move |(_, leg)| is_caller(leg));
+        legs.map(|(id, _)| *id)
     }
 
     fn lost(&mut self, leg: LegId, why: Cause) -> Must {
@@ -676,6 +717,15 @@ impl Town {
         match must {
             Must::Nothing => assert!(out.is_empty(), "{context}"),
             Must::GoOn => assert!(whys.is_empty(), "{context}"),
+            Must::Reply => assert!(
+                matches!(
+                    out,
+                    [Output::Signal(
+                        SignalOrder::Reject { .. } | SignalOrder::TransferResult { .. }
+                    )]
+                ),
+                "{context}"
+            ),
             Must::Emergency => {
                 let [
                     Output::Signal(SignalOrder::End { why, .. }),
@@ -715,9 +765,17 @@ impl Town {
                 assert_eq!(out.last(), Some(&close(*leg)), "{context}");
                 assert!(out.len() <= 2, "{context}");
             }
-            Must::Due => {
-                let is_right = |why| matches!(why, Cause::NoAnswer | Cause::TooLong);
-                assert!(whys.into_iter().all(is_right), "{context}");
+            Must::FinishAll => {
+                assert!(whys.iter().all(|why| *why == Cause::HungUp), "{context}");
+            }
+            Must::Due {
+                unanswered,
+                too_long,
+            } => {
+                let count = |why| whys.iter().filter(|known| **known == why).count();
+                assert_eq!(count(Cause::NoAnswer), *unanswered, "{context}");
+                assert_eq!(count(Cause::TooLong), *too_long, "{context}");
+                assert_eq!(whys.len(), unanswered + too_long, "{context}");
             }
         }
     }
@@ -747,6 +805,8 @@ impl Town {
 
         let expected: BTreeSet<_> = calls.iter().map(|(n, call)| (call.until, *n)).collect();
         assert_eq!(*timers, expected);
+        let first = self.callers().map(|caller| self.ledger[&caller].until);
+        assert_eq!(self.bench.exchange.next_due(), first.min());
         assert!(self.journal.iter().eq(calls.keys()));
 
         for (id, leg) in &self.ledger {
@@ -786,6 +846,8 @@ impl Town {
 enum Must {
     Nothing,
     GoOn,
+    /// The phone hears that it cannot have that.
+    Reply,
     Emergency,
     Refuse(Cause),
     Ring {
@@ -803,7 +865,32 @@ enum Must {
     /// This phone stops, and the others go on.
     Drop(LegId),
     Finish(Cause),
-    Due,
+    FinishAll,
+    /// So many calls end for each of the two reasons.
+    Due {
+        unanswered: usize,
+        too_long: usize,
+    },
+}
+
+/// How a day ends. Nothing may be left after any of them.
+#[derive(Debug, Clone)]
+enum Evening {
+    EveryoneHangsUp,
+    /// And nobody does anything any more.
+    TimePasses,
+    /// The program is told to stop after so many of the actions. The rest goes on around it.
+    Stop {
+        after: Index,
+    },
+}
+
+fn evening() -> impl Strategy<Value = Evening> {
+    prop_oneof![
+        Just(Evening::EveryoneHangsUp),
+        Just(Evening::TimePasses),
+        any::<Index>().prop_map(|after| Evening::Stop { after }),
+    ]
 }
 
 proptest! {
@@ -813,32 +900,37 @@ proptest! {
     #[test]
     fn any_order_of_events(
         actions in prop::collection::vec(action(), 1..150),
-        everyone_hangs_up in any::<bool>(),
+        evening in evening(),
     ) {
         let mut town = Town::new();
-        for action in actions {
+        let stop = match &evening {
+            Evening::Stop { after } => Some(after.index(actions.len())),
+            _ => None,
+        };
+        for (n, action) in actions.into_iter().enumerate() {
+            if stop == Some(n) {
+                town.stop();
+            }
             town.act(action);
         }
-        if everyone_hangs_up {
+        town.settle();
+        match evening {
             // Also those who hear only now that they have been called.
-            loop {
+            Evening::EveryoneHangsUp => while !town.sip.is_empty() {
                 let legs: Vec<_> = town.sip.keys().copied().collect();
                 for leg in legs {
                     town.touch(leg, Does::End(Gone::HungUp));
                 }
                 town.settle();
-                if town.sip.is_empty() {
-                    break;
+            },
+            Evening::TimePasses => {
+                for longest in [Settings::default().ring, limits::LONGEST_CALL] {
+                    town.bench.now += longest;
+                    town.due();
+                    town.settle();
                 }
             }
-        } else {
-            // Nobody does anything any more.
-            town.settle();
-            for longest in [Settings::default().ring, limits::LONGEST_CALL] {
-                town.bench.now += longest;
-                town.due();
-                town.settle();
-            }
+            Evening::Stop { .. } => {}
         }
         town.check_empty();
     }
