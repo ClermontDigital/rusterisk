@@ -9,14 +9,14 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-export CALLTEST_RUN=$$
-project="fast-test-$CALLTEST_RUN"
+export RUSTERISK_TEST_RUN=$$
+project="rusterisk-test-$RUSTERISK_TEST_RUN"
 output="$root/tests/output/$project"
 
 say() { printf '\n== %s (%ss)\n' "$1" "$SECONDS"; }
 
 if [ "${1:-}" = "--selftest" ]; then
-  image="fast-test-calltest:$CALLTEST_RUN"
+  image="rusterisk-test-calltest:$RUSTERISK_TEST_RUN"
   trap 'docker rm -f "$project-selftest" >/dev/null 2>&1 || true
         docker image rm "$image" >/dev/null 2>&1 || true' EXIT
   docker build --quiet --tag "$image" "$root/tests" >/dev/null
@@ -33,7 +33,7 @@ compose() {
     --env-file /dev/null --file "$root/compose.yaml" \
     --file "$root/tests/compose.test.yaml" "$@"
 }
-phase() { compose exec -T -e ASTERISK_ADDRESSES="$addresses" calltest \
+phase() { compose exec -T -e RUSTERISK_TEST_ADDRESSES="$addresses" calltest \
             python3 -m calltest.suite "$1"; }
 
 save_logs() {
@@ -55,7 +55,7 @@ finish() {
   say "Removing the test setup"
   compose down --volumes --timeout 3 >/dev/null 2>&1 || true
   for name in server asterisk calltest; do
-    docker image rm "fast-test-$name:$CALLTEST_RUN" >/dev/null 2>&1 || true
+    docker image rm "rusterisk-test-$name:$RUSTERISK_TEST_RUN" >/dev/null 2>&1 || true
   done
   if [ "$status" -eq 0 ]; then
     echo "PASSED in ${SECONDS}s"
@@ -68,9 +68,12 @@ trap finish EXIT
 trap 'exit 130' INT TERM
 
 say "Building images"
-compose build --quiet
+# One at a time: compiling the server and Asterisk together needs a lot of memory.
+for name in calltest asterisk server; do
+  compose build --quiet "$name"
+done
 compose config --format json |
-  docker run --rm --interactive --name "$project-guard" "fast-test-calltest:$CALLTEST_RUN" \
+  docker run --rm --interactive --name "$project-guard" "rusterisk-test-calltest:$RUSTERISK_TEST_RUN" \
     python3 -m calltest.guard "$project"
 
 say "Starting"

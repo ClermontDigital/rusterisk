@@ -17,7 +17,7 @@ def problems(config, project):
             yield f"service {name} publishes a port on the host: {service['ports']}"
         if service.get("network_mode"):
             yield f"service {name} uses network mode {service['network_mode']}"
-        if not service.get("image", "").startswith("fast-test-"):
+        if not service.get("image", "").startswith("rusterisk-test-"):
             yield f"service {name} does not use a test image name"
         for mount in service.get("volumes", []):
             if mount["type"] == "bind":

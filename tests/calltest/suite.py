@@ -130,6 +130,7 @@ class Online:
     def create(self, number, name):
         made = self.api("POST", "/api/v1/extensions", {"number": number, "name": name}, 201)
         check(made.get("applied") is True, f"extension {number} was saved but not applied")
+        check(made["device"]["realm"] == "rusterisk", f"realm is {made['device']['realm']}")
         self.devices[number] = made["device"]
 
     def run(self):
@@ -292,7 +293,7 @@ class Online:
     def ami_unreachable(self):
         here = asterisk()
         # Docker prints words such as "invalid IP" where there is no address.
-        addresses = [a for a in os.environ["ASTERISK_ADDRESSES"].split() if is_address(a)]
+        addresses = [a for a in os.environ["RUSTERISK_TEST_ADDRESSES"].split() if is_address(a)]
         check(here in addresses, f"asterisk is {here}, but Docker reports {addresses}")
         # Without these two, a stopped Asterisk or a dead AMI would pass.
         check(connects(here, 8088), f"{here}:8088 should be open to phones")

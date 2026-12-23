@@ -3,19 +3,20 @@
 # Paths are relative to the repository root.
 services:
   server:
-    image: fast-test-server:${CALLTEST_RUN}
+    image: rusterisk-test-server:${RUSTERISK_TEST_RUN}
     # The tests reach the API over the web network, so nothing is published and
     # a developer's own copy can keep its port.
     ports: !reset []
 
   asterisk:
-    image: fast-test-asterisk:${CALLTEST_RUN}
+    image: rusterisk-test-asterisk:${RUSTERISK_TEST_RUN}
 
   # Two or more softphones, standing where desk phones would.
   calltest:
     build: ./tests
-    image: fast-test-calltest:${CALLTEST_RUN}
+    image: rusterisk-test-calltest:${RUSTERISK_TEST_RUN}
     init: true
+    mem_limit: 512m
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
