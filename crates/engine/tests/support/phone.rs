@@ -9,9 +9,9 @@ use super::{HERE, LONG};
 const SDP_TYPE: &str = "Content-Type: application/sdp\r\n";
 
 pub struct Phone {
-    pub number: &'static str,
-    pub id: &'static str,
-    pub password: &'static str,
+    pub number: String,
+    id: String,
+    password: String,
     sip: UdpSocket,
     pub sound: UdpSocket,
     engine: SocketAddr,
@@ -93,22 +93,26 @@ fn md5(text: &str) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The phone with this number has this ID, and this password.
+pub fn id_of(number: &str) -> String {
+    format!("d{number:0>16}")
+}
+
+pub fn password_of(number: &str) -> String {
+    format!("example-{number}")
+}
+
 impl Phone {
-    pub fn new(
-        number: &'static str,
-        id: &'static str,
-        password: &'static str,
-        engine: SocketAddr,
-    ) -> Self {
+    pub fn new(number: &str, engine: SocketAddr) -> Self {
         let open = || {
             let socket = UdpSocket::bind((HERE, 0)).unwrap();
             socket.set_read_timeout(Some(LONG)).unwrap();
             socket
         };
         Self {
-            number,
-            id,
-            password,
+            number: number.into(),
+            id: id_of(number),
+            password: password_of(number),
             sip: open(),
             sound: open(),
             engine,
@@ -150,7 +154,7 @@ impl Phone {
                 return message;
             }
             let instead = &message.start;
-            let number = self.number;
+            let number = &self.number;
             assert!(
                 instead.starts_with("SIP/2.0 100"),
                 "{number}: not {start}, but {instead}"
@@ -177,7 +181,7 @@ impl Phone {
             target,
             sequence,
         } = dialog;
-        let (id, address, length) = (self.id, self.address(), body.len());
+        let (id, address, length) = (&self.id, self.address(), body.len());
         self.send(&format!(
             "{method} {target} SIP/2.0\r\n\
              Via: SIP/2.0/UDP {address};branch=z9hG4bK{branch};rport\r\n\
@@ -195,7 +199,7 @@ impl Phone {
     pub fn answer(&self, request: &Message, status: &str, to: &str, body: &str) {
         let vias = request.all("via").map(|via| format!("Via: {via}\r\n"));
         let vias: String = vias.collect();
-        let (id, address, length) = (self.id, self.address(), body.len());
+        let (id, address, length) = (&self.id, self.address(), body.len());
         let [from, call, sequence] = ["from", "call-id", "cseq"].map(|name| request.header(name));
         let kind = if body.is_empty() { "" } else { SDP_TYPE };
         self.send(&format!(
@@ -206,7 +210,7 @@ impl Phone {
     }
 
     fn proof(&self, challenge: &str, method: &str, target: &str) -> String {
-        let (id, realm, nonce) = (self.id, part(challenge, "realm"), part(challenge, "nonce"));
+        let (id, realm, nonce) = (&self.id, part(challenge, "realm"), part(challenge, "nonce"));
         let who = md5(&format!("{id}:{realm}:{}", self.password));
         let what = md5(&format!("{method}:{target}"));
         let response = md5(&format!("{who}:{nonce}:00000001:abcdef:auth:{what}"));
@@ -229,7 +233,8 @@ impl Phone {
     }
 
     pub fn sign_in(&mut self) {
-        let mut dialog = self.dialog(self.id, format!("sip:{}", self.engine));
+        let own = self.id.clone();
+        let mut dialog = self.dialog(&own, format!("sip:{}", self.engine));
         let expires = "Expires: 300\r\n";
         let branch = self.new_word();
         self.request("REGISTER", &dialog, &branch, expires, "");
