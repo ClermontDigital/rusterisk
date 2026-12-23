@@ -142,7 +142,7 @@ The numbers are 000, 0000 (for people used to dialling 0 for a line), 106, 110, 
 
 1. They are matched before everything else, and are exempt from every limit, schedule, block and cut-off. That includes limits outside the dialplan: total calls, audio ports, silence timeouts and overload protection must all leave room for one.
 2. Any call time limit is cleared when a call reaches emergency routing, including by transfer.
-3. Every attempt leaves a lasting record, connected or not: a call record on the `asterisk-spool` volume, and an AMI `UserEvent` named `EmergencyCall` with `Number`, `Endpoint` and `Result` (`no-trunk` until there are trunks). The server's AMI user cannot read events yet.
+3. Every attempt leaves a lasting record, connected or not: a call record on the `asterisk-spool` volume with `emergency-` and the number in its account field, and an AMI `UserEvent` named `EmergencyCall` with `Number`, `Endpoint` and `Result` (`no-trunk` until there are trunks). The server's AMI user cannot read events yet.
 4. If no trunk can take the call, the phone gets 503 at once, so that it can try another way. No recording may suggest that the caller misdialled.
 5. With trunks: the call shows a real outside number that belongs to the site, never an internal extension. If the first trunk fails, the next is tried. A callback to that number rings through, whatever the schedule.
 6. The mobile app hands emergency numbers to the phone's own dialler, which knows where the caller is.
@@ -171,11 +171,11 @@ Production is a Linux host. Asterisk uses the host's network, because publishing
 | Setting | Meaning |
 |---|---|
 | `RUSTERISK_EXTERNAL_ADDRESS` | Public address or name of the site. Empty on a network without NAT |
-| `RUSTERISK_LOCAL_NETS` | Networks that reach Asterisk directly, separated by commas |
+| `RUSTERISK_LOCAL_NETS` | Networks that reach Asterisk directly, separated by commas. By default, the network that Asterisk is on |
 | `RUSTERISK_TIMEZONE` | Site time zone, such as `Australia/Brisbane`. Used for schedules, voicemail times and call records |
-| `AMI_BIND` | Address for AMI with host networking. A public address is refused |
+| `AMI_BIND` | Address for AMI with host networking: the host's own address on the Docker bridge that the server is on. Only that bridge may connect. A public address is refused |
 | `WS_BIND` | Address for port 8088 with host networking. A public address is refused |
-| `WS_PERMIT` | Networks that may use port 8088, separated by commas. By default, the network that `WS_BIND` is on |
+| `WS_PERMIT` | Networks that may use port 8088, separated by commas. By default, only `127.0.0.1` with host networking, and otherwise the network that phones are on |
 
 **A side service never stops the phones.** If the address for AMI or for port 8088 is missing or wrong, Asterisk logs an error, keeps that service on `127.0.0.1`, and carries on taking calls. A public address is still refused in the same way. With host networking, these are addresses on Docker bridges, so production pins the subnets, and `WS_PERMIT` must name the proxy. Without it, only `127.0.0.1` is permitted.
 
