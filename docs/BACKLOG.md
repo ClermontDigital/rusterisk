@@ -19,13 +19,18 @@ Rusterisk is not ready for production. A test site also needs these:
 
 ## Phone engine
 
-- Accept `AMI_BIND` only on loopback or a Docker bridge. On a machine with no
-  default route, the office address is accepted today.
 - Refuse public networks in `WS_PERMIT`.
 - Raise an alert when AMI or port 8088 falls back to 127.0.0.1, and when disk
   space is low.
-- Keep the first emergency attempts when many follow. Repeated attempts can push
-  old ones out of `Emergency.csv`.
+- Keep emergency attempts for longer. Many attempts can push old ones out of
+  `Emergency.csv`, and only one old file is kept. A full disk, or a stop in the
+  middle of a rotation, leaves them in `Master.csv.1` to `.9` only.
+- Without a route to the internet in the first 14 seconds, phones outside the site
+  have no audio until Asterisk restarts. Try again later instead.
+- If `asterisk-control` does not resolve at startup, AMI and mobile phones stay
+  down until a restart. Try again later instead.
+- Raise an alert when Asterisk hangs, or when call records cannot be saved.
+- Test the limit on call legs, and transfers by a removed phone.
 - Make the dialplan check follow `Goto` and `Gosub`, before trunks are added.
 - Clear Referred-By in `[emergency-call]` when trunks are added.
 - Decide which outside-line prefixes also reach emergency numbers, such as 9-911,
