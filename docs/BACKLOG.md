@@ -1,0 +1,71 @@
+# Backlog
+
+What is left for later. A fault that could stop calls, block an emergency call or let someone in is fixed before the code is merged, and is not kept here.
+
+## Before running in an office
+
+Rusterisk is not ready for production. An office also needs these:
+
+- **Another phone for emergencies,** until a line to the outside has been proven with each model of phone.
+- **A test with real phones:** at least three makes of desk phone, a cordless system, an adapter for old phones, and two providers.
+- **A week under load** with 200 legs, and a day of fuzzing for each parser.
+
+## Call engine
+
+- Raise an alert when disk space is low, when journal entries are dropped, and when no line can reach 000.
+- Decide which prefixes for an outside line also reach emergency numbers, such as 9-911. The engine, the server and the app must agree.
+- Add a setting for the country of the site. In some countries, numbers such as 100 to 104 are emergency numbers, and the app hands those to the mobile's own dialler. The server should refuse them as extensions there.
+- Session timers, if a provider needs them.
+- `UPDATE` and reliable early replies (`100rel`), if a provider needs them.
+- SIP over TCP and TLS, and encrypted desk phones.
+- IPv6 for calls.
+- A way for sound of the app through networks that block UDP. Today such a phone cannot talk.
+- Hand open sockets to a new engine, so that an update does not end calls between desk phones.
+- A buffer for uneven sound from mobile networks, if desk phones cannot cope with it by themselves.
+- Lamps that show who is on the phone, and picking up a colleague's call.
+- Ringing in turn, parking, queues, conferences and fax.
+- Calls to overseas, with limits that hold against fraud.
+
+## Production setup
+
+- Rebuild the images on a schedule, and watch for security advisories of nginx and the base images.
+- Sign the list of image digests of each release, and check it before an update.
+- Put a file with the licences of all crates into the images before they are published. Generate it from `Cargo.lock` in the build. Several licences ask for their text to go with the program.
+
+## Waking mobile phones
+
+- Run a relay for pushes, so that several sites can share one app without sharing its keys. Until then, each publisher needs its own build of the app.
+- Test with real pushes, real phones, mobile networks and the TLS proxy.
+- Let one caller use only a part of the 10 pushes a minute that a phone can get. Someone who redials all the time can use them up, and other calls then do not wake that phone.
+- Take missed calls in the app from call records.
+
+## Voicemail
+
+- Tell the app of a new message with a push. Apple allows the pushes that wake a phone only for calls, so this needs a second token.
+- Say date, time and number of a message on `*97`.
+- Greetings for a holiday that end by themselves.
+- Offer other voices and languages for the prompts.
+- Rescue what was recorded when the machine stops in the middle of a message.
+
+## Server
+
+- Build the commands that `rusterisk` needs: `snapshot`, `check-database` and `check`, and watch the end of the certificate. [ARCHITECTURE.md](ARCHITECTURE.md) says what each must do.
+- Never edit a migration once a site has run it. Add a new one.
+- Start with a database in which a single row belongs to nothing any more, such as a recovery code without its account. Today the server stops and says to restore a backup, and `reset-account` stops as well. Calls go on meanwhile.
+- Let the API list and delete an extension whose stored number is not valid.
+- Warn when requests come through a proxy that is not in `RUSTERISK_TRUSTED_PROXIES`, because all phones then share one limit. The log says so today only when the proxy has all the connections that one address can have.
+- Document that pairing codes expire by the wall clock.
+- Copy the audit record to a second place. Record changes of push target.
+- Move to an SQLite library without RUSTSEC-2026-0459 before the first release, and remove it from `deny.toml`. This needs Rust 1.94 or newer.
+- Update `webpki-roots` with every release. It is the list of authorities that the server trusts for Apple and Google, and is part of the program. With an old list, pushes stop when one of them changes its authority.
+
+## Web pages and accounts
+
+- Say how many recovery codes someone has left, and warn when few are. The API does not tell yet.
+- Show accounts that are damaged, and let someone remove them. Today only the log tells of them while another account works.
+- Mark accounts that were reset and wait to be set up again. The API lists them like any other.
+- Show the address that desk phones have to use, beside their username and password.
+- Let scripts use the API once there is an account, with tokens that belong to an account, can be limited, and can be taken back.
+- Add accounts that can look but not change anything.
+- Test the pages in Firefox and Safari on every change, and with a screen reader before the first release.
+- Translate the pages.

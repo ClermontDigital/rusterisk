@@ -134,6 +134,10 @@ pub const DROPPED_SENDERS_TOLD: usize = 10;
 pub const JOURNAL_ENTRIES: usize = 10_000;
 pub const MEMORY_BYTES: usize = 512 * MB;
 
+/// Between two threads, one queue for each lane. Every phone can sign in at once after a power cut.
+pub const QUEUE_MESSAGES: usize = 2048;
+pub const EMERGENCY_QUEUE_MESSAGES: usize = 512;
+
 pub const PHONE_PORT: u16 = 5060;
 /// Each trunk has a port of its own, from here up.
 pub const FIRST_TRUNK_PORT: u16 = 5062;
