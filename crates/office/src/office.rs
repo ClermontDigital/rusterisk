@@ -289,22 +289,23 @@ impl Office {
         while self.step(end) {}
     }
 
-    /// Lets time pass until it is so, and returns how much. Fails if it takes longer than `limit`.
+    /// Lets time pass until it is so. If that takes longer than `limit`, the test fails, except in
+    /// a storm: that can take every copy of a message. Then this returns `false`.
     pub fn wait(
         &mut self,
         what: impl Display,
         limit: Duration,
         is_so: impl Fn(&Self) -> bool,
-    ) -> Duration {
-        let start = self.now;
+    ) -> bool {
+        let end = self.now + limit;
         while !is_so(self) {
-            assert!(
-                self.step(start + limit),
-                "waited {limit:?} for {what}, until {:?}",
-                self.now
-            );
+            if !self.step(end) {
+                let is_storm = self.network.weather() == Weather::Storm;
+                assert!(is_storm, "waited {limit:?} for {what}, until {:?}", self.now);
+                return false;
+            }
         }
-        self.now - start
+        true
     }
 
     /// Everyone has hung up. Fails if something is left of a call, or if anyone complains.
