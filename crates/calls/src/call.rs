@@ -320,7 +320,8 @@ impl Call {
         }
     }
 
-    fn finish(mut self, why: Cause, office: &mut Office) -> Option<Self> {
+    /// Ends every leg.
+    pub fn finish(mut self, why: Cause, office: &mut Office) -> Option<Self> {
         self.caller.end(why, office);
         for phone in self.ringing.drain(..) {
             phone.leg.end(why, office);
