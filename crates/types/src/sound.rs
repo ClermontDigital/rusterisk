@@ -1,0 +1,133 @@
+//! What `crates/sound` and `crates/calls` say to each other.
+
+use std::{net::IpAddr, time::Duration};
+
+use crate::{Lane, LegId, Net, OfferId, Sdp};
+
+/// Whose sound it is decides where it may go and where it may come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SoundKind {
+    Desk { signed_in_from: IpAddr },
+    App,
+    Trunk { networks: Vec<Net>, emergency: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SoundOrder {
+    /// With `wait`, nothing is sent before `Start`.
+    Open {
+        leg: LegId,
+        kind: SoundKind,
+        wait: bool,
+    },
+    /// This and `MakeAnswer` give `Ours`. `like` limits it to what that leg can do, so that
+    /// nothing has to be converted.
+    MakeOffer {
+        leg: LegId,
+        id: OfferId,
+        like: Option<LegId>,
+    },
+    MakeAnswer {
+        leg: LegId,
+        id: OfferId,
+        like: Option<LegId>,
+    },
+    TakeOffer {
+        leg: LegId,
+        id: OfferId,
+        sdp: Sdp,
+    },
+    TakeAnswer {
+        leg: LegId,
+        id: OfferId,
+        sdp: Sdp,
+    },
+    Join {
+        a: LegId,
+        b: LegId,
+    },
+    Close {
+        leg: LegId,
+    },
+    /// The round failed. What was agreed before stays.
+    Withdraw {
+        leg: LegId,
+        id: OfferId,
+    },
+    /// All the legs of this lane that the exchange knows.
+    Check {
+        lane: Lane,
+        legs: Vec<LegId>,
+    },
+    Play {
+        leg: LegId,
+        clips: Vec<Clip>,
+        repeat: bool,
+    },
+    Silence {
+        leg: LegId,
+    },
+    Apart {
+        leg: LegId,
+    },
+    Start {
+        leg: LegId,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SoundEvent {
+    Ours {
+        leg: LegId,
+        id: OfferId,
+        sdp: Sdp,
+    },
+    Unusable {
+        leg: LegId,
+        id: OfferId,
+        why: Unusable,
+    },
+    Failed {
+        leg: LegId,
+    },
+    /// What the phone does after a round. On hold it does not hear.
+    Direction {
+        leg: LegId,
+        sends: bool,
+        hears: bool,
+    },
+    FirstSound {
+        leg: LegId,
+    },
+    Quiet {
+        leg: LegId,
+        since: Duration,
+    },
+    /// A clip can start at once.
+    Ready {
+        leg: LegId,
+    },
+    Played {
+        leg: LegId,
+    },
+    /// The character on the key, such as `b'5'` or `b'#'`.
+    Digit {
+        leg: LegId,
+        digit: u8,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Unusable {
+    NoCommonCodec,
+    NotEncrypted,
+    Malformed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Clip {
+    /// This phone cannot reach emergency services.
+    NoEmergency,
+    Ringing,
+    Hold,
+}
