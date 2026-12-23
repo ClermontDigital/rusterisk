@@ -90,6 +90,8 @@ pub struct Call {
     pub codes: Vec<u16>,
     /// Who is calling, as this phone shows it.
     pub shown: String,
+    /// What each offer got that this phone made during the call. 0 is nothing at all.
+    pub later_offers: Vec<u16>,
     /// What the other side gave as `Reason` when it ended the call.
     pub reason: Option<String>,
     pub changed: Duration,
@@ -153,7 +155,7 @@ pub enum Port {
 
 pub struct Phone {
     pub user: String,
-    password: String,
+    pub password: String,
     who: u16,
     /// Where its packets come from.
     pub address: SocketAddr,
@@ -244,6 +246,7 @@ impl Phone {
             is_outgoing: true,
             state: State::Calling,
             codes: Vec::new(),
+            later_offers: Vec::new(),
             shown: String::new(),
             reason: None,
             changed: now,
@@ -320,6 +323,25 @@ impl Phone {
             (State::Answered, _) => it.must_end = true,
             (State::Talking, _) => self.bye(now, call),
         }
+    }
+
+    /// Asks for something else during the call, such as to be put on hold.
+    pub fn offer_again(&mut self, now: Duration, call: usize) {
+        let Some(mut invite) = self.request_in_call("INVITE", call) else {
+            return;
+        };
+        invite.headers.push(("Contact".into(), format!("<{}>", self.contact())));
+        let body = talk::describe(self.says.ip(), self.sound_port, &self.habits.codecs, 2);
+        invite.body = body.replace("a=sendrecv", "a=sendonly");
+        self.send(now, invite, Some(call));
+    }
+
+    /// The next request of this call, without sending it.
+    pub fn request_in_call(&mut self, method: &str, call: usize) -> Option<Message> {
+        let it = self.calls.get_mut(call)?;
+        it.number += 1;
+        let Call { target, here, there, id, number, .. } = it.clone();
+        Some(self.new_request(method, &target, (&here, &there), &id, number))
     }
 
     // --- What comes from the network ---
@@ -450,6 +472,7 @@ impl Phone {
             return;
         };
         match sent.message.method() {
+            "INVITE" if is_later(&sent.message) => self.later_offer_got(call, 0),
             "INVITE" if !self.has_ended(call) => {
                 self.change(now, call, State::Ended(End::NoReply));
             }
@@ -520,6 +543,7 @@ impl Phone {
             is_outgoing: false,
             state: State::Ringing,
             codes: Vec::new(),
+            later_offers: Vec::new(),
             shown: from.split(";tag=").next().unwrap_or_default().into(),
             reason: None,
             changed: now,
@@ -877,13 +901,9 @@ impl Phone {
     }
 
     fn bye(&mut self, now: Duration, call: usize) {
-        let Some(it) = self.calls.get_mut(call) else {
+        let Some(bye) = self.request_in_call("BYE", call) else {
             return;
         };
-        it.number += 1;
-        let (target, here, there) = (it.target.clone(), it.here.clone(), it.there.clone());
-        let (id, number) = (it.id.clone(), it.number);
-        let bye = self.new_request("BYE", &target, (&here, &there), &id, number);
         self.send(now, bye, Some(call));
         self.change(now, call, State::Ended(End::HungUpHere));
     }
@@ -942,6 +962,9 @@ impl Phone {
         let (call, request) = (sent.call, sent.message.clone());
         match (method, call) {
             ("REGISTER", _) => self.register_replied(now, message, code),
+            ("INVITE", Some(call)) if is_later(&request) => {
+                self.later_offer_replied(now, place, (message, code), call)
+            }
             ("INVITE", Some(call)) => self.invite_replied(now, place, (message, code), call),
             ("CANCEL", Some(call)) => {
                 // The INVITE has to end within this time as well.
@@ -1073,24 +1096,8 @@ impl Phone {
                 self.talk(now, call, &wanted, codec);
             }
             _ => {
-                // The same branch, and `To` as in the refusal (17.1.1.3).
                 let invite = it.invite.clone();
-                let Start::Request { uri, .. } = &invite.start else {
-                    return Err("no request".into());
-                };
-                let number = invite.cseq().map_or(0, |(number, _)| number);
-                let mut ack = Message::request("ACK", uri).with("Max-Forwards", "70");
-                for name in ["Via", "From", "Call-ID"] {
-                    ack = ack.with(name, invite.need(name));
-                }
-                let ack = ack
-                    .with("To", message.need("To"))
-                    .with("CSeq", format!("{number} ACK"))
-                    .write();
-                self.out.push((Port::Sip, office, ack.clone()));
-                if let Some(sent) = self.sent.get_mut(place) {
-                    sent.ack = Some(ack);
-                }
+                self.acknowledge_refusal(place, message);
                 if code == 401 && self.take_challenge(message)? && !must_end {
                     self.dial_again(now, call, invite);
                     return Ok(());
@@ -1104,6 +1111,66 @@ impl Phone {
             }
         }
         Ok(())
+    }
+
+    fn later_offer_replied(
+        &mut self,
+        now: Duration,
+        place: usize,
+        (message, code): (&Message, u16),
+        call: usize,
+    ) -> Result<(), String> {
+        match code {
+            100..200 => {}
+            200..300 => {
+                talk::read(&message.body)?;
+                let number = message.cseq().map_or(0, |(number, _)| number);
+                let ack = self.ack_for(call, number, None);
+                self.out.push((Port::Sip, self.office, ack.clone()));
+                if let Some(sent) = self.sent.get_mut(place) {
+                    sent.ack = Some(ack);
+                }
+                self.later_offer_got(call, code);
+            }
+            _ => {
+                self.acknowledge_refusal(place, message);
+                if code == 401 && self.take_challenge(message)? {
+                    let kept = std::mem::replace(&mut self.habits.keeps_challenge, true);
+                    self.offer_again(now, call);
+                    self.habits.keeps_challenge = kept;
+                } else {
+                    self.later_offer_got(call, code);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn later_offer_got(&mut self, call: usize, code: u16) {
+        if let Some(it) = self.calls.get_mut(call) {
+            it.later_offers.push(code);
+        }
+    }
+
+    /// The same branch, and `To` as in the refusal (17.1.1.3).
+    fn acknowledge_refusal(&mut self, place: usize, message: &Message) {
+        let Some(sent) = self.sent.get_mut(place) else {
+            return;
+        };
+        let Start::Request { uri, .. } = &sent.message.start else {
+            return;
+        };
+        let number = sent.message.cseq().map_or(0, |(number, _)| number);
+        let mut ack = Message::request("ACK", uri).with("Max-Forwards", "70");
+        for name in ["Via", "From", "Call-ID"] {
+            ack = ack.with(name, sent.message.need(name));
+        }
+        let ack = ack
+            .with("To", message.need("To"))
+            .with("CSeq", format!("{number} ACK"))
+            .write();
+        self.out.push((Port::Sip, self.office, ack.clone()));
+        sent.ack = Some(ack);
     }
 
     /// The same call, signed this time (22.2).
@@ -1125,12 +1192,20 @@ impl Phone {
 
     /// 13.2.2.4: a request of its own, with the number and the signature of its INVITE.
     fn ack_for_answer(&mut self, call: usize) -> Vec<u8> {
-        let Some(it) = self.calls.get(call).cloned() else {
+        let Some(it) = self.calls.get(call) else {
             return Vec::new();
         };
         let number = it.invite.cseq().map_or(0, |(number, _)| number);
+        let signed = it.invite.get("Authorization").map(str::to_owned);
+        self.ack_for(call, number, signed)
+    }
+
+    fn ack_for(&mut self, call: usize, number: u64, signed: Option<String>) -> Vec<u8> {
+        let Some(it) = self.calls.get(call).cloned() else {
+            return Vec::new();
+        };
         let mut ack = self.new_request("ACK", &it.target, (&it.here, &it.there), &it.id, number);
-        if let Some(signed) = it.invite.get("Authorization") {
+        if let Some(signed) = signed {
             ack = ack.with("Authorization", signed);
         }
         ack.write()
@@ -1213,6 +1288,11 @@ fn word(random: &mut Repeatable) -> String {
     let mut bytes = [0; 8];
     random.fill(&mut bytes);
     format!("{:016x}", u64::from_le_bytes(bytes))
+}
+
+/// Inside a call that exists already.
+fn is_later(invite: &Message) -> bool {
+    tag(invite.need("To")).is_some()
 }
 
 fn hash(text: &str) -> String {
