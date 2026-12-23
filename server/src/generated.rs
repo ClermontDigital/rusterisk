@@ -60,8 +60,13 @@ fn manager_users(secret: &str) -> Result<String, Refused> {
     let mut file = ConfFile::new();
     file.section(AMI_USER, None)?;
     file.set("secret", &[Part::Text(secret)])?;
-    // The least that allows a reload. It cannot change files, place calls or see events.
-    file.set("write", &[Part::Fixed("system")])?;
+    // Enough to reload. Signing in and a ping need no permission. "system" would also allow a
+    // reload, but with it loading modules, adding dialplan and hanging up calls.
+    file.set("write", &[Part::Fixed("config")])?;
+    // Nobody may connect from anywhere. Asterisk's entrypoint adds the network it listens on:
+    // only it knows that network at every start, and a stale one here would lock us out.
+    file.set("deny", &[Part::Fixed("0.0.0.0/0")])?;
+    file.set("deny", &[Part::Fixed("::/0")])?;
     Ok(file.finish())
 }
 
@@ -258,14 +263,25 @@ name=Reception
     }
 
     #[test]
-    fn the_control_user_cannot_change_files_or_place_calls() {
+    fn the_control_user_may_do_little_and_from_nowhere() {
         let secret = "ab".repeat(32);
         let sections = read(&manager_users(&secret).unwrap());
         assert_eq!(sections.len(), 1);
         assert_eq!(sections[0].name, "rusterisk");
-        assert_eq!(sections[0].get("secret"), secret);
-        assert_eq!(sections[0].get("write"), "system");
-        assert_eq!(sections[0].values.len(), 2);
+        let values: Vec<(&str, &str)> = sections[0]
+            .values
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                ("secret", secret.as_str()),
+                ("write", "config"),
+                ("deny", "0.0.0.0/0"),
+                ("deny", "::/0"),
+            ]
+        );
     }
 
     #[test]
@@ -340,6 +356,29 @@ name=Reception
             max_local_rejects: 1_000_000,
             ..ProptestConfig::default()
         })]
+
+        /// Asterisk lets a device without `auth=` call without signing in.
+        #[test]
+        fn every_device_must_sign_in(
+            extensions in proptest::collection::vec(any_extension(), 0..4),
+        ) {
+            let sections = read(&pjsip_devices(&extensions).unwrap());
+            let of_type = |kind| sections.iter().filter(move |s| s.get("type") == kind);
+            let devices: usize = extensions.iter().map(|e| e.devices.len()).sum();
+            prop_assert_eq!(of_type("endpoint").count(), devices);
+            for endpoint in of_type("endpoint") {
+                // `get` fails the test when the line is missing or there twice.
+                prop_assert_eq!(endpoint.get("auth"), endpoint.name.as_str());
+                let auth = of_type("auth").find(|auth| auth.name == endpoint.name);
+                let auth = auth.expect("the section that auth= refers to");
+                prop_assert_eq!(auth.get("username"), endpoint.name.as_str());
+                prop_assert!(!auth.get("realm").is_empty());
+                let digest = auth.get("password_digest").strip_prefix("MD5:");
+                prop_assert!(digest.is_some_and(|d| crate::types::is_lower_hex(d, 32)));
+            }
+            // Nothing in the file is of a kind this test does not know.
+            prop_assert_eq!(sections.len(), devices * 3);
+        }
 
         /// No name that passes the rules can change what else is in the files.
         #[test]

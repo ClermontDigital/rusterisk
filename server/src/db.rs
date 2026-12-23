@@ -534,16 +534,25 @@ mod tests {
 
     #[tokio::test]
     async fn values_changed_by_hand_are_not_passed_on() {
-        let (_dir, db) = open().await;
-        add(&db, "101").await.unwrap();
-        sqlx::query("UPDATE extensions SET name = ?")
-            .bind("x\n[evil]")
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        assert!(matches!(
-            db.extensions().await,
-            Err(DbError::Corrupt("extension name"))
-        ));
+        for (change, value, what) in [
+            ("UPDATE extensions SET name = ?", "x\n[evil]", "extension name"),
+            ("UPDATE devices SET username = ?", "", "device username"),
+            ("UPDATE devices SET realm = ?", "", "realm"),
+            // Without these a device could be written that calls without a password.
+            ("UPDATE devices SET digest = ?", "", "password digest"),
+            ("UPDATE devices SET digest = ?", "x", "password digest"),
+        ] {
+            let (_dir, db) = open().await;
+            add(&db, "101").await.unwrap();
+            sqlx::query(change)
+                .bind(value)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            match db.extensions().await {
+                Err(DbError::Corrupt(found)) => assert_eq!(found, what),
+                other => panic!("{what}: {other:?}"),
+            }
+        }
     }
 }
