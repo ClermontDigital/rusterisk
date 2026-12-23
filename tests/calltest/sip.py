@@ -122,8 +122,15 @@ class Call:
             theirs, ours = (re.search(tag, v)[1] for v in (replacing.remote, replacing.local))
             uri += "?Replaces=" + urllib.parse.quote(
                 f"{replacing.id};to-tag={theirs};from-tag={ours}", safe="")
-        return self._send("REFER", f"Refer-To: <{uri}>\r\n"
-                                   f"Referred-By: <{self.phone.address}>\r\n")
+        # Asterisk sometimes answers 500 when a call has only just connected, so
+        # ask again for a moment. Any other answer counts at once.
+        deadline = time.monotonic() + 1
+        while True:
+            attempt = self._send("REFER", f"Refer-To: <{uri}>\r\n"
+                                          f"Referred-By: <{self.phone.address}>\r\n")
+            if attempt.status != 500 or time.monotonic() > deadline:
+                return attempt
+            time.sleep(0.1)
 
     def _send(self, method, extra=""):
         head = {"from": self.local, "to": self.remote, "call-id": self.id}

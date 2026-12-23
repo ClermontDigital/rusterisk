@@ -22,8 +22,9 @@ from .site import asterisk
 from .softphone import connect, end_call, place_call, talk, wait_for_audio
 
 TALK_SECONDS = 3.0
-RING_SECONDS = float(os.environ.get("RUSTERISK_TEST_RING_SECONDS", 0))
-CALL_SECONDS = float(os.environ.get("RUSTERISK_TEST_MAX_CALL_SECONDS", 0))
+# Set once for Asterisk and the tests together, in compose.test.yaml.
+RING_SECONDS = float(os.environ["RUSTERISK_TEST_RING_SECONDS"])
+CALL_SECONDS = float(os.environ["RUSTERISK_TEST_MAX_CALL_SECONDS"])
 CALL_RECORDS = "/asterisk-spool/log/cdr-csv/Master.csv"
 GENERATED = "/generated"
 AT_ONCE = 1.0  # seconds
