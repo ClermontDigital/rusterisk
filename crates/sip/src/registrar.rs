@@ -8,6 +8,7 @@ use types::{ContactId, DeviceId, limits};
 use crate::{
     Path,
     message::{Address, Bad, Name, Request, Uri, seconds},
+    transaction::GIVE_UP,
 };
 
 /// What RFC 3261 assumes when a phone does not say how long it stays.
@@ -20,6 +21,7 @@ pub struct Contact {
     pub uri: Box<str>,
     pub path: Path,
     until: Duration,
+    since: Duration,
     call_id: Box<str>,
     cseq: u32,
 }
@@ -84,8 +86,12 @@ impl Registrar {
         let same_phone = old.is_some_and(|old| {
             old.call_id == request.call_id || old.path.sender() == path.sender()
         });
-        // An older request that was overtaken by a newer one must not undo it.
-        if old.is_some_and(|old| old.call_id == request.call_id && request.cseq < old.cseq) {
+        // An older request that was overtaken by a newer one must not undo it. Later on, a lower
+        // number means that the phone was switched off and has begun to count again.
+        if old.is_some_and(|old| {
+            let is_older = old.call_id == request.call_id && request.cseq < old.cseq;
+            is_older && now < old.since.saturating_add(GIVE_UP)
+        }) {
             return Err(500);
         }
         let change = match wish {
@@ -103,6 +109,7 @@ impl Registrar {
                     uri,
                     path,
                     until: now.saturating_add(time),
+                    since: now,
                     call_id: request.call_id.clone(),
                     cseq: request.cseq,
                 };
