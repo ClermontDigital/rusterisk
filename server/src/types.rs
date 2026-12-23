@@ -455,9 +455,23 @@ mod tests {
         }
     }
 
+    /// The list is read from the contract, so that the two cannot drift apart.
     #[test]
     fn emergency_numbers_are_refused() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/ARCHITECTURE.md");
+        let contract = std::fs::read_to_string(path).unwrap();
+        let (_, list) = contract.split_once("\nThe numbers are ").unwrap();
+        let (list, _) = list.split_once(".\n").unwrap();
+        let numbers: Vec<&str> = list
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|number| number.len() > 1)
+            .collect();
+        assert!(numbers.contains(&"000") && numbers.contains(&"106"));
+        for number in &numbers {
+            assert!(ExtensionNumber::parse(number).is_err(), "{number}");
+        }
         for number in EMERGENCY_NUMBERS {
+            assert!(numbers.contains(&number), "{number}");
             assert_eq!(
                 ExtensionNumber::parse(number).unwrap_err().code,
                 "emergency_number"

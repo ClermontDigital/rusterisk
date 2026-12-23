@@ -133,17 +133,23 @@ fn directory_entry(
     devices: &[Device],
 ) -> Result<(), Refused> {
     file.section(number.as_str(), None)?;
+    // Always there: it is how the dialplan knows that the extension exists.
     file.set("name", &[Part::Text(name)])?;
-    let mut dial = Vec::with_capacity(devices.len() * 2);
-    for device in devices {
-        dial.push(Part::Fixed(if dial.is_empty() {
-            "PJSIP/"
-        } else {
-            "&PJSIP/"
-        }));
-        dial.push(Part::Text(device.username.as_str()));
+    for (key, kind) in [("desk", DeviceKind::Desk), ("mobile", DeviceKind::Mobile)] {
+        let mut list = Vec::new();
+        for device in devices.iter().filter(|device| device.kind == kind) {
+            list.push(Part::Fixed(if list.is_empty() {
+                "PJSIP/"
+            } else {
+                "&PJSIP/"
+            }));
+            list.push(Part::Text(device.username.as_str()));
+        }
+        if !list.is_empty() {
+            file.set(key, &list)?;
+        }
     }
-    file.set("devices", &dial)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -210,25 +216,38 @@ type=aor
 
     #[test]
     fn directory_looks_like_the_contract() {
-        let empty = Extension {
-            number: ExtensionNumber::parse("102").unwrap(),
-            devices: Vec::new(),
+        let with = |number: &str, devices| Extension {
+            number: ExtensionNumber::parse(number).unwrap(),
+            devices,
             ..reception()
         };
-        let text = directory(&[reception(), empty]).unwrap();
-        assert!(
-            text.ends_with(
-                "
+        let text = directory(&[
+            reception(),
+            with("102", vec![device("d1111111111111111", DeviceKind::Mobile); 2]),
+            with("103", vec![device("d2222222222222222", DeviceKind::Desk); 2]),
+            with("104", Vec::new()),
+        ])
+        .unwrap();
+        let (_, sections) = text.split_once("\n\n").unwrap();
+        assert_eq!(
+            sections,
+            "\
 [101]
 name=Reception
-devices=PJSIP/d3f9c2a81b7e4d605&PJSIP/d0011223344556677
+desk=PJSIP/d3f9c2a81b7e4d605
+mobile=PJSIP/d0011223344556677
 
 [102]
 name=Reception
-devices=
+mobile=PJSIP/d1111111111111111&PJSIP/d1111111111111111
+
+[103]
+name=Reception
+desk=PJSIP/d2222222222222222&PJSIP/d2222222222222222
+
+[104]
+name=Reception
 "
-            ),
-            "{text}"
         );
     }
 
@@ -332,7 +351,17 @@ devices=
             for (entry, extension) in entries.iter().zip(&extensions) {
                 prop_assert_eq!(&entry.name, extension.number.as_str());
                 prop_assert_eq!(entry.get("name"), extension.name.as_str());
-                prop_assert_eq!(entry.values.len(), 2);
+                for (key, kind) in [("desk", DeviceKind::Desk), ("mobile", DeviceKind::Mobile)] {
+                    let expected: Vec<String> = extension
+                        .devices
+                        .iter()
+                        .filter(|d| d.kind == kind)
+                        .map(|d| format!("PJSIP/{}", d.username))
+                        .collect();
+                    let found = entry.values.iter().find(|(name, _)| name == key);
+                    let found = found.map(|(_, value)| value.clone());
+                    prop_assert_eq!(found, (!expected.is_empty()).then(|| expected.join("&")));
+                }
             }
         }
     }
