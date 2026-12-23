@@ -6,7 +6,8 @@
 # Left out on purpose, because each one runs commands, starts calls or opens
 # another control channel: app_system, app_originate, app_disa, func_shell,
 # func_env, pbx_spool, res_agi, res_ari, pbx_ael, pbx_lua, and
-# res_pjsip_endpoint_identifier_anonymous.
+# res_pjsip_endpoint_identifier_anonymous. Also res_pjsip_diversion, which passes
+# diversion details that a phone sends to other phones without checking them.
 
 # Dialplan: load extensions.conf, ring devices, play prompts, call subroutines,
 # tell the server about events, write to the log, take messages.
@@ -23,7 +24,6 @@ app_voicemail
 func_callerid
 func_channel
 func_config
-func_db
 func_groupcount
 func_logic
 func_strings
@@ -49,9 +49,8 @@ res_pjsip_registrar
 res_security_log
 
 # SIP calls: media offers, caller ID, phones behind NAT, key presses, transfer,
-# hang-up reasons, diversion details, and OPTIONS inside a call.
+# hang-up reasons, and OPTIONS inside a call.
 res_pjsip_caller_id
-res_pjsip_diversion
 res_pjsip_dlg_options
 res_pjsip_dtmf_info
 res_pjsip_nat
@@ -75,10 +74,7 @@ res_musiconhold
 res_rtp_asterisk
 res_srtp
 
-# Bridges: two-party calls, calls with more parties, holding, features, and
-# time limits.
-bridge_builtin_features
-bridge_builtin_interval_features
+# Bridges: two-party calls, calls with more parties, and holding.
 bridge_holding
 bridge_native_rtp
 bridge_simple

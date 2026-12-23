@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 # Debian 13, pinned by digest. Security updates come from rebuilding with a
 # newer digest.
@@ -112,7 +112,7 @@ BUILD
 
 
 # --- Final image -------------------------------------------------------------
-FROM ${DEBIAN}
+FROM ${DEBIAN} AS runtime
 
 ARG ASTERISK_VERSION=22.12.0
 ARG PJPROJECT_COMMIT=24abb0677caced2713848078e24611a7ce6d1692
@@ -131,6 +131,7 @@ RUN apt-get update \
         libssl3t64 \
         libuuid1 \
         libxml2 \
+        tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10000 rusterisk \
     && useradd --uid 10002 --gid 10000 --no-create-home \
@@ -145,17 +146,20 @@ RUN set -eu; \
     if ldd /usr/sbin/asterisk /usr/lib/asterisk/modules/*.so | grep 'not found'; then exit 1; fi; \
     install -d -o 10002 -g 10000 -m 0750 \
         /run/asterisk /var/lib/asterisk /var/spool/asterisk; \
-    install -d -o 10001 -g 10000 -m 2750 /etc/asterisk/generated
+    install -d -o 10001 -g 10000 -m 2750 /etc/asterisk/generated; \
+    ln -sfn /run/asterisk/localtime /etc/localtime
 
 COPY config/ /etc/asterisk/
+RUN --mount=type=bind,source=check-dialplan.sh,target=/tmp/check-dialplan.sh \
+    /tmp/check-dialplan.sh /etc/asterisk/extensions.conf
 COPY docker-entrypoint.sh /usr/local/bin/
 
 USER 10002:10000
 WORKDIR /var/lib/asterisk
 
-# SIP, WebSocket and RTP. AMI (5038) is left out: it is for the control network
-# only and must never be published.
-EXPOSE 5060/udp 8088/tcp 10000-10499/udp
+# SIP and WebSocket. RTP uses UDP 10000 to 11999, which is too many ports to
+# publish: use host networking instead. AMI (5038) must never be published.
+EXPOSE 5060/udp 8088/tcp
 
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["docker-entrypoint.sh"]
