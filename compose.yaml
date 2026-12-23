@@ -52,6 +52,8 @@ services:
       RUSTERISK_EXTERNAL_ADDRESS: ${RUSTERISK_EXTERNAL_ADDRESS:-}
       RUSTERISK_LOCAL_NETS: ${RUSTERISK_LOCAL_NETS:-}
       AMI_BIND: ${AMI_BIND:-}
+      WS_BIND: ${WS_BIND:-}
+      WS_PERMIT: ${WS_PERMIT:-}
     networks:
       phones:
       control:

@@ -9,6 +9,9 @@
 #
 # With host networking:
 # AMI_BIND   IPv4 address for AMI. By default, the address of "asterisk-control".
+# WS_BIND    IPv4 address for port 8088. By default, the address phones use.
+# WS_PERMIT  Networks that may use port 8088. By default, the network that
+#            WS_BIND is on.
 set -eu
 umask 027
 
@@ -120,6 +123,28 @@ cat > "$RUN/ami_permit.conf" <<CONF
 deny = 0.0.0.0/0
 permit = $ami_network
 CONF
+
+# --- WebSocket address ---
+
+ws_bind=${WS_BIND:-$own_address}
+require_private WS_BIND "$ws_bind"
+if [ -n "${WS_PERMIT:-}" ]; then
+    ws_networks=$(networks WS_PERMIT "$WS_PERMIT")
+else
+    ws_networks=$(network_of "$ws_bind")
+fi
+log "WebSocket will listen on $ws_bind, for these networks only: $ws_networks"
+{
+    echo "bindaddr = $ws_bind"
+    # Every path, not "/ws". Asterisk compares this one with capitals and the
+    # real one without, so "/WS" would get past it.
+    echo "[/]"
+    echo "type = restriction"
+    echo "deny = 0.0.0.0/0"
+    for net in $ws_networks; do
+        echo "permit = $net"
+    done
+} > "$RUN/http_bind.conf"
 
 # --- Public address and local networks ---
 

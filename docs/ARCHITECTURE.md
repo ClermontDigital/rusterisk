@@ -146,6 +146,7 @@ Production is a Linux host. Asterisk uses the host's network, because publishing
 | `RUSTERISK_TIMEZONE` | Site time zone, such as `Australia/Brisbane`. Used for schedules, voicemail times and call records |
 | `AMI_BIND` | Address for AMI with host networking. A public address is refused |
 | `WS_BIND` | Address for port 8088 with host networking. A public address is refused |
+| `WS_PERMIT` | Networks that may use port 8088, separated by commas. By default, the network that `WS_BIND` is on |
 
 A TLS proxy accepts `wss://` connections from mobile apps and passes them to port 8088. Port 8088 itself is never public: the entrypoint binds it to a private address, and Asterisk accepts it only from the proxy. The proxy passes on only `/ws` with the `sip` subprotocol, and limits connections per address.
 
