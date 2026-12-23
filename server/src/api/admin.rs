@@ -11,6 +11,7 @@ use super::{AppState, Body, NewCredentials, error::ApiError, to_the_end};
 use crate::{
     ami::Status,
     db::{DbError, Device, Extension},
+    time::rfc3339,
     types::{
         DeviceName, DeviceUsername, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
         SecretHash,
@@ -169,7 +170,7 @@ pub async fn start_pairing(
         .await?;
     let created = NewPairingCode {
         code: code.expose().to_owned(),
-        expires_at: humantime::format_rfc3339_seconds(expires_at).to_string(),
+        expires_at: rfc3339(expires_at),
     };
     Ok((StatusCode::CREATED, Json(created)))
 }

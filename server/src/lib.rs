@@ -14,4 +14,5 @@ mod files;
 pub mod generated;
 mod random;
 pub mod server;
+pub mod time;
 pub mod types;

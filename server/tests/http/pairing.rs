@@ -1,5 +1,6 @@
 use std::time::{Duration, SystemTime};
 
+use rusterisk_server::time::rfc3339;
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
 
@@ -17,9 +18,10 @@ async fn a_phone_gets_everything_it_needs() {
     test.create("101").await;
     let path = "/api/v1/extensions/101/pairing";
     let offered = test.admin("POST", path, Value::Null).await.json();
-    let expires = humantime::parse_rfc3339(offered["expires_at"].as_str().unwrap()).unwrap();
-    let life = expires.duration_since(SystemTime::now()).unwrap();
-    assert!(life <= Duration::from_secs(600) && life > Duration::from_secs(570));
+    // In this format the order of the text is the order of time.
+    let from_now = |seconds| rfc3339(SystemTime::now() + Duration::from_secs(seconds));
+    let expires = offered["expires_at"].as_str().unwrap().to_owned();
+    assert!(expires > from_now(570) && expires <= from_now(600));
 
     let response = test.pair_with(offered["code"].as_str().unwrap()).await;
     assert_eq!(response.status, 201);
