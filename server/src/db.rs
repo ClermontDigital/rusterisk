@@ -142,14 +142,14 @@ impl Db {
         Ok(())
     }
 
-    /// Every extension in order of number, each with its devices in the order they were added.
+    /// Every extension in order of number, each with its desk phones first.
     pub async fn extensions(&self) -> Result<Vec<Extension>, DbError> {
         // One statement, so the answer is one moment in time.
         let rows = sqlx::query(
             "SELECT e.number, e.name AS display_name, \
                     d.username, d.kind, d.name AS device_name, d.platform, d.realm, d.digest \
              FROM extensions e LEFT JOIN devices d ON d.extension = e.number \
-             ORDER BY e.number, d.created_at, d.username",
+             ORDER BY length(e.number), e.number, d.kind, d.created_at, d.username",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -519,6 +519,17 @@ mod tests {
         ));
         db.delete_device(&desk).await.unwrap();
         assert!(pair(&db, &code).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn extensions_are_in_order_of_number() {
+        let (_dir, db) = open().await;
+        for number in ["1000", "20", "101"] {
+            add(&db, number).await.unwrap();
+        }
+        let extensions = db.extensions().await.unwrap();
+        let numbers: Vec<&str> = extensions.iter().map(|e| e.number.as_str()).collect();
+        assert_eq!(numbers, ["20", "101", "1000"]);
     }
 
     #[tokio::test]
