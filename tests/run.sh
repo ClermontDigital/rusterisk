@@ -66,7 +66,10 @@ finish() {
     rm -rf "$output"
   fi
   say "Removing the test setup"
-  compose down --volumes --timeout 3 >/dev/null 2>&1 || true
+  # Not if the guard refused, because the volumes could then be someone else's.
+  if [ -n "${guarded:-}" ]; then
+    compose down --volumes --timeout 3 >/dev/null 2>&1 || true
+  fi
   for name in server asterisk calltest; do
     docker image rm "rusterisk-test-$name:$RUSTERISK_TEST_RUN" >/dev/null 2>&1 || true
   done
@@ -95,6 +98,7 @@ chmod 755 "$output" && chmod 644 "$output/extensions.conf"
 compose config --format json |
   docker run --rm --interactive --name "$project-guard" "rusterisk-test-calltest:$RUSTERISK_TEST_RUN" \
     python3 -m calltest.guard "$project"
+guarded=yes
 
 say "Starting Asterisk, before there is a server"
 compose up --detach --no-build asterisk calltest

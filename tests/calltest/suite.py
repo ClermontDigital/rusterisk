@@ -13,6 +13,7 @@ summary    print every result, and fail if any test failed or did not run
 import json
 import os
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import api, tests
@@ -137,7 +138,11 @@ def call_during_stop(a, b):
     connect(a, b, "102")
     talk(0.5, a, b)
     open(IN_CALL, "w").close()
+    stopping = time.monotonic()
     reasons = [p.wait("CALL_CLOSED", since=p.since, timeout=30).get("param") for p in (a, b)]
+    # The limit on every call in these tests would end it after 15 seconds anyway.
+    seconds = time.monotonic() - stopping
+    check(seconds < 8, f"the call went on for {seconds:.1f} s, so Asterisk did not end it")
     check(all("reset by peer" in str(r) for r in reasons), f"the phones were not told: {reasons}")
     wait_until(lambda: os.path.exists(RESTARTED), 60, "run.sh to restart Asterisk")
     with open(RESTARTED) as f:

@@ -5,6 +5,7 @@
 # RUSTERISK_API_PORT  Port for the API on this machine. Default 8080.
 # RUSTERISK_WS_URL    WebSocket address the mobile app is told to use.
 #                     Phones cannot be paired without it.
+# RUSTERISK_TRUSTED_PROXIES  Addresses of a proxy in front of the API, if any.
 # RUSTERISK_START_EMPTY  Set to yes for one start only, to begin again without
 #                     the phones that were set up before.
 #

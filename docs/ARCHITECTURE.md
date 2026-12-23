@@ -122,7 +122,7 @@ A route must state who may call it. A route without a rule is refused.
 | `DELETE /api/v1/device` | device | `200 {"applied":bool}`. Signs this phone out |
 | `DELETE /api/v1/devices/{username}` | admin | `200 {"applied":bool}`. Revokes a lost phone |
 
-`applied` is false when the change is saved but Asterisk could not be told yet. The server keeps retrying. Until then a revoked phone may still be able to sign in and ring, so whoever revoked it must be told. It cannot call other people once `directory.conf` is written. Revoking a phone does not end a call it is already in.
+`applied` is false when the change is saved but Asterisk could not be told yet. The server keeps retrying. Until then a revoked phone may still be able to sign in, so whoever revoked it must be told. It cannot call other people, and does not ring, once `directory.conf` is written. Revoking a phone does not end a call it is already in.
 
 `expires_at` is UTC, such as `2026-01-31T09:30:00Z`. A value that breaks a rule gets `400`, a number that is taken gets `409`, and a pairing code that is unknown, used or expired gets `403` with the code `invalid_code`. An extension has at most 10 devices, and pairing one more gets `409`.
 
@@ -172,6 +172,7 @@ Production is a Linux host. Asterisk uses the host's network, because publishing
 |---|---|
 | `RUSTERISK_EXTERNAL_ADDRESS` | Public address or name of the site. Empty on a network without NAT |
 | `RUSTERISK_LOCAL_NETS` | Networks that reach Asterisk directly, separated by commas. By default, the network that Asterisk is on |
+| `RUSTERISK_TRUSTED_PROXIES` | For the server: addresses of the proxy in front of the API, so that limits apply to each client and not to the proxy. Name the proxy only, never its whole network |
 | `RUSTERISK_TIMEZONE` | Site time zone, such as `Australia/Brisbane`. Used for schedules, voicemail times and call records |
 | `AMI_BIND` | Address for AMI with host networking: the host's own address on the Docker bridge that the server is on. Only that bridge may connect. An address that is not on a Docker bridge is refused |
 | `WS_BIND` | Address for port 8088 with host networking. A public address is refused |
