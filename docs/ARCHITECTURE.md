@@ -149,6 +149,12 @@ The numbers are 000, 0000 (for people used to dialling 0 for a line), 106, 110, 
 
 **Known limit:** an attended transfer joins two existing calls without running the dialplan, so the time limit of the first call still applies.
 
+## Transfers and trunks
+
+- **A failed transfer comes back.** If a call is transferred to a number that does not exist, is busy or does not answer, it rings the person who transferred it. The outside caller is never simply cut off. A transfer by a removed phone is refused.
+- **Trunks stay apart.** Each trunk has its own context for incoming calls, which reaches extensions only, and may not transfer calls (`allow_transfer = no`). Routes out through a trunk are never included in the contexts for transfers and forwards. Every `Dial` keeps the options that ignore forwarding and limit the call's length, except on emergency routes. The build checks what it can of this.
+- **Known limit.** A device can take over a call without running the dialplan (`INVITE` with `Replaces`), so the check for removed phones does not run. It would need the identifiers of a live call. As with revoking, calls in progress are not protected from a phone that is already in them.
+
 ## Limits on calls
 
 | Limit | Applies to |
@@ -170,6 +176,10 @@ Production is a Linux host. Asterisk uses the host's network, because publishing
 | `AMI_BIND` | Address for AMI with host networking. A public address is refused |
 | `WS_BIND` | Address for port 8088 with host networking. A public address is refused |
 | `WS_PERMIT` | Networks that may use port 8088, separated by commas. By default, the network that `WS_BIND` is on |
+
+**A side service never stops the phones.** If the address for AMI or for port 8088 is missing or wrong, Asterisk logs an error, keeps that service on `127.0.0.1`, and carries on taking calls. A public address is still refused in the same way. With host networking, these are addresses on Docker bridges, so production pins the subnets, and `WS_PERMIT` must name the proxy. Without it, only `127.0.0.1` is permitted.
+
+**Overload.** Asterisk drops new calls only when its SIP queues are overloaded, not when any other queue is. Its own documentation urges caution with this setting. It is chosen because the default would also drop emergency calls when, for example, call records are slow to write.
 
 A TLS proxy accepts `wss://` connections from mobile apps and passes them to port 8088. Port 8088 itself is never public: the entrypoint binds it to a private address, and Asterisk accepts it only from the proxy. The proxy passes on only `/ws` with the `sip` subprotocol, and limits connections per address.
 
