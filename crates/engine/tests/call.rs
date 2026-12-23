@@ -149,6 +149,40 @@ fn two_phones_call_each_other_talk_and_hang_up() {
     assert!(!said.contains("ERROR") && !said.contains("WARN"), "{said}");
 }
 
+/// Phones that are not told would keep a silent call until they notice it by themselves.
+#[test]
+fn phones_hear_that_their_call_ends_when_the_engine_stops() {
+    let site = site();
+    let running = Running::start(&site);
+    let [mut caller, mut other] = phones(&site);
+    let call = connect(&mut caller, &mut other);
+    talk(&call, &caller, &other);
+    let stop = std::thread::spawn(move || running.stop(Signal::TERM));
+    caller.is_hung_up();
+    other.is_hung_up();
+    let (is_well, said) = stop.join().unwrap();
+    assert!(is_well, "{said}");
+
+    // The same while it still rings.
+    let running = Running::start(&site);
+    let [mut caller, mut other] = phones(&site);
+    caller.call(other.number);
+    let invited = other.expect("INVITE ");
+    let (_, to) = other.called(&invited);
+    other.answer(&invited, "180 Ringing", &to, "");
+    caller.expect("SIP/2.0 180");
+    let stop = std::thread::spawn(move || running.stop(Signal::TERM));
+    let refused = caller.next();
+    assert!(refused.start.starts_with("SIP/2.0 "), "{refused:?}");
+    assert!(refused.start > "SIP/2.0 400".into(), "{refused:?}");
+    let cancel = other.expect("CANCEL ");
+    other.answer(&cancel, "200 OK", &to, "");
+    other.answer(&invited, "487 Request Terminated", &to, "");
+    other.expect("ACK ");
+    let (is_well, said) = stop.join().unwrap();
+    assert!(is_well, "{said}");
+}
+
 /// Not a test. `cargo test --release --test call -- --ignored --nocapture` prints how long things
 /// take on this machine.
 #[test]

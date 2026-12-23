@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+use calls::Input;
 use types::{
     Lane, LegId, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
     limits::{EMERGENCY_QUEUE_MESSAGES, QUEUE_MESSAGES},
@@ -128,6 +129,22 @@ fn lane_of(leg: LegId, other: Option<LegId>) -> Lane {
     match other {
         Some(other) if other.lane != leg.lane => Lane::Ordinary,
         _ => leg.lane,
+    }
+}
+
+impl Message for Input {
+    fn lane(&self) -> Lane {
+        match self {
+            Self::Signal(event) => event.lane(),
+            Self::Sound(event) => event.lane(),
+            // There is always room for it, and nothing that waits is worth beginning any more.
+            Self::Stop => Lane::Emergency,
+            Self::Due
+            | Self::Site(_)
+            | Self::ServerHere(_)
+            | Self::Attempts(_)
+            | Self::Drain(_) => Lane::Ordinary,
+        }
     }
 }
 
