@@ -31,9 +31,9 @@ class Site:
 
     # -- management --------------------------------------------------------
 
-    def api(self, method, path, body=None, expect=200):
+    def api(self, method, path, body=None, expect=200, timeout=5):
         with open(f"{WORK}/admin-token") as f:
-            return api.call(method, path, f.read().strip(), body, expect)
+            return api.call(method, path, f.read().strip(), body, expect, timeout)
 
     def wait_until_ready(self):
         wait_until(api.is_up, 60, "the server's health check")
@@ -50,6 +50,8 @@ class Site:
             code = self.api("POST", f"/api/v1/extensions/{number}/pairing", expect=201)["code"]
             logins["mobile"] = api.call("POST", "/api/v1/pair", None, {
                 "code": code, "device_name": "Test phone", "platform": "ios"}, 201)["sip"]
+            address = logins["mobile"]["ws_url"]
+            check(address.startswith("wss://"), f"the app was given the address {address!r}")
         for login in logins.values():
             check(login["realm"] == "rusterisk", f"the realm is {login['realm']}")
 

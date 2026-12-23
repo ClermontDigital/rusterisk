@@ -38,6 +38,7 @@ compose() {
 phase() {
   compose exec -T -e RUSTERISK_TEST_ADDRESSES="${addresses:-}" \
     -e RUSTERISK_TEST_ASTERISK_FIRST="${first:-}" -e RUSTERISK_TEST_ASTERISK_NOW="${now:-}" \
+    -e RUSTERISK_TEST_SERVER_STATE="${server_state:-}" \
     calltest python3 -m calltest.suite "$1"
 }
 # Changes whenever the container is started again.
@@ -112,9 +113,30 @@ addresses=$(docker inspect --format \
 
 say "Server and Asterisk up"
 if phase online; then
+  say "A phone revoked while the server cannot reach Asterisk"
+  server=$(compose ps --quiet server)
+  docker network disconnect "${project}_control" "$server"
+  phase revoke || true # test 16 reports it
+
   say "Server stopped"
   compose stop --timeout 5 server
   phase offline
+
+  say "Server started without its database"
+  phase losing
+  docker run --rm --name "$project-lose" --network none --user 10001:10000 \
+    --volume "${project}_server-data:/data" "rusterisk-test-calltest:$RUSTERISK_TEST_RUN" \
+    sh -c 'rm /data/rusterisk.db && rm -f /data/rusterisk.db-*'
+  docker start "$server" >/dev/null
+  for _ in $(seq 50); do
+    server_state=$(docker inspect --format '{{.State.Status}} {{.State.ExitCode}}' "$server")
+    case "$server_state" in exited*) break ;; esac
+    sleep 0.2
+  done
+  docker logs --since "$(docker inspect --format '{{.State.StartedAt}}' "$server")" "$server" 2>&1 |
+    compose exec -T calltest sh -c 'cat >/work/server.log'
+  phase lost
+  compose stop --timeout 5 server
 
   say "Asterisk restarted, server still stopped"
   phase restarted &

@@ -5,6 +5,7 @@ calls: see tests/test-trunk.conf. For everyone else there is none.
 """
 
 import csv
+import hashlib
 import ipaddress
 import json
 import os
@@ -23,13 +24,14 @@ TALK_SECONDS = 3.0
 RING_SECONDS = float(os.environ.get("RUSTERISK_TEST_RING_SECONDS", 0))
 CALL_SECONDS = float(os.environ.get("RUSTERISK_TEST_MAX_CALL_SECONDS", 0))
 CALL_RECORDS = "/asterisk-spool/log/cdr-csv/Master.csv"
+GENERATED = "/generated"
 AT_ONCE = 1.0  # seconds
 
 EMERGENCY = "000 0000 106 110 111 112 117 118 119 911 933 999".split()
 TRUNK = "299"
 NUMBERS = """
     103 104 105 121 122 131 132 133 141 142 143 144 151 152 154 155
-    161 162 163 164 165 166 171 172 124 291 292 293 294 299
+    161 162 163 164 165 166 171 172 124 291 292 293 294 295 299
 """.split()
 
 
@@ -357,6 +359,65 @@ def emergency_by_transfer(site, trunk):
               "the emergency call was cut off")
         return (f"the other call ended after {control.call.ended_at - started:.1f} s, "
                 f"and 000 was still up at {time.monotonic() - started:.1f} s")
+
+
+# -- when the server is in trouble -----------------------------------------
+
+
+def revoke_unheard(site):
+    """Revoke 295 while the server cannot reach Asterisk to make it reload."""
+    with site.sip("154", register=True), site.sip("295") as phone:
+        call = phone.invite("154")
+        check(call.answered, f"295 should be able to call before it is revoked: {call}")
+    gone = site.api("DELETE", f"/api/v1/devices/{site.username('295')}", timeout=30)
+    check(gone["applied"] is False, "Asterisk was told after all, so this test proves nothing")
+    with open(f"{WORK}/revoked", "w") as f:
+        f.write(site.username("295"))
+
+
+def revoked_phone(site):
+    check(os.path.exists(f"{WORK}/revoked"), "295 could not be revoked, see above")
+    with site.sip(TRUNK, register=True) as trunk, site.sip("154", register=True) as other, \
+         site.sip("295") as phone:
+        for number in ("154", "199"):
+            call = phone.invite(number)
+            check(call.signed and call.refused, f"the revoked phone called {number}: {call}")
+        check(not other.incoming, "the revoked phone rang 154")
+        emergency = phone.invite("000")
+        check(emergency.answered and calls_from(trunk, "295"),
+              f"000 did not reach the trunk: {emergency}")
+        with site.sip("121") as good:
+            control = good.invite("154")
+        check(control.answered, f"a phone that is not revoked should reach 154: {control}")
+    return f"a normal call got {call.responses[-1]}, and 000 reached the trunk"
+
+
+def fingerprint():
+    """The generated files. A file that was replaced has another inode."""
+    found = {}
+    for name in sorted(os.listdir(GENERATED)):
+        path = os.path.join(GENERATED, name)
+        with open(path, "rb") as f:
+            found[name] = [os.stat(path).st_ino, hashlib.sha256(f.read()).hexdigest()]
+    return found
+
+
+def lost_database(site, before):
+    status, code = os.environ["RUSTERISK_TEST_SERVER_STATE"].split()
+    check(status == "exited" and code != "0",
+          f"the server should stop with an error, but it is {status} (exit code {code})")
+    with open(f"{WORK}/server.log") as f:
+        log = f.read()
+    # Without this, any other failure to start would pass.
+    check("RUSTERISK_START_EMPTY" in log, f"the server did not say why it stopped:\n{log[-500:]}")
+    after = fingerprint()
+    changed = [n for n in before.keys() | after.keys() if before.get(n) != after.get(n)]
+    check(before and not changed, f"the server changed {', '.join(changed) or 'nothing'}")
+    with site.phone("101", TONE_A, tag="-lost") as a, site.phone("102", TONE_B, tag="-lost") as b:
+        a.wait_registered()
+        b.wait_registered()
+        sides = place_call(a, b, "102", (TONE_A, TONE_B), TALK_SECONDS)
+    return f"it explained why, and left {len(after)} files alone\n{confirm(sides)}"
 
 
 # -- results and limits ----------------------------------------------------

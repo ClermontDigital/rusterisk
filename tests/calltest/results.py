@@ -36,6 +36,8 @@ TESTS = {
     "15a": "A mobile calls a desk phone",
     "15b": "Desk and mobile ring together, and the mobile answers",
     "15c": "Desk and mobile ring together, and the desk phone answers",
+    "16": "A revoked phone that Asterisk still knows can call 000 and nobody else",
+    "17": "A server that lost its database stops, and calls still work",
 }
 
 

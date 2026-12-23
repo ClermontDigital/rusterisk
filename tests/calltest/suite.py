@@ -2,7 +2,10 @@
 
 before     Asterisk is up on empty storage, and the server is not
 online     the server and Asterisk are both up
+revoke     the server cannot reach Asterisk, and a phone is revoked
 offline    the server has been stopped
+losing     note the generated files, before the server loses its database
+lost       the server was started without its database
 restarted  phones register, Asterisk is restarted, and the phones are called
 summary    print every result, and fail if any test failed or did not run
 """
@@ -20,6 +23,7 @@ from .softphone import place_call
 
 REGISTERED = f"{WORK}/registered"
 RESTARTED = f"{WORK}/restarted"
+FILES = f"{WORK}/files.json"
 
 
 def before():
@@ -88,6 +92,28 @@ def mobile(site):
 
 
 def offline():
+    """The server is stopped. It could not tell Asterisk about its last change."""
+    with ThreadPoolExecutor(2) as pool:
+        pool.submit(run, "3a", calls_without_server)
+        pool.submit(run, "16", without_server, tests.revoked_phone)
+
+
+def without_server(test, *args):
+    check(not api.is_up(), "the server is still up, so this test proves nothing")
+    return test(Site.load(), *args)
+
+
+def losing():
+    with open(FILES, "w") as f:
+        json.dump(tests.fingerprint(), f)
+
+
+def lost():
+    with open(FILES) as f:
+        run("17", without_server, tests.lost_database, json.load(f))
+
+
+def calls_without_server():
     check(not api.is_up(), "the server is still up, so this test proves nothing")
     site = Site.load()
     with site.phone("101", TONE_A, tag="-offline") as a, \
@@ -124,8 +150,14 @@ def main():
     elif phase == "online":
         online()
         return 0 if os.path.exists(STATE) else 1  # the other phases need it
+    elif phase == "revoke":
+        tests.revoke_unheard(Site.load())
     elif phase == "offline":
-        run("3a", offline)
+        offline()
+    elif phase == "losing":
+        losing()
+    elif phase == "lost":
+        lost()
     elif phase == "restarted":
         run("3b", restarted)
     elif phase == "summary":

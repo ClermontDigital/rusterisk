@@ -13,6 +13,11 @@ services:
     # The tests reach the API over the web network, so nothing is published and
     # a developer's own copy can keep its port.
     ports: !reset []
+    environment:
+      # The tests only check that the app is given an address like this one.
+      RUSTERISK_WS_URL: wss://pbx.example/ws
+    # One test needs to see the server stop.
+    restart: "no"
 
   asterisk:
     image: rusterisk-test-asterisk:${RUSTERISK_TEST_RUN}
@@ -33,13 +38,18 @@ services:
     tmpfs: ["/work:uid=10099,mode=700,size=128m"]
     networks: [phones, web]
     environment: *times
-    # Call records belong to this group.
+    # Call records and generated files belong to this group.
     group_add: ["10000"]
-    # Asterisk must be created first, so that its volume gets the right owner.
+    # Asterisk must be created first, so that its volumes get the right owner.
     depends_on: [asterisk]
     volumes:
       - type: volume
         source: asterisk-spool
         target: /asterisk-spool
+        read_only: true
+        volume: { nocopy: true }
+      - type: volume
+        source: generated
+        target: /generated
         read_only: true
         volume: { nocopy: true }
