@@ -4,6 +4,8 @@ use std::{net::SocketAddr, path::PathBuf, str::FromStr, time::Duration};
 
 use thiserror::Error;
 
+use crate::types::Realm;
+
 const DEFAULT_WS_URL: &str = "ws://localhost:8088/ws";
 
 #[derive(Debug, Error)]
@@ -20,7 +22,7 @@ pub struct Config {
     pub generated_dir: PathBuf,
     pub ami_addr: String,
     pub listen: SocketAddr,
-    pub realm: String,
+    pub realm: Realm,
     pub ws_url: String,
     pub timing: Timing,
     /// Pairing attempts allowed from one address in a minute.
@@ -55,7 +57,7 @@ impl Default for Config {
             generated_dir: "/generated".into(),
             ami_addr: "asterisk-control:5038".into(),
             listen: SocketAddr::from(([0, 0, 0, 0], 8080)),
-            realm: "rusterisk".into(),
+            realm: Realm::default(),
             ws_url: DEFAULT_WS_URL.into(),
             timing: Timing::default(),
             pair_attempts_per_minute: 10,
@@ -87,7 +89,10 @@ impl Config {
             config.listen = parse("RUSTERISK_LISTEN", &value)?;
         }
         if let Some(value) = get("RUSTERISK_REALM") {
-            config.realm = value;
+            config.realm = Realm::parse(&value).map_err(|invalid| ConfigError {
+                name: "RUSTERISK_REALM",
+                reason: invalid.message.into(),
+            })?;
         }
         if let Some(value) = get("RUSTERISK_WS_URL") {
             config.ws_url = web_socket_url("RUSTERISK_WS_URL", value)?;
@@ -166,7 +171,7 @@ mod tests {
         assert_eq!(config.generated_dir, PathBuf::from("/generated"));
         assert_eq!(config.ami_addr, "asterisk-control:5038");
         assert_eq!(config.listen.to_string(), "0.0.0.0:8080");
-        assert_eq!(config.realm, "rusterisk");
+        assert_eq!(config.realm.as_str(), "rusterisk");
         assert_eq!(config.timing.pairing_code_life, Duration::from_secs(600));
         assert!(config.ws_url_is_default());
     }
@@ -182,6 +187,7 @@ mod tests {
             ("RUSTERISK_LISTEN", "8080"),
             ("RUSTERISK_AMI_ADDR", "asterisk"),
             ("RUSTERISK_AMI_ADDR", ":5038"),
+            ("RUSTERISK_REALM", "a\nb"),
             ("RUSTERISK_WS_URL", "http://pbx.example/ws"),
             ("RUSTERISK_WS_URL", "wss://"),
             ("RUSTERISK_WS_URL", "wss://pbx.example/a b"),
