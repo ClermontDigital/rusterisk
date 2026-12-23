@@ -3,12 +3,14 @@
 //!
 //! Calls never depend on this service. `docs/ARCHITECTURE.md` is the contract it follows.
 
+pub mod ami;
 pub mod api;
+mod backoff;
 mod conf;
 pub mod config;
 pub mod db;
 mod files;
-mod generated;
+pub mod generated;
 mod random;
 pub mod server;
 pub mod types;

@@ -60,9 +60,7 @@ fn manager_users(secret: &str) -> Result<String, Refused> {
     let mut file = ConfFile::new();
     file.section(AMI_USER, None)?;
     file.set("secret", &[Part::Text(secret)])?;
-    // Reading "system" and "user" shows registrations and the dialplan's own events. Writing
-    // "system" allows a reload. Neither may change files or place calls.
-    file.set("read", &[Part::Fixed("system,user")])?;
+    // The least that allows a reload. It cannot change files, place calls or see events.
     file.set("write", &[Part::Fixed("system")])?;
     Ok(file.finish())
 }
@@ -242,6 +240,7 @@ devices=
         assert_eq!(sections[0].name, "rusterisk");
         assert_eq!(sections[0].get("secret"), secret);
         assert_eq!(sections[0].get("write"), "system");
+        assert_eq!(sections[0].values.len(), 2);
     }
 
     #[test]
