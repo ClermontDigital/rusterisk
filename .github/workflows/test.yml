@@ -121,9 +121,6 @@ jobs:
     name: How we write
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    env:
-      # The rule for commits is newer than this one and those before it.
-      BEFORE: 8d99a3659ede914d84cee8f296495aa5ef722df4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,7 +135,7 @@ jobs:
           fi
       - name: No em dashes and no co-authors in commits
         run: |
-          git log --format='%h %B' "$BEFORE..HEAD" > "$RUNNER_TEMP/messages"
+          git log --format='%h %B' > "$RUNNER_TEMP/messages"
           if grep -nF "$(printf '\342\200\224')" "$RUNNER_TEMP/messages" ||
             grep -niE 'co-authored-by|generated with' "$RUNNER_TEMP/messages"; then
             echo "::error::Change the message of that commit"
