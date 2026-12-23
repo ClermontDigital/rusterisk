@@ -3,11 +3,11 @@
 use std::net::SocketAddr;
 
 use link::{Entry, Store};
-use office::{End, Office, Setup, State, Weather};
+use office::{End, Office, Phone, Setup, State, Weather};
 use types::{Caller, Random, Repeatable};
 
 use crate::common::{
-    PATIENCE, SECOND, both_talk, close, connect, has_ended, in_all_weathers, is, open,
+    SECOND, both_talk, close, connect, has_ended, in_all_weathers, is, open,
 };
 
 const SIP: u16 = 5060;
@@ -30,12 +30,17 @@ fn with_a_wrong_password(setup: Setup) -> Option<Office> {
     for phone in 0..3 {
         office.do_with(phone, |phone, now| phone.register(now));
     }
-    office.wait("two to sign in, and one not", 2 * PATIENCE, |o| {
-        o.phones[..2].iter().all(|p| p.registered_until.is_some())
-            && o.phones[2].refused_to_register.is_some()
+    office.wait("a result for all", office.patience(), |o| {
+        let has_result = |p: &Phone| p.registered_until.is_some() || p.refused_to_register.is_some();
+        o.phones.iter().all(has_result)
     });
-    let has_answer = office.phones[2].refused_to_register != Some(NO_REPLY);
-    has_answer.then_some(office)
+    let refused = |p: &Phone| p.refused_to_register;
+    if office.phones.iter().any(|p| refused(p) == Some(NO_REPLY)) {
+        return None;
+    }
+    assert!(office.phones[..2].iter().all(|p| refused(p).is_none()));
+    assert!(refused(&office.phones[2]).is_some(), "it could sign in");
+    Some(office)
 }
 
 #[test]
@@ -44,13 +49,13 @@ fn a4_a_wrong_password_and_an_unknown_phone_look_alike() {
         let Some(mut office) = with_a_wrong_password(setup) else {
             return false;
         };
-        assert_eq!(office.phones[2].registered_until, None);
+        let patience = office.patience();
         let wrong = office.phones[2].refused_to_register;
         assert!(matches!(wrong, Some(401 | 403)), "{wrong:?}");
         office.phones[2].user = "d0123456789abcdef".into();
         office.phones[2].refused_to_register = None;
         office.do_with(2, |phone, now| phone.register(now));
-        office.wait("the answer", 2 * PATIENCE, |o| {
+        office.wait("the answer", patience, |o| {
             o.phones[2].refused_to_register.is_some()
         });
         let unknown = office.phones[2].refused_to_register;
@@ -67,8 +72,9 @@ fn a5_nobody_calls_without_the_password() {
         let Some(mut office) = with_a_wrong_password(setup) else {
             return false;
         };
+        let patience = office.patience();
         office.dial(2, "102");
-        office.wait("the call to end", 2 * PATIENCE, |o| has_ended(o, 2));
+        office.wait("the call to end", patience, |o| has_ended(o, 2));
         let end = office.state(2).unwrap();
         let is_refused = matches!(end, State::Ended(End::Refused(401 | 403)));
         let is_lost = is_storm && end == State::Ended(End::NoReply);
@@ -77,7 +83,7 @@ fn a5_nobody_calls_without_the_password() {
         assert!(office.journal.is_empty(), "{:?}", office.journal);
         // And nobody can be reached there.
         office.dial(0, "103");
-        office.wait("the call to end", 2 * PATIENCE, |o| has_ended(o, 0));
+        office.wait("the call to end", patience, |o| has_ended(o, 0));
         let is_good = is(&office, 0, State::Ended(End::Refused(480)));
         close(office);
         is_good && is_refused
@@ -93,8 +99,9 @@ fn a5_emergency_calls_need_no_password() {
         let Some(mut office) = with_a_wrong_password(setup) else {
             return false;
         };
+        let patience = office.patience();
         office.dial(2, "000");
-        office.wait("the call to end", 2 * PATIENCE, |o| has_ended(o, 2));
+        office.wait("the call to end", patience, |o| has_ended(o, 2));
         let is_good = is(&office, 2, State::Ended(End::Refused(503)));
         let Some((Store::Emergency, Entry::Emergency { by, address, .. })) = office.journal.first()
         else {
@@ -225,17 +232,19 @@ fn an_offer_during_a_call_is_refused_and_the_call_goes_on() {
         in_all_weathers(|setup| {
             let is_storm = setup.weather == Weather::Storm;
             let mut office = open(setup);
+            let patience = office.patience();
             let mut is_good = connect(&mut office, 0, "102", 1);
             if is_good {
                 office.do_with(who, |phone, now| phone.offer_again(now, 0));
-                office.wait("the reply", 2 * PATIENCE, |o| {
+                office.wait("the reply", patience, |o| {
                     !o.call(who).unwrap().later_offers.is_empty()
                 });
                 let got = office.call(who).unwrap().later_offers.clone();
                 is_good = got == [488];
                 assert!(is_good || (is_storm && got == [NO_REPLY]), "{got:?}");
                 office.run(5 * SECOND);
-                assert!(both_talk(&office, 0, 1));
+                // A storm can still take every ACK of the call itself, and that ends it.
+                assert!(both_talk(&office, 0, 1) || is_storm);
             }
             close(office);
             is_good
@@ -334,12 +343,17 @@ fn garbage_does_no_harm() {
 fn a_phone_that_signs_out_does_not_ring() {
     in_all_weathers(|setup| {
         let mut office = open(setup);
+        let patience = office.patience();
         office.do_with(1, |phone, now| phone.unregister(now));
-        office.wait("it to be signed out", 2 * PATIENCE, |o| {
-            o.phones[1].registered_until.is_none()
+        office.wait("it to be signed out", patience, |o| {
+            o.phones[1].registered_until.is_none() || o.phones[1].refused_to_register.is_some()
         });
+        if office.phones[1].refused_to_register.is_some() {
+            close(office);
+            return false;
+        }
         office.dial(0, "102");
-        office.wait("the call to end", 2 * PATIENCE, |o| has_ended(o, 0));
+        office.wait("the call to end", patience, |o| has_ended(o, 0));
         let is_good = is(&office, 0, State::Ended(End::Refused(480)));
         assert!(office.call(1).is_none());
         close(office);
