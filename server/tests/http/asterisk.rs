@@ -194,16 +194,14 @@ async fn a_wrong_secret_is_reported_as_unreachable_and_tried_again() {
     test.stop().await;
     // The data is lost but Asterisk still runs with the old secret.
     std::fs::remove_dir_all(test.path("data")).unwrap();
-    test.asterisk.stop().await;
     let old = test.read("generated/manager_users.conf");
     test.start_again().await;
-    let new = test.read("generated/manager_users.conf");
-    assert_ne!(old, new);
-    std::fs::write(test.path("generated/manager_users.conf"), old).unwrap();
-    test.asterisk.start();
-    until(async || test.asterisk.count("Login") > 3).await;
+    assert_ne!(test.read("generated/manager_users.conf"), old);
+    let logins = test.asterisk.count("Login");
+    until(async || test.asterisk.count("Login") > logins + 2).await;
     test.until_status("unreachable", true).await;
     // Restarting Asterisk makes it read the new secret.
-    std::fs::write(test.path("generated/manager_users.conf"), new).unwrap();
+    test.asterisk.stop().await;
+    test.asterisk.start();
     test.until_status("connected", false).await;
 }

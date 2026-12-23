@@ -13,7 +13,7 @@ use crate::{
     config::Config,
     db::{Db, DbError},
     files,
-    generated::{AMI_USER, GeneratedFiles, WriteError},
+    generated::{AMI_USER, GeneratedFiles},
     types::SecretHash,
 };
 
@@ -23,8 +23,6 @@ pub enum StartError {
     File { path: PathBuf, source: io::Error },
     #[error("{0}")]
     Db(#[from] DbError),
-    #[error("{0}")]
-    Write(#[from] WriteError),
     #[error("{0}")]
     Apply(#[from] ApplyError),
     #[error("{0}")]
@@ -56,10 +54,8 @@ impl Server {
         let ami_secret = secret("ami-secret")?;
         let db = Db::open(&config.data_dir.join("rusterisk.db")).await?;
 
-        // Asterisk waits for all three files, so write them before anything can hold us up.
         let generated = GeneratedFiles::new(config.generated_dir.clone())
             .map_err(at(config.generated_dir.clone()))?;
-        generated.write_manager_users(&ami_secret)?;
         let (ami, ami_task) = AmiClient::start(
             config.ami_addr.clone(),
             AMI_USER,
@@ -67,8 +63,9 @@ impl Server {
             config.timing.ami.clone(),
         )?;
         let asterisk = ami.status();
+        let timing = config.timing.apply.clone();
         let (applier, apply_task) =
-            Applier::start(db.clone(), generated, ami, config.timing.apply.clone()).await?;
+            Applier::start(db.clone(), generated, ami_secret, ami, timing).await?;
 
         let service = Service {
             db: db.clone(),

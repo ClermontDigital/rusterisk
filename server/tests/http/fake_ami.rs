@@ -24,6 +24,8 @@ pub struct Shared {
     pub actions: Mutex<Vec<HashMap<String, String>>>,
     /// The device file as it was at the last reload: what this Asterisk knows.
     pub devices: Mutex<String>,
+    /// Only read at the start, as the real one does.
+    secret: Mutex<String>,
     pub refuse_reload: AtomicBool,
     pub ignore_everything: AtomicBool,
 }
@@ -56,6 +58,7 @@ impl FakeAmi {
         socket.bind(self.addr).unwrap();
         let listener = socket.listen(16).unwrap();
         // Asterisk reads its files when it starts, without being told.
+        self.shared.read_secret();
         self.shared.read_files();
         self.task = Some(tokio::spawn(accept(listener, self.shared.clone())));
     }
@@ -90,11 +93,11 @@ impl Shared {
         *self.devices.lock().unwrap() = text.unwrap_or_default();
     }
 
-    fn secret(&self) -> String {
+    fn read_secret(&self) {
         let text = fs::read_to_string(self.generated.join("manager_users.conf")).unwrap();
         assert!(text.contains("[rusterisk]"));
         let line = text.lines().find_map(|line| line.strip_prefix("secret="));
-        line.unwrap().to_owned()
+        *self.secret.lock().unwrap() = line.unwrap().to_owned();
     }
 }
 
@@ -124,7 +127,7 @@ async fn talk(stream: TcpStream, shared: Arc<Shared>) -> Option<()> {
         let answer = match action["Action"].as_str() {
             "Login" => {
                 signed_in =
-                    action["Username"] == "rusterisk" && action["Secret"] == shared.secret();
+                    action["Username"] == "rusterisk" && action["Secret"] == *shared.secret.lock().unwrap();
                 if signed_in {
                     ("Success", "Message: Authentication accepted")
                 } else {

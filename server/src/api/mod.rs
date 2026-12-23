@@ -221,7 +221,8 @@ mod tests {
         let control = Arc::new(NoAsterisk(watch::channel(Status::Unreachable).0));
         let asterisk = control.status();
         let files = GeneratedFiles::new(dir.path().join("generated")).unwrap();
-        let (applier, _) = Applier::start(db.clone(), files, control, ApplyTiming::default())
+        let timing = ApplyTiming::default();
+        let (applier, _) = Applier::start(db.clone(), files, "abab".into(), control, timing)
             .await
             .unwrap();
         let service = Service {

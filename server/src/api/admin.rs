@@ -31,7 +31,7 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
     };
     Json(StatusView {
         asterisk,
-        pending_changes: state.applier.pending(),
+        pending_changes: state.applier.pending().is_some(),
     })
 }
 

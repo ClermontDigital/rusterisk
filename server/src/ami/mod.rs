@@ -39,7 +39,10 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// What the rest of the service needs from Asterisk. Tests put a fake one behind this.
 pub trait Control: Send + Sync + 'static {
-    /// Returns once Asterisk has read the module's configuration again.
+    /// Asks Asterisk to read a module's configuration again. Success means that it was told and
+    /// has finished trying, not that it uses the new configuration: if it finds a mistake it keeps
+    /// the old one and only logs that. While it is still starting, it answers at once and does it
+    /// later.
     fn reload(&self, module: Module) -> BoxFuture<'_, Result<(), ControlError>>;
     fn status(&self) -> watch::Receiver<Status>;
 }

@@ -64,6 +64,7 @@ impl TestServer {
                     wait: PATIENCE,
                     retry_first: Duration::from_millis(10),
                     retry_longest: Duration::from_millis(50),
+                    ..ApplyTiming::default()
                 },
                 request: PATIENCE * 2,
                 ..Timing::default()
