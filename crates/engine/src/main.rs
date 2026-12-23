@@ -174,7 +174,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
         let other_bell = bell.clone();
         let network_rung = Arc::new(Notify::new());
         let ring_network = Arc::clone(&network_rung);
-        let waker = self.ports.waker()?;
+        let waker = self.ports.waker();
 
         let (to_exchange, signals) = queue(move || bell.ring());
         let (sound_to_exchange, sounds) = queue(move || other_bell.ring());

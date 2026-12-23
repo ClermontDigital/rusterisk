@@ -5,6 +5,7 @@ use std::{
     io,
     net::{Ipv4Addr, SocketAddr},
     ops::RangeInclusive,
+    sync::Arc,
     time::Duration,
 };
 
@@ -61,6 +62,8 @@ impl Bridge for Sound {
 /// emergency services.
 pub struct Ports {
     poll: Poll,
+    /// Kept here too, because Linux forgets a call to wake up when the last owner goes.
+    waker: Arc<Waker>,
     /// The place of a port in here is also its token.
     sockets: Vec<(u16, UdpSocket)>,
 }
@@ -68,6 +71,7 @@ pub struct Ports {
 impl Ports {
     pub fn open(listen: Ipv4Addr, ports: RangeInclusive<u16>) -> Result<Self, StartError> {
         let poll = Poll::new().map_err(StartError::System)?;
+        let waker = Waker::new(poll.registry(), ORDERS).map_err(StartError::System)?;
         let mut sockets = Vec::with_capacity(ports.len());
         for (place, port) in ports.enumerate() {
             let mut socket = UdpSocket::from_std(open_port(listen, port)?);
@@ -76,12 +80,16 @@ impl Ports {
                 .map_err(StartError::System)?;
             sockets.push((port, socket));
         }
-        Ok(Self { poll, sockets })
+        Ok(Self {
+            poll,
+            waker: Arc::new(waker),
+            sockets,
+        })
     }
 
     /// Wakes the thread that has these ports.
-    pub fn waker(&self) -> Result<Waker, StartError> {
-        Waker::new(self.poll.registry(), ORDERS).map_err(StartError::System)
+    pub fn waker(&self) -> Arc<Waker> {
+        Arc::clone(&self.waker)
     }
 
     fn send(&self, port: u16, to: SocketAddr, packet: &[u8]) -> io::Result<()> {
@@ -286,7 +294,7 @@ mod tests {
     /// The thread ends after `most` packets.
     fn bench(ports: u16, most: usize) -> Bench {
         let (open, ports) = free_ports(ports);
-        let waker = open.waker().unwrap();
+        let waker = open.waker();
         let (order, orders) = queue(move || waker.wake().unwrap());
         let (to_exchange, events) = queue(|| {});
         let told = Diary::default();
