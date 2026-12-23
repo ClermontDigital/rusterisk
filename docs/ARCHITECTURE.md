@@ -45,7 +45,7 @@ Both images create the `generated` directory as 10001:10000, mode 2750, so the v
 
 The server writes each file to a temporary name in the same directory, then renames it. Asterisk's entrypoint waits until all three exist, and does not otherwise need the server.
 
-**`manager_users.conf`**: one AMI user named `rusterisk`, with a random secret created on first start. It has `write = config` and no `read`, which is enough to reload and does not allow loading modules, adding dialplan or changing Asterisk's database. It also has `deny` for everyone and `permit` for the control network only. A later feature that needs more gets it only with a reason written here.
+**`manager_users.conf`**: one AMI user named `rusterisk`, with a random secret created on first start and kept in `/data/ami-secret` (mode 0600). It has `write = config` and no `read`, which is enough to reload and does not allow loading modules, adding dialplan or changing Asterisk's database. It could also read and rewrite Asterisk's configuration files, and only the read-only filesystem stops the rewriting. That filesystem must stay read-only. It also has `deny` for everyone. Asterisk's entrypoint adds `permit` for the network that AMI listens on, because only it knows that network at every start: Docker can pick another one, and Asterisk reads this file only when it starts. A later feature that needs more gets it only with a reason written here.
 
 **`pjsip_devices.conf`**: three sections per device, all named after the device username.
 
@@ -86,7 +86,8 @@ mobile=PJSIP/d0011223344556677
 | Value | Rule |
 |---|---|
 | Extension number | 2 to 6 digits, first digit 1 to 9, and not an emergency number (see below) |
-| Display name | 1 to 40 characters: letters, digits, space, `.`, `'`, `-` |
+| Display name | 1 to 40 characters: letters of any script, digits, space, `.`, `'`, `-`. No space at either end, and at most 79 bytes, because Asterisk cuts longer names |
+| Device name | 1 to 64 characters on one line. Shown to the admin, never given to Asterisk |
 | Device username | `d` plus 16 random hex characters. Never derived from the extension |
 | SIP password | 32 random characters, shown once. Only the digest is stored |
 | Pairing code | 128 bits or more, single use, expires after 10 minutes, stored hashed |
@@ -102,16 +103,26 @@ A route must state who may call it. A route without a rule is refused.
 |---|---|---|
 | `GET /healthz` | anyone | `200 {"status":"ok"}`, even when Asterisk is down |
 | `GET /api/v1/status` | admin | `{"asterisk":"connected" or "unreachable","pending_changes":bool}` |
-| `GET /api/v1/extensions` | admin | List, with devices and no secrets |
+| `GET /api/v1/extensions` | admin | `[{"number","name","devices":[{"username","kind":"desk" or "mobile","name","platform"}]}]`, with no secrets. A desk device has null for `name` and `platform` |
 | `POST /api/v1/extensions` | admin | Body `{"number","name"}`. `201` with one desk device: `{"number","name","device":{"username","password","realm"},"applied":bool}` |
-| `DELETE /api/v1/extensions/{number}` | admin | `204`. Removes its devices too |
+| `DELETE /api/v1/extensions/{number}` | admin | `200 {"applied":bool}`. Removes its devices too |
 | `POST /api/v1/extensions/{number}/pairing` | admin | `201 {"code","expires_at"}` |
 | `POST /api/v1/pair` | anyone holding a code, rate limited | Body `{"code","device_name","platform":"ios" or "android"}`. `201 {"device_token","extension","name","sip":{"username","password","realm","ws_url"}}` |
 | `PUT /api/v1/device/push` | device | Body `{"provider":"apns" or "fcm","token","environment":"sandbox" or "production"}`. `204` |
-| `DELETE /api/v1/device` | device | `204`. Signs this phone out |
-| `DELETE /api/v1/devices/{username}` | admin | `204`. Revokes a lost phone |
+| `DELETE /api/v1/device` | device | `200 {"applied":bool}`. Signs this phone out |
+| `DELETE /api/v1/devices/{username}` | admin | `200 {"applied":bool}`. Revokes a lost phone |
 
-`applied` is false when the change is saved but Asterisk could not be told yet. The server keeps retrying.
+`applied` is false when the change is saved but Asterisk could not be told yet. The server keeps retrying. **A revoked phone can still call until then**, so whoever revoked it must be told. Revoking a phone does not end a call it is already in.
+
+`expires_at` is UTC, such as `2026-01-31T09:30:00Z`. A value that breaks a rule gets `400`, a number that is taken gets `409`, and a pairing code that is unknown, used or expired gets `403` with the code `invalid_code`. An extension has at most 10 devices, and pairing one more gets `409`.
+
+### Protecting the API
+
+- **Audit record.** Creating, deleting, pairing, revoking and refused sign-ins are recorded with who, what and from where. The record is kept in the database, apart from request logs, so that a flood of requests cannot push it out.
+- **Behind a proxy.** The forwarded client address is used only when the request comes from an address in `RUSTERISK_TRUSTED_PROXIES`. Only failed pairing attempts count towards the limit.
+- **Encryption.** The address given to mobile apps must be `wss://`. Plain `ws://` is accepted only for this machine, for development.
+- **Slow or many connections.** The server limits open connections and the time a client may take to send its headers.
+- **The admin token** is for command-line use on the same machine. It must never be entered in a browser. The web GUI needs named accounts without default passwords, Argon2id, a second factor, throttling, secure cookies with CSRF protection, expiry and sign-out. The token is retired when that exists.
 
 ## Emergency calls
 
@@ -119,7 +130,7 @@ The numbers are 000, 0000 (for people used to dialling 0 for a line), 106, 110, 
 
 1. They are matched before everything else, and are exempt from every limit, schedule, block and cut-off. That includes limits outside the dialplan: total calls, audio ports, silence timeouts and overload protection must all leave room for one.
 2. Any call time limit is cleared when a call reaches emergency routing, including by transfer.
-3. Every attempt leaves a lasting record, connected or not.
+3. Every attempt leaves a lasting record, connected or not: a call record on the `asterisk-spool` volume, and an AMI `UserEvent` named `EmergencyCall` with `Number`, `Endpoint` and `Result` (`no-trunk` until there are trunks). The server's AMI user cannot read events yet.
 4. If no trunk can take the call, the phone gets 503 at once, so that it can try another way. No recording may suggest that the caller misdialled.
 5. With trunks: the call shows a real outside number that belongs to the site, never an internal extension. If the first trunk fails, the next is tried. A callback to that number rings through, whatever the schedule.
 6. The mobile app hands emergency numbers to the phone's own dialler, which knows where the caller is.
@@ -146,6 +157,7 @@ Production is a Linux host. Asterisk uses the host's network, because publishing
 | `RUSTERISK_TIMEZONE` | Site time zone, such as `Australia/Brisbane`. Used for schedules, voicemail times and call records |
 | `AMI_BIND` | Address for AMI with host networking. A public address is refused |
 | `WS_BIND` | Address for port 8088 with host networking. A public address is refused |
+| `WS_PERMIT` | Networks that may use port 8088, separated by commas. By default, the network that `WS_BIND` is on |
 
 A TLS proxy accepts `wss://` connections from mobile apps and passes them to port 8088. Port 8088 itself is never public: the entrypoint binds it to a private address, and Asterisk accepts it only from the proxy. The proxy passes on only `/ws` with the `sip` subprotocol, and limits connections per address.
 
