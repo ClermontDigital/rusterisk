@@ -1,6 +1,6 @@
 # Architecture
 
-This is the contract between the parts of Fasterisk. If code and this page disagree, fix one of them in the same change.
+This is the contract between the parts of Rusterisk. If code and this page disagree, fix one of them in the same change.
 
 ## Principles
 
@@ -45,7 +45,7 @@ Both images create the `generated` directory as 10001:10000, mode 2750, so the v
 
 The server writes each file to a temporary name in the same directory, then renames it. Asterisk's entrypoint waits until all three exist, and does not otherwise need the server.
 
-**`manager_users.conf`**: one AMI user named `fasterisk`, with a random secret created on first start.
+**`manager_users.conf`**: one AMI user named `rusterisk`, with a random secret created on first start.
 
 **`pjsip_devices.conf`**: three sections per device, all named after the device username.
 
@@ -59,7 +59,7 @@ callerid="Reception" <101>
 [d3f9c2a81b7e4d60](auth-base)
 type=auth
 username=d3f9c2a81b7e4d60
-realm=fasterisk
+realm=rusterisk
 password_digest=MD5:<hex of md5(username:realm:password)>
 
 [d3f9c2a81b7e4d60](aor-base)
