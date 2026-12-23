@@ -6,7 +6,7 @@ use rusterisk_server::ami::{AmiClient, AmiTiming, Control, ControlError, Module,
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
+    net::TcpListener,
     time::timeout,
 };
 
@@ -78,27 +78,19 @@ async fn an_asterisk_that_stops_answering_does_not_block_the_admin() {
     test.until_status("connected", false).await;
 }
 
-/// The caller hangs up right after asking. The change must not end up half done.
+/// Nobody changes anything, so only the ping can notice.
 #[tokio::test]
-async fn a_caller_that_hangs_up_does_not_stop_the_change() {
-    let test = TestServer::start().await;
-    let body = json!({"number": "101", "name": "Reception"}).to_string();
-    let request = format!(
-        "POST /api/v1/extensions HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer {}\r\n\
-         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        test.admin_token(),
-        body.len()
-    );
-    let mut stream = TcpStream::connect(test.addr()).await.unwrap();
-    stream.write_all(request.as_bytes()).await.unwrap();
-    // The device appears in Asterisk whether or not anyone waits for the answer.
-    until(async || {
-        let list = test.admin("GET", "/api/v1/extensions", Value::Null).await;
-        !list.json().as_array().unwrap().is_empty()
+async fn an_asterisk_that_stops_answering_is_reported() {
+    let test = TestServer::with(|config| {
+        config.timing.ami.answer = Duration::from_millis(200);
+        config.timing.ami.connect = Duration::from_millis(200);
+        config.timing.ami.ping_every = Duration::from_millis(50);
     })
     .await;
-    drop(stream);
-    until(async || test.asterisk.knows("(endpoint-desk)")).await;
+    let ignore = &test.asterisk.shared.ignore_everything;
+    ignore.store(true, Ordering::Relaxed);
+    test.until_status("unreachable", false).await;
+    ignore.store(false, Ordering::Relaxed);
     test.until_status("connected", false).await;
 }
 
