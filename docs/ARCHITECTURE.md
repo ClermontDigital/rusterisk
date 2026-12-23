@@ -50,19 +50,19 @@ The server writes each file to a temporary name in the same directory, then rena
 **`pjsip_devices.conf`**: three sections per device, all named after the device username.
 
 ```ini
-[d3f9c2a81b7e4d60](endpoint-desk)
+[d3f9c2a81b7e4d605](endpoint-desk)
 type=endpoint
-auth=d3f9c2a81b7e4d60
-aors=d3f9c2a81b7e4d60
+auth=d3f9c2a81b7e4d605
+aors=d3f9c2a81b7e4d605
 callerid="Reception" <101>
 
-[d3f9c2a81b7e4d60](auth-base)
+[d3f9c2a81b7e4d605](auth-base)
 type=auth
-username=d3f9c2a81b7e4d60
+username=d3f9c2a81b7e4d605
 realm=rusterisk
 password_digest=MD5:<hex of md5(username:realm:password)>
 
-[d3f9c2a81b7e4d60](aor-base)
+[d3f9c2a81b7e4d605](aor-base)
 type=aor
 ```
 
@@ -73,7 +73,7 @@ The templates `endpoint-desk`, `endpoint-mobile`, `auth-base` and `aor-base` are
 ```ini
 [101]
 name=Reception
-devices=PJSIP/d3f9c2a81b7e4d60&PJSIP/d0011223344556677
+devices=PJSIP/d3f9c2a81b7e4d605&PJSIP/d0011223344556677
 ```
 
 ## Types
