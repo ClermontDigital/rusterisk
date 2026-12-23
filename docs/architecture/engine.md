@@ -107,8 +107,6 @@ A round of offer and answer about sound has an ID as well, so an answer that com
 | Sockets, threads, settings | `crates/engine/src` |
 | What a site may contain | `crates/link/src/site.rs`, and its rules in `check.rs` |
 
-Several of these files are still on their way into this branch.
-
 ## How it is tested
 
 | Level | What it finds |
