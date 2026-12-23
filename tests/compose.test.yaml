@@ -1,0 +1,24 @@
+# Added to the main compose.yaml by tests/run.sh. Not for use on its own.
+#
+# Paths are relative to the repository root.
+services:
+  server:
+    image: rusterisk-test-server:${RUSTERISK_TEST_RUN}
+    # The tests reach the API over the web network, so nothing is published and
+    # a developer's own copy can keep its port.
+    ports: !reset []
+
+  asterisk:
+    image: rusterisk-test-asterisk:${RUSTERISK_TEST_RUN}
+
+  # Two or more softphones, standing where desk phones would.
+  calltest:
+    build: ./tests
+    image: rusterisk-test-calltest:${RUSTERISK_TEST_RUN}
+    init: true
+    mem_limit: 512m
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/work:uid=10099,mode=700,size=128m"]
+    networks: [phones, web]
