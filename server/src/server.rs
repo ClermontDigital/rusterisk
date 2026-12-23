@@ -75,7 +75,6 @@ impl Server {
             applier,
             asterisk,
             admin_token: SecretHash::of(&admin_token),
-            realm: config.realm.clone(),
             ws_url: config.ws_url.clone(),
             pairing_code_life: config.timing.pairing_code_life,
             pair_limit: RateLimit::new(config.pair_attempts_per_minute),

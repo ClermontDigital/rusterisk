@@ -8,7 +8,7 @@ use crate::{
     conf::{ConfFile, Part, Refused, Template},
     db::{Device, Extension},
     files,
-    types::{DeviceKind, ExtensionNumber},
+    types::{DeviceKind, ExtensionNumber, REALM},
 };
 
 pub const AMI_USER: &str = "rusterisk";
@@ -108,7 +108,7 @@ fn pjsip_device(
     file.section(username, Some(Template::AuthBase))?;
     file.set("type", &[Part::Fixed("auth")])?;
     file.set("username", &[Part::Text(username)])?;
-    file.set("realm", &[Part::Text(device.realm.as_str())])?;
+    file.set("realm", &[Part::Fixed(REALM)])?;
     file.set(
         "password_digest",
         &[Part::Fixed("MD5:"), Part::Text(device.digest.expose())],
@@ -166,7 +166,7 @@ mod tests {
     use super::*;
     use crate::{
         conf::reader::{Section, read},
-        types::{DeviceName, DeviceUsername, DisplayName, Platform, Realm, SipDigest},
+        types::{DeviceName, DeviceUsername, DisplayName, Platform, SipDigest},
     };
 
     fn device(username: &str, kind: DeviceKind) -> Device {
@@ -175,7 +175,6 @@ mod tests {
             kind,
             name: (kind == DeviceKind::Mobile).then(|| DeviceName::parse("x;[y]").unwrap()),
             platform: (kind == DeviceKind::Mobile).then_some(Platform::Ios),
-            realm: Realm::default(),
             digest: SipDigest::parse("0123456789abcdef0123456789abcdef").unwrap(),
         }
     }
@@ -372,7 +371,7 @@ name=Reception
                 let auth = of_type("auth").find(|auth| auth.name == endpoint.name);
                 let auth = auth.expect("the section that auth= refers to");
                 prop_assert_eq!(auth.get("username"), endpoint.name.as_str());
-                prop_assert!(!auth.get("realm").is_empty());
+                prop_assert_eq!(auth.get("realm"), REALM);
                 let digest = auth.get("password_digest").strip_prefix("MD5:");
                 prop_assert!(digest.is_some_and(|d| crate::types::is_lower_hex(d, 32)));
             }

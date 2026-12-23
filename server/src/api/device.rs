@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use super::{AppState, Body, NewCredentials, access::SignedIn, error::ApiError, to_the_end};
 use crate::{
     db::{DbError, NewMobile},
-    types::{DeviceName, DeviceToken, Platform, PushTarget, SecretHash},
+    types::{DeviceName, DeviceToken, Platform, PushTarget, REALM, SecretHash},
 };
 
 #[derive(Deserialize)]
@@ -26,7 +26,7 @@ pub struct Paired {
 struct SipSettings {
     username: String,
     password: String,
-    realm: String,
+    realm: &'static str,
     ws_url: String,
 }
 
@@ -38,7 +38,7 @@ pub async fn pair(
     let name = DeviceName::parse(&body.device_name)?;
     let platform = Platform::parse(&body.platform)?;
     let code = SecretHash::of(&body.code);
-    let phone = NewCredentials::generate(&state.realm);
+    let phone = NewCredentials::generate();
     let token = DeviceToken::generate();
     to_the_end(async move {
         let mobile = NewMobile {
@@ -64,7 +64,7 @@ pub async fn pair(
             sip: SipSettings {
                 username: phone.username.to_string(),
                 password: phone.password.expose().to_owned(),
-                realm: phone.realm.to_string(),
+                realm: REALM,
                 ws_url: state.ws_url.clone(),
             },
         };

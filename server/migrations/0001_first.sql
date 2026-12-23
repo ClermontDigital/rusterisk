@@ -10,8 +10,6 @@ CREATE TABLE devices (
     kind             TEXT    NOT NULL CHECK (kind IN ('desk', 'mobile')),
     name             TEXT,
     platform         TEXT    CHECK (platform IN ('ios', 'android')),
-    -- The digest covers the realm, so the two are kept together.
-    realm            TEXT    NOT NULL,
     digest           TEXT    NOT NULL,
     -- SHA-256 of the token. Desk phones have none.
     token_hash       TEXT    UNIQUE,

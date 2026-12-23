@@ -19,7 +19,7 @@ use thiserror::Error;
 
 use crate::types::{
     DeviceKind, DeviceName, DeviceUsername, DisplayName, ExtensionNumber, Platform, PushTarget,
-    Realm, SecretHash, SipDigest,
+    SecretHash, SipDigest,
 };
 
 /// All of an extension's devices share one line in a file that Asterisk reads with a fixed buffer.
@@ -46,7 +46,6 @@ pub enum DbError {
 
 pub struct NewDevice<'a> {
     pub username: &'a DeviceUsername,
-    pub realm: &'a Realm,
     pub digest: &'a SipDigest,
 }
 
@@ -70,7 +69,6 @@ pub struct Device {
     pub kind: DeviceKind,
     pub name: Option<DeviceName>,
     pub platform: Option<Platform>,
-    pub realm: Realm,
     pub digest: SipDigest,
 }
 
@@ -127,13 +125,12 @@ impl Db {
             .await
             .map_err(already_exists)?;
         sqlx::query(
-            "INSERT INTO devices (username, extension, kind, realm, digest, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO devices (username, extension, kind, digest, created_at) \
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(desk.username.as_str())
         .bind(number.as_str())
         .bind(DeviceKind::Desk.as_str())
-        .bind(desk.realm.as_str())
         .bind(desk.digest.expose())
         .bind(now)
         .execute(&mut *tx)
@@ -147,7 +144,7 @@ impl Db {
         // One statement, so the answer is one moment in time.
         let rows = sqlx::query(
             "SELECT e.number, e.name AS display_name, \
-                    d.username, d.kind, d.name AS device_name, d.platform, d.realm, d.digest \
+                    d.username, d.kind, d.name AS device_name, d.platform, d.digest \
              FROM extensions e LEFT JOIN devices d ON d.extension = e.number \
              ORDER BY length(e.number), e.number, d.kind, d.created_at, d.username",
         )
@@ -238,15 +235,14 @@ impl Db {
 
         sqlx::query(
             "INSERT INTO devices \
-             (username, extension, kind, name, platform, realm, digest, token_hash, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (username, extension, kind, name, platform, digest, token_hash, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(mobile.device.username.as_str())
         .bind(number.as_str())
         .bind(DeviceKind::Mobile.as_str())
         .bind(mobile.name.as_str())
         .bind(mobile.platform.as_str())
-        .bind(mobile.device.realm.as_str())
         .bind(mobile.device.digest.expose())
         .bind(mobile.token_hash.to_hex())
         .bind(now)
@@ -317,7 +313,6 @@ fn device_from(row: &SqliteRow) -> Result<Option<Device>, DbError> {
             .map(Platform::parse)
             .transpose()
             .map_err(|_| DbError::Corrupt("platform"))?,
-        realm: Realm::parse(row.try_get("realm")?).map_err(|_| DbError::Corrupt("realm"))?,
         digest: SipDigest::parse(row.try_get("digest")?)
             .map_err(|_| DbError::Corrupt("password digest"))?,
     }))
@@ -356,18 +351,15 @@ mod tests {
 
     struct Credentials {
         username: DeviceUsername,
-        realm: Realm,
         digest: SipDigest,
     }
 
     impl Credentials {
         fn new() -> Self {
             let username = DeviceUsername::generate();
-            let realm = Realm::parse("rusterisk").unwrap();
-            let digest = SipDigest::new(&username, &realm, &SipPassword::generate());
+            let digest = SipDigest::new(&username, &SipPassword::generate());
             Self {
                 username,
-                realm,
                 digest,
             }
         }
@@ -375,7 +367,6 @@ mod tests {
         fn device(&self) -> NewDevice<'_> {
             NewDevice {
                 username: &self.username,
-                realm: &self.realm,
                 digest: &self.digest,
             }
         }
@@ -541,7 +532,6 @@ mod tests {
                 "extension name",
             ),
             ("UPDATE devices SET username = ?", "", "device username"),
-            ("UPDATE devices SET realm = ?", "", "realm"),
             // Without these a device could be written that calls without a password.
             ("UPDATE devices SET digest = ?", "", "password digest"),
             ("UPDATE devices SET digest = ?", "x", "password digest"),

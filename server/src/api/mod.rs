@@ -27,7 +27,7 @@ use crate::{
     ami::Status,
     apply::Applier,
     db::{Db, NewDevice},
-    types::{DeviceUsername, Realm, SecretHash, SipDigest, SipPassword},
+    types::{DeviceUsername, SecretHash, SipDigest, SipPassword},
 };
 
 /// Every body this service accepts is a small JSON object.
@@ -38,7 +38,6 @@ pub struct Service {
     pub applier: Applier,
     pub asterisk: watch::Receiver<Status>,
     pub admin_token: SecretHash,
-    pub realm: Realm,
     pub ws_url: String,
     pub pairing_code_life: Duration,
     pub pair_limit: RateLimit,
@@ -105,19 +104,17 @@ async fn healthz() -> Json<Health> {
 /// What a new phone needs to sign in. The password exists only here and in the answer.
 struct NewCredentials {
     username: DeviceUsername,
-    realm: Realm,
     password: SipPassword,
     digest: SipDigest,
 }
 
 impl NewCredentials {
-    fn generate(realm: &Realm) -> Self {
+    fn generate() -> Self {
         let username = DeviceUsername::generate();
         let password = SipPassword::generate();
-        let digest = SipDigest::new(&username, realm, &password);
+        let digest = SipDigest::new(&username, &password);
         Self {
             username,
-            realm: realm.clone(),
             password,
             digest,
         }
@@ -128,7 +125,6 @@ impl<'a> From<&'a NewCredentials> for NewDevice<'a> {
     fn from(new: &'a NewCredentials) -> Self {
         Self {
             username: &new.username,
-            realm: &new.realm,
             digest: &new.digest,
         }
     }
@@ -198,9 +194,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("test.db")).await.unwrap();
         let number = ExtensionNumber::parse("101").unwrap();
-        let realm = Realm::default();
-        let desk = NewCredentials::generate(&realm);
-        let phone = NewCredentials::generate(&realm);
+        let desk = NewCredentials::generate();
+        let phone = NewCredentials::generate();
         let code = SecretHash::of(PairingCode::generate().expose());
         db.create_extension(
             &number,
@@ -234,7 +229,6 @@ mod tests {
             applier,
             asterisk,
             admin_token: SecretHash::of("admin"),
-            realm,
             ws_url: "ws://localhost:8088/ws".into(),
             pairing_code_life: Duration::from_secs(600),
             pair_limit: RateLimit::new(10),

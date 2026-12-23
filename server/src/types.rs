@@ -176,33 +176,9 @@ impl DeviceUsername {
     }
 }
 
-text_type! {
-    /// The SIP realm. Part of every password digest, so each device keeps the one it was made with.
-    Realm
-}
-
-impl Realm {
-    pub fn parse(value: &str) -> Result<Self, Invalid> {
-        let valid = (1..=64).contains(&value.len())
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'));
-        if valid {
-            Ok(Self(value.to_owned()))
-        } else {
-            Err(Invalid {
-                code: "invalid_realm",
-                message: "must be 1 to 64 letters, digits, dots or hyphens",
-            })
-        }
-    }
-}
-
-impl Default for Realm {
-    fn default() -> Self {
-        Self("rusterisk".into())
-    }
-}
+/// The SIP realm. Part of every password digest, and also written in Asterisk's own `pjsip.conf`.
+/// If the two differed, an unknown username would be answered differently from a known one.
+pub const REALM: &str = "rusterisk";
 
 secret_type! {
     /// The password a phone signs in with. Shown once, then only its digest is kept.
@@ -216,13 +192,13 @@ impl SipPassword {
 }
 
 secret_type! {
-    /// `md5(username:realm:password)`. Enough to sign in as the device, so it is a secret too.
+    /// `md5(username:REALM:password)`. Enough to sign in as the device, so it is a secret too.
     SipDigest
 }
 
 impl SipDigest {
-    pub fn new(username: &DeviceUsername, realm: &Realm, password: &SipPassword) -> Self {
-        let input = format!("{username}:{realm}:{}", password.expose());
+    pub fn new(username: &DeviceUsername, password: &SipPassword) -> Self {
+        let input = format!("{username}:{REALM}:{}", password.expose());
         Self(random::to_hex(&Md5::digest(input)))
     }
 
@@ -561,20 +537,10 @@ mod tests {
     }
 
     #[test]
-    fn realms() {
-        assert!(Realm::parse("pbx.example-1").is_ok());
-        for bad in HOSTILE {
-            assert!(Realm::parse(bad).is_err(), "{bad:?}");
-        }
-        assert!(Realm::parse("a:b").is_err());
-    }
-
-    #[test]
     fn digest_matches_a_known_value() {
         // printf 'd3f9c2a81b7e4d605:rusterisk:example' | md5
         let digest = SipDigest::new(
             &DeviceUsername::parse("d3f9c2a81b7e4d605").unwrap(),
-            &Realm::parse("rusterisk").unwrap(),
             &SipPassword("example".into()),
         );
         assert_eq!(digest.expose(), "73e16f855a96b39995d8eeadee87e3e4");

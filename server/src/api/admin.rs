@@ -12,7 +12,8 @@ use crate::{
     ami::Status,
     db::{DbError, Device, Extension},
     types::{
-        DeviceName, DeviceUsername, DisplayName, ExtensionNumber, PairingCode, Platform, SecretHash,
+        DeviceName, DeviceUsername, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
+        SecretHash,
     },
 };
 
@@ -93,7 +94,7 @@ pub struct CreatedExtension {
 struct DeskCredentials {
     username: String,
     password: String,
-    realm: String,
+    realm: &'static str,
 }
 
 pub async fn create(
@@ -102,7 +103,7 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<CreatedExtension>), ApiError> {
     let number = ExtensionNumber::parse(&body.number)?;
     let name = DisplayName::parse(&body.name)?;
-    let desk = NewCredentials::generate(&state.realm);
+    let desk = NewCredentials::generate();
     to_the_end(async move {
         state
             .db
@@ -119,7 +120,7 @@ pub async fn create(
             device: DeskCredentials {
                 username: desk.username.to_string(),
                 password: desk.password.expose().to_owned(),
-                realm: desk.realm.to_string(),
+                realm: REALM,
             },
             applied,
         };

@@ -217,7 +217,7 @@ mod tests {
     use crate::{
         ami::BoxFuture,
         db::NewDevice,
-        types::{DeviceUsername, DisplayName, ExtensionNumber, Realm, SipDigest, SipPassword},
+        types::{DeviceUsername, DisplayName, ExtensionNumber, SipDigest, SipPassword},
     };
 
     struct FakeControl {
@@ -295,15 +295,14 @@ mod tests {
         }
 
         async fn add(&self, number: &str) -> bool {
-            let (username, realm) = (DeviceUsername::generate(), Realm::default());
-            let digest = SipDigest::new(&username, &realm, &SipPassword::generate());
+            let username = DeviceUsername::generate();
+            let digest = SipDigest::new(&username, &SipPassword::generate());
             self.db
                 .create_extension(
                     &ExtensionNumber::parse(number).unwrap(),
                     &DisplayName::parse("Reception").unwrap(),
                     NewDevice {
                         username: &username,
-                        realm: &realm,
                         digest: &digest,
                     },
                 )
