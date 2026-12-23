@@ -421,8 +421,9 @@ unpack() {
 
 restore() {
   file=${1:-}
-  [ -f "$file" ] && [ -r "$file" ] ||
+  if ! [ -f "$file" ] || ! [ -r "$file" ]; then
     fail "Say which backup. The newest here is: $(find "$backups" -name '*.tar.age' | sort | tail -n 1)"
+  fi
   empty=
   if [ -z "$(setting RUSTERISK_NAME)" ]; then
     empty=yes
@@ -468,6 +469,7 @@ take_over() {
 # --- update and back ---
 
 # In the container, all volumes, but not the settings.
+# shellcheck disable=SC2016 # the shell in the container works that out
 read_all() { tool "$RELEASE" "$DATA" backup sh -c 'cd /all && tar -cf - $(ls | grep -vx site)'; }
 write_all() { tool "$release" "$new" restore sh -c 'cd /all && tar -xf - && sync'; }
 
