@@ -417,7 +417,7 @@ impl Phone {
             }
         };
         if let Err(why) = result {
-            self.complain(now, &why, &packet[..packet.len().min(16)]);
+            self.complain(now, &why, packet.get(..16).unwrap_or(packet));
         }
     }
 
