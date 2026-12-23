@@ -13,6 +13,10 @@
 # WS_BIND    IPv4 address for port 8088. By default, the address phones use.
 # WS_PERMIT  Networks that may use port 8088. By default, the network that
 #            WS_BIND is on.
+#
+# For automated tests only. They can shorten these times, never extend them:
+# RUSTERISK_TEST_RING_SECONDS      How long phones ring. Normally 30.
+# RUSTERISK_TEST_MAX_CALL_SECONDS  Longest call. Normally 14400.
 set -eu
 umask 027
 
@@ -96,6 +100,24 @@ fi
 # Asterisk reads /etc/localtime, which is a link to this. It ignores TZ.
 ln -sfn "/usr/share/zoneinfo/$timezone" "$RUN/localtime"
 export TZ="$timezone"
+
+# --- Times for automated tests ---
+
+# test_time VARIABLE NAME LONGEST VALUE
+test_time() {
+    [ -n "$4" ] || return 0
+    [ -z "${RUSTERISK_EXTERNAL_ADDRESS:-}" ] \
+        || fail "$1 is for tests. It cannot be used with RUSTERISK_EXTERNAL_ADDRESS"
+    if ! matches '[1-9][0-9]{0,4}' "$4" || [ "$4" -gt "$3" ]; then
+        fail "$1 must be from 1 to $3, not: $4"
+    fi
+    log "WARNING: $1 is set, so $2 is $4. Use it only for tests" >&2
+    echo "$2 = $4" >> "$RUN/test_globals.conf"
+}
+
+: > "$RUN/test_globals.conf"
+test_time RUSTERISK_TEST_RING_SECONDS RING_SECONDS 30 "${RUSTERISK_TEST_RING_SECONDS:-}"
+test_time RUSTERISK_TEST_MAX_CALL_SECONDS MAX_CALL_SECONDS 14400 "${RUSTERISK_TEST_MAX_CALL_SECONDS:-}"
 
 # --- AMI address ---
 
