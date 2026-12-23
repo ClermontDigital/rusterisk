@@ -153,9 +153,9 @@ COPY docker-entrypoint.sh /usr/local/bin/
 USER 10002:10000
 WORKDIR /var/lib/asterisk
 
-# SIP, WebSocket and RTP. AMI (5038) is left out: it is for the control network
-# only and must never be published.
-EXPOSE 5060/udp 8088/tcp 10000-10499/udp
+# SIP and WebSocket. RTP uses UDP 10000 to 11999, which is too many ports to
+# publish: use host networking instead. AMI (5038) must never be published.
+EXPOSE 5060/udp 8088/tcp
 
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["docker-entrypoint.sh"]
