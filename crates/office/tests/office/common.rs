@@ -1,6 +1,6 @@
 //! What both files of tests need.
 
-use std::{ops::Range, time::Duration};
+use std::time::Duration;
 
 use office::{Office, PhoneId, Setup, State, Weather};
 
@@ -14,21 +14,25 @@ pub const PATIENCE: Duration = Duration::from_secs(20);
 /// everything has to work. A storm can lose every copy of a message. Then a call may fail, but
 /// nothing may be left of it, and it may not happen often.
 pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
-    for (weather, seeds, enough) in [
-        (Weather::Fine, 0..5, 5),
-        (Weather::EveryThird, 0..40, 40),
-        (Weather::Storm, 0..100, 90),
+    // A long run finds what is rare: OFFICE_TIMES=20 cargo test --release --package office
+    let times = std::env::var("OFFICE_TIMES").map_or(1, |times| times.parse::<u64>().unwrap());
+    for (weather, seeds, percent) in [
+        (Weather::Fine, 5 * times, 100),
+        (Weather::EveryThird, 40 * times, 100),
+        (Weather::Storm, 100 * times, 90),
     ] {
-        let Range { end, .. } = seeds;
-        let good = seeds.filter(|seed| {
+        let good = (0..seeds).filter(|seed| {
             test(Setup {
                 weather,
                 seed: *seed,
                 ..Setup::default()
             })
         });
-        let good = good.count();
-        assert!(good >= enough, "{weather:?}: only {good} of {end} went well");
+        let good = good.count() as u64;
+        assert!(
+            good * 100 >= seeds * percent,
+            "{weather:?}: only {good} of {seeds} went well"
+        );
     }
 }
 
