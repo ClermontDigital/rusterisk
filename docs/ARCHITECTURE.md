@@ -45,7 +45,7 @@ Both images create the `generated` directory as 10001:10000, mode 2750, so the v
 
 The server writes each file to a temporary name in the same directory, then renames it. Asterisk's entrypoint waits until all three exist, and does not otherwise need the server.
 
-**`manager_users.conf`**: one AMI user named `rusterisk`, with a random secret created on first start and kept in `/data/ami-secret` (mode 0600). It has `write = config` and no `read`, which is enough to reload and does not allow loading modules, adding dialplan or changing Asterisk's database. It also has `deny` for everyone and `permit` for the control network only. A later feature that needs more gets it only with a reason written here.
+**`manager_users.conf`**: one AMI user named `rusterisk`, with a random secret created on first start and kept in `/data/ami-secret` (mode 0600). It has `write = config` and no `read`, which is enough to reload and does not allow loading modules, adding dialplan or changing Asterisk's database. It also has `deny` for everyone. Asterisk's entrypoint adds `permit` for the network that AMI listens on, because only it knows that network at every start: Docker can pick another one, and Asterisk reads this file only when it starts. A later feature that needs more gets it only with a reason written here.
 
 **`pjsip_devices.conf`**: three sections per device, all named after the device username.
 
