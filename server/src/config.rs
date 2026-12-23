@@ -42,10 +42,10 @@ pub struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Self {
-            apply_wait: Duration::from_secs(5),
+            apply_wait: Duration::from_secs(3),
             pairing_code_life: Duration::from_secs(600),
             request: Duration::from_secs(30),
-            shutdown: Duration::from_secs(10),
+            shutdown: Duration::from_secs(5),
         }
     }
 }
