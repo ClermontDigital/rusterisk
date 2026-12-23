@@ -15,7 +15,7 @@ use axum::{
         request::Parts,
     },
     middleware::{Next, from_fn_with_state},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{MethodFilter, on},
 };
 use tracing::{error, info};
@@ -94,45 +94,15 @@ impl Guard {
     }
 }
 
-async fn check(
-    State(guard): State<Guard>,
-    mut request: Request,
-    next: Next,
-) -> Result<Response, ApiError> {
+async fn check(State(guard): State<Guard>, mut request: Request, next: Next) -> Response {
     let started = Instant::now();
     let method = request.method().clone();
     let path = request.extensions().get::<MatchedPath>().cloned();
-    let state = &guard.state;
-    match guard.rule(&method, path.as_ref()) {
-        None => {
-            error!(%method, ?path, "refused a route that has no access rule");
-            return Err(ApiError::NO_RULE);
-        }
-        Some(Access::Anyone) => {}
-        Some(Access::PairingCode) => {
-            let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
-            let ConnectInfo(peer) = peer.ok_or(ApiError::INTERNAL)?;
-            state
-                .pair_limit
-                .take(peer.ip(), started)
-                .map_err(ApiError::too_many_attempts)?;
-        }
-        Some(Access::Admin) => {
-            let presented = bearer(request.headers()).ok_or(ApiError::UNAUTHORIZED)?;
-            if !presented.matches(&state.admin_token) {
-                return Err(ApiError::UNAUTHORIZED);
-            }
-        }
-        Some(Access::Device) => {
-            let presented = bearer(request.headers()).ok_or(ApiError::UNAUTHORIZED)?;
-            // The database compares hashes, so timing says nothing useful about a token.
-            let device = state.db.device_with_token(&presented).await?;
-            let device = device.ok_or(ApiError::UNAUTHORIZED)?;
-            request.extensions_mut().insert(SignedIn(device));
-        }
-    }
-
-    let mut response = next.run(request).await;
+    let access = guard.rule(&method, path.as_ref());
+    let mut response = match admit(&guard.state, access, &mut request).await {
+        Ok(()) => next.run(request).await,
+        Err(refusal) => refusal.into_response(),
+    };
     // Several answers hold secrets.
     response
         .headers_mut()
@@ -144,7 +114,45 @@ async fn check(
         let ms = started.elapsed().as_millis();
         info!(%method, route, status, ms, "request");
     }
-    Ok(response)
+    response
+}
+
+async fn admit(
+    state: &AppState,
+    access: Option<Access>,
+    request: &mut Request,
+) -> Result<(), ApiError> {
+    match access {
+        None => {
+            error!("refused a route that has no access rule");
+            Err(ApiError::NO_RULE)
+        }
+        Some(Access::Anyone) => Ok(()),
+        Some(Access::PairingCode) => {
+            let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
+            let ConnectInfo(peer) = peer.ok_or(ApiError::INTERNAL)?;
+            state
+                .pair_limit
+                .take(peer.ip(), Instant::now())
+                .map_err(ApiError::too_many_attempts)
+        }
+        Some(Access::Admin) => {
+            let presented = bearer(request.headers()).ok_or(ApiError::UNAUTHORIZED)?;
+            if presented.matches(&state.admin_token) {
+                Ok(())
+            } else {
+                Err(ApiError::UNAUTHORIZED)
+            }
+        }
+        Some(Access::Device) => {
+            let presented = bearer(request.headers()).ok_or(ApiError::UNAUTHORIZED)?;
+            // The database compares hashes, so timing says nothing useful about a token.
+            let device = state.db.device_with_token(&presented).await?;
+            let device = device.ok_or(ApiError::UNAUTHORIZED)?;
+            request.extensions_mut().insert(SignedIn(device));
+            Ok(())
+        }
+    }
 }
 
 /// Hashed straight away, so that the token itself is not passed around.
