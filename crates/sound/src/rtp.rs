@@ -4,6 +4,11 @@ use std::{ops::Range, time::Duration};
 
 use types::LegId;
 
+use crate::{
+    rtcp::{Clock, Heard, Sent},
+    sdp::Codec,
+};
+
 /// Timestamps count this many in a second for G.711, for G.722 and for digits.
 const CLOCK: u128 = 8000;
 
@@ -16,10 +21,9 @@ const LATE: i16 = 100;
 
 /// Phones stop counting while they are on hold, or begin again somewhere else. When a timestamp is
 /// this far from the time that has passed, the stream counts as a new one.
-const AWAY_FROM_TIME: i64 = 5 * CLOCK as i64;
+const AWAY_FROM_TIME: u64 = 5 * CLOCK as u64;
 
-/// How far timestamps move in this time. They start again at 0 after the last one.
-#[expect(clippy::cast_possible_truncation, reason = "timestamps wrap")]
+/// How far timestamps move in this time. They begin again at 0 after the last one.
 pub fn ticks(time: Duration) -> u32 {
     (time.as_micros() * CLOCK / 1_000_000) as u32
 }
@@ -88,12 +92,31 @@ pub struct Place {
     pub sequence: u64,
 }
 
+/// Sound or a digit of one phone, on its way to another.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub leg: LegId,
+    pub place: Place,
+    pub header: Header,
+    pub codec: Codec,
+    /// Where it is in the packet.
+    pub sound: Range<usize>,
+}
+
+impl Frame {
+    fn ticks(&self) -> u32 {
+        self.codec.ticks(self.sound.len())
+    }
+}
+
 /// Everything that comes from one phone. Finds out which packets go together, and leaves out what
 /// came twice.
 #[derive(Debug, Clone, Default)]
 pub struct Incoming {
     run: u64,
     source: Option<Source>,
+    /// Of its last report, and when that came.
+    clock: Option<(Clock, Duration)>,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +130,13 @@ struct Source {
     at: Duration,
     /// The number after one that did not fit. If that one comes next, the phone began again.
     after_odd: Option<u16>,
+    /// For our reports, as RFC 3550 counts them.
+    first: u64,
+    received: u64,
+    /// In sixteenths.
+    jitter: u64,
+    /// How many there should have been, and how many came, up to the last report.
+    reported: (u64, u64),
 }
 
 impl Incoming {
@@ -142,18 +172,22 @@ impl Incoming {
             source.seen |= bit;
             source.highest.checked_sub(u64::from(distance))?
         };
+        source.received += 1;
         if ticks != 0 {
             let moved = header
                 .timestamp
                 .wrapping_sub(source.timestamp)
                 .cast_signed();
             let passed = self::ticks(now.saturating_sub(source.at));
-            let fits = (i64::from(moved) - i64::from(passed)).abs() <= AWAY_FROM_TIME;
+            let away = i64::from(moved).abs_diff(i64::from(passed));
+            let fits = away <= AWAY_FROM_TIME;
             if !fits && !is_new {
                 // It is from before the phone began again.
                 return None;
             }
-            if !fits {
+            if fits {
+                source.jitter = source.jitter + away - ((source.jitter + 8) >> 4);
+            } else {
                 self.run += 1;
             }
             if is_new {
@@ -178,11 +212,38 @@ impl Incoming {
             timestamp: header.timestamp,
             at: now,
             after_odd: None,
+            first: highest,
+            received: 1,
+            jitter: 0,
+            reported: (0, 0),
         });
         Place {
             run: self.run,
             sequence: highest,
         }
+    }
+
+    pub fn take_clock(&mut self, now: Duration, clock: Clock) {
+        self.clock = Some((clock, now));
+    }
+
+    /// For the next report. `None` if nothing has come.
+    pub fn report(&mut self, now: Duration) -> Option<Heard> {
+        let source = self.source.as_mut()?;
+        let expected = source.highest - source.first + 1;
+        let (expected_before, received_before) = source.reported;
+        source.reported = (expected, source.received);
+        let lately = expected - expected_before;
+        let lost = lately.saturating_sub(source.received - received_before);
+        let clock = self.clock.filter(|(clock, _)| clock.source == source.id);
+        Some(Heard {
+            source: source.id,
+            lost_lately: (lost * 256).checked_div(lately).unwrap_or(0).min(255) as u8,
+            lost: expected.saturating_sub(source.received),
+            highest: source.highest,
+            jitter: source.jitter >> 4,
+            clock: clock.map(|(clock, at)| (clock.middle, now.saturating_sub(at))),
+        })
     }
 }
 
@@ -198,6 +259,8 @@ pub struct Outgoing {
     at: Duration,
     ticks: u32,
     speaker: Option<Speaker>,
+    packets: u32,
+    bytes: u32,
 }
 
 /// Whose sound we pass on, and how far its numbers are from ours.
@@ -220,7 +283,23 @@ impl Outgoing {
             at: now,
             ticks: 0,
             speaker: None,
+            packets: 0,
+            bytes: 0,
         }
+    }
+
+    pub fn source(&self) -> u32 {
+        self.source
+    }
+
+    /// `None` if nothing was sent.
+    pub fn report(&self, now: Duration) -> Option<Sent> {
+        let passed = ticks(now.saturating_sub(self.at));
+        (self.packets != 0).then_some(Sent {
+            timestamp: self.timestamp.wrapping_add(passed),
+            packets: self.packets,
+            bytes: self.bytes,
+        })
     }
 
     /// Somebody else will speak.
@@ -228,34 +307,32 @@ impl Outgoing {
         self.speaker = None;
     }
 
-    /// Our header for a packet of `leg`. `number` is what this phone calls the codec. `None` if the
-    /// packet is from before this speaker's first one here.
-    pub fn pass(
-        &mut self,
-        now: Duration,
-        (leg, place): (LegId, Place),
-        header: &Header,
-        number: u8,
-        ticks: u32,
-    ) -> Option<Header> {
-        let known = self.speaker.filter(|s| s.leg == leg && s.run == place.run);
+    /// Our header for a frame. `number` is what this phone calls the codec. `None` if the frame is
+    /// from before the first one of this speaker that was sent here.
+    pub fn pass(&mut self, now: Duration, frame: &Frame, number: u8) -> Option<Header> {
+        let Frame {
+            leg, place, header, ..
+        } = frame;
+        let known = self
+            .speaker
+            .filter(|it| it.leg == *leg && it.run == place.run);
         let speaker = known.unwrap_or_else(|| {
-            // The next packet, as much later as it really is.
-            let passed = self::ticks(now.saturating_sub(self.at)).max(self.ticks);
+            // The next packet, and as much later as it really is.
+            let passed = ticks(now.saturating_sub(self.at)).max(self.ticks);
             let sequence = self.sequence.wrapping_add(1);
             let timestamp = self.timestamp.wrapping_add(passed);
             Speaker {
-                leg,
+                leg: *leg,
                 run: place.run,
                 first: place.sequence,
                 sequence: sequence.wrapping_sub(header.sequence),
                 timestamp: timestamp.wrapping_sub(header.timestamp),
             }
         });
-        self.speaker = Some(speaker);
         if place.sequence < speaker.first {
             return None;
         }
+        self.speaker = Some(speaker);
         let sequence = header.sequence.wrapping_add(speaker.sequence);
         let timestamp = header.timestamp.wrapping_add(speaker.timestamp);
         if sequence.wrapping_sub(self.sequence).cast_signed() > 0 {
@@ -264,8 +341,10 @@ impl Outgoing {
         if timestamp.wrapping_sub(self.timestamp).cast_signed() > 0 {
             self.timestamp = timestamp;
             self.at = now;
-            self.ticks = ticks;
+            self.ticks = frame.ticks();
         }
+        self.packets = self.packets.wrapping_add(1);
+        self.bytes = self.bytes.wrapping_add(frame.sound.len() as u32);
         Some(Header {
             marker: header.marker || known.is_none(),
             number,
@@ -276,7 +355,9 @@ impl Outgoing {
     }
 }
 
-#[expect(clippy::cast_possible_truncation, reason = "this is what it is for")]
 fn low_bits(sequence: u64) -> u16 {
     sequence as u16
 }
+
+#[cfg(test)]
+mod tests;
