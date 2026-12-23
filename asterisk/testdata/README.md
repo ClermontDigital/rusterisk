@@ -7,4 +7,6 @@ without the server. The passwords are public, so never use them on a real system
 | `d0011223344556677` | 101 | `endpoint-mobile` | `sample-101-mobile` |
 | `d8899aabbccddeeff` | 102 | `endpoint-desk` | `sample-102-desk` |
 
+Extension 103 has a name and no devices.
+
 The AMI user is `rusterisk` with the secret `sample-ami-secret`.
