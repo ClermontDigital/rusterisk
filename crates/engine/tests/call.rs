@@ -155,7 +155,8 @@ fn two_phones_call_each_other_talk_and_hang_up() {
 #[ignore = "measures"]
 fn how_long_it_takes() {
     let site = site();
-    let _running = Running::start(&site);
+    let running = Running::start(&site);
+    let before = running.memory();
     let [mut caller, mut other] = phones(&site);
     let (mut invites, mut ringings, mut packets) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..50 {
@@ -176,4 +177,9 @@ fn how_long_it_takes() {
             [50, 99, 100].map(|percent| times[(times.len() - 1) * percent / 100]);
         println!("{what}: median {median:?}, 99 % {most:?}, longest {longest:?}");
     }
+    // Only Linux says it like this.
+    println!(
+        "memory before any call: {before:?}, after 50 calls: {:?}",
+        running.memory()
+    );
 }
