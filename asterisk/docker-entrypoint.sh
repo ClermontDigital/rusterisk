@@ -395,7 +395,7 @@ rotate_records() {
         n=$((n - 1))
     done
     mv -f "$records/Master.csv" "$records/Master.csv.1"
-    # Whoever reads the records can count on this file. Asterisk may be first.
+    # So that the file is not missing until the next call.
     : >> "$records/Master.csv"
     # The dialplan marks these in the first field.
     grep '^"emergency-' "$records/Master.csv.1" >> "$records/Emergency.csv" || true
