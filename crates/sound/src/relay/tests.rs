@@ -344,7 +344,7 @@ fn sound_goes_to_where_it_comes_from() {
         bench.heard(10002, &from, &rtp(8, port, 0, 1, b"1"));
         assert_eq!(to(&mut bench), from);
     }
-    // Written as IPv6, as a socket for both kinds gives it.
+    // The same address written as IPv6, as a socket for both kinds gives it.
     let from = "[::ffff:192.168.1.30]:7004";
     bench.heard(10002, from, &rtp(8, 7004, 0, 1, b"1"));
     assert_eq!(to(&mut bench), "192.168.1.30:7004");
@@ -356,6 +356,20 @@ fn sound_goes_to_where_it_comes_from() {
         assert_eq!(bench.packet(10002, from, &packet), []);
         assert_eq!(to(&mut bench), from);
     }
+}
+
+#[test]
+fn a_phone_that_signed_in_with_ipv4_written_as_ipv6() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.open(A, &format!("::ffff:{A_IP}"));
+    bench.take_offer(A, &sdp(A_IP, 5004, "8"));
+    bench.open(B, B_IP);
+    bench.make_offer(B, A);
+    bench.take_answer(B, &sdp(B_IP, 6000, "8"));
+    bench.join(A, B);
+    let packet = rtp(8, 1, 0, 1, b"1");
+    assert_eq!(bench.heard(10000, A_AT, &packet).to, B_AT);
+    assert_eq!(bench.heard(10002, B_AT, &packet).to, A_AT);
 }
 
 #[test]
@@ -580,33 +594,42 @@ fn orders_that_cannot_be_done_end_the_leg() {
         repeat: false,
     };
     for (before, order) in [
-        (None, make_answer(THEIRS)),
-        (None, take_answer(OURS)),
+        (vec![], make_answer(THEIRS)),
+        (vec![], take_answer(OURS)),
         // Of the wrong side.
-        (None, take_offer(OURS)),
-        (None, make_offer(THEIRS)),
-        (Some(take_offer(THEIRS)), take_answer(THEIRS)),
-        (Some(make_offer(OURS)), make_answer(OURS)),
+        (vec![], take_offer(OURS)),
+        (vec![], make_offer(THEIRS)),
+        (vec![take_offer(THEIRS)], take_answer(THEIRS)),
+        (vec![make_offer(OURS)], make_answer(OURS)),
+        // Answers to our own offer or answer.
+        (vec![make_offer(OURS), take_answer(OURS)], make_answer(OURS)),
+        (
+            vec![take_offer(THEIRS), make_answer(THEIRS)],
+            take_answer(THEIRS),
+        ),
         // Rounds after the first one.
-        (Some(take_offer(THEIRS)), take_offer(later(THEIRS))),
-        (Some(take_offer(THEIRS)), make_answer(later(THEIRS))),
-        (Some(take_offer(THEIRS)), make_offer(OURS)),
-        (Some(make_offer(OURS)), make_offer(later(OURS))),
-        (Some(make_offer(OURS)), take_answer(later(OURS))),
-        (Some(make_offer(OURS)), take_offer(THEIRS)),
+        (vec![take_offer(THEIRS)], take_offer(later(THEIRS))),
+        (vec![take_offer(THEIRS)], make_answer(later(THEIRS))),
+        (vec![take_offer(THEIRS)], make_offer(OURS)),
+        (vec![make_offer(OURS)], make_offer(later(OURS))),
+        (vec![make_offer(OURS)], take_answer(later(OURS))),
+        (vec![make_offer(OURS)], take_offer(THEIRS)),
         // What comes in later stages.
-        (None, SoundOrder::Withdraw { leg: A, id: OURS }),
-        (None, play),
-        (None, SoundOrder::Silence { leg: A }),
-        (None, SoundOrder::Apart { leg: A }),
-        (None, SoundOrder::Start { leg: A }),
+        (vec![], SoundOrder::Withdraw { leg: A, id: OURS }),
+        (vec![], play),
+        (vec![], SoundOrder::Silence { leg: A }),
+        (vec![], SoundOrder::Apart { leg: A }),
+        (vec![], SoundOrder::Start { leg: A }),
         // The same one again.
-        (None, open(A, A_IP)),
+        (vec![], open(A, A_IP)),
     ] {
         let mut bench = Bench::new([10000]);
         bench.open(A, A_IP);
-        if let Some(before) = before {
-            bench.order(before);
+        for before in before {
+            assert!(!matches!(
+                bench.order(before)[..],
+                [SoundEvent::Failed { .. }]
+            ));
         }
         let failed = [SoundEvent::Failed { leg: A }];
         assert_eq!(bench.order(order.clone()), failed, "{order:?}");
