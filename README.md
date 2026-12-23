@@ -4,36 +4,63 @@ A phone system (PBX) for small offices, written in Rust from the ground up. It h
 
 Desk phones, a mobile app, lines to the outside, voicemail by email, and web pages to look after it all.
 
-> **Early development: not for real calls.** There is no line to the outside, so **000 and all other emergency numbers do not work**. Keep another phone for them. Nobody may rely on Rusterisk for emergency calls until that has been proven with a real phone line.
+> **Early development: not for real calls yet.** Two phones can call each other through the engine. There is no line to the outside, so **000 and all other emergency numbers do not work**. Keep another phone for them. Nobody may rely on Rusterisk for emergency calls until that has been proven with a real phone line.
 
-## The new engine is on its way
-
-Rusterisk began as a management service for Asterisk, and **this branch still has that older version**. It gets no more work. The new one, with its own call engine, is on the branch [`feat/engine`](https://github.com/ClermontDigital/rusterisk/tree/feat/engine) and replaces it as soon as it has been tested and reviewed. [Pull request 1](https://github.com/ClermontDigital/rusterisk/pull/1) shows how far it is.
+## Where it stands
 
 | Part | State |
 |---|---|
-| Call engine | Phones sign in, call each other, talk and hang up. An extension can have several phones |
+| Call engine | Phones sign in, call each other, talk and hang up. An extension can have several phones, and the first that answers has the call |
 | Hold, transfer, voicemail, lines to the outside, emergency calls | Designed, not built yet |
-| Server: accounts, extensions, pairing, mail, pushes | Being moved to the new engine |
+| Server: accounts, extensions, pairing, mail, pushes | Written for an earlier design. Being moved to the new engine, and does not build until then |
 | Web pages | Work, and are tested without a server |
+| Installation, updates and backups | Written for an earlier design. Do not use them yet |
 | Mobile app and SDK | In a repository of their own, not public yet |
 
-To try the new engine with two softphones, you need Docker:
+An earlier version of Rusterisk was a management service for Asterisk. This one replaces it.
+
+## Try it
+
+You need Docker and two softphones, such as Linphone and Telephone on a Mac.
 
 ```sh
-git clone --branch feat/engine https://github.com/ClermontDigital/rusterisk.git
-cd rusterisk
 tests/try.sh
 ```
 
+It starts the engine, prints a username and a password for each phone, and removes everything again when you press Ctrl+C. The first time it has to build the engine, which takes several minutes. With `--network`, a mobile phone in the same Wi-Fi can take part.
+
+## Work on it
+
+You need Rust 1.91 or later. The call tests need Docker as well.
+
+```sh
+cargo test --workspace    # everything that needs no real phone, with a whole office in fake time
+tests/run.sh              # real calls between softphones, and what each side hears
+```
+
+| Folder | Contents |
+|---|---|
+| `crates/` | The engine |
+| `server/`, `web/` | The server and its web pages. See [web/README.md](web/README.md) |
+| `tests/` | Calls between real softphones. See [tests/README.md](tests/README.md) |
+| `proxy/`, `host/`, `rusterisk` | The installation |
+| `docs/` | How it works, and why |
+
 ## How it is made
+
+This is the design. The table above says what works today.
 
 - **The engine makes the calls and needs nobody for it.** It keeps everything on its own disk, so calls go on when the server stops or the internet is away.
 - **The server does everything else:** web pages, accounts, the database (SQLite), mail, and waking mobile phones.
 - **Emergency calls come first.** They have memory, ports and queues of their own, and will take a line from an ordinary call if they must.
 - **All call logic can be tested in fake time,** with a whole office in one process and a network that loses packets.
+- **No `unsafe` code of our own,** and every dependency has a licence that suits Apache-2.0.
 
-The [architecture guide](https://github.com/ClermontDigital/rusterisk/blob/feat/engine/docs/architecture/README.md) explains the parts, how a call runs, security, and why it is built like this, with pictures. The files in [docs](docs) on this branch describe the older version.
+Read more:
+
+- [Architecture guide](docs/architecture/README.md): the parts, how a call runs, security, and why it is built like this, with pictures
+- [Architecture contract](docs/ARCHITECTURE.md): every message, limit, port and setting
+- [Backlog](docs/BACKLOG.md): what is left for later
 
 ## Planned for the first release
 
@@ -47,8 +74,8 @@ The [architecture guide](https://github.com/ClermontDigital/rusterisk/blob/feat/
 
 Rusterisk is licensed under the [Apache License 2.0](LICENSE).
 
-The older version on this branch builds a container image that also contains Asterisk, PJSIP and other software under their own licences, including the GPL version 2. It talks to Asterisk as a separate program, and this repository does not include the source code of Asterisk. The new engine does not need or contain any of it.
+The web pages contain React and uqr under the MIT licence, and the Atkinson Hyperlegible fonts under the SIL Open Font License. The server's list of common passwords comes from SecLists, under the MIT licence. Their texts are in [web/public/licences](web/public/licences).
 
 ## Affiliation
 
-This is an independent project. It is not affiliated with, endorsed by or sponsored by Sangoma Technologies, the Asterisk project or the Rust Foundation. Asterisk and Rust are trademarks of their owners.
+This is an independent project. It contains no code of Asterisk, and is not affiliated with, endorsed by or sponsored by Sangoma Technologies, the Asterisk project or the Rust Foundation. Asterisk and Rust are trademarks of their owners.
