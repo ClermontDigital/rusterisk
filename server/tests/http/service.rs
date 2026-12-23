@@ -1,5 +1,11 @@
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 
+use rusterisk_server::server::Server;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 
@@ -73,6 +79,75 @@ async fn a_restart_keeps_data_and_secrets_and_writes_the_files_again() {
     assert_eq!(signed_out.await.status, 204);
 }
 
+/// Every file below a directory, with its contents.
+fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(contents(&path));
+        } else {
+            let text = fs::read(&path).unwrap();
+            found.insert(path, text);
+        }
+    }
+    found
+}
+
+async fn refused_start(test: &TestServer) -> String {
+    let started = Server::start(test.config.clone()).await;
+    started.err().expect("this must not start").to_string()
+}
+
+/// The volume with the database is gone or was not mounted, while Asterisk still takes calls.
+#[tokio::test]
+async fn lost_data_does_not_empty_the_files() {
+    for lost in ["data", "data/rusterisk.db"] {
+        let mut test = TestServer::start().await;
+        test.create("101").await;
+        test.stop().await;
+        let path = test.path(lost);
+        if path.is_dir() {
+            fs::remove_dir_all(&path).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        let before = contents(&test.path(""));
+        // Docker starts it again and again.
+        for _ in 0..2 {
+            let error = refused_start(&test).await;
+            assert!(error.contains("RUSTERISK_START_EMPTY=yes"), "{error}");
+            assert_eq!(contents(&test.path("")), before);
+        }
+        // An empty file is no database either.
+        fs::create_dir_all(test.path("data")).unwrap();
+        fs::write(test.path("data/rusterisk.db"), "").unwrap();
+        assert!(refused_start(&test).await.contains("RUSTERISK_START_EMPTY"));
+
+        test.config.start_empty = true;
+        test.start_again().await;
+        assert!(!test.read("generated/directory.conf").contains("101"));
+        // From then on there is a database, so the setting is not needed again.
+        test.stop().await;
+        test.config.start_empty = false;
+        test.start_again().await;
+    }
+}
+
+#[tokio::test]
+async fn removing_the_last_extension_is_not_a_loss() {
+    let mut test = TestServer::start().await;
+    test.create("101").await;
+    let before = test.read("generated/directory.conf");
+    test.admin("DELETE", "/api/v1/extensions/101", Value::Null)
+        .await;
+    test.stop().await;
+    // Even if the change never reached the files.
+    fs::write(test.path("generated/directory.conf"), before).unwrap();
+    test.start_again().await;
+    assert!(!test.read("generated/directory.conf").contains("101"));
+}
+
 #[tokio::test]
 async fn a_damaged_token_file_stops_the_start() {
     let mut test = TestServer::start().await;
@@ -80,9 +155,8 @@ async fn a_damaged_token_file_stops_the_start() {
     let path = test.path("data/admin-token");
     fs::write(&path, "").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    let error = rusterisk_server::server::Server::start(test.config.clone()).await;
-    let error = error.err().expect("an empty token must not be accepted");
-    assert!(error.to_string().contains("admin-token"), "{error}");
+    let error = refused_start(&test).await;
+    assert!(error.contains("admin-token"), "{error}");
 }
 
 #[tokio::test]

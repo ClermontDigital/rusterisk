@@ -28,6 +28,8 @@ pub struct Config {
     pub listen: SocketAddr,
     /// Where mobile apps connect. Without it no phone can be paired.
     pub ws_url: Option<String>,
+    /// Allows a new database to replace files that describe phones.
+    pub start_empty: bool,
     pub timing: Timing,
     /// Pairing attempts allowed from one address in a minute.
     pub pair_attempts_per_minute: u32,
@@ -63,6 +65,7 @@ impl Default for Config {
             ami_addr: "asterisk-control:5038".into(),
             listen: SocketAddr::from(([0, 0, 0, 0], 8080)),
             ws_url: None,
+            start_empty: false,
             timing: Timing::default(),
             pair_attempts_per_minute: 10,
         }
@@ -95,6 +98,9 @@ impl Config {
         if let Some(value) = get("RUSTERISK_WS_URL") {
             config.ws_url = Some(app_address("RUSTERISK_WS_URL", value)?);
         }
+        if let Some(value) = get("RUSTERISK_START_EMPTY") {
+            config.start_empty = yes_or_no("RUSTERISK_START_EMPTY", &value)?;
+        }
         if let Some(value) = get("RUSTERISK_APPLY_WAIT_MS") {
             let wait = Duration::from_millis(parse("RUSTERISK_APPLY_WAIT_MS", &value)?);
             if wait >= config.timing.request {
@@ -117,6 +123,17 @@ where
         name,
         reason: error.to_string(),
     })
+}
+
+fn yes_or_no(name: &'static str, value: &str) -> Result<bool, ConfigError> {
+    match value {
+        "yes" => Ok(true),
+        "no" => Ok(false),
+        _ => Err(ConfigError {
+            name,
+            reason: "must be yes or no".into(),
+        }),
+    }
 }
 
 fn host_and_port(name: &'static str, value: String) -> Result<String, ConfigError> {
@@ -175,11 +192,18 @@ mod tests {
         assert_eq!(config.listen.to_string(), "0.0.0.0:8080");
         assert_eq!(config.timing.pairing_code_life, Duration::from_secs(600));
         assert_eq!(config.ws_url, None);
+        assert!(!config.start_empty);
     }
 
     #[test]
     fn empty_variables_count_as_unset() {
         assert_eq!(with("RUSTERISK_LISTEN", "").unwrap().listen.port(), 8080);
+    }
+
+    #[test]
+    fn starting_empty_has_to_be_asked_for() {
+        assert!(with("RUSTERISK_START_EMPTY", "yes").unwrap().start_empty);
+        assert!(!with("RUSTERISK_START_EMPTY", "no").unwrap().start_empty);
     }
 
     #[test]
@@ -214,6 +238,7 @@ mod tests {
             ("RUSTERISK_WS_URL", "ws://192.168.1.5:8088/ws"),
             ("RUSTERISK_WS_URL", "ws://localhost.example/ws"),
             ("RUSTERISK_WS_URL", "ws://127.0.0.1.example/ws"),
+            ("RUSTERISK_START_EMPTY", "true"),
             ("RUSTERISK_APPLY_WAIT_MS", "soon"),
             ("RUSTERISK_APPLY_WAIT_MS", "30000"),
         ] {

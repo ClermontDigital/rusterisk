@@ -1,6 +1,6 @@
 //! Puts the parts together, and takes them down again in order.
 
-use std::{io, net::SocketAddr, path::PathBuf};
+use std::{io, net::SocketAddr, path::{Path, PathBuf}};
 
 use thiserror::Error;
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle, time::timeout};
@@ -23,6 +23,16 @@ pub enum StartError {
     File { path: PathBuf, source: io::Error },
     #[error("{0}")]
     Db(#[from] DbError),
+    #[error(
+        "there is no data in {database}, but the files in {generated} describe phones. Nothing was \
+         changed, and Asterisk carries on with those files. Check that the right volume is \
+         mounted, or restore the database from a backup. To lose those phones and start afresh, \
+         set RUSTERISK_START_EMPTY=yes for one start"
+    )]
+    DataLost {
+        database: PathBuf,
+        generated: PathBuf,
+    },
     #[error("{0}")]
     Apply(#[from] ApplyError),
     #[error("{0}")]
@@ -45,6 +55,10 @@ impl Server {
     pub async fn start(config: Config) -> Result<Self, StartError> {
         let at = |path: PathBuf| move |source| StartError::File { path, source };
 
+        let database = config.data_dir.join("rusterisk.db");
+        // Before anything is created, so that the next start finds the same and refuses as well.
+        refuse_lost_data(&config, &database).await?;
+
         files::ensure_dir(&config.data_dir, 0o700).map_err(at(config.data_dir.clone()))?;
         let secret = |name| {
             let path = config.data_dir.join(name);
@@ -52,7 +66,7 @@ impl Server {
         };
         let admin_token = secret("admin-token")?;
         let ami_secret = secret("ami-secret")?;
-        let db = Db::open(&config.data_dir.join("rusterisk.db")).await?;
+        let db = Db::open(&database).await?;
 
         let generated = GeneratedFiles::new(config.generated_dir.clone())
             .map_err(at(config.generated_dir.clone()))?;
@@ -126,6 +140,28 @@ impl Server {
         self.db.close().await;
         info!("stopped");
     }
+}
+
+/// Without this, an empty database would be written over the only description of the phones that is
+/// left, and every phone would stop working.
+async fn refuse_lost_data(config: &Config, database: &Path) -> Result<(), StartError> {
+    if config.start_empty {
+        warn!("RUSTERISK_START_EMPTY is set, so lost data goes unnoticed. Remove it after this start");
+        return Ok(());
+    }
+    let generated = &config.generated_dir;
+    let described =
+        GeneratedFiles::describe_anything(generated).map_err(|source| StartError::File {
+            path: generated.clone(),
+            source,
+        })?;
+    if described && !Db::exists(database).await? {
+        return Err(StartError::DataLost {
+            database: database.to_owned(),
+            generated: generated.clone(),
+        });
+    }
+    Ok(())
 }
 
 async fn wait_for_stop(mut stopped: watch::Receiver<bool>) {
