@@ -30,6 +30,8 @@ const STEPS_AT_ONCE: u32 = 20_000;
 /// Longer than anything that a call can leave behind. The last message of a call is repeated for
 /// 32 seconds at most, and what is left of it stays for another 32.
 const EVERYTHING_IS_OVER: Duration = Duration::from_secs(70);
+/// In a storm, a phone can miss that its call is over. It stops ringing after a minute.
+const EVERYTHING_IS_OVER_IN_A_STORM: Duration = Duration::from_secs(140);
 
 /// Which phone, counted from 0 in the order of `Setup::extensions`.
 pub type PhoneId = usize;
@@ -246,6 +248,16 @@ impl Office {
         self.strangers.get(&to).map_or(&[], Vec::as_slice)
     }
 
+    /// Longer than anything that has to happen can take, unless it goes wrong.
+    pub fn patience(&self) -> Duration {
+        match self.network.weather() {
+            Weather::Fine => Duration::from_secs(1),
+            Weather::EveryThird => Duration::from_secs(20),
+            // Two requests that are repeated until nobody waits any longer, and what follows them.
+            Weather::Storm => Duration::from_secs(130),
+        }
+    }
+
     pub fn weather(&mut self, weather: Weather) {
         self.say(format_args!("the weather is {weather:?}"));
         self.network.change(weather);
@@ -297,7 +309,10 @@ impl Office {
 
     /// Everyone has hung up. Fails if something is left of a call, or if anyone complains.
     pub fn close(mut self) {
-        self.run(EVERYTHING_IS_OVER);
+        self.run(match self.network.weather() {
+            Weather::Storm => EVERYTHING_IS_OVER_IN_A_STORM,
+            _ => EVERYTHING_IS_OVER,
+        });
         let mut wrong = self.wrong();
         wrong.extend(self.referee.left());
         for phone in self.phones.iter().filter(|phone| !phone.is_idle()) {

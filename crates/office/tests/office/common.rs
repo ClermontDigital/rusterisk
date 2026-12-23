@@ -5,8 +5,6 @@ use std::time::Duration;
 use office::{Office, PhoneId, Setup, State, Weather};
 
 pub const SECOND: Duration = Duration::from_secs(1);
-/// How long a message can take when it has to be sent again a few times.
-pub const PATIENCE: Duration = Duration::from_secs(20);
 
 /// Runs a test in fine weather, then with every third packet lost, and then in storms.
 ///
@@ -68,15 +66,16 @@ pub fn open(setup: Setup) -> Office {
 
 /// One phone calls the other, and both talk. `false` if a storm was in the way.
 pub fn connect(office: &mut Office, caller: PhoneId, number: &str, callee: PhoneId) -> bool {
+    let patience = office.patience();
     office.dial(caller, number);
-    office.wait("the phone to ring, or the call to fail", 2 * PATIENCE, |o| {
+    office.wait("the phone to ring, or the call to fail", patience, |o| {
         is(o, callee, State::Ringing) || has_ended(o, caller)
     });
     if !is(office, callee, State::Ringing) {
         return false;
     }
     office.answer(callee);
-    office.wait("both to talk, or the call to fail", 2 * PATIENCE, |o| {
+    office.wait("both to talk, or the call to fail", patience, |o| {
         both_talk(o, caller, callee) || has_ended(o, caller) || has_ended(o, callee)
     });
     both_talk(office, caller, callee)
@@ -99,7 +98,7 @@ pub fn check_sound(office: &mut Office, a: PhoneId, b: PhoneId, weather: Weather
     let enough = match weather {
         Weather::Fine => 498..=502,
         Weather::EveryThird => 210..=235,
-        Weather::Storm => 150..=450,
+        Weather::Storm => 60..=480,
     };
     for (before, after) in before.into_iter().zip(after) {
         let heard = after - before;

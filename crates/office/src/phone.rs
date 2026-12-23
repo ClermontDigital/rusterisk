@@ -18,6 +18,8 @@ use crate::{
 const T1: Duration = Duration::from_millis(500);
 const T2: Duration = Duration::from_secs(4);
 const GIVE_UP: Duration = Duration::from_secs(32);
+/// Phones stop by themselves when a caller has gone and nobody could tell them.
+const RINGS_AT_MOST: Duration = Duration::from_secs(60);
 /// Packets that were on their way when a call ended.
 const AFTER_THE_END: Duration = Duration::from_secs(1);
 
@@ -111,6 +113,7 @@ pub struct Call {
     /// Hang up as soon as it is allowed.
     must_end: bool,
     answer_at: Option<Duration>,
+    rings_until: Option<Duration>,
     codec: u8,
 }
 
@@ -173,6 +176,8 @@ pub struct Phone {
     pub refused_to_register: Option<u16>,
     pub calls: Vec<Call>,
     sent: Vec<Sent>,
+    /// Requests that got no reply in time. One that comes too late means nothing.
+    given_up: Vec<String>,
     got: Vec<Got>,
     pub out: Vec<(Port, SocketAddr, Vec<u8>)>,
     pub complaints: Vec<String>,
@@ -205,6 +210,7 @@ impl Phone {
             refused_to_register: None,
             calls: Vec::new(),
             sent: Vec::new(),
+            given_up: Vec::new(),
             got: Vec::new(),
             out: Vec::new(),
             complaints: Vec::new(),
@@ -262,6 +268,7 @@ impl Phone {
             invite: invite.clone(),
             must_end: false,
             answer_at: None,
+            rings_until: None,
             codec: 0,
         });
         let call = self.calls.len() - 1;
@@ -408,7 +415,10 @@ impl Phone {
         let got = self.got.iter().map(|g| g.next.unwrap_or(g.until).min(g.until));
         let voices = self.calls.iter().filter_map(|c| Some(c.voice.as_ref()?.next_due()));
         let answers = self.calls.iter().filter_map(|c| c.answer_at);
-        let all = sent.chain(got).chain(voices).chain(answers).chain(self.renew_at);
+        let ringing = self.calls.iter().filter(|c| c.state == State::Ringing);
+        let quiet = ringing.filter_map(|c| c.rings_until);
+        let calls = voices.chain(answers).chain(quiet);
+        let all = sent.chain(got).chain(calls).chain(self.renew_at);
         all.min().filter(|due| *due < Duration::MAX)
     }
 
@@ -442,6 +452,8 @@ impl Phone {
         }
         if it.answer_at.is_some_and(|at| at <= now) {
             self.answer(now, call);
+        } else if it.state == State::Ringing && it.rings_until.is_some_and(|at| at <= now) {
+            self.refuse(now, call, 480, "Temporarily Unavailable");
         }
     }
 
@@ -453,6 +465,7 @@ impl Phone {
         if sent.until <= now {
             let sent = self.sent.remove(place);
             if !sent.is_done {
+                self.given_up.extend(sent.message.branch().map(str::to_owned));
                 self.got_no_reply(now, &sent);
             }
         } else if sent.next.is_some_and(|next| next <= now) {
@@ -559,6 +572,7 @@ impl Phone {
             invite: message.clone(),
             must_end: false,
             answer_at: None,
+            rings_until: None,
             codec: 0,
         });
         let call = self.calls.len() - 1;
@@ -587,6 +601,9 @@ impl Phone {
                 }
             }
             TakesCalls::WhenTold => {}
+        }
+        if let Some(it) = self.calls.get_mut(call) {
+            it.rings_until = Some(now + RINGS_AT_MOST);
         }
         if self.habits.says_it_rings {
             let reply = self.reply_to_invite(call, 180, "Ringing");
@@ -916,7 +933,9 @@ impl Phone {
             sent.message.branch() == branch && sent.message.method() == method
         };
         let Some(place) = self.sent.iter().position(is_it) else {
-            // Something that was already over.
+            if self.given_up.iter().any(|given_up| Some(given_up.as_str()) == branch) {
+                return Ok(());
+            }
             return Err(format!("a reply to nothing: {}", message.summary()));
         };
         let sent = self.sent.get_mut(place).ok_or("nothing sent")?;

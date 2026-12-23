@@ -43,6 +43,10 @@ impl Network {
         }
     }
 
+    pub fn weather(&self) -> Weather {
+        self.weather
+    }
+
     pub fn change(&mut self, weather: Weather) {
         self.weather = weather;
     }

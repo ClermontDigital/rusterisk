@@ -18,4 +18,4 @@ pub mod talk;
 
 pub use network::Weather;
 pub use office::{Office, PhoneId, Setup};
-pub use phone::{End, Habits, State, TakesCalls};
+pub use phone::{End, Habits, Phone, State, TakesCalls};
