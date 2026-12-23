@@ -202,6 +202,20 @@ mod tests {
         }
     }
 
+    /// The list is read from the contract, so that the two cannot drift apart.
+    #[test]
+    fn the_contract_has_the_same_numbers() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/ARCHITECTURE.md");
+        let contract = std::fs::read_to_string(path).unwrap();
+        let (_, list) = contract.split_once("\nThe numbers are ").unwrap();
+        let (list, _) = list.split_once(".\n").unwrap();
+        let numbers: Vec<&str> = list
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|number| number.len() > 1)
+            .collect();
+        assert_eq!(numbers, EMERGENCY_NUMBERS);
+    }
+
     #[test]
     fn what_only_looks_like_an_emergency_number() {
         for number in [
