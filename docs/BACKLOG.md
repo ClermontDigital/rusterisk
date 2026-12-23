@@ -19,6 +19,8 @@ Rusterisk is not ready for production. A test site also needs these:
 
 ## Phone engine
 
+- Refuse `AMI_BIND` on a bridge that has a physical port (`brif/*/device`). An
+  office network on such a bridge is accepted today. AMI still needs its secret.
 - Refuse public networks in `WS_PERMIT`.
 - Raise an alert when AMI or port 8088 falls back to 127.0.0.1, and when disk
   space is low.
