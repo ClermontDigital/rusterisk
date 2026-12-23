@@ -222,5 +222,29 @@ done
 
 mkdir -p "$SPOOL/log/cdr-csv" "$SPOOL/voicemail" "$SPOOL/tmp"
 
+# If a port is taken, Asterisk logs an error and runs without it. Without SIP it
+# is useless, so stop it, and the container runtime will start it again.
+check_ports() {
+    tries=0
+    until asterisk -rx 'core waitfullybooted' > /dev/null 2>&1; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 120 ] || return 0
+        sleep 1
+    done
+    case "$(asterisk -rx 'pjsip show transports' 2>&1)" in
+        *transport-udp*) ;;
+        *"No objects found"* | *transport-ws*)
+            log "ERROR: SIP is not running. Is another program using UDP port 5060? Stopping, so that the container can be restarted" >&2
+            # Asterisk took over the process ID of this script.
+            kill -TERM $$
+            return 0
+            ;;
+        *) log "WARNING: Could not check whether SIP is running" >&2 ;;
+    esac
+    asterisk -rx 'http show status' | grep -q 'Bound to' \
+        || log "ERROR: Mobile phones cannot connect. Is another program using TCP port 8088?" >&2
+}
+check_ports &
+
 # exec, so that Asterisk gets the stop signal itself.
 exec /usr/sbin/asterisk -f -C /etc/asterisk/asterisk.conf "$@"
