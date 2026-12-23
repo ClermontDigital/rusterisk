@@ -50,19 +50,19 @@ The server writes each file to a temporary name in the same directory, then rena
 **`pjsip_devices.conf`**: three sections per device, all named after the device username.
 
 ```ini
-[d3f9c2a81b7e4d60](endpoint-desk)
+[d3f9c2a81b7e4d605](endpoint-desk)
 type=endpoint
-auth=d3f9c2a81b7e4d60
-aors=d3f9c2a81b7e4d60
+auth=d3f9c2a81b7e4d605
+aors=d3f9c2a81b7e4d605
 callerid="Reception" <101>
 
-[d3f9c2a81b7e4d60](auth-base)
+[d3f9c2a81b7e4d605](auth-base)
 type=auth
-username=d3f9c2a81b7e4d60
+username=d3f9c2a81b7e4d605
 realm=rusterisk
 password_digest=MD5:<hex of md5(username:realm:password)>
 
-[d3f9c2a81b7e4d60](aor-base)
+[d3f9c2a81b7e4d605](aor-base)
 type=aor
 ```
 
@@ -73,14 +73,19 @@ The templates `endpoint-desk`, `endpoint-mobile`, `auth-base` and `aor-base` are
 ```ini
 [101]
 name=Reception
-devices=PJSIP/d3f9c2a81b7e4d60&PJSIP/d0011223344556677
+desk=PJSIP/d3f9c2a81b7e4d605
+mobile=PJSIP/d0011223344556677
 ```
+
+`desk` and `mobile` are lists separated by `&`. Either may be missing. An extension exists if it has a `name`, even when it has no devices: callers then get "no answer", not "unknown number".
+
+**Adding files later.** Existing sites must keep taking calls while they upgrade. New generated files are included with `#tryinclude` and are never added to the list the entrypoint waits for.
 
 ## Types
 
 | Value | Rule |
 |---|---|
-| Extension number | 2 to 6 digits, first digit 1 to 9, and not a known emergency number (106, 110, 111, 112, 117, 118, 119, 911, 933, 999) |
+| Extension number | 2 to 6 digits, first digit 1 to 9, and not an emergency number (see below) |
 | Display name | 1 to 40 characters: letters, digits, space, `.`, `'`, `-` |
 | Device username | `d` plus 16 random hex characters. Never derived from the extension |
 | SIP password | 32 random characters, shown once. Only the digest is stored |
@@ -108,11 +113,46 @@ A route must state who may call it. A route without a rule is refused.
 
 `applied` is false when the change is saved but Asterisk could not be told yet. The server keeps retrying.
 
+## Emergency calls
+
+The numbers are 000, 0000 (for people used to dialling 0 for a line), 106, 110, 111, 112, 117, 118, 119, 911, 933 and 999.
+
+1. They are matched before everything else, and are exempt from every limit, schedule, block and cut-off. That includes limits outside the dialplan: total calls, audio ports, silence timeouts and overload protection must all leave room for one.
+2. Any call time limit is cleared when a call reaches emergency routing, including by transfer.
+3. Every attempt leaves a lasting record, connected or not.
+4. If no trunk can take the call, the phone gets 503 at once, so that it can try another way. No recording may suggest that the caller misdialled.
+5. With trunks: the call shows a real outside number that belongs to the site, never an internal extension. If the first trunk fails, the next is tried. A callback to that number rings through, whatever the schedule.
+6. The mobile app hands emergency numbers to the phone's own dialler, which knows where the caller is.
+
+**Known limit:** an attended transfer joins two existing calls without running the dialplan, so the time limit of the first call still applies.
+
+## Limits on calls
+
+| Limit | Applies to |
+|---|---|
+| 4 calls at once per device | Calls a device starts. Never calls arriving from a trunk |
+| Trunk capacity | Each trunk, set when it is added |
+| Total calls and audio ports | Sized by call legs, since every ringing phone uses one |
+| Longest call, 4 hours | All calls except emergency calls |
+
+## Running on a real network
+
+Production is a Linux host. Asterisk uses the host's network, because publishing thousands of audio ports through a container bridge is slow and hides callers' addresses. The server and the TLS proxy stay on bridge networks.
+
+| Setting | Meaning |
+|---|---|
+| `RUSTERISK_EXTERNAL_ADDRESS` | Public address or name of the site. Empty on a network without NAT |
+| `RUSTERISK_LOCAL_NETS` | Networks that reach Asterisk directly, separated by commas |
+| `RUSTERISK_TIMEZONE` | Site time zone, such as `Australia/Brisbane`. Used for schedules, voicemail times and call records |
+| `AMI_BIND` | Address for AMI with host networking. Never a public one |
+
+A TLS proxy accepts `wss://` connections from mobile apps and passes them to port 8088. Port 8088 itself is never public.
+
 ## Waking a mobile phone
 
 Built after the first call works. The outline, so that nothing blocks it:
 
-1. The dialplan finds that the extension has a mobile device and sends a non-blocking AMI `UserEvent` with an opaque call ID.
+1. The dialplan finds that the extension has a `mobile` list and sends a non-blocking AMI `UserEvent` with an opaque call ID. Desk phones start ringing at once. The mobile leg runs beside them on its own channel, so waiting for it delays nothing.
 2. The server sends a push containing only that call ID.
 3. The app wakes, shows the system call screen, connects and registers.
 4. The dialplan waits a limited time for the registration, rings the device, and falls back to voicemail.
