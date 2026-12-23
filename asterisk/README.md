@@ -32,8 +32,8 @@ docker wait "$pbx"
 docker compose up -d asterisk
 ```
 
-There are no calls between the last two steps, which takes a few seconds. Phones
-do not have to register again.
+No calls are possible for a few seconds during the last step. Desk phones do not
+have to register again. Mobile phones have to reconnect.
 
 To give up waiting, press Ctrl+C, then:
 
