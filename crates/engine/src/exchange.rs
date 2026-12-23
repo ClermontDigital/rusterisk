@@ -7,7 +7,7 @@ use std::{
 
 use calls::{Exchange, Input, Output};
 use tracing::{error, info};
-use types::{Lane, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
+use types::{Lane, Now, SignalOrder, SoundOrder};
 
 use crate::{
     complaints::Complaints,
@@ -65,19 +65,20 @@ pub struct ExchangeThread<R> {
     pub rules: R,
     pub clock: Clock,
     pub rung: Rung,
-    pub signals: Receiver<SignalEvent>,
-    pub sounds: Receiver<SoundEvent>,
+    pub from_network: Receiver<Input>,
+    pub from_sound: Receiver<Input>,
     pub to_network: Sender<SignalOrder>,
     pub to_sound: Sender<SoundOrder>,
 }
 
 impl<R: Rules> ExchangeThread<R> {
-    /// Ends when the network or the sound has ended.
+    /// Ends when the network or the sound has ended, or when it is asked to stop and there is no
+    /// call to end.
     pub fn run(mut self) {
         let mut out = Vec::new();
         let mut lost = Complaints::default();
         let mut sound_first = false;
-        while !self.signals.is_over() && !self.sounds.is_over() {
+        while !self.from_network.is_over() && !self.from_sound.is_over() {
             let due = self.rules.next_due();
             let is_due = due.is_some_and(|due| self.clock.until(due).is_zero());
             if is_due {
@@ -87,8 +88,12 @@ impl<R: Rules> ExchangeThread<R> {
             let input = self.next_input(sound_first);
             sound_first = !sound_first;
             let is_idle = input.is_none() && !is_due;
+            let stops = input == Some(Input::Stop);
             if let Some(input) = input {
                 self.rules.handle(self.clock.now(), input, &mut out);
+            }
+            if stops && out.is_empty() {
+                return;
             }
             for output in out.drain(..) {
                 self.carry_out(output, &mut lost);
@@ -101,17 +106,13 @@ impl<R: Rules> ExchangeThread<R> {
 
     /// Both queues take turns, so that neither can hold up the other.
     fn next_input(&self, sound_first: bool) -> Option<Input> {
-        let signal = |lane| self.signals.take(lane).map(Input::Signal);
-        let sound = |lane| self.sounds.take(lane).map(Input::Sound);
-        [Lane::Emergency, Lane::Ordinary]
-            .into_iter()
-            .find_map(|lane| {
-                if sound_first {
-                    sound(lane).or_else(|| signal(lane))
-                } else {
-                    signal(lane).or_else(|| sound(lane))
-                }
-            })
+        let (first, second) = if sound_first {
+            (&self.from_sound, &self.from_network)
+        } else {
+            (&self.from_network, &self.from_sound)
+        };
+        let mut lanes = [Lane::Emergency, Lane::Ordinary].into_iter();
+        lanes.find_map(|lane| first.take(lane).or_else(|| second.take(lane)))
     }
 
     fn carry_out(&self, output: Output, lost: &mut Complaints) {
@@ -140,7 +141,7 @@ impl<R: Rules> ExchangeThread<R> {
 
 #[cfg(test)]
 mod tests {
-    use types::{Gone, Lane, limits::QUEUE_MESSAGES};
+    use types::{Gone, Lane, SignalEvent, SoundEvent, limits::QUEUE_MESSAGES};
 
     use super::*;
     use crate::{
@@ -154,7 +155,7 @@ mod tests {
         most: usize,
         due: Option<Duration>,
         answers: Vec<Output>,
-        other_ends: Option<(Sender<SignalEvent>, Sender<SoundEvent>)>,
+        other_ends: Option<(Sender<Input>, Sender<Input>)>,
     }
 
     impl Rules for StandIn {
@@ -182,8 +183,8 @@ mod tests {
         fn new(most: usize, due: Option<Duration>) -> Self {
             let (bell, rung) = bell();
             let other_bell = bell.clone();
-            let (signal, signals) = queue(move || bell.ring());
-            let (sounds_in, sounds) = queue(move || other_bell.ring());
+            let (network_out, from_network) = queue(move || bell.ring());
+            let (sound_out, from_sound) = queue(move || other_bell.ring());
             let (to_network, network) = queue(|| {});
             let (to_sound, sound) = queue(|| {});
             let rules = StandIn {
@@ -191,14 +192,14 @@ mod tests {
                 most,
                 due,
                 answers: Vec::new(),
-                other_ends: Some((signal, sounds_in)),
+                other_ends: Some((network_out, sound_out)),
             };
             let thread = ExchangeThread {
                 rules,
                 clock: Clock::start(),
                 rung,
-                signals,
-                sounds,
+                from_network,
+                from_sound,
                 to_network,
                 to_sound,
             };
@@ -211,12 +212,12 @@ mod tests {
 
         fn signal(&self, lane: Lane, n: u64) {
             let (network, _) = self.thread.rules.other_ends.as_ref().unwrap();
-            network.send(signal(lane, n)).unwrap();
+            network.send(self::signal(lane, n)).unwrap();
         }
 
         fn sound(&self, lane: Lane, n: u64) {
             let (_, sound) = self.thread.rules.other_ends.as_ref().unwrap();
-            sound.send(sound_event(lane, n)).unwrap();
+            sound.send(self::sound(lane, n)).unwrap();
         }
 
         /// Runs the thread to its end and gives what it was told.
@@ -227,16 +228,14 @@ mod tests {
         }
     }
 
-    fn signal(lane: Lane, n: u64) -> SignalEvent {
-        let why = Gone::HungUp;
-        SignalEvent::Gone {
-            leg: leg(lane, n),
-            why,
-        }
+    fn signal(lane: Lane, n: u64) -> Input {
+        let (leg, why) = (leg(lane, n), Gone::HungUp);
+        Input::Signal(SignalEvent::Gone { leg, why })
     }
 
-    fn sound_event(lane: Lane, n: u64) -> SoundEvent {
-        SoundEvent::Failed { leg: leg(lane, n) }
+    fn sound(lane: Lane, n: u64) -> Input {
+        let leg = leg(lane, n);
+        Input::Sound(SoundEvent::Failed { leg })
     }
 
     #[test]
@@ -251,14 +250,14 @@ mod tests {
         bench.signal(Lane::Emergency, 7);
         bench.sound(Lane::Emergency, 7);
         let expected = [
-            Input::Signal(signal(Lane::Emergency, 7)),
-            Input::Sound(sound_event(Lane::Emergency, 7)),
-            Input::Signal(signal(Lane::Ordinary, 0)),
-            Input::Sound(sound_event(Lane::Ordinary, 0)),
-            Input::Signal(signal(Lane::Ordinary, 1)),
-            Input::Sound(sound_event(Lane::Ordinary, 1)),
-            Input::Signal(signal(Lane::Ordinary, 2)),
-            Input::Sound(sound_event(Lane::Ordinary, 2)),
+            signal(Lane::Emergency, 7),
+            sound(Lane::Emergency, 7),
+            signal(Lane::Ordinary, 0),
+            sound(Lane::Ordinary, 0),
+            signal(Lane::Ordinary, 1),
+            sound(Lane::Ordinary, 1),
+            signal(Lane::Ordinary, 2),
+            sound(Lane::Ordinary, 2),
         ];
         assert_eq!(bench.run(), expected);
     }
@@ -269,7 +268,7 @@ mod tests {
         for n in 0..3 {
             bench.signal(Lane::Ordinary, n);
         }
-        let expected = (0..3).flat_map(|n| [Input::Due, Input::Signal(signal(Lane::Ordinary, n))]);
+        let expected = (0..3).flat_map(|n| [Input::Due, signal(Lane::Ordinary, n)]);
         assert_eq!(bench.run(), expected.collect::<Vec<_>>());
     }
 
@@ -300,6 +299,25 @@ mod tests {
             assert_eq!(bench.run(), []);
             drop(still_there);
         }
+    }
+
+    #[test]
+    fn when_asked_to_stop_it_ends_at_once_only_if_there_is_no_call_to_end() {
+        let stop = |answers| {
+            // One more message than there is. Only the thread can end this, or the test stands.
+            let mut bench = Bench::new(2, None);
+            bench.thread.rules.answers = answers;
+            let (network, _) = bench.thread.rules.other_ends.as_ref().unwrap();
+            network.send(Input::Stop).unwrap();
+            bench
+        };
+        assert_eq!(stop(Vec::new()).run(), [Input::Stop]);
+
+        let (leg, why) = (leg(Lane::Ordinary, 1), types::Cause::HungUp);
+        let bench = stop(vec![Output::Signal(SignalOrder::End { leg, why })]);
+        // What the phone says to that still has to be heard.
+        bench.sound(Lane::Ordinary, 1);
+        assert_eq!(bench.run(), [Input::Stop, sound(Lane::Ordinary, 1)]);
     }
 
     #[test]

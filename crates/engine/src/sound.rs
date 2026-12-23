@@ -9,10 +9,11 @@ use std::{
     time::Duration,
 };
 
+use calls::Input;
 use mio::{Events, Interest, Poll, Token, Waker, net::UdpSocket};
 use sound::{Out, Sound};
 use tracing::{error, warn};
-use types::{Now, SoundEvent, SoundOrder, limits::SOUND_PACKET_BYTES};
+use types::{Now, SoundOrder, limits::SOUND_PACKET_BYTES};
 
 use crate::{
     complaints::Complaints,
@@ -108,7 +109,7 @@ pub struct SoundThread<B> {
     pub clock: Clock,
     pub ports: Ports,
     pub orders: Receiver<SoundOrder>,
-    pub to_exchange: Sender<SoundEvent>,
+    pub to_exchange: Sender<Input>,
 }
 
 impl<B: Bridge> SoundThread<B> {
@@ -190,7 +191,7 @@ impl<B: Bridge> SoundThread<B> {
             }
         }
         for event in out.events.drain(..) {
-            if self.to_exchange.send(event).is_err()
+            if self.to_exchange.send(Input::Sound(event)).is_err()
                 && let Some(unsaid) = troubles.queue.add(self.clock.now().since_start)
             {
                 error!(
@@ -211,7 +212,7 @@ struct Troubles {
 
 #[cfg(test)]
 mod tests {
-    use types::Lane;
+    use types::{Lane, SoundEvent};
 
     use super::*;
     use crate::{
@@ -287,7 +288,7 @@ mod tests {
     struct Bench {
         told: Diary<Told>,
         ports: RangeInclusive<u16>,
-        events: Receiver<SoundEvent>,
+        events: Receiver<Input>,
         thread: SoundThread<StandIn>,
     }
 
