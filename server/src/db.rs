@@ -10,7 +10,7 @@ use std::{
 };
 
 use sqlx::{
-    ConnectOptions, Connection, Row, SqliteConnection, SqlitePool,
+    ConnectOptions, Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
     migrate::Migrator,
     sqlite::{
         SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
@@ -143,6 +143,12 @@ impl Db {
         self.pool.close().await;
     }
 
+    /// Starts a change. It takes its place in the queue of writers at once: SQLite does not wait
+    /// when something that has already been reading wants to write, but fails.
+    async fn begin(&self) -> Result<Transaction<'static, Sqlite>, DbError> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
     /// Adds an extension with one desk phone.
     pub async fn create_extension(
         &self,
@@ -151,7 +157,7 @@ impl Db {
         desk: NewDevice<'_>,
     ) -> Result<(), DbError> {
         let id = format!("e{}", random::hex::<8>());
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin().await?;
         sqlx::query("INSERT INTO extensions (id, number, name, created_at) VALUES (?, ?, ?, ?)")
             .bind(&id)
             .bind(number.as_str())
@@ -222,7 +228,7 @@ impl Db {
         number: &ExtensionNumber,
         desk: NewDevice<'_>,
     ) -> Result<(), DbError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin().await?;
         let row = sqlx::query("SELECT id FROM extensions WHERE number = ?")
             .bind(number.as_str())
             .fetch_optional(&mut *tx)
@@ -239,7 +245,7 @@ impl Db {
         code: &SecretHash,
         expires_at: SystemTime,
     ) -> Result<(), DbError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin().await?;
         sqlx::query("DELETE FROM pairing_codes WHERE expires_at <= ?")
             .bind(unix_seconds(SystemTime::now()))
             .execute(&mut *tx)
@@ -264,7 +270,7 @@ impl Db {
         code: &SecretHash,
         mobile: NewMobile<'_>,
     ) -> Result<(ExtensionNumber, DisplayName), DbError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin().await?;
         // Finding the code and using it up is one statement, so only one request can have it.
         let row = sqlx::query(
             "DELETE FROM pairing_codes WHERE code_hash = ? AND expires_at > ? \
