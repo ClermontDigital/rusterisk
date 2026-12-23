@@ -150,9 +150,10 @@ RUN set -eu; \
     ln -sfn /run/asterisk/localtime /etc/localtime
 
 COPY config/ /etc/asterisk/
-RUN --mount=type=bind,source=check-dialplan.sh,target=/tmp/check-dialplan.sh \
-    /tmp/check-dialplan.sh /etc/asterisk/extensions.conf
 COPY docker-entrypoint.sh /usr/local/bin/
+RUN --mount=type=bind,target=/src \
+    /src/tests/check-dialplan.sh /src/check-dialplan.sh /etc/asterisk/extensions.conf \
+    && /src/tests/entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 USER 10002:10000
 WORKDIR /var/lib/asterisk

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Stop the build if a Dial in the dialplan has lost the options that contain it.
+# Stop the build if a Dial has lost the options that contain it, or if transfers
+# and forwards can reach anything but extensions and emergency numbers.
 #
 #   check-dialplan.sh <extensions.conf>
 #
@@ -10,6 +11,8 @@
 #
 # Emergency routes, which are the contexts whose names start with "emergency",
 # must not have any time limit instead.
+#
+# Tested by tests/check-dialplan.sh, which the image build runs.
 set -eu
 
 awk '
@@ -30,14 +33,41 @@ function options(text,    i, c, depth, commas, out) {
     return out
 }
 
-{ line = $0; sub(/(^|[^\\]);.*/, "", line) }
+BEGIN {
+    # What each context for transfers and forwards may include. The contexts
+    # that they include may include nothing further.
+    allowed["restricted-transfer"] = " emergency transferred-calls "
+    allowed["restricted-forward"] = " extensions "
+    closed = " emergency transferred-calls extensions "
+}
+
+# Remove a comment, but not an escaped semicolon.
+{ line = $0; sub(/^[ \t]*;.*/, "", line); sub(/[^\\];.*/, "", line) }
 line ~ /^[ \t]*$/ { next }
 
 line ~ /^[ \t]*\[/ {
     context = line
     sub(/^[ \t]*\[/, "", context)
     sub(/\].*/, "", context)
+    seen[context]++
+    if (line ~ /\][ \t]*\(/) fail("Do not use templates here. This check cannot follow them")
     next
+}
+
+line ~ /^[ \t]*#/ && line !~ /^#include \/run\/asterisk\/test_globals\.conf[ \t]*$/ {
+    fail("Do not include other files. This check cannot follow them")
+}
+
+context in allowed {
+    name = line
+    sub(/^[ \t]*include[ \t]*=>?[ \t]*/, "", name)
+    sub(/[ \t,|].*/, "", name)
+    if (line !~ /^[ \t]*include[ \t]*=/ || !index(allowed[context], " " name " "))
+        fail("Transfers and forwards may reach only extensions and emergency numbers")
+}
+
+index(closed, " " context " ") && line ~ /^[ \t]*(include|switch|lswitch|eswitch)[ \t]*=/ {
+    fail("Transfers and forwards use this context, so it must not lead anywhere else")
 }
 
 {
@@ -66,6 +96,9 @@ line ~ /^[ \t]*\[/ {
 }
 
 END {
+    for (name in allowed) {
+        if (seen[name] != 1) { print FILENAME ": there must be one context [" name "]"; bad = 1 }
+    }
     if (!dials) { print FILENAME ": no Dial found, so this check is broken"; bad = 1 }
     exit bad
 }' "$1" >&2
