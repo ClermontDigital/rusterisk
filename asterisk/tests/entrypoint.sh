@@ -25,6 +25,8 @@ RUN=$work/run
 SPOOL=$work/spool
 SAVED_ADDRESS=$work/saved
 ROUTES=$work/routes
+INTERFACES=$work/interfaces
+mkdir -p "$INTERFACES/eth0" "$INTERFACES/docker0/bridge" "$INTERFACES/br-server/bridge" "$INTERFACES/br-proxy/bridge"
 
 # --- The pretend machine ---
 
@@ -38,13 +40,13 @@ lookup() {
 }
 sleep() { echo "$1" >> "$work/slept"; }
 
-# routes NETWORK MASK ...: networks this machine is on, in the kernel's format.
+# routes INTERFACE NETWORK MASK ...: networks this machine is on, in the kernel's format.
 routes() {
     echo "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT"
     while [ $# -gt 0 ]; do
-        perl -MSocket -e 'printf "eth0 %08X 00000000 0001 0 0 0 %08X 0 0 0\n",
-            map { unpack "L", inet_aton($_) } @ARGV' "$1" "$2"
-        shift 2
+        perl -MSocket -e 'printf "%s %08X 00000000 0001 0 0 0 %08X 0 0 0\n",
+            shift, map { unpack "L", inet_aton($_) } @ARGV' "$1" "$2" "$3"
+        shift 3
     done
 }
 
@@ -54,7 +56,7 @@ bridge() {
     DEFAULT=172.19.0.2
     CONTROL=172.20.0.2
     DNS=
-    routes 172.19.0.0 255.255.0.0 172.20.0.0 255.255.0.0 > "$ROUTES"
+    routes eth0 172.19.0.0 255.255.0.0 eth1 172.20.0.0 255.255.0.0 > "$ROUTES"
 }
 
 # Host networking: an office network, and Docker bridges for the server and proxy.
@@ -63,21 +65,11 @@ host() {
     DEFAULT=192.168.1.10
     CONTROL=
     DNS=
-    routes 192.168.1.0 255.255.255.0 172.17.0.0 255.255.0.0 \
-        172.30.0.0 255.255.255.0 172.31.0.0 255.255.255.0 > "$ROUTES"
+    routes eth0 192.168.1.0 255.255.255.0 docker0 172.17.0.0 255.255.0.0 \
+        br-server 172.30.0.0 255.255.255.0 br-proxy 172.31.0.0 255.255.255.0 > "$ROUTES"
 }
 
 # --- Checks ---
-
-# The part of main() that comes before waiting for files. It must always finish.
-configure() {
-    set_timezone
-    set_test_times
-    find_main_address
-    set_ami
-    set_websocket
-    set_public_address
-} > "$work/log" 2>&1
 
 # start NAME: begin a case with no settings and nothing left from the last one.
 start() {
@@ -98,7 +90,7 @@ wrong() {
 # set -e, and the entrypoint runs with it.
 run() {
     status=0
-    (configure) &
+    (configure) > "$work/log" 2>&1 &
     wait $! || status=$?
     [ "$status" -eq 0 ] || wrong "stopped with $status, so there would be no phones"
 }
@@ -192,6 +184,24 @@ port = 1"; do
     ami 127.0.0.1 127.0.0.0/8
     websocket 172.31.0.1 172.31.0.0/24
 done
+
+# Without a route to the internet, nothing says which address phones use.
+DEFAULT=
+start "AMI_BIND on the office network, no way out"
+AMI_BIND=192.168.1.10 WS_BIND=172.31.0.1 WS_PERMIT=172.31.0.5/32
+run; says "ERROR: AMI_BIND is 192.168.1.10, which is not this machine's address on a Docker bridge"
+ami 127.0.0.1 127.0.0.0/8
+
+start "AMI_BIND on a bridge, no way out"
+AMI_BIND=172.30.0.1 WS_BIND=172.31.0.1 WS_PERMIT=172.31.0.5/32
+run; quiet
+ami 172.30.0.1 172.30.0.0/24
+host
+
+start "AMI_BIND on this machine only"
+AMI_BIND=127.0.0.1 WS_BIND=172.31.0.1 WS_PERMIT=172.31.0.5/32
+run; quiet
+ami 127.0.0.1 127.0.0.0/8
 
 for value in 8.8.8.8 0.0.0.0 10.9.9.9 example.com "172.31.0.1
 [x]"; do
@@ -320,6 +330,8 @@ records=$SPOOL/log/cdr-csv
 for day in 1 2 3 4 5 6; do
     {
         printf '"","101","102","extensions","day %s, long enough to fill a file"\n' "$day" "$day" "$day"
+        # As after a power cut.
+        [ "$day" -ne 1 ] || printf '\000\000\n'
         [ "$day" -ne 1 ] || printf '"emergency-000","101","000","from-device","day 1"\n"","101","102","","emergency-000"\n'
     } >> "$records/Master.csv"
     rotate_records

@@ -32,6 +32,7 @@ SPOOL=/var/spool/asterisk
 # The last address that RUSTERISK_EXTERNAL_ADDRESS resolved to.
 SAVED_ADDRESS=/var/lib/asterisk/external_address
 ROUTES=/proc/net/route
+INTERFACES=/sys/class/net
 # Call records: the size of one file in bytes, and how many old ones to keep.
 RECORDS_SIZE=10000000
 RECORDS_KEPT=9
@@ -76,6 +77,8 @@ usable() {
         error "$1 is $2, which is not an address of this machine"
     elif [ "$2" = "$main_address" ] && [ "$1" = AMI_BIND ]; then
         error "AMI cannot use $2, because phones use that address"
+    elif [ "$2" = "${AMI_BIND:-}" ] && [ "$1" = AMI_BIND ] && ! is_internal "$2"; then
+        error "AMI_BIND is $2, which is not this machine's address on a Docker bridge"
     else
         return 0
     fi
@@ -111,20 +114,36 @@ default_address() {
         print $s->sockhost if $s;'
 }
 
-# The network that an address of this machine is on, such as 172.18.0.0/16.
-network_of() {
+# The network that an address of this machine is on, and its interface, such as
+# 172.18.0.0/16 docker0. There is no interface if there is no route.
+route_of() {
     perl -MSocket -e '
         my $address = unpack "N", inet_aton($ARGV[0]);
         my ($network, $bits) = $address >> 24 == 127 ? (127 << 24, 8) : ($address, 32);
-        my $best = 0;
+        my ($interface, $best) = ("", 0);
         open my $routes, "<", $ARGV[1] or die;
         <$routes>;
         while (<$routes>) {
-            my ($to, $gateway, $mask) = map { unpack "N", pack "L", hex } (split)[1, 2, 7];
+            my ($name, @fields) = (split)[0, 1, 2, 7];
+            my ($to, $gateway, $mask) = map { unpack "N", pack "L", hex } @fields;
             next if $gateway || $mask <= $best || ($address & $mask) != $to;
             ($network, $bits, $best) = ($to, unpack("%32b*", pack "N", $mask), $mask);
+            $interface = $name;
         }
-        printf "%s/%d\n", inet_ntoa(pack "N", $network), $bits;' "$1" "$ROUTES"
+        printf "%s/%d %s\n", inet_ntoa(pack "N", $network), $bits, $interface;' "$1" "$ROUTES"
+}
+
+network_of() {
+    route_of "$1" | cut -d ' ' -f 1
+}
+
+# Whether only this machine and its containers can be on an address's network.
+is_internal() {
+    case "$1" in
+        127.*) return 0 ;;
+    esac
+    interface=$(route_of "$1" | cut -d ' ' -f 2)
+    [ -n "$interface" ] && [ -d "$INTERFACES/$interface/bridge" ]
 }
 
 # Sets main_address, the address that Asterisk gives to phones. After a power cut
@@ -397,8 +416,9 @@ rotate_records() {
     mv -f "$records/Master.csv" "$records/Master.csv.1"
     # So that the file is not missing until the next call.
     : >> "$records/Master.csv"
-    # The dialplan marks these in the first field.
-    grep '^"emergency-' "$records/Master.csv.1" >> "$records/Emergency.csv" || true
+    # The dialplan marks these in the first field. After a power cut the file can
+    # hold NUL bytes, and without -a grep would then take it for a binary file.
+    grep -a '^"emergency-' "$records/Master.csv.1" >> "$records/Emergency.csv" || true
     ! is_full "$records/Emergency.csv" || mv -f "$records/Emergency.csv" "$records/Emergency.csv.1"
 }
 
@@ -408,15 +428,20 @@ watch_records() {
     done
 }
 
-main() {
-    # This shell is process 1, which ignores signals it does not handle.
-    trap 'log "Stopped before Asterisk started"; exit 143' TERM INT
+# Everything that depends on the settings. It must always finish.
+configure() {
     set_timezone
     set_test_times
     find_main_address
     set_ami
     set_websocket
     set_public_address
+}
+
+main() {
+    # This shell is process 1, which ignores signals it does not handle.
+    trap 'log "Stopped before Asterisk started"; exit 143' TERM INT
+    configure
     wait_for_files
     mkdir -p "$SPOOL/log/cdr-csv" "$SPOOL/voicemail" "$SPOOL/tmp" \
         || error "Call records and voicemail cannot be saved. Is the disk full?"
