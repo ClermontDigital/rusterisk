@@ -66,6 +66,22 @@ networks() {
     done
 }
 
+# The network that an address of this machine is on, such as 172.18.0.0/16.
+network_of() {
+    perl -MSocket -e '
+        my $address = unpack "N", inet_aton($ARGV[0]);
+        my ($network, $bits) = $address >> 24 == 127 ? (127 << 24, 8) : ($address, 32);
+        my $best = 0;
+        open my $routes, "<", "/proc/net/route" or die;
+        <$routes>;
+        while (<$routes>) {
+            my ($to, $gateway, $mask) = map { unpack "N", pack "L", hex } (split)[1, 2, 7];
+            next if $gateway || $mask <= $best || ($address & $mask) != $to;
+            ($network, $bits, $best) = ($to, unpack("%32b*", pack "N", $mask), $mask);
+        }
+        printf "%s/%d\n", inet_ntoa(pack "N", $network), $bits;' "$1"
+}
+
 # --- AMI address ---
 
 resolve_control() {
@@ -95,8 +111,15 @@ fi
 [ "$ami_bind" != "$own_address" ] \
     || fail "AMI cannot use $ami_bind, because phones use that address"
 
-log "AMI will listen on $ami_bind only"
+ami_network=$(network_of "$ami_bind")
+log "AMI will listen on $ami_bind, for this network only: $ami_network"
 echo "bindaddr = $ami_bind" > "$RUN/ami_bind.conf"
+# Added to the user that the server generates. The server cannot know the network.
+cat > "$RUN/ami_permit.conf" <<CONF
+[rusterisk](+)
+deny = 0.0.0.0/0
+permit = $ami_network
+CONF
 
 # --- Public address and local networks ---
 
