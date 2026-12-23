@@ -1,0 +1,330 @@
+//! Signing in with a password, as in RFC 7616 and RFC 2617, with MD5 because phones know nothing
+//! else.
+//!
+//! A challenge carries its own proof that it is ours, so nothing is kept of someone who asks for
+//! one. Only a phone that has shown the right password takes up memory.
+
+use std::{collections::BTreeMap, net::IpAddr, time::Duration};
+
+use hmac::{Hmac, KeyInit, Mac};
+use link::Site;
+use md5::{Digest, Md5};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
+use types::{DeviceId, REALM, Random, limits};
+
+use crate::message::{Echo, Name, Request, Uri, split};
+
+pub struct Auth {
+    key: [u8; 64],
+    /// How many challenges there have been. Tells which of two is older.
+    made: u64,
+    devices: BTreeMap<DeviceId, Device>,
+    /// Stands in for a device that does not exist, so that both take the same way.
+    nobody: String,
+}
+
+struct Device {
+    digest: Box<str>,
+    used: Used,
+}
+
+/// The request has to be challenged. `is_stale` tells the phone that its password was right, so it
+/// tries again without asking anybody.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotSignedIn {
+    pub is_stale: bool,
+}
+
+impl Auth {
+    pub fn new(site: &Site, random: &mut dyn Random) -> Self {
+        let mut key = [0; 64];
+        random.fill(&mut key);
+        let mut nobody = [0; 16];
+        random.fill(&mut nobody);
+        let mut auth = Self {
+            key,
+            made: 0,
+            devices: BTreeMap::new(),
+            nobody: hex(&nobody),
+        };
+        auth.set_site(site);
+        auth
+    }
+
+    /// Gives the devices that cannot go on: those that are gone, or have a new password.
+    pub fn set_site(&mut self, site: &Site) -> Vec<DeviceId> {
+        let mut old = std::mem::take(&mut self.devices);
+        let devices = site.extensions.iter().flat_map(|e| &e.devices);
+        for device in devices {
+            let digest = device.digest.expose();
+            let is_same = |known: &Device| *known.digest == *digest;
+            let known = match old.get(&device.id).is_some_and(is_same) {
+                true => old.remove(&device.id),
+                false => None,
+            };
+            let known = known.unwrap_or_else(|| Device {
+                digest: digest.into(),
+                used: Used::default(),
+            });
+            self.devices.insert(device.id.clone(), known);
+        }
+        old.into_keys().collect()
+    }
+
+    /// The value of `WWW-Authenticate`.
+    pub fn challenge(&mut self, now: Duration, address: IpAddr, why: NotSignedIn) -> String {
+        self.made = self.made.saturating_add(1);
+        let nonce = self.nonce(whole_seconds(now), self.made, address);
+        let stale = if why.is_stale { ", stale=true" } else { "" };
+        format!("Digest realm=\"{REALM}\", nonce=\"{nonce}\", algorithm=MD5, qop=\"auth\"{stale}")
+    }
+
+    /// The device that signed this request.
+    pub fn check(
+        &mut self,
+        now: Duration,
+        address: IpAddr,
+        request: &Request,
+    ) -> Result<DeviceId, NotSignedIn> {
+        const NO: NotSignedIn = NotSignedIn { is_stale: false };
+        const STALE: NotSignedIn = NotSignedIn { is_stale: true };
+        let all = request.headers.all(Name::Authorization);
+        let signed = all.filter_map(Signed::read).next().ok_or(NO)?;
+        let id = DeviceId::parse(&signed.user).ok();
+        let device = id.as_ref().and_then(|id| self.devices.get(id));
+        let digest = device.map_or(&*self.nobody, |device| &*device.digest);
+        let expected = signed.expected(digest, request.method.as_str());
+        let is_right = bool::from(expected.as_bytes().ct_eq(signed.response.as_bytes()));
+        let id = id.filter(|_| device.is_some() && is_right).ok_or(NO)?;
+        // Or someone could take the signature of one call for a call to another number.
+        if !signed.is_for(request) {
+            return Err(NO);
+        }
+        let serial = self.serial(now, address, &signed.nonce).ok_or(STALE)?;
+        let used = self.devices.get_mut(&id).map(|device| &mut device.used);
+        if used.is_some_and(|used| used.take(serial, signed.count)) {
+            Ok(id)
+        } else {
+            Err(STALE)
+        }
+    }
+
+    fn nonce(&self, made_at: u32, serial: u64, address: IpAddr) -> String {
+        let proof = self.proof(b"challenge", |mac| {
+            mac.update(&made_at.to_be_bytes());
+            mac.update(&serial.to_be_bytes());
+            mac.update(address.to_canonical().to_string().as_bytes());
+        });
+        format!("{made_at:08x}{serial:016x}{}", hex(&proof))
+    }
+
+    /// `None` if it is not one of ours, too old, or was given to someone else.
+    fn serial(&self, now: Duration, address: IpAddr, nonce: &str) -> Option<u64> {
+        let made_at = u32::from_str_radix(nonce.get(..8)?, 16).ok()?;
+        let serial = u64::from_str_radix(nonce.get(8..24)?, 16).ok()?;
+        let expected = self.nonce(made_at, serial, address);
+        let is_ours = bool::from(expected.as_bytes().ct_eq(nonce.as_bytes()));
+        let age = whole_seconds(now).saturating_sub(made_at);
+        let is_fresh = Duration::from_secs(age.into()) < limits::CHALLENGE_TIME;
+        (is_ours && is_fresh).then_some(serial)
+    }
+
+    /// Our tag in a reply of which nothing is kept. When the request comes again, it is the same.
+    pub fn tag(&self, echo: &Echo) -> String {
+        let proof = self.proof(b"tag", |mac| mac.update(echo.head().as_bytes()));
+        hex(&proof)
+    }
+
+    /// The first half of an HMAC, which is still far too long to guess.
+    fn proof(&self, what_for: &[u8], add: impl FnOnce(&mut Hmac<Sha256>)) -> [u8; 16] {
+        let mut mac = Hmac::<Sha256>::new(&self.key.into());
+        mac.update(what_for);
+        add(&mut mac);
+        let whole: [u8; 32] = mac.finalize().into_bytes().into();
+        let mut half = [0; 16];
+        for (to, from) in half.iter_mut().zip(whole) {
+            *to = from;
+        }
+        half
+    }
+}
+
+fn whole_seconds(now: Duration) -> u32 {
+    u32::try_from(now.as_secs()).unwrap_or(u32::MAX)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The challenges that a device has used, each with its highest counter.
+#[derive(Debug, Default)]
+struct Used {
+    counters: Vec<(u64, u32)>,
+    /// This one and all before it are not remembered any more, so they are not accepted.
+    forgotten: Option<u64>,
+}
+
+impl Used {
+    /// Every counter of a challenge is good for one request, and only upwards.
+    fn take(&mut self, serial: u64, count: u32) -> bool {
+        if self.forgotten.is_some_and(|last| serial <= last) {
+            return false;
+        }
+        let mut known = self.counters.iter_mut();
+        if let Some((_, highest)) = known.find(|(known, _)| *known == serial) {
+            let is_new = count > *highest;
+            *highest = count.max(*highest);
+            return is_new;
+        }
+        self.counters.push((serial, count));
+        if self.counters.len() > limits::CHALLENGES_PER_DEVICE {
+            let oldest = self.counters.iter().map(|(serial, _)| *serial).min();
+            self.counters.retain(|(serial, _)| Some(*serial) != oldest);
+            self.forgotten = oldest;
+        }
+        true
+    }
+}
+
+/// The value of `Authorization`.
+struct Signed {
+    user: String,
+    nonce: String,
+    uri: String,
+    response: String,
+    cnonce: String,
+    qop: String,
+    /// As it was sent, because it is part of the digest.
+    count_text: String,
+    count: u32,
+}
+
+impl Signed {
+    /// `None` if it is not for us, or not what we asked for.
+    fn read(value: &str) -> Option<Self> {
+        let (scheme, rest) = value.split_once([' ', '\t'])?;
+        if !scheme.eq_ignore_ascii_case("Digest") {
+            return None;
+        }
+        let parts = split(rest, ',')?;
+        let params: Option<Vec<(&str, String)>> = parts
+            .iter()
+            .map(|part| {
+                let (name, value) = part.split_once('=')?;
+                Some((name.trim_end(), unquoted(value.trim_start())?))
+            })
+            .collect();
+        let params = params?;
+        let get = |name: &str| {
+            let mut params = params.iter();
+            let found = params.find(|(known, _)| known.eq_ignore_ascii_case(name));
+            found.map(|(_, value)| value.clone())
+        };
+        let is_md5 = get("algorithm").is_none_or(|name| name.eq_ignore_ascii_case("MD5"));
+        let count_text = get("nc")?;
+        let is_count = count_text.len() == 8 && count_text.bytes().all(|b| b.is_ascii_hexdigit());
+        let signed = Self {
+            user: get("username")?,
+            nonce: get("nonce")?,
+            uri: get("uri")?,
+            response: get("response")?.to_ascii_lowercase(),
+            cnonce: get("cnonce")?,
+            qop: get("qop")?,
+            count: u32::from_str_radix(&count_text, 16).ok()?,
+            count_text,
+        };
+        let is_ours = get("realm")? == REALM && is_md5 && signed.qop.eq_ignore_ascii_case("auth");
+        (is_ours && is_count).then_some(signed)
+    }
+
+    fn expected(&self, digest: &str, method: &str) -> String {
+        let md5 = |text: String| hex(&Md5::digest(text));
+        let Self {
+            nonce,
+            uri,
+            cnonce,
+            qop,
+            count_text,
+            ..
+        } = self;
+        let what = md5(format!("{method}:{uri}"));
+        md5(format!(
+            "{digest}:{nonce}:{count_text}:{cnonce}:{qop}:{what}"
+        ))
+    }
+
+    /// Whether the address that was signed is the one of the request.
+    fn is_for(&self, request: &Request) -> bool {
+        Uri::read(&self.uri).is_some_and(|uri| uri.is_same_place(&request.uri))
+    }
+}
+
+/// `None` if the quotes do not end.
+fn unquoted(value: &str) -> Option<String> {
+    let Some(rest) = value.strip_prefix('"') else {
+        return Some(value.to_owned());
+    };
+    let mut text = String::new();
+    let mut rest = rest.chars();
+    loop {
+        match rest.next()? {
+            '"' => return rest.next().is_none().then_some(text),
+            '\\' => text.push(rest.next()?),
+            c => text.push(c),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_example_of_the_rfc() {
+        // RFC 2617, section 3.5.
+        let signed = Signed {
+            user: "Mufasa".into(),
+            nonce: "dcd98b7102dd2f0e8b11d0f600bfb0c093".into(),
+            uri: "/dir/index.html".into(),
+            response: String::new(),
+            cnonce: "0a4f113b".into(),
+            qop: "auth".into(),
+            count_text: "00000001".into(),
+            count: 1,
+        };
+        let digest = hex(&Md5::digest("Mufasa:testrealm@host.com:Circle Of Life"));
+        let expected = signed.expected(&digest, "GET");
+        assert_eq!(expected, "6629fae49393a05397450978507c4ef1");
+    }
+
+    #[test]
+    fn counters_go_up_and_old_challenges_are_forgotten() {
+        let mut used = Used::default();
+        assert!(used.take(5, 1));
+        assert!(!used.take(5, 1));
+        assert!(used.take(5, 3));
+        assert!(!used.take(5, 2));
+        for serial in 10..10 + limits::CHALLENGES_PER_DEVICE as u64 {
+            assert!(used.take(serial, 1));
+        }
+        assert_eq!(used.counters.len(), limits::CHALLENGES_PER_DEVICE);
+        for serial in [1, 4, 5] {
+            assert!(!used.take(serial, 9), "{serial}");
+        }
+        // Between those that are remembered, one can still be new.
+        assert!(used.take(6, 1));
+        assert!(!used.take(6, 2), "it was the oldest of nine");
+    }
+
+    #[test]
+    fn quotes() {
+        assert_eq!(unquoted("auth").as_deref(), Some("auth"));
+        assert_eq!(unquoted("\"a \\\"b\\\\\"").as_deref(), Some("a \"b\\"));
+        assert_eq!(unquoted("\"\"").as_deref(), Some(""));
+        for bad in ["\"", "\"a", "\"a\\", "\"a\"b", "\"a\\\""] {
+            assert_eq!(unquoted(bad), None, "{bad}");
+        }
+    }
+}
