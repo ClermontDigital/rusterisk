@@ -2,7 +2,8 @@
 
 Reads `docker compose config --format json` on standard input. Everything the
 run creates must belong to its own project, and nothing may be published on
-the host, so a developer's running setup is left alone.
+the host, so a developer's running setup is left alone. The one file that may
+come from the host is the test dialplan, which this run wrote.
 """
 
 import json
@@ -10,6 +11,7 @@ import sys
 
 
 def problems(config, project):
+    dialplan = f"/tests/output/{project}/extensions.conf"
     for name, service in config["services"].items():
         if "container_name" in service:
             yield f"service {name} has a fixed container name"
@@ -20,7 +22,8 @@ def problems(config, project):
         if not service.get("image", "").startswith("rusterisk-test-"):
             yield f"service {name} does not use a test image name"
         for mount in service.get("volumes", []):
-            if mount["type"] == "bind":
+            ours = mount.get("source", "").endswith(dialplan) and mount.get("read_only")
+            if mount["type"] == "bind" and not ours:
                 yield f"service {name} mounts {mount['source']} from the host"
     for kind in ("volumes", "networks"):
         for name, item in (config.get(kind) or {}).items():

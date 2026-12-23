@@ -42,8 +42,11 @@ def _purity(samples, energy, freq, rate):
     return 2 * (re * re + im * im) / (len(samples) * energy)
 
 
-def measure(path, freqs=(TONE_A, TONE_B)):
-    """Measure a 16 bit mono WAV file. A missing or empty file is silence."""
+def measure(path, last=None, until=0, freqs=(TONE_A, TONE_B)):
+    """Measure a 16 bit mono WAV file. A missing or empty file is silence.
+
+    last measures only that many seconds, ending the given time before the end.
+    """
     seconds = {f: 0.0 for f in freqs}
     if not os.path.exists(path) or os.path.getsize(path) <= 44:
         return Heard(0.0, seconds, 0.0)
@@ -55,6 +58,10 @@ def measure(path, freqs=(TONE_A, TONE_B)):
         samples = array.array("h", wav.readframes(wav.getnframes()))
     if sys.byteorder == "big":
         samples.byteswap()
+    recorded = len(samples) / rate
+    if last is not None:
+        end = max(len(samples) - int(until * rate), 0)
+        samples = samples[max(end - round(last * rate), 0):end]
 
     size = int(rate * WINDOW_SECONDS)
     loud = 0.0
@@ -67,7 +74,7 @@ def measure(path, freqs=(TONE_A, TONE_B)):
         for f in freqs:
             if _purity(window, energy, f, rate) >= MIN_PURITY:
                 seconds[f] += WINDOW_SECONDS
-    return Heard(len(samples) / rate, seconds, loud)
+    return Heard(recorded, seconds, loud)
 
 
 def write_tone(path, freq, tone_seconds, total_seconds, rate=8000):
