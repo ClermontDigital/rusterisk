@@ -1,17 +1,32 @@
 # Added to the main compose.yaml by tests/run.sh. Not for use on its own.
 #
 # Paths are relative to the repository root.
+
+# Asterisk uses these, and the tests need to know them.
+x-times: &times
+  RUSTERISK_TEST_RING_SECONDS: "3"
+  RUSTERISK_TEST_MAX_CALL_SECONDS: "9"
+
 services:
   server:
     image: rusterisk-test-server:${RUSTERISK_TEST_RUN}
     # The tests reach the API over the web network, so nothing is published and
     # a developer's own copy can keep its port.
     ports: !reset []
+    environment:
+      # The tests only check that the app is given an address like this one.
+      RUSTERISK_WS_URL: wss://pbx.example/ws
+    # One test needs to see the server stop.
+    restart: "no"
 
   asterisk:
     image: rusterisk-test-asterisk:${RUSTERISK_TEST_RUN}
+    environment: *times
+    volumes:
+      # The real dialplan with a test trunk added. See tests/test-trunk.conf.
+      - ./tests/output/rusterisk-test-${RUSTERISK_TEST_RUN}/extensions.conf:/etc/asterisk/extensions.conf:ro
 
-  # Two or more softphones, standing where desk phones would.
+  # The softphones, standing where desk phones would.
   calltest:
     build: ./tests
     image: rusterisk-test-calltest:${RUSTERISK_TEST_RUN}
@@ -22,3 +37,19 @@ services:
     security_opt: ["no-new-privileges:true"]
     tmpfs: ["/work:uid=10099,mode=700,size=128m"]
     networks: [phones, web]
+    environment: *times
+    # Call records and generated files belong to this group.
+    group_add: ["10000"]
+    # Asterisk must be created first, so that its volumes get the right owner.
+    depends_on: [asterisk]
+    volumes:
+      - type: volume
+        source: asterisk-spool
+        target: /asterisk-spool
+        read_only: true
+        volume: { nocopy: true }
+      - type: volume
+        source: generated
+        target: /generated
+        read_only: true
+        volume: { nocopy: true }

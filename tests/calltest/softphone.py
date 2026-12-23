@@ -46,9 +46,15 @@ class Softphone:
 
     source is what the phone sends: a frequency in Hz, "silence" (packets that
     carry silence), "none" (no packets at all), or ("tone-stops", hz, seconds).
+    manual phones ring until told to answer. register is how long to stay
+    registered, in seconds: baresip renews shortly before that.
     """
 
-    def __init__(self, name, workdir, server, source, username=None, password=None):
+    modules = ()
+    settings = ""
+
+    def __init__(self, name, workdir, server, source, username=None, password=None,
+                 manual=False, register=60):
         global _next_slot
         with _slot_lock:
             slot = _next_slot
@@ -59,12 +65,15 @@ class Softphone:
         self.source = source
         self.username = username or name
         self.password = password
+        self.manual = manual
+        self.register = register
         self.ip, self.interface = local_address_towards(server)
         self.sip_port = 15060 + slot
         self.control_port = 14000 + slot
         self.rtp_port = 20000 + slot * 20
         self.wav = os.path.join(self.dir, "heard.wav")
         self.events = []
+        self.since = 0  # where the events of the current call begin
         self._changed = threading.Condition()
         self._process = None
         self._control = None
@@ -102,6 +111,8 @@ ausrc_channels 1
 auplay_srate 8000
 auplay_channels 1
 module_path {MODULES}
+{self.settings}
+{"".join(f"module {name}.so{chr(10)}" for name in self.modules)}
 module g722.so
 module g711.so
 module ausine.so
@@ -124,11 +135,15 @@ statmode_default off
 
         # The account is added over the control connection, not from the
         # accounts file, so that no registration event can be missed.
-        register = 60 if self.password else 0
-        secret = f';auth_pass="{self.password}"' if self.password else ""
-        self.command("uanew", f"<sip:{self.username}@{self.server};transport=udp>"
-                              f";regint={register};answermode=auto{secret}")
+        self.command("uanew", self._account())
         return self
+
+    def _account(self):
+        register = self.register if self.password else 0
+        mode = "manual" if self.manual else "auto"
+        secret = f';auth_pass="{self.password}"' if self.password else ""
+        return (f"<sip:{self.username}@{self.server};transport=udp>"
+                f";regint={register};answermode={mode}{secret}")
 
     def _connect(self):
         deadline = time.monotonic() + CONTROL_TIMEOUT
@@ -204,6 +219,9 @@ statmode_default off
         host = f"{self.server}:{port}" if port else self.server
         self.command("dial", f"sip:{number}@{host}")
 
+    def answer(self):
+        self.command("accept")
+
     def hangup(self):
         self.command("hangup")
 
@@ -223,6 +241,98 @@ statmode_default off
 
     def __exit__(self, *_):
         self.stop()
+
+
+class MobilePhone(Softphone):
+    """Connects as the mobile app does: SIP over WebSocket, encrypted audio, ICE.
+
+    baresip differs from the app in two ways, and a small relay in this process
+    hides both. It always asks for the path "/", while Asterisk serves "/ws".
+    And it opens a new connection to the address in Asterisk's Contact header,
+    where the app keeps using the one it has.
+    """
+
+    modules = ("dtls_srtp", "ice", "srtp")
+    settings = "rtcp_mux yes"
+
+    def __init__(self, *args, websocket_port=8088, **options):
+        super().__init__(*args, **options)
+        self._websocket = (self.server, websocket_port)
+        self._relay = socket.create_server((self.ip, 0))
+        self._links = []
+
+    def start(self):
+        threading.Thread(target=self._accept, daemon=True).start()
+        return super().start()
+
+    def stop(self):
+        super().stop()
+        self._relay.close()
+        for link in self._links:
+            link.close()
+
+    def _account(self):
+        here = f"{self.ip}:{self._relay.getsockname()[1]};transport=ws"
+        return (super()._account().replace(f"{self.server};transport=udp", here)
+                + f';outbound="sip:{here}";mediaenc=dtls_srtp;medianat=ice')
+
+    def _accept(self):
+        while True:
+            try:
+                phone, _ = self._relay.accept()
+                asterisk = socket.create_connection(self._websocket)
+            except OSError:
+                return
+            self._links += [phone, asterisk]
+            for source, sink, change in ((phone, asterisk, self._fix_path),
+                                         (asterisk, phone, self._fix_contacts)):
+                threading.Thread(target=self._pass_on, args=(source, sink, change),
+                                 daemon=True).start()
+
+    def _pass_on(self, source, sink, change):
+        try:
+            for data in change(source):
+                sink.sendall(data)
+        except (OSError, EOFError):
+            pass
+        for end in (source, sink):
+            try:
+                end.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _fix_path(phone):
+        yield phone.recv(65536).replace(b"GET / HTTP", b"GET /ws HTTP", 1)
+        while data := phone.recv(65536):
+            yield data
+
+    def _fix_contacts(self, asterisk):
+        """Point Contact headers at this relay, one WebSocket frame at a time."""
+        stream = asterisk.makefile("rb")
+
+        def read(count):
+            data = stream.read(count)
+            if len(data) < count:
+                raise EOFError
+            return data
+
+        for line in stream:
+            yield line
+            if line == b"\r\n":
+                break
+        theirs = b"%s:%d" % (self._websocket[0].encode(), self._websocket[1])
+        ours = b"%s:%d" % (self.ip.encode(), self._relay.getsockname()[1])
+        while True:
+            kind, size = read(2)
+            if size == 126:
+                size = int.from_bytes(read(2))
+            elif size == 127:
+                size = int.from_bytes(read(8))
+            text = re.sub(rb"(\nContact: *<sip:[^>]*?)" + re.escape(theirs),
+                          rb"\g<1>" + ours, read(size))
+            length = bytes([len(text)]) if len(text) < 126 else b"\x7e" + len(text).to_bytes(2)
+            yield bytes([kind]) + length + text
 
 
 @dataclass
@@ -256,52 +366,85 @@ class Side:
                    f"any sound for {self.heard.loud:.1f} s)"))
 
 
-def place_call(caller, callee, number, tones, seconds=4.0, port=None):
-    """Call, talk for a while, hang up, and measure both recordings.
+def connect(caller, callee, number, port=None, before_answer=None):
+    """Make a call, and return once both phones say it is up and audio arrives.
 
-    tones is (what the caller should send, what the callee should send). It is
-    given separately from the phones' real sources so that tests can use a
-    faulty phone. Returns what the caller heard and what the callee heard.
+    A manual callee is answered once it rings. before_answer runs just before.
     """
     for phone in (caller, callee):
+        phone.since = phone.mark()
         if os.path.exists(phone.wav):
             os.remove(phone.wav)
-    from_caller, from_callee = caller.mark(), callee.mark()
-
     caller.dial(number, port)
-    result = caller.wait("CALL_ESTABLISHED", "CALL_CLOSED", since=from_caller, timeout=15)
+    if callee.manual:
+        callee.wait("CALL_INCOMING", since=callee.since, timeout=5)
+        if before_answer:
+            before_answer()
+        callee.answer()
+    result = caller.wait("CALL_ESTABLISHED", "CALL_CLOSED", since=caller.since, timeout=15)
     if result["type"] == "CALL_CLOSED":
         raise PhoneError(f"call from {caller.name} to {number} was not answered: "
                          f"{result.get('param')}")
-    callee.wait("CALL_ESTABLISHED", since=from_callee, timeout=5)
+    callee.wait("CALL_ESTABLISHED", since=callee.since, timeout=5)
+    wait_for_audio(caller, callee)
 
+
+def wait_for_audio(*phones, limit=2):
+    """Encrypted calls need a moment before audio flows.
+
+    A phone that gets none by the limit is not reported here: measuring what it
+    heard does that, and says more.
+    """
+    for phone in phones:
+        try:
+            phone.wait("CALL_RTPESTAB", since=phone.since, timeout=limit)
+        except PhoneError:
+            pass
+
+
+def talk(seconds, *phones):
+    """Keep a call up, and make sure that nobody drops out of it."""
     started = time.monotonic()
     time.sleep(seconds)
-    dropped = [p.name for p, m in ((caller, from_caller), (callee, from_callee))
-               if p.seen("CALL_CLOSED", since=m)]
+    dropped = [p.name for p in phones if p.seen("CALL_CLOSED", since=p.since)]
     if dropped:
         raise PhoneError(f"the call dropped early on {', '.join(dropped)}")
-    talked = time.monotonic() - started
+    return time.monotonic() - started
 
-    caller.hangup()
-    caller.wait("CALL_CLOSED", since=from_caller, timeout=5)
-    callee.wait("CALL_CLOSED", since=from_callee, timeout=5)
 
-    sent_by_caller, sent_by_callee = tones
+def end_call(first, second, tones, talked):
+    """Hang up on the first phone, and measure what each heard while talking.
+
+    tones is (what the first should send, what the second should send). It is
+    given separately from the phones' real sources so that tests can use a
+    faulty phone.
+    """
+    first.hangup()
+    for phone in (first, second):
+        phone.wait("CALL_CLOSED", since=phone.since, timeout=5)
+        wait_for_recording(phone.wav)
+    sent_by_first, sent_by_second = tones
     return (
-        Side(caller.name, sent_by_callee, sent_by_caller, talked, _finished(caller.wav)),
-        Side(callee.name, sent_by_caller, sent_by_callee, talked, _finished(callee.wav)),
+        Side(first.name, sent_by_second, sent_by_first, talked,
+             audio.measure(first.wav, last=talked)),
+        Side(second.name, sent_by_first, sent_by_second, talked,
+             audio.measure(second.wav, last=talked)),
     )
 
 
-def _finished(path, timeout=3):
-    """Measure a recording once baresip has written its final header."""
+def place_call(caller, callee, number, tones, seconds=4.0, port=None, before_answer=None):
+    """Call, talk for a while, hang up, and measure both recordings."""
+    connect(caller, callee, number, port, before_answer)
+    return end_call(caller, callee, tones, talk(seconds, caller, callee))
+
+
+def wait_for_recording(path, timeout=3):
+    """Wait until baresip has written the final header of a recording."""
     deadline = time.monotonic() + timeout
     previous = None
     while time.monotonic() < deadline:
-        heard = audio.measure(path)
-        if previous and heard.recorded == previous.recorded:
-            return heard
-        previous = heard
-        time.sleep(0.1)
-    return previous
+        recorded = audio.measure(path, last=0).recorded
+        if recorded and recorded == previous:
+            return
+        previous = recorded
+        time.sleep(0.05)
