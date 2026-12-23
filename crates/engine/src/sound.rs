@@ -1,0 +1,391 @@
+//! The thread that passes sound on. It does nothing else, because sound must not wait.
+
+use std::{
+    collections::BTreeSet,
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    ops::RangeInclusive,
+    sync::Arc,
+    time::Duration,
+};
+
+use mio::{Events, Interest, Poll, Token, Waker, net::UdpSocket};
+use sound::{Out, Sound};
+use tracing::{error, warn};
+use types::{Now, SoundEvent, SoundOrder, limits::SOUND_PACKET_BYTES};
+
+use crate::{
+    complaints::Complaints,
+    queue::{Receiver, Sender},
+    settings::{StartError, open_port},
+    world::Clock,
+};
+
+/// How many packets one port may have before all others get their turn.
+const PACKETS_IN_A_ROW: usize = 8;
+const ORDERS: Token = Token(usize::MAX);
+
+/// `sound::Sound`, or what stands in for it in tests.
+pub trait Bridge: Send + 'static {
+    fn received(&mut self, now: Now, port: u16, from: SocketAddr, packet: &mut [u8], out: &mut Out);
+    fn order(&mut self, now: Now, order: SoundOrder, out: &mut Out);
+    fn due(&mut self, now: Now, out: &mut Out);
+    fn next_due(&self) -> Option<Duration>;
+}
+
+impl Bridge for Sound {
+    fn received(
+        &mut self,
+        now: Now,
+        port: u16,
+        from: SocketAddr,
+        packet: &mut [u8],
+        out: &mut Out,
+    ) {
+        Sound::received(self, now, port, from, packet, out);
+    }
+
+    fn order(&mut self, now: Now, order: SoundOrder, out: &mut Out) {
+        Sound::order(self, now, order, out);
+    }
+
+    fn due(&mut self, now: Now, out: &mut Out) {
+        Sound::due(self, now, out);
+    }
+
+    fn next_due(&self) -> Option<Duration> {
+        Sound::next_due(self)
+    }
+}
+
+/// All ports for sound. They are open from the start, so that none can be missing for a call to
+/// emergency services.
+pub struct Ports {
+    poll: Poll,
+    /// Kept here too, because Linux forgets a call to wake up when the last owner goes.
+    waker: Arc<Waker>,
+    /// The place of a port in here is also its token.
+    sockets: Vec<(u16, UdpSocket)>,
+}
+
+impl Ports {
+    pub fn open(listen: Ipv4Addr, ports: RangeInclusive<u16>) -> Result<Self, StartError> {
+        let poll = Poll::new().map_err(StartError::System)?;
+        let waker = Waker::new(poll.registry(), ORDERS).map_err(StartError::System)?;
+        let mut sockets = Vec::with_capacity(ports.len());
+        for (place, port) in ports.enumerate() {
+            let mut socket = UdpSocket::from_std(open_port(listen, port)?);
+            poll.registry()
+                .register(&mut socket, Token(place), Interest::READABLE)
+                .map_err(StartError::System)?;
+            sockets.push((port, socket));
+        }
+        Ok(Self {
+            poll,
+            waker: Arc::new(waker),
+            sockets,
+        })
+    }
+
+    /// Wakes the thread that has these ports.
+    pub fn waker(&self) -> Arc<Waker> {
+        Arc::clone(&self.waker)
+    }
+
+    fn send(&self, port: u16, to: SocketAddr, packet: &[u8]) -> io::Result<()> {
+        // They are in order, one after the other.
+        let place = self.sockets.binary_search_by_key(&port, |(port, _)| *port);
+        let socket = place.ok().and_then(|place| self.sockets.get(place));
+        let Some((_, socket)) = socket else {
+            return Err(io::Error::other("there is no such port"));
+        };
+        socket.send_to(packet, to).map(|_| ())
+    }
+}
+
+pub struct SoundThread<B> {
+    pub bridge: B,
+    pub clock: Clock,
+    pub ports: Ports,
+    pub orders: Receiver<SoundOrder>,
+    pub to_exchange: Sender<SoundEvent>,
+}
+
+impl<B: Bridge> SoundThread<B> {
+    /// Ends when the exchange has ended.
+    pub fn run(mut self) -> io::Result<()> {
+        let mut events = Events::with_capacity(self.ports.sockets.len() + 1);
+        let mut out = Out::default();
+        let mut troubles = Troubles::default();
+        // One byte more than allowed, to notice packets that are too long.
+        let mut packet = [0; SOUND_PACKET_BYTES + 1];
+        // The poll names a port once, when something comes. So the ports that were not read to
+        // the end are kept here.
+        let mut unread = BTreeSet::new();
+        while !self.orders.is_over() {
+            let due = self.bridge.next_due();
+            let time = if unread.is_empty() {
+                due.map(|due| self.clock.until(due))
+            } else {
+                Some(Duration::ZERO)
+            };
+            if let Err(error) = self.ports.poll.poll(&mut events, time)
+                && error.kind() != io::ErrorKind::Interrupted
+            {
+                return Err(error);
+            }
+            let named = events.iter().map(|event| event.token());
+            unread.extend(named.filter(|token| *token != ORDERS));
+            while let Some(order) = self.orders.next() {
+                self.bridge.order(self.clock.now(), order, &mut out);
+                self.pass_on(&mut out, &mut troubles);
+            }
+            unread.retain(|token| self.read(*token, &mut packet, &mut out, &mut troubles));
+            if due.is_some_and(|due| self.clock.until(due).is_zero()) {
+                self.bridge.due(self.clock.now(), &mut out);
+                self.pass_on(&mut out, &mut troubles);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether there may be more to read.
+    fn read(
+        &mut self,
+        token: Token,
+        packet: &mut [u8],
+        out: &mut Out,
+        troubles: &mut Troubles,
+    ) -> bool {
+        for _ in 0..PACKETS_IN_A_ROW {
+            let Some((port, socket)) = self.ports.sockets.get(token.0) else {
+                return false;
+            };
+            match socket.recv_from(packet) {
+                Ok((length, _)) if length > SOUND_PACKET_BYTES => {}
+                Ok((length, from)) => {
+                    let packet = packet.get_mut(..length).unwrap_or_default();
+                    let now = self.clock.now();
+                    self.bridge.received(now, *port, from, packet, out);
+                    self.pass_on(out, troubles);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return false,
+                Err(error) => {
+                    if let Some(unsaid) = troubles.reading.add(self.clock.now().since_start) {
+                        warn!(unsaid, port, %error, "sound could not be read");
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn pass_on(&self, out: &mut Out, troubles: &mut Troubles) {
+        for (port, to, packet) in out.packets.drain(..) {
+            // Sound that comes late is worth nothing, so nothing waits here.
+            if let Err(error) = self.ports.send(port, to, &packet)
+                && let Some(unsaid) = troubles.sending.add(self.clock.now().since_start)
+            {
+                warn!(unsaid, port, %error, "sound could not be sent");
+            }
+        }
+        for event in out.events.drain(..) {
+            if self.to_exchange.send(event).is_err()
+                && let Some(unsaid) = troubles.queue.add(self.clock.now().since_start)
+            {
+                error!(
+                    unsaid,
+                    "an event for the exchange did not fit into the queue and is lost"
+                );
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Troubles {
+    queue: Complaints,
+    reading: Complaints,
+    sending: Complaints,
+}
+
+#[cfg(test)]
+mod tests {
+    use types::Lane;
+
+    use super::*;
+    use crate::{
+        queue::queue,
+        test_support::{Diary, HERE, free_ports, hear, leg, phone},
+    };
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Told {
+        Received(u16, SocketAddr, usize),
+        Order(u64),
+        Due,
+    }
+
+    /// Sends each packet back from the port after the one it came to, with its first byte changed.
+    struct StandIn {
+        told: Diary<Told>,
+        orders: Option<Sender<SoundOrder>>,
+        /// Ends the thread after this many packets.
+        most: usize,
+        due: Option<Duration>,
+    }
+
+    impl Bridge for StandIn {
+        fn received(
+            &mut self,
+            now: Now,
+            port: u16,
+            from: SocketAddr,
+            packet: &mut [u8],
+            out: &mut Out,
+        ) {
+            self.told.add(Told::Received(port, from, packet.len()));
+            packet[0] = b'!';
+            out.packets.push((port + 1, from, packet.to_vec()));
+            let leg = leg(Lane::Ordinary, 1);
+            out.events.push(SoundEvent::Failed { leg });
+            self.most -= 1;
+            if self.due.is_none() {
+                self.due = Some(now.since_start);
+                self.order_itself(1);
+            }
+            if self.most == 0 {
+                self.orders = None;
+            }
+        }
+
+        fn order(&mut self, _: Now, order: SoundOrder, _: &mut Out) {
+            let SoundOrder::Close { leg } = order else {
+                unreachable!()
+            };
+            self.told.add(Told::Order(leg.n));
+        }
+
+        fn due(&mut self, _: Now, _: &mut Out) {
+            self.due = Some(Duration::MAX);
+            self.told.add(Told::Due);
+        }
+
+        fn next_due(&self) -> Option<Duration> {
+            self.due
+        }
+    }
+
+    impl StandIn {
+        fn order_itself(&self, n: u64) {
+            let leg = leg(Lane::Ordinary, n);
+            let orders = self.orders.as_ref().unwrap();
+            orders.send(SoundOrder::Close { leg }).unwrap();
+        }
+    }
+
+    struct Bench {
+        told: Diary<Told>,
+        ports: RangeInclusive<u16>,
+        events: Receiver<SoundEvent>,
+        thread: SoundThread<StandIn>,
+    }
+
+    /// The thread ends after `most` packets.
+    fn bench(ports: u16, most: usize) -> Bench {
+        let (open, ports) = free_ports(ports);
+        let waker = open.waker();
+        let (order, orders) = queue(move || waker.wake().unwrap());
+        let (to_exchange, events) = queue(|| {});
+        let told = Diary::default();
+        let thread = SoundThread {
+            bridge: StandIn {
+                told: told.clone(),
+                orders: Some(order),
+                most,
+                due: None,
+            },
+            clock: Clock::start(),
+            ports: open,
+            orders,
+            to_exchange,
+        };
+        Bench {
+            told,
+            ports,
+            events,
+            thread,
+        }
+    }
+
+    #[test]
+    fn sound_comes_in_and_leaves_through_the_port_that_was_named() {
+        let bench = bench(4, 3);
+        let (phone, address) = phone();
+        let second = bench.ports.start() + 2;
+        let too_long = SOUND_PACKET_BYTES + 1;
+        for length in [too_long, 1, too_long, 172, SOUND_PACKET_BYTES] {
+            phone.send_to(&vec![b'x'; length], (HERE, second)).unwrap();
+        }
+        bench.thread.run().unwrap();
+        let received = bench.told.take().into_iter();
+        let received = received.filter(|told| matches!(told, Told::Received(..)));
+        // What is too long is dropped whole, and does not come in cut off.
+        let expected = [1, 172, SOUND_PACKET_BYTES];
+        assert_eq!(
+            received.collect::<Vec<_>>(),
+            expected.map(|length| Told::Received(second, address, length))
+        );
+        for length in expected {
+            let (packet, from) = hear(&phone);
+            assert_eq!((packet.len(), packet[0]), (length, b'!'));
+            assert_eq!(from, (HERE, second + 1).into());
+        }
+        assert_eq!(std::iter::from_fn(|| bench.events.next()).count(), 3);
+        assert!(bench.events.is_over());
+    }
+
+    #[test]
+    fn a_flood_at_one_port_holds_up_neither_another_port_nor_orders_nor_timers() {
+        let bench = bench(4, 101);
+        let (first, second) = (*bench.ports.start(), bench.ports.start() + 2);
+        let (noisy, _) = phone();
+        for _ in 0..100 {
+            noisy.send_to(b"x", (HERE, first)).unwrap();
+        }
+        let (quiet, address) = phone();
+        quiet.send_to(b"x", (HERE, second)).unwrap();
+        bench.thread.run().unwrap();
+        let told = bench.told.take();
+        let place = |entry| told.iter().position(|told| *told == entry).unwrap();
+        // A few rounds, because the last packet may still be on its way when the first is read.
+        let soon = 5 * PACKETS_IN_A_ROW;
+        assert!(place(Told::Received(second, address, 1)) <= soon);
+        assert!(place(Told::Order(1)) <= soon);
+        assert!(place(Told::Due) <= soon);
+        // The poll names a port only once, and still nothing was forgotten.
+        assert_eq!(told.len(), 101 + 2);
+    }
+
+    #[test]
+    fn it_ends_when_the_exchange_has_ended() {
+        let mut bench = bench(2, usize::MAX);
+        let orders = bench.thread.bridge.orders.take();
+        let end = std::thread::spawn(move || drop(orders));
+        bench.thread.run().unwrap();
+        end.join().unwrap();
+        assert!(bench.events.is_over());
+    }
+
+    #[test]
+    fn a_port_that_is_taken_is_named() {
+        let (open, ports) = free_ports(4);
+        let taken = ports.start() + 1;
+        drop(open);
+        let _taken = std::net::UdpSocket::bind((HERE, taken)).unwrap();
+        let error = Ports::open(HERE, ports).err().unwrap().to_string();
+        let expected = format!("UDP port {taken} on 127.0.0.1 cannot be opened: ");
+        assert!(error.starts_with(&expected), "{error}");
+        assert!(error.contains("Another program uses it"), "{error}");
+    }
+}
