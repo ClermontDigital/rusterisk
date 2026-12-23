@@ -1,0 +1,45 @@
+# Backlog
+
+Smaller work that the reviews found and that has not been done yet. A fault that
+could stop calls, block an emergency call or let someone in is fixed before the
+code is merged, and is not kept here.
+
+## Before running at a site
+
+Rusterisk is not ready for production. A test site also needs these:
+
+- **Another phone for emergencies.** There is no trunk yet, so every emergency
+  call is refused at once with 503.
+- **A firewall.** UDP 5060 listens on every address, and must not be reachable
+  from the internet.
+- **All three addresses set** when Asterisk uses the host's network: `AMI_BIND`,
+  `WS_BIND` and `WS_PERMIT`.
+- **An image built from this source.** The build runs the tests for the dialplan
+  and the start script.
+
+## Phone engine
+
+- Accept `AMI_BIND` only on loopback or a Docker bridge. On a machine with no
+  default route, the office address is accepted today.
+- Refuse public networks in `WS_PERMIT`.
+- Raise an alert when AMI or port 8088 falls back to 127.0.0.1, and when disk
+  space is low.
+- Keep the first emergency attempts when many follow. Repeated attempts can push
+  old ones out of `Emergency.csv`.
+- Make the dialplan check follow `Goto` and `Gosub`, before trunks are added.
+- Clear Referred-By in `[emergency-call]` when trunks are added.
+- Remove `app_playback` and `func_callerid`. Review the modules that wait for
+  voicemail.
+
+## Production setup
+
+- Write a compose file for production, with fixed subnets for the bridges.
+- Add the TLS proxy. It must pass only `/ws` with the subprotocol `sip`, and limit
+  connections from each address.
+- Rebuild the images on a schedule with `--pull --no-cache`, and watch for
+  security advisories from Asterisk and pjproject.
+
+## Server
+
+- Move to an SQLite library without RUSTSEC-2026-0459 before the first release.
+  This needs Rust 1.94 or newer.
