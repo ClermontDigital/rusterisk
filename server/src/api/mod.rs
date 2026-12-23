@@ -2,6 +2,7 @@
 
 mod access;
 mod admin;
+pub mod client;
 mod device;
 mod error;
 pub mod limit;
@@ -15,11 +16,12 @@ use axum::{
     middleware::map_response,
 };
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
 
 use self::{
     access::{Access, Routes},
+    client::TrustedProxies,
     error::ApiError,
     limit::RateLimit,
 };
@@ -41,6 +43,10 @@ pub struct Service {
     pub ws_url: Option<String>,
     pub pairing_code_life: Duration,
     pub pair_limit: RateLimit,
+    pub trusted_proxies: TrustedProxies,
+    /// Room for requests at the same time. Pairing has its own, because anyone can fill it.
+    pub requests: Semaphore,
+    pub pairings: Semaphore,
 }
 
 type AppState = Arc<Service>;
@@ -259,6 +265,9 @@ mod tests {
             ws_url: None,
             pairing_code_life: Duration::from_secs(600),
             pair_limit: RateLimit::new(10),
+            trusted_proxies: TrustedProxies::default(),
+            requests: Semaphore::new(64),
+            pairings: Semaphore::new(16),
         };
         (dir, Arc::new(service))
     }

@@ -12,6 +12,7 @@ pub mod config;
 pub mod db;
 mod files;
 pub mod generated;
+pub mod http;
 mod random;
 pub mod server;
 pub mod time;

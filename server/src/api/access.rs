@@ -14,10 +14,14 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{MethodFilter, on},
 };
+use tokio::sync::SemaphorePermit;
 use tracing::{error, info};
 
 use super::{AppState, error::ApiError};
-use crate::types::{DeviceUsername, SecretHash};
+use crate::{
+    db::{Caller, Who},
+    types::{DeviceUsername, SecretHash},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
@@ -96,7 +100,7 @@ async fn check(State(guard): State<Guard>, mut request: Request, next: Next) -> 
     let path = request.extensions().get::<MatchedPath>().cloned();
     let access = guard.rule(&method, path.as_ref());
     let response = match admit(&guard.state, access, &mut request).await {
-        Ok(()) => next.run(request).await,
+        Ok(_room) => next.run(request).await,
         Err(refusal) => refusal.into_response(),
     };
     // The route as written, because the real path may hold what someone typed by mistake.
@@ -109,42 +113,47 @@ async fn check(State(guard): State<Guard>, mut request: Request, next: Next) -> 
     response
 }
 
-async fn admit(
-    state: &AppState,
+/// Lets a request in, or not. What it returns is held until the request is answered.
+async fn admit<'a>(
+    state: &'a AppState,
     access: Option<Access>,
     request: &mut Request,
-) -> Result<(), ApiError> {
-    match access {
+) -> Result<Option<SemaphorePermit<'a>>, ApiError> {
+    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
+    let ConnectInfo(peer) = peer.ok_or(ApiError::INTERNAL)?;
+    let address = state.trusted_proxies.client(peer.ip(), request.headers());
+    let (who, room) = match access {
         None => {
             error!("refused a route that has no access rule");
-            Err(ApiError::NO_RULE)
+            return Err(ApiError::NO_RULE);
         }
-        Some(Access::Anyone) => Ok(()),
+        Some(Access::Anyone) => return Ok(None),
         Some(Access::PairingCode) => {
-            let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
-            let ConnectInfo(peer) = peer.ok_or(ApiError::INTERNAL)?;
             state
                 .pair_limit
-                .take(peer.ip(), Instant::now())
-                .map_err(ApiError::too_many_attempts)
+                .check(address, Instant::now())
+                .map_err(ApiError::too_many_attempts)?;
+            (Who::PairingCode, &state.pairings)
         }
         Some(Access::Admin) => {
             let presented = bearer(request.headers()).ok_or(ApiError::UNAUTHORIZED)?;
-            if presented.matches(&state.admin_token) {
-                Ok(())
-            } else {
-                Err(ApiError::UNAUTHORIZED)
+            if !presented.matches(&state.admin_token) {
+                return Err(ApiError::UNAUTHORIZED);
             }
+            (Who::Admin, &state.requests)
         }
         Some(Access::Device) => {
             let presented = bearer(request.headers()).ok_or(ApiError::UNAUTHORIZED)?;
             // The database compares hashes, so timing says nothing useful about a token.
             let device = state.db.device_with_token(&presented).await?;
             let device = device.ok_or(ApiError::UNAUTHORIZED)?;
-            request.extensions_mut().insert(SignedIn(device));
-            Ok(())
+            (Who::Device(device), &state.requests)
         }
-    }
+    };
+    request.extensions_mut().insert(Caller { who, address });
+    // Only after the check, so that strangers cannot keep the admin out.
+    let room = room.acquire().await.map_err(|_| ApiError::INTERNAL)?;
+    Ok(Some(room))
 }
 
 /// Hashed straight away, so that the token itself is not passed around.
@@ -155,20 +164,31 @@ fn bearer(headers: &HeaderMap) -> Option<SecretHash> {
         .then(|| SecretHash::of(token.trim()))
 }
 
-/// The device whose token came with the request. Device handlers act on this and nothing else.
-#[derive(Clone)]
-pub struct SignedIn(pub DeviceUsername);
-
-impl<S: Sync> FromRequestParts<S> for SignedIn {
+impl<S: Sync> FromRequestParts<S> for Caller {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
-        // Only missing if a route that needs a device was given another rule.
+        // Only missing if the route is open to anyone.
         parts
             .extensions
             .get::<Self>()
             .cloned()
             .ok_or(ApiError::INTERNAL)
+    }
+}
+
+/// The device whose token came with the request. Device handlers act on this and nothing else.
+pub struct SignedIn(pub DeviceUsername);
+
+impl<S: Sync> FromRequestParts<S> for SignedIn {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        match Caller::from_request_parts(parts, state).await?.who {
+            Who::Device(username) => Ok(Self(username)),
+            // Only if a route that needs a device was given another rule.
+            _ => Err(ApiError::INTERNAL),
+        }
     }
 }
 
@@ -191,6 +211,7 @@ mod tests {
             .method(method)
             .uri(path)
             .header(AUTHORIZATION, format!("Bearer {token}"))
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))))
             .body(Body::empty())
             .unwrap();
         let response = router.clone().oneshot(request).await.unwrap();

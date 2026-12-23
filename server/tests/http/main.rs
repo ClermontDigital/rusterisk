@@ -8,6 +8,7 @@ mod fake_ami;
 mod support;
 
 mod asterisk;
+mod connections;
 mod extensions;
 mod hostile;
 mod pairing;

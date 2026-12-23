@@ -9,6 +9,8 @@ publish = false
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "tokio"] }
 getrandom = "0.4"
+hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["server-graceful", "service", "tokio"] }
 md-5 = "0.11"
 serde = { version = "1.0", features = ["derive"] }
 sha2 = "0.11"

@@ -10,7 +10,7 @@ use std::{
 use axum::http::Uri;
 use thiserror::Error;
 
-use crate::{ami::AmiTiming, apply::ApplyTiming};
+use crate::{ami::AmiTiming, api::client::TrustedProxies, apply::ApplyTiming, http::HttpLimits};
 
 #[derive(Debug, Error)]
 #[error("{name}: {reason}")]
@@ -30,8 +30,11 @@ pub struct Config {
     pub ws_url: Option<String>,
     /// Allows a new database to replace files that describe phones.
     pub start_empty: bool,
+    /// Proxies that say where a request came from.
+    pub trusted_proxies: TrustedProxies,
+    pub limits: HttpLimits,
     pub timing: Timing,
-    /// Pairing attempts allowed from one address in a minute.
+    /// Failed pairing attempts allowed from one address in a minute.
     pub pair_attempts_per_minute: u32,
 }
 
@@ -66,6 +69,8 @@ impl Default for Config {
             listen: SocketAddr::from(([0, 0, 0, 0], 8080)),
             ws_url: None,
             start_empty: false,
+            trusted_proxies: TrustedProxies::default(),
+            limits: HttpLimits::default(),
             timing: Timing::default(),
             pair_attempts_per_minute: 10,
         }
@@ -100,6 +105,9 @@ impl Config {
         }
         if let Some(value) = get("RUSTERISK_START_EMPTY") {
             config.start_empty = yes_or_no("RUSTERISK_START_EMPTY", &value)?;
+        }
+        if let Some(value) = get("RUSTERISK_TRUSTED_PROXIES") {
+            config.trusted_proxies = parse("RUSTERISK_TRUSTED_PROXIES", &value)?;
         }
         if let Some(value) = get("RUSTERISK_APPLY_WAIT_MS") {
             let wait = Duration::from_millis(parse("RUSTERISK_APPLY_WAIT_MS", &value)?);
@@ -239,6 +247,8 @@ mod tests {
             ("RUSTERISK_WS_URL", "ws://localhost.example/ws"),
             ("RUSTERISK_WS_URL", "ws://127.0.0.1.example/ws"),
             ("RUSTERISK_START_EMPTY", "true"),
+            ("RUSTERISK_TRUSTED_PROXIES", "proxy"),
+            ("RUSTERISK_TRUSTED_PROXIES", "0.0.0.0/0"),
             ("RUSTERISK_APPLY_WAIT_MS", "soon"),
             ("RUSTERISK_APPLY_WAIT_MS", "30000"),
         ] {

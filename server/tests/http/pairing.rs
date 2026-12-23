@@ -116,6 +116,12 @@ async fn a_mistake_in_the_request_does_not_use_up_the_code() {
 async fn guessing_codes_is_slowed_down() {
     let test = TestServer::with(|config| config.pair_attempts_per_minute = 3).await;
     test.create("101").await;
+    // Pairing many phones is not guessing, and neither is a mistake in the request.
+    for _ in 0..4 {
+        test.pair("101").await;
+        let mistake = test.call("POST", "/api/v1/pair", "", json!({})).await;
+        assert_eq!(mistake.status, 400);
+    }
     for _ in 0..3 {
         assert_eq!(test.pair_with("guess").await.status, 403);
     }

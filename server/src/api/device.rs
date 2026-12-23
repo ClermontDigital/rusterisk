@@ -1,9 +1,11 @@
+use std::time::Instant;
+
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 
 use super::{AppState, Body, NewCredentials, Outcome, access::SignedIn, error::ApiError, to_the_end};
 use crate::{
-    db::{DbError, NewMobile},
+    db::{Caller, DbError, NewMobile},
     types::{DeviceName, DeviceToken, Platform, PushTarget, REALM, SecretHash},
 };
 
@@ -33,6 +35,7 @@ struct SipSettings {
 
 pub async fn pair(
     State(state): State<AppState>,
+    caller: Caller,
     Body(body): Body<Pair>,
 ) -> Result<(StatusCode, Json<Paired>), ApiError> {
     // Checked before the code, so that a mistake here does not use it up.
@@ -56,7 +59,10 @@ pub async fn pair(
                 .pair(&code, mobile)
                 .await
                 .map_err(|error| match error {
-                    DbError::NotFound => ApiError::INVALID_CODE,
+                    DbError::NotFound => {
+                        state.pair_limit.count_failure(caller.address, Instant::now());
+                        ApiError::INVALID_CODE
+                    }
                     other => other.into(),
                 })?;
         let applied = state.applier.apply().await;

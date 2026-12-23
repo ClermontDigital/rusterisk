@@ -62,7 +62,7 @@ fn serve(config: Config) -> ExitCode {
     match runtime.block_on(run(config)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            error!(%error, "cannot start");
+            error!(%error, "stopped with an error");
             ExitCode::FAILURE
         }
     }
@@ -75,14 +75,19 @@ async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     if config.ws_url.is_none() {
         warn!("RUSTERISK_WS_URL is not set, so no mobile phone can be paired");
     }
-    let server = Server::start(config).await?;
-    tokio::select! {
-        _ = terminate.recv() => {}
-        _ = interrupt.recv() => {}
-    }
+    let mut server = Server::start(config).await?;
+    let failed = tokio::select! {
+        _ = terminate.recv() => None,
+        _ = interrupt.recv() => None,
+        part = server.failed() => Some(part),
+    };
     info!("stopping");
     server.shutdown().await;
-    Ok(())
+    match failed {
+        None => Ok(()),
+        // Whatever runs this service starts it again.
+        Some(part) => Err(format!("{part} ended unexpectedly").into()),
+    }
 }
 
 /// Lets the container check itself without a shell or an HTTP client in the image.

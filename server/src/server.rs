@@ -3,8 +3,8 @@
 use std::{io, net::SocketAddr, path::{Path, PathBuf}};
 
 use thiserror::Error;
-use tokio::{net::TcpListener, sync::watch, task::JoinHandle, time::timeout};
-use tracing::{info, warn};
+use tokio::{net::TcpListener, sync::{Semaphore, watch}, task::JoinHandle, time::timeout};
+use tracing::{error, info, warn};
 
 use crate::{
     ami::{AmiClient, Control, UnsafeHeader},
@@ -14,6 +14,7 @@ use crate::{
     db::{Db, DbError},
     files,
     generated::{AMI_USER, GeneratedFiles},
+    http,
     types::SecretHash,
 };
 
@@ -45,9 +46,10 @@ pub enum StartError {
 pub struct Server {
     addr: SocketAddr,
     stop: watch::Sender<bool>,
-    http: JoinHandle<io::Result<()>>,
+    http: JoinHandle<()>,
+    apply: JoinHandle<()>,
+    ami: JoinHandle<()>,
     db: Db,
-    background: Vec<JoinHandle<()>>,
     config: Config,
 }
 
@@ -89,9 +91,11 @@ impl Server {
             ws_url: config.ws_url.clone(),
             pairing_code_life: config.timing.pairing_code_life,
             pair_limit: RateLimit::new(config.pair_attempts_per_minute),
+            trusted_proxies: config.trusted_proxies.clone(),
+            requests: Semaphore::new(config.limits.requests),
+            pairings: Semaphore::new(config.limits.pairings),
         };
-        let app = api::router(service, config.timing.request)
-            .into_make_service_with_connect_info::<SocketAddr>();
+        let app = api::router(service, config.timing.request);
 
         let listen_error = |source| StartError::Listen {
             addr: config.listen,
@@ -104,17 +108,15 @@ impl Server {
         info!(%addr, "listening");
 
         let (stop, stopped) = watch::channel(false);
-        let http = tokio::spawn(async move {
-            axum::serve(listener, app)
-                .with_graceful_shutdown(wait_for_stop(stopped))
-                .await
-        });
+        let limits = config.limits.clone();
+        let http = tokio::spawn(http::serve(listener, app, limits, wait_for_stop(stopped)));
         Ok(Self {
             addr,
             stop,
             http,
+            apply: apply_task,
+            ami: ami_task,
             db,
-            background: vec![apply_task, ami_task],
             config,
         })
     }
@@ -123,20 +125,35 @@ impl Server {
         self.addr
     }
 
+    /// Waits until a part ends that should run for as long as the service does, and names it. The
+    /// service is then no use any more, even though it may still answer.
+    pub async fn failed(&mut self) -> &'static str {
+        let (part, ended) = tokio::select! {
+            ended = &mut self.http => ("http", ended),
+            ended = &mut self.apply => ("apply", ended),
+            ended = &mut self.ami => ("ami", ended),
+        };
+        // A panic has already been printed, with its place in the code.
+        let panicked = ended.is_err_and(|error| error.is_panic());
+        error!(part, panicked, "a part of the service ended unexpectedly");
+        part
+    }
+
     /// Finishes the requests in progress, within a time limit, then stops. A change that Asterisk
     /// does not have yet is in the database, and is applied at the next start.
     pub async fn shutdown(mut self) {
         self.stop.send_replace(true);
-        if timeout(self.config.timing.shutdown, &mut self.http)
-            .await
-            .is_err()
+        // If it has ended already, there is nothing to wait for.
+        if !self.http.is_finished()
+            && timeout(self.config.timing.shutdown, &mut self.http)
+                .await
+                .is_err()
         {
             warn!("some requests did not finish in time");
             self.http.abort();
         }
-        for task in &self.background {
-            task.abort();
-        }
+        self.apply.abort();
+        self.ami.abort();
         self.db.close().await;
         info!("stopped");
     }
@@ -167,4 +184,39 @@ async fn refuse_lost_data(config: &Config, database: &Path) -> Result<(), StartE
 async fn wait_for_stop(mut stopped: watch::Receiver<bool>) {
     // An error means the sender is gone, which is also a reason to stop.
     let _ = stopped.wait_for(|stop| *stop).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_end_of_any_part_is_noticed() {
+        for part in ["http", "apply", "ami"] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = Config {
+                data_dir: dir.path().join("data"),
+                generated_dir: dir.path().join("generated"),
+                ami_addr: "127.0.0.1:1".into(),
+                listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+                ..Config::default()
+            };
+            let mut server = Server::start(config).await.unwrap();
+            let quiet = timeout(Duration::from_millis(50), server.failed()).await;
+            assert!(quiet.is_err(), "nothing has ended yet");
+            match part {
+                "http" => server.http.abort(),
+                "apply" => server.apply.abort(),
+                _ => server.ami.abort(),
+            }
+            let failed = timeout(Duration::from_secs(20), server.failed()).await;
+            assert_eq!(failed, Ok(part));
+            // Stopping still works, whatever is left.
+            timeout(Duration::from_secs(20), server.shutdown())
+                .await
+                .unwrap();
+        }
+    }
 }

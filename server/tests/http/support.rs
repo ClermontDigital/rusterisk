@@ -22,7 +22,7 @@ use tokio::{
 use crate::fake_ami::FakeAmi;
 
 /// Long enough for a busy machine. Nothing waits this long when it works.
-const PATIENCE: Duration = Duration::from_secs(20);
+pub const PATIENCE: Duration = Duration::from_secs(20);
 
 pub struct TestServer {
     server: Option<Server>,

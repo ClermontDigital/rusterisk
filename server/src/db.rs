@@ -26,6 +26,10 @@ use crate::{
     },
 };
 
+mod audit;
+
+pub use self::audit::{Caller, Who};
+
 static MIGRATIONS: Migrator = sqlx::migrate!();
 
 /// Keeps the lines in Asterisk's files short, and one extension from ringing without end.
