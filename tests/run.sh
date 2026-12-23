@@ -138,13 +138,16 @@ if phase online; then
   phase lost
   compose stop --timeout 5 server
 
-  say "Asterisk restarted, server still stopped"
+  say "Asterisk restarted during a call, server still stopped"
   phase restarted &
   phones=$!
   while kill -0 "$phones" 2>/dev/null &&
-    ! compose exec -T calltest test -e /work/registered; do sleep 0.2; done
-  compose restart --no-deps --timeout 20 asterisk
-  compose exec -T calltest touch /work/restarted
+    ! compose exec -T calltest test -e /work/in-call; do sleep 0.2; done
+  asterisk=$(compose ps --quiet asterisk)
+  compose stop --timeout 20 asterisk
+  code=$(docker inspect --format '{{.State.ExitCode}}' "$asterisk")
+  docker start "$asterisk" >/dev/null
+  echo "$code" | compose exec -T calltest sh -c 'cat >/work/restarted.new && mv /work/restarted.new /work/restarted'
   wait "$phones"
 fi
 
