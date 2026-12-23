@@ -8,7 +8,7 @@ use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Weather};
 use types::Cause;
 
 use crate::common::{
-    SECOND, check_sound, close, connect, has_ended, in_all_weathers, is, open, open_with,
+    SECOND, both_talk, check_sound, close, connect, has_ended, in_all_weathers, is, open, open_with,
 };
 
 const NOW: Duration = Duration::ZERO;
@@ -78,6 +78,47 @@ fn a2_a_and_b_sound_both_ways() {
     });
 }
 
+/// Each phone rings while it waits for the other one. One of the two calls is taken, and the other
+/// one is given up.
+#[test]
+fn a2_both_dial_each_other_at_once() {
+    let state = |o: &Office, phone, call| o.phone(phone).calls.get(call).map(|it| it.state);
+    let is_over = |state| matches!(state, Some(State::Ended(_)));
+    in_all_weathers(|setup| {
+        let mut office = open(setup);
+        let patience = office.patience();
+        office.dial(0, "102");
+        office.dial(1, "101");
+        office.wait("both phones to ring", patience, |o| {
+            [0, 1].iter().all(|p| state(o, *p, 1).is_some())
+        });
+        office.do_with(0, |phone, now| {
+            phone.answer(now, 1);
+            phone.hang_up(now, 0);
+        });
+        let is_good = office.wait("one call to go on alone", patience, |o| {
+            [state(o, 0, 1), state(o, 1, 0)] == [Some(State::Talking); 2]
+                && is_over(state(o, 0, 0))
+                && is_over(state(o, 1, 1))
+        });
+        if is_good {
+            office.run(3 * SECOND);
+            for (listener, call, speaker) in [(0, 1, 1), (1, 0, 0)] {
+                let ear = &office.phone(listener).calls[call].ear;
+                assert!(ear.heard.contains_key(&speaker), "{listener} hears nothing");
+            }
+        }
+        for phone in [0, 1] {
+            office.do_with(phone, |phone, now| {
+                phone.hang_up(now, 0);
+                phone.hang_up(now, 1);
+            });
+        }
+        office.close();
+        is_good
+    });
+}
+
 #[test]
 fn a2e_the_other_side_hears_who_hung_up() {
     for who in [0, 1] {
@@ -143,7 +184,7 @@ fn a2e_ports_are_used_again() {
 #[test]
 fn a2f_the_caller_gives_up() {
     in_all_weathers(|setup| {
-        // Before the first reply, while it rings, and around the answer.
+        // Before the first reply, and while it rings.
         let wait = Duration::from_millis(45 * setup.seed);
         let mut office = open(setup);
         let patience = office.patience();
@@ -159,6 +200,38 @@ fn a2f_the_caller_gives_up() {
         close(office);
         is_good
     });
+}
+
+/// The end of the caller and the answer of the phone cross, a millisecond later each time.
+#[test]
+fn a2f_the_caller_gives_up_as_the_phone_answers() {
+    for weather in [Weather::Fine, Weather::EveryThird] {
+        let mut ends = Vec::new();
+        for n in 0..=60 {
+            let mut office = open(Setup {
+                weather,
+                seed: n,
+                ..Setup::default()
+            });
+            let patience = office.patience();
+            office.phones[1].habits.takes_calls = TakesCalls::After(2 * SECOND);
+            office.dial(0, "102");
+            office.wait("the phone to ring", patience, |o| is(o, 1, State::Ringing));
+            office.run(Duration::from_millis(1970 + n));
+            office.hang_up(0);
+            office.wait("both to be free", patience, |o| {
+                has_ended(o, 0) && has_ended(o, 1)
+            });
+            office.wait("legs and sound to be free", patience, Office::is_free);
+            ends.push(office.state(1));
+            close(office);
+        }
+        // Some were too early and some too late, so what lies between them was tried as well.
+        for end in [End::Cancelled, End::HungUpThere] {
+            let end = Some(State::Ended(end));
+            assert!(ends.contains(&end), "{weather:?}: never {end:?}");
+        }
+    }
 }
 
 #[test]
@@ -216,6 +289,32 @@ fn a2g_a_number_that_does_not_exist() {
 #[test]
 fn a2g_nobody_answers() {
     refused(TakesCalls::WhenTold, "102", 480, 30 * SECOND);
+}
+
+/// The phone answers as the engine gives up, a millisecond later each time.
+#[test]
+fn a2g_the_answer_comes_as_the_time_runs_out() {
+    let mut results = Vec::new();
+    for n in 0..=60 {
+        let mut office = open(Setup {
+            seed: n,
+            ..Setup::default()
+        });
+        let answers_after = 30 * SECOND - Duration::from_millis(40) + Duration::from_millis(n);
+        office.phones[1].habits.takes_calls = TakesCalls::After(answers_after);
+        office.dial(0, "102");
+        office.wait("a call or its end", 32 * SECOND, |o| {
+            both_talk(o, 0, 1) || (has_ended(o, 0) && has_ended(o, 1))
+        });
+        results.push(office.state(0));
+        close(office);
+    }
+    let (talks, too_late) = (State::Talking, State::Ended(End::Refused(480)));
+    for result in [talks, too_late] {
+        assert!(results.contains(&Some(result)), "never {result:?}");
+    }
+    let is_one = |result: &Option<State>| [Some(talks), Some(too_late)].contains(result);
+    assert!(results.iter().all(is_one), "{results:?}");
 }
 
 /// It has signed in and is gone since then.

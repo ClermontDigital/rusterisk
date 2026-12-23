@@ -18,7 +18,7 @@ TESTS = {
     "2f": "The caller gives up while it rings, and the phone stops within a second",
     "2g": "Declined, busy, unknown, not there and no answer each get the right reply",
     "2h": "Two of three phones answer at once, and exactly one has the call",
-    "2i": "Nothing is left of a call: more calls than there are ports, ended in every way",
+    "2i": "Nothing is left of a call: more calls than there are ports, hung up, given up and refused",
 }
 
 # These need something that the engine cannot do yet. They are not run, and the summary says so.
