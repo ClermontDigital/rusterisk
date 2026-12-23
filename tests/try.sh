@@ -46,6 +46,7 @@ docker info >/dev/null 2>&1 || stop "Docker is installed, but it is not running.
 
 files=$(mktemp -d)
 was_stopped=
+# shellcheck disable=SC2317,SC2329 # the trap calls it
 clean_up() {
   trap '' INT TERM # a second Ctrl+C would leave something behind
   docker rm --force "$name" >/dev/null 2>&1 || true
@@ -98,6 +99,7 @@ END
 chmod 0755 "$files"
 chmod 0644 "$files/site.json" # the engine is another user in there
 
+say "Starting it."
 # Another program can have the usual ports, such as a softphone that is already open.
 started=
 for ports in "5060 10000" "5070 11000" "5080 12000" "5090 13000"; do
