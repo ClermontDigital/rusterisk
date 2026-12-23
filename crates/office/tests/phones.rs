@@ -33,7 +33,13 @@ fn line(weather: Weather, seed: u64) -> Line {
             user: format!("phone{who}"),
             password: String::new(),
         };
-        Phone::new(who, login, address(here), address(there), seed * 2 + u64::from(who))
+        Phone::new(
+            who,
+            login,
+            address(here),
+            address(there),
+            seed * 2 + u64::from(who),
+        )
     };
     Line {
         now: Duration::ZERO,
@@ -76,7 +82,8 @@ impl Line {
                 }
                 for delay in self.network.carry(&packet) {
                     self.count += 1;
-                    self.due.insert((self.now + delay, self.count), packet.clone());
+                    self.due
+                        .insert((self.now + delay, self.count), packet.clone());
                 }
             }
         }
@@ -151,8 +158,15 @@ impl Count {
 
     fn check(&self, weather: Weather) {
         let Self { good, all } = *self;
-        let enough = if weather == Weather::Storm { all * 9 / 10 } else { all };
-        assert!(good >= enough, "{weather:?}: only {good} of {all} went well");
+        let enough = if weather == Weather::Storm {
+            all * 9 / 10
+        } else {
+            all
+        };
+        assert!(
+            good >= enough,
+            "{weather:?}: only {good} of {all} went well"
+        );
     }
 }
 
@@ -250,25 +264,69 @@ fn a_phone_that_does_not_take_the_call() {
 fn they_complain_about_what_is_wrong() {
     // The start of the message, what is replaced in it, and what one of them says about it.
     let cases = [
-        ("INVITE", "SIP/2.0/UDP", "SIP/2.0/TCP", "Via is not what we sent"),
+        (
+            "INVITE",
+            "SIP/2.0/UDP",
+            "SIP/2.0/TCP",
+            "Via is not what we sent",
+        ),
         ("INVITE", ";branch=z9hG4bK", ";branch=", "the branch"),
         ("INVITE", "Max-Forwards: 70\r\n", "", "Max-Forwards"),
-        ("INVITE", "INVITE sip:phone1@", "INVITE sip:101@", "not to our contact"),
+        (
+            "INVITE",
+            "INVITE sip:phone1@",
+            "INVITE sip:101@",
+            "not to our contact",
+        ),
         ("INVITE", "m=audio 20000", "m=audio 20001", "m=audio"),
-        ("SIP/2.0 180", "Call-ID: ", "Call-ID: x", "Call-ID is not what we sent"),
-        ("SIP/2.0 180", "From: <sip:phone0", "From: <sip:phone9", "From is not"),
+        (
+            "SIP/2.0 180",
+            "Call-ID: ",
+            "Call-ID: x",
+            "Call-ID is not what we sent",
+        ),
+        (
+            "SIP/2.0 180",
+            "From: <sip:phone0",
+            "From: <sip:phone9",
+            "From is not",
+        ),
         ("SIP/2.0 200", "Contact: ", "X-Contact: ", "without Contact"),
-        ("SIP/2.0 200", "RTP/AVP 8", "RTP/AVP 9", "which we did not offer"),
-        ("SIP/2.0 200", "192.168.1.2\r\nt=", "192.168.1.9\r\nt=", "not with the office"),
+        (
+            "SIP/2.0 200",
+            "RTP/AVP 8",
+            "RTP/AVP 9",
+            "which we did not offer",
+        ),
+        (
+            "SIP/2.0 200",
+            "192.168.1.2\r\nt=",
+            "192.168.1.9\r\nt=",
+            "not with the office",
+        ),
         ("ACK", " ACK\r\n", "0 ACK\r\n", "another CSeq"),
-        ("BYE", "BYE sip:phone1@", "BYE sip:101@", "not to our contact"),
-        ("BYE", "From: <sip:phone0@192.168.1.2>;tag=", "From: <sip:phone0@192.168.1.2>;tag=x", "someone else"),
+        (
+            "BYE",
+            "BYE sip:phone1@",
+            "BYE sip:101@",
+            "not to our contact",
+        ),
+        (
+            "BYE",
+            "From: <sip:phone0@192.168.1.2>;tag=",
+            "From: <sip:phone0@192.168.1.2>;tag=x",
+            "someone else",
+        ),
     ];
     for (start, from, to, wanted) in cases {
         let mut line = line(Weather::Fine, 1);
         line.change = Box::new(move |_, text| {
             let is_it = text.starts_with(start);
-            Some(if is_it { text.replacen(from, to, 1) } else { text })
+            Some(if is_it {
+                text.replacen(from, to, 1)
+            } else {
+                text
+            })
         });
         line.phones[1].habits.takes_calls = TakesCalls::After(SECOND);
         line.dial();
@@ -307,6 +365,11 @@ fn a_message_that_never_arrives() {
         line.run(70 * SECOND);
         line.phones[1].hang_up(line.now, 0);
         line.send();
-        assert_eq!(ended(&line, 1), wanted, "{lost} lost\n{}", line.trace.join("\n"));
+        assert_eq!(
+            ended(&line, 1),
+            wanted,
+            "{lost} lost\n{}",
+            line.trace.join("\n")
+        );
     }
 }

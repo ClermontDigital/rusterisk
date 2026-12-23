@@ -21,7 +21,8 @@ fn a1_phones_sign_in() {
         for phone in 0..office.phones.len() {
             office.do_with(phone, |phone, now| phone.register(now));
         }
-        let has_result = |p: &Phone| p.registered_until.is_some() || p.refused_to_register.is_some();
+        let has_result =
+            |p: &Phone| p.registered_until.is_some() || p.refused_to_register.is_some();
         office.wait("a result for both", office.patience(), |o| {
             o.phones.iter().all(has_result)
         });
@@ -62,10 +63,7 @@ fn a2_a_and_b_sound_both_ways() {
             let shown = &office.call(callee).unwrap().shown;
             let wanted = ["101", "102"][caller];
             assert!(shown.contains(&format!("sip:{wanted}@")), "{shown}");
-            assert!(
-                shown.starts_with(&format!("\"Phone {wanted}\"")),
-                "{shown}"
-            );
+            assert!(shown.starts_with(&format!("\"Phone {wanted}\"")), "{shown}");
             office.hang_up(caller);
             let are_free = office.wait("both to be free", patience, |o| {
                 has_ended(o, caller) && has_ended(o, callee)
@@ -93,7 +91,9 @@ fn a2e_the_other_side_hears_who_hung_up() {
             office.run(3 * SECOND);
             office.hang_up(who);
             let other = 1 - who;
-            if !office.wait("the other one to hear it", patience, |o| has_ended(o, other)) {
+            if !office.wait("the other one to hear it", patience, |o| {
+                has_ended(o, other)
+            }) {
                 close(office);
                 return false;
             }

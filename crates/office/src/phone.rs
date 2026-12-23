@@ -287,7 +287,11 @@ impl Phone {
         let Ok(wanted) = talk::read(&it.invite.body) else {
             return;
         };
-        let codec = self.habits.codecs.iter().find(|c| wanted.codecs.contains(c));
+        let codec = self
+            .habits
+            .codecs
+            .iter()
+            .find(|c| wanted.codecs.contains(c));
         let Some(codec) = codec.copied() else {
             self.refuse(now, call, 488, "Not Acceptable Here");
             return;
@@ -337,7 +341,9 @@ impl Phone {
         let Some(mut invite) = self.request_in_call("INVITE", call) else {
             return;
         };
-        invite.headers.push(("Contact".into(), format!("<{}>", self.contact())));
+        invite
+            .headers
+            .push(("Contact".into(), format!("<{}>", self.contact())));
         let body = talk::describe(self.says.ip(), self.sound_port, &self.habits.codecs, 2);
         invite.body = body.replace("a=sendrecv", "a=sendonly");
         self.send(now, invite, Some(call));
@@ -347,7 +353,14 @@ impl Phone {
     pub fn request_in_call(&mut self, method: &str, call: usize) -> Option<Message> {
         let it = self.calls.get_mut(call)?;
         it.number += 1;
-        let Call { target, here, there, id, number, .. } = it.clone();
+        let Call {
+            target,
+            here,
+            there,
+            id,
+            number,
+            ..
+        } = it.clone();
         Some(self.new_request(method, &target, (&here, &there), &id, number))
     }
 
@@ -411,9 +424,18 @@ impl Phone {
     // --- Time ---
 
     pub fn next_due(&self) -> Option<Duration> {
-        let sent = self.sent.iter().map(|s| s.next.unwrap_or(s.until).min(s.until));
-        let got = self.got.iter().map(|g| g.next.unwrap_or(g.until).min(g.until));
-        let voices = self.calls.iter().filter_map(|c| Some(c.voice.as_ref()?.next_due()));
+        let sent = self
+            .sent
+            .iter()
+            .map(|s| s.next.unwrap_or(s.until).min(s.until));
+        let got = self
+            .got
+            .iter()
+            .map(|g| g.next.unwrap_or(g.until).min(g.until));
+        let voices = self
+            .calls
+            .iter()
+            .filter_map(|c| Some(c.voice.as_ref()?.next_due()));
         let answers = self.calls.iter().filter_map(|c| c.answer_at);
         let ringing = self.calls.iter().filter(|c| c.state == State::Ringing);
         let quiet = ringing.filter_map(|c| c.rings_until);
@@ -447,7 +469,11 @@ impl Phone {
         {
             let mut to = voice.to;
             to.set_port(to.port() + u16::from(is_report));
-            let port = if is_report { Port::Reports } else { Port::Sound };
+            let port = if is_report {
+                Port::Reports
+            } else {
+                Port::Sound
+            };
             self.out.push((port, to, packet));
         }
         if it.answer_at.is_some_and(|at| at <= now) {
@@ -465,7 +491,8 @@ impl Phone {
         if sent.until <= now {
             let sent = self.sent.remove(place);
             if !sent.is_done {
-                self.given_up.extend(sent.message.branch().map(str::to_owned));
+                self.given_up
+                    .extend(sent.message.branch().map(str::to_owned));
                 self.got_no_reply(now, &sent);
             }
         } else if sent.next.is_some_and(|next| next <= now) {
@@ -475,7 +502,8 @@ impl Phone {
                 _ => (sent.wait * 2).min(T2),
             };
             sent.next = Some(now + sent.wait);
-            self.out.push((Port::Sip, self.office, sent.message.write()));
+            self.out
+                .push((Port::Sip, self.office, sent.message.write()));
         }
     }
 
@@ -507,7 +535,10 @@ impl Phone {
             let got = self.got.remove(place);
             // 13.3.1.4: nobody has confirmed the call.
             if let (Some(call), true, 200) = (got.call, got.next.is_some(), got.code)
-                && self.calls.get(call).is_some_and(|c| c.state == State::Answered)
+                && self
+                    .calls
+                    .get(call)
+                    .is_some_and(|c| c.state == State::Answered)
             {
                 self.bye(now, call);
                 if let Some(it) = self.calls.get_mut(call) {
@@ -752,7 +783,9 @@ impl Phone {
         let mut reply = message.reply(code, reason);
         if tag(message.need("To")).is_none() {
             // The CANCEL gets the tag of its call (9.2).
-            let here = call.and_then(|call| self.calls.get(call)).map(|it| it.here.clone());
+            let here = call
+                .and_then(|call| self.calls.get(call))
+                .map(|it| it.here.clone());
             let to = here.unwrap_or(format!("{};tag={}", message.need("To"), self.word()));
             set(&mut reply, "To", to);
         }
@@ -894,8 +927,7 @@ impl Phone {
         let is_invite = |sent: &&Sent| {
             sent.call == Some(call) && sent.message.method() == "INVITE" && !sent.is_done
         };
-        let has_cancel =
-            |sent: &Sent| sent.call == Some(call) && sent.message.method() == "CANCEL";
+        let has_cancel = |sent: &Sent| sent.call == Some(call) && sent.message.method() == "CANCEL";
         if self.sent.iter().any(has_cancel) {
             return;
         }
@@ -929,11 +961,14 @@ impl Phone {
 
     fn replied(&mut self, now: Duration, message: &Message, code: u16) -> Result<(), String> {
         let (branch, method) = (message.branch(), message.method());
-        let is_it = |sent: &Sent| {
-            sent.message.branch() == branch && sent.message.method() == method
-        };
+        let is_it =
+            |sent: &Sent| sent.message.branch() == branch && sent.message.method() == method;
         let Some(place) = self.sent.iter().position(is_it) else {
-            if self.given_up.iter().any(|given_up| Some(given_up.as_str()) == branch) {
+            if self
+                .given_up
+                .iter()
+                .any(|given_up| Some(given_up.as_str()) == branch)
+            {
                 return Ok(());
             }
             return Err(format!("a reply to nothing: {}", message.summary()));
@@ -1044,7 +1079,9 @@ impl Phone {
 
     /// Returns whether it is worth another try.
     fn take_challenge(&mut self, message: &Message) -> Result<bool, String> {
-        let value = message.get("WWW-Authenticate").ok_or("401 without a challenge")?;
+        let value = message
+            .get("WWW-Authenticate")
+            .ok_or("401 without a challenge")?;
         let part = |name| in_challenge(value, name);
         let nonce = part("nonce").ok_or("a challenge without nonce")?;
         let realm = part("realm").ok_or("a challenge without realm")?;
@@ -1057,8 +1094,7 @@ impl Phone {
         // Once, unless it says that only the challenge was too old.
         let is_new = self.challenge.as_ref().is_none_or(|old| old.nonce != nonce);
         let was_signed = self.sent.iter().any(|sent| {
-            sent.message.branch() == message.branch()
-                && sent.message.get("Authorization").is_some()
+            sent.message.branch() == message.branch() && sent.message.get("Authorization").is_some()
         });
         let is_stale = part("stale").is_some_and(|stale| stale.eq_ignore_ascii_case("true"));
         self.challenge = Some(Challenge {
@@ -1280,7 +1316,8 @@ impl Phone {
         // Once is enough for something that happens with every packet.
         let what = format!("{}: {why}", self.user);
         if !self.complaints.iter().any(|old| old.contains(&what)) {
-            self.complaints.push(format!("{now:.3?} {what}\n    {text}"));
+            self.complaints
+                .push(format!("{now:.3?} {what}\n    {text}"));
         }
     }
 
@@ -1315,7 +1352,10 @@ fn is_later(invite: &Message) -> bool {
 }
 
 fn hash(text: &str) -> String {
-    Md5::digest(text).iter().map(|b| format!("{b:02x}")).collect()
+    Md5::digest(text)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Replaces a header, or adds it.

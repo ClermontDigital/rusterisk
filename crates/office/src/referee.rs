@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use link::Entry;
 use types::{
-    Caller, LegId, Lane, Maker, OfferId, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
+    Caller, Lane, LegId, Maker, OfferId, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
 };
 
 #[derive(Default)]
@@ -152,7 +152,10 @@ impl Referee {
                 need(it.came_in && !it.was_answered, "this leg does not wait");
             }
             SignalOrder::Answer { .. } => {
-                need(it.came_in && !it.was_answered, "this leg cannot be answered");
+                need(
+                    it.came_in && !it.was_answered,
+                    "this leg cannot be answered",
+                );
                 it.was_answered = true;
             }
             SignalOrder::End { .. } => it.calls_know = true,
@@ -173,7 +176,10 @@ impl Referee {
         let mut need = |is_kept, what| self.fouls.extend(foul(is_kept, "calls", what, &text));
         let legs = match order {
             SoundOrder::Open { leg, .. } => {
-                need(self.legs.contains_key(leg) || leg.maker == Maker::Exchange, "no such leg");
+                need(
+                    self.legs.contains_key(leg) || leg.maker == Maker::Exchange,
+                    "no such leg",
+                );
                 need(!self.sound.contains_key(leg), "a leg opened twice");
                 self.sound.insert(*leg, SoundLeg::default());
                 return;
@@ -257,7 +263,12 @@ impl Referee {
             }
             Entry::Call { n, .. } => {
                 let is_right = self.began.contains(n) && self.ended.insert(*n);
-                self.need(is_right, "calls", "the end of a call that is not open", &text);
+                self.need(
+                    is_right,
+                    "calls",
+                    "the end of a call that is not open",
+                    &text,
+                );
             }
             _ => {}
         }
