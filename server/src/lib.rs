@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod config;
+pub mod db;
 mod random;
 pub mod server;
 pub mod types;
