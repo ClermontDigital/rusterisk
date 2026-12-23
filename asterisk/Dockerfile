@@ -112,7 +112,7 @@ BUILD
 
 
 # --- Final image -------------------------------------------------------------
-FROM ${DEBIAN}
+FROM ${DEBIAN} AS runtime
 
 ARG ASTERISK_VERSION=22.12.0
 ARG PJPROJECT_COMMIT=24abb0677caced2713848078e24611a7ce6d1692
@@ -148,6 +148,8 @@ RUN set -eu; \
     install -d -o 10001 -g 10000 -m 2750 /etc/asterisk/generated
 
 COPY config/ /etc/asterisk/
+RUN --mount=type=bind,source=check-dialplan.sh,target=/tmp/check-dialplan.sh \
+    /tmp/check-dialplan.sh /etc/asterisk/extensions.conf
 COPY docker-entrypoint.sh /usr/local/bin/
 
 USER 10002:10000
