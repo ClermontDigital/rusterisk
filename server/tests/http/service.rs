@@ -26,7 +26,12 @@ async fn shutdown_stops_listening_and_does_not_hang() {
 async fn files_have_the_permissions_in_the_contract() {
     let test = TestServer::start().await;
     test.create("101").await;
-    for name in ["admin-token", "ami-secret", "rusterisk.db", "rusterisk.db-wal"] {
+    for name in [
+        "admin-token",
+        "ami-secret",
+        "rusterisk.db",
+        "rusterisk.db-wal",
+    ] {
         assert_eq!(mode(&test.path("data").join(name)), 0o600, "{name}");
     }
     for name in ["manager_users.conf", "pjsip_devices.conf", "directory.conf"] {
@@ -95,7 +100,14 @@ async fn every_refusal_has_the_same_shape() {
         ("POST", path, json_type, "", 400, "invalid_json"),
         ("POST", path, json_type, "{", 400, "invalid_json"),
         ("POST", path, json_type, "[]", 400, "invalid_body"),
-        ("POST", path, json_type, "{\"number\":101,\"name\":\"A\"}", 400, "invalid_body"),
+        (
+            "POST",
+            path,
+            json_type,
+            "{\"number\":101,\"name\":\"A\"}",
+            400,
+            "invalid_body",
+        ),
         ("POST", path, "text/plain", "{}", 415, "not_json"),
         ("POST", path, json_type, &long, 413, "too_large"),
     ] {

@@ -210,7 +210,10 @@ mod tests {
             Action::Reload(Module::Voicemail).encode(3),
             b"Action: Reload\r\nActionID: 3\r\nModule: app_voicemail.so\r\n\r\n"
         );
-        assert_eq!(Action::Ping.encode(4), b"Action: Ping\r\nActionID: 4\r\n\r\n");
+        assert_eq!(
+            Action::Ping.encode(4),
+            b"Action: Ping\r\nActionID: 4\r\n\r\n"
+        );
         assert!(!format!("{login:?}").contains("s3cret"));
     }
 
@@ -230,7 +233,8 @@ mod tests {
 
     #[test]
     fn messages_are_read_across_any_split() {
-        let input = b"Hello/1.0\r\nResponse: Success\r\nMessage: a: b\r\nodd\r\n\r\nEvent: X\r\n\r\n";
+        let input =
+            b"Hello/1.0\r\nResponse: Success\r\nMessage: a: b\r\nodd\r\n\r\nEvent: X\r\n\r\n";
         for size in 1..input.len() {
             let mut decoder = Decoder::default();
             let mut greeting = None;

@@ -105,7 +105,10 @@ async fn device_names_never_reach_asterisk() {
                 let response = test.call("DELETE", "/api/v1/device", token, Value::Null);
                 assert_eq!(response.await.status, 204);
             }
-            status => assert_eq!((status, response.error()), (400, "invalid_device_name".into())),
+            status => assert_eq!(
+                (status, response.error()),
+                (400, "invalid_device_name".into())
+            ),
         }
     }
     assert!(accepted > 5);

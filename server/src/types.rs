@@ -443,7 +443,18 @@ mod tests {
         for good in ["10", "101", "999999", "9110", "1000"] {
             assert_eq!(ExtensionNumber::parse(good).unwrap().as_str(), good);
         }
-        for bad in ["1", "1234567", "0101", "000", "10a", " 101", "101 ", "+61", "１０１", "-10"] {
+        for bad in [
+            "1",
+            "1234567",
+            "0101",
+            "000",
+            "10a",
+            " 101",
+            "101 ",
+            "+61",
+            "１０１",
+            "-10",
+        ] {
             assert_eq!(
                 ExtensionNumber::parse(bad).unwrap_err().code,
                 "invalid_number",
@@ -482,12 +493,27 @@ mod tests {
     #[test]
     fn display_names() {
         let longest = "a".repeat(40);
-        for good in ["Reception", "O'Brien", "J. Smith-Jones 2", "Zoë", "山田", &longest] {
+        for good in [
+            "Reception",
+            "O'Brien",
+            "J. Smith-Jones 2",
+            "Zoë",
+            "山田",
+            &longest,
+        ] {
             assert_eq!(DisplayName::parse(good).unwrap().as_str(), good);
         }
         let too_long = "a".repeat(41);
         let too_many_bytes = "ë".repeat(40);
-        for bad in [" Reception", "Reception ", "a_b", "a/b", "a@b", &too_long, &too_many_bytes] {
+        for bad in [
+            " Reception",
+            "Reception ",
+            "a_b",
+            "a/b",
+            "a@b",
+            &too_long,
+            &too_many_bytes,
+        ] {
             assert!(DisplayName::parse(bad).is_err(), "{bad:?}");
         }
         for bad in HOSTILE {
@@ -501,7 +527,15 @@ mod tests {
             assert!(DeviceName::parse(good).is_ok(), "{good}");
         }
         let too_long = "a".repeat(65);
-        for bad in ["", "  ", "a\nb", "a\u{202E}b", "a\u{2028}b", "a\0", &too_long] {
+        for bad in [
+            "",
+            "  ",
+            "a\nb",
+            "a\u{202E}b",
+            "a\u{2028}b",
+            "a\0",
+            &too_long,
+        ] {
             assert!(DeviceName::parse(bad).is_err(), "{bad:?}");
         }
     }

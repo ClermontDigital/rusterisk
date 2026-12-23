@@ -223,8 +223,14 @@ type=aor
         };
         let text = directory(&[
             reception(),
-            with("102", vec![device("d1111111111111111", DeviceKind::Mobile); 2]),
-            with("103", vec![device("d2222222222222222", DeviceKind::Desk); 2]),
+            with(
+                "102",
+                vec![device("d1111111111111111", DeviceKind::Mobile); 2],
+            ),
+            with(
+                "103",
+                vec![device("d2222222222222222", DeviceKind::Desk); 2],
+            ),
             with("104", Vec::new()),
         ])
         .unwrap();
@@ -272,7 +278,10 @@ name=Reception
         let mut names = Vec::new();
         for entry in fs::read_dir(&dir).unwrap() {
             let entry = entry.unwrap();
-            assert_eq!(entry.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+            assert_eq!(
+                entry.metadata().unwrap().permissions().mode() & 0o777,
+                0o640
+            );
             names.push(entry.file_name().into_string().unwrap());
         }
         names.sort();

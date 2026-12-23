@@ -95,7 +95,10 @@ impl AmiClient {
             inbox,
             report,
         };
-        Ok((Arc::new(Self { requests, status }), tokio::spawn(task.run())))
+        Ok((
+            Arc::new(Self { requests, status }),
+            tokio::spawn(task.run()),
+        ))
     }
 }
 
@@ -176,7 +179,10 @@ impl Task {
             if problem == last_problem {
                 debug!(addr = self.addr, problem, "still no connection to Asterisk");
             } else {
-                warn!(addr = self.addr, problem, "no connection to Asterisk, trying again");
+                warn!(
+                    addr = self.addr,
+                    problem, "no connection to Asterisk, trying again"
+                );
                 last_problem = problem;
             }
             if refuse_while(&mut self.inbox, sleep(backoff.next_wait()))
@@ -316,6 +322,9 @@ fn accepted(answer: &Message) -> Result<(), String> {
     if answer.get("Response") == Some("Success") {
         Ok(())
     } else {
-        Err(answer.get("Message").unwrap_or("no reason given").to_owned())
+        Err(answer
+            .get("Message")
+            .unwrap_or("no reason given")
+            .to_owned())
     }
 }

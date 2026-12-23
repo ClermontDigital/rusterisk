@@ -181,7 +181,10 @@ async fn bad_peers_are_dropped() {
             Err(ControlError::Unreachable)
         );
         drop(client);
-        timeout(Duration::from_secs(20), task).await.unwrap().unwrap();
+        timeout(Duration::from_secs(20), task)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }
 

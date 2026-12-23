@@ -113,9 +113,8 @@ impl Default for ConfFile {
 
 /// Allows what is known to be harmless, rather than listing what is known to be harmful.
 fn check(text: &str) -> Result<(), Refused> {
-    let harmless = |c: &char| {
-        c.is_alphabetic() || c.is_ascii_digit() || matches!(c, ' ' | '.' | '\'' | '-')
-    };
+    let harmless =
+        |c: &char| c.is_alphabetic() || c.is_ascii_digit() || matches!(c, ' ' | '.' | '\'' | '-');
     if text.is_empty() {
         return Err(Refused::Empty);
     }
@@ -176,9 +175,10 @@ pub mod reader {
             } else {
                 let (key, value) = line.split_once('=').expect("key=value");
                 let section = sections.last_mut().expect("a section first");
-                section
-                    .values
-                    .push((key.trim().into(), value.trim_start_matches('>').trim().into()));
+                section.values.push((
+                    key.trim().into(),
+                    value.trim_start_matches('>').trim().into(),
+                ));
             }
         }
         sections
@@ -216,10 +216,15 @@ mod tests {
 
     #[test]
     fn every_character_with_a_meaning_is_refused() {
-        for c in ";[](){}<>\"\\=#$&|,:+!@%^*~`/?_\n\r\t\0\u{b}\u{7f}\u{85}\u{a0}\u{2028}\u{feff}"
-            .chars()
+        for c in
+            ";[](){}<>\"\\=#$&|,:+!@%^*~`/?_\n\r\t\0\u{b}\u{7f}\u{85}\u{a0}\u{2028}\u{feff}".chars()
         {
-            for text in [format!("{c}"), format!("a{c}"), format!("{c}a"), format!("a{c}b")] {
+            for text in [
+                format!("{c}"),
+                format!("a{c}"),
+                format!("{c}a"),
+                format!("a{c}b"),
+            ] {
                 let mut file = ConfFile::new();
                 let before = file.text.clone();
                 assert_eq!(

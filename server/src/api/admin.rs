@@ -12,8 +12,7 @@ use crate::{
     ami::Status,
     db::{DbError, Device, Extension},
     types::{
-        DeviceName, DeviceUsername, DisplayName, ExtensionNumber, PairingCode, Platform,
-        SecretHash,
+        DeviceName, DeviceUsername, DisplayName, ExtensionNumber, PairingCode, Platform, SecretHash,
     },
 };
 

@@ -24,7 +24,11 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    pub const NOT_FOUND: Self = Self::new(StatusCode::NOT_FOUND, "not_found", "There is no such thing here.");
+    pub const NOT_FOUND: Self = Self::new(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        "There is no such thing here.",
+    );
     pub const METHOD_NOT_ALLOWED: Self = Self::new(
         StatusCode::METHOD_NOT_ALLOWED,
         "method_not_allowed",
@@ -35,11 +39,8 @@ impl ApiError {
         "unauthorized",
         "This needs a valid token.",
     );
-    pub const NO_RULE: Self = Self::new(
-        StatusCode::FORBIDDEN,
-        "forbidden",
-        "Nobody may call this.",
-    );
+    pub const NO_RULE: Self =
+        Self::new(StatusCode::FORBIDDEN, "forbidden", "Nobody may call this.");
     pub const INTERNAL: Self = Self::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",

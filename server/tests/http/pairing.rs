@@ -41,7 +41,10 @@ async fn a_phone_gets_everything_it_needs() {
     );
     assert_eq!(token.as_str().unwrap().len(), 64);
     let username = sip["username"].as_str().unwrap();
-    assert!(test.asterisk.knows(&format!("[{username}](endpoint-mobile)")));
+    assert!(
+        test.asterisk
+            .knows(&format!("[{username}](endpoint-mobile)"))
+    );
 
     let token = token.as_str().unwrap();
     let response = test.call("PUT", "/api/v1/device/push", token, push()).await;
@@ -98,7 +101,10 @@ async fn a_mistake_in_the_request_does_not_use_up_the_code() {
     let code = test.pairing_code("101").await;
     for (name, platform) in [("Phone", "windows"), ("", "ios"), ("a\nb", "ios")] {
         let body = json!({"code": code, "device_name": name, "platform": platform});
-        assert_eq!(test.call("POST", "/api/v1/pair", "", body).await.status, 400);
+        assert_eq!(
+            test.call("POST", "/api/v1/pair", "", body).await.status,
+            400
+        );
     }
     assert_eq!(test.pair_with(&code).await.status, 201);
 }
@@ -156,7 +162,10 @@ async fn devices_cannot_act_on_each_other_or_as_the_admin() {
     let mut body = push();
     body["username"] = json!(two_name);
     body["device"] = json!(two_name);
-    for path in ["/api/v1/device/push", &format!("/api/v1/device/push?username={two_name}")] {
+    for path in [
+        "/api/v1/device/push",
+        &format!("/api/v1/device/push?username={two_name}"),
+    ] {
         let response = test.call("PUT", path, one_token, body.clone()).await;
         assert_eq!(response.status, 204);
     }
@@ -176,14 +185,21 @@ async fn devices_cannot_act_on_each_other_or_as_the_admin() {
         format!("/api/v1/device%2F..%2Fdevices%2F{two_name}"),
     ] {
         let response = test.call("DELETE", &path, one_token, Value::Null).await;
-        assert!([401, 404].contains(&response.status), "{path}: {response:?}");
+        assert!(
+            [401, 404].contains(&response.status),
+            "{path}: {response:?}"
+        );
     }
 
     let path = format!("/api/v1/device?username={two_name}");
     let response = test.call("DELETE", &path, one_token, json!({"username": two_name}));
     assert_eq!(response.await.status, 204);
     // The first is gone and the second is not.
-    assert!(!test.asterisk.knows(one["sip"]["username"].as_str().unwrap()));
+    assert!(
+        !test
+            .asterisk
+            .knows(one["sip"]["username"].as_str().unwrap())
+    );
     assert!(test.asterisk.knows(two_name));
     let response = test.call("PUT", "/api/v1/device/push", one_token, push());
     assert_eq!(response.await.status, 401);
