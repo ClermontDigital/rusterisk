@@ -1,0 +1,481 @@
+//! Whole calls in fake time. The phones here write and read messages with code of their own, so a
+//! mistake in `message` cannot hide itself.
+
+mod calls;
+
+use std::{collections::VecDeque, sync::Arc, time::Duration};
+
+use link::{Device, Extension, FORMAT, Site};
+use md5::{Digest, Md5};
+use types::{
+    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionNumber,
+    Lane, LegId, Maker, Now, Repeatable, Sdp, Secret, Shown, SignalEvent, SignalOrder, SipDigest,
+    Timestamp,
+};
+
+use crate::{Out, Path, Settings, Sip};
+
+const OFFICE: &str = "192.168.1.2:5060";
+const ANNA: &str = "d00000000000000a1";
+const BEN: &str = "d00000000000000b2";
+const ANNA_AT: &str = "192.168.1.11:5060";
+const BEN_AT: &str = "192.168.1.12:5060";
+const OFFER: &str = "v=0\r\no=anna 1 1 IN IP4 192.168.1.11\r\n";
+const ANSWER: &str = "v=0\r\no=ben 1 1 IN IP4 192.168.1.12\r\n";
+
+fn path(address: &str) -> Path {
+    let remote = address.parse().unwrap();
+    Path::Udp { socket: 0, remote }
+}
+
+fn sdp(text: &str) -> Sdp {
+    Sdp::new(text).unwrap()
+}
+
+fn site(devices: &[(&str, &str)]) -> Arc<Site> {
+    let extension = |(place, (id, password)): (usize, &(&str, &str))| {
+        let id = DeviceId::parse(id).unwrap();
+        let number = ExtensionNumber::parse(&(101 + place).to_string()).unwrap();
+        Extension {
+            name: DisplayName::from(&number),
+            number,
+            devices: vec![Device {
+                digest: SipDigest::new(&id, &Secret::parse(password).unwrap()),
+                id,
+                kind: DeviceKind::Desk,
+                connection_key: None,
+                can_wake: false,
+                may_listen: false,
+            }],
+            mailbox: None,
+        }
+    };
+    Arc::new(Site {
+        format: FORMAT,
+        database: DatabaseId::generate(&mut Repeatable::new(1)),
+        revision: 1,
+        zone: "Australia/Brisbane".into(),
+        extensions: devices.iter().enumerate().map(extension).collect(),
+        trunks: Vec::new(),
+        emergency: Vec::new(),
+    })
+}
+
+/// A message that a phone got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Got {
+    text: String,
+}
+
+impl Got {
+    fn start(&self) -> &str {
+        self.text.split("\r\n").next().unwrap()
+    }
+
+    /// The number of a reply, or the method of a request.
+    fn what(&self) -> &str {
+        let mut words = self.start().split(' ');
+        match words.next().unwrap() {
+            "SIP/2.0" => words.next().unwrap(),
+            method => method,
+        }
+    }
+
+    fn all(&self, name: &str) -> Vec<&str> {
+        let head = self.text.split("\r\n\r\n").next().unwrap();
+        let lines = head.split("\r\n").skip(1);
+        let lines = lines.map(|line| line.split_once(": ").expect("a header"));
+        lines.filter(|(n, _)| *n == name).map(|(_, v)| v).collect()
+    }
+
+    fn header(&self, name: &str) -> &str {
+        let all = self.all(name);
+        assert_eq!(all.len(), 1, "{name} in {}", self.text);
+        all[0]
+    }
+
+    fn body(&self) -> &str {
+        let (_, body) = self.text.split_once("\r\n\r\n").unwrap();
+        assert_eq!(self.header("Content-Length"), body.len().to_string());
+        body
+    }
+
+    fn tag(&self, name: &str) -> &str {
+        let (_, tag) = self.header(name).split_once(";tag=").expect("a tag");
+        tag.split(';').next().unwrap()
+    }
+
+    /// What this phone says to a request, with its own tag.
+    fn reply(&self, status: &str, tag: &str, body: &str) -> String {
+        let mut text = format!("SIP/2.0 {status}\r\n");
+        for name in ["Via", "From", "Call-ID", "CSeq"] {
+            for value in self.all(name) {
+                text += &format!("{name}: {value}\r\n");
+            }
+        }
+        let to = self.header("To");
+        let tag = match to.contains(";tag=") || tag.is_empty() {
+            true => String::new(),
+            false => format!(";tag={tag}"),
+        };
+        text += &format!("To: {to}{tag}\r\nContact: <sip:ben@{BEN_AT}>\r\n");
+        text + &with_body(body)
+    }
+}
+
+fn with_body(body: &str) -> String {
+    let kind = match body {
+        "" => "",
+        _ => "Content-Type: application/sdp\r\n",
+    };
+    format!("{kind}Content-Length: {}\r\n\r\n{body}", body.len())
+}
+
+struct World {
+    sip: Sip,
+    now: Duration,
+    packets: VecDeque<(Path, Got)>,
+    events: VecDeque<SignalEvent>,
+}
+
+impl World {
+    fn new() -> Self {
+        Self::with(site(&[(ANNA, "anna's"), (BEN, "ben's")]))
+    }
+
+    fn with(site: Arc<Site>) -> Self {
+        let settings = Settings {
+            office: OFFICE.parse().unwrap(),
+            local: vec!["192.168.0.0/16".parse().unwrap()],
+            emergency_without_sign_in: true,
+        };
+        Self {
+            sip: Sip::new(settings, site, Box::new(Repeatable::new(7))),
+            now: Duration::from_secs(1000),
+            packets: VecDeque::new(),
+            events: VecDeque::new(),
+        }
+    }
+
+    fn act(&mut self, act: impl FnOnce(&mut Sip, Now, &mut Out)) {
+        let now = Now {
+            since_start: self.now,
+            wall: Timestamp::UNIX_EPOCH,
+        };
+        let mut out = Out::default();
+        act(&mut self.sip, now, &mut out);
+        assert!(out.close.is_empty());
+        for (path, bytes) in out.packets {
+            let text = String::from_utf8(bytes).unwrap();
+            self.packets.push_back((path, Got { text }));
+        }
+        self.events.extend(out.events);
+        let next = self.sip.next_due();
+        assert!(next.is_none_or(|next| next > self.now), "it would spin");
+    }
+
+    fn send(&mut self, from: &str, message: &str) {
+        self.act(|sip, now, out| sip.received(now, path(from), message.as_bytes(), out));
+    }
+
+    fn order(&mut self, order: SignalOrder) {
+        self.act(|sip, now, out| sip.order(now, order, out));
+    }
+
+    fn end(&mut self, leg: LegId, why: Cause) {
+        self.order(SignalOrder::End { leg, why });
+    }
+
+    /// Goes from one timer to the next, as the engine does.
+    fn wait(&mut self, seconds: f64) {
+        let end = self.now + Duration::from_secs_f64(seconds);
+        while let Some(next) = self.sip.next_due().filter(|next| *next <= end) {
+            self.now = next;
+            self.act(|sip, now, out| sip.due(now, out));
+        }
+        self.now = end;
+    }
+
+    /// Everything that went out since the last time, all of it to this address.
+    fn got(&mut self, at: &str) -> Vec<Got> {
+        let packets = self.packets.drain(..);
+        let to = path(at);
+        let got = packets.map(|(path, got)| {
+            assert_eq!(path, to, "{}", got.text);
+            got
+        });
+        got.collect()
+    }
+
+    /// The one message that went out since the last time.
+    fn got_one(&mut self, at: &str, what: &str) -> Got {
+        let mut got = self.got(at);
+        let all: Vec<&str> = got.iter().map(Got::what).collect();
+        assert_eq!(all, [what]);
+        got.remove(0)
+    }
+
+    #[track_caller]
+    fn nothing_went_out(&mut self) {
+        assert_eq!(self.packets.drain(..).collect::<Vec<_>>(), []);
+    }
+
+    fn event(&mut self) -> SignalEvent {
+        let event = self.events.pop_front().expect("an event");
+        assert_eq!(self.events, [], "one at a time");
+        event
+    }
+
+    #[track_caller]
+    fn no_event(&mut self) {
+        assert_eq!(self.events, []);
+    }
+
+    /// Whether nothing is left of any call.
+    #[track_caller]
+    fn no_leg_is_left(&self) {
+        assert_eq!(
+            format!("{:?}", self.sip.legs),
+            format!("{:?}", crate::legs::Legs::default())
+        );
+    }
+}
+
+/// A phone that follows the rules.
+struct Phone {
+    id: &'static str,
+    password: &'static str,
+    at: String,
+    /// Counts what it has sent, so that nothing looks the same twice.
+    n: u32,
+    /// The challenge that it answers, and how often it has.
+    nonce: String,
+    count: u32,
+}
+
+impl Phone {
+    fn new(id: &'static str, password: &'static str, at: &str) -> Self {
+        Self {
+            id,
+            password,
+            at: at.into(),
+            n: 0,
+            nonce: String::new(),
+            count: 0,
+        }
+    }
+
+    fn anna() -> Self {
+        Self::new(ANNA, "anna's", ANNA_AT)
+    }
+
+    fn ben() -> Self {
+        Self::new(BEN, "ben's", BEN_AT)
+    }
+
+    fn authorization(&mut self, method: &str, uri: &str) -> String {
+        if self.nonce.is_empty() {
+            return String::new();
+        }
+        self.count += 1;
+        let (id, nonce, count) = (self.id, &self.nonce, self.count);
+        let md5 = |text: String| -> String {
+            let digest = Md5::digest(text);
+            digest.iter().map(|byte| format!("{byte:02x}")).collect()
+        };
+        let secret = md5(format!("{id}:rusterisk:{}", self.password));
+        let what = md5(format!("{method}:{uri}"));
+        let response = md5(format!("{secret}:{nonce}:{count:08x}:c0:auth:{what}"));
+        format!(
+            "Authorization: Digest username=\"{id}\", realm=\"rusterisk\", nonce=\"{nonce}\", \
+             uri=\"{uri}\", response=\"{response}\", algorithm=MD5, cnonce=\"c0\", qop=auth, \
+             nc={count:08x}\r\n"
+        )
+    }
+
+    /// A request that begins something. `more` is headers with their line ends, and a body.
+    fn request(&mut self, method: &str, uri: &str, to: &str, more: &str) -> String {
+        self.n += 1;
+        let (id, at, n) = (self.id, self.at.clone(), self.n);
+        let authorization = self.authorization(method, uri);
+        let more = match more.contains("\r\n\r\n") {
+            true => more.to_owned(),
+            false => format!("{more}Content-Length: 0\r\n\r\n"),
+        };
+        format!(
+            "{method} {uri} SIP/2.0\r\n\
+             Via: SIP/2.0/UDP {at};rport;branch=z9hG4bK{id}.{n}\r\n\
+             Max-Forwards: 70\r\n\
+             From: \"A phone\" <sip:{id}@192.168.1.2>;tag=from{n}\r\n\
+             To: {to}\r\n\
+             Call-ID: {n}@{at}\r\n\
+             CSeq: {n} {method}\r\n\
+             {authorization}{more}"
+        )
+    }
+
+    /// Sends a request and answers the challenge. Gives the request that had the answer.
+    fn signed(
+        &mut self,
+        world: &mut World,
+        method: &str,
+        uri: &str,
+        to: &str,
+        more: &str,
+    ) -> String {
+        let at = self.at.clone();
+        if self.nonce.is_empty() {
+            let request = self.request(method, uri, to, more);
+            world.send(&at, &request);
+            let challenge = world.got_one(&at, "401");
+            self.take_challenge(&challenge);
+        }
+        let request = self.request(method, uri, to, more);
+        world.send(&at, &request);
+        request
+    }
+
+    fn take_challenge(&mut self, challenge: &Got) {
+        let header = challenge.header("WWW-Authenticate");
+        let (_, nonce) = header.split_once("nonce=\"").unwrap();
+        self.nonce = nonce.split('"').next().unwrap().into();
+        self.count = 0;
+    }
+
+    fn register(&mut self, world: &mut World) -> ContactId {
+        let (to, contact) = (
+            format!("<sip:{}@192.168.1.2>", self.id),
+            format!("Contact: <sip:{}@{};x=y>\r\n", self.id, self.at),
+        );
+        self.signed(world, "REGISTER", "sip:192.168.1.2", &to, &contact);
+        let at = self.at.clone();
+        world.got_one(&at, "200");
+        match world.event() {
+            SignalEvent::Registered {
+                device,
+                contact,
+                address,
+            } => {
+                assert_eq!(device.as_str(), self.id);
+                assert_eq!(path(&at).remote().unwrap().ip(), address);
+                contact
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Calls a number and gives the request that was let in.
+    fn invite(&mut self, world: &mut World, number: &str) -> String {
+        let uri = format!("sip:{number}@192.168.1.2");
+        let contact = format!("Contact: <sip:{}@{}>\r\n", self.id, self.at);
+        let more = contact + &with_body(OFFER);
+        self.signed(world, "INVITE", &uri, &format!("<{uri}>"), &more)
+    }
+}
+
+/// The caller's side of a call that has come in.
+struct Caller {
+    phone: Phone,
+    invite: String,
+    leg: LegId,
+}
+
+impl Caller {
+    fn calls(world: &mut World, number: &str) -> Self {
+        let mut phone = Phone::anna();
+        let invite = phone.invite(world, number);
+        world.got_one(ANNA_AT, "100");
+        let SignalEvent::Called { leg, .. } = world.event() else {
+            panic!("no call");
+        };
+        Self { phone, invite, leg }
+    }
+
+    /// Calls, is answered, and says that it knows.
+    fn talks(world: &mut World) -> (Self, Got) {
+        let caller = Self::calls(world, "102");
+        let leg = caller.leg;
+        let sdp = sdp(ANSWER);
+        world.order(SignalOrder::Answer { leg, sdp });
+        let ok = world.got_one(ANNA_AT, "200");
+        world.send(ANNA_AT, &caller.within("ACK", &ok, ""));
+        assert_eq!(world.event(), SignalEvent::Confirmed { leg });
+        world.nothing_went_out();
+        (caller, ok)
+    }
+
+    /// `CANCEL`, or the `ACK` of a refusal: the same request with another method.
+    fn about_invite(&self, method: &str, to: &str) -> String {
+        let mut text = String::new();
+        for line in self.invite.split("\r\n") {
+            let line = match line.split_once(' ').unwrap_or_default() {
+                ("INVITE", rest) => format!("{method} {rest}"),
+                ("CSeq:", rest) => format!("CSeq: {}", rest.replace("INVITE", method)),
+                ("To:", _) => format!("To: {to}"),
+                ("Via:" | "From:" | "Call-ID:", _) => line.to_owned(),
+                _ => continue,
+            };
+            text += &format!("{line}\r\n");
+        }
+        text + "\r\n"
+    }
+
+    fn cancel(&self) -> String {
+        self.about_invite("CANCEL", "<sip:102@192.168.1.2>")
+    }
+
+    /// A request in the call that `ok` has begun. An `ACK` has the number of its `INVITE`.
+    fn within(&self, method: &str, ok: &Got, more: &str) -> String {
+        let (number, _) = ok.header("CSeq").split_once(' ').unwrap();
+        let number: u32 = number.parse().unwrap();
+        let number = number + u32::from(method != "ACK");
+        let (from, to, call) = (ok.header("From"), ok.header("To"), ok.header("Call-ID"));
+        let more = match more.contains("\r\n\r\n") {
+            true => more.to_owned(),
+            false => format!("{more}\r\n"),
+        };
+        format!(
+            "{method} sip:rusterisk@{OFFICE} SIP/2.0\r\n\
+             Via: SIP/2.0/UDP {ANNA_AT};rport;branch=z9hG4bK{method}{number}\r\n\
+             From: {from}\r\nTo: {to}\r\nCall-ID: {call}\r\nCSeq: {number} {method}\r\n{more}"
+        )
+    }
+}
+
+fn leg(n: u64) -> LegId {
+    LegId {
+        maker: Maker::Exchange,
+        lane: Lane::Ordinary,
+        n,
+    }
+}
+
+/// Signs Ben's phone in and calls it.
+fn ring_ben(world: &mut World, n: u64) -> (LegId, Got) {
+    let contact = Phone::ben().register(world);
+    call(world, leg(n), contact);
+    (leg(n), world.got_one(BEN_AT, "INVITE"))
+}
+
+fn call(world: &mut World, leg: LegId, contact: ContactId) {
+    world.order(SignalOrder::Call {
+        leg,
+        to: Destination::Contact(contact),
+        shown: Shown {
+            number: Some("101".into()),
+            name: Some("Anna \"A\" O'Brien".into()),
+        },
+        call: None,
+        sdp: sdp(OFFER),
+    });
+}
+
+/// Ben's phone answers.
+fn talk_to_ben(world: &mut World, n: u64) -> (LegId, Got) {
+    let (leg, invite) = ring_ben(world, n);
+    world.send(BEN_AT, &invite.reply("200 OK", "ben", ANSWER));
+    let ack = world.got_one(BEN_AT, "ACK");
+    let sdp = Some(sdp(ANSWER));
+    assert_eq!(world.event(), SignalEvent::Answered { leg, sdp });
+    (leg, ack)
+}
