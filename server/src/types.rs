@@ -7,6 +7,7 @@ use md5::{Digest, Md5};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::random;
 
@@ -110,24 +111,40 @@ impl DisplayName {
     /// cut, possibly in the middle of a letter.
     const MAX_BYTES: usize = 79;
 
+    /// The result can differ from the input: letters typed as a base and an accent are joined, and
+    /// the apostrophe that phones put in O’Brien becomes the plain one.
     pub fn parse(value: &str) -> Result<Self, Invalid> {
+        let name: String = value
+            .nfc()
+            .map(|c| if c == '\u{2019}' { '\'' } else { c })
+            .collect();
         let allowed = |c: char| {
-            c.is_alphabetic() || c.is_ascii_digit() || matches!(c, ' ' | '.' | '\'' | '-')
+            // Many scripts write vowels and tones as marks on the letter before.
+            c.is_alphabetic()
+                || is_combining_mark(c)
+                || c.is_ascii_digit()
+                || matches!(c, ' ' | '.' | '\'' | '-')
         };
-        let valid = (1..=40).contains(&value.chars().count())
-            && value.len() <= Self::MAX_BYTES
-            && value.chars().all(allowed)
-            && !value.starts_with(' ')
-            && !value.ends_with(' ');
-        if valid {
-            Ok(Self(value.to_owned()))
-        } else {
-            Err(Invalid {
+        let valid = (1..=40).contains(&name.chars().count())
+            && name.chars().all(allowed)
+            && !name.starts_with(is_combining_mark)
+            && !name.starts_with(' ')
+            && !name.ends_with(' ');
+        if !valid {
+            return Err(Invalid {
                 code: "invalid_name",
                 message: "A name is 1 to 40 letters, digits, spaces, dots, apostrophes or hyphens, \
                           and does not start or end with a space.",
-            })
+            });
         }
+        if name.len() > Self::MAX_BYTES {
+            return Err(Invalid {
+                code: "name_too_long",
+                message: "This name does not fit in the 79 bytes that phones are sent. Letters \
+                          other than a to z take 2 to 4 bytes each.",
+            });
+        }
+        Ok(Self(name))
     }
 }
 
@@ -491,26 +508,42 @@ mod tests {
             "J. Smith-Jones 2",
             "Zoë",
             "山田",
+            "محمد",
+            // These need marks.
+            "नेहा",
+            "সুমিতা",
+            "สมหญิง",
             &longest,
         ] {
             assert_eq!(DisplayName::parse(good).unwrap().as_str(), good);
         }
         let too_long = "a".repeat(41);
-        let too_many_bytes = "ë".repeat(40);
         for bad in [
             " Reception",
             "Reception ",
             "a_b",
             "a/b",
             "a@b",
+            "\u{308}a",
             &too_long,
-            &too_many_bytes,
         ] {
-            assert!(DisplayName::parse(bad).is_err(), "{bad:?}");
+            let error = DisplayName::parse(bad).unwrap_err();
+            assert_eq!(error.code, "invalid_name", "{bad:?}");
         }
         for bad in HOSTILE {
             assert!(DisplayName::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn display_names_are_tidied() {
+        for (typed, kept) in [("O’Brien", "O'Brien"), ("Zoe\u{308}", "Zoë")] {
+            assert_eq!(DisplayName::parse(typed).unwrap().as_str(), kept);
+        }
+        // 40 letters once the accents are joined to them, and 80 bytes, which is one too many.
+        let error = DisplayName::parse(&"e\u{308}".repeat(40)).unwrap_err();
+        assert_eq!(error.code, "name_too_long");
+        assert!(error.message.contains("79 bytes"));
     }
 
     #[test]

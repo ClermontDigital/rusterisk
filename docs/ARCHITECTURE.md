@@ -94,7 +94,7 @@ Every device has its own section naming its extension. A device without one may 
 | Value | Rule |
 |---|---|
 | Extension number | 2 to 6 digits, first digit 1 to 9, and not an emergency number (see below) |
-| Display name | 1 to 40 characters: letters of any script, digits, space, `.`, `'`, `-`. No space at either end, and at most 79 bytes, because Asterisk cuts longer names |
+| Display name | 1 to 40 characters: letters of any script, digits, space, `.`, `'`, `-`. No space at either end, and at most 79 bytes, because Asterisk cuts longer names. Accents typed separately are joined to their letter, and a curly apostrophe becomes a plain one |
 | Device name | 1 to 64 characters on one line. Shown to the admin, never given to Asterisk |
 | Device username | `d` plus 16 random hex characters. Never derived from the extension |
 | SIP password | 32 random characters, shown once. Only the digest is stored |

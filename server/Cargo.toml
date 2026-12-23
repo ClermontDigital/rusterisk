@@ -20,6 +20,7 @@ tokio = { version = "1.55", features = ["io-util", "macros", "net", "rt-multi-th
 tower-http = { version = "0.7", default-features = false, features = ["limit", "timeout"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+unicode-normalization = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 proptest = { version = "1.12", default-features = false, features = ["std"] }

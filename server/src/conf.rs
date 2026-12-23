@@ -8,8 +8,9 @@
 use std::fmt::Write;
 
 use thiserror::Error;
+use unicode_normalization::char::is_combining_mark;
 
-/// Asterisk reads each line into 8192 bytes and cuts the rest off without an error.
+/// Asterisk skips a line of 8191 bytes or more. It logs a warning and carries on without it.
 const MAX_LINE: usize = 8000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -113,8 +114,12 @@ impl Default for ConfFile {
 
 /// Allows what is known to be harmless, rather than listing what is known to be harmful.
 fn check(text: &str) -> Result<(), Refused> {
-    let harmless =
-        |c: &char| c.is_alphabetic() || c.is_ascii_digit() || matches!(c, ' ' | '.' | '\'' | '-');
+    let harmless = |c: &char| {
+        c.is_alphabetic()
+            || is_combining_mark(*c)
+            || c.is_ascii_digit()
+            || matches!(c, ' ' | '.' | '\'' | '-')
+    };
     if text.is_empty() {
         return Err(Refused::Empty);
     }
@@ -149,7 +154,7 @@ pub mod reader {
     pub fn read(text: &str) -> Vec<Section> {
         let mut sections: Vec<Section> = Vec::new();
         for line in text.split(['\n', '\r', '\0']) {
-            assert!(line.len() < 8192, "Asterisk would cut this line");
+            assert!(line.len() < 8191, "Asterisk would skip this line");
             // A comment starts at any semicolon that is not escaped.
             let mut end = line.len();
             for (at, _) in line.match_indices(';') {
