@@ -449,6 +449,7 @@ These are for tests only, and an engine in an office has none of them:
 | Setting | Meaning |
 |---|---|
 | `RUSTERISK_TEST_RING_SECONDS` | How long an extension rings, in place of 30 seconds |
+| `RUSTERISK_TEST_MAX_CALL_SECONDS` | The longest call, in whole seconds, in place of 4 hours |
 | `RUSTERISK_TEST_SOUND_PORTS` | Other ports for sound |
 | `RUSTERISK_TEST_PHONE_PORT` | Another port for desk phones |
 
