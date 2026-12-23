@@ -131,6 +131,7 @@ RUN apt-get update \
         libssl3t64 \
         libuuid1 \
         libxml2 \
+        tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10000 rusterisk \
     && useradd --uid 10002 --gid 10000 --no-create-home \
@@ -145,7 +146,8 @@ RUN set -eu; \
     if ldd /usr/sbin/asterisk /usr/lib/asterisk/modules/*.so | grep 'not found'; then exit 1; fi; \
     install -d -o 10002 -g 10000 -m 0750 \
         /run/asterisk /var/lib/asterisk /var/spool/asterisk; \
-    install -d -o 10001 -g 10000 -m 2750 /etc/asterisk/generated
+    install -d -o 10001 -g 10000 -m 2750 /etc/asterisk/generated; \
+    ln -sfn /run/asterisk/localtime /etc/localtime
 
 COPY config/ /etc/asterisk/
 RUN --mount=type=bind,source=check-dialplan.sh,target=/tmp/check-dialplan.sh \

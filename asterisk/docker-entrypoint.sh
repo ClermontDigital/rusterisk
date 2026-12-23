@@ -6,6 +6,7 @@
 #                             empty on a network without NAT.
 # RUSTERISK_LOCAL_NETS        Networks that reach Asterisk without NAT, such as
 #                             192.168.1.0/24,10.8.0.0/16.
+# RUSTERISK_TIMEZONE          Such as Australia/Brisbane. Default UTC.
 #
 # With host networking:
 # AMI_BIND   IPv4 address for AMI. By default, the address of "asterisk-control".
@@ -84,6 +85,17 @@ network_of() {
         }
         printf "%s/%d\n", inet_ntoa(pack "N", $network), $bits;' "$1"
 }
+
+# --- Time zone ---
+
+timezone=${RUSTERISK_TIMEZONE:-UTC}
+if ! matches '[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*' "$timezone" \
+    || [ ! -f "/usr/share/zoneinfo/$timezone" ]; then
+    fail "RUSTERISK_TIMEZONE is not a known time zone: $timezone"
+fi
+# Asterisk reads /etc/localtime, which is a link to this. It ignores TZ.
+ln -sfn "/usr/share/zoneinfo/$timezone" "$RUN/localtime"
+export TZ="$timezone"
 
 # --- AMI address ---
 
