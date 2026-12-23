@@ -17,10 +17,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  engine:
-    name: Engine code
+  # Three jobs, so that one that fails does not hide what the others would find.
+  layout:
+    name: Engine layout
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     env:
       # The oldest version that Cargo.toml allows.
       RUSTUP_TOOLCHAIN: "1.91"
@@ -28,10 +29,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
       - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --locked --workspace
       # These three have no sockets, no clock, no threads and no async, so that a whole office can
       # be tested in fake time. Whoever adds a name here has to know that it keeps to that.
       - name: What calls, sip and sound may use
@@ -49,6 +48,34 @@ jobs:
               exit 1
             fi
           done
+
+  lints:
+    name: Engine lints
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # The oldest version that Cargo.toml allows.
+      RUSTUP_TOOLCHAIN: "1.91"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+
+  engine:
+    name: Engine tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # The oldest version that Cargo.toml allows.
+      RUSTUP_TOOLCHAIN: "1.91"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo test --locked --workspace --no-fail-fast
 
   dependencies:
     name: Licences and advisories
@@ -108,6 +135,7 @@ jobs:
           shellcheck -x rusterisk host/rusterisk host/check.sh tests/command/standin
           tests/run.sh tests/try.sh
       - run: WORKERS=4 tests/command/test.py
+        if: ${{ !cancelled() }}
 
   calls:
     name: Calls between softphones
