@@ -116,10 +116,10 @@ FROM ${DEBIAN}
 
 ARG ASTERISK_VERSION=22.12.0
 ARG PJPROJECT_COMMIT=24abb0677caced2713848078e24611a7ce6d1692
-LABEL org.opencontainers.image.title="Fasterisk PBX" \
-      org.opencontainers.image.source="https://github.com/ClermontDigital/fasterisk" \
-      fasterisk.asterisk.version="${ASTERISK_VERSION}" \
-      fasterisk.pjproject.commit="${PJPROJECT_COMMIT}"
+LABEL org.opencontainers.image.title="Rusterisk PBX" \
+      org.opencontainers.image.source="https://github.com/ClermontDigital/rusterisk" \
+      rusterisk.asterisk.version="${ASTERISK_VERSION}" \
+      rusterisk.pjproject.commit="${PJPROJECT_COMMIT}"
 
 RUN apt-get update \
     && apt-get upgrade -y \
@@ -132,7 +132,7 @@ RUN apt-get update \
         libuuid1 \
         libxml2 \
     && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10000 fasterisk \
+    && groupadd --gid 10000 rusterisk \
     && useradd --uid 10002 --gid 10000 --no-create-home \
         --home-dir /var/lib/asterisk --shell /usr/sbin/nologin asterisk
 
@@ -142,7 +142,7 @@ COPY --from=build /out/usr/share/asterisk/ /usr/share/asterisk/
 
 RUN set -eu; \
     ldconfig; \
-    ! ldd /usr/sbin/asterisk /usr/lib/asterisk/modules/*.so | grep 'not found'; \
+    if ldd /usr/sbin/asterisk /usr/lib/asterisk/modules/*.so | grep 'not found'; then exit 1; fi; \
     install -d -o 10002 -g 10000 -m 0750 \
         /run/asterisk /var/lib/asterisk /var/spool/asterisk; \
     install -d -o 10001 -g 10000 -m 2750 /etc/asterisk/generated
