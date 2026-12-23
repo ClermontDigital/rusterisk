@@ -119,7 +119,7 @@ The numbers are 000, 0000 (for people used to dialling 0 for a line), 106, 110, 
 
 1. They are matched before everything else, and are exempt from every limit, schedule, block and cut-off. That includes limits outside the dialplan: total calls, audio ports, silence timeouts and overload protection must all leave room for one.
 2. Any call time limit is cleared when a call reaches emergency routing, including by transfer.
-3. Every attempt leaves a lasting record, connected or not.
+3. Every attempt leaves a lasting record, connected or not: a call record on the `asterisk-spool` volume, and an AMI `UserEvent` named `EmergencyCall` with `Number`, `Endpoint` and `Result` (`no-trunk` until there are trunks). The server's AMI user cannot read events yet.
 4. If no trunk can take the call, the phone gets 503 at once, so that it can try another way. No recording may suggest that the caller misdialled.
 5. With trunks: the call shows a real outside number that belongs to the site, never an internal extension. If the first trunk fails, the next is tried. A callback to that number rings through, whatever the schedule.
 6. The mobile app hands emergency numbers to the phone's own dialler, which knows where the caller is.
