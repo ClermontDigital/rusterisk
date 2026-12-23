@@ -95,13 +95,14 @@ impl<R: Rules> ExchangeThread<R> {
             if stops && out.is_empty() {
                 return;
             }
-            for output in out.drain(..) {
-                self.carry_out(output, &mut lost);
-            }
+            self.carry_out(&mut out, &mut lost);
             if is_idle {
                 self.rung.wait(due.map(|due| self.clock.until(due)));
             }
         }
+        // If it was the sound that failed, phones can still hear that their calls are over.
+        self.rules.handle(self.clock.now(), Input::Stop, &mut out);
+        self.carry_out(&mut out, &mut lost);
     }
 
     /// Both queues take turns, so that neither can hold up the other.
@@ -115,26 +116,28 @@ impl<R: Rules> ExchangeThread<R> {
         lanes.find_map(|lane| first.take(lane).or_else(|| second.take(lane)))
     }
 
-    fn carry_out(&self, output: Output, lost: &mut Complaints) {
-        let sent = match output {
-            Output::Signal(order) => self.to_network.send(order),
-            Output::Sound(order) => self.to_sound.send(order),
-            Output::Journal(store, entry) => {
-                info!(?store, ?entry, "for the journal");
-                Ok(())
+    fn carry_out(&self, out: &mut Vec<Output>, lost: &mut Complaints) {
+        for output in out.drain(..) {
+            let sent = match output {
+                Output::Signal(order) => self.to_network.send(order),
+                Output::Sound(order) => self.to_sound.send(order),
+                Output::Journal(store, entry) => {
+                    info!(?store, ?entry, "for the journal");
+                    Ok(())
+                }
+                Output::Tell(event) => {
+                    info!(?event, "for the server");
+                    Ok(())
+                }
+            };
+            if sent.is_err()
+                && let Some(unsaid) = lost.add(self.clock.now().since_start)
+            {
+                error!(
+                    unsaid,
+                    "an order of the exchange did not fit into a queue and is lost"
+                );
             }
-            Output::Tell(event) => {
-                info!(?event, "for the server");
-                Ok(())
-            }
-        };
-        if sent.is_err()
-            && let Some(unsaid) = lost.add(self.clock.now().since_start)
-        {
-            error!(
-                unsaid,
-                "an order of the exchange did not fit into a queue and is lost"
-            );
         }
     }
 }
@@ -162,7 +165,7 @@ mod tests {
         fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>) {
             self.told.add((input, now));
             out.append(&mut self.answers);
-            self.most -= 1;
+            self.most = self.most.saturating_sub(1);
             if self.most == 0 {
                 self.other_ends = None;
             }
@@ -220,11 +223,14 @@ mod tests {
             sound.send(self::sound(lane, n)).unwrap();
         }
 
-        /// Runs the thread to its end and gives what it was told.
+        /// Runs the thread to its end and gives what it was told before it had to stop.
         fn run(self) -> Vec<Input> {
             let told = self.thread.rules.told.clone();
             self.thread.run();
-            told.take().into_iter().map(|(input, _)| input).collect()
+            let told = told.take().into_iter().map(|(input, _)| input);
+            let mut told: Vec<_> = told.collect();
+            assert_eq!(told.pop(), Some(Input::Stop));
+            told
         }
     }
 
@@ -280,14 +286,18 @@ mod tests {
         bench.thread.run();
         let told = told.take();
         let (input, now) = &told[0];
-        assert_eq!((told.len(), input), (1, &Input::Due));
+        assert_eq!((told.len(), input), (2, &Input::Due));
         assert!(now.since_start >= due);
     }
 
     #[test]
-    fn it_ends_when_either_of_the_others_has_ended() {
+    fn it_ends_all_calls_when_either_of_the_others_has_ended() {
         for network_ends in [true, false] {
             let mut bench = Bench::new(usize::MAX, None);
+            let (leg, why) = (leg(Lane::Ordinary, 1), types::Cause::Broken);
+            let end = SignalOrder::End { leg, why };
+            bench.thread.rules.answers = vec![Output::Signal(end.clone())];
+            let network_orders = bench.network;
             let (network, sound) = bench.thread.rules.other_ends.take().unwrap();
             let still_there: Box<dyn std::any::Any> = if network_ends {
                 drop(network);
@@ -296,7 +306,11 @@ mod tests {
                 drop(sound);
                 Box::new(network)
             };
-            assert_eq!(bench.run(), []);
+            let told = bench.thread.rules.told.clone();
+            bench.thread.run();
+            assert_eq!(told.take()[0].0, Input::Stop);
+            assert_eq!(network_orders.next(), Some(end));
+            assert!(network_orders.is_over());
             drop(still_there);
         }
     }
@@ -304,14 +318,14 @@ mod tests {
     #[test]
     fn when_asked_to_stop_it_ends_at_once_only_if_there_is_no_call_to_end() {
         let stop = |answers| {
-            // One more message than there is. Only the thread can end this, or the test stands.
             let mut bench = Bench::new(2, None);
             bench.thread.rules.answers = answers;
             let (network, _) = bench.thread.rules.other_ends.as_ref().unwrap();
             network.send(Input::Stop).unwrap();
             bench
         };
-        assert_eq!(stop(Vec::new()).run(), [Input::Stop]);
+        // The queues are not over yet, so only the thread itself can end this.
+        assert_eq!(stop(Vec::new()).run(), []);
 
         let (leg, why) = (leg(Lane::Ordinary, 1), types::Cause::HungUp);
         let bench = stop(vec![Output::Signal(SignalOrder::End { leg, why })]);
