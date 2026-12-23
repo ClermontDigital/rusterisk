@@ -32,12 +32,13 @@ Rusterisk is not ready for production. A test site also needs these:
 - If `asterisk-control` does not resolve at startup, AMI and mobile phones stay
   down until a restart. Try again later instead.
 - Raise an alert when Asterisk hangs, or when call records cannot be saved.
-- Test the limit on call legs, and transfers by a removed phone.
+- Test the limit on call legs.
 - Make the dialplan check follow `Goto` and `Gosub`, before trunks are added.
 - Clear Referred-By in `[emergency-call]` when trunks are added.
 - Decide which outside-line prefixes also reach emergency numbers, such as 9-911,
   when trunks are added. The dialplan, the server and the app must agree.
-- Remove `app_playback` and `func_callerid`. Review the modules that wait for
+- Remove `app_playback` and `func_callerid`. The test trunk in
+  `tests/test-trunk.conf` uses the second one, so change that first. Review the modules that wait for
   voicemail.
 
 ## Production setup

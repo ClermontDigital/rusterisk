@@ -39,7 +39,7 @@ TESTS = {
     "15a": "A mobile calls a desk phone",
     "15b": "Desk and mobile ring together, and the mobile answers",
     "15c": "Desk and mobile ring together, and the desk phone answers",
-    "16": "A revoked phone that Asterisk still knows can call 000, and do nothing else",
+    "16": "A revoked phone that Asterisk still knows can call 000, and nothing else",
     "17": "A server that lost its database stops, and calls still work",
 }
 
@@ -92,6 +92,9 @@ def summary():
         verdict = "did not run" if test not in results else \
             "passed" if results[test]["ok"] else "FAILED"
         print(f"  {verdict:<12} {test:<3} {name}")
-    passed = sum(r["ok"] for r in results.values())
+    unknown = sorted(set(results) - set(TESTS))
+    if unknown:
+        print(f"  not in the list of tests: {', '.join(unknown)}")
+    passed = sum(test in results and results[test]["ok"] for test in TESTS)
     print(f"\n{passed} of {len(TESTS)} passed")
-    return 0 if passed == len(TESTS) else 1
+    return 0 if passed == len(TESTS) and not unknown else 1

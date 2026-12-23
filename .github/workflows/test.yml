@@ -50,7 +50,11 @@ jobs:
           persist-credentials: false
       - run: cargo install cargo-audit --version 0.23.0 --locked
       # RUSTSEC-2026-0459: see docs/BACKLOG.md. Remove this with the newer SQLite.
-      - run: cargo audit --deny warnings --file server/Cargo.lock --ignore RUSTSEC-2026-0459
+      # RUSTSEC-2023-0071: only in sqlx's MySQL driver, which is in Cargo.lock but
+      # is never compiled, because server/Cargo.toml does not enable it.
+      - run: >-
+          cargo audit --deny warnings --file server/Cargo.lock
+          --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2023-0071
 
   calls:
     name: Real calls (${{ matrix.name }})

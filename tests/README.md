@@ -1,8 +1,8 @@
 # Call tests
 
 These tests start a private copy of Rusterisk, place real calls between
-softphones, and measure the sound that arrives at each end. A call passes only
-if both people hear the right tone.
+softphones, and check what happens. Where people talk, the tests measure the
+sound that arrives at each end, and pass only if both hear the right tone.
 
     tests/run.sh             build everything and run every test
     tests/run.sh --selftest  only prove that the audio check catches bad audio

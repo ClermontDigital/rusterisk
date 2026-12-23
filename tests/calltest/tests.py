@@ -349,12 +349,14 @@ def emergency_numbers(site):
         recorded = set()
         if os.path.exists(CALL_RECORDS):
             with open(CALL_RECORDS, newline="") as f:
-                recorded = {row[2] for row in csv.reader(f) if row[1] == "121"}
+                # The mark in the first field keeps these records for longer.
+                recorded = {row[2] for row in csv.reader(f)
+                            if row[1] == "121" and row[0] == f"emergency-{row[2]}"}
         return " ".join(n for n in EMERGENCY if n not in recorded)
     try:
         wait_until(lambda: not unrecorded(), 3, "call records")
     except Failed:
-        raise Failed(f"no call record for {unrecorded()}") from None
+        raise Failed(f"no call record marked as an emergency for {unrecorded()}") from None
     return detail
 
 
@@ -427,9 +429,13 @@ def revoked_phone(site):
         check(not other.incoming, "the revoked phone transferred a call to 154")
         with site.sip("121") as good:
             control = good.invite("154")
-        check(control.answered, f"a phone that is not revoked should reach 154: {control}")
-    return (f"a normal call got {call.responses[-1]}, 000 reached the trunk, "
-            "and a transfer to 154 was refused")
+            check(control.answered, f"a phone that is not revoked should reach 154: {control}")
+            # Asterisk still lets it register, so only the directory keeps calls away.
+            check(phone.register().answered, "Asterisk no longer knows the revoked phone")
+            called = good.invite("295")
+        check(called.refused and not phone.incoming, f"the revoked phone was called: {called}")
+    return (f"a normal call got {call.responses[-1]}, 000 reached the trunk, a transfer "
+            f"to 154 was refused, and a call to it got {called.responses[-1]}")
 
 
 def fingerprint():
