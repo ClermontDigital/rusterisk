@@ -370,7 +370,7 @@ Ports, legs and memory for 20 emergency calls are always kept free.
 The engine speaks SIP over UDP with desk phones and trunks, and over a WebSocket behind the proxy with the app. It understands `REGISTER`, `INVITE`, `ACK`, `CANCEL`, `BYE`, `OPTIONS`, `REFER`, `NOTIFY`, and `SUBSCRIBE` for the lamp that shows new messages. `Allow` and `Supported` name only what works, and a message that needs more gets 420 or 405.
 
 - **Signing in.** Every `REGISTER` and `INVITE` is challenged: Digest with MD5, because that is what desk phones know, `qop=auth`, and the realm `rusterisk`. A challenge is good for 5 minutes and for the address it was sent to, and an answer works once. An unknown device and a wrong password look alike.
-- **Nothing is remembered** of a UDP sender that has not answered a challenge. It gets one reply, never larger than its request.
+- **Nothing is remembered** of a UDP sender that has not answered a challenge. It gets one reply, at most twice as large as its request, and only if it is on a local network.
 - **Who may change a call.** Later requests must come from the same device, by its address, its connection or a new sign-in. The identifiers of a call prove nothing.
 - **Where messages go.** To the address that the phone signed in from, never to one that a message names. For trunks, `Contact` and `Route` are followed within `networks`. Names in a message are never looked up.
 - **One phone, one place.** A new registration replaces the old one. It lasts as long as the phone asks, from 1 minute to 1 hour.
