@@ -364,6 +364,8 @@ def emergency_by_transfer(site, trunk):
 
 def results(site):
     site.delete(f"devices/{site.username('144')}")
+    left = next(e for e in site.api("GET", "/api/v1/extensions") if e["number"] == "144")
+    check(not left["devices"], "144 still has its device")
     cases = {"busy": ("141", 486), "no answer": ("142", 480),
              "offline": ("143", 480), "no devices": ("144", 480)}
 

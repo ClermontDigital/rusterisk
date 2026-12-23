@@ -16,7 +16,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 
-from .softphone import local_address_towards
+from .softphone import PhoneError, local_address_towards
 
 
 @dataclass
@@ -254,8 +254,9 @@ class SipPhone:
     def wait_incoming(self, count=1, timeout=5):
         """Wait until this many calls in total have reached the phone."""
         with self._changed:
-            self._changed.wait_for(lambda: len(self.incoming) >= count, timeout)
-            return self.incoming[count - 1] if len(self.incoming) >= count else None
+            if not self._changed.wait_for(lambda: len(self.incoming) >= count, timeout):
+                raise PhoneError(f"{self.username} got {len(self.incoming)} calls, not {count}")
+        return self.incoming[count - 1]
 
     # -- requests ----------------------------------------------------------
 
@@ -416,10 +417,12 @@ class SipPhone:
         elif method == "INVITE":
             if any(i.invite.get("call-id") == call_id for i in self.incoming):
                 return  # sent again because our answer was slow
+            # List the call before answering it. A test may look for it as soon
+            # as the caller hears the answer.
             incoming = Incoming(self, request)
+            self.incoming.append(incoming)
             self.on_call(incoming)
             with self._changed:
-                self.incoming.append(incoming)
                 self._changed.notify_all()
         elif method == "CANCEL":
             self.reply(request, "200 OK")
