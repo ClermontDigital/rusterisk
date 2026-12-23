@@ -104,18 +104,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck -x rusterisk host/rusterisk host/check.sh tests/command/standin tests/run.sh
+      - run: >-
+          shellcheck -x rusterisk host/rusterisk host/check.sh tests/command/standin
+          tests/run.sh tests/try.sh
       - run: WORKERS=4 tests/command/test.py
 
   calls:
-    name: The check of the sound
+    name: Calls between softphones
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # First, because a check that lets bad sound pass would make the calls worthless.
       - run: tests/run.sh --selftest
+      - run: tests/run.sh
+      # Whoever wants to try the engine must not be the first to find out that it does not start.
+      - name: tests/try.sh starts, and leaves nothing behind
+        run: |
+          tests/try.sh > "$RUNNER_TEMP/try" 2>&1 &
+          for _ in $(seq 600); do
+            if grep -q "Ctrl+C to stop" "$RUNNER_TEMP/try"; then break; fi
+            sleep 1
+          done
+          kill -TERM $!
+          wait $! || { cat "$RUNNER_TEMP/try"; exit 1; }
+          cat "$RUNNER_TEMP/try"
+          grep -q "Ctrl+C to stop" "$RUNNER_TEMP/try"
+          test -z "$(docker ps --all --quiet --filter name=rusterisk-try)"
 
   words:
     name: How we write
