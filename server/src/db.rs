@@ -535,7 +535,11 @@ mod tests {
     #[tokio::test]
     async fn values_changed_by_hand_are_not_passed_on() {
         for (change, value, what) in [
-            ("UPDATE extensions SET name = ?", "x\n[evil]", "extension name"),
+            (
+                "UPDATE extensions SET name = ?",
+                "x\n[evil]",
+                "extension name",
+            ),
             ("UPDATE devices SET username = ?", "", "device username"),
             ("UPDATE devices SET realm = ?", "", "realm"),
             // Without these a device could be written that calls without a password.
