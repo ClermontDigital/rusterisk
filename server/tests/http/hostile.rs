@@ -103,7 +103,7 @@ async fn device_names_never_reach_asterisk() {
                     assert!(!text.contains(payload));
                 }
                 let response = test.call("DELETE", "/api/v1/device", token, Value::Null);
-                assert_eq!(response.await.status, 204);
+                assert!(response.await.applied());
             }
             status => assert_eq!(
                 (status, response.error()),

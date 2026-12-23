@@ -71,6 +71,18 @@ fn routes() -> Routes {
         )
         .add(
             Admin,
+            Method::PATCH,
+            "/api/v1/extensions/{number}",
+            admin::rename,
+        )
+        .add(
+            Admin,
+            Method::POST,
+            "/api/v1/extensions/{number}/devices",
+            admin::add_desk_phone,
+        )
+        .add(
+            Admin,
             Method::POST,
             "/api/v1/extensions/{number}/pairing",
             admin::start_pairing,
@@ -89,6 +101,19 @@ fn routes() -> Routes {
             device::set_push_target,
         )
         .add(Device, Method::DELETE, "/api/v1/device", device::sign_out)
+}
+
+/// The answer to a change. Whoever removes a phone has to know if it may still ring.
+#[derive(Serialize)]
+struct Outcome {
+    applied: bool,
+}
+
+impl Service {
+    async fn tell_asterisk(&self) -> Json<Outcome> {
+        let applied = self.applier.apply().await;
+        Json(Outcome { applied })
+    }
 }
 
 #[derive(Serialize)]

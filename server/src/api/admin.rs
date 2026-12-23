@@ -7,7 +7,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{AppState, Body, NewCredentials, error::ApiError, to_the_end};
+use super::{AppState, Body, NewCredentials, Outcome, error::ApiError, to_the_end};
 use crate::{
     ami::Status,
     db::{DbError, Device, Extension},
@@ -22,6 +22,13 @@ use crate::{
 pub struct StatusView {
     asterisk: &'static str,
     pending_changes: bool,
+    pending: Option<PendingView>,
+}
+
+#[derive(Serialize)]
+struct PendingView {
+    since: String,
+    reason: &'static str,
 }
 
 pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
@@ -29,9 +36,14 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
         Status::Connected => "connected",
         Status::Unreachable => "unreachable",
     };
+    let pending = state.applier.pending().map(|pending| PendingView {
+        since: rfc3339(pending.since),
+        reason: pending.reason,
+    });
     Json(StatusView {
         asterisk,
-        pending_changes: state.applier.pending().is_some(),
+        pending_changes: pending.is_some(),
+        pending,
     })
 }
 
@@ -49,6 +61,7 @@ struct DeviceView {
     kind: &'static str,
     name: Option<String>,
     platform: Option<&'static str>,
+    created_at: String,
 }
 
 impl From<Extension> for ExtensionView {
@@ -68,6 +81,7 @@ impl From<&Device> for DeviceView {
             kind: device.kind.as_str(),
             name: device.name.as_ref().map(DeviceName::to_string),
             platform: device.platform.map(Platform::as_str),
+            created_at: rfc3339(device.created_at),
         }
     }
 }
@@ -98,6 +112,16 @@ struct DeskCredentials {
     realm: &'static str,
 }
 
+impl From<NewCredentials> for DeskCredentials {
+    fn from(desk: NewCredentials) -> Self {
+        Self {
+            username: desk.username.to_string(),
+            password: desk.password.expose().to_owned(),
+            realm: REALM,
+        }
+    }
+}
+
 pub async fn create(
     State(state): State<AppState>,
     Body(body): Body<CreateExtension>,
@@ -118,11 +142,7 @@ pub async fn create(
         let created = CreatedExtension {
             number: number.to_string(),
             name: name.to_string(),
-            device: DeskCredentials {
-                username: desk.username.to_string(),
-                password: desk.password.expose().to_owned(),
-                realm: REALM,
-            },
+            device: desk.into(),
             applied,
         };
         Ok((StatusCode::CREATED, Json(created)))
@@ -138,12 +158,54 @@ fn existing_number(number: &str) -> Result<ExtensionNumber, ApiError> {
 pub async fn delete(
     State(state): State<AppState>,
     Path(number): Path<String>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<Outcome>, ApiError> {
     let number = existing_number(&number)?;
     to_the_end(async move {
         state.db.delete_extension(&number).await?;
-        state.applier.apply().await;
-        Ok(StatusCode::NO_CONTENT)
+        Ok(state.tell_asterisk().await)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub struct RenameExtension {
+    name: String,
+}
+
+pub async fn rename(
+    State(state): State<AppState>,
+    Path(number): Path<String>,
+    Body(body): Body<RenameExtension>,
+) -> Result<Json<Outcome>, ApiError> {
+    let number = existing_number(&number)?;
+    let name = DisplayName::parse(&body.name)?;
+    to_the_end(async move {
+        state.db.rename_extension(&number, &name).await?;
+        Ok(state.tell_asterisk().await)
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct AddedDeskPhone {
+    device: DeskCredentials,
+    applied: bool,
+}
+
+pub async fn add_desk_phone(
+    State(state): State<AppState>,
+    Path(number): Path<String>,
+) -> Result<(StatusCode, Json<AddedDeskPhone>), ApiError> {
+    let number = existing_number(&number)?;
+    let desk = NewCredentials::generate();
+    to_the_end(async move {
+        state.db.add_desk_phone(&number, (&desk).into()).await?;
+        let applied = state.applier.apply().await;
+        let device = desk.into();
+        Ok((
+            StatusCode::CREATED,
+            Json(AddedDeskPhone { device, applied }),
+        ))
     })
     .await
 }
@@ -178,12 +240,11 @@ pub async fn start_pairing(
 pub async fn revoke_device(
     State(state): State<AppState>,
     Path(username): Path<String>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<Outcome>, ApiError> {
     let username = DeviceUsername::parse(&username).map_err(|_| ApiError::NOT_FOUND)?;
     to_the_end(async move {
         state.db.delete_device(&username).await?;
-        state.applier.apply().await;
-        Ok(StatusCode::NO_CONTENT)
+        Ok(state.tell_asterisk().await)
     })
     .await
 }

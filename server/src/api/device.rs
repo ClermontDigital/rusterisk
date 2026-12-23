@@ -1,7 +1,7 @@
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 
-use super::{AppState, Body, NewCredentials, access::SignedIn, error::ApiError, to_the_end};
+use super::{AppState, Body, NewCredentials, Outcome, access::SignedIn, error::ApiError, to_the_end};
 use crate::{
     db::{DbError, NewMobile},
     types::{DeviceName, DeviceToken, Platform, PushTarget, REALM, SecretHash},
@@ -20,6 +20,7 @@ pub struct Paired {
     extension: String,
     name: String,
     sip: SipSettings,
+    applied: bool,
 }
 
 #[derive(Serialize)]
@@ -58,7 +59,7 @@ pub async fn pair(
                     DbError::NotFound => ApiError::INVALID_CODE,
                     other => other.into(),
                 })?;
-        state.applier.apply().await;
+        let applied = state.applier.apply().await;
         let paired = Paired {
             device_token: token.expose().to_owned(),
             extension: extension.to_string(),
@@ -69,6 +70,7 @@ pub async fn pair(
                 realm: REALM,
                 ws_url,
             },
+            applied,
         };
         Ok((StatusCode::CREATED, Json(paired)))
     })
@@ -95,11 +97,10 @@ pub async fn set_push_target(
 pub async fn sign_out(
     State(state): State<AppState>,
     SignedIn(device): SignedIn,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<Outcome>, ApiError> {
     to_the_end(async move {
         state.db.delete_device(&device).await?;
-        state.applier.apply().await;
-        Ok(StatusCode::NO_CONTENT)
+        Ok(state.tell_asterisk().await)
     })
     .await
 }

@@ -170,10 +170,11 @@ impl TestServer {
     }
 
     pub async fn until_status(&self, asterisk: &str, pending: bool) {
-        let expected = json!({"asterisk": asterisk, "pending_changes": pending});
         until(async || {
-            let response = self.admin("GET", "/api/v1/status", Value::Null).await;
-            response.json() == expected
+            let status = self.admin("GET", "/api/v1/status", Value::Null).await;
+            let status = status.json();
+            assert_eq!(status["pending"].is_object(), status["pending_changes"]);
+            status["asterisk"] == asterisk && status["pending_changes"] == pending
         })
         .await;
     }
@@ -205,6 +206,14 @@ pub struct Response {
 impl Response {
     pub fn json(&self) -> Value {
         serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {self:?}"))
+    }
+
+    /// What a change is answered with when Asterisk has been told.
+    pub fn applied(&self) -> bool {
+        assert_eq!(self.status, 200, "{self:?}");
+        let json = self.json();
+        assert_eq!(json.as_object().unwrap().len(), 1);
+        json["applied"].as_bool().unwrap()
     }
 
     /// The error code, after checking that the error has the promised shape and nothing more.

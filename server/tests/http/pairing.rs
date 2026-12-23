@@ -39,6 +39,7 @@ async fn a_phone_gets_everything_it_needs() {
                 "realm": "rusterisk",
                 "ws_url": "wss://pbx.example/ws",
             },
+            "applied": true,
         })
     );
     assert_eq!(token.as_str().unwrap().len(), 64);
@@ -52,7 +53,7 @@ async fn a_phone_gets_everything_it_needs() {
     let response = test.call("PUT", "/api/v1/device/push", token, push()).await;
     assert_eq!(response.status, 204, "{response:?}");
     let response = test.call("DELETE", "/api/v1/device", token, Value::Null);
-    assert_eq!(response.await.status, 204);
+    assert!(response.await.applied());
     assert!(!test.asterisk.knows(username));
 }
 
@@ -217,7 +218,7 @@ async fn devices_cannot_act_on_each_other_or_as_the_admin() {
 
     let path = format!("/api/v1/device?username={two_name}");
     let response = test.call("DELETE", &path, one_token, json!({"username": two_name}));
-    assert_eq!(response.await.status, 204);
+    assert!(response.await.applied());
     // The first is gone and the second is not.
     assert!(
         !test

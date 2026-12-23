@@ -76,7 +76,7 @@ async fn a_restart_keeps_data_and_secrets_and_writes_the_files_again() {
     assert_eq!(test.pair_with(&unused_code).await.status, 201);
     let token = phone["device_token"].as_str().unwrap();
     let signed_out = test.call("DELETE", "/api/v1/device", token, Value::Null);
-    assert_eq!(signed_out.await.status, 204);
+    assert!(signed_out.await.applied());
 }
 
 /// Every file below a directory, with its contents.
