@@ -85,7 +85,7 @@ extension=101
 
 Every device has its own section naming its extension. A device without one may call emergency numbers and nothing else. Asterisk reads this file on every call, so a revoked phone loses its calls as soon as the file is written, even if Asterisk cannot be told to reload.
 
-**Never replace good files with empty ones.** If the server finds that its database is new or empty while `pjsip_devices.conf` already lists devices, it writes nothing and stops with a clear message. Starting afresh needs an explicit setting, `RUSTERISK_START_EMPTY=yes`. The three files are one set: any that are missing or different are written again.
+**Never replace good files with empty ones.** If the server finds that its database is new (it has no tables) while `pjsip_devices.conf` already lists devices, it writes nothing and stops with a clear message. Starting afresh needs an explicit setting, `RUSTERISK_START_EMPTY=yes`. The three files are one set: any that are missing or different are written again.
 
 **Adding files later.** Existing sites must keep taking calls while they upgrade. New generated files are included with `#tryinclude` and are never added to the list the entrypoint waits for.
 
