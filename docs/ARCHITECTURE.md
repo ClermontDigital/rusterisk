@@ -151,7 +151,7 @@ The numbers are 000, 0000 (for people used to dialling 0 for a line), 106, 110, 
 
 ## Transfers and trunks
 
-- **A failed transfer comes back.** If a call is transferred to a number that does not exist, is busy or does not answer, it rings the person who transferred it. The outside caller is never simply cut off. A transfer by a removed phone is refused.
+- **A failed transfer comes back.** If a call is transferred to a number that does not exist, is busy or does not answer, it rings the person who transferred it. If that person is busy or does not answer either, the call ends, because there is no voicemail yet. A transfer by a removed phone is refused.
 - **Trunks stay apart.** Each trunk has its own context for incoming calls, which reaches extensions only, and may not transfer calls (`allow_transfer = no`). Routes out through a trunk are never included in the contexts for transfers and forwards. Every `Dial` keeps the options that ignore forwarding and limit the call's length, except on emergency routes. The build checks what it can of this.
 - **Known limit.** A device can take over a call without running the dialplan (`INVITE` with `Replaces`), so the check for removed phones does not run. It would need the identifiers of a live call. As with revoking, calls in progress are not protected from a phone that is already in them.
 
@@ -173,7 +173,7 @@ Production is a Linux host. Asterisk uses the host's network, because publishing
 | `RUSTERISK_EXTERNAL_ADDRESS` | Public address or name of the site. Empty on a network without NAT |
 | `RUSTERISK_LOCAL_NETS` | Networks that reach Asterisk directly, separated by commas. By default, the network that Asterisk is on |
 | `RUSTERISK_TIMEZONE` | Site time zone, such as `Australia/Brisbane`. Used for schedules, voicemail times and call records |
-| `AMI_BIND` | Address for AMI with host networking: the host's own address on the Docker bridge that the server is on. Only that bridge may connect. A public address is refused |
+| `AMI_BIND` | Address for AMI with host networking: the host's own address on the Docker bridge that the server is on. Only that bridge may connect. An address that is not on a Docker bridge is refused |
 | `WS_BIND` | Address for port 8088 with host networking. A public address is refused |
 | `WS_PERMIT` | Networks that may use port 8088, separated by commas. By default, only `127.0.0.1` with host networking, and otherwise the network that phones are on |
 
