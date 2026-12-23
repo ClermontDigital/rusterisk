@@ -39,7 +39,9 @@ pub struct Leg {
     round: Option<OfferId>,
     ours: Option<Ours>,
     theirs: Option<Theirs>,
-    /// The port where its sound really comes from. A router can change what the phone said.
+    /// The port where its first sound really came from. A router can change what the phone said.
+    /// It counts until the phone names another one, so that nobody else at its address can take
+    /// the sound away later.
     sound_from: Option<u16>,
     /// The same for its reports.
     reports_from: Option<u16>,
@@ -149,6 +151,7 @@ impl Leg {
         let port = self.theirs.as_ref().map(|theirs| theirs.port);
         if port.is_some_and(|port| port != theirs.port) {
             self.sound_from = None;
+            self.reports_from = None;
         }
         self.theirs = Some(theirs);
     }
@@ -193,7 +196,9 @@ impl Leg {
             return None;
         }
         let (header, sound) = Header::read(packet)?;
-        self.sound_from = Some(from.port());
+        if *self.sound_from.get_or_insert(from.port()) != from.port() {
+            return None;
+        }
         let codec = self.codec_of(header.number)?;
         let is_silent = self.theirs.as_ref().is_some_and(|it| !it.direction.sends);
         if is_silent || sound.is_empty() {
@@ -229,11 +234,10 @@ impl Leg {
     pub fn take_report(&mut self, now: Duration, from: SocketAddr, packet: &[u8]) {
         if self.is_from_phone(from, packet)
             && let Some(clock) = rtcp::read(packet)
+            && *self.reports_from.get_or_insert(from.port()) == from.port()
+            && let Some(clock) = clock
         {
-            self.reports_from = Some(from.port());
-            if let Some(clock) = clock {
-                self.incoming.take_clock(now, clock);
-            }
+            self.incoming.take_clock(now, clock);
         }
     }
 
