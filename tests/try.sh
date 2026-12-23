@@ -5,6 +5,8 @@
 #   tests/try.sh --network            also for a mobile phone in the same Wi-Fi
 #   tests/try.sh --network 10.0.0.5   the same, if the script picks the wrong address
 #
+# Use --network only in a network that you trust. Others in it may be able to listen to the calls.
+#
 # It runs until Ctrl+C, and then removes everything that it has started.
 set -euo pipefail
 
@@ -28,6 +30,21 @@ network_address() {
   fi
 }
 
+# Whether it is an address, and one that the internet does not reach.
+is_private() {
+  local a b c d rest part
+  IFS=. read -r a b c d rest <<<"$1"
+  [ -z "$rest" ] || return 1
+  for part in "$a" "$b" "$c" "$d"; do
+    [[ $part =~ ^(0|[1-9][0-9]{0,2})$ ]] && [ "$part" -le 255 ] || return 1
+  done
+  case "$a.$b" in
+    10.* | 192.168) return 0 ;;
+    172.*) [ "$b" -ge 16 ] && [ "$b" -le 31 ] ;;
+    *) return 1 ;;
+  esac
+}
+
 address=127.0.0.1
 case "${1:-}" in
   "") ;;
@@ -35,6 +52,9 @@ case "${1:-}" in
     address=${2:-$(network_address)}
     [ -n "$address" ] || stop "This computer's address in the network was not found. Name it:" \
       "  tests/try.sh --network 192.168.1.20"
+    # Where the internet could reach this computer, it could reach the engine as well.
+    is_private "$address" || stop "$address is not an address of a private network. Those begin with" \
+      "10., 172.16. to 172.31., or 192.168. This script works only there."
     ;;
   *) stop "Unknown option $1. There is only --network, for phones in the same network." ;;
 esac
@@ -106,6 +126,7 @@ for ports in "5060 10000" "5070 11000" "5080 12000" "5090 13000"; do
   read -r port sound <<<"$ports"
   sounds="$sound-$((sound + 39))"
   docker create --name "$name" --memory 512m --pids-limit 64 --cap-drop ALL \
+    --log-driver json-file --log-opt max-size=10m --log-opt max-file=2 \
     --security-opt no-new-privileges \
     --publish "$address:$port:$port/udp" --publish "$address:$sounds:$sounds/udp" \
     --env RUSTERISK_SITE_FILE=/site.json --env RUSTERISK_ADDRESS="$address" \
@@ -159,7 +180,8 @@ END
 if [ "$address" = 127.0.0.1 ]; then
   say "Only this computer can reach it. For a mobile phone in the same Wi-Fi: tests/try.sh --network"
 else
-  say "Everyone in this network can reach it, but needs a username and a password to call."
+  say "Everyone in this network can reach it. They need a username and a password to call, but may be" \
+    "able to listen to these test calls. Use this only in a network that you trust."
 fi
 say "" "The passwords are new each time. Press Ctrl+C to stop. What the engine says from now on:" ""
 
