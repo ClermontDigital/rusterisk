@@ -1,4 +1,4 @@
-//! The database. All SQL is in this file and in `migrations/`, and every value is a bound
+//! The database. All SQL is in this module and in `migrations/`, and every value is a bound
 //! parameter. Moving to another database should change nothing else.
 
 use std::{
@@ -28,7 +28,8 @@ use crate::{
 
 mod audit;
 
-pub use self::audit::{Caller, Who};
+use self::audit::{Action, Keep};
+pub use self::audit::{Caller, Refusal, Who};
 
 static MIGRATIONS: Migrator = sqlx::migrate!();
 
@@ -97,6 +98,7 @@ pub struct Stored {
 #[derive(Clone)]
 pub struct Db {
     pool: SqlitePool,
+    keep: Keep,
 }
 
 impl Db {
@@ -136,7 +138,10 @@ impl Db {
             .max_connections(1)
             .connect_with(options(path).foreign_keys(true))
             .await?;
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            keep: Keep::default(),
+        })
     }
 
     pub async fn close(&self) {
@@ -152,6 +157,7 @@ impl Db {
     /// Adds an extension with one desk phone.
     pub async fn create_extension(
         &self,
+        by: &Caller,
         number: &ExtensionNumber,
         name: &DisplayName,
         desk: NewDevice<'_>,
@@ -167,6 +173,9 @@ impl Db {
             .await
             .map_err(already_exists)?;
         add_device(&mut tx, &id, &desk, None).await?;
+        let (number, device) = (number.as_str(), Some(desk.username));
+        self.record(&mut tx, by, Action::CreateExtension, number, device)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -204,27 +213,45 @@ impl Db {
 
     pub async fn rename_extension(
         &self,
+        by: &Caller,
         number: &ExtensionNumber,
         name: &DisplayName,
     ) -> Result<(), DbError> {
+        let mut tx = self.begin().await?;
         let result = sqlx::query("UPDATE extensions SET name = ? WHERE number = ?")
             .bind(name.as_str())
             .bind(number.as_str())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
-        found(result.rows_affected())
+        found(result.rows_affected())?;
+        let action = Action::RenameExtension;
+        self.record(&mut tx, by, action, number.as_str(), None)
+            .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
-    pub async fn delete_extension(&self, number: &ExtensionNumber) -> Result<(), DbError> {
+    pub async fn delete_extension(
+        &self,
+        by: &Caller,
+        number: &ExtensionNumber,
+    ) -> Result<(), DbError> {
+        let mut tx = self.begin().await?;
         let result = sqlx::query("DELETE FROM extensions WHERE number = ?")
             .bind(number.as_str())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
-        found(result.rows_affected())
+        found(result.rows_affected())?;
+        let action = Action::DeleteExtension;
+        self.record(&mut tx, by, action, number.as_str(), None)
+            .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn add_desk_phone(
         &self,
+        by: &Caller,
         number: &ExtensionNumber,
         desk: NewDevice<'_>,
     ) -> Result<(), DbError> {
@@ -235,12 +262,16 @@ impl Db {
             .await?
             .ok_or(DbError::NotFound)?;
         add_device(&mut tx, row.try_get("id")?, &desk, None).await?;
+        let (number, device) = (number.as_str(), Some(desk.username));
+        self.record(&mut tx, by, Action::AddDeskPhone, number, device)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
 
     pub async fn create_pairing_code(
         &self,
+        by: &Caller,
         number: &ExtensionNumber,
         code: &SecretHash,
         expires_at: SystemTime,
@@ -260,6 +291,8 @@ impl Db {
         .execute(&mut *tx)
         .await?;
         found(result.rows_affected())?;
+        self.record(&mut tx, by, Action::OfferPairing, number.as_str(), None)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -267,6 +300,7 @@ impl Db {
     /// Uses up a pairing code and adds the phone that presented it, or does neither.
     pub async fn pair(
         &self,
+        by: &Caller,
         code: &SecretHash,
         mobile: NewMobile<'_>,
     ) -> Result<(ExtensionNumber, DisplayName), DbError> {
@@ -291,6 +325,9 @@ impl Db {
         let name = DisplayName::parse(extension.try_get("name")?)
             .map_err(|_| DbError::Corrupt("extension name"))?;
         add_device(&mut tx, id, &mobile.device, Some(&mobile)).await?;
+        let device = Some(mobile.device.username);
+        self.record(&mut tx, by, Action::Pair, number.as_str(), device)
+            .await?;
         tx.commit().await?;
         Ok((number, name))
     }
@@ -328,12 +365,29 @@ impl Db {
         found(result.rows_affected())
     }
 
-    pub async fn delete_device(&self, username: &DeviceUsername) -> Result<(), DbError> {
-        let result = sqlx::query("DELETE FROM devices WHERE username = ?")
+    pub async fn delete_device(
+        &self,
+        by: &Caller,
+        username: &DeviceUsername,
+    ) -> Result<(), DbError> {
+        let mut tx = self.begin().await?;
+        let row = sqlx::query(
+            "SELECT number FROM extensions \
+             WHERE id = (SELECT extension_id FROM devices WHERE username = ?)",
+        )
+        .bind(username.as_str())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(DbError::NotFound)?;
+        sqlx::query("DELETE FROM devices WHERE username = ?")
             .bind(username.as_str())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
-        found(result.rows_affected())
+        let (number, device) = (row.try_get("number")?, Some(username));
+        self.record(&mut tx, by, Action::DeleteDevice, number, device)
+            .await?;
+        tx.commit().await?;
+        Ok(())
     }
 }
 
@@ -519,33 +573,34 @@ mod tests {
         }
     }
 
-    async fn open() -> (TempDir, Db) {
+    pub(super) async fn open() -> (TempDir, Db) {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("test.db")).await.unwrap();
         (dir, db)
     }
 
-    async fn add(db: &Db, number: &str) -> Result<DeviceUsername, DbError> {
+    pub(super) async fn add(db: &Db, number: &str) -> Result<DeviceUsername, DbError> {
         let desk = Credentials::new();
         let number = ExtensionNumber::parse(number).unwrap();
         let name = DisplayName::parse("Reception").unwrap();
-        db.create_extension(&number, &name, desk.device()).await?;
+        db.create_extension(&Caller::admin(), &number, &name, desk.device()).await?;
         Ok(desk.username)
     }
 
-    async fn new_code(db: &Db, number: &str, life: Duration) -> SecretHash {
+    pub(super) async fn new_code(db: &Db, number: &str, life: Duration) -> SecretHash {
         let code = SecretHash::of(PairingCode::generate().expose());
         let number = ExtensionNumber::parse(number).unwrap();
-        db.create_pairing_code(&number, &code, SystemTime::now() + life)
+        db.create_pairing_code(&Caller::admin(), &number, &code, SystemTime::now() + life)
             .await
             .unwrap();
         code
     }
 
-    async fn pair(db: &Db, code: &SecretHash) -> Result<(DeviceUsername, SecretHash), DbError> {
+    pub(super) async fn pair(db: &Db, code: &SecretHash) -> Result<(DeviceUsername, SecretHash), DbError> {
         let phone = Credentials::new();
         let token_hash = SecretHash::of(DeviceToken::generate().expose());
         db.pair(
+            &Caller::admin(),
             code,
             NewMobile {
                 device: phone.device(),
@@ -665,7 +720,7 @@ mod tests {
         assert_eq!(before[0].devices.len(), 2);
         assert!(pair(&db, &unused).await.is_ok());
         // Foreign keys are back on: what belongs to the extension goes with it.
-        db.delete_extension(&ExtensionNumber::parse("101").unwrap())
+        db.delete_extension(&Caller::admin(), &ExtensionNumber::parse("101").unwrap())
             .await
             .unwrap();
         let row = sqlx::query("SELECT count(*) FROM devices");
@@ -701,7 +756,7 @@ mod tests {
         let used = new_code(&db, "101", MINUTE).await;
         let unused = new_code(&db, "101", MINUTE).await;
         let (_, token) = pair(&db, &used).await.unwrap();
-        db.delete_extension(&ExtensionNumber::parse("101").unwrap())
+        db.delete_extension(&Caller::admin(), &ExtensionNumber::parse("101").unwrap())
             .await
             .unwrap();
         assert!(db.device_with_token(&token).await.unwrap().is_none());
@@ -751,7 +806,7 @@ mod tests {
             pair(&db, &code).await,
             Err(DbError::TooManyDevices)
         ));
-        db.delete_device(&desk).await.unwrap();
+        db.delete_device(&Caller::admin(), &desk).await.unwrap();
         assert!(pair(&db, &code).await.is_ok());
     }
 
@@ -791,6 +846,17 @@ mod tests {
             let change = "UPDATE extensions SET number = ? WHERE number = '101'";
             assert_eq!(with_bad_row(change, value).await.extensions.len(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn a_phone_of_an_invalid_extension_can_still_be_removed() {
+        let (_dir, db) = open().await;
+        let desk = add(&db, "101").await.unwrap();
+        sqlx::query("UPDATE extensions SET number = 'x'")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        db.delete_device(&Caller::admin(), &desk).await.unwrap();
     }
 
     #[tokio::test]
@@ -839,7 +905,7 @@ mod tests {
             let row = row.fetch_one(&db.pool).await.unwrap();
             ids.push(row.get::<String, _>("id"));
             let number = ExtensionNumber::parse("101").unwrap();
-            db.delete_extension(&number).await.unwrap();
+            db.delete_extension(&Caller::admin(), &number).await.unwrap();
         }
         assert_ne!(ids[0], ids[1]);
     }
@@ -847,27 +913,28 @@ mod tests {
     #[tokio::test]
     async fn renaming_and_adding_a_phone() {
         let (_dir, db) = open().await;
+        let by = Caller::admin();
         let number = ExtensionNumber::parse("101").unwrap();
         let name = DisplayName::parse("Workshop").unwrap();
         let desk = Credentials::new();
         for result in [
-            db.rename_extension(&number, &name).await,
-            db.add_desk_phone(&number, desk.device()).await,
+            db.rename_extension(&by, &number, &name).await,
+            db.add_desk_phone(&by, &number, desk.device()).await,
         ] {
             assert!(matches!(result, Err(DbError::NotFound)));
         }
         add(&db, "101").await.unwrap();
-        db.rename_extension(&number, &name).await.unwrap();
-        db.add_desk_phone(&number, desk.device()).await.unwrap();
+        db.rename_extension(&by, &number, &name).await.unwrap();
+        db.add_desk_phone(&by, &number, desk.device()).await.unwrap();
         let extension = db.extensions().await.unwrap().extensions.remove(0);
         assert_eq!(extension.name, name);
         assert_eq!(extension.devices.len(), 2);
         for _ in 2..MAX_DEVICES_PER_EXTENSION {
             let desk = Credentials::new();
-            db.add_desk_phone(&number, desk.device()).await.unwrap();
+            db.add_desk_phone(&by, &number, desk.device()).await.unwrap();
         }
         let one_more = Credentials::new();
-        let result = db.add_desk_phone(&number, one_more.device()).await;
+        let result = db.add_desk_phone(&by, &number, one_more.device()).await;
         assert!(matches!(result, Err(DbError::TooManyDevices)));
     }
 }

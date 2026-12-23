@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{AppState, Body, NewCredentials, Outcome, error::ApiError, to_the_end};
 use crate::{
     ami::Status,
-    db::{DbError, Device, Extension},
+    db::{Caller, DbError, Device, Extension},
     time::rfc3339,
     types::{
         DeviceName, DeviceUsername, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
@@ -124,6 +124,7 @@ impl From<NewCredentials> for DeskCredentials {
 
 pub async fn create(
     State(state): State<AppState>,
+    caller: Caller,
     Body(body): Body<CreateExtension>,
 ) -> Result<(StatusCode, Json<CreatedExtension>), ApiError> {
     let number = ExtensionNumber::parse_new(&body.number)?;
@@ -132,7 +133,7 @@ pub async fn create(
     to_the_end(async move {
         state
             .db
-            .create_extension(&number, &name, (&desk).into())
+            .create_extension(&caller, &number, &name, (&desk).into())
             .await
             .map_err(|error| match error {
                 DbError::AlreadyExists => ApiError::EXTENSION_EXISTS,
@@ -157,11 +158,12 @@ fn existing_number(number: &str) -> Result<ExtensionNumber, ApiError> {
 
 pub async fn delete(
     State(state): State<AppState>,
+    caller: Caller,
     Path(number): Path<String>,
 ) -> Result<Json<Outcome>, ApiError> {
     let number = existing_number(&number)?;
     to_the_end(async move {
-        state.db.delete_extension(&number).await?;
+        state.db.delete_extension(&caller, &number).await?;
         Ok(state.tell_asterisk().await)
     })
     .await
@@ -174,13 +176,14 @@ pub struct RenameExtension {
 
 pub async fn rename(
     State(state): State<AppState>,
+    caller: Caller,
     Path(number): Path<String>,
     Body(body): Body<RenameExtension>,
 ) -> Result<Json<Outcome>, ApiError> {
     let number = existing_number(&number)?;
     let name = DisplayName::parse(&body.name)?;
     to_the_end(async move {
-        state.db.rename_extension(&number, &name).await?;
+        state.db.rename_extension(&caller, &number, &name).await?;
         Ok(state.tell_asterisk().await)
     })
     .await
@@ -194,12 +197,16 @@ pub struct AddedDeskPhone {
 
 pub async fn add_desk_phone(
     State(state): State<AppState>,
+    caller: Caller,
     Path(number): Path<String>,
 ) -> Result<(StatusCode, Json<AddedDeskPhone>), ApiError> {
     let number = existing_number(&number)?;
     let desk = NewCredentials::generate();
     to_the_end(async move {
-        state.db.add_desk_phone(&number, (&desk).into()).await?;
+        state
+            .db
+            .add_desk_phone(&caller, &number, (&desk).into())
+            .await?;
         let applied = state.applier.apply().await;
         let device = desk.into();
         Ok((
@@ -218,6 +225,7 @@ pub struct NewPairingCode {
 
 pub async fn start_pairing(
     State(state): State<AppState>,
+    caller: Caller,
     Path(number): Path<String>,
 ) -> Result<(StatusCode, Json<NewPairingCode>), ApiError> {
     let number = existing_number(&number)?;
@@ -228,7 +236,7 @@ pub async fn start_pairing(
     let expires_at = SystemTime::now() + state.pairing_code_life;
     state
         .db
-        .create_pairing_code(&number, &SecretHash::of(code.expose()), expires_at)
+        .create_pairing_code(&caller, &number, &SecretHash::of(code.expose()), expires_at)
         .await?;
     let created = NewPairingCode {
         code: code.expose().to_owned(),
@@ -239,11 +247,12 @@ pub async fn start_pairing(
 
 pub async fn revoke_device(
     State(state): State<AppState>,
+    caller: Caller,
     Path(username): Path<String>,
 ) -> Result<Json<Outcome>, ApiError> {
     let username = DeviceUsername::parse(&username).map_err(|_| ApiError::NOT_FOUND)?;
     to_the_end(async move {
-        state.db.delete_device(&username).await?;
+        state.db.delete_device(&caller, &username).await?;
         Ok(state.tell_asterisk().await)
     })
     .await

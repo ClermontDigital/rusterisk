@@ -38,3 +38,19 @@ CREATE TABLE pairing_codes (
 ) STRICT;
 
 CREATE INDEX pairing_codes_by_extension ON pairing_codes (extension_id);
+
+-- Who changed what, and what was refused. The oldest entries are deleted when there are many.
+-- Nothing here refers to another table, because the record outlives what it describes.
+CREATE TABLE audit (
+    id        INTEGER NOT NULL PRIMARY KEY,
+    at        INTEGER NOT NULL,
+    refused   INTEGER NOT NULL CHECK (refused IN (0, 1)),
+    action    TEXT    NOT NULL,
+    -- 'admin', the username of a device, 'pairing-code' or 'unknown'.
+    who       TEXT    NOT NULL,
+    address   TEXT    NOT NULL,
+    extension TEXT,
+    device    TEXT
+) STRICT;
+
+CREATE INDEX audit_by_refused ON audit (refused, id);

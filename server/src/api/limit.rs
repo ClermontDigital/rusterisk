@@ -1,9 +1,11 @@
 use std::{
     collections::HashMap,
-    net::{IpAddr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
+
+use crate::db::Refusal;
 
 const WINDOW: Duration = Duration::from_secs(60);
 
@@ -73,6 +75,44 @@ impl RateLimit {
     }
 }
 
+/// Decides which refusals go into the audit record. Each one is a write to the disk, so a flood of
+/// them must not cause a flood of those.
+#[derive(Debug)]
+pub struct RefusalLimit {
+    admin_sign_in: RateLimit,
+    device_sign_in: RateLimit,
+    pair: RateLimit,
+    together: RateLimit,
+}
+
+impl RefusalLimit {
+    pub fn new(per_minute: u32) -> Self {
+        Self {
+            admin_sign_in: RateLimit::new(1),
+            device_sign_in: RateLimit::new(1),
+            pair: RateLimit::new(1),
+            together: RateLimit::new(per_minute),
+        }
+    }
+
+    /// Says yes once a minute for the same refusal of the same address, until there are too many
+    /// in all.
+    pub fn is_worth_recording(&self, refusal: Refusal, address: IpAddr, now: Instant) -> bool {
+        const EVERYONE: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+        let same = match refusal {
+            Refusal::AdminSignIn => &self.admin_sign_in,
+            Refusal::DeviceSignIn => &self.device_sign_in,
+            Refusal::Pair => &self.pair,
+        };
+        let yes = same.check(address, now).is_ok() && self.together.check(EVERYONE, now).is_ok();
+        if yes {
+            same.count_failure(address, now);
+            self.together.count_failure(EVERYONE, now);
+        }
+        yes
+    }
+}
+
 /// One IPv6 customer usually has 2^64 addresses, so they count as one.
 fn network(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
@@ -130,6 +170,21 @@ mod tests {
         fail(&limit, "2001:db8:0:1::1", now);
         assert!(limit.check(ip("2001:db8:0:1:ffff::2"), now).is_err());
         assert!(limit.check(ip("2001:db8:0:2::1"), now).is_ok());
+    }
+
+    #[test]
+    fn a_flood_of_refusals_is_recorded_as_a_few() {
+        let limit = RefusalLimit::new(3);
+        let now = Instant::now();
+        let record = |refusal, address, now| limit.is_worth_recording(refusal, ip(address), now);
+        assert!(record(Refusal::Pair, "192.0.2.1", now));
+        assert!(!record(Refusal::Pair, "192.0.2.1", now));
+        // Something else from the same address is news.
+        assert!(record(Refusal::AdminSignIn, "192.0.2.1", now));
+        assert!(record(Refusal::Pair, "192.0.2.2", now));
+        // That was enough for all addresses together.
+        assert!(!record(Refusal::Pair, "192.0.2.3", now));
+        assert!(record(Refusal::Pair, "192.0.2.1", now + WINDOW));
     }
 
     #[test]

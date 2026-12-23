@@ -8,7 +8,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     ami::{AmiClient, Control, UnsafeHeader},
-    api::{self, Service, limit::RateLimit},
+    api::{self, Service, limit::{RateLimit, RefusalLimit}},
     apply::{Applier, ApplyError},
     config::Config,
     db::{Db, DbError},
@@ -17,6 +17,9 @@ use crate::{
     http,
     types::SecretHash,
 };
+
+/// Each is a write to the disk.
+const REFUSALS_RECORDED_PER_MINUTE: u32 = 60;
 
 #[derive(Debug, Error)]
 pub enum StartError {
@@ -91,6 +94,7 @@ impl Server {
             ws_url: config.ws_url.clone(),
             pairing_code_life: config.timing.pairing_code_life,
             pair_limit: RateLimit::new(config.pair_attempts_per_minute),
+            refusal_limit: RefusalLimit::new(REFUSALS_RECORDED_PER_MINUTE),
             trusted_proxies: config.trusted_proxies.clone(),
             requests: Semaphore::new(config.limits.requests),
             pairings: Semaphore::new(config.limits.pairings),
@@ -129,6 +133,8 @@ impl Server {
     /// service is then no use any more, even though it may still answer.
     pub async fn failed(&mut self) -> &'static str {
         let (part, ended) = tokio::select! {
+            // In this order, because the last ends by itself when the one before it is gone.
+            biased;
             ended = &mut self.http => ("http", ended),
             ended = &mut self.apply => ("apply", ended),
             ended = &mut self.ami => ("ami", ended),

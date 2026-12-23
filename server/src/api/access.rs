@@ -19,7 +19,7 @@ use tracing::{error, info};
 
 use super::{AppState, error::ApiError};
 use crate::{
-    db::{Caller, Who},
+    db::{Caller, Refusal, Who},
     types::{DeviceUsername, SecretHash},
 };
 
@@ -138,6 +138,7 @@ async fn admit<'a>(
         Some(Access::Admin) => {
             let presented = bearer(request.headers()).ok_or(ApiError::UNAUTHORIZED)?;
             if !presented.matches(&state.admin_token) {
+                state.record_refusal(Refusal::AdminSignIn, address);
                 return Err(ApiError::UNAUTHORIZED);
             }
             (Who::Admin, &state.requests)
@@ -146,7 +147,10 @@ async fn admit<'a>(
             let presented = bearer(request.headers()).ok_or(ApiError::UNAUTHORIZED)?;
             // The database compares hashes, so timing says nothing useful about a token.
             let device = state.db.device_with_token(&presented).await?;
-            let device = device.ok_or(ApiError::UNAUTHORIZED)?;
+            let Some(device) = device else {
+                state.record_refusal(Refusal::DeviceSignIn, address);
+                return Err(ApiError::UNAUTHORIZED);
+            };
             (Who::Device(device), &state.requests)
         }
     };

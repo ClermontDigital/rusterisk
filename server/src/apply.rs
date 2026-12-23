@@ -298,7 +298,7 @@ mod tests {
     use super::*;
     use crate::{
         ami::BoxFuture,
-        db::NewDevice,
+        db::{Caller, NewDevice},
         types::{DeviceUsername, DisplayName, ExtensionNumber, SipDigest, SipPassword},
     };
 
@@ -385,6 +385,7 @@ mod tests {
             let digest = SipDigest::new(&username, &SipPassword::generate());
             self.db
                 .create_extension(
+                    &Caller::admin(),
                     &ExtensionNumber::parse(number).unwrap(),
                     &DisplayName::parse("Reception").unwrap(),
                     NewDevice {

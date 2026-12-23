@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{AppState, Body, NewCredentials, Outcome, access::SignedIn, error::ApiError, to_the_end};
 use crate::{
-    db::{Caller, DbError, NewMobile},
+    db::{Caller, DbError, NewMobile, Refusal},
     types::{DeviceName, DeviceToken, Platform, PushTarget, REALM, SecretHash},
 };
 
@@ -56,11 +56,13 @@ pub async fn pair(
         let (extension, name) =
             state
                 .db
-                .pair(&code, mobile)
+                .pair(&caller, &code, mobile)
                 .await
                 .map_err(|error| match error {
                     DbError::NotFound => {
-                        state.pair_limit.count_failure(caller.address, Instant::now());
+                        let address = caller.address;
+                        state.pair_limit.count_failure(address, Instant::now());
+                        state.record_refusal(Refusal::Pair, address);
                         ApiError::INVALID_CODE
                     }
                     other => other.into(),
@@ -102,10 +104,11 @@ pub async fn set_push_target(
 
 pub async fn sign_out(
     State(state): State<AppState>,
+    caller: Caller,
     SignedIn(device): SignedIn,
 ) -> Result<Json<Outcome>, ApiError> {
     to_the_end(async move {
-        state.db.delete_device(&device).await?;
+        state.db.delete_device(&caller, &device).await?;
         Ok(state.tell_asterisk().await)
     })
     .await
