@@ -80,6 +80,18 @@ impl Running {
         Self { child, log, said }
     }
 
+    /// What it uses, and what of that is not just the program file.
+    pub fn memory(&self) -> Vec<String> {
+        let status = fs::read_to_string(format!("/proc/{}/status", self.child.id()));
+        let status = status.unwrap_or_default();
+        let lines = status
+            .lines()
+            .filter(|line| line.starts_with("VmRSS") || line.starts_with("RssAnon"));
+        lines
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect()
+    }
+
     /// Whether it ended well, and all it said.
     pub fn stop(mut self, signal: Signal) -> (bool, String) {
         let pid = Pid::from_child(&self.child);
