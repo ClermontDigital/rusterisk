@@ -2,27 +2,33 @@
 //! parameter. Moving to another database should change nothing else.
 
 use std::{
-    fs::OpenOptions,
+    fs::{OpenOptions, Permissions},
     io,
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use sqlx::{
-    ConnectOptions, Row, SqlitePool,
+    ConnectOptions, Connection, Row, SqliteConnection, SqlitePool,
+    migrate::Migrator,
     sqlite::{
         SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
     },
 };
 use thiserror::Error;
 
-use crate::types::{
-    DeviceKind, DeviceName, DeviceUsername, DisplayName, ExtensionNumber, Platform, PushTarget,
-    SecretHash, SipDigest,
+use crate::{
+    random,
+    types::{
+        DeviceKind, DeviceName, DeviceUsername, DisplayName, ExtensionNumber, Platform, PushTarget,
+        SecretHash, SipDigest,
+    },
 };
 
-/// All of an extension's devices share one line in a file that Asterisk reads with a fixed buffer.
+static MIGRATIONS: Migrator = sqlx::migrate!();
+
+/// Keeps the lines in Asterisk's files short, and one extension from ringing without end.
 pub const MAX_DEVICES_PER_EXTENSION: i64 = 10;
 
 #[derive(Debug, Error)]
@@ -37,9 +43,11 @@ pub enum DbError {
     Create(#[from] io::Error),
     #[error("cannot prepare the database: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    #[error("the table {0} refers to rows that do not exist. Restore the database from a backup")]
+    BrokenReferences(String),
     #[error("database: {0}")]
     Sql(#[from] sqlx::Error),
-    /// Someone changed the database by hand. Better to stop than to pass the value on.
+    /// Someone changed the database by hand, or an update changed a rule.
     #[error("the database holds an invalid {0}")]
     Corrupt(&'static str),
 }
@@ -70,6 +78,16 @@ pub struct Device {
     pub name: Option<DeviceName>,
     pub platform: Option<Platform>,
     pub digest: SipDigest,
+    pub created_at: SystemTime,
+}
+
+/// What is stored, as far as it is valid. One bad row must not keep the rest from Asterisk: the
+/// next change may be the removal of a stolen phone.
+#[derive(Debug, Default)]
+pub struct Stored {
+    pub extensions: Vec<Extension>,
+    /// What was left out or replaced, for the log.
+    pub problems: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -78,29 +96,42 @@ pub struct Db {
 }
 
 impl Db {
+    /// Whether the file is a database that has our tables. Changes nothing.
+    pub async fn exists(path: &Path) -> Result<bool, DbError> {
+        // Opening an empty file works, and finds no tables.
+        if !path.try_exists()? {
+            return Ok(false);
+        }
+        let mut connection = options(path).create_if_missing(false).connect().await?;
+        let tables = sqlx::query("SELECT 1 FROM sqlite_schema WHERE name = 'extensions'")
+            .fetch_optional(&mut connection)
+            .await?;
+        connection.close().await?;
+        Ok(tables.is_some())
+    }
+
     /// Opens the database, creates it if needed, and brings its tables up to date.
     pub async fn open(path: &Path) -> Result<Self, DbError> {
-        // SQLite would create the file readable by everyone. Its side files copy this mode.
-        OpenOptions::new()
+        Self::open_with(path, &MIGRATIONS).await
+    }
+
+    async fn open_with(path: &Path, migrations: &Migrator) -> Result<Self, DbError> {
+        // SQLite would create the file readable by everyone, and a restored copy can have any
+        // mode. The journal beside it gets the same one.
+        let file = OpenOptions::new()
             .create(true)
             .append(true)
             .mode(0o600)
             .open(path)?;
-        let options = SqliteConnectOptions::new()
-            .filename(path)
-            .journal_mode(SqliteJournalMode::Wal)
-            // Passwords are shown once, so an answered request must survive a power cut.
-            .synchronous(SqliteSynchronous::Full)
-            .foreign_keys(true)
-            .busy_timeout(Duration::from_secs(5))
-            // The container has nowhere to write temporary files.
-            .pragma("temp_store", "memory")
-            .disable_statement_logging();
+        file.set_permissions(Permissions::from_mode(0o600))?;
+        drop(file);
+        migrate(path, migrations).await?;
         let pool = SqlitePoolOptions::new()
-            .max_connections(4)
-            .connect_with(options)
+            // Changes take milliseconds, so nothing gains from more, and none has to wait for a
+            // lock that another one holds.
+            .max_connections(1)
+            .connect_with(options(path).foreign_keys(true))
             .await?;
-        sqlx::migrate!().run(&pool).await?;
         Ok(Self { pool })
     }
 
@@ -115,59 +146,63 @@ impl Db {
         name: &DisplayName,
         desk: NewDevice<'_>,
     ) -> Result<(), DbError> {
-        let now = unix_seconds(SystemTime::now());
+        let id = format!("e{}", random::hex::<8>());
         let mut tx = self.pool.begin().await?;
-        sqlx::query("INSERT INTO extensions (number, name, created_at) VALUES (?, ?, ?)")
+        sqlx::query("INSERT INTO extensions (id, number, name, created_at) VALUES (?, ?, ?, ?)")
+            .bind(&id)
             .bind(number.as_str())
             .bind(name.as_str())
-            .bind(now)
+            .bind(unix_seconds(SystemTime::now()))
             .execute(&mut *tx)
             .await
             .map_err(already_exists)?;
-        sqlx::query(
-            "INSERT INTO devices (username, extension, kind, digest, created_at) \
-             VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(desk.username.as_str())
-        .bind(number.as_str())
-        .bind(DeviceKind::Desk.as_str())
-        .bind(desk.digest.expose())
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
+        add_device(&mut tx, &id, &desk, None).await?;
         tx.commit().await?;
         Ok(())
     }
 
     /// Every extension in order of number, each with its desk phones first.
-    pub async fn extensions(&self) -> Result<Vec<Extension>, DbError> {
+    pub async fn extensions(&self) -> Result<Stored, DbError> {
         // One statement, so the answer is one moment in time.
         let rows = sqlx::query(
-            "SELECT e.number, e.name AS display_name, \
-                    d.username, d.kind, d.name AS device_name, d.platform, d.digest \
-             FROM extensions e LEFT JOIN devices d ON d.extension = e.number \
+            "SELECT e.id, e.number, e.name AS display_name, \
+                    d.username, d.kind, d.name AS device_name, d.platform, d.digest, d.created_at \
+             FROM extensions e LEFT JOIN devices d ON d.extension_id = e.id \
              ORDER BY length(e.number), e.number, d.kind, d.created_at, d.username",
         )
         .fetch_all(&self.pool)
         .await?;
 
-        let mut extensions: Vec<Extension> = Vec::new();
-        for row in rows {
-            let number = ExtensionNumber::parse(row.try_get("number")?)
-                .map_err(|_| DbError::Corrupt("extension number"))?;
-            if extensions.last().is_none_or(|last| last.number != number) {
-                extensions.push(Extension {
-                    number,
-                    name: DisplayName::parse(row.try_get("display_name")?)
-                        .map_err(|_| DbError::Corrupt("extension name"))?,
-                    devices: Vec::new(),
-                });
+        let mut stored = Stored::default();
+        let mut current: Option<(String, Option<Extension>)> = None;
+        for row in &rows {
+            let id: &str = row.try_get("id")?;
+            if current.as_ref().is_none_or(|(last, _)| last != id) {
+                stored.extensions.extend(current.take().and_then(|(_, e)| e));
+                let extension = extension_from(row, id, &mut stored.problems)?;
+                current = Some((id.to_owned(), extension));
             }
-            if let (Some(device), Some(extension)) = (device_from(&row)?, extensions.last_mut()) {
-                extension.devices.push(device);
+            if let Some((_, Some(extension))) = &mut current {
+                extension
+                    .devices
+                    .extend(device_from(row, &mut stored.problems)?);
             }
         }
-        Ok(extensions)
+        stored.extensions.extend(current.and_then(|(_, e)| e));
+        Ok(stored)
+    }
+
+    pub async fn rename_extension(
+        &self,
+        number: &ExtensionNumber,
+        name: &DisplayName,
+    ) -> Result<(), DbError> {
+        let result = sqlx::query("UPDATE extensions SET name = ? WHERE number = ?")
+            .bind(name.as_str())
+            .bind(number.as_str())
+            .execute(&self.pool)
+            .await?;
+        found(result.rows_affected())
     }
 
     pub async fn delete_extension(&self, number: &ExtensionNumber) -> Result<(), DbError> {
@@ -178,26 +213,45 @@ impl Db {
         found(result.rows_affected())
     }
 
+    pub async fn add_desk_phone(
+        &self,
+        number: &ExtensionNumber,
+        desk: NewDevice<'_>,
+    ) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query("SELECT id FROM extensions WHERE number = ?")
+            .bind(number.as_str())
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(DbError::NotFound)?;
+        add_device(&mut tx, row.try_get("id")?, &desk, None).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn create_pairing_code(
         &self,
         number: &ExtensionNumber,
         code: &SecretHash,
         expires_at: SystemTime,
     ) -> Result<(), DbError> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM pairing_codes WHERE expires_at <= ?")
             .bind(unix_seconds(SystemTime::now()))
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         let result = sqlx::query(
-            "INSERT INTO pairing_codes (code_hash, extension, expires_at) \
-             SELECT ?, number, ? FROM extensions WHERE number = ?",
+            "INSERT INTO pairing_codes (code_hash, extension_id, expires_at) \
+             SELECT ?, id, ? FROM extensions WHERE number = ?",
         )
         .bind(code.to_hex())
         .bind(unix_seconds(expires_at))
         .bind(number.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        found(result.rows_affected())
+        found(result.rows_affected())?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Uses up a pairing code and adds the phone that presented it, or does neither.
@@ -206,48 +260,27 @@ impl Db {
         code: &SecretHash,
         mobile: NewMobile<'_>,
     ) -> Result<(ExtensionNumber, DisplayName), DbError> {
-        let now = unix_seconds(SystemTime::now());
         let mut tx = self.pool.begin().await?;
         // Finding the code and using it up is one statement, so only one request can have it.
         let row = sqlx::query(
-            "DELETE FROM pairing_codes WHERE code_hash = ? AND expires_at > ? RETURNING extension",
+            "DELETE FROM pairing_codes WHERE code_hash = ? AND expires_at > ? \
+             RETURNING extension_id",
         )
         .bind(code.to_hex())
-        .bind(now)
+        .bind(unix_seconds(SystemTime::now()))
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(DbError::NotFound)?;
-        let number = ExtensionNumber::parse(row.try_get("extension")?)
+        let id: &str = row.try_get("extension_id")?;
+        let extension = sqlx::query("SELECT number, name FROM extensions WHERE id = ?")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let number = ExtensionNumber::parse(extension.try_get("number")?)
             .map_err(|_| DbError::Corrupt("extension number"))?;
-
-        let row = sqlx::query(
-            "SELECT name, (SELECT count(*) FROM devices WHERE extension = number) AS devices \
-             FROM extensions WHERE number = ?",
-        )
-        .bind(number.as_str())
-        .fetch_one(&mut *tx)
-        .await?;
-        if row.try_get::<i64, _>("devices")? >= MAX_DEVICES_PER_EXTENSION {
-            return Err(DbError::TooManyDevices);
-        }
-        let name = DisplayName::parse(row.try_get("name")?)
+        let name = DisplayName::parse(extension.try_get("name")?)
             .map_err(|_| DbError::Corrupt("extension name"))?;
-
-        sqlx::query(
-            "INSERT INTO devices \
-             (username, extension, kind, name, platform, digest, token_hash, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(mobile.device.username.as_str())
-        .bind(number.as_str())
-        .bind(DeviceKind::Mobile.as_str())
-        .bind(mobile.name.as_str())
-        .bind(mobile.platform.as_str())
-        .bind(mobile.device.digest.expose())
-        .bind(mobile.token_hash.to_hex())
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
+        add_device(&mut tx, id, &mobile.device, Some(&mobile)).await?;
         tx.commit().await?;
         Ok((number, name))
     }
@@ -294,27 +327,129 @@ impl Db {
     }
 }
 
-/// `None` when the row is an extension that has no devices.
-fn device_from(row: &SqliteRow) -> Result<Option<Device>, DbError> {
-    let Some(username) = row.try_get::<Option<&str>, _>("username")? else {
+fn options(path: &Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new()
+        .filename(path)
+        // Everything is in the one file between changes, so a copy of it is a backup.
+        .journal_mode(SqliteJournalMode::Truncate)
+        // Passwords are shown once, so an answered request must survive a power cut.
+        .synchronous(SqliteSynchronous::Full)
+        // For someone looking at the file with another program.
+        .busy_timeout(Duration::from_secs(5))
+        // The container has nowhere to write temporary files.
+        .pragma("temp_store", "memory")
+        .disable_statement_logging()
+}
+
+/// Rebuilding a table means deleting the old one. With foreign keys on, that would delete every
+/// row that refers to it, and they cannot be turned off once a migration has begun.
+async fn migrate(path: &Path, migrations: &Migrator) -> Result<(), DbError> {
+    let mut connection = options(path).foreign_keys(false).connect().await?;
+    migrations.run(&mut connection).await?;
+    let broken = sqlx::query("PRAGMA foreign_key_check")
+        .fetch_optional(&mut connection)
+        .await?;
+    if let Some(row) = broken {
+        return Err(DbError::BrokenReferences(row.try_get("table")?));
+    }
+    connection.close().await?;
+    Ok(())
+}
+
+/// Adds a desk phone, or a mobile phone when its details are given.
+async fn add_device(
+    connection: &mut SqliteConnection,
+    extension_id: &str,
+    device: &NewDevice<'_>,
+    mobile: Option<&NewMobile<'_>>,
+) -> Result<(), DbError> {
+    let row = sqlx::query("SELECT count(*) AS devices FROM devices WHERE extension_id = ?")
+        .bind(extension_id)
+        .fetch_one(&mut *connection)
+        .await?;
+    if row.try_get::<i64, _>("devices")? >= MAX_DEVICES_PER_EXTENSION {
+        return Err(DbError::TooManyDevices);
+    }
+    let kind = if mobile.is_some() {
+        DeviceKind::Mobile
+    } else {
+        DeviceKind::Desk
+    };
+    sqlx::query(
+        "INSERT INTO devices \
+         (username, extension_id, kind, name, platform, digest, token_hash, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(device.username.as_str())
+    .bind(extension_id)
+    .bind(kind.as_str())
+    .bind(mobile.map(|m| m.name.as_str()))
+    .bind(mobile.map(|m| m.platform.as_str()))
+    .bind(device.digest.expose())
+    .bind(mobile.map(|m| m.token_hash.to_hex()))
+    .bind(unix_seconds(SystemTime::now()))
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
+/// `None` when Asterisk cannot be given this extension.
+fn extension_from(
+    row: &SqliteRow,
+    id: &str,
+    problems: &mut Vec<String>,
+) -> Result<Option<Extension>, DbError> {
+    let Ok(number) = ExtensionNumber::parse(row.try_get("number")?) else {
+        problems.push(format!("left out extension {id:?}: invalid number"));
         return Ok(None);
     };
+    let name = match DisplayName::parse(row.try_get("display_name")?) {
+        Ok(name) => name,
+        // Better that callers see a number than that nobody can call.
+        Err(_) => {
+            problems.push(format!("extension {id:?} shows its number: invalid name"));
+            DisplayName::from(&number)
+        }
+    };
+    Ok(Some(Extension {
+        number,
+        name,
+        devices: Vec::new(),
+    }))
+}
+
+/// `None` when Asterisk cannot be given this device, or the row is an extension without devices.
+fn device_from(row: &SqliteRow, problems: &mut Vec<String>) -> Result<Option<Device>, DbError> {
+    let Some(stored_username) = row.try_get::<Option<&str>, _>("username")? else {
+        return Ok(None);
+    };
+    let mut problem = |what| problems.push(format!("{what} of device {stored_username:?}"));
+    let Ok(username) = DeviceUsername::parse(stored_username) else {
+        problem("left out: invalid username");
+        return Ok(None);
+    };
+    let Ok(digest) = SipDigest::parse(row.try_get("digest")?) else {
+        problem("left out: invalid password digest");
+        return Ok(None);
+    };
+    let Some(kind) = DeviceKind::parse(row.try_get("kind")?) else {
+        problem("left out: invalid kind");
+        return Ok(None);
+    };
+    // Asterisk is not told these two.
+    let name = row.try_get::<Option<&str>, _>("device_name")?;
+    let name = name.and_then(|name| {
+        let parsed = DeviceName::parse(name);
+        parsed.inspect_err(|_| problem("not shown: invalid name")).ok()
+    });
+    let platform = row.try_get::<Option<&str>, _>("platform")?;
     Ok(Some(Device {
-        username: DeviceUsername::parse(username)
-            .map_err(|_| DbError::Corrupt("device username"))?,
-        kind: DeviceKind::parse(row.try_get("kind")?).ok_or(DbError::Corrupt("device kind"))?,
-        name: row
-            .try_get::<Option<&str>, _>("device_name")?
-            .map(DeviceName::parse)
-            .transpose()
-            .map_err(|_| DbError::Corrupt("device name"))?,
-        platform: row
-            .try_get::<Option<&str>, _>("platform")?
-            .map(Platform::parse)
-            .transpose()
-            .map_err(|_| DbError::Corrupt("platform"))?,
-        digest: SipDigest::parse(row.try_get("digest")?)
-            .map_err(|_| DbError::Corrupt("password digest"))?,
+        username,
+        kind,
+        name,
+        platform: platform.and_then(|platform| Platform::parse(platform).ok()),
+        digest,
+        created_at: from_unix_seconds(row.try_get("created_at")?),
     }))
 }
 
@@ -340,10 +475,12 @@ fn unix_seconds(time: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
+fn from_unix_seconds(seconds: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(u64::try_from(seconds).unwrap_or(0))
+}
+
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use tempfile::TempDir;
 
     use super::*;
@@ -414,31 +551,127 @@ mod tests {
     const MINUTE: Duration = Duration::from_secs(60);
 
     #[tokio::test]
-    async fn settings_are_on_and_files_are_private() {
+    async fn settings_are_on() {
+        let (_dir, db) = open().await;
+        for (pragma, expected) in [
+            ("foreign_keys", 1),
+            // FULL. Less than that can lose an answered request in a power cut.
+            ("synchronous", 2),
+            // MEMORY.
+            ("temp_store", 2),
+        ] {
+            let sql = format!("PRAGMA {pragma}");
+            let row = sqlx::query(&sql).fetch_one(&db.pool).await.unwrap();
+            assert_eq!(row.get::<i64, _>(0), expected, "{pragma}");
+        }
+        let row = sqlx::query("PRAGMA journal_mode");
+        let row = row.fetch_one(&db.pool).await.unwrap();
+        assert_eq!(row.get::<&str, _>(0), "truncate");
+    }
+
+    #[tokio::test]
+    async fn files_are_private_even_after_a_careless_restore() {
         let (dir, db) = open().await;
         add(&db, "101").await.unwrap();
-        let mut connections = Vec::new();
-        for _ in 0..4 {
-            connections.push(db.pool.acquire().await.unwrap());
-        }
-        for connection in &mut connections {
-            for (pragma, expected) in [("foreign_keys", "1"), ("journal_mode", "wal")] {
-                let sql = format!("SELECT CAST({pragma} AS TEXT) AS value FROM pragma_{pragma}");
-                let row = sqlx::query(&sql)
-                    .fetch_one(&mut **connection)
-                    .await
-                    .unwrap();
-                assert_eq!(row.get::<&str, _>("value"), expected, "{pragma}");
-            }
-        }
-        let mut files = 0;
+        db.close().await;
+        let path = dir.path().join("test.db");
+        std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+        let db = Db::open(&path).await.unwrap();
+        // The journal is there while a change is being made.
+        add(&db, "102").await.unwrap();
         for entry in std::fs::read_dir(dir.path()).unwrap() {
             let entry = entry.unwrap();
             let mode = entry.metadata().unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "{:?}", entry.file_name());
-            files += 1;
         }
-        assert_eq!(files, 3, "the database and its two side files");
+    }
+
+    #[tokio::test]
+    async fn a_copy_of_the_file_is_a_backup() {
+        let (dir, db) = open().await;
+        add(&db, "101").await.unwrap();
+        let copy = dir.path().join("copy.db");
+        std::fs::copy(dir.path().join("test.db"), &copy).unwrap();
+        let copy = Db::open(&copy).await.unwrap();
+        assert_eq!(
+            copy.extensions().await.unwrap().extensions,
+            db.extensions().await.unwrap().extensions
+        );
+    }
+
+    #[tokio::test]
+    async fn a_database_without_tables_does_not_exist_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        assert!(!Db::exists(&path).await.unwrap());
+        assert!(!path.exists(), "looking must not create it");
+        std::fs::write(&path, "").unwrap();
+        assert!(!Db::exists(&path).await.unwrap());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        Db::open(&path).await.unwrap().close().await;
+        assert!(Db::exists(&path).await.unwrap());
+        std::fs::write(&path, "this is something else entirely").unwrap();
+        assert!(Db::exists(&path).await.is_err());
+    }
+
+    /// The shipped migrations and one more, as a later release would have.
+    async fn with_migration(sql: &str) -> (TempDir, Migrator) {
+        let dir = tempfile::tempdir().unwrap();
+        for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/migrations")).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
+        }
+        std::fs::write(dir.path().join("9999_later.sql"), sql).unwrap();
+        let migrations = Migrator::new(dir.path()).await.unwrap();
+        (dir, migrations)
+    }
+
+    #[tokio::test]
+    async fn rebuilding_a_table_keeps_what_refers_to_it() {
+        let (dir, db) = open().await;
+        add(&db, "101").await.unwrap();
+        let used = new_code(&db, "101", MINUTE).await;
+        let unused = new_code(&db, "101", MINUTE).await;
+        pair(&db, &used).await.unwrap();
+        let before = db.extensions().await.unwrap().extensions;
+        db.close().await;
+
+        let (_files, migrations) = with_migration(
+            "CREATE TABLE new_extensions (
+                 id         TEXT    NOT NULL PRIMARY KEY,
+                 number     TEXT    NOT NULL UNIQUE,
+                 name       TEXT    NOT NULL,
+                 language   TEXT    NOT NULL,
+                 created_at INTEGER NOT NULL
+             ) STRICT;
+             INSERT INTO new_extensions SELECT id, number, name, 'en', created_at FROM extensions;
+             DROP TABLE extensions;
+             ALTER TABLE new_extensions RENAME TO extensions;",
+        )
+        .await;
+        let path = dir.path().join("test.db");
+        let db = Db::open_with(&path, &migrations).await.unwrap();
+        assert_eq!(db.extensions().await.unwrap().extensions, before);
+        assert_eq!(before[0].devices.len(), 2);
+        assert!(pair(&db, &unused).await.is_ok());
+        // Foreign keys are back on: what belongs to the extension goes with it.
+        db.delete_extension(&ExtensionNumber::parse("101").unwrap())
+            .await
+            .unwrap();
+        let row = sqlx::query("SELECT count(*) FROM devices");
+        let row = row.fetch_one(&db.pool).await.unwrap();
+        assert_eq!(row.get::<i64, _>(0), 0);
+    }
+
+    #[tokio::test]
+    async fn a_migration_that_breaks_references_stops_the_start() {
+        let (dir, db) = open().await;
+        add(&db, "101").await.unwrap();
+        db.close().await;
+        let (_files, migrations) = with_migration("DELETE FROM extensions;").await;
+        let error = Db::open_with(&dir.path().join("test.db"), &migrations).await;
+        let error = error.err().expect("devices without an extension");
+        assert!(matches!(&error, DbError::BrokenReferences(table) if table == "devices"));
     }
 
     #[tokio::test]
@@ -446,7 +679,7 @@ mod tests {
         let (_dir, db) = open().await;
         add(&db, "101").await.unwrap();
         assert!(matches!(add(&db, "101").await, Err(DbError::AlreadyExists)));
-        let extensions = db.extensions().await.unwrap();
+        let extensions = db.extensions().await.unwrap().extensions;
         assert_eq!(extensions.len(), 1);
         assert_eq!(extensions[0].devices.len(), 1);
     }
@@ -464,7 +697,7 @@ mod tests {
         assert!(db.device_with_token(&token).await.unwrap().is_none());
         add(&db, "101").await.unwrap();
         assert!(matches!(pair(&db, &unused).await, Err(DbError::NotFound)));
-        assert_eq!(db.extensions().await.unwrap()[0].devices.len(), 1);
+        assert_eq!(db.extensions().await.unwrap().extensions[0].devices.len(), 1);
     }
 
     #[tokio::test]
@@ -484,7 +717,7 @@ mod tests {
                 .iter()
                 .all(|r| matches!(r, Ok(_) | Err(DbError::NotFound)))
         );
-        assert_eq!(db.extensions().await.unwrap()[0].devices.len(), 2);
+        assert_eq!(db.extensions().await.unwrap().extensions[0].devices.len(), 2);
     }
 
     #[tokio::test]
@@ -518,35 +751,113 @@ mod tests {
         for number in ["1000", "20", "101"] {
             add(&db, number).await.unwrap();
         }
-        let extensions = db.extensions().await.unwrap();
+        let extensions = db.extensions().await.unwrap().extensions;
         let numbers: Vec<&str> = extensions.iter().map(|e| e.number.as_str()).collect();
         assert_eq!(numbers, ["20", "101", "1000"]);
     }
 
-    #[tokio::test]
-    async fn values_changed_by_hand_are_not_passed_on() {
-        for (change, value, what) in [
-            (
-                "UPDATE extensions SET name = ?",
-                "x\n[evil]",
-                "extension name",
-            ),
-            ("UPDATE devices SET username = ?", "", "device username"),
-            // Without these a device could be written that calls without a password.
-            ("UPDATE devices SET digest = ?", "", "password digest"),
-            ("UPDATE devices SET digest = ?", "x", "password digest"),
-        ] {
-            let (_dir, db) = open().await;
-            add(&db, "101").await.unwrap();
-            sqlx::query(change)
-                .bind(value)
-                .execute(&db.pool)
-                .await
-                .unwrap();
-            match db.extensions().await {
-                Err(DbError::Corrupt(found)) => assert_eq!(found, what),
-                other => panic!("{what}: {other:?}"),
-            }
+    /// 101 has the row that is changed, and 102 must not suffer for it.
+    async fn with_bad_row(change: &str, value: &str) -> Stored {
+        let (_dir, db) = open().await;
+        for number in ["101", "102"] {
+            add(&db, number).await.unwrap();
+            let code = new_code(&db, number, MINUTE).await;
+            pair(&db, &code).await.unwrap();
         }
+        let changed = sqlx::query(change).bind(value).execute(&db.pool);
+        assert!(changed.await.unwrap().rows_affected() > 0);
+        let stored = db.extensions().await.unwrap();
+        let other = stored.extensions.last().unwrap();
+        assert_eq!(other.number.as_str(), "102");
+        assert_eq!(other.devices.len(), 2);
+        assert!(!stored.problems.is_empty());
+        assert!(stored.problems.iter().all(|text| !text.contains('\n')));
+        stored
+    }
+
+    #[tokio::test]
+    async fn an_invalid_extension_is_left_out_and_the_rest_is_not() {
+        for value in ["x\n[evil]", "", "0101", "1"] {
+            let change = "UPDATE extensions SET number = ? WHERE number = '101'";
+            assert_eq!(with_bad_row(change, value).await.extensions.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_invalid_device_is_left_out_and_the_rest_is_not() {
+        let where_101 = "WHERE kind = 'desk' \
+             AND extension_id = (SELECT id FROM extensions WHERE number = '101')";
+        // Without the last two a device could be written that calls without a password.
+        for (column, value) in [("username", ""), ("username", "x\n[evil]"), ("digest", ""), ("digest", "x")] {
+            let change = format!("UPDATE devices SET {column} = ? {where_101}");
+            let stored = with_bad_row(&change, value).await;
+            let kinds: Vec<_> = stored.extensions[0].devices.iter().map(|d| d.kind).collect();
+            assert_eq!(kinds, [DeviceKind::Mobile], "{column} {value:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_invalid_name_does_not_take_the_phones_away() {
+        let change = "UPDATE extensions SET name = ? WHERE number = '101'";
+        let stored = with_bad_row(change, "x\n[evil]").await;
+        assert_eq!(stored.extensions[0].name.as_str(), "101");
+        assert_eq!(stored.extensions[0].devices.len(), 2);
+
+        let change = "UPDATE devices SET name = ? WHERE kind = 'mobile'";
+        let stored = with_bad_row(change, "x\n[evil]").await;
+        assert_eq!(stored.extensions[0].devices[1].name, None);
+    }
+
+    /// Numbers become emergency numbers over the years. Those who already have one keep it.
+    #[tokio::test]
+    async fn a_new_rule_for_new_numbers_leaves_existing_ones_alone() {
+        let (_dir, db) = open().await;
+        assert!(ExtensionNumber::parse_new("112").is_err());
+        add(&db, "112").await.unwrap();
+        let stored = db.extensions().await.unwrap();
+        assert_eq!(stored.extensions[0].number.as_str(), "112");
+        assert!(stored.problems.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_number_given_again_is_another_extension() {
+        let (_dir, db) = open().await;
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            add(&db, "101").await.unwrap();
+            let row = sqlx::query("SELECT id FROM extensions");
+            let row = row.fetch_one(&db.pool).await.unwrap();
+            ids.push(row.get::<String, _>("id"));
+            let number = ExtensionNumber::parse("101").unwrap();
+            db.delete_extension(&number).await.unwrap();
+        }
+        assert_ne!(ids[0], ids[1]);
+    }
+
+    #[tokio::test]
+    async fn renaming_and_adding_a_phone() {
+        let (_dir, db) = open().await;
+        let number = ExtensionNumber::parse("101").unwrap();
+        let name = DisplayName::parse("Workshop").unwrap();
+        let desk = Credentials::new();
+        for result in [
+            db.rename_extension(&number, &name).await,
+            db.add_desk_phone(&number, desk.device()).await,
+        ] {
+            assert!(matches!(result, Err(DbError::NotFound)));
+        }
+        add(&db, "101").await.unwrap();
+        db.rename_extension(&number, &name).await.unwrap();
+        db.add_desk_phone(&number, desk.device()).await.unwrap();
+        let extension = db.extensions().await.unwrap().extensions.remove(0);
+        assert_eq!(extension.name, name);
+        assert_eq!(extension.devices.len(), 2);
+        for _ in 2..MAX_DEVICES_PER_EXTENSION {
+            let desk = Credentials::new();
+            db.add_desk_phone(&number, desk.device()).await.unwrap();
+        }
+        let one_more = Credentials::new();
+        let result = db.add_desk_phone(&number, one_more.device()).await;
+        assert!(matches!(result, Err(DbError::TooManyDevices)));
     }
 }

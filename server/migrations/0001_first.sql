@@ -1,12 +1,18 @@
+-- Migrations run with foreign keys off and are checked afterwards, so a later one can rebuild a
+-- table without deleting what refers to it.
+
 CREATE TABLE extensions (
-    number     TEXT    NOT NULL PRIMARY KEY,
+    -- Random and never used again. A number can be given to someone else, and voicemail kept under
+    -- this ID stays with the person it was left for.
+    id         TEXT    NOT NULL PRIMARY KEY,
+    number     TEXT    NOT NULL UNIQUE,
     name       TEXT    NOT NULL,
     created_at INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE devices (
     username         TEXT    NOT NULL PRIMARY KEY,
-    extension        TEXT    NOT NULL REFERENCES extensions (number) ON DELETE CASCADE,
+    extension_id     TEXT    NOT NULL REFERENCES extensions (id) ON DELETE CASCADE,
     kind             TEXT    NOT NULL CHECK (kind IN ('desk', 'mobile')),
     name             TEXT,
     platform         TEXT    CHECK (platform IN ('ios', 'android')),
@@ -22,13 +28,13 @@ CREATE TABLE devices (
     CHECK ((push_token IS NULL) = (push_environment IS NULL))
 ) STRICT;
 
-CREATE INDEX devices_by_extension ON devices (extension);
+CREATE INDEX devices_by_extension ON devices (extension_id);
 
 -- A code is deleted when it is used.
 CREATE TABLE pairing_codes (
-    code_hash  TEXT    NOT NULL PRIMARY KEY,
-    extension  TEXT    NOT NULL REFERENCES extensions (number) ON DELETE CASCADE,
-    expires_at INTEGER NOT NULL
+    code_hash    TEXT    NOT NULL PRIMARY KEY,
+    extension_id TEXT    NOT NULL REFERENCES extensions (id) ON DELETE CASCADE,
+    expires_at   INTEGER NOT NULL
 ) STRICT;
 
-CREATE INDEX pairing_codes_by_extension ON pairing_codes (extension);
+CREATE INDEX pairing_codes_by_extension ON pairing_codes (extension_id);

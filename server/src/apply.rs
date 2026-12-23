@@ -12,7 +12,7 @@ use tokio::{
     task::{JoinHandle, spawn_blocking},
     time::{sleep, timeout},
 };
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::{
     ami::{Control, ControlError, Module, Status},
@@ -180,9 +180,12 @@ impl Worker {
     }
 
     async fn write(&mut self, target: u64) -> Result<(), ApplyError> {
-        let extensions = self.db.extensions().await?;
+        let stored = self.db.extensions().await?;
+        for problem in &stored.problems {
+            error!(problem, "the database holds something invalid");
+        }
         let files = self.files.clone();
-        spawn_blocking(move || files.write_extensions(&extensions))
+        spawn_blocking(move || files.write_extensions(&stored.extensions))
             .await
             .map_err(|_| ApplyError::Stopped)??;
         self.written = target;

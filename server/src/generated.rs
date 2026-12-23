@@ -175,6 +175,7 @@ mod tests {
             kind,
             name: (kind == DeviceKind::Mobile).then(|| DeviceName::parse("x;[y]").unwrap()),
             platform: (kind == DeviceKind::Mobile).then_some(Platform::Ios),
+            created_at: std::time::UNIX_EPOCH,
             digest: SipDigest::parse("0123456789abcdef0123456789abcdef").unwrap(),
         }
     }

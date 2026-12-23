@@ -71,23 +71,32 @@ const EMERGENCY_NUMBERS: [&str; 10] = [
 ];
 
 impl ExtensionNumber {
+    /// For a number that is already in use. It keeps working if it becomes an emergency number
+    /// somewhere: the dialplan sends those calls to emergency services first.
     pub fn parse(value: &str) -> Result<Self, Invalid> {
-        let shape = (2..=6).contains(&value.len())
+        let valid = (2..=6).contains(&value.len())
             && value.bytes().all(|b| b.is_ascii_digit())
             && !value.starts_with('0');
-        if !shape {
-            return Err(Invalid {
+        if valid {
+            Ok(Self(value.to_owned()))
+        } else {
+            Err(Invalid {
                 code: "invalid_number",
                 message: "An extension number is 2 to 6 digits and does not start with 0.",
-            });
+            })
         }
+    }
+
+    /// For a number that is about to be given to someone.
+    pub fn parse_new(value: &str) -> Result<Self, Invalid> {
+        let number = Self::parse(value)?;
         if EMERGENCY_NUMBERS.contains(&value) {
             return Err(Invalid {
                 code: "emergency_number",
                 message: "This is an emergency number and cannot be an extension.",
             });
         }
-        Ok(Self(value.to_owned()))
+        Ok(number)
     }
 }
 
@@ -119,6 +128,13 @@ impl DisplayName {
                           and does not start or end with a space.",
             })
         }
+    }
+}
+
+impl From<&ExtensionNumber> for DisplayName {
+    /// Digits are allowed in a name.
+    fn from(number: &ExtensionNumber) -> Self {
+        Self(number.to_string())
     }
 }
 
@@ -455,12 +471,12 @@ mod tests {
             .collect();
         assert!(numbers.contains(&"000") && numbers.contains(&"106"));
         for number in &numbers {
-            assert!(ExtensionNumber::parse(number).is_err(), "{number}");
+            assert!(ExtensionNumber::parse_new(number).is_err(), "{number}");
         }
         for number in EMERGENCY_NUMBERS {
             assert!(numbers.contains(&number), "{number}");
             assert_eq!(
-                ExtensionNumber::parse(number).unwrap_err().code,
+                ExtensionNumber::parse_new(number).unwrap_err().code,
                 "emergency_number"
             );
         }

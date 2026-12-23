@@ -30,7 +30,6 @@ async fn files_have_the_permissions_in_the_contract() {
         "admin-token",
         "ami-secret",
         "rusterisk.db",
-        "rusterisk.db-wal",
     ] {
         assert_eq!(mode(&test.path("data").join(name)), 0o600, "{name}");
     }

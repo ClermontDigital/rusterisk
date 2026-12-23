@@ -72,8 +72,8 @@ impl From<&Device> for DeviceView {
 }
 
 pub async fn list(State(state): State<AppState>) -> Result<Json<Vec<ExtensionView>>, ApiError> {
-    let extensions = state.db.extensions().await?;
-    Ok(Json(extensions.into_iter().map(Into::into).collect()))
+    let stored = state.db.extensions().await?;
+    Ok(Json(stored.extensions.into_iter().map(Into::into).collect()))
 }
 
 #[derive(Deserialize)]
@@ -101,7 +101,7 @@ pub async fn create(
     State(state): State<AppState>,
     Body(body): Body<CreateExtension>,
 ) -> Result<(StatusCode, Json<CreatedExtension>), ApiError> {
-    let number = ExtensionNumber::parse(&body.number)?;
+    let number = ExtensionNumber::parse_new(&body.number)?;
     let name = DisplayName::parse(&body.name)?;
     let desk = NewCredentials::generate();
     to_the_end(async move {
