@@ -1,0 +1,453 @@
+//! Whole calls in fake time. The names of the tests begin with the numbers that
+//! `tests/calltest` uses for the same thing with real phones.
+
+use std::time::Duration;
+
+use link::Entry;
+use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Weather};
+use types::Cause;
+
+use crate::common::{
+    SECOND, check_sound, close, connect, has_ended, in_all_weathers, is, open, open_with,
+};
+
+const NOW: Duration = Duration::ZERO;
+
+#[test]
+fn a1_phones_sign_in() {
+    in_all_weathers(|setup| {
+        let is_storm = setup.weather == Weather::Storm;
+        let mut office = setup.open();
+        for phone in 0..office.phones.len() {
+            office.do_with(phone, |phone, now| phone.register(now));
+        }
+        let has_result = |p: &Phone| p.registered_until.is_some() || p.refused_to_register.is_some();
+        office.wait("a result for both", office.patience(), |o| {
+            o.phones.iter().all(has_result)
+        });
+        let is_good = office.phones.iter().all(|p| p.registered_until.is_some());
+        assert!(is_good || is_storm);
+        for until in office.phones.iter().filter_map(|p| p.registered_until) {
+            assert!(until > office.now() + 30 * SECOND);
+        }
+        office.close();
+        is_good
+    });
+}
+
+#[test]
+fn a1_a_phone_keeps_signing_in() {
+    let mut office = open(Setup::default());
+    office.run(3 * 3600 * SECOND);
+    for phone in &office.phones {
+        assert!(phone.registered_until.unwrap() > office.now());
+        assert_eq!(phone.refused_to_register, None);
+    }
+    assert!(connect(&mut office, 0, "102", 1));
+    close(office);
+}
+
+#[test]
+fn a2_a_and_b_sound_both_ways() {
+    in_all_weathers(|setup| {
+        let weather = setup.weather;
+        let mut office = open(setup);
+        let patience = office.patience();
+        for (caller, number, callee) in [(0, "102", 1), (1, "101", 0)] {
+            if !connect(&mut office, caller, number, callee) {
+                close(office);
+                return false;
+            }
+            check_sound(&mut office, caller, callee, weather);
+            let shown = &office.call(callee).unwrap().shown;
+            let wanted = ["101", "102"][caller];
+            assert!(shown.contains(&format!("sip:{wanted}@")), "{shown}");
+            assert!(
+                shown.starts_with(&format!("\"Phone {wanted}\"")),
+                "{shown}"
+            );
+            office.hang_up(caller);
+            let are_free = office.wait("both to be free", patience, |o| {
+                has_ended(o, caller) && has_ended(o, callee)
+            });
+            if !are_free {
+                close(office);
+                return false;
+            }
+        }
+        close(office);
+        true
+    });
+}
+
+#[test]
+fn a2e_the_other_side_hears_who_hung_up() {
+    for who in [0, 1] {
+        in_all_weathers(|setup| {
+            let mut office = open(setup);
+            let patience = office.patience();
+            if !connect(&mut office, 0, "102", 1) {
+                close(office);
+                return false;
+            }
+            office.run(3 * SECOND);
+            office.hang_up(who);
+            let other = 1 - who;
+            if !office.wait("the other one to hear it", patience, |o| has_ended(o, other)) {
+                close(office);
+                return false;
+            }
+            let end = office.state(other).unwrap();
+            assert_eq!(end, State::Ended(End::HungUpThere));
+            // Nothing is held longer than the messages need.
+            office.wait("legs and sound to be free", patience, Office::is_free);
+            let Some((
+                _,
+                Entry::Call {
+                    answered_by,
+                    talked,
+                    why,
+                    ..
+                },
+            )) = office.journal.last()
+            else {
+                panic!("the journal ends with {:?}", office.journal.last());
+            };
+            let answered_by = answered_by.as_ref().map(|device| device.as_str());
+            assert_eq!(answered_by, Some(office.phone(1).user.as_str()));
+            assert_eq!(*why, Cause::HungUp);
+            let extra = patience.as_secs() as u32;
+            assert!((3..=3 + extra).contains(talked), "talked for {talked} s");
+            close(office);
+            true
+        });
+    }
+}
+
+/// With room for two legs only, the next call fails if anything of this one was left.
+#[test]
+fn a2e_ports_are_used_again() {
+    let mut office = open(Setup {
+        sound_legs: 2,
+        ..Setup::default()
+    });
+    for turn in 0..50 {
+        assert!(connect(&mut office, 0, "102", 1), "call {turn}");
+        check_sound(&mut office, 0, 1, Weather::Fine);
+        office.hang_up(turn % 2);
+        office.run(2 * SECOND);
+    }
+    close(office);
+}
+
+#[test]
+fn a2f_the_caller_gives_up() {
+    in_all_weathers(|setup| {
+        // Before the first reply, while it rings, and around the answer.
+        let wait = Duration::from_millis(45 * setup.seed);
+        let mut office = open(setup);
+        let patience = office.patience();
+        office.phones[1].habits.takes_calls = TakesCalls::After(2 * SECOND);
+        office.dial(0, "102");
+        office.run(wait);
+        office.hang_up(0);
+        office.wait("the caller to be free", patience, |o| has_ended(o, 0));
+        office.wait("the phone to stop", patience, |o| has_ended(o, 1));
+        let end = office.state(1);
+        let good = [End::Cancelled, End::HungUpThere].map(|end| Some(State::Ended(end)));
+        let is_good = end.is_none() || good.contains(&end);
+        close(office);
+        is_good
+    });
+}
+
+#[test]
+fn a2f_the_phone_stops_at_once() {
+    let mut office = open(Setup::default());
+    office.dial(0, "102");
+    office.wait("the phone to ring", SECOND, |o| is(o, 1, State::Ringing));
+    office.run(3 * SECOND);
+    assert_eq!(office.call(0).unwrap().codes.last(), Some(&180));
+    office.hang_up(0);
+    office.wait("the phone to stop", SECOND, |o| has_ended(o, 1));
+    assert!(is(&office, 1, State::Ended(End::Cancelled)));
+    assert!(is(&office, 0, State::Ended(End::Cancelled)));
+    office.wait("legs and sound to be free", SECOND, Office::is_free);
+    close(office);
+}
+
+/// What the caller gets, and how soon apart from the messages themselves.
+fn refused(takes_calls: TakesCalls, number: &str, code: u16, limit: Duration) {
+    in_all_weathers(|setup| {
+        let mut office = open(setup);
+        let limit = limit + office.patience();
+        office.phones[1].habits.takes_calls = takes_calls;
+        office.dial(0, number);
+        office.wait("the call to end", limit, |o| has_ended(o, 0));
+        let is_good = is(&office, 0, State::Ended(End::Refused(code)));
+        close(office);
+        is_good
+    });
+}
+
+#[test]
+fn a2g_a_busy_phone() {
+    refused(TakesCalls::Never(486), "102", 486, NOW);
+}
+
+#[test]
+fn a2g_a_phone_that_declines() {
+    refused(TakesCalls::Never(603), "102", 486, NOW);
+}
+
+/// Broken, or not willing in a way that says nothing about the person.
+#[test]
+fn a2g_a_phone_that_cannot() {
+    refused(TakesCalls::Never(500), "102", 480, NOW);
+}
+
+#[test]
+fn a2g_a_number_that_does_not_exist() {
+    for number in ["199", "7", "1234567", "0101", "*97", "+61102"] {
+        refused(TakesCalls::WhenTold, number, 404, NOW);
+    }
+}
+
+#[test]
+fn a2g_nobody_answers() {
+    refused(TakesCalls::WhenTold, "102", 480, 30 * SECOND);
+}
+
+/// It has signed in and is gone since then.
+#[test]
+fn a2g_a_phone_that_says_nothing() {
+    refused(TakesCalls::Silent, "102", 480, 30 * SECOND);
+}
+
+#[test]
+fn a2g_a_phone_that_never_signed_in() {
+    in_all_weathers(|setup| {
+        let mut office = setup.open();
+        let patience = office.patience();
+        office.dial(0, "102");
+        office.wait("the call to end", patience, |o| has_ended(o, 0));
+        let is_good = is(&office, 0, State::Ended(End::Refused(480)));
+        close(office);
+        is_good
+    });
+}
+
+/// There is no line to the outside yet, so the phone can only say that it did not work.
+#[test]
+fn a2g_emergency_calls_fail_at_once() {
+    for number in ["000", "112", "+61000"] {
+        refused(TakesCalls::WhenTold, number, 503, NOW);
+    }
+}
+
+#[test]
+fn a2h_three_phones_and_two_answer_at_once() {
+    in_all_weathers(|setup| {
+        let is_storm = setup.weather == Weather::Storm;
+        let seed = setup.seed;
+        let mut office = open(Setup {
+            extensions: vec![("101", 1), ("102", 3)],
+            ..setup
+        });
+        let phones = [1, 2, 3];
+        let patience = office.patience();
+        office.dial(0, "102");
+        for _ in 0..200 {
+            if phones.iter().all(|p| is(&office, *p, State::Ringing)) {
+                break;
+            }
+            office.run(SECOND / 10);
+        }
+        // In a storm, one of them may never ring.
+        let all_ring = phones.iter().all(|p| is(&office, *p, State::Ringing));
+        assert!(all_ring || is_storm, "not all of them ring");
+        if [1, 2].iter().any(|p| !is(&office, *p, State::Ringing)) {
+            close(office);
+            return false;
+        }
+        office.answer(1);
+        // Up to 4 ms later. That is about how long an answer needs to become known.
+        office.run(Duration::from_micros(100 * (seed % 40)));
+        office.answer(2);
+        // The slower one can believe for a moment that it has the call.
+        office.wait("one to talk, and the others to stop", patience, |o| {
+            let talking = phones.iter().filter(|p| is(o, **p, State::Talking));
+            let is_quiet = |p| has_ended(o, p) || is(o, p, State::Talking);
+            talking.count() < 2 && (0..4).all(is_quiet)
+        });
+        let mut talking = phones.to_vec();
+        talking.retain(|p| is(&office, *p, State::Talking));
+        let is_good = match *talking {
+            [winner] if is(&office, 0, State::Talking) => {
+                office.run(3 * SECOND);
+                assert!(office.heard(0, winner) > 40 && office.heard(winner, 0) > 40);
+                for loser in phones.into_iter().filter(|p| *p != winner) {
+                    assert_eq!(office.heard(0, loser), 0, "{loser} is heard too");
+                }
+                true
+            }
+            _ => {
+                assert!(is_storm, "{talking:?} talk");
+                false
+            }
+        };
+        close(office);
+        is_good
+    });
+}
+
+/// A phone that did not answer must not show a missed call.
+#[test]
+fn a2h_the_others_hear_that_someone_answered() {
+    let mut office = open(Setup {
+        extensions: vec![("101", 1), ("102", 2)],
+        ..Setup::default()
+    });
+    assert!(connect(&mut office, 0, "102", 1));
+    office.wait("the other one to stop", SECOND, |o| has_ended(o, 2));
+    let call = office.call(2).unwrap();
+    assert_eq!(call.state, State::Ended(End::Cancelled));
+    let reason = call.reason.as_deref().unwrap_or("none");
+    assert!(
+        reason.starts_with("SIP") && reason.contains("cause=200"),
+        "{reason}"
+    );
+    close(office);
+}
+
+/// But one whose caller gave up has to show it.
+#[test]
+fn a2f_a_missed_call_is_shown() {
+    let mut office = open(Setup::default());
+    office.dial(0, "102");
+    office.run(2 * SECOND);
+    office.hang_up(0);
+    office.wait("the phone to stop", SECOND, |o| has_ended(o, 1));
+    let reason = office.call(1).unwrap().reason.clone().unwrap_or_default();
+    assert!(!reason.contains("cause=200"), "{reason}");
+    close(office);
+}
+
+/// One declines, and the other one goes on ringing.
+#[test]
+fn a2h_one_is_busy_and_the_other_answers() {
+    in_all_weathers(|setup| {
+        let mut office = open(Setup {
+            extensions: vec![("101", 1), ("102", 2)],
+            ..setup
+        });
+        office.phones[2].habits.takes_calls = TakesCalls::Never(486);
+        let is_good = connect(&mut office, 0, "102", 1);
+        if is_good {
+            office.run(2 * SECOND);
+            assert!(is(&office, 1, State::Talking));
+        }
+        close(office);
+        is_good
+    });
+}
+
+/// Phones do all of this differently, and none of it may matter.
+#[test]
+fn habits_of_phones() {
+    let plain = Habits::default();
+    let all = [
+        Habits {
+            says_it_rings: false,
+            ..plain.clone()
+        },
+        Habits {
+            keeps_challenge: true,
+            ..plain.clone()
+        },
+        Habits {
+            forgets_at_once: true,
+            ..plain.clone()
+        },
+        Habits {
+            codecs: vec![0],
+            ..plain.clone()
+        },
+        Habits {
+            codecs: vec![0, 8],
+            ..plain.clone()
+        },
+        Habits {
+            codecs: vec![9, 18, 8],
+            ..plain.clone()
+        },
+        Habits {
+            contact: ";transport=UDP;ob;line=a%20b".into(),
+            ..plain
+        },
+    ];
+    for habits in &all {
+        for who in [0, 1] {
+            in_all_weathers(|setup| {
+                let (weather, seed) = (setup.weather, setup.seed);
+                let mut office = open_with(setup, |office| {
+                    office.phones[who].habits = habits.clone();
+                });
+                let is_good = connect(&mut office, 0, "102", 1);
+                if is_good {
+                    check_sound(&mut office, 0, 1, weather);
+                    office.hang_up(usize::from(seed % 2 == 1));
+                }
+                close(office);
+                is_good
+            });
+        }
+    }
+}
+
+/// The two have no codec in common, and nothing is converted yet.
+#[test]
+fn no_common_codec() {
+    in_all_weathers(|setup| {
+        let mut office = open(setup);
+        office.phones[0].habits.codecs = vec![0];
+        office.phones[1].habits.codecs = vec![8];
+        office.phones[1].habits.takes_calls = TakesCalls::After(SECOND);
+        let patience = SECOND + office.patience();
+        office.dial(0, "102");
+        office.wait("the call to end", patience, |o| has_ended(o, 0));
+        let is_good = is(&office, 0, State::Ended(End::Refused(488)));
+        close(office);
+        is_good
+    });
+}
+
+#[test]
+fn both_hang_up_at_once() {
+    in_all_weathers(|setup| {
+        let mut office = open(setup);
+        let is_good = connect(&mut office, 0, "102", 1);
+        office.run(SECOND);
+        close(office);
+        is_good
+    });
+}
+
+/// The phones write addresses that nobody outside their own network knows, as behind Docker.
+#[test]
+fn phones_behind_a_router() {
+    in_all_weathers(|setup| {
+        let weather = setup.weather;
+        let mut office = open_with(setup, |office| {
+            for (last, phone) in (7..).zip(&mut office.phones) {
+                phone.believes(([10, 11, 12, last], 5060).into());
+            }
+        });
+        let is_good = connect(&mut office, 0, "102", 1);
+        if is_good {
+            check_sound(&mut office, 0, 1, weather);
+        }
+        close(office);
+        is_good
+    });
+}

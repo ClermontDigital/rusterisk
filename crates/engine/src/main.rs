@@ -1,8 +1,325 @@
-//! Makes the calls. Gives `calls`, `sip` and `sound` their sockets, clock, threads and disk.
+//! Makes the calls. Gives `calls`, `sip` and `sound` their sockets, clock and threads.
+//!
+//! Three threads do the work. The network speaks SIP, the exchange decides about calls, and the
+//! sound is passed on by a thread that does nothing else. They share nothing but queues.
 
-use std::process::ExitCode;
+mod complaints;
+mod exchange;
+mod network;
+mod queue;
+mod settings;
+mod sound;
+#[cfg(test)]
+mod test_support;
+mod world;
+
+use std::{
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    process::ExitCode,
+    sync::Arc,
+    thread,
+    time::Duration,
+};
+
+use crate::{
+    exchange::{ExchangeThread, Rules, bell},
+    network::{GOODBYE, NetworkThread, Signalling},
+    queue::queue,
+    settings::{Settings, StartError},
+    sound::{Bridge, Ports, SoundThread},
+    world::{Clock, SystemRandom},
+};
+use ::sound::Sound;
+use calls::Exchange;
+use sip::Sip;
+use thiserror::Error;
+use tokio::{
+    net::UdpSocket,
+    runtime::{self, Runtime},
+    signal::unix::{SignalKind, signal},
+    sync::{Notify, mpsc, oneshot},
+    time,
+};
+use tracing::info;
+use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 fn main() -> ExitCode {
-    eprintln!("This engine cannot make calls yet.");
-    ExitCode::FAILURE
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // Not through the log, which a setting can turn off.
+            eprintln!("rusterisk-engine: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
+
+/// How long the engine has to end, once it was asked to or one of its threads has failed. Docker
+/// waits for 10 seconds and then kills it.
+const LONGEST_END: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Error)]
+enum EngineError {
+    #[error("cannot start: {0}")]
+    Start(#[from] StartError),
+    #[error("the {thread} thread failed: {reason}")]
+    Failed {
+        thread: &'static str,
+        reason: String,
+    },
+    #[error("ended without waiting for the calls, because it was asked twice")]
+    AskedTwice,
+    #[error("ended by force, because a thread does not end by itself")]
+    Hangs,
+}
+
+fn run() -> Result<(), EngineError> {
+    let settings = Settings::from_env()?;
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_ansi(false))
+        .with(settings.log.clone())
+        .init();
+    // Before anything else, so that a signal that comes during the start is not lost. This thread
+    // only listens to them, so that it still hears one when another thread hangs.
+    let listener = new_runtime()?;
+    let asked = listener.block_on(async { signals() });
+    let asked = asked.map_err(StartError::System)?;
+    let runtime = new_runtime()?;
+    let engine = Engine::open(&settings, &runtime)?;
+    info!("ready for calls");
+    let threads = engine.start(runtime, GOODBYE)?;
+    listener.block_on(threads.watch(asked, LONGEST_END))
+}
+
+fn new_runtime() -> Result<Runtime, StartError> {
+    let mut builder = runtime::Builder::new_current_thread();
+    builder.enable_all().build().map_err(StartError::System)
+}
+
+/// Gives something each time the system or a person asks the engine to stop.
+fn signals() -> io::Result<mpsc::Receiver<()>> {
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let (ask, asked) = mpsc::channel(2);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+            // More than two are not needed.
+            let _ = ask.try_send(());
+        }
+    });
+    Ok(asked)
+}
+
+/// Everything that is open and ready, before the threads begin.
+struct Engine<R, S, B> {
+    clock: Clock,
+    rules: R,
+    signalling: S,
+    bridge: B,
+    socket: UdpSocket,
+    ports: Ports,
+}
+
+impl Engine<Exchange, Sip, Sound> {
+    fn open(settings: &Settings, runtime: &Runtime) -> Result<Self, StartError> {
+        let site = Arc::new(settings::read_site(&settings.site_file)?);
+        let address = settings
+            .address
+            .map_or_else(settings::default_address, Ok)?;
+        let office = SocketAddr::from((address, settings.phone_port));
+        let listen = settings.listen.unwrap_or(address);
+        settings::allow_open_files(settings.sound_ports.len())?;
+        let (socket, ports) = open_ports(settings, listen, runtime)?;
+        let random = || SystemRandom::new().map_err(StartError::System);
+        info!(
+            address = %office,
+            %listen,
+            revision = site.revision,
+            extensions = site.extensions.len(),
+            sound_ports = ?settings.sound_ports,
+            "everything is open"
+        );
+        let sip_settings = sip::Settings {
+            office,
+            local: settings.local.clone(),
+            emergency_without_sign_in: settings.emergency_without_sign_in,
+        };
+        let sound_settings = ::sound::Settings {
+            office: address.into(),
+            local: settings.local.clone(),
+            ports: settings.sound_ports.clone().step_by(2).collect(),
+        };
+        Ok(Self {
+            clock: Clock::start(),
+            rules: Exchange::new(
+                settings.calls.clone(),
+                Arc::clone(&site),
+                Box::new(random()?),
+            ),
+            signalling: Sip::new(sip_settings, site, Box::new(random()?)),
+            bridge: Sound::new(sound_settings, Box::new(random()?)),
+            socket,
+            ports,
+        })
+    }
+}
+
+fn open_ports(
+    settings: &Settings,
+    listen: Ipv4Addr,
+    runtime: &Runtime,
+) -> Result<(UdpSocket, Ports), StartError> {
+    let socket = settings::open_port(listen, settings.phone_port)?;
+    let _inside = runtime.enter();
+    let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
+    Ok((socket, Ports::open(listen, settings.sound_ports.clone())?))
+}
+
+impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
+    fn start(self, runtime: Runtime, goodbye: Duration) -> Result<Threads, StartError> {
+        let (bell, rung) = bell();
+        let other_bell = bell.clone();
+        let network_rung = Arc::new(Notify::new());
+        let ring_network = Arc::clone(&network_rung);
+        let waker = self.ports.waker();
+
+        let (to_exchange, from_network) = queue(move || bell.ring());
+        let (sound_to_exchange, from_sound) = queue(move || other_bell.ring());
+        let (to_network, network_orders) = queue(move || ring_network.notify_one());
+        let (to_sound, sound_orders) = queue(move || {
+            // It fails only if the thread is so far behind that it is awake anyway.
+            let _ = waker.wake();
+        });
+        let (stop, stopped) = oneshot::channel();
+
+        let exchange = ExchangeThread {
+            rules: self.rules,
+            clock: self.clock,
+            rung,
+            from_network,
+            from_sound,
+            to_network,
+            to_sound,
+        };
+        let sound = SoundThread {
+            bridge: self.bridge,
+            clock: self.clock,
+            ports: self.ports,
+            orders: sound_orders,
+            to_exchange: sound_to_exchange,
+        };
+        let network = NetworkThread {
+            signalling: self.signalling,
+            clock: self.clock,
+            socket: self.socket,
+            rung: network_rung,
+            orders: network_orders,
+            to_exchange,
+            goodbye,
+        };
+        let mut threads = Threads::new(stop);
+        threads.start("exchange", move || {
+            exchange.run();
+            Ok(())
+        })?;
+        threads.start("sound", move || sound.run())?;
+        threads.start("network", move || {
+            // If nobody can ask any more, that counts as asking.
+            let stopped = async { stopped.await.unwrap_or_default() };
+            runtime.block_on(network.run(stopped));
+            Ok(())
+        })?;
+        Ok(threads)
+    }
+}
+
+/// The threads that work. When one of them ends, the others end as well, because each of them
+/// notices when the queue that it reads is over.
+struct Threads {
+    all: Vec<(&'static str, thread::JoinHandle<io::Result<()>>)>,
+    stop: oneshot::Sender<()>,
+    /// Each thread has a copy, and says so when it ends, also by a panic.
+    end: mpsc::Sender<()>,
+    ended: mpsc::Receiver<()>,
+}
+
+struct SaysWhenItEnds(mpsc::Sender<()>);
+
+impl Drop for SaysWhenItEnds {
+    fn drop(&mut self) {
+        let _ = self.0.try_send(());
+    }
+}
+
+impl Threads {
+    fn new(stop: oneshot::Sender<()>) -> Self {
+        let (end, ended) = mpsc::channel(8);
+        let all = Vec::new();
+        Self {
+            all,
+            stop,
+            end,
+            ended,
+        }
+    }
+
+    fn start(
+        &mut self,
+        name: &'static str,
+        work: impl FnOnce() -> io::Result<()> + Send + 'static,
+    ) -> Result<(), StartError> {
+        let end = SaysWhenItEnds(self.end.clone());
+        let builder = thread::Builder::new().name(name.into());
+        let handle = builder.spawn(move || {
+            let _end = end;
+            work()
+        });
+        self.all.push((name, handle.map_err(StartError::System)?));
+        Ok(())
+    }
+
+    /// Waits until it is asked to stop or a thread fails, and then until all threads have ended.
+    async fn watch(
+        self,
+        mut asked: mpsc::Receiver<()>,
+        longest_end: Duration,
+    ) -> Result<(), EngineError> {
+        let Self {
+            all,
+            stop,
+            end,
+            mut ended,
+        } = self;
+        drop(end);
+        tokio::select! {
+            _ = asked.recv() => info!("stopping"),
+            // The others follow.
+            _ = ended.recv() => {}
+        }
+        let _ = stop.send(());
+        tokio::select! {
+            () = async { while ended.recv().await.is_some() {} } => {}
+            _ = asked.recv() => return Err(EngineError::AskedTwice),
+            () = time::sleep(longest_end) => return Err(EngineError::Hangs),
+        }
+        // Waits for all of them, and tells the first that failed.
+        let ends = all.into_iter().map(|(thread, handle)| {
+            let reason = match handle.join() {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(error)) => error.to_string(),
+                // What it said is in the log already.
+                Err(_) => "it panicked".into(),
+            };
+            Err(EngineError::Failed { thread, reason })
+        });
+        ends.collect::<Vec<_>>().into_iter().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests;

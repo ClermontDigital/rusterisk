@@ -1,0 +1,211 @@
+//! All three threads together, with stand-ins for what they carry.
+
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+use calls::{Input, Output};
+use sip::Path;
+use types::{Cause, Gone, Lane, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
+
+use super::*;
+use crate::test_support::{HERE, LONG, free_ports, hear, leg, phone};
+
+/// Who fails when a message comes by.
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    None,
+    Exchange,
+    Sound,
+    SoundHangs,
+    Network,
+}
+
+/// A message goes from the network to the exchange, to the sound, back to the exchange and out
+/// through the network.
+#[derive(Clone)]
+struct StandIn {
+    fault: Fault,
+    hangs: Arc<AtomicBool>,
+    asker: Option<Path>,
+}
+
+impl StandIn {
+    fn new(fault: Fault) -> Self {
+        Self {
+            fault,
+            hangs: Arc::default(),
+            asker: None,
+        }
+    }
+
+    fn passes(&self, here: Fault) {
+        assert!(self.fault != here, "on purpose");
+    }
+}
+
+impl Signalling for StandIn {
+    fn received(&mut self, _: Now, path: Path, _: &[u8], out: &mut sip::Out) {
+        self.asker = Some(path);
+        let (leg, why) = (leg(Lane::Emergency, 1), Gone::HungUp);
+        out.events.push(SignalEvent::Gone { leg, why });
+    }
+
+    fn order(&mut self, _: Now, _: SignalOrder, out: &mut sip::Out) {
+        self.passes(Fault::Network);
+        out.packets.push((self.asker.unwrap(), b"back".into()));
+    }
+
+    fn due(&mut self, _: Now, _: &mut sip::Out) {}
+
+    fn next_due(&self) -> Option<Duration> {
+        None
+    }
+}
+
+impl Rules for StandIn {
+    fn handle(&mut self, _: Now, input: Input, out: &mut Vec<Output>) {
+        self.passes(Fault::Exchange);
+        let leg = leg(Lane::Emergency, 1);
+        out.push(match input {
+            Input::Signal(_) => Output::Sound(SoundOrder::Close { leg }),
+            // There is no call to end.
+            Input::Stop => return,
+            _ => {
+                let why = Cause::HungUp;
+                Output::Signal(SignalOrder::End { leg, why })
+            }
+        });
+    }
+
+    fn next_due(&self) -> Option<Duration> {
+        None
+    }
+}
+
+impl Bridge for StandIn {
+    fn received(&mut self, _: Now, _: u16, _: SocketAddr, _: &mut [u8], _: &mut ::sound::Out) {}
+
+    fn order(&mut self, _: Now, _: SoundOrder, out: &mut ::sound::Out) {
+        self.passes(Fault::Sound);
+        if self.fault == Fault::SoundHangs {
+            self.hangs.store(true, Ordering::SeqCst);
+            loop {
+                thread::park();
+            }
+        }
+        let leg = leg(Lane::Emergency, 1);
+        out.events.push(SoundEvent::Failed { leg });
+    }
+
+    fn due(&mut self, _: Now, _: &mut ::sound::Out) {}
+
+    fn next_due(&self) -> Option<Duration> {
+        None
+    }
+}
+
+/// The longest that the engine may take to end.
+const LONGEST: Duration = Duration::from_millis(500);
+
+struct Running {
+    address: SocketAddr,
+    ask: mpsc::Sender<()>,
+    hangs: Arc<AtomicBool>,
+    engine: thread::JoinHandle<Result<(), EngineError>>,
+}
+
+fn start(fault: Fault) -> Running {
+    let runtime = new_runtime().unwrap();
+    let socket = runtime.block_on(UdpSocket::bind((HERE, 0))).unwrap();
+    let address = socket.local_addr().unwrap();
+    let stand_in = StandIn::new(fault);
+    let hangs = Arc::clone(&stand_in.hangs);
+    let engine = Engine {
+        clock: Clock::start(),
+        rules: stand_in.clone(),
+        signalling: stand_in.clone(),
+        bridge: stand_in,
+        socket,
+        ports: free_ports(2).0,
+    };
+    let (ask, asked) = mpsc::channel(2);
+    let engine = thread::spawn(move || {
+        let threads = engine.start(runtime, LONG)?;
+        new_runtime()?.block_on(threads.watch(asked, LONGEST))
+    });
+    Running {
+        address,
+        ask,
+        hangs,
+        engine,
+    }
+}
+
+impl Running {
+    /// How it ended, and how long that took.
+    fn end(self) -> (Result<(), EngineError>, Duration) {
+        let start = Instant::now();
+        while !self.engine.is_finished() {
+            assert!(start.elapsed() < LONG, "the engine does not end");
+            thread::sleep(Duration::from_millis(1));
+        }
+        (self.engine.join().unwrap(), start.elapsed())
+    }
+}
+
+#[test]
+fn a_message_goes_through_all_threads_and_the_engine_stops_when_asked() {
+    let running = start(Fault::None);
+    let (phone, _) = phone();
+    for _ in 0..20 {
+        phone.send_to(b"x", running.address).unwrap();
+        assert_eq!(hear(&phone), (b"back".into(), running.address));
+    }
+    assert!(!running.engine.is_finished());
+    running.ask.try_send(()).unwrap();
+    let (end, time) = running.end();
+    end.unwrap();
+    // There is no call, so nobody has to be told and there is nothing to wait for.
+    assert!(time < LONGEST, "{time:?}");
+}
+
+#[test]
+fn a_panic_in_one_thread_ends_the_engine_and_names_the_thread() {
+    for (fault, name) in [
+        (Fault::Exchange, "exchange"),
+        (Fault::Sound, "sound"),
+        (Fault::Network, "network"),
+    ] {
+        let running = start(fault);
+        let (phone, _) = phone();
+        phone.send_to(b"x", running.address).unwrap();
+        let error = running.end().0.unwrap_err().to_string();
+        assert_eq!(error, format!("the {name} thread failed: it panicked"));
+    }
+}
+
+#[test]
+fn a_thread_that_hangs_cannot_keep_the_engine_from_ending() {
+    let hang = || {
+        let running = start(Fault::SoundHangs);
+        let (phone, _) = phone();
+        phone.send_to(b"x", running.address).unwrap();
+        while !running.hangs.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(1));
+        }
+        running.ask.try_send(()).unwrap();
+        running
+    };
+    let (end, time) = hang().end();
+    assert!(matches!(end, Err(EngineError::Hangs)), "{end:?}");
+    assert!(time >= LONGEST, "{time:?}");
+
+    // Whoever asks a second time does not want to wait.
+    let running = hang();
+    running.ask.try_send(()).unwrap();
+    let (end, time) = running.end();
+    assert!(matches!(end, Err(EngineError::AskedTwice)), "{end:?}");
+    assert!(time < LONGEST, "{time:?}");
+}

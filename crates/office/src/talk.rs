@@ -1,0 +1,346 @@
+//! The sound of a made-up phone: its SDP (RFC 4566, RFC 3264) and its packets (RFC 3550).
+//!
+//! Nobody listens, so a packet says who sent it and which one it is. That way a phone notices
+//! everything that happened to it on the way.
+
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
+
+/// What a phone sends in one packet: 20 ms of G.711.
+const SAMPLES: u32 = 160;
+pub const EVERY: Duration = Duration::from_millis(20);
+const REPORT_EVERY: Duration = Duration::from_secs(5);
+const MARK: &[u8; 4] = b"talk";
+pub const ULAW: u8 = 0;
+pub const ALAW: u8 = 8;
+
+/// What the other side wants: where to send, and as what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    pub to: SocketAddr,
+    /// In the order of preference, without the ones for keys.
+    pub codecs: Vec<u8>,
+}
+
+pub fn describe(address: IpAddr, port: u16, codecs: &[u8], version: u32) -> String {
+    let list: String = codecs.iter().map(|codec| format!(" {codec}")).collect();
+    let names = codecs.iter().map(|codec| match *codec {
+        ULAW => "a=rtpmap:0 PCMU/8000\r\n".into(),
+        ALAW => "a=rtpmap:8 PCMA/8000\r\n".into(),
+        other => format!("a=rtpmap:{other} other/8000\r\n"),
+    });
+    format!(
+        "v=0\r\no=- 7 {version} IN IP4 {address}\r\ns=-\r\nc=IN IP4 {address}\r\nt=0 0\r\n\
+         m=audio {port} RTP/AVP{list} 101\r\n{}a=rtpmap:101 telephone-event/8000\r\n\
+         a=fmtp:101 0-16\r\na=ptime:20\r\na=sendrecv\r\n",
+        names.collect::<String>()
+    )
+}
+
+/// Reads what the system under test offers or answers, and is strict about it.
+pub fn read(sdp: &str) -> Result<Wanted, String> {
+    let mut kinds = String::new();
+    let (mut host, mut media) = (None, None);
+    for line in sdp.strip_suffix("\r\n").ok_or("no end of line")?.split("\r\n") {
+        let (kind, value) = line.split_once('=').ok_or(format!("the line {line:?}"))?;
+        if value.is_empty() || line.contains(['\r', '\n']) {
+            return Err(format!("the line {line:?}"));
+        }
+        kinds.push_str(kind);
+        match kind {
+            "c" => host = value.strip_prefix("IN IP4 ").map(str::to_owned),
+            "m" => {
+                if media.replace(value.to_owned()).is_some() {
+                    return Err("more than one kind of sound".into());
+                }
+            }
+            "a" if ["sendonly", "recvonly", "inactive"].contains(&value) => {
+                return Err(format!("nobody asked for {value}"));
+            }
+            _ => {}
+        }
+    }
+    // The order is fixed (RFC 4566, 5). c= may stand before t= or after m=.
+    let order = kinds.replace(['a', 'b'], "");
+    if !["vosctm", "vostmc"].contains(&order.as_str()) {
+        return Err(format!("the lines are in the order {kinds}"));
+    }
+    let host: IpAddr = host
+        .ok_or("no address")?
+        .parse()
+        .map_err(|e| format!("the address: {e}"))?;
+    let media = media.ok_or("no m=")?;
+    let mut parts = media.split(' ');
+    let (kind, port) = (parts.next(), parts.next());
+    let port: u16 = port.and_then(|p| p.parse().ok()).ok_or("no port")?;
+    if kind != Some("audio") || parts.next() != Some("RTP/AVP") || port == 0 || port % 2 != 0 {
+        return Err(format!("m={media}"));
+    }
+    let numbers: Option<Vec<u8>> = parts.map(|n| n.parse().ok()).collect();
+    let numbers = numbers.ok_or(format!("m={media}"))?;
+    for number in &numbers {
+        // Below 96 the number says it all, above it needs a name.
+        let name = format!("a=rtpmap:{number} ");
+        if *number >= 96 && !sdp.contains(&name) {
+            return Err(format!("{number} has no name"));
+        }
+    }
+    let codecs: Vec<u8> = numbers.into_iter().filter(|number| *number < 96).collect();
+    if codecs.is_empty() {
+        return Err("no codec".into());
+    }
+    let to = SocketAddr::new(host, port);
+    Ok(Wanted { to, codecs })
+}
+
+/// What a phone sends during a call.
+#[derive(Debug, Clone)]
+pub struct Voice {
+    /// Which phone this is.
+    pub who: u16,
+    pub to: SocketAddr,
+    pub codec: u8,
+    source: u32,
+    sequence: u16,
+    timestamp: u32,
+    pub sent: u32,
+    next: Duration,
+    next_report: Duration,
+}
+
+impl Voice {
+    pub fn new(now: Duration, who: u16, wanted: &Wanted, codec: u8, random: [u8; 10]) -> Self {
+        let [a, b, c, d, e, f, g, h, i, j] = random;
+        Self {
+            who,
+            to: wanted.to,
+            codec,
+            source: u32::from_be_bytes([a, b, c, d]),
+            timestamp: u32::from_be_bytes([e, f, g, h]),
+            sequence: u16::from_be_bytes([i, j]),
+            sent: 0,
+            next: now,
+            next_report: now + REPORT_EVERY,
+        }
+    }
+
+    pub fn next_due(&self) -> Duration {
+        self.next.min(self.next_report)
+    }
+
+    pub fn stop(&mut self) {
+        (self.next, self.next_report) = (Duration::MAX, Duration::MAX);
+    }
+
+    /// The packet, and whether it is a report, which goes to the port above.
+    pub fn due(&mut self, now: Duration) -> Option<(Vec<u8>, bool)> {
+        if now >= self.next {
+            self.next += EVERY;
+            let packet = self.packet();
+            self.sent += 1;
+            return Some((packet, false));
+        }
+        if now >= self.next_report {
+            self.next_report += REPORT_EVERY;
+            return Some((self.report(), true));
+        }
+        None
+    }
+
+    fn packet(&self) -> Vec<u8> {
+        let mut packet = vec![0x80, self.codec];
+        let sequence = self.sequence.wrapping_add((self.sent & 0xffff) as u16);
+        packet.extend(sequence.to_be_bytes());
+        let timestamp = self.timestamp.wrapping_add(self.sent.wrapping_mul(SAMPLES));
+        packet.extend(timestamp.to_be_bytes());
+        packet.extend(self.source.to_be_bytes());
+        packet.extend(payload(self.who, self.sent));
+        packet
+    }
+
+    /// A sender report without blocks, and a name.
+    fn report(&self) -> Vec<u8> {
+        let mut packet = vec![0x80, 200, 0, 6];
+        packet.extend(self.source.to_be_bytes());
+        packet.extend([0; 8]);
+        let timestamp = self.timestamp.wrapping_add(self.sent.wrapping_mul(SAMPLES));
+        packet.extend(timestamp.to_be_bytes());
+        packet.extend(self.sent.to_be_bytes());
+        packet.extend((self.sent * SAMPLES).to_be_bytes());
+        packet.extend([0x81, 202, 0, 3]);
+        packet.extend(self.source.to_be_bytes());
+        packet.extend([1, 5, b'p', b'h', b'o', b'n', b'e', 0]);
+        packet
+    }
+}
+
+fn payload(who: u16, number: u32) -> Vec<u8> {
+    let mut payload = MARK.to_vec();
+    payload.extend(who.to_be_bytes());
+    payload.extend(number.to_be_bytes());
+    let mut filling = who.to_be_bytes()[1].wrapping_add(number.to_be_bytes()[3]);
+    while payload.len() < SAMPLES as usize {
+        payload.push(filling);
+        filling = filling.wrapping_mul(5).wrapping_add(1);
+    }
+    payload
+}
+
+/// What a phone heard of one other phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heard {
+    pub packets: u32,
+    pub first: Duration,
+    pub last: Duration,
+    /// Source, and how far sequence number and timestamp are from what the sender counted. They
+    /// stay the same for the whole call.
+    source: u32,
+    sequence: u16,
+    timestamp: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Ear {
+    pub heard: BTreeMap<u16, Heard>,
+}
+
+impl Ear {
+    pub fn packet(&mut self, now: Duration, codec: u8, packet: &[u8]) -> Result<(), String> {
+        let (head, sound) = packet.split_at_checked(12).ok_or("shorter than a header")?;
+        let [first, kind, s1, s2, t1, t2, t3, t4, a, b, c, d] = *head else {
+            return Err("no header".into());
+        };
+        if first != 0x80 {
+            return Err(format!("begins with {first:#x}"));
+        }
+        if kind & 0x7f != codec {
+            return Err(format!("codec {}, agreed was {codec}", kind & 0x7f));
+        }
+        let [m1, m2, m3, m4, w1, w2, n1, n2, n3, n4, ..] = *sound else {
+            return Err(format!("{} bytes of sound", sound.len()));
+        };
+        let (who, number) = (
+            u16::from_be_bytes([w1, w2]),
+            u32::from_be_bytes([n1, n2, n3, n4]),
+        );
+        if [m1, m2, m3, m4] != *MARK || sound != payload(who, number) {
+            return Err("the sound was changed on the way".into());
+        }
+        let source = u32::from_be_bytes([a, b, c, d]);
+        let sequence = u16::from_be_bytes([s1, s2]).wrapping_sub((number & 0xffff) as u16);
+        let timestamp =
+            u32::from_be_bytes([t1, t2, t3, t4]).wrapping_sub(number.wrapping_mul(SAMPLES));
+        let heard = self.heard.entry(who).or_insert(Heard {
+            packets: 0,
+            first: now,
+            last: now,
+            source,
+            sequence,
+            timestamp,
+        });
+        heard.packets += 1;
+        heard.last = now;
+        if (heard.source, heard.sequence, heard.timestamp) == (source, sequence, timestamp) {
+            Ok(())
+        } else {
+            Err("source, number or time of the sound jumped".into())
+        }
+    }
+}
+
+/// A report has to be one from top to bottom (RFC 3550, 6.4).
+pub fn check_report(packet: &[u8]) -> Result<(), String> {
+    let mut rest = packet;
+    let mut is_first = true;
+    while !rest.is_empty() {
+        let [first, kind, l1, l2, ..] = *rest else {
+            return Err("cut off".into());
+        };
+        let length = 4 * (usize::from(u16::from_be_bytes([l1, l2])) + 1);
+        let is_right = first >> 6 == 2 && (200..=204).contains(&kind);
+        // The first one says what was sent or received.
+        if !is_right || is_first && !(200..=201).contains(&kind) {
+            return Err(format!("begins with {first:#x} {kind}"));
+        }
+        rest = rest.get(length..).ok_or("shorter than it says")?;
+        is_first = false;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptions() {
+        let address: IpAddr = "192.168.1.2".parse().unwrap();
+        let good = describe(address, 10000, &[8, 0], 1);
+        let wanted = read(&good).unwrap();
+        assert_eq!(wanted.to, SocketAddr::new(address, 10000));
+        assert_eq!(wanted.codecs, [8, 0]);
+        for (from, to) in [
+            ("m=audio 10000", "m=audio 10001"),
+            ("m=audio 10000", "m=audio 0"),
+            ("RTP/AVP 8 0 101", "RTP/AVP 101"),
+            ("a=rtpmap:101 telephone-event/8000\r\n", ""),
+            ("a=sendrecv", "a=sendonly"),
+            ("c=IN IP4 192.168.1.2\r\n", ""),
+            ("s=-\r\n", ""),
+            ("t=0 0\r\n", "t=0 0\nx=1\r\n"),
+        ] {
+            let wrong = good.replacen(from, to, 1);
+            assert_ne!(wrong, good, "{from}");
+            assert!(read(&wrong).is_err(), "{from} became {to}");
+        }
+    }
+
+    fn voice() -> Voice {
+        let wanted = Wanted {
+            to: "192.168.1.2:10000".parse().unwrap(),
+            codecs: vec![ALAW],
+        };
+        Voice::new(Duration::ZERO, 7, &wanted, ALAW, [0xff; 10])
+    }
+
+    #[test]
+    fn an_ear_notices_what_happened_on_the_way() {
+        let (mut voice, mut ear) = (voice(), Ear::default());
+        let mut packets = Vec::new();
+        for n in 0..300 {
+            let (packet, is_report) = voice.due(EVERY * n).unwrap();
+            if is_report {
+                check_report(&packet).unwrap();
+            } else {
+                packets.push(packet);
+            }
+        }
+        // Lost, doubled and swapped ones are the network's fault.
+        packets.remove(5);
+        packets.swap(8, 9);
+        packets.push(packets[3].clone());
+        for packet in &packets {
+            assert_eq!(ear.packet(EVERY, ALAW, packet), Ok(()));
+        }
+        assert_eq!(ear.heard[&7].packets as usize, packets.len());
+        for place in [0, 1, 3, 7, 11, 13, 20, 171] {
+            let mut wrong = packets[20].clone();
+            wrong[place] ^= 1;
+            assert!(ear.packet(EVERY, ALAW, &wrong).is_err(), "byte {place}");
+        }
+        assert!(ear.packet(EVERY, ULAW, &packets[20]).is_err());
+        assert!(ear.packet(EVERY, ALAW, &packets[20][..171]).is_err());
+    }
+
+    #[test]
+    fn reports() {
+        let report = voice().report();
+        assert_eq!(check_report(&report), Ok(()));
+        assert!(check_report(&report[..report.len() - 4]).is_err());
+        assert!(check_report(&report[28..]).is_err());
+        assert!(check_report(&[0; 8]).is_err());
+    }
+}

@@ -1,0 +1,37 @@
+# Built from the root of the repository, because the engine is made of several crates:
+#
+#   docker build --file crates/engine/Dockerfile .
+#
+# The image is named by digest too, so that a tag that moves cannot change what is built. To update
+# it, change the tag and the digest together.
+FROM rust:1.91-alpine3.22@sha256:8efbfb788786eeb127adc581394349c5fb567712156e0f8c2e499acadbc23756 AS build
+# Set to limit the memory a build takes.
+ARG CARGO_BUILD_JOBS
+WORKDIR /src
+
+# Build the dependencies on their own first, so that a change to our code does not repeat it.
+COPY Cargo.toml Cargo.lock ./
+COPY crates/calls/Cargo.toml crates/calls/
+COPY crates/engine/Cargo.toml crates/engine/
+COPY crates/link/Cargo.toml crates/link/
+COPY crates/messages/Cargo.toml crates/messages/
+COPY crates/office/Cargo.toml crates/office/
+COPY crates/sip/Cargo.toml crates/sip/
+COPY crates/sound/Cargo.toml crates/sound/
+COPY crates/types/Cargo.toml crates/types/
+RUN for crate in crates/*; do mkdir "$crate/src" && touch "$crate/src/lib.rs"; done \
+ && echo 'fn main() {}' > crates/engine/src/main.rs \
+ && cargo build --release --locked --package engine
+
+COPY crates ./crates
+# Cargo goes by file times, and these files can be older than the placeholders above.
+RUN find crates -name '*.rs' -exec touch {} + \
+ && cargo build --release --locked --package engine
+
+
+# The program has everything it needs in it, also the time zones. So there is nothing else here: no
+# shell, no other program and no library.
+FROM scratch
+COPY --from=build /src/target/release/rusterisk-engine /
+USER 10002:10002
+ENTRYPOINT ["/rusterisk-engine"]

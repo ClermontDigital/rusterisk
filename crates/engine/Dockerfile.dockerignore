@@ -1,0 +1,6 @@
+# Nothing is sent to the build unless it is named, so no secret or local file can end up in it.
+*
+!Cargo.toml
+!Cargo.lock
+!crates/*/Cargo.toml
+!crates/*/src
