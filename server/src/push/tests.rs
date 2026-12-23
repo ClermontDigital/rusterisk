@@ -76,7 +76,7 @@ fn soon() -> Instant {
 
 /// Wakes a phone that has not been woken before.
 async fn wake(pusher: &Pusher, target: &PushTarget) -> Option<Dead> {
-    let device = DeviceUsername::generate();
+    let device = new_device_id();
     pusher.wake(&device, target, &call(), soon(), || true).await
 }
 
@@ -312,7 +312,7 @@ async fn there_is_time_for_a_second_attempt_after_silence() {
         let pusher = Pusher::new(&fakes.settings, real_but_faster(), fakes.network());
         let fake = fakes.host(host);
         fake.next([Reply::Silence]);
-        let device = DeviceUsername::generate();
+        let device = new_device_id();
         let until = Instant::now() + pusher.useful();
         pusher.wake(&device, &target, &call(), until, || true).await;
         assert_eq!(fake.count(), 2, "{host}");
@@ -327,7 +327,7 @@ async fn nothing_is_sent_when_it_is_too_late() {
     let fakes = Fakes::start().await;
     let pusher = Pusher::new(&fakes.settings, quick(), fakes.network());
     let apple = fakes.host(APPLE);
-    let device = DeviceUsername::generate();
+    let device = new_device_id();
     let target = apple_phone();
     let (now, call) = (Instant::now(), call());
     pusher.wake(&device, &target, &call, now, || true).await;
@@ -381,7 +381,7 @@ async fn phones_do_not_queue_for_an_answer_that_does_not_come() {
 async fn a_phone_gets_ten_pushes_a_minute() {
     let fakes = Fakes::start().await;
     let pusher = Pusher::new(&fakes.settings, quick(), fakes.network());
-    let (device, target) = (DeviceUsername::generate(), apple_phone());
+    let (device, target) = (new_device_id(), apple_phone());
     // A second attempt counts as well.
     fakes.host(APPLE).next([apple_says(503, "Shutdown")]);
     let (logged, guard) = capture(tracing::Level::INFO);

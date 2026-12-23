@@ -1,5 +1,6 @@
 use std::time::SystemTime;
 
+use ::types::limits::BROKEN_ROWS_TOLD;
 use axum::{
     Json,
     extract::{Path, State},
@@ -9,24 +10,32 @@ use serde::{Deserialize, Serialize};
 
 use super::{AppState, Body, NewCredentials, Outcome, error::ApiError, to_the_end};
 use crate::{
-    ami::Status,
     db::{Caller, DbError, Device, Extension},
     time::rfc3339,
     types::{
-        DeviceName, DeviceUsername, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
-        SecretHash,
+        DeviceName, DeviceId, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
+        SecretHash, kind_name,
     },
 };
 
 #[derive(Serialize)]
 pub struct StatusView {
-    asterisk: &'static str,
+    engine: &'static str,
     pending_changes: bool,
     pending: Option<PendingView>,
     push: PushView,
     mail: &'static str,
     voicemail: VoicemailView,
     ignored_settings: Vec<&'static str>,
+    /// What the engine was not told, because it is not right.
+    problems: Vec<ProblemView>,
+}
+
+#[derive(Serialize)]
+struct ProblemView {
+    /// Such as `extension 101`.
+    row: String,
+    rule: String,
 }
 
 #[derive(Serialize)]
@@ -45,21 +54,27 @@ struct VoicemailView {
 #[derive(Serialize)]
 struct PendingView {
     since: String,
-    reason: &'static str,
+    reason: String,
 }
 
 pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
-    let asterisk = match *state.asterisk.borrow() {
-        Status::Connected => "connected",
-        Status::Unreachable => "unreachable",
+    let engine = if state.engine.is_connected() {
+        "connected"
+    } else {
+        "unreachable"
     };
-    let pending = state.applier.pending().map(|pending| PendingView {
+    let pending = state.engine.pending().map(|pending| PendingView {
         since: rfc3339(pending.since),
-        reason: pending.reason,
+        reason: pending.reason.into_owned(),
     });
     let voicemail = state.voicemail.health();
+    let problems = state.engine.problems().into_iter();
+    let problems = problems.take(BROKEN_ROWS_TOLD).map(|broken| ProblemView {
+        row: broken.row.into(),
+        rule: broken.rule.into(),
+    });
     Json(StatusView {
-        asterisk,
+        engine,
         pending_changes: pending.is_some(),
         pending,
         push: PushView {
@@ -73,6 +88,7 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
             limit: state.voicemail.rules().space,
         },
         ignored_settings: state.ignored_settings.clone(),
+        problems: problems.collect(),
     })
 }
 
@@ -109,7 +125,7 @@ impl From<&Device> for DeviceView {
     fn from(device: &Device) -> Self {
         Self {
             username: device.username.to_string(),
-            kind: device.kind.as_str(),
+            kind: kind_name(device.kind),
             name: device.name.as_ref().map(DeviceName::to_string),
             platform: device.platform.map(Platform::as_str),
             created_at: rfc3339(device.created_at),
@@ -172,7 +188,7 @@ pub async fn create(
                 DbError::AlreadyExists => ApiError::EXTENSION_EXISTS,
                 other => other.into(),
             })?;
-        let applied = state.applier.apply().await;
+        let applied = state.engine.apply().await;
         let created = CreatedExtension {
             number: number.to_string(),
             name: name.to_string(),
@@ -197,7 +213,8 @@ pub async fn delete(
     let number = existing_number(&number)?;
     to_the_end(async move {
         state.db.delete_extension(&caller, &number).await?;
-        Ok(state.tell_asterisk().await)
+        state.voicemail.look_soon();
+        Ok(state.tell_engine().await)
     })
     .await
 }
@@ -217,7 +234,7 @@ pub async fn rename(
     let name = DisplayName::parse(&body.name)?;
     to_the_end(async move {
         state.db.rename_extension(&caller, &number, &name).await?;
-        Ok(state.tell_asterisk().await)
+        Ok(state.tell_engine().await)
     })
     .await
 }
@@ -240,7 +257,7 @@ pub async fn add_desk_phone(
             .db
             .add_desk_phone(&caller, &number, (&desk).into())
             .await?;
-        let applied = state.applier.apply().await;
+        let applied = state.engine.apply().await;
         let device = desk.into();
         Ok((
             StatusCode::CREATED,
@@ -304,10 +321,10 @@ pub async fn revoke_device(
     caller: Caller,
     Path(username): Path<String>,
 ) -> Result<Json<Outcome>, ApiError> {
-    let username = DeviceUsername::parse(&username).map_err(|_| ApiError::NOT_FOUND)?;
+    let username = DeviceId::parse(&username).map_err(|_| ApiError::NOT_FOUND)?;
     to_the_end(async move {
         state.db.delete_device(&caller, &username).await?;
-        Ok(state.tell_asterisk().await)
+        Ok(state.tell_engine().await)
     })
     .await
 }

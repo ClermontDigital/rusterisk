@@ -6,12 +6,12 @@ use sqlx::{Row, sqlite::SqliteRow};
 use tracing::warn;
 
 use super::{Db, DbError, found};
-use crate::types::{DeviceUsername, ExtensionNumber, PushTarget};
+use crate::types::{DeviceId, ExtensionNumber, PushTarget};
 
 /// A phone that can be woken, as it was when this was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sleeper {
-    pub device: DeviceUsername,
+    pub device: DeviceId,
     pub target: PushTarget,
     set_at: i64,
 }
@@ -25,7 +25,7 @@ impl Db {
     /// no log ever has it.
     pub async fn set_push_target(
         &self,
-        username: &DeviceUsername,
+        username: &DeviceId,
         target: &PushTarget,
     ) -> Result<(), DbError> {
         let mut tx = self.begin().await?;
@@ -96,7 +96,7 @@ impl Db {
 
     pub async fn extension_of(
         &self,
-        device: &DeviceUsername,
+        device: &DeviceId,
     ) -> Result<Option<ExtensionNumber>, DbError> {
         sqlx::query(
             "SELECT number FROM extensions \
@@ -117,7 +117,7 @@ fn sleeper_from(row: &SqliteRow) -> Option<Sleeper> {
     let text = |column| row.try_get::<&str, _>(column).ok();
     let (provider, token) = (text("push_provider")?, text("push_token")?);
     Some(Sleeper {
-        device: DeviceUsername::parse(text("username")?).ok()?,
+        device: DeviceId::parse(text("username")?).ok()?,
         target: PushTarget::parse(provider, token, text("push_environment")?).ok()?,
         set_at: row.try_get("push_set_at").ok()?,
     })
@@ -150,7 +150,7 @@ mod tests {
         PushTarget::parse("apns", &token, "production").unwrap()
     }
 
-    async fn phone(db: &Db, extension: &str) -> DeviceUsername {
+    async fn phone(db: &Db, extension: &str) -> DeviceId {
         let code = new_code(db, extension, MINUTE).await;
         pair(db, &code).await.unwrap().0
     }
@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(sleepers[0].target, target('a'));
         assert!(db.sleepers(&number("103")).await.unwrap().is_empty());
         assert_eq!(db.extension_of(&other).await.unwrap(), Some(number("102")));
-        let nobody = DeviceUsername::generate();
+        let nobody = new_device_id();
         assert_eq!(db.extension_of(&nobody).await.unwrap(), None);
     }
 
@@ -188,7 +188,7 @@ mod tests {
         db.set_push_target(&bystander, &target('b')).await.unwrap();
         let old = db.sleepers(&number("101")).await.unwrap();
         // Someone who is no longer there changes nothing.
-        let nobody = DeviceUsername::generate();
+        let nobody = new_device_id();
         let result = db.set_push_target(&nobody, &target('a')).await;
         assert!(matches!(result, Err(DbError::NotFound)));
         assert_eq!(db.sleepers(&number("101")).await.unwrap(), old);

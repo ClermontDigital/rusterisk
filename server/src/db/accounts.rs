@@ -771,7 +771,7 @@ mod tests {
     use crate::{
         db::NewDevice,
         random,
-        types::{DeviceUsername, DisplayName, ExtensionNumber, SipDigest, SipPassword},
+        types::{DeviceId, DisplayName, ExtensionNumber, SipDigest, new_password},
     };
 
     const ADDRESS: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
@@ -958,9 +958,9 @@ mod tests {
         assert_eq!(db.audit(None, 100).await.unwrap().0.len(), count);
     }
 
-    fn desk_phone() -> (DeviceUsername, SipDigest) {
-        let username = DeviceUsername::generate();
-        let digest = SipDigest::new(&username, &SipPassword::generate());
+    fn desk_phone() -> (DeviceId, SipDigest) {
+        let username = new_device_id();
+        let digest = SipDigest::new(&username, &new_password());
         (username, digest)
     }
 

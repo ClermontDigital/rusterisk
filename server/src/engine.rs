@@ -1,0 +1,673 @@
+//! Keeps the call engine in line with the database.
+//!
+//! The database is always changed first. This loop then sends the whole office, and does not give
+//! up until the engine uses it. Nothing has to be remembered about what changed.
+//!
+//! Calls do not need this connection. While it is gone, the engine uses the last office that it
+//! was sent.
+
+use std::{
+    borrow::Cow,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+
+use ::types::{DatabaseId, limits};
+use link::{Allow, Broken, Event, FrameError, Order, PROTOCOL, Reader, Unreadable};
+use thiserror::Error;
+use tokio::{
+    io::{self, AsyncReadExt, AsyncWriteExt},
+    net::{
+        UnixStream,
+        unix::{OwnedReadHalf, OwnedWriteHalf},
+    },
+    sync::{mpsc, watch},
+    task::JoinHandle,
+    time::{Instant, MissedTickBehavior, interval, sleep_until, timeout},
+};
+use tracing::{debug, info, warn};
+
+use crate::{
+    backoff::Backoff,
+    complaints::Complaints,
+    db::{Db, DbError, SiteId},
+    push::Reach,
+    site::{Facts, describe, format_for},
+    wake::WakeEvent,
+};
+
+/// More than can ring at once.
+const WAITING_WAKES: usize = 1024;
+
+#[derive(Debug, Clone)]
+pub struct EngineTiming {
+    /// How long a request waits for its change before it is told `applied: false`.
+    pub wait: Duration,
+    pub retry_first: Duration,
+    pub retry_longest: Duration,
+    /// How often the log says that a change is still waiting.
+    pub remind_every: Duration,
+    pub alive_every: Duration,
+    /// After hearing nothing for so long, the engine counts as gone.
+    pub silent_after: Duration,
+    /// For the answer to a new site.
+    pub answer_within: Duration,
+}
+
+impl Default for EngineTiming {
+    fn default() -> Self {
+        Self {
+            wait: Duration::from_secs(3),
+            retry_first: Duration::from_millis(500),
+            retry_longest: Duration::from_secs(30),
+            remind_every: Duration::from_secs(60),
+            alive_every: limits::ALIVE_EVERY,
+            silent_after: limits::SILENT_AFTER,
+            answer_within: Duration::from_secs(10),
+        }
+    }
+}
+
+/// Why the engine does not have the latest changes.
+#[derive(Debug, Error)]
+enum Trouble {
+    #[error("{0}")]
+    Db(#[from] DbError),
+    #[error("{0}")]
+    Unreachable(io::Error),
+    #[error("it closed the connection")]
+    Gone,
+    #[error("it says nothing")]
+    Silent,
+    #[error("it does not follow the protocol: {0}")]
+    Nonsense(String),
+    #[error("it reads the formats {0:?} of a site, and none that this server writes")]
+    Formats(Vec<u16>),
+    #[error("it has the site of another database")]
+    OtherDatabase,
+    #[error("it refused {}: {}", .0.row, .0.rule)]
+    Refused(Broken),
+    #[error("the site cannot be sent: {0}")]
+    Write(FrameError),
+}
+
+impl From<FrameError> for Trouble {
+    fn from(error: FrameError) -> Self {
+        Self::Nonsense(error.to_string())
+    }
+}
+
+impl Trouble {
+    /// For the admin. The log has the details.
+    fn reason(&self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
+            Self::Db(_) => "The database could not be read.",
+            Self::Unreachable(_) | Self::Gone => "The call engine cannot be reached.",
+            Self::Silent => "The call engine does not answer.",
+            Self::Nonsense(_) | Self::Write(_) => {
+                "Something went wrong. The server's log has the details."
+            }
+            Self::Formats(_) => {
+                "The call engine and this server do not understand each other. Update both to the \
+                 same release."
+            }
+            Self::OtherDatabase => {
+                "The call engine has the phones of another database, and keeps them. Restore the \
+                 database from a backup. To lose those phones and start afresh, set \
+                 RUSTERISK_START_EMPTY=yes for one start."
+            }
+            Self::Refused(Broken { row, rule }) => {
+                return format!("The call engine refused the changes, because of {row}: {rule}")
+                    .into();
+            }
+        })
+    }
+}
+
+const TELLING: &str = "The call engine is being told now.";
+const NOT_SAVED: &str = "The call engine uses the changes, but cannot save them to its disk. If it \
+                         restarts, removed phones may work again until this server reaches it.";
+
+/// Changes are counted. One is in effect once the count that was applied reaches it.
+#[derive(Debug)]
+struct Progress {
+    is_connected: bool,
+    wanted: u64,
+    tried: u64,
+    applied: u64,
+    /// When the oldest change that is still waiting was made.
+    since: SystemTime,
+    reason: Option<Cow<'static, str>>,
+    /// Since when the engine uses a site that is not on its disk.
+    unsaved_since: Option<SystemTime>,
+    reach: Reach,
+    problems: Vec<Broken>,
+}
+
+impl Progress {
+    fn want(&mut self) -> u64 {
+        if self.applied == self.wanted {
+            self.since = SystemTime::now();
+        }
+        self.wanted += 1;
+        self.wanted
+    }
+}
+
+/// A change that the engine does not have yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub since: SystemTime,
+    pub reason: Cow<'static, str>,
+}
+
+/// Where the engine is, and what it is told besides what is in the database.
+#[derive(Debug, Clone)]
+pub struct EngineSettings {
+    pub socket: PathBuf,
+    pub facts: Facts,
+    /// Whoever started this service agrees that the engine loses the phones it has.
+    pub start_empty: bool,
+}
+
+/// Asks for changes to be applied. All copies talk to the same loop.
+#[derive(Clone)]
+pub struct Engine {
+    progress: Arc<watch::Sender<Progress>>,
+    wait: Duration,
+}
+
+impl Engine {
+    /// The calls for which phones have to be woken come out of the second one.
+    pub fn start(
+        db: Db,
+        settings: EngineSettings,
+        timing: EngineTiming,
+    ) -> (Self, mpsc::Receiver<WakeEvent>, JoinHandle<()>) {
+        let progress = Arc::new(watch::Sender::new(Progress {
+            is_connected: false,
+            wanted: 1,
+            tried: 0,
+            applied: 0,
+            since: SystemTime::now(),
+            reason: None,
+            unsaved_since: None,
+            reach: settings.facts.reach,
+            problems: Vec::new(),
+        }));
+        let engine = Self {
+            progress: progress.clone(),
+            wait: timing.wait,
+        };
+        let (wakes, wake_events) = mpsc::channel(WAITING_WAKES);
+        let worker = Worker {
+            db,
+            settings,
+            backoff: Backoff::new(timing.retry_first, timing.retry_longest),
+            timing,
+            progress,
+            wakes,
+            in_use: None,
+            refused: Vec::new(),
+            last_warning: None,
+            complaints: Complaints::default(),
+        };
+        (engine, wake_events, tokio::spawn(worker.run()))
+    }
+
+    /// Call this after every change to the database. Says whether the engine uses it. When it does
+    /// not, the loop keeps trying.
+    pub async fn apply(&self) -> bool {
+        let mut mine = 0;
+        self.progress
+            .send_modify(|progress| mine = progress.want());
+        let mut progress = self.progress.subscribe();
+        let tried = timeout(self.wait, progress.wait_for(|p| p.tried >= mine)).await;
+        matches!(tried, Ok(Ok(progress)) if progress.applied >= mine)
+    }
+
+    /// The same for a change that nobody has to wait for, such as that a phone can be woken.
+    pub fn update(&self) {
+        self.progress.send_modify(|progress| {
+            progress.want();
+        });
+    }
+
+    /// Call this when it is known whose phones a push can reach.
+    pub fn set_reach(&self, reach: Reach) {
+        self.progress.send_if_modified(|progress| {
+            let is_new = progress.reach != reach;
+            if is_new {
+                progress.reach = reach;
+                progress.want();
+            }
+            is_new
+        });
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.progress.borrow().is_connected
+    }
+
+    pub fn pending(&self) -> Option<Pending> {
+        let progress = self.progress.borrow();
+        if progress.applied < progress.wanted {
+            return Some(Pending {
+                since: progress.since,
+                reason: progress.reason.clone().unwrap_or(TELLING.into()),
+            });
+        }
+        progress.unsaved_since.map(|since| Pending {
+            since,
+            reason: NOT_SAVED.into(),
+        })
+    }
+
+    /// What was left out of the site that was sent last, and why.
+    pub fn problems(&self) -> Vec<Broken> {
+        self.progress.borrow().problems.clone()
+    }
+}
+
+struct Worker {
+    db: Db,
+    settings: EngineSettings,
+    timing: EngineTiming,
+    progress: Arc<watch::Sender<Progress>>,
+    wakes: mpsc::Sender<WakeEvent>,
+    backoff: Backoff,
+    /// What the engine said last that it uses.
+    in_use: Option<SiteId>,
+    /// Rows that the engine did not take, since the last change.
+    refused: Vec<Broken>,
+    last_warning: Option<Instant>,
+    complaints: Complaints,
+}
+
+/// A site that the engine has not answered yet.
+struct Asked {
+    target: u64,
+    id: SiteId,
+    until: Instant,
+}
+
+/// What the engine said about itself.
+struct Greeting {
+    formats: Vec<u16>,
+    database: Option<DatabaseId>,
+    revision: u64,
+}
+
+impl Worker {
+    /// Runs until it is stopped from outside.
+    async fn run(mut self) {
+        let mut changes = self.progress.subscribe();
+        loop {
+            let target = changes.borrow_and_update().wanted;
+            let trouble = self.talk().await;
+            self.progress.send_modify(|p| p.is_connected = false);
+            let wait = self.failed(target, &trouble);
+            let changed = changes.wait_for(|progress| progress.wanted > progress.tried);
+            // Cannot fail: this task holds a sender too. A new change does not wait.
+            let _ = timeout(wait, changed).await;
+        }
+    }
+
+    /// One connection, from its beginning to its end.
+    async fn talk(&mut self) -> Trouble {
+        let mut wire = match self.connect().await {
+            Ok(wire) => wire,
+            Err(trouble) => return trouble,
+        };
+        let greeting = match timeout(self.timing.silent_after, wire.greeting()).await {
+            Ok(Ok(greeting)) => greeting,
+            Ok(Err(trouble)) => return trouble,
+            Err(_) => return Trouble::Silent,
+        };
+        let hello = Order::Hello {
+            protocol: PROTOCOL,
+            // The journal is not saved here yet, so nothing of it is confirmed.
+            journal: None,
+            calls_seen: 0,
+            emergency_seen: 0,
+        };
+        if let Err(error) = wire.send(&hello) {
+            return error.into();
+        }
+        self.notice(&greeting);
+        match self.keep_in_line(wire, &greeting).await {
+            Ok(never) => match never {},
+            Err(trouble) => trouble,
+        }
+    }
+
+    async fn connect(&self) -> Result<Wire, Trouble> {
+        let connect = UnixStream::connect(&self.settings.socket);
+        match timeout(self.timing.silent_after, connect).await {
+            Ok(Ok(stream)) => Ok(Wire::new(stream)),
+            Ok(Err(error)) => Err(Trouble::Unreachable(error)),
+            Err(_) => Err(Trouble::Silent),
+        }
+    }
+
+    /// The engine may have been replaced, or have lost what it was told.
+    fn notice(&mut self, greeting: &Greeting) {
+        let has_it = self.in_use.is_some_and(|site| {
+            greeting.database == Some(site.database) && greeting.revision == site.revision
+        });
+        if has_it {
+            self.backoff.reset();
+        }
+        self.refused.clear();
+        self.progress.send_modify(|progress| {
+            progress.is_connected = true;
+            if !has_it && progress.applied == progress.wanted {
+                progress.want();
+            }
+        });
+        info!("connected to the call engine");
+    }
+
+    async fn keep_in_line(
+        &mut self,
+        mut wire: Wire,
+        greeting: &Greeting,
+    ) -> Result<std::convert::Infallible, Trouble> {
+        let mut changes = self.progress.subscribe();
+        let mut alive = interval(self.timing.alive_every);
+        alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut heard = Instant::now();
+        // The engine answers one site before it gets the next, so they cannot pile up.
+        let mut asked: Option<Asked> = None;
+        // The last change that was sent, and when to send it again.
+        let mut sent = self.progress.borrow().applied;
+        let mut again: Option<Instant> = None;
+        loop {
+            let target = changes.borrow_and_update().wanted;
+            let is_due = target > sent || again.is_some_and(|again| again <= Instant::now());
+            if asked.is_none() && is_due {
+                if target > sent {
+                    self.refused.clear();
+                }
+                (sent, again) = (target, None);
+                match self.send_site(&mut wire, greeting).await {
+                    Ok(id) => {
+                        let until = Instant::now() + self.timing.answer_within;
+                        asked = Some(Asked { target, id, until });
+                    }
+                    // The connection is still good for waking phones.
+                    Err(trouble) => again = Some(Instant::now() + self.failed(target, &trouble)),
+                }
+            }
+            let answer = asked.as_ref().map(|asked| asked.until);
+            tokio::select! {
+                message = wire.next() => {
+                    heard = Instant::now();
+                    let Some(answer) = self.take(message?, &asked) else {
+                        continue;
+                    };
+                    let Some(asked) = asked.take() else {
+                        continue;
+                    };
+                    again = match answer {
+                        Ok(is_saved) => self.applied(&asked, is_saved),
+                        Err(why) => Some(Instant::now() + self.refused(&asked, why)),
+                    };
+                }
+                _ = alive.tick() => if !wire.is_writing() {
+                    wire.send(&Order::Alive)?;
+                },
+                () = sleep_until(heard + self.timing.silent_after) => return Err(Trouble::Silent),
+                () = until(answer) => return Err(Trouble::Silent),
+                () = until(again), if asked.is_none() => {}
+                // Cannot fail: this task holds a sender too.
+                _ = changes.wait_for(|progress| progress.wanted > sent), if asked.is_none() => {}
+            }
+        }
+    }
+
+    async fn send_site(&mut self, wire: &mut Wire, to: &Greeting) -> Result<SiteId, Trouble> {
+        if format_for(&to.formats).is_none() {
+            return Err(Trouble::Formats(to.formats.clone()));
+        }
+        let start_empty = self.settings.start_empty;
+        let (id, stored) = self.db.next_site().await?;
+        if to.database.is_some_and(|database| database != id.database) && !start_empty {
+            return Err(Trouble::OtherDatabase);
+        }
+        let facts = Facts {
+            reach: self.progress.borrow().reach,
+            ..self.settings.facts.clone()
+        };
+        let allow = Allow {
+            // Somebody has removed them all. If they were only left out, it is an accident.
+            remove_all_phones: start_empty || !stored.has_phones,
+            other_database: start_empty,
+            remove_emergency: start_empty,
+        };
+        let described = describe(id, stored, &facts, &self.refused);
+        self.tell_problems(described.left_out);
+        let site = Box::new(described.site);
+        wire.send(&Order::Apply { site, allow })
+            .map_err(Trouble::Write)?;
+        Ok(id)
+    }
+
+    fn tell_problems(&self, problems: Vec<Broken>) {
+        self.progress.send_if_modified(|progress| {
+            for new in problems.iter().filter(|p| !progress.problems.contains(p)) {
+                warn!(row = %new.row, rule = %new.rule, "something in the database is not right");
+            }
+            let is_new = progress.problems != problems;
+            progress.problems = problems;
+            is_new
+        });
+    }
+
+    /// Says how the engine liked the site, if this is about it: whether it is on its disk, or what
+    /// is wrong.
+    fn take(
+        &mut self,
+        message: Result<Event, Unreadable>,
+        asked: &Option<Asked>,
+    ) -> Option<Result<bool, Vec<Broken>>> {
+        let is_asked =
+            |revision| (asked.as_ref()).is_some_and(|asked| asked.id.revision == revision);
+        match message {
+            Ok(Event::Applied { revision, saved }) if is_asked(revision) => {
+                return Some(Ok(saved));
+            }
+            Ok(Event::Rejected { revision, why }) if is_asked(revision) => return Some(Err(why)),
+            Ok(Event::Ring { call, extension }) => {
+                self.wake(WakeEvent::Started { call, extension });
+            }
+            Ok(Event::RingOver { call, answered }) => {
+                self.wake(WakeEvent::Ended { call, answered });
+            }
+            // The journal stays with the engine until this server can save it.
+            Ok(_) | Err(Unreadable::Entry { .. }) => {}
+            Err(Unreadable::Site { why, .. } | Unreadable::Other { why }) => {
+                let problem = format!("a message of the call engine makes no sense: {why}");
+                self.complaints.add(&problem);
+            }
+        }
+        None
+    }
+
+    fn wake(&mut self, event: WakeEvent) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.wakes.try_send(event) {
+            self.complaints
+                .add("phones were not woken: too many calls at once");
+        }
+    }
+
+    /// Says when to send it again, which is only needed if the engine could not save it.
+    fn applied(&mut self, asked: &Asked, is_saved: bool) -> Option<Instant> {
+        self.in_use = Some(asked.id);
+        self.backoff.reset();
+        self.progress.send_modify(|progress| {
+            progress.tried = asked.target;
+            progress.applied = asked.target;
+            progress.reason = None;
+            // Anything still waiting came in since this was sent.
+            progress.since = SystemTime::now();
+            progress.unsaved_since = match progress.unsaved_since {
+                _ if is_saved => None,
+                None => Some(SystemTime::now()),
+                since => since,
+            };
+        });
+        if is_saved {
+            if self.last_warning.take().is_some() {
+                info!("the call engine has all changes again");
+            }
+            return None;
+        }
+        self.warn("the call engine cannot save the changes to its disk");
+        Some(Instant::now() + self.timing.retry_longest)
+    }
+
+    /// Says how long to wait before the next try. When the engine names rows, the others can still
+    /// go through.
+    fn refused(&mut self, asked: &Asked, why: Vec<Broken>) -> Duration {
+        let new = why.iter().filter(|broken| {
+            let is_row = broken.row.starts_with("extension ") || broken.row.starts_with("device ");
+            is_row && !self.refused.iter().any(|known| known.row == broken.row)
+        });
+        let new: Vec<Broken> = new.cloned().collect();
+        if !new.is_empty() {
+            self.refused.extend(new);
+            return Duration::ZERO;
+        }
+        let first = why.into_iter().next().unwrap_or(Broken {
+            row: "site".into(),
+            rule: "It does not say why.".into(),
+        });
+        self.failed(asked.target, &Trouble::Refused(first))
+    }
+
+    /// Writes down that the changes up to this one are still waiting. Says how long to wait before
+    /// the next try.
+    fn failed(&mut self, target: u64, trouble: &Trouble) -> Duration {
+        let mut is_waiting = false;
+        self.progress.send_modify(|progress| {
+            is_waiting = progress.applied < progress.wanted;
+            if is_waiting {
+                progress.tried = progress.tried.max(target);
+                progress.reason = Some(trouble.reason());
+            }
+        });
+        if is_waiting {
+            let text = "changes are saved but not applied yet: a removed phone may still ring";
+            self.warn(&format!("{text}. The call engine: {trouble}"));
+        } else {
+            self.warn(&format!("the connection to the call engine is gone: {trouble}"));
+        }
+        self.backoff.next_wait()
+    }
+
+    fn warn(&mut self, text: &str) {
+        let is_due = |last: Instant| last.elapsed() >= self.timing.remind_every;
+        if self.last_warning.is_none_or(is_due) {
+            warn!("{text}");
+            self.last_warning = Some(Instant::now());
+        } else {
+            debug!("{text}");
+        }
+    }
+}
+
+async fn until(time: Option<Instant>) {
+    match time {
+        Some(time) => sleep_until(time).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Messages to and from the engine.
+struct Wire {
+    read: OwnedReadHalf,
+    write: OwnedWriteHalf,
+    reader: Reader<Event>,
+    input: Box<[u8]>,
+    output: Vec<u8>,
+    /// How much of the output has been written.
+    written: usize,
+}
+
+impl Wire {
+    fn new(stream: UnixStream) -> Self {
+        let (read, write) = stream.into_split();
+        Self {
+            read,
+            write,
+            reader: Reader::new(),
+            input: vec![0; 16 * 1024].into(),
+            output: Vec::new(),
+            written: 0,
+        }
+    }
+
+    /// It is written while `next` waits.
+    fn send(&mut self, order: &Order) -> Result<(), FrameError> {
+        self.output.extend(link::write(order)?);
+        Ok(())
+    }
+
+    fn is_writing(&self) -> bool {
+        !self.output.is_empty()
+    }
+
+    async fn greeting(&mut self) -> Result<Greeting, Trouble> {
+        match self.next().await? {
+            Ok(Event::Hello {
+                protocol,
+                formats,
+                database,
+                revision,
+                ..
+            }) => {
+                if protocol != PROTOCOL {
+                    // Fields that one side does not know are ignored, so this can work.
+                    warn!(protocol, "the call engine is from another release");
+                }
+                Ok(Greeting {
+                    formats,
+                    database,
+                    revision,
+                })
+            }
+            _ => Err(Trouble::Nonsense("it did not begin with Hello".into())),
+        }
+    }
+
+    /// The next message. Nothing is lost when this is dropped before it is done.
+    async fn next(&mut self) -> Result<Result<Event, Unreadable>, Trouble> {
+        loop {
+            if let Some(message) = self.reader.next()? {
+                return Ok(message);
+            }
+            tokio::select! {
+                read = self.read.read(&mut self.input) => match read {
+                    Ok(0) | Err(_) => return Err(Trouble::Gone),
+                    Ok(count) => self.reader.add(&self.input[..count]),
+                },
+                written = self.write.write(&self.output[self.written..]),
+                    if !self.output.is_empty() => match written {
+                        Ok(0) | Err(_) => return Err(Trouble::Gone),
+                        Ok(count) => {
+                            self.written += count;
+                            if self.written == self.output.len() {
+                                self.output.clear();
+                                self.written = 0;
+                            }
+                        }
+                    },
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

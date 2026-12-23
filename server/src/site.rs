@@ -1,0 +1,171 @@
+//! Describes the office for the call engine.
+//!
+//! The engine refuses a site as a whole when a single row in it breaks a rule. So such rows are
+//! left out here, and the pages say which. Otherwise a mistake in one row would also block the
+//! removal of a stolen phone.
+
+use link::{Broken, FORMAT, Site, check};
+
+use crate::{
+    db::{Device, Extension, SiteId, Stored},
+    push::Reach,
+    types::{DatabaseId, DeviceKind, MailboxId},
+};
+
+/// The formats of a site that this server can write, the newest first.
+const FORMATS: [u16; 1] = [FORMAT];
+
+/// What the engine has to know that is not in the database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts {
+    /// The name of the time zone, such as `Australia/Brisbane`.
+    pub zone: Box<str>,
+    /// Whose phones a push can wake.
+    pub reach: Reach,
+    /// Whether mailboxes take messages.
+    pub has_voicemail: bool,
+}
+
+/// A site that follows the rules, and what had to be left out for that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Described {
+    pub site: Site,
+    pub left_out: Vec<Broken>,
+}
+
+/// The newest format that both sides know, or `None` if there is none.
+pub fn format_for(engine_reads: &[u16]) -> Option<u16> {
+    let mut formats = FORMATS.into_iter();
+    formats.find(|format| engine_reads.contains(format))
+}
+
+/// `refused` are rows that the engine did not take although they follow our rules, because it is
+/// older or newer than this server.
+pub fn describe(id: SiteId, stored: Stored, facts: &Facts, refused: &[Broken]) -> Described {
+    let mut left_out = stored.problems;
+    let mut site = whole_site(id, stored.extensions, facts);
+    shorten(&mut site, &mut left_out);
+    for row in refused {
+        if remove(&mut site, &row.row) {
+            left_out.push(row.clone());
+        }
+    }
+    // Once is enough today. A row can need another one, and is then broken in the next round.
+    while let Err(broken) = check(&site) {
+        let before = left_out.len();
+        for row in broken {
+            if remove(&mut site, &row.row) {
+                left_out.push(row);
+            }
+        }
+        if left_out.len() == before {
+            // Nothing can be left out for this, and the engine will say the same.
+            break;
+        }
+    }
+    Described { site, left_out }
+}
+
+/// Every rule that these extensions would break. Nothing is left out.
+pub fn broken(stored: Stored) -> Vec<Broken> {
+    let id = SiteId {
+        database: DatabaseId::parse(&"0".repeat(32)).expect("an ID is 32 digits"),
+        revision: 0,
+    };
+    let facts = Facts {
+        zone: "UTC".into(),
+        reach: Reach::default(),
+        has_voicemail: true,
+    };
+    check(&whole_site(id, stored.extensions, &facts))
+        .err()
+        .unwrap_or_default()
+}
+
+fn whole_site(id: SiteId, extensions: Vec<Extension>, facts: &Facts) -> Site {
+    Site {
+        format: FORMAT,
+        database: id.database,
+        revision: id.revision,
+        zone: facts.zone.clone(),
+        extensions: extensions
+            .into_iter()
+            .map(|extension| for_engine(extension, facts))
+            .collect(),
+        trunks: Vec::new(),
+        emergency: Vec::new(),
+    }
+}
+
+fn for_engine(extension: Extension, facts: &Facts) -> link::Extension {
+    let mailbox = extension.mailbox.as_ref().filter(|_| facts.has_voicemail);
+    let desk_listens = mailbox.is_some_and(|mailbox| mailbox.desk_listening);
+    let device = |device: &Device| link::Device {
+        id: device.username.clone(),
+        kind: device.kind,
+        digest: device.digest.clone(),
+        connection_key: device.connection_key,
+        can_wake: device
+            .woken_by
+            .is_some_and(|provider| facts.reach.covers(provider)),
+        may_listen: match device.kind {
+            DeviceKind::Desk => desk_listens,
+            DeviceKind::App => mailbox.is_some(),
+        },
+    };
+    let mailbox: Option<MailboxId> = mailbox.filter(|mailbox| mailbox.on).map(|m| m.id);
+    link::Extension {
+        devices: extension.devices.iter().map(device).collect(),
+        number: extension.number,
+        name: extension.name,
+        mailbox,
+    }
+}
+
+/// Leaves out what is too much. The database takes no more than this, unless a release allowed
+/// more.
+fn shorten(site: &mut Site, left_out: &mut Vec<Broken>) {
+    use ::types::limits::{DEVICES, EXTENSIONS};
+    let mut leave_out = |row: String, most: usize, what: &str| {
+        left_out.push(Broken {
+            row: row.into(),
+            rule: format!("There can be at most {most} {what}.").into(),
+        });
+    };
+    for extension in site
+        .extensions
+        .drain(EXTENSIONS.min(site.extensions.len())..)
+    {
+        let row = format!("extension {}", extension.number);
+        leave_out(row, EXTENSIONS, "extensions");
+    }
+    let mut room = DEVICES;
+    for extension in &mut site.extensions {
+        for device in extension.devices.drain(room.min(extension.devices.len())..) {
+            leave_out(format!("device {}", device.id), DEVICES, "devices");
+        }
+        room -= extension.devices.len();
+    }
+}
+
+/// Takes out the last row with this name, because the last one of two that clash is the broken
+/// one. Says if there was one.
+fn remove(site: &mut Site, row: &str) -> bool {
+    let Some((kind, name)) = row.split_once(' ') else {
+        return false;
+    };
+    match kind {
+        "extension" => {
+            let is_it = |extension: &link::Extension| extension.number.as_str() == name;
+            let place = site.extensions.iter().rposition(is_it);
+            place.map(|place| site.extensions.remove(place)).is_some()
+        }
+        "device" => site.extensions.iter_mut().rev().any(|extension| {
+            let is_it = |device: &link::Device| device.id.as_str() == name;
+            let place = extension.devices.iter().rposition(is_it);
+            place.map(|place| extension.devices.remove(place)).is_some()
+        }),
+        // There are no trunks yet, and a route to emergency services is never left out silently.
+        _ => false,
+    }
+}

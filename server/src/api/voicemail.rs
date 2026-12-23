@@ -139,12 +139,9 @@ pub async fn change(
         mail_link: body.mail_link,
     };
     to_the_end(async move {
-        let gone = state.db.change_voicemail(&caller, &number, &change).await?;
-        if let Some(gone) = gone {
-            state.mailer.tell_of_change(gone);
-        }
-        let applied = state.applier.apply_with_voicemail().await;
-        Ok(Json(Outcome { applied }))
+        state.db.change_voicemail(&caller, &number, &change).await?;
+        state.mailer.look_soon();
+        Ok(state.tell_engine().await)
     })
     .await
 }
@@ -163,12 +160,11 @@ pub async fn new_person(
     let number = existing_number(&number)?;
     let name = DisplayName::parse(&body.name)?;
     to_the_end(async move {
-        let gone = state.db.new_person(&caller, &number, &name).await?;
-        if let Some(gone) = gone {
-            state.mailer.tell_of_change(gone);
-        }
-        let applied = state.applier.apply_with_voicemail().await;
-        Ok(Json(Outcome { applied }))
+        state.db.new_person(&caller, &number, &name).await?;
+        state.mailer.look_soon();
+        // The files of the person before have to go.
+        state.voicemail.look_soon();
+        Ok(state.tell_engine().await)
     })
     .await
 }
@@ -187,7 +183,7 @@ pub async fn test_mail(
 
 /// For everyone but whoever has the message, it does not exist.
 fn existing_message(id: &str) -> Result<MessageId, ApiError> {
-    MessageId::parse(id).ok_or(ApiError::MESSAGE_NOT_FOUND)
+    MessageId::parse(id).map_err(|_| ApiError::MESSAGE_NOT_FOUND)
 }
 
 fn missing(error: DbError) -> ApiError {
@@ -205,7 +201,7 @@ async fn play(
     id: &MessageId,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let playing = (format!("{:?}", caller.who), id.clone());
+    let playing = (format!("{:?}", caller.who), *id);
     let is_new = !state.playing.has(&playing, Instant::now());
     let place = state.db.message_place(caller, owner, id, is_new).await;
     let place = match (place, owner) {
@@ -237,7 +233,7 @@ async fn play(
     Ok(audio::play(recording, headers))
 }
 
-/// Asterisk is told later. For everyone who asks, it is done now.
+/// The engine is asked later. For everyone who asks, it is done now.
 async fn want(
     state: &AppState,
     caller: &Caller,
@@ -446,7 +442,7 @@ mod tests {
             MailTiming, Mailer,
             fake::{FakeServer, Mood},
         },
-        types::{DeviceName, DeviceUsername, MailboxId, Platform, SipDigest, SipPassword},
+        types::{DeviceName, DeviceId, MailboxId, Platform, SipDigest, new_password},
         voicemail::{
             DAY,
             office::{Office, ago, number, rules, until},
@@ -583,11 +579,11 @@ mod tests {
             let number = number(extension);
             let offered = db.create_pairing_code(&by, &number, &code, later);
             offered.await.unwrap();
-            let username = DeviceUsername::generate();
+            let username = new_device_id();
             let phone = NewMobile {
                 device: NewDevice {
                     username: &username,
-                    digest: &SipDigest::new(&username, &SipPassword::generate()),
+                    digest: &SipDigest::new(&username, &new_password()),
                 },
                 name: &DeviceName::parse("Phone").unwrap(),
                 platform: Platform::Ios,

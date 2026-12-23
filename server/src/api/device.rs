@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     db::{Caller, DbError, NewMobile, Refusal},
-    types::{CallId, DeviceName, DeviceToken, Platform, PushTarget, REALM, SecretHash},
+    types::{CallId, ConnectionKey, DeviceName, DeviceToken, Platform, PushTarget, REALM, SecretHash},
     wake::CallState,
 };
 
@@ -38,6 +38,8 @@ struct SipSettings {
     password: String,
     realm: &'static str,
     ws_url: String,
+    /// What the app has to show when it connects to `ws_url`. It is shown only here.
+    connection_key: String,
 }
 
 pub async fn pair(
@@ -53,12 +55,14 @@ pub async fn pair(
     let ws_url = state.ws_url.clone().ok_or(ApiError::NO_APP_ADDRESS)?;
     let phone = NewCredentials::generate();
     let token = DeviceToken::generate();
+    let connection_key = ConnectionKey::generate();
     to_the_end(async move {
         let mobile = NewMobile {
             device: (&phone).into(),
             name: &name,
             platform,
             token_hash: &SecretHash::of(token.expose()),
+            connection_key: connection_key.hash(),
         };
         let (extension, name) = state
             .db
@@ -73,7 +77,7 @@ pub async fn pair(
                 }
                 other => other.into(),
             })?;
-        let applied = state.applier.apply().await;
+        let applied = state.engine.apply().await;
         let paired = Paired {
             device_token: token.expose().to_owned(),
             extension: extension.to_string(),
@@ -83,6 +87,7 @@ pub async fn pair(
                 password: phone.password.expose().to_owned(),
                 realm: REALM,
                 ws_url,
+                connection_key: connection_key.expose().to_owned(),
             },
             applied,
         };
@@ -110,7 +115,7 @@ pub async fn set_push_target(
         .map_err(ApiError::too_many_attempts)?;
     to_the_end(async move {
         state.db.set_push_target(&device, &target).await?;
-        state.applier.update_directory();
+        state.engine.update();
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -127,7 +132,7 @@ pub async fn call_state(
     SignedIn(device): SignedIn,
     Path(call): Path<String>,
 ) -> Result<Json<CallView>, ApiError> {
-    let call = CallId::parse(&call).ok_or(ApiError::CALL_NOT_FOUND)?;
+    let call = CallId::parse(&call).map_err(|_| ApiError::CALL_NOT_FOUND)?;
     let extension = state.db.extension_of(&device).await?;
     let known = extension.and_then(|extension| state.calls.state(&call, &extension));
     let state = match known.ok_or(ApiError::CALL_NOT_FOUND)? {
@@ -145,7 +150,7 @@ pub async fn sign_out(
 ) -> Result<Json<Outcome>, ApiError> {
     to_the_end(async move {
         state.db.delete_device(&caller, &device).await?;
-        Ok(state.tell_asterisk().await)
+        Ok(state.tell_engine().await)
     })
     .await
 }

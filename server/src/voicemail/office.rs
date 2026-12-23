@@ -1,91 +1,160 @@
-//! A small site for tests: a database, the files of Asterisk, and an Asterisk that does with them
-//! what it is asked to.
+//! A small site for tests: a database, the files of the engine, and somebody who does with them
+//! what the engine will do.
 
 use std::{
-    collections::HashSet,
-    path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    fs, io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use tempfile::TempDir;
 use tokio::{
-    sync::{self, Notify, mpsc, watch},
+    sync::Notify,
     task::JoinHandle,
     time::{sleep, timeout},
 };
 
 use super::{
-    Keeper, Voicemail, VoicemailRules, VoicemailTiming,
-    sample::{Sample, move_message, remove_message},
+    CarryOut, Keeper, NotDone, Voicemail, VoicemailRules, VoicemailTiming, keeper::BoxFuture,
 };
 use crate::{
-    ami::{
-        BoxFuture, Changed, Control, ControlError, MailboxChanged, MessageChange, Module, Status,
-    },
-    apply::{Applier, ApplyTiming},
-    db::{Caller, Db, Message, NewDevice, NewLink, VoicemailChange},
-    generated::GeneratedFiles,
-    push::Reach,
+    db::{Caller, Db, Message, NewDevice, NewLink, Task, VoicemailChange},
     types::{
-        DeviceUsername, DisplayName, ExtensionNumber, MailAddress, MailboxId, SecretHash,
-        SipDigest, SipPassword,
+        DeviceId, DisplayName, ExtensionNumber, MailAddress, MailboxId, MessageId, SecretHash,
+        SipDigest, new_device_id, new_password,
     },
 };
 
 pub const FAST: VoicemailTiming = VoicemailTiming {
-    // Long enough that only a hint or a wish can explain an earlier look.
+    // Long enough that only a wish can explain an earlier look.
     look_every: Duration::from_secs(60),
+    try_again: Duration::from_millis(20),
     pause: Duration::from_millis(1),
 };
 
-pub struct Asterisk {
+/// Changes the files as `docs/ARCHITECTURE.md` says.
+pub struct Hands {
     volume: PathBuf,
-    pub status: watch::Sender<Status>,
-    /// Mailboxes that someone is listening to.
-    pub listening: Mutex<HashSet<MailboxId>>,
-    pub asked: Mutex<Vec<MessageChange>>,
+    pub is_away: AtomicBool,
+    /// Refuses to delete a mailbox, as with a file that cannot be deleted.
+    pub keeps_mailboxes: AtomicBool,
+    pub done: Mutex<Vec<Task>>,
 }
 
-impl Control for Asterisk {
-    fn reload(&self, _: Module) -> BoxFuture<'_, Result<(), ControlError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn change_message(
-        &self,
-        change: MessageChange,
-    ) -> BoxFuture<'_, Result<Changed, ControlError>> {
+impl CarryOut for Hands {
+    fn carry_out(&self, task: Task) -> BoxFuture<'_, Result<(), NotDone>> {
         Box::pin(async move {
-            if *self.status.borrow() == Status::Unreachable {
-                return Err(ControlError::Unreachable);
+            if self.is_away.load(Ordering::Relaxed) {
+                return Err(NotDone::Unreachable);
             }
-            let listening = lock(&self.listening).contains(&change.mailbox);
-            lock(&self.asked).push(change.clone());
-            if listening {
-                return Ok(Changed::NotNow);
-            }
-            let mailbox = self.volume.join("boxes").join(change.mailbox.as_str());
-            let (from, message) = (change.folder.name(), change.message.as_str());
-            let is_done = match change.to {
-                Some(to) => move_message(&mailbox, from, message, to.name()),
-                None => remove_message(&mailbox, from, message),
+            let folder = |mailbox: MailboxId| self.volume.join(mailbox.0.to_string());
+            let result = match task {
+                Task::MarkHeard(mailbox, message) => mark_heard(&folder(mailbox), message),
+                Task::Delete(mailbox, message) => {
+                    delete(&folder(mailbox), message);
+                    Ok(())
+                }
+                Task::Erase(_) if self.keeps_mailboxes.load(Ordering::Relaxed) => {
+                    return Err(NotDone::Failed("a file cannot be deleted".into()));
+                }
+                Task::Erase(mailbox) => match fs::remove_dir_all(folder(mailbox)) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    result => result,
+                },
             };
-            Ok(if is_done {
-                Changed::Done
-            } else {
-                Changed::Failed
-            })
+            result.map_err(|error| NotDone::Failed(error.to_string().into()))?;
+            lock(&self.done).push(task);
+            Ok(())
         })
     }
+}
 
-    fn renew_rights(&self) -> BoxFuture<'_, Result<(), ControlError>> {
-        Box::pin(async { Ok(()) })
+fn mark_heard(mailbox: &Path, message: MessageId) -> io::Result<()> {
+    let path = mailbox.join(format!("{message}.json"));
+    let text = fs::read_to_string(&path)?;
+    let new = mailbox.join("new");
+    fs::write(&new, text.replace("\"heard\":false", "\"heard\":true"))?;
+    fs::rename(new, path)
+}
+
+/// Someone listens to a message with `*97` and deletes it, or the engine is asked to.
+pub fn delete(mailbox: &Path, message: MessageId) {
+    for kind in ["json", "wav"] {
+        let _ = fs::remove_file(mailbox.join(format!("{message}.{kind}")));
+    }
+}
+
+/// A message as the engine writes it. The ID and the time come from its number.
+#[derive(Debug, Clone)]
+pub struct Sample {
+    pub id: MessageId,
+    /// Seconds since 1970.
+    pub left_at: u64,
+    pub seconds: u32,
+    pub number: Option<&'static str>,
+    pub device: Option<DeviceId>,
+    pub heard: bool,
+}
+
+impl Sample {
+    pub fn new(left_at: u64, n: u32) -> Self {
+        Self {
+            id: message_id(n),
+            left_at,
+            seconds: 2,
+            number: Some("0299990000"),
+            device: None,
+            heard: false,
+        }
     }
 
-    fn status(&self) -> watch::Receiver<Status> {
-        self.status.subscribe()
+    pub fn text(&self) -> String {
+        let left_at = SystemTime::UNIX_EPOCH + Duration::from_secs(self.left_at);
+        serde_json::json!({
+            "left_at": ::types::Timestamp::try_from(left_at).unwrap(),
+            "seconds": self.seconds,
+            "number": self.number,
+            "device": self.device.as_ref().map(DeviceId::as_str),
+            "heard": self.heard,
+        })
+        .to_string()
     }
+
+    pub fn put(&self, mailbox: &Path) {
+        fs::create_dir_all(mailbox).unwrap();
+        let path = |kind| mailbox.join(format!("{}.{kind}", self.id));
+        fs::write(path("wav"), recording(self.seconds)).unwrap();
+        fs::write(path("json"), self.text()).unwrap();
+    }
+}
+
+pub fn message_id(n: u32) -> MessageId {
+    MessageId::parse(&format!("{n:032x}")).unwrap()
+}
+
+/// So many seconds of a quiet rising sound, with 16 bit and 8 kHz.
+pub fn recording(seconds: u32) -> Vec<u8> {
+    let bytes = seconds * 16_000;
+    let mut file = Vec::new();
+    file.extend(b"RIFF");
+    file.extend((bytes + 36).to_le_bytes());
+    file.extend(b"WAVEfmt ");
+    file.extend(16u32.to_le_bytes());
+    // One channel of plain samples.
+    file.extend(1u16.to_le_bytes());
+    file.extend(1u16.to_le_bytes());
+    file.extend(8_000u32.to_le_bytes());
+    file.extend(16_000u32.to_le_bytes());
+    file.extend(2u16.to_le_bytes());
+    file.extend(16u16.to_le_bytes());
+    file.extend(b"data");
+    file.extend(bytes.to_le_bytes());
+    file.extend((0..bytes / 2).flat_map(|n| u16::try_from(n % 1_000).unwrap().to_le_bytes()));
+    file
 }
 
 pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -95,13 +164,10 @@ pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct Office {
     pub dir: TempDir,
     pub db: Db,
-    pub asterisk: Arc<Asterisk>,
-    pub applier: Applier,
+    pub hands: Arc<Hands>,
     pub voicemail: Arc<Voicemail>,
     /// Told when there are messages to be mailed.
     pub mail: Arc<Notify>,
-    pub hints: mpsc::Sender<MailboxChanged>,
-    waiting: Arc<sync::Mutex<mpsc::Receiver<MailboxChanged>>>,
 }
 
 impl Office {
@@ -112,40 +178,22 @@ impl Office {
     pub async fn with(rules: VoicemailRules) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let volume = dir.path().join("voicemail");
-        std::fs::create_dir_all(volume.join("boxes")).unwrap();
+        fs::create_dir_all(&volume).unwrap();
         let db = Db::open(&dir.path().join("test.db")).await.unwrap();
-        let asterisk = Arc::new(Asterisk {
-            volume: volume.clone(),
-            status: watch::channel(Status::Connected).0,
-            listening: Mutex::default(),
-            asked: Mutex::default(),
-        });
-        let (applier, _) = Applier::start(
-            db.clone(),
-            GeneratedFiles::new(dir.path().join("generated")).unwrap(),
-            "abab".into(),
-            Reach {
-                apns: false,
-                fcm: false,
-            },
-            asterisk.clone(),
-            ApplyTiming::default(),
-        )
-        .await
-        .unwrap();
-        let (hints, waiting) = mpsc::channel(16);
         Self {
             dir,
             db,
-            asterisk,
-            applier,
+            hands: Arc::new(Hands {
+                volume: volume.clone(),
+                is_away: AtomicBool::new(false),
+                keeps_mailboxes: AtomicBool::new(false),
+                done: Mutex::default(),
+            }),
             voicemail: Arc::new(Voicemail::new(VoicemailRules {
                 dir: volume,
                 ..rules
             })),
             mail: Arc::default(),
-            hints,
-            waiting: Arc::new(sync::Mutex::new(waiting)),
         }
     }
 
@@ -153,18 +201,17 @@ impl Office {
         let keeper = Keeper {
             voicemail: self.voicemail.clone(),
             db: self.db.clone(),
-            applier: self.applier.clone(),
-            control: self.asterisk.clone(),
+            engine: self.hands.clone(),
             mail: self.mail.clone(),
             timing: FAST,
         };
-        tokio::spawn(keeper.run(self.waiting.clone()))
+        tokio::spawn(keeper.run())
     }
 
     /// Adds an extension with a desk phone. Voicemail is on.
-    pub async fn add(&self, extension: &str) -> (MailboxId, DeviceUsername) {
-        let username = DeviceUsername::generate();
-        let digest = SipDigest::new(&username, &SipPassword::generate());
+    pub async fn add(&self, extension: &str) -> (MailboxId, DeviceId) {
+        let username = new_device_id();
+        let digest = SipDigest::new(&username, &new_password());
         let device = NewDevice {
             username: &username,
             digest: &digest,
@@ -199,16 +246,14 @@ impl Office {
         self.db.confirm_mail(&by, &link.key).await.unwrap();
     }
 
-    pub fn folder(&self, mailbox: &MailboxId, folder: &str) -> PathBuf {
-        let boxes = self.dir.path().join("voicemail/boxes");
-        boxes.join(mailbox.as_str()).join(folder)
+    pub fn folder(&self, mailbox: MailboxId) -> PathBuf {
+        let volume = self.dir.path().join("voicemail");
+        volume.join(mailbox.0.to_string())
     }
 
     /// Someone leaves a message.
-    pub fn leave(&self, mailbox: &MailboxId, sample: &Sample) {
-        let folder = self.folder(mailbox, "INBOX");
-        let texts = std::fs::read_dir(&folder).map_or(0, |files| files.count() / 2);
-        sample.put(&folder, texts.try_into().unwrap()).unwrap();
+    pub fn leave(&self, mailbox: MailboxId, sample: &Sample) {
+        sample.put(&self.folder(mailbox));
     }
 
     pub async fn messages(&self, extension: &str) -> Vec<Message> {
@@ -225,8 +270,8 @@ impl Office {
 /// The disk that tests run on may have less space free than a site should have.
 pub fn rules() -> VoicemailRules {
     VoicemailRules {
+        is_available: true,
         free_to_record: 1,
-        free_to_move: 1,
         ..VoicemailRules::default()
     }
 }
@@ -235,7 +280,7 @@ pub fn number(text: &str) -> ExtensionNumber {
     ExtensionNumber::parse(text).unwrap()
 }
 
-/// So many seconds ago, as Asterisk writes it.
+/// So many seconds ago, in seconds since 1970.
 pub fn ago(seconds: u64) -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     now.as_secs() - seconds

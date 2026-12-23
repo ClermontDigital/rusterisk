@@ -14,9 +14,8 @@ use thiserror::Error;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 
 use crate::{
-    ami::AmiTiming,
     api::client::TrustedProxies,
-    apply::ApplyTiming,
+    engine::EngineTiming,
     http::HttpLimits,
     mail::{self, MailSettings, MailTiming},
     push::{self, PushSettings, PushTiming},
@@ -36,16 +35,16 @@ pub struct ConfigError {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub data_dir: PathBuf,
-    pub generated_dir: PathBuf,
+    /// Where the call engine listens.
+    pub engine_socket: PathBuf,
     /// The built web GUI.
     pub web_dir: PathBuf,
-    pub ami_addr: String,
     pub listen: SocketAddr,
     /// Where people open the web GUI. Without it nobody can sign in.
     pub url: Option<SiteUrl>,
     /// Where mobile apps connect. Without it no phone can be paired.
     pub ws_url: Option<String>,
-    /// Allows a new database to replace files that describe phones.
+    /// Allows a new database to take the place of the one whose phones the engine has.
     pub start_empty: bool,
     /// What goes into the log.
     pub log: Targets,
@@ -64,13 +63,12 @@ pub struct Config {
 
 #[derive(Debug, Clone)]
 pub struct Timing {
-    pub ami: AmiTiming,
-    pub apply: ApplyTiming,
+    pub engine: EngineTiming,
     pub push: PushTiming,
     pub voicemail: VoicemailTiming,
     pub mail: MailTiming,
     pub pairing_code_life: Duration,
-    /// Longest any request may take. Must be longer than `apply.wait` and `mail.send_now`.
+    /// Longest any request may take. Must be longer than `engine.wait` and `mail.send_now`.
     pub request: Duration,
     pub shutdown: Duration,
 }
@@ -78,8 +76,7 @@ pub struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Self {
-            ami: AmiTiming::default(),
-            apply: ApplyTiming::default(),
+            engine: EngineTiming::default(),
             push: PushTiming::default(),
             voicemail: VoicemailTiming::default(),
             mail: MailTiming::default(),
@@ -94,9 +91,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             data_dir: "/data".into(),
-            generated_dir: "/generated".into(),
+            engine_socket: "/run/engine/engine.sock".into(),
             web_dir: "/usr/share/rusterisk/web".into(),
-            ami_addr: "asterisk-control:5038".into(),
             listen: SocketAddr::from(([0, 0, 0, 0], 8080)),
             url: None,
             ws_url: None,
@@ -128,14 +124,11 @@ impl Config {
         if let Some(value) = get("RUSTERISK_DATA_DIR") {
             config.data_dir = value.into();
         }
-        if let Some(value) = get("RUSTERISK_GENERATED_DIR") {
-            config.generated_dir = value.into();
+        if let Some(value) = get("RUSTERISK_ENGINE_SOCKET") {
+            config.engine_socket = value.into();
         }
         if let Some(value) = get("RUSTERISK_WEB_DIR") {
             config.web_dir = value.into();
-        }
-        if let Some(value) = get("RUSTERISK_AMI_ADDR") {
-            config.ami_addr = host_and_port("RUSTERISK_AMI_ADDR", value)?;
         }
         if let Some(value) = get("RUSTERISK_LISTEN") {
             config.listen = parse("RUSTERISK_LISTEN", &value)?;
@@ -158,7 +151,7 @@ impl Config {
             let limit = config.timing.request;
             let wait = milliseconds("RUSTERISK_APPLY_WAIT_MS", &value, limit);
             if let Some(wait) = config.or_ignore(wait) {
-                config.timing.apply.wait = wait;
+                config.timing.engine.wait = wait;
             }
         }
         if let Some(value) = get("RUSTERISK_LOG")
@@ -227,7 +220,7 @@ impl Config {
     }
 
     /// For settings that calls do not depend on. A bad one is no reason to stop, because nobody
-    /// could remove a lost phone then, and an Asterisk without files would wait for ever.
+    /// could remove a lost phone then.
     fn or_ignore<T>(&mut self, value: Result<T, ConfigError>) -> Option<T> {
         value.map_err(|error| self.ignored.push(error)).ok()
     }
@@ -292,20 +285,6 @@ fn yes_or_no(name: &'static str, value: &str) -> Result<bool, ConfigError> {
     }
 }
 
-fn host_and_port(name: &'static str, value: String) -> Result<String, ConfigError> {
-    let valid = value
-        .rsplit_once(':')
-        .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok());
-    if valid {
-        Ok(value)
-    } else {
-        Err(ConfigError {
-            name,
-            reason: "must be host:port".into(),
-        })
-    }
-}
-
 /// Passwords and calls go over this connection, so it is encrypted unless it stays on this machine.
 fn app_address(name: &'static str, value: String) -> Result<String, ConfigError> {
     let error = |reason: &str| ConfigError {
@@ -343,8 +322,8 @@ mod tests {
     fn defaults_match_the_contract() {
         let config = Config::from_lookup(|_| None).unwrap();
         assert_eq!(config.data_dir, PathBuf::from("/data"));
-        assert_eq!(config.generated_dir, PathBuf::from("/generated"));
-        assert_eq!(config.ami_addr, "asterisk-control:5038");
+        let socket = PathBuf::from("/run/engine/engine.sock");
+        assert_eq!(config.engine_socket, socket);
         assert_eq!(config.listen.to_string(), "0.0.0.0:8080");
         assert_eq!(config.timing.pairing_code_life, Duration::from_secs(600));
         assert_eq!(config.url, None);
@@ -395,7 +374,7 @@ mod tests {
         ] {
             let config = with(name, value).unwrap();
             let default = Config::default();
-            assert_eq!(config.timing.apply.wait, default.timing.apply.wait);
+            assert_eq!(config.timing.engine.wait, default.timing.engine.wait);
             assert_eq!(config.log, default.log);
             assert_eq!(config.url, None);
             assert_eq!(config.ws_url, None);
@@ -427,7 +406,7 @@ mod tests {
         let config = with("RUSTERISK_URL", "https://pbx.example").unwrap();
         assert_eq!(config.url.unwrap().to_string(), "https://pbx.example");
         let config = with("RUSTERISK_APPLY_WAIT_MS", "5").unwrap();
-        assert_eq!(config.timing.apply.wait, Duration::from_millis(5));
+        assert_eq!(config.timing.engine.wait, Duration::from_millis(5));
         let config = with("RUSTERISK_LOG", "debug").unwrap();
         assert_eq!(config.log, Targets::new().with_default(LevelFilter::DEBUG));
     }
@@ -528,8 +507,6 @@ mod tests {
     fn bad_values_name_the_variable() {
         for (name, value) in [
             ("RUSTERISK_LISTEN", "8080"),
-            ("RUSTERISK_AMI_ADDR", "asterisk"),
-            ("RUSTERISK_AMI_ADDR", ":5038"),
             ("RUSTERISK_START_EMPTY", "true"),
         ] {
             let error = with(name, value).unwrap_err().to_string();

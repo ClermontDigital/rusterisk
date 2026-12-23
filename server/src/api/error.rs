@@ -13,8 +13,9 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
+use link::Broken;
 use serde::Serialize;
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::{db::DbError, mail::MailTrouble, signin::passwords::HashError, types::Invalid};
 
@@ -70,6 +71,16 @@ impl ApiError {
         StatusCode::CONFLICT,
         "too_many_devices",
         "This extension has as many devices as it can have. Remove one first.",
+    );
+    pub const SITE_FULL: Self = Self::new(
+        StatusCode::CONFLICT,
+        "site_full",
+        "This site has as many extensions or phones as it can have. Remove one first.",
+    );
+    pub const BREAKS_RULE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "breaks_rule",
+        "The call engine would refuse this, so nothing was changed. The server's log says why.",
     );
     pub const NO_APP_ADDRESS: Self = Self::new(
         StatusCode::CONFLICT,
@@ -262,6 +273,12 @@ impl From<DbError> for ApiError {
             DbError::NotLetIn => Self::UNAUTHORIZED,
             DbError::InvalidLink => Self::INVALID_LINK,
             DbError::LinkExpired => Self::LINK_EXPIRED,
+            // The limits are the only rules for the site as a whole that a change can break.
+            DbError::BreaksRule(broken) if &*broken.row == "site" => Self::SITE_FULL,
+            DbError::BreaksRule(Broken { row, rule }) => {
+                warn!(%row, %rule, "a change was refused, because it would break a rule");
+                Self::BREAKS_RULE
+            }
             error => {
                 error!(%error, "a request failed");
                 Self::INTERNAL

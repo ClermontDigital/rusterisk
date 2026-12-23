@@ -13,7 +13,7 @@ pub mod settings;
 mod tests;
 
 use std::{
-    collections::VecDeque,
+    collections::HashMap,
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -23,7 +23,11 @@ use std::{
 
 use jiff::tz::TimeZone;
 use thiserror::Error;
-use tokio::{sync::Notify, time::sleep};
+use tokio::{
+    sync::Notify,
+    task::{self, JoinError, JoinSet},
+    time::sleep,
+};
 use tracing::{info, warn};
 
 pub use self::settings::{
@@ -38,8 +42,9 @@ use self::{
 /// Mail is in the same three states as pushes.
 pub use crate::push::PushState as MailState;
 use crate::{
+    backoff::Backoff,
     complaints::Complaints,
-    db::{AddressGone, Db, DbError, DueMail, NewLink},
+    db::{Claim, Db, DbError, DueMail, DueNotice, NewLink, Patience},
     signin::site::SiteUrl,
     types::{ExtensionNumber, LinkKey, MailAddress, MailboxId, MessageId, SecretHash},
     voicemail::Voicemail,
@@ -59,17 +64,24 @@ const LINK_LIFE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const LARGEST_RECORDING: u64 = 10_000_000;
 /// To go into a mail, a recording is read in one piece.
 const LONGEST_WAIT: u32 = 60;
-/// With waits of 1, 2, 4, 8, 16, 32 and then always 60 minutes, this is a day and 3 minutes.
-const TRIES: u32 = 29;
+/// With waits of 1, 2, 4, 8, 16, 32 and then always 60 minutes, this takes a day and 3 minutes.
+const TRIES: u32 = 30;
+/// A mail that got no answer may have arrived. After so many of them, it has probably arrived often
+/// enough, or never will.
+const TIMEOUTS: u32 = 3;
+/// How long to wait after no answer, as a multiple of the first wait.
+const AFTER_TIMEOUT: u32 = 15;
 
-/// How many notices wait to be sent. They are kept only in memory.
-const NOTICES: usize = 100;
+/// So that one that gets no answer does not keep the others waiting.
+const AT_ONCE: usize = 4;
 
 #[derive(Debug, Clone)]
 pub struct MailTiming {
     /// How often to look for mails that have to be tried again.
     pub look_every: Duration,
-    /// For handing over one mail.
+    /// Until the mail server is ready for a mail.
+    pub connect: Duration,
+    /// For one mail. Some servers look into it for minutes before they answer.
     pub send: Duration,
     /// The same when someone waits for it. Must be shorter than the time a request may take.
     pub send_now: Duration,
@@ -81,7 +93,8 @@ impl Default for MailTiming {
     fn default() -> Self {
         Self {
             look_every: Duration::from_secs(60),
-            send: Duration::from_secs(60),
+            connect: Duration::from_secs(20),
+            send: Duration::from_secs(5 * 60),
             send_now: Duration::from_secs(20),
             try_again: Duration::from_secs(60),
         }
@@ -110,18 +123,82 @@ enum Provider {
     Configured(Box<Sender>),
 }
 
-/// Someone whose address was replaced.
-struct Notice {
-    gone: AddressGone,
-    tries: u32,
-    next_try: SystemTime,
-}
-
 /// What goes out next.
-enum Next {
+enum Job {
+    Notice(DueNotice),
     One(Box<DueMail>),
     /// More than may go out one by one. They are all for the same mailbox.
     Many(Vec<DueMail>),
+}
+
+/// What a mail is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Key {
+    Notice(i64),
+    Message(MessageId),
+}
+
+impl Job {
+    fn keys(&self) -> Vec<Key> {
+        let of = |mail: &DueMail| Key::Message(mail.message.id);
+        match self {
+            Self::Notice(notice) => vec![Key::Notice(notice.id)],
+            Self::One(mail) => vec![of(mail)],
+            Self::Many(mails) => mails.iter().map(of).collect(),
+        }
+    }
+}
+
+/// What came of a mail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// Sent or not, the mail server takes mails.
+    Done,
+    /// No other mail would get through either.
+    General,
+    /// It was not even tried, because of the database, or because someone was quicker.
+    NotTried,
+}
+
+/// The mails that are going out now.
+struct Line {
+    sending: JoinSet<Outcome>,
+    busy: HashMap<task::Id, Vec<Key>>,
+    backoff: Backoff,
+    /// Since the last mail showed that none gets through, only one is tried, and not before this.
+    paused: Option<Instant>,
+}
+
+impl Line {
+    fn has_room(&self) -> bool {
+        match self.paused {
+            Some(until) => until <= Instant::now() && self.sending.is_empty(),
+            None => self.sending.len() < AT_ONCE,
+        }
+    }
+
+    fn is_busy(&self, key: Key) -> bool {
+        self.busy.values().flatten().any(|busy| *busy == key)
+    }
+
+    fn end(&mut self, ended: Result<(task::Id, Outcome), JoinError>, look_every: Duration) {
+        let (id, outcome) = match ended {
+            Ok(ended) => ended,
+            // It has panicked, which must not happen again at once.
+            Err(error) => (error.id(), Outcome::NotTried),
+        };
+        self.busy.remove(&id);
+        let now = Instant::now();
+        match outcome {
+            Outcome::Done => {
+                self.backoff.reset();
+                self.paused = None;
+            }
+            Outcome::General if self.paused.is_some_and(|until| until > now) => {}
+            Outcome::General => self.paused = Some(now + self.backoff.next_wait()),
+            Outcome::NotTried => self.paused = Some(now + look_every),
+        }
+    }
 }
 
 pub struct Mailer {
@@ -136,7 +213,6 @@ pub struct Mailer {
     timing: MailTiming,
     messages: Hourly,
     asked: Hourly,
-    notices: Mutex<VecDeque<Notice>>,
     /// One at a time, so that nobody gets a link that another one has already replaced.
     renewing: tokio::sync::Mutex<()>,
     complaints: Mutex<Complaints>,
@@ -177,7 +253,6 @@ impl Mailer {
             timing,
             messages: Hourly::new(PER_MAILBOX, PER_SITE),
             asked: Hourly::new(ASKED_PER_MAILBOX, ASKED_PER_SITE),
-            notices: Mutex::default(),
             renewing: tokio::sync::Mutex::default(),
             complaints: Mutex::default(),
         }
@@ -192,154 +267,253 @@ impl Mailer {
         }
     }
 
+    /// Call this when there may be a new mail to send.
+    pub fn look_soon(&self) {
+        self.due.notify_one();
+    }
+
     /// Runs until it is stopped from outside.
     pub async fn run(self: Arc<Self>) {
-        let Provider::Configured(sender) = &self.provider else {
-            // Messages for the mail wait in the database, and are given up when they are too old.
+        if !matches!(self.provider, Provider::Configured(_)) {
+            // What is to be mailed waits in the database until it is too old.
             return std::future::pending().await;
+        }
+        let first = self.timing.try_again;
+        let mut line = Line {
+            sending: JoinSet::new(),
+            busy: HashMap::new(),
+            backoff: Backoff::new(first, first * LONGEST_WAIT),
+            paused: None,
         };
         loop {
-            self.send_notices(sender).await;
-            if let Err(error) = self.send_due(sender).await {
+            if let Err(error) = self.start_due(&mut line).await {
                 self.complain(&format!("mails wait, because of the database: {error}"));
             }
             tokio::select! {
+                Some(ended) = line.sending.join_next_with_id() => {
+                    line.end(ended, self.timing.look_every);
+                }
                 () = self.due.notified() => {}
                 () = sleep(self.timing.look_every) => {}
             }
         }
     }
 
-    /// Sends what may go out now.
-    async fn send_due(&self, sender: &Sender) -> Result<(), DbError> {
-        // From the database again after every mail, because sending one can take a while.
-        while let Some(next) = self.next(self.db.due_mails(SystemTime::now()).await?) {
-            let sent = match next {
-                Next::One(mail) => self.send_one(sender, *mail).await?,
-                Next::Many(mails) => self.send_many(sender, &mails).await?,
-            };
-            if sent.is_err_and(MailError::is_general) {
-                // The others would only wait for the same answer.
-                let others = self.db.due_mails(SystemTime::now()).await?;
-                self.book(&others).await?;
+    /// Starts to send what may go out now.
+    async fn start_due(self: &Arc<Self>, line: &mut Line) -> Result<(), DbError> {
+        let now = SystemTime::now();
+        self.db.forget_notices(now, self.patience()).await?;
+        while line.has_room() {
+            let Some(job) = self.next(line).await? else {
                 break;
-            }
+            };
+            let keys = job.keys();
+            let mailer = self.clone();
+            let task = line.sending.spawn(async move { mailer.send(job).await });
+            line.busy.insert(task.id(), keys);
         }
         Ok(())
     }
 
-    /// `None` if nothing may go out now.
-    fn next(&self, due: Vec<DueMail>) -> Option<Next> {
-        let now = Instant::now();
-        let mut groups: Vec<Vec<DueMail>> = Vec::new();
-        for mail in due {
-            let mailbox = &mail.place.mailbox;
-            let group = groups.iter_mut().find(|g| g[0].place.mailbox == *mailbox);
-            match group {
-                Some(group) => group.push(mail),
-                None => groups.push(vec![mail]),
+    fn patience(&self) -> Patience {
+        Patience {
+            tries: TRIES,
+            timeouts: TIMEOUTS,
+            longest_wait: self.timing.try_again * LONGEST_WAIT,
+        }
+    }
+
+    /// `None` if nothing may go out now. What is chosen counts towards the limits.
+    async fn next(&self, line: &Line) -> Result<Option<Job>, DbError> {
+        let (now, patience) = (SystemTime::now(), self.patience());
+        let notices = self.db.due_notices(now, patience).await?;
+        let mut notices = notices.into_iter();
+        let notice = notices.find(|notice| !line.is_busy(Key::Notice(notice.id)));
+        let mut due = self.db.due_mails(now, patience).await?;
+        due.retain(|mail| !line.is_busy(Key::Message(mail.message.id)));
+        if let Some(notice) = notice {
+            // One that fails every time must not keep the others waiting.
+            if due.first().is_none_or(|mail| notice.tries <= mail.tries) {
+                return Ok(Some(Job::Notice(notice)));
             }
         }
-        groups.into_iter().find_map(|mut mails| {
-            let left = self.messages.left(&mails[0].place.mailbox, now);
-            match left {
-                0 => None,
-                // The last one that may go out says how many others there are.
-                1 if mails.len() > 1 => Some(Next::Many(mails)),
-                _ => Some(Next::One(Box::new(mails.swap_remove(0)))),
+        Ok(self.choose(due))
+    }
+
+    fn choose(&self, due: Vec<DueMail>) -> Option<Job> {
+        let now = Instant::now();
+        let mut groups: Vec<(MailboxId, Vec<DueMail>)> = Vec::new();
+        for mail in due {
+            let mailbox = mail.place.mailbox;
+            match groups.iter_mut().find(|(of, _)| *of == mailbox) {
+                Some((_, group)) => group.push(mail),
+                None => groups.push((mailbox, vec![mail])),
             }
+        }
+        groups.into_iter().find_map(|(mailbox, mut mails)| {
+            let job = match self.messages.left(mailbox, now) {
+                0 => return None,
+                // The last one that may go out says how many others there are.
+                1 if mails.len() > 1 => Job::Many(mails),
+                _ => Job::One(Box::new(mails.swap_remove(0))),
+            };
+            self.messages.count(mailbox, now);
+            Some(job)
         })
     }
 
-    async fn send_one(
-        &self,
-        sender: &Sender,
-        mail: DueMail,
-    ) -> Result<Result<(), MailError>, DbError> {
+    async fn send(&self, job: Job) -> Outcome {
+        let Provider::Configured(sender) = &self.provider else {
+            return Outcome::NotTried;
+        };
+        let outcome = match job {
+            Job::Notice(notice) => self.send_notice(sender, &notice).await,
+            Job::One(mail) => self.send_one(sender, &mail).await,
+            Job::Many(mails) => self.send_many(sender, &mails).await,
+        };
+        outcome.unwrap_or_else(|error| {
+            self.complain(&format!("a mail waits, because of the database: {error}"));
+            Outcome::NotTried
+        })
+    }
+
+    async fn send_one(&self, sender: &Sender, mail: &DueMail) -> Result<Outcome, DbError> {
+        // The mail server may have looked into the recording for too long.
+        let recording = if mail.options.recording && mail.timeouts == 0 {
+            self.recording(mail).await
+        } else {
+            None
+        };
+        let has_recording = recording.is_some();
+        let (key, link) = mail.options.link.then(new_link).unzip();
+        // Nothing that takes time may be between this and the mail server.
+        let mails = std::slice::from_ref(mail);
+        let claimed = self.claim(mails, has_recording, link.as_ref()).await?;
+        if claimed.is_empty() {
+            return Ok(Outcome::NotTried);
+        }
         let person = Person {
             name: &mail.name,
             number: &mail.number,
         };
-        let recording = if mail.options.recording {
-            self.recording(&mail).await
-        } else {
-            None
-        };
-        let is_with_recording = recording.is_some();
-        let mut key = None;
-        if mail.options.link {
-            // The link has to work when the mail arrives.
-            let (new, link) = new_link();
-            if !self
-                .db
-                .start_link(&mail.message.id, &mail.to, &link)
-                .await?
-            {
-                // Something has changed in this moment.
-                self.book(std::slice::from_ref(&mail)).await?;
-                return Ok(Ok(()));
-            }
-            key = Some(new);
-        }
         let letter = self
             .writer
             .message(person, &mail.message, key.as_ref(), recording);
-        let mails = std::slice::from_ref(&mail);
-        self.hand_over(sender, mails, letter, is_with_recording)
+        self.hand_over(sender, mail, &claimed, letter, has_recording)
             .await
     }
 
-    async fn send_many(
-        &self,
-        sender: &Sender,
-        mails: &[DueMail],
-    ) -> Result<Result<(), MailError>, DbError> {
-        let person = Person {
-            name: &mails[0].name,
-            number: &mails[0].number,
+    /// One mail about messages that are all for the same mailbox.
+    async fn send_many(&self, sender: &Sender, mails: &[DueMail]) -> Result<Outcome, DbError> {
+        let claimed = self.claim(mails, false, None).await?;
+        let Some(first) = mails.first().filter(|_| !claimed.is_empty()) else {
+            return Ok(Outcome::NotTried);
         };
-        let letter = self.writer.many(person, mails.len());
-        self.hand_over(sender, mails, letter, false).await
+        let person = Person {
+            name: &first.name,
+            number: &first.number,
+        };
+        let letter = self.writer.many(person, claimed.len());
+        self.hand_over(sender, first, &claimed, letter, false).await
     }
 
-    /// Sends one letter about these messages, which are all for the same mailbox.
+    /// Books the try before the mail goes out, and says which of the messages it is still for.
+    async fn claim(
+        &self,
+        mails: &[DueMail],
+        has_recording: bool,
+        link: Option<&NewLink>,
+    ) -> Result<Vec<MessageId>, DbError> {
+        let Some(first) = mails.first() else {
+            return Ok(Vec::new());
+        };
+        let messages: Vec<MessageId> = mails.iter().map(|mail| mail.message.id).collect();
+        let claimed = self.db.claim_mail(Claim {
+            messages: &messages,
+            to: &first.to,
+            has_recording,
+            link,
+            next_try: self.after_timeout(),
+        });
+        let claimed = claimed.await;
+        if claimed.as_ref().map_or(true, Vec::is_empty) {
+            self.messages.give_back(first.place.mailbox);
+        }
+        claimed
+    }
+
+    /// `mail` is the first of those that the letter is about.
     async fn hand_over(
         &self,
         sender: &Sender,
-        mails: &[DueMail],
+        mail: &DueMail,
+        claimed: &[MessageId],
         letter: Letter,
-        is_with_recording: bool,
-    ) -> Result<Result<(), MailError>, DbError> {
-        // Before it goes out. If the database cannot be written to, this fails and nobody gets the
-        // same mail again and again.
-        self.book(mails).await?;
-        let sent = sender.send(&mails[0].to, letter, self.timing.send).await;
+        has_recording: bool,
+    ) -> Result<Outcome, DbError> {
+        let sent = self.try_to_send(sender, &mail.to, letter).await;
+        match sent {
+            Ok(()) => self.db.mail_sent(claimed, has_recording).await?,
+            // It counts as this already.
+            Err(MailError::TimedOut) => {}
+            Err(error) => {
+                if error != MailError::Broken {
+                    self.messages.give_back(mail.place.mailbox);
+                }
+                let next_try = self.after_failure(mail.tries);
+                self.db.mail_refused(claimed, next_try).await?;
+            }
+        }
+        Ok(outcome_of(sent))
+    }
+
+    /// Tells the old address that mail goes elsewhere now.
+    async fn send_notice(&self, sender: &Sender, notice: &DueNotice) -> Result<Outcome, DbError> {
+        let after_timeout = self.after_timeout();
+        if !self.db.claim_notice(notice.id, after_timeout).await? {
+            return Ok(Outcome::NotTried);
+        }
+        let person = Person {
+            name: &notice.name,
+            number: &notice.number,
+        };
+        let letter = self.writer.moved(person);
+        let sent = self.try_to_send(sender, &notice.address, letter).await;
+        match sent {
+            Ok(()) => self.db.notice_sent(notice.id).await?,
+            Err(MailError::TimedOut) => {}
+            Err(_) => {
+                let next_try = self.after_failure(notice.tries);
+                self.db.notice_refused(notice.id, next_try).await?;
+            }
+        }
+        Ok(outcome_of(sent))
+    }
+
+    async fn try_to_send(
+        &self,
+        sender: &Sender,
+        to: &MailAddress,
+        letter: Letter,
+    ) -> Result<(), MailError> {
+        let (connect, within) = (self.timing.connect, self.timing.send);
+        let sent = sender.send(to, letter, connect, within).await;
         self.note(sent);
-        // Without an answer, it may have arrived.
-        if matches!(sent, Ok(()) | Err(MailError::TimedOut)) {
-            let mailbox = &mails[0].place.mailbox;
-            self.messages.count(mailbox, Instant::now());
-        }
-        if sent.is_ok() {
-            let ids: Vec<MessageId> = mails.iter().map(|mail| mail.message.id.clone()).collect();
-            self.db.mail_sent(&ids, is_with_recording).await?;
-        }
-        Ok(sent)
+        sent
     }
 
-    /// Writes down that these mails have failed once more, which is so until one has been sent.
-    async fn book(&self, mails: &[DueMail]) -> Result<(), DbError> {
-        let now = SystemTime::now();
-        let mails: Vec<_> = mails
-            .iter()
-            .map(|mail| (mail.message.id.clone(), self.next_try(mail.tries, now)))
-            .collect();
-        self.db.mail_failed(&mails).await
+    fn after_timeout(&self) -> SystemTime {
+        SystemTime::now() + self.timing.try_again * AFTER_TIMEOUT
     }
 
-    fn next_try(&self, tries: u32, now: SystemTime) -> Option<SystemTime> {
+    /// `tries` is how often it had been tried before.
+    fn after_failure(&self, tries: u32) -> SystemTime {
+        SystemTime::now() + self.wait_after(tries)
+    }
+
+    fn wait_after(&self, tries: u32) -> Duration {
         let times = 2u32.checked_pow(tries).unwrap_or(LONGEST_WAIT);
-        (tries < TRIES).then(|| now + self.timing.try_again * times.min(LONGEST_WAIT))
+        self.timing.try_again * times.min(LONGEST_WAIT)
     }
 
     /// `None` if it cannot be read or is too large. The mail goes out without it.
@@ -352,65 +526,13 @@ impl Mailer {
         recording.read(0, usize::try_from(len).ok()?).await.ok()
     }
 
-    /// Tells the old address that mail goes elsewhere now. If that was not the owner's wish, this
-    /// is how they find out.
-    pub fn tell_of_change(&self, gone: AddressGone) {
-        if !matches!(self.provider, Provider::Configured(_)) {
-            return;
-        }
-        let mut notices = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
-        if notices.len() < NOTICES {
-            notices.push_back(Notice {
-                gone,
-                tries: 0,
-                next_try: SystemTime::UNIX_EPOCH,
-            });
-            self.due.notify_one();
-        } else {
-            self.complain("too many addresses were changed, so one was not told");
-        }
-    }
-
-    async fn send_notices(&self, sender: &Sender) {
-        loop {
-            let now = SystemTime::now();
-            let next = {
-                let mut notices = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
-                let next = notices.iter().position(|notice| notice.next_try <= now);
-                next.and_then(|next| notices.remove(next))
-            };
-            let Some(mut notice) = next else {
-                return;
-            };
-            let person = Person {
-                name: &notice.gone.name,
-                number: &notice.gone.number,
-            };
-            let letter = self.writer.moved(person);
-            let to = &notice.gone.address;
-            let sent = sender.send(to, letter, self.timing.send).await;
-            self.note(sent);
-            if sent.is_err()
-                && let Some(next_try) = self.next_try(notice.tries, SystemTime::now())
-            {
-                notice.tries += 1;
-                notice.next_try = next_try;
-                let mut notices = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
-                notices.push_back(notice);
-            }
-            if sent.is_err_and(MailError::is_general) {
-                return;
-            }
-        }
-    }
-
     /// Sends a mail to try out the address. If it is not confirmed yet, the mail has the link for
     /// that.
     pub async fn send_test(&self, number: &ExtensionNumber) -> Result<(), MailTrouble> {
         let target = self.db.confirm_target(number).await?;
         let to = target.to.ok_or(MailTrouble::NoAddress)?;
         let sender = self.sender()?;
-        self.ask(&target.mailbox)?;
+        self.ask(target.mailbox)?;
         let person = Person {
             name: &target.name,
             number,
@@ -437,7 +559,7 @@ impl Mailer {
         let Ok(_renewing) = self.renewing.try_lock() else {
             return Err(MailTrouble::TooMany(self.timing.send_now));
         };
-        self.ask(&linked.place.mailbox)?;
+        self.ask(linked.place.mailbox)?;
         let person = Person {
             name: &linked.name,
             number: &linked.number,
@@ -462,7 +584,7 @@ impl Mailer {
         }
     }
 
-    fn ask(&self, mailbox: &MailboxId) -> Result<(), MailTrouble> {
+    fn ask(&self, mailbox: MailboxId) -> Result<(), MailTrouble> {
         let taken = self.asked.take(mailbox, Instant::now());
         taken.map_err(MailTrouble::TooMany)
     }
@@ -473,7 +595,8 @@ impl Mailer {
         to: &MailAddress,
         letter: Letter,
     ) -> Result<(), MailTrouble> {
-        let sent = sender.send(to, letter, self.timing.send_now).await;
+        let (connect, within) = (self.timing.connect, self.timing.send_now);
+        let sent = sender.send(to, letter, connect, within).await;
         self.note(sent);
         sent.map_err(|_| MailTrouble::Failed)
     }
@@ -493,6 +616,14 @@ impl Mailer {
         complaints
             .unwrap_or_else(PoisonError::into_inner)
             .add(problem);
+    }
+}
+
+fn outcome_of(sent: Result<(), MailError>) -> Outcome {
+    if sent.is_err_and(MailError::is_general) {
+        Outcome::General
+    } else {
+        Outcome::Done
     }
 }
 
