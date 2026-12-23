@@ -10,12 +10,22 @@ RESULTS = f"{WORK}/results.jsonl"
 GENERATED = "/generated"  # the files that the server writes for Asterisk
 
 TESTS = {
-    "0": "Asterisk waits for a server that starts later, on empty storage",
+    "0": "The engine starts, runs through all of this without a fault, and stops when told",
+    "2a": "101 calls 102 with sound both ways",
+    "2b": "102 calls 101 with sound both ways",
+    "2c": "The check of the sound catches a one-way call through the engine",
+    "2e": "Either side hangs up, and the other hears of it within a second",
+    "2f": "The caller gives up while it rings, and the phone stops within a second",
+    "2g": "Declined, busy, unknown, not there and no answer each get the right reply",
+    "2h": "Two of three phones answer at once, and exactly one has the call",
+    "2i": "Nothing is left of a call: more calls than there are ports, ended in every way",
+}
+
+# These need something that the engine cannot do yet. They are not run, and the summary says so.
+# Some still have the words of the phone system that was here before. See later.py.
+LATER = {
     "1a": "Two new extensions, and both devices register",
     "1b": "An emergency number cannot become an extension",
-    "2a": "101 calls 102 with audio both ways",
-    "2b": "102 calls 101 with audio both ways",
-    "2c": "The audio check catches a one-way call through Asterisk",
     "2d": "Hold and resume",
     "3a": "Calls work both ways while the server is stopped",
     "3c": "Stopping Asterisk ends a call in progress cleanly",
@@ -114,6 +124,9 @@ def summary():
     unknown = sorted(set(results) - set(TESTS))
     if unknown:
         print(f"  not in the list of tests: {', '.join(unknown)}")
+    print("\nNot run, because the engine cannot do this yet")
+    for test, name in LATER.items():
+        print(f"  {'later':<12} {test:<3} {name}")
     passed = sum(test in results and results[test]["ok"] for test in TESTS)
-    print(f"\n{passed} of {len(TESTS)} passed")
+    print(f"\n{passed} of {len(TESTS)} passed. {len(LATER)} more wait for a later stage")
     return 0 if passed == len(TESTS) and not unknown else 1

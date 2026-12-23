@@ -1,0 +1,39 @@
+# For development on one machine: the engine alone, with a site from a file.
+#
+#   RUSTERISK_SITE_FILE=/path/to/site.json docker compose up --build
+#
+# Softphones on this machine then find it at 127.0.0.1. For phones on the network, set
+# RUSTERISK_ADDRESS to the address of this machine.
+name: rusterisk
+
+services:
+  engine:
+    build:
+      context: .
+      dockerfile: crates/engine/Dockerfile
+    image: rusterisk-engine
+    environment:
+      RUSTERISK_SITE_FILE: /site.json
+      RUSTERISK_ADDRESS: ${RUSTERISK_ADDRESS:-127.0.0.1}
+      # Docker's own network is between the phones and the engine.
+      RUSTERISK_LISTEN: 0.0.0.0
+      RUSTERISK_LOG: ${RUSTERISK_LOG:-}
+      # Enough for 20 phones in calls. Publishing all 520 takes Docker a long time.
+      RUSTERISK_TEST_SOUND_PORTS: 10000-10039
+    ports:
+      - ${RUSTERISK_ADDRESS:-127.0.0.1}:5060:5060/udp
+      - ${RUSTERISK_ADDRESS:-127.0.0.1}:10000-10039:10000-10039/udp
+    volumes:
+      - type: bind
+        source: ${RUSTERISK_SITE_FILE:?names the file with the extensions}
+        target: /site.json
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 64
+    restart: on-failure

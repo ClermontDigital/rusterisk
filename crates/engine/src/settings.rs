@@ -1,0 +1,480 @@
+//! What the engine is told from outside: the environment and the site, both read once at the start.
+
+use std::{
+    env,
+    fmt::Display,
+    fs::File,
+    io::{self, Read},
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    ops::RangeInclusive,
+    path::{Path, PathBuf},
+    str::FromStr,
+    time::Duration,
+};
+
+use link::{Broken, Site};
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use thiserror::Error;
+use tracing_subscriber::filter::{LevelFilter, Targets};
+use types::{Net, limits};
+
+const SITE_FILE: &str = "RUSTERISK_SITE_FILE";
+const ADDRESS: &str = "RUSTERISK_ADDRESS";
+const LISTEN: &str = "RUSTERISK_LISTEN";
+const LOCAL_NETS: &str = "RUSTERISK_LOCAL_NETS";
+const EMERGENCY_WITHOUT_SIGN_IN: &str = "RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN";
+const LOG: &str = "RUSTERISK_LOG";
+// Only for tests.
+const PHONE_PORT: &str = "RUSTERISK_TEST_PHONE_PORT";
+const SOUND_PORTS: &str = "RUSTERISK_TEST_SOUND_PORTS";
+const RING_SECONDS: &str = "RUSTERISK_TEST_RING_SECONDS";
+const MAX_CALL_SECONDS: &str = "RUSTERISK_TEST_MAX_CALL_SECONDS";
+
+/// Where phones may be, unless the settings say something else: all private ranges, because phones
+/// often have a network of their own.
+const PRIVATE: [(Ipv4Addr, u8); 3] = [
+    (Ipv4Addr::new(10, 0, 0, 0), 8),
+    (Ipv4Addr::new(172, 16, 0, 0), 12),
+    (Ipv4Addr::new(192, 168, 0, 0), 16),
+];
+
+/// Why the engine cannot start, for the person who has to do something about it.
+#[derive(Debug, Error)]
+pub enum StartError {
+    #[error("{name}: {reason}")]
+    Setting { name: &'static str, reason: String },
+    #[error(
+        "this machine has no way to other networks, so its address is not known. Connect it, or \
+         set {ADDRESS} to the address that phones use"
+    )]
+    NoAddress,
+    #[error("the site in {} cannot be read: {reason}", .file.display())]
+    Site { file: PathBuf, reason: String },
+    #[error("the site in {} breaks these rules:{}", .file.display(), rows(.broken))]
+    BrokenSite { file: PathBuf, broken: Vec<Broken> },
+    #[error("UDP port {} on {} cannot be opened: {error}{}", .at.port(), .at.ip(), advice(.error))]
+    Port { at: SocketAddr, error: io::Error },
+    #[error("the system does not give what is needed: {0}")]
+    System(io::Error),
+}
+
+fn rows(broken: &[Broken]) -> String {
+    let told = broken.iter().take(limits::BROKEN_ROWS_TOLD);
+    let told = told.map(|Broken { row, rule }| format!("\n  {row}: {rule}"));
+    let more = broken.len().saturating_sub(limits::BROKEN_ROWS_TOLD);
+    let more = (more > 0).then(|| format!("\n  and {more} more"));
+    told.chain(more).collect()
+}
+
+fn advice(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::AddrInUse => ". Another program uses it, or another engine".into(),
+        io::ErrorKind::AddrNotAvailable => {
+            format!(". This machine does not have that address. Check {ADDRESS} and {LISTEN}")
+        }
+        io::ErrorKind::PermissionDenied => ". The engine is not allowed to".into(),
+        _ => String::new(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub site_file: PathBuf,
+    /// The address that is written into messages. `None`: the one of the default route.
+    pub address: Option<Ipv4Addr>,
+    /// The address to open ports on. `None`: the same.
+    pub listen: Option<Ipv4Addr>,
+    pub local: Vec<Net>,
+    pub emergency_without_sign_in: bool,
+    /// What goes into the log.
+    pub log: Targets,
+    pub phone_port: u16,
+    pub sound_ports: RangeInclusive<u16>,
+    pub calls: calls::Settings,
+}
+
+impl Settings {
+    pub fn from_env() -> Result<Self, StartError> {
+        Self::from_lookup(|name| match env::var(name) {
+            Ok(value) => Ok(Some(value)),
+            Err(env::VarError::NotPresent) => Ok(None),
+            Err(env::VarError::NotUnicode(_)) => Err(wrong(name, "is not UTF-8")),
+        })
+    }
+
+    /// An empty variable counts as not set, which is how Compose passes an unset one.
+    fn from_lookup(
+        lookup: impl Fn(&'static str) -> Result<Option<String>, StartError>,
+    ) -> Result<Self, StartError> {
+        let get = |name| Ok(lookup(name)?.filter(|value| !value.is_empty()));
+        let site_file = get(SITE_FILE)?
+            .ok_or_else(|| wrong(SITE_FILE, "has to name the file with the extensions"))?;
+        let mut settings = Self {
+            site_file: site_file.into(),
+            address: None,
+            listen: None,
+            local: PRIVATE.map(|(address, bits)| net(address, bits)).into(),
+            emergency_without_sign_in: true,
+            log: Targets::new().with_default(LevelFilter::INFO),
+            phone_port: limits::PHONE_PORT,
+            sound_ports: limits::SOUND_PORTS,
+            calls: calls::Settings::default(),
+        };
+        if let Some(value) = get(ADDRESS)? {
+            settings.address = Some(phone_address(&value)?);
+        }
+        if let Some(value) = get(LISTEN)? {
+            settings.listen = Some(parse(LISTEN, &value, "an IPv4 address")?);
+        }
+        if let Some(value) = get(LOCAL_NETS)? {
+            settings.local = local_nets(&value)?;
+        }
+        if let Some(value) = get(EMERGENCY_WITHOUT_SIGN_IN)? {
+            settings.emergency_without_sign_in = match value.as_str() {
+                "yes" => true,
+                "no" => false,
+                _ => return Err(wrong(EMERGENCY_WITHOUT_SIGN_IN, "has to be yes or no")),
+            };
+        }
+        if let Some(value) = get(LOG)? {
+            settings.log = log_filter(&value)?;
+        }
+        if let Some(value) = get(PHONE_PORT)? {
+            let port: u16 = parse(PHONE_PORT, &value, "a port")?;
+            settings.phone_port = port;
+        }
+        if let Some(value) = get(SOUND_PORTS)? {
+            settings.sound_ports = sound_ports(&value)?;
+        }
+        if let Some(value) = get(RING_SECONDS)? {
+            settings.calls.ring = seconds(RING_SECONDS, &value)?;
+        }
+        if let Some(value) = get(MAX_CALL_SECONDS)? {
+            settings.calls.longest_call = seconds(MAX_CALL_SECONDS, &value)?;
+        }
+        Ok(settings)
+    }
+}
+
+fn wrong(name: &'static str, reason: impl Display) -> StartError {
+    let reason = reason.to_string();
+    StartError::Setting { name, reason }
+}
+
+fn parse<T: FromStr>(name: &'static str, value: &str, what: &str) -> Result<T, StartError> {
+    let error = |_| wrong(name, format_args!("has to be {what}, not {value:?}"));
+    value.parse().map_err(error)
+}
+
+fn seconds(name: &'static str, value: &str) -> Result<Duration, StartError> {
+    let seconds: u32 = parse(name, value, "a whole number of seconds")?;
+    Ok(Duration::from_secs(seconds.into()))
+}
+
+fn phone_address(value: &str) -> Result<Ipv4Addr, StartError> {
+    let address: Ipv4Addr = parse(ADDRESS, value, "an IPv4 address")?;
+    if address.is_unspecified() || address.is_multicast() || address.is_broadcast() {
+        let reason = format_args!("has to be the address of this machine, not {address}");
+        return Err(wrong(ADDRESS, reason));
+    }
+    Ok(address)
+}
+
+fn net(address: Ipv4Addr, bits: u8) -> Net {
+    Net {
+        address: address.into(),
+        bits,
+    }
+}
+
+fn local_nets(value: &str) -> Result<Vec<Net>, StartError> {
+    let what = "networks with commas between them, such as 192.168.1.0/24";
+    let nets = value
+        .split(',')
+        .map(|net| parse(LOCAL_NETS, net.trim(), what));
+    nets.collect()
+}
+
+fn log_filter(value: &str) -> Result<Targets, StartError> {
+    // Alone, a word that is no level names a part of the program, and silences all others.
+    let is_clear = |part: &str| part.contains('=') || part.parse::<LevelFilter>().is_ok();
+    let what = "a level such as info, or a list such as info,sip=debug";
+    if value.split(',').all(is_clear) {
+        parse(LOG, value, what)
+    } else {
+        Err(wrong(LOG, format_args!("has to be {what}, not {value:?}")))
+    }
+}
+
+/// Each leg needs an even port and the one after it.
+fn sound_ports(value: &str) -> Result<RangeInclusive<u16>, StartError> {
+    let range = value.split_once('-').and_then(|(first, last)| {
+        let (first, last): (u16, u16) = (first.parse().ok()?, last.parse().ok()?);
+        (first > 0 && first < last && first % 2 == 0 && last % 2 == 1).then_some(first..=last)
+    });
+    let what = "an even port and a later odd one, such as 10000-10039";
+    range.ok_or_else(|| wrong(SOUND_PORTS, format_args!("has to be {what}, not {value:?}")))
+}
+
+/// Reads the site and checks it. Nothing of the file is quoted, except names of fields.
+pub fn read_site(file: &Path) -> Result<Site, StartError> {
+    let cannot = |reason: String| StartError::Site {
+        file: file.into(),
+        reason,
+    };
+    let mut json = Vec::new();
+    let most = u64::try_from(limits::APPLY_BYTES).unwrap_or(u64::MAX);
+    File::open(file)
+        .and_then(|opened| opened.take(most.saturating_add(1)).read_to_end(&mut json))
+        .map_err(|error| cannot(error.to_string()))?;
+    if json.len() > limits::APPLY_BYTES {
+        return Err(cannot(format!("it is longer than {most} bytes")));
+    }
+    let site: Site = serde_json::from_slice(&json).map_err(|error| cannot(explain(&error)))?;
+    link::check(&site).map_err(|broken| StartError::BrokenSite {
+        file: file.into(),
+        broken,
+    })?;
+    Ok(site)
+}
+
+/// Some messages of the parser quote a value, and that can be a password.
+fn explain(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    let names_a_field = ["missing field", "unknown field", "duplicate field"];
+    if error.is_syntax() || error.is_eof() || names_a_field.iter().any(|n| text.starts_with(n)) {
+        return text;
+    }
+    let (line, column) = (error.line(), error.column());
+    format!("a value is not what it has to be, just before line {line}, column {column}")
+}
+
+/// The address that this machine uses towards other networks. Nothing is sent to find out.
+pub fn default_address() -> Result<Ipv4Addr, StartError> {
+    // An address that belongs to nobody, so it is on the other side of the default route.
+    let nobody = (Ipv4Addr::new(192, 0, 2, 1), 9);
+    let found = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|socket| {
+        socket.connect(nobody)?;
+        socket.local_addr()
+    });
+    match found.map(|found| found.ip()) {
+        Ok(IpAddr::V4(address)) if !address.is_unspecified() => Ok(address),
+        _ => Err(StartError::NoAddress),
+    }
+}
+
+pub fn open_port(listen: Ipv4Addr, port: u16) -> Result<UdpSocket, StartError> {
+    let open = || {
+        let socket = UdpSocket::bind((listen, port))?;
+        socket.set_nonblocking(true)?;
+        Ok(socket)
+    };
+    let at = SocketAddr::from((listen, port));
+    open().map_err(|error| StartError::Port { at, error })
+}
+
+/// Every port is an open file. Some systems allow only 256 of them, unless a program asks.
+pub fn allow_open_files(ports: usize) -> Result<(), StartError> {
+    /// For the log, the poll, the site and what comes later.
+    const OTHERS: u64 = 256;
+    let needed = u64::try_from(ports)
+        .unwrap_or(u64::MAX)
+        .saturating_add(OTHERS);
+    let Rlimit { current, maximum } = getrlimit(Resource::Nofile);
+    if current.is_none_or(|current| current >= needed) {
+        return Ok(());
+    }
+    let current = Some(maximum.map_or(needed, |maximum| maximum.min(needed)));
+    setrlimit(Resource::Nofile, Rlimit { current, maximum })
+        .map_err(|error| StartError::System(error.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    const EXAMPLE: &str = include_str!("../../link/testdata/site.json");
+
+    fn settings(set: &[(&str, &str)]) -> Result<Settings, String> {
+        let site = [(SITE_FILE, "/site.json")];
+        let find = |name| {
+            let mut all = set.iter().chain(&site);
+            Ok(all.find(|(n, _)| *n == name).map(|(_, v)| (*v).into()))
+        };
+        Settings::from_lookup(find).map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn what_is_not_set_has_a_sensible_value() {
+        let settings = settings(&[]).unwrap();
+        assert_eq!(settings.site_file, Path::new("/site.json"));
+        assert_eq!((settings.address, settings.listen), (None, None));
+        let is_local = |address: &str| {
+            let address = address.parse().unwrap();
+            settings.local.iter().any(|net| net.contains(address))
+        };
+        for (address, expected) in [
+            ("10.0.0.1", true),
+            ("172.16.0.1", true),
+            ("172.31.255.255", true),
+            ("192.168.255.1", true),
+            ("9.255.255.255", false),
+            ("172.32.0.1", false),
+            ("192.169.0.1", false),
+            ("127.0.0.1", false),
+            ("203.0.113.1", false),
+        ] {
+            assert_eq!(is_local(address), expected, "{address}");
+        }
+        assert!(settings.emergency_without_sign_in);
+        assert_eq!(settings.phone_port, 5060);
+        assert_eq!(settings.sound_ports, 10000..=10519);
+        assert_eq!(settings.calls, calls::Settings::default());
+    }
+
+    #[test]
+    fn everything_can_be_set() {
+        let changed = settings(&[
+            (ADDRESS, "192.168.1.5"),
+            (LISTEN, "0.0.0.0"),
+            (LOCAL_NETS, "192.168.1.0/24, 127.0.0.1"),
+            (EMERGENCY_WITHOUT_SIGN_IN, "no"),
+            (LOG, "info,sip=debug"),
+            (PHONE_PORT, "5070"),
+            (SOUND_PORTS, "10000-10039"),
+            (RING_SECONDS, "3"),
+            (MAX_CALL_SECONDS, "15"),
+        ]);
+        let expected = Settings {
+            site_file: "/site.json".into(),
+            address: Some(Ipv4Addr::new(192, 168, 1, 5)),
+            listen: Some(Ipv4Addr::UNSPECIFIED),
+            local: ["192.168.1.0/24", "127.0.0.1/32"]
+                .map(|net| net.parse().unwrap())
+                .into(),
+            emergency_without_sign_in: false,
+            log: "info,sip=debug".parse().unwrap(),
+            phone_port: 5070,
+            sound_ports: 10000..=10039,
+            calls: calls::Settings {
+                ring: Duration::from_secs(3),
+                longest_call: Duration::from_secs(15),
+            },
+        };
+        assert_eq!(changed, Ok(expected));
+    }
+
+    #[test]
+    fn an_empty_variable_counts_as_not_set() {
+        let names = [
+            ADDRESS,
+            LISTEN,
+            LOCAL_NETS,
+            EMERGENCY_WITHOUT_SIGN_IN,
+            LOG,
+            PHONE_PORT,
+            SOUND_PORTS,
+            RING_SECONDS,
+            MAX_CALL_SECONDS,
+        ];
+        assert_eq!(settings(&names.map(|name| (name, ""))), settings(&[]));
+    }
+
+    #[test]
+    fn a_wrong_value_is_refused_and_its_setting_named() {
+        for (name, value) in [
+            (SITE_FILE, ""),
+            (ADDRESS, "pbx.example.com"),
+            (ADDRESS, "::1"),
+            (ADDRESS, "0.0.0.0"),
+            (ADDRESS, "255.255.255.255"),
+            (ADDRESS, "224.0.0.1"),
+            (LISTEN, "192.168.1"),
+            (LOCAL_NETS, "192.168.1.0/33"),
+            (LOCAL_NETS, "192.168.1.0/24,"),
+            (EMERGENCY_WITHOUT_SIGN_IN, "true"),
+            (LOG, "loud"),
+            (LOG, "sip"),
+            (PHONE_PORT, "65536"),
+            (SOUND_PORTS, "10000"),
+            (SOUND_PORTS, "10001-10040"),
+            (SOUND_PORTS, "10000-10040"),
+            (SOUND_PORTS, "10039-10000"),
+            (SOUND_PORTS, "0-39"),
+            (SOUND_PORTS, "10000-70001"),
+            (RING_SECONDS, "-1"),
+            (RING_SECONDS, "2.5"),
+            (MAX_CALL_SECONDS, "an hour"),
+        ] {
+            let error = settings(&[(name, value)]).unwrap_err();
+            assert!(error.starts_with(&format!("{name}: has to ")), "{error}");
+        }
+    }
+
+    fn read(json: &str) -> Result<Site, String> {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), json).unwrap();
+        read_site(file.path()).map_err(|error| {
+            let error = error.to_string();
+            assert!(error.contains(file.path().to_str().unwrap()), "{error}");
+            error
+        })
+    }
+
+    #[test]
+    fn a_good_site_is_read_as_it_is() {
+        let site = read(EXAMPLE).unwrap();
+        assert_eq!(site.revision, 7);
+        assert_eq!(site.extensions.len(), 2);
+        // As long as a site may be, and then one byte more.
+        let spaces = " ".repeat(limits::APPLY_BYTES - EXAMPLE.len());
+        assert_eq!(read(&format!("{EXAMPLE}{spaces}")), Ok(site));
+        let error = read(&format!("{EXAMPLE}{spaces} ")).unwrap_err();
+        assert!(error.contains("longer than 1048576 bytes"), "{error}");
+    }
+
+    #[test]
+    fn a_site_that_cannot_be_used_says_why_and_quotes_no_secret() {
+        for (from, to, expected) in [
+            ("\"format\": 1,", "", "missing field `format`"),
+            ("\"revision\"", "\"version\"", "unknown field `version`"),
+            ("\"port\": null", "\"port\": \"hunter2\"", "a value is not"),
+            ("\"format\":", "\"format\"", "expected `:` at line 2"),
+            ("\"102\"", "\"101\"", "\n  extension 101: Each extension"),
+            ("\"format\": 1,", "\"format\": 2,", "\n  site: The format"),
+        ] {
+            let json = EXAMPLE.replacen(from, to, 1);
+            let error = read(&json).unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            assert!(!error.contains("hunter2"), "{error}");
+        }
+        let missing = read_site(Path::new("/nowhere/site.json"));
+        let error = missing.unwrap_err().to_string();
+        assert!(error.contains("/nowhere/site.json"), "{error}");
+        assert!(error.contains("No such file"), "{error}");
+    }
+
+    #[test]
+    fn many_broken_rows_are_cut_short() {
+        let broken = |row| Broken {
+            row: format!("extension {row}").into(),
+            rule: "Wrong.".into(),
+        };
+        let text = |count| rows(&(0..count).map(broken).collect::<Vec<_>>());
+        let most = limits::BROKEN_ROWS_TOLD;
+        assert_eq!(text(most).lines().count(), 1 + most);
+        assert!(text(most).ends_with("extension 99: Wrong."));
+        assert!(text(most + 5).ends_with("\n  and 5 more"));
+    }
+
+    #[test]
+    fn ports_can_be_more_than_the_system_allows_at_first() {
+        let now = || getrlimit(Resource::Nofile).current;
+        let before = now();
+        allow_open_files(before.map_or(520, |now| usize::try_from(now).unwrap())).unwrap();
+        // It asks for more, and never for less than there was.
+        assert!(now().is_none_or(|now| before.is_some_and(|before| now >= before)));
+    }
+}
