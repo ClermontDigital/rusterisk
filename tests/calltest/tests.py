@@ -19,7 +19,7 @@ from .audio import TONE_A, TONE_B, measure
 from .results import WORK, Failed, check, wait_until
 from .sip import SipPhone, challenge, forward, reject, ring
 from .site import asterisk
-from .softphone import connect, end_call, place_call, talk, wait_for_audio
+from .softphone import PhoneError, connect, end_call, place_call, talk, wait_for_audio
 
 TALK_SECONDS = 3.0
 # Set once for Asterisk and the tests together, in compose.test.yaml.
@@ -32,7 +32,7 @@ AT_ONCE = 1.0  # seconds
 EMERGENCY = "000 0000 106 110 111 112 117 118 119 911 933 999".split()
 TRUNK = "299"
 NUMBERS = """
-    103 104 105 121 122 131 132 133 141 142 143 144 151 152 154 155
+    103 104 105 121 122 131 132 133 141 142 143 144 151 152 154 155 156 157 158
     161 162 163 164 165 166 171 172 124 291 292 293 294 295 299
 """.split()
 
@@ -101,15 +101,18 @@ def hold(holder, held):
     connect(holder, held, "102")
     talk(0.5, holder, held)
     holder.command("hold")
-    talk(1.5, holder, held)
+    talk(2.5, holder, held)
     holder.command("resume")
     talked = talk(2.5, holder, held)
     sides = end_call(holder, held, (TONE_A, TONE_B), talked)
-    during = measure(held.wav, last=1.2, until=talked + 0.1)
+    during = measure(held.wav, last=2.2, until=talked + 0.1)
     check(during.seconds[TONE_A] <= 0.2,
-          f"while on hold, 102 still heard 101 for {during.seconds[TONE_A]:.1f} of 1.2 s")
-    return ("on hold, 102 heard "
-            f"{'music' if during.loud else 'nothing'} and not 101. After that:\n{confirm(sides)}")
+          f"while on hold, 102 still heard 101 for {during.seconds[TONE_A]:.1f} of 2.2 s")
+    # The music may start softly. Silence means that the call was never put on
+    # hold, or that a real caller would think it had been cut off.
+    music = during.loud - sum(during.seconds.values())
+    check(music >= 0.5, f"while on hold, 102 heard music for only {music:.1f} of 2.2 s")
+    return f"on hold, 102 heard music and not 101. After that:\n{confirm(sides)}"
 
 
 def mobile_calls_desk(mobile, desk):
@@ -153,6 +156,30 @@ def transfer(site, attended):
         wait_for_audio(target)
         return confirm(end_call(caller, target, (TONE_A, TONE_B),
                                 talk(TALK_SECONDS, caller, target)))
+
+
+def transfer_comes_back(site, target):
+    """158 calls 156, who passes the call to a number that cannot take it."""
+    with site.sip("156", register=True) as desk, site.sip("158") as caller, \
+         site.sip("157", register=True, on_call=reject("486 Busy Here")) as busy:
+        call = caller.invite("156", keep=True)
+        check(call.answered, f"158 could not call 156: {call}")
+        first = desk.wait_incoming().call
+        result = first.transfer(target)
+        check(result.answered, f"the transfer was refused: {result}")
+        first.hangup()  # as a phone does when its transfer is accepted
+        try:
+            back = desk.wait_incoming(2, timeout=5)
+        except PhoneError:
+            ended = "cut off" if call.call.ended.is_set() else "left waiting"
+            raise Failed(f"156 was not rung again, and the caller was {ended}") from None
+        wait_until(lambda: back.call, 2, "156 to answer")
+        check(len(busy.incoming) == (target == "157"), "the wrong phone was tried")
+        # The caller must be connected to 156 again: up now, and gone when 156 hangs up.
+        check(not call.call.ended.wait(0.5), "156 was rung again, but the caller was cut off")
+        back.call.hangup()
+        check(call.call.ended.wait(3), "the caller was not connected to 156")
+    return "156 was rung again and got the caller back"
 
 
 # -- who may call, and what ------------------------------------------------
@@ -313,7 +340,9 @@ def emergency_numbers(site):
     def attempt(number):
         with site.sip("121") as phone:
             return phone.invite(number)
-    detail = all_get(EMERGENCY, attempt, lambda a: a.status == 503 and not a.progress
+    # Some phones add a context to short numbers.
+    dialled = [*EMERGENCY, "000;phone-context=+61"]
+    detail = all_get(dialled, attempt, lambda a: a.status == 503 and not a.progress
                      and a.seconds < AT_ONCE)
 
     def unrecorded():
@@ -386,13 +415,21 @@ def revoked_phone(site):
             call = phone.invite(number)
             check(call.signed and call.refused, f"the revoked phone called {number}: {call}")
         check(not other.incoming, "the revoked phone rang 154")
-        emergency = phone.invite("000")
+        emergency = phone.invite("000", keep=True)
         check(emergency.answered and calls_from(trunk, "295"),
               f"000 did not reach the trunk: {emergency}")
+        # Its one call must not become a way to connect other people.
+        passed_on = emergency.call.transfer("154")
+        leg = calls_from(trunk, "295")[0].call
+        # Asterisk may refuse the phone, or accept and then hang up on the trunk.
+        wait_until(lambda: passed_on.status == 403 or leg.ended.is_set() or other.incoming,
+                   5, f"the transfer to be refused, got {passed_on}")
+        check(not other.incoming, "the revoked phone transferred a call to 154")
         with site.sip("121") as good:
             control = good.invite("154")
         check(control.answered, f"a phone that is not revoked should reach 154: {control}")
-    return f"a normal call got {call.responses[-1]}, and 000 reached the trunk"
+    return (f"a normal call got {call.responses[-1]}, 000 reached the trunk, "
+            "and a transfer to 154 was refused")
 
 
 def fingerprint():

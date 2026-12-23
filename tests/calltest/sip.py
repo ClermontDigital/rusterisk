@@ -122,15 +122,32 @@ class Call:
             theirs, ours = (re.search(tag, v)[1] for v in (replacing.remote, replacing.local))
             uri += "?Replaces=" + urllib.parse.quote(
                 f"{replacing.id};to-tag={theirs};from-tag={ours}", safe="")
-        # Asterisk sometimes answers 500 when a call has only just connected, so
-        # ask again for a moment. Any other answer counts at once.
+        # When a call has only just connected, Asterisk sometimes refuses with 400
+        # or 500, so ask again for a moment. Any other answer counts at once.
         deadline = time.monotonic() + 1
         while True:
+            before = len(self.notices)
             attempt = self._send("REFER", f"Refer-To: <{uri}>\r\n"
                                           f"Referred-By: <{self.phone.address}>\r\n")
-            if attempt.status != 500 or time.monotonic() > deadline:
+            if attempt.answered:
+                attempt.responses.extend(self._outcome(before))
+            if attempt.status not in (400, 500) or time.monotonic() > deadline:
                 return attempt
             time.sleep(0.1)
+
+    def _outcome(self, before):
+        """The notice that says how a transfer went, if it comes within a second.
+
+        Asterisk can accept a transfer and only then say that it failed.
+        """
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            for notice in self.notices[before:]:
+                message = Message(notice.splitlines()[0], [])
+                if message.status and message.status >= 200:
+                    return [message]
+            time.sleep(0.01)
+        return []
 
     def _send(self, method, extra=""):
         head = {"from": self.local, "to": self.remote, "call-id": self.id}
