@@ -9,7 +9,9 @@ at the top of [docker-entrypoint.sh](docker-entrypoint.sh).
 |---|---|
 | `build/modules.list` | Every module in the image. Changing it compiles Asterisk again |
 | `config/` | The configuration. Changing it does not compile anything |
-| `check-dialplan.sh` | Stops the build if a `Dial` has lost the options that contain it |
+| `docker-entrypoint.sh` | Writes the settings that depend on the site, then starts Asterisk |
+| `check-dialplan.sh` | Stops the build if calls, transfers or forwards could reach more than they should |
+| `tests/` | Tests for those two scripts. Every build runs them |
 | `testdata/` | Sample generated files, for running the image without the server |
 
 ## Upgrade without cutting off calls
@@ -29,9 +31,11 @@ docker update --restart no "$pbx"
 docker compose exec asterisk asterisk -rx 'core stop when convenient'
 docker wait "$pbx"
 
-docker compose up -d asterisk
+docker compose up -d --force-recreate asterisk
 ```
 
+`--force-recreate` matters: if the image did not change, Docker would otherwise
+keep the old container, which no longer starts by itself after a reboot.
 No calls are possible for a few seconds during the last step. Desk phones do not
 have to register again. Mobile phones have to reconnect.
 
@@ -61,6 +65,13 @@ These need an edit in the `Dockerfile`, so watch for their announcements:
 | Asterisk | `ASTERISK_VERSION` and `ASTERISK_SHA256` |
 | pjproject, the SIP library | `PJPROJECT_COMMIT` |
 | The Debian base image | `DEBIAN`. Rebuilding already updates the packages inside it |
+
+## Call records
+
+They are in `log/cdr-csv` on the `asterisk-spool` volume. `Master.csv` is the
+newest. A new file starts every 10 MB, and nine old ones are kept.
+`Emergency.csv` holds every attempt to call an emergency number that has been
+moved out of `Master.csv`, and goes back much further.
 
 ## When the public address changes
 
