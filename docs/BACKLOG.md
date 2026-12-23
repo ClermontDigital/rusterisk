@@ -28,6 +28,8 @@ Rusterisk is not ready for production. A test site also needs these:
   old ones out of `Emergency.csv`.
 - Make the dialplan check follow `Goto` and `Gosub`, before trunks are added.
 - Clear Referred-By in `[emergency-call]` when trunks are added.
+- Decide which outside-line prefixes also reach emergency numbers, such as 9-911,
+  when trunks are added. The dialplan, the server and the app must agree.
 - Remove `app_playback` and `func_callerid`. Review the modules that wait for
   voicemail.
 
