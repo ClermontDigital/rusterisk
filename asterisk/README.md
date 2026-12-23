@@ -24,8 +24,8 @@ pbx=$(docker compose ps -q asterisk)
 # Do not start the old version again when it stops.
 docker update --restart no "$pbx"
 
-# Stop once no calls are left. New calls still work, so nobody is refused an
-# emergency call while you wait.
+# Stop once no calls are left, which this command waits for. New calls still
+# work, so nobody is refused an emergency call while you wait.
 docker compose exec asterisk asterisk -rx 'core stop when convenient'
 docker wait "$pbx"
 
@@ -35,11 +35,11 @@ docker compose up -d asterisk
 No calls are possible for a few seconds during the last step. Desk phones do not
 have to register again. Mobile phones have to reconnect.
 
-To give up waiting, press Ctrl+C, then:
+To give up waiting, run these in another terminal:
 
 ```sh
 docker compose exec asterisk asterisk -rx 'core abort shutdown'
-docker update --restart unless-stopped "$pbx"
+docker update --restart unless-stopped "$(docker compose ps -q asterisk)"
 ```
 
 ## Security updates
