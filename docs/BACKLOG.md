@@ -50,5 +50,25 @@ Rusterisk is not ready for production. A test site also needs these:
 
 ## Server
 
+Before phones connect from outside the site:
+
+- Give phones their own request slots, limit connections from each address, and
+  limit how often one phone can change its push target. Phones and the admin share
+  64 slots today, so one paired phone with slow requests could delay its removal.
+- Check the limit on wrong pairing codes again after the wait for a slot, and do
+  not hold a slot while a request is still arriving.
+- Say in the setup guide that the proxy must overwrite or append to
+  `X-Forwarded-For`, that `RUSTERISK_TRUSTED_PROXIES` names the proxy and not its
+  whole network, and that the API needs TLS beyond this machine.
+
+Other work:
+
+- Let one row that is not valid UTF-8 be left out like other bad rows. It stops
+  every later change today.
+- Document backups. A copy made during a change may be unusable, copies hold
+  secrets, and restoring one brings back phones removed since it was made.
+- Document how to replace the admin token.
+- Add an API route for the audit record, and copy it to a second place. Record
+  changes of push target, and starts with `RUSTERISK_START_EMPTY`.
 - Move to an SQLite library without RUSTSEC-2026-0459 before the first release.
   This needs Rust 1.94 or newer.
