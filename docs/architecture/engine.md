@@ -1,5 +1,7 @@
 # The engine
 
+> This page shows the first release as it will be. The [README](../../README.md) says what works today.
+
 The engine is a Rust program made of small crates. The crates that think do not touch the outside world, and the one crate that touches it does not think.
 
 ## The crates

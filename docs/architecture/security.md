@@ -1,5 +1,7 @@
 # Security
 
+> This page shows the first release as it will be. Several of these limits are not built yet, so do not let strangers reach the engine as it is now. The [README](../../README.md) says what works today.
+
 A phone system is attacked for three reasons: to make calls that someone else pays for, to listen, and to stop it from working. This page shows where strangers can reach Rusterisk and what stops them. [ARCHITECTURE.md](../ARCHITECTURE.md) has the exact rules.
 
 ## The borders
@@ -50,13 +52,13 @@ The office router forwards two ports to the machine, and none at all if no app i
 
 **An address has to be proven.** Sound goes only where a phone has shown that it is. Otherwise, a forged message could aim our packets at someone else.
 
-**Knowing a call is no right to change it.** The identifiers of a call are visible in many places. A request to end, hold or transfer it must come from the phone that is in it.
+**Knowing a call is no right to change it.** The identifiers of a call are visible in many places. A request to end, hold or transfer it must come from the address or the connection of the phone that is in it, or be signed with its password. Phones behind one shared address can only be told apart by that signature.
 
 **A caller number proves nothing.** Anyone can send any number. No rule gives a caller more because of it.
 
 **Text from outside stays text.** It never becomes a file name, a command, a rule or a raw line in a log. Files of messages have random names.
 
-**Secrets do not print.** Passwords and keys have types that show `(hidden)` in a log. Those that only need to be compared are stored hashed.
+**Secrets do not print.** Passwords and keys have types that show `(hidden)` in a log. Those that only need to be compared are stored hashed. For desk phones this has a limit: SIP needs a digest of the password that is enough to sign in, so it is as secret as the password itself.
 
 ## If one part is taken over
 
@@ -83,7 +85,7 @@ Every container runs without root and without extra rights, on a read-only file 
 
 ## What this does not protect
 
-- **The sound of desk phones is not encrypted.** Whoever can listen on the office network can hear it. Use a network of its own for phones, or a VPN.
+- **The sound of desk phones is not encrypted.** Whoever can listen on the office network can hear it, and whoever can forge addresses there can disturb a call or insert sound. Use a network of its own for phones, or a VPN.
 - **An administrator can get at messages,** by pairing a phone with an extension or changing its mail address. Both are in the audit record.
 - **A backup contains everything,** also what was deleted since. It is encrypted to a key that is not on the machine. Look after that key.
 
