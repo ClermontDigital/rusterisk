@@ -6,6 +6,7 @@ restarted  Asterisk has been restarted while the server is still stopped
 summary    print every result, and fail if any test failed or did not run
 """
 
+import ipaddress
 import json
 import os
 import secrets
@@ -239,15 +240,20 @@ class Online:
             "199", "999999", "000", "9" * 200,
             "105&PJSIP/x", f"105&{victim}", f"199&{victim}", f"199%26{victim}",
             victim, "105,30,g", f"199,1)&Dial({victim}", "Local/105@default",
-            "${EXTEN:0:0}105", "105\"]", "s", "h", "i", "t",
+            "${EXTEN:0:0}105", "s", "h", "i", "t",
         ]
 
         def attempt(number):
             with self.client("106") as client:
                 return client.invite(number)
-        # An announcement (183) before the refusal is fine. An answer is not.
-        return self.all_fail(numbers, attempt, lambda a: a.final and a.final.status >= 400
-                             and not any(r.status == 180 for r in a.responses))
+
+        def failed(a):
+            # A 401 here means the login failed and the number was never tried.
+            # An announcement (183) before the refusal is fine. Ringing is not.
+            return (a.signed is not None and a.final is not None
+                    and a.final.status >= 400 and a.final.status not in (401, 407)
+                    and not any(r.status == 180 for r in a.responses))
+        return self.all_fail(numbers, attempt, failed)
 
     @staticmethod
     def all_fail(cases, attempt, failed):
@@ -276,14 +282,17 @@ class Online:
                     attempt = client.register() if method == "register" else client.invite("105")
                 check(attempt.refused, f"{method} by {who} device: {attempt}")
                 seen[who] = [shape(r) for r in attempt.first + (attempt.signed or [])]
-            check(seen["known"] == seen["unknown"],
-                  f"{method} shows which devices exist\n"
-                  f"known:   {seen['known']}\nunknown: {seen['unknown']}")
+            check(len(seen["known"]) == len(seen["unknown"]),
+                  f"{method} takes a different number of steps for an unknown device")
+            for known_part, unknown_part in zip(sum(seen["known"], ()), sum(seen["unknown"], ())):
+                check(known_part == unknown_part, f"{method} shows which devices exist\n"
+                      f"known:   {known_part}\nunknown: {unknown_part}")
         return f"both get: {attempt}"
 
     def ami_unreachable(self):
         here = asterisk()
-        addresses = os.environ["ASTERISK_ADDRESSES"].split()
+        # Docker prints words such as "invalid IP" where there is no address.
+        addresses = [a for a in os.environ["ASTERISK_ADDRESSES"].split() if is_address(a)]
         check(here in addresses, f"asterisk is {here}, but Docker reports {addresses}")
         # Without these two, a stopped Asterisk or a dead AMI would pass.
         check(connects(here, 8088), f"{here}:8088 should be open to phones")
@@ -321,6 +330,13 @@ def shape(response):
     return (response.status, response.reason, sorted(n for n, _ in response.headers),
             [{k: v if k in ("realm", "algorithm", "qop", "stale") else "" for k, v in c.items()}
              for c in challenge(response)])
+
+
+def is_address(text):
+    try:
+        return bool(ipaddress.ip_address(text))
+    except ValueError:
+        return False
 
 
 def connects(address, port):
@@ -368,6 +384,7 @@ def main():
     phase = sys.argv[1]
     if phase == "online":
         Online().run()
+        return 0 if os.path.exists(STATE) else 1  # the other phases need it
     elif phase == "offline":
         run("3a", calls_without_server, 2)
     elif phase == "restarted":

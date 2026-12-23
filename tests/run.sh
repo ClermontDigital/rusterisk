@@ -47,6 +47,7 @@ save_logs() {
 
 finish() {
   status=$?
+  set +e # clean up whatever else goes wrong
   trap - EXIT INT TERM
   if [ "$status" -ne 0 ]; then
     save_logs
@@ -83,14 +84,14 @@ addresses=$(docker inspect --format \
   "$(compose ps --quiet asterisk)")
 
 say "Server and Asterisk up"
-phase online
+if phase online; then
+  say "Server stopped"
+  compose stop --timeout 5 server
+  phase offline
 
-say "Server stopped"
-compose stop --timeout 5 server
-phase offline
-
-say "Asterisk restarted, server still stopped"
-compose restart --no-deps --timeout 5 asterisk
-phase restarted
+  say "Asterisk restarted, server still stopped"
+  compose restart --no-deps --timeout 5 asterisk
+  phase restarted
+fi
 
 phase summary
