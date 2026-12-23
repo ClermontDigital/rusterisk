@@ -130,7 +130,7 @@ In `GET /api/v1/status`, `since` is when the oldest change that is still waiting
 
 ### Protecting the API
 
-- **Audit record.** Creating, deleting, pairing, revoking and refused sign-ins are recorded with who, what and from where. The record is kept in the database, apart from request logs, so that a flood of requests cannot push it out.
+- **Audit record.** Creating, deleting, pairing, revoking and refused sign-ins are recorded with who, what and from where. The record is kept in the database, apart from request logs, so that a flood of requests cannot push it out. The newest 10,000 changes and the newest 1,000 refusals are kept. A refusal is recorded once a minute for each address, and 60 times a minute in all. Until the GUI shows the record, it is the table `audit` in `/data/rusterisk.db`.
 - **Behind a proxy.** The forwarded client address is used only when the request comes from an address in `RUSTERISK_TRUSTED_PROXIES`. Only failed pairing attempts count towards the limit.
 - **Encryption.** The address given to mobile apps must be `wss://`. Plain `ws://` is accepted only for this machine, for development. The address is `RUSTERISK_WS_URL`. Without it, pairing gets `409` with the code `no_app_address`.
 - **Slow or many connections.** The server limits open connections and the time a client may take to send its headers.
