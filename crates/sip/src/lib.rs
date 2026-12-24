@@ -296,7 +296,6 @@ impl Sip {
                     self.call(now, (leg, device), &shown, call, &sdp, out);
                 }
                 Destination::Trunk { .. } => {
-                    // Never look up a name in `.invalid`: lines in the tests have such names.
                     error!(?leg, "trunks cannot be called yet");
                     out.events.push(unavailable(leg));
                 }
