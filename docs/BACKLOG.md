@@ -70,4 +70,8 @@ Rusterisk is not ready for production. An office also needs these:
 - Tell another system of events with a signed request, so that it does not have to ask.
 - Add accounts that can look but not change anything.
 - Test the pages in Firefox and Safari on every change, and with a screen reader before the first release.
+- Say "this page does not know yet" about calls to emergency services while a page loads. Today it says that these phones cannot make them, which is a false alarm once there are phone lines.
+- Say in the first words of every page when no phone is signed in, although the lines answer. A person at such a phone cannot call for help, and today only a notice says so.
+- Say that a phone line which answers is not yet proven to reach emergency services. Nobody should be told to try it by calling 000.
+- Name offices by their name in what is said about calls to emergency services, not by their number, and say who has to repair it.
 - Translate the pages.

@@ -11,7 +11,7 @@ npm run build    # into dist/
 npm run dev      # http://localhost:5173, with the server at http://localhost:8080
 ```
 
-`npm run dev` needs a running server, such as the development copy from the main README. Set `RUSTERISK_DEV_SERVER` if it has another address, exactly as in its `RUSTERISK_URL`.
+`npm run dev` needs a running server. There is no ready-made one for development yet: `compose.yaml` starts the call engine alone. Start the server from this repository with `RUSTERISK_URL=http://localhost:8080`, or set `RUSTERISK_DEV_SERVER` to its address, exactly as in its `RUSTERISK_URL`.
 
 ## Rules
 
@@ -27,7 +27,7 @@ npm run dev      # http://localhost:5173, with the server at http://localhost:80
 - **Never say that something was done, or was not,** when the answer is not known. `knowsAllEndings` in `src/api.ts` tells the page that people see after a sign-out. A change names in `shownBy` what has to be loaded to see how it ended. Without that, a lost answer stays unknown.
 - **The focus goes somewhere** when a button disappears that had it, because the keyboard and a screen reader would start again at the top. `src/ui/navigation.tsx` has the helpers for that.
 - **Every error says what happened and what to do next**, in `src/errors.ts`. A test fails when the server has an error that is missing there.
-- **The tests know what the server really answers.** A test of the server writes its answers into `server/tests/answers.json` and fails when they were different, so nobody edits that file by hand. `test/answers.ts` compares them with the types in `src/api.ts`, and `npm run check` fails when a name differs.
+- **The tests know what the server really answers.** A test of the server writes its answers into `server/tests/answers.json` and fails when they were different, so nobody edits that file by hand. `test/answers.ts` compares them with the types in `src/api.ts`, and `npm run check` fails when a name differs. It also fails for a name that the types do not know. What the pages leave out on purpose is listed there with the reason. The call engine behind these answers is a stand-in.
 
 ## Where things are
 
