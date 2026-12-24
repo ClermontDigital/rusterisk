@@ -88,6 +88,8 @@ export interface Status {
   /** What the engine says about itself. Null while nobody knows. */
   engine_status: {
     version: string;
+    /** Whether apps can connect to it. */
+    takes_apps?: boolean;
     /**
      * How many phones are in ordinary calls, and how many are in calls to emergency services. Each
      * phone counts in one of the two, so nobody is on the phone only when both are 0.
