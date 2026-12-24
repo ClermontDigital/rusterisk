@@ -864,7 +864,8 @@ impl Town {
 
     /// Where a new call goes first, or what happens to it if it is none.
     fn expected_of(&self, lane: Lane, from: &Caller, dialled: &Dialled) -> Result<Target, Must> {
-        if EMERGENCY_NUMBERS.contains(&dialled.as_str()) {
+        let is_phone = !matches!(from, Caller::Trunk(_));
+        if is_phone && EMERGENCY_NUMBERS.contains(&dialled.as_str()) {
             return Err(Must::Emergency);
         }
         if self.has_stopped {
@@ -1303,15 +1304,24 @@ impl Town {
                 )
             }
             Must::Emergency => {
-                let [Output::Signal(order), Output::Journal(Store::Emergency, _)] = out else {
+                let [
+                    Output::Signal(SignalOrder::End { why, .. }),
+                    Output::Journal(Store::Emergency, Entry::Emergency { office, .. }),
+                ] = out
+                else {
                     panic!("{context}");
                 };
-                let why = Cause::NoTrunk;
-                matches!(order, SignalOrder::End { why: told, .. } if *told == why)
+                // Only the office can be missing after a fault.
+                can_break = true;
+                *why == Cause::NoTrunk && office.is_some() != has_broken
             }
             Must::Refuse(why) => {
+                can_break = true;
                 expected.insert(self.began, *why);
-                matches!(&out[0], Output::Signal(SignalOrder::End { why: told, .. }) if told == why)
+                let Output::Signal(SignalOrder::End { why: told, .. }) = &out[0] else {
+                    panic!("{context}");
+                };
+                told == why || has_broken && *told == Cause::Broken
             }
             Must::End(ends) => {
                 can_break = true;
