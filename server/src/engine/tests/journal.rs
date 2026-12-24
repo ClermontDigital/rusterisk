@@ -218,6 +218,9 @@ async fn nothing_is_saved_after_an_entry_that_could_not_be() {
     assert_eq!(setup.saved("calls").await, all(1..=1));
     assert_eq!(setup.fake.unconfirmed(), 4);
     assert!(!setup.engine.saves_journal());
+    // The newest call to emergency services may be one of those that are not saved.
+    let last = async || calls::look(&setup.engine, &setup.db).await.last_emergency;
+    assert_eq!(last().await, LastEmergency::Unknown);
     // Phones do not depend on it.
     assert!(setup.add("102").await);
 
@@ -225,6 +228,7 @@ async fn nothing_is_saved_after_an_entry_that_could_not_be() {
     setup.until_confirmed().await;
     assert_eq!(setup.saved("calls").await, all(1..=5));
     assert!(setup.engine.saves_journal());
+    assert_eq!(last().await, LastEmergency::Never);
 }
 
 /// Or each connection would begin with the same entries, and end for the same reason.

@@ -1,4 +1,7 @@
-use std::time::{Duration, SystemTime};
+use std::{
+    fs,
+    time::{Duration, SystemTime},
+};
 
 use ::types::{DeviceKind, KeyHash};
 use rusterisk_server::time::rfc3339;
@@ -156,7 +159,13 @@ async fn a_code_works_as_long_as_the_session_that_made_it() {
         assert_eq!(offered.status, 201, "{offered:?}");
         offered.json()["code"].as_str().unwrap().to_owned()
     };
-    for end in ["signs out", "new password elsewhere", "12 hours", "nothing"] {
+    for end in [
+        "signs out",
+        "new password elsewhere",
+        "12 hours",
+        "30 minutes",
+        "nothing",
+    ] {
         let mut here = Browser::default();
         let signed_in = sign_in(&test, &mut here, alice.credentials()).await;
         assert_eq!(signed_in.status, 204, "{signed_in:?}");
@@ -176,12 +185,44 @@ async fn a_code_works_as_long_as_the_session_that_made_it() {
             "12 hours" => {
                 change(&test, "UPDATE sessions SET created_at = created_at - 43200").await;
             }
+            "30 minutes" => {
+                let unused = "UPDATE sessions SET last_used_at = last_used_at - 1800";
+                change(&test, unused).await;
+            }
             _ => {}
         }
         let paired = test.pair_with(&code).await;
         let wanted = if end == "nothing" { 201 } else { 403 };
         assert_eq!(paired.status, wanted, "{end}");
     }
+
+    assert_eq!(alice.sign_in(&test).await.status, 204);
+    wait_for_the_next_code(&test).await;
+    let for_bob = alice.offer(&test).await;
+    let mut bob = Person::join(&test, "bob", &for_bob).await;
+    let code = offer(&mut bob.browser).await;
+    let body = json!({"confirm": alice.confirm()});
+    let removed = alice.call(&test, "DELETE", "/api/v1/accounts/bob", body);
+    assert_eq!(removed.await.status, 204);
+    assert_eq!(test.pair_with(&code).await.status, 403);
+}
+
+/// A start of the server ends every pairing that was under way.
+#[tokio::test]
+async fn a_code_ends_with_the_run_of_the_server_that_made_it() {
+    let mut test = TestServer::start().await;
+    test.create("101").await;
+    let (code, token) = (test.pairing_code("101").await, test.admin_token());
+    test.stop().await;
+    fs::remove_file(test.path("data/admin-token")).unwrap();
+    test.start_again().await;
+    assert_ne!(test.admin_token(), token);
+    let refused = test.pair_with(&code).await;
+    assert_eq!(
+        (refused.status, refused.error()),
+        (403, "invalid_code".into())
+    );
+    test.pair("101").await;
 }
 
 #[tokio::test]
@@ -249,21 +290,19 @@ async fn pairing_needs_an_extension() {
 async fn pairing_needs_an_address_for_the_app() {
     let mut test = TestServer::start().await;
     test.create("101").await;
-    let code = test.pairing_code("101").await;
     test.stop().await;
     let address = test.config.ws_url.take();
     test.start_again().await;
     let path = "/api/v1/extensions/101/pairing";
     let refused = test.admin("POST", path, Value::Null).await;
-    for response in [refused, test.pair_with(&code).await] {
+    for response in [refused, test.pair_with("guess").await] {
         assert_eq!(response.status, 409);
         assert_eq!(response.error(), "no_app_address");
     }
-    // The code is still good once the address is there.
     test.stop().await;
     test.config.ws_url = address;
     test.start_again().await;
-    assert_eq!(test.pair_with(&code).await.status, 201);
+    test.pair("101").await;
 }
 
 #[tokio::test]

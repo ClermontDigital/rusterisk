@@ -4,12 +4,9 @@ use std::time::SystemTime;
 
 use ::types::limits::LAST_REVISION;
 use sqlx::Row;
-use tracing::warn;
 
 use super::{
-    Action, Caller, Db, DbError, from_unix_seconds,
-    mail::{News, insert_engine_notice},
-    text, unix_seconds,
+    Action, Caller, Db, DbError, from_unix_seconds, mail::insert_engine_notice, text, unix_seconds,
 };
 use crate::{
     engine::{InUse, Told},
@@ -77,38 +74,25 @@ impl Db {
         Ok(next)
     }
 
-    /// Call this with the highest revision of this database that the engine names. If this database
-    /// has never given it, it is an older copy, and what was removed since then is back. Says
-    /// whether that is news, and puts the mail about it in line. After that, nothing more that the
-    /// engine names is news.
-    pub async fn notice_older_copy(
-        &self,
-        highest: u64,
-        mail: Option<(&MailAddress, Letter)>,
-    ) -> Result<bool, DbError> {
-        let mut tx = self.begin().await?;
-        // The next site gets a higher number than this.
-        let older =
-            sqlx::query("UPDATE site SET revision = ?1, content = NULL WHERE revision < ?1")
-                .bind(stored(highest)?)
-                .execute(&mut *tx)
-                .await?;
-        if older.rows_affected() == 0 {
-            return Ok(false);
-        }
-        let news = sqlx::query("UPDATE site SET older_since = ? WHERE older_since IS NULL")
-            .bind(unix_seconds(SystemTime::now()))
-            .execute(&mut *tx)
-            .await?;
-        let is_news = news.rows_affected() > 0;
-        if is_news
-            && let Some((to, letter)) = mail
-            && !insert_engine_notice(&mut tx, News::OlderCopy, to, &letter).await?
-        {
-            warn!("there is no mail about an older copy of the data, because there were too many");
-        }
-        tx.commit().await?;
-        Ok(is_news)
+    /// Whether this database has ever given this revision, or a later one.
+    pub async fn has_given(&self, revision: u64) -> Result<bool, DbError> {
+        let row = sqlx::query("SELECT revision >= ? FROM site").bind(stored(revision)?);
+        Ok(row.fetch_one(&self.pool).await?.try_get(0)?)
+    }
+
+    /// The next site gets a higher revision than this one, which the engine knows from another
+    /// copy of this database.
+    pub async fn take_over(&self, revision: u64, is_older_copy: bool) -> Result<(), DbError> {
+        let since = is_older_copy.then(|| unix_seconds(SystemTime::now()));
+        sqlx::query(
+            "UPDATE site SET revision = max(revision, ?1), content = NULL, \
+             older_since = coalesce(older_since, ?2)",
+        )
+        .bind(stored(revision)?)
+        .bind(since)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Since when an older copy is in use. Nothing that people can do on a page ends that, because
@@ -187,7 +171,7 @@ impl Db {
             Told::RemovedPhones => 2,
         };
         let mut tx = self.begin().await?;
-        if !insert_engine_notice(&mut tx, News::SetAside, to, letter).await? {
+        if !insert_engine_notice(&mut tx, to, letter).await? {
             return Ok(false);
         }
         sqlx::query("UPDATE set_aside SET told = ? WHERE revision = ?")
@@ -297,29 +281,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_older_copy_is_news_once() {
+    async fn an_older_copy_stays_one() {
         let (_dir, db) = open().await;
         let last = db.revision_of("a", 0, None).await.unwrap();
-        let notice = async |highest| db.notice_older_copy(highest, None).await.unwrap();
         for known in [0, last - 1, last] {
-            assert!(!notice(known).await, "{known}");
+            assert!(db.has_given(known).await.unwrap(), "{known}");
         }
-        assert_eq!(db.older_copy().await.unwrap(), None);
-        assert_eq!(db.revision_of("a", last, None).await.unwrap(), last);
-
         let newer = last + 1_000_000;
-        assert!(notice(newer).await);
+        assert!(!db.has_given(newer).await.unwrap());
+        db.take_over(newer, false).await.unwrap();
+        assert!(db.has_given(newer).await.unwrap());
+        assert_eq!(db.older_copy().await.unwrap(), None);
+        // Also if it is the same as before, because the engine knows that number as something else.
+        assert_eq!(db.revision_of("a", newer, None).await.unwrap(), newer + 1);
+
+        db.take_over(newer + 100, true).await.unwrap();
         assert!(db.older_copy().await.unwrap().is_some());
         let long_ago = sqlx::query("UPDATE site SET older_since = 1000").execute(&db.pool);
         long_ago.await.unwrap();
-        for known in [newer, newer + 100] {
-            assert!(!notice(known).await, "{known}");
-            // Also if it is the same as before, because the engine knows that number as something
-            // else.
+        for (known, is_older_copy) in [(newer + 200, true), (newer + 300, false)] {
+            db.take_over(known, is_older_copy).await.unwrap();
             assert_eq!(db.revision_of("a", known, None).await.unwrap(), known + 1);
+            let since = db.older_copy().await.unwrap();
+            assert_eq!(since, Some(from_unix_seconds(1000)), "the first time");
         }
-        let since = db.older_copy().await.unwrap();
-        assert_eq!(since, Some(from_unix_seconds(1000)), "the first time");
+        // A number from another moment does not take anything back.
+        db.take_over(newer, false).await.unwrap();
+        assert!(db.has_given(newer + 301).await.unwrap());
     }
 
     /// Whatever the engine says.
@@ -342,7 +330,6 @@ mod tests {
             let subjects = rows.iter().map(|row| row.get::<String, _>("subject"));
             subjects.collect::<Vec<_>>()
         };
-        let mut last = db.revision_of("a", 0, None).await.unwrap();
         for _ in 0..2 {
             for n in 0..20 {
                 let (nothing, event) = (Told::Nothing, Told::TheEvent);
@@ -354,14 +341,7 @@ mod tests {
                 let (_, told) = db.set_aside(n, InUse::Previous).await.unwrap();
                 assert_eq!(told, if is_told { event } else { nothing }, "{n}");
             }
-            for _ in 0..3 {
-                last += 1;
-                let mail = Some((&to, letter("Older copy")));
-                assert!(db.notice_older_copy(last, mail).await.unwrap());
-                sql("UPDATE site SET older_since = NULL").await;
-            }
-            let expected = [&["Set aside"; 5][..], &["Older copy"]].concat();
-            assert_eq!(subjects().await, expected);
+            assert_eq!(subjects().await, ["Set aside"; 5]);
             // The mails have gone out, and a day goes by.
             sql("DELETE FROM mail_notices; UPDATE engine_mails SET at = at - 86401").await;
         }
@@ -389,8 +369,6 @@ mod tests {
         let tell = async || db.tell_set_aside(5, event, &to, &letter()).await.unwrap();
         db.set_aside(5, InUse::Previous).await.unwrap();
         assert!(!tell().await);
-        let mail = Some((&to, letter()));
-        assert!(db.notice_older_copy(7, mail).await.unwrap());
         assert_eq!(others().await, 500);
 
         let one = "DELETE FROM mail_notices WHERE id = (SELECT max(id) FROM mail_notices)";
