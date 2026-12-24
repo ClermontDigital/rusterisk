@@ -133,6 +133,7 @@ struct State {
     /// A site that it does not want again.
     set_aside: Option<u64>,
     legs: u16,
+    emergency_legs: u16,
     signed_in: Vec<DeviceId>,
     journal: Journal,
     /// Every order to apply a site, whatever came of it.
@@ -177,6 +178,7 @@ impl FakeEngine {
                     is_saved: true,
                     set_aside: None,
                     legs: 0,
+                    emergency_legs: 0,
                     signed_in: Vec::new(),
                     journal: Journal::new(1),
                     asked: Vec::new(),
@@ -266,6 +268,11 @@ impl FakeEngine {
     /// How many phones are in calls.
     pub fn has_legs(&self, legs: u16) {
         lock(&self.shared.state).legs = legs;
+    }
+
+    /// The same for calls to emergency services.
+    pub fn has_emergency_legs(&self, legs: u16) {
+        lock(&self.shared.state).emergency_legs = legs;
     }
 
     pub fn has_signed_in(&self, phones: &[DeviceId]) {
@@ -677,7 +684,7 @@ impl State {
             revision: site.map_or(0, |site| site.revision),
             saved: self.is_saved,
             legs: self.legs,
-            emergency_legs: 0,
+            emergency_legs: self.emergency_legs,
             memory_kb: 40_000,
             processor_ms: 1_500,
             phones: self.signed_in.iter().map(phone).collect(),

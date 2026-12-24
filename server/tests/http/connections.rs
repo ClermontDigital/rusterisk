@@ -99,24 +99,24 @@ async fn connections_above_the_limit_wait_for_their_turn() {
 }
 
 /// The front has 256 places, and shares them out among the clients. An office behind one router
-/// looks like one client. The health check must get in all the same.
+/// looks like one client.
 #[tokio::test]
 async fn the_front_can_fill_all_its_places() {
-    let test = TestServer::with(|config| config.limits.head = PATIENCE).await;
+    let test = TestServer::without_engine(|config| config.limits.head = PATIENCE * 10).await;
     let mut open = Vec::new();
     for _ in 0..256 {
         open.push(connect(&test, "").await);
     }
-    assert_eq!(healthz(&test).await, 200);
-    // There is a wall all the same.
-    for _ in 0..8 {
-        open.push(connect(&test, "").await);
-    }
-    let one_more = healthz(&test);
-    tokio::pin!(one_more);
-    assert!(timeout(A_MOMENT, &mut one_more).await.is_err());
-    open.pop();
-    assert_eq!(timeout(PATIENCE, one_more).await.unwrap(), 200);
+    let ask = async || {
+        let mut stream = test.knock().await;
+        let all = first_line(HERE) + HEALTHZ;
+        let _ = stream.write_all(all.as_bytes()).await;
+        rest_of(stream).await
+    };
+    assert_eq!(ask().await, b"");
+    let last = open.pop().unwrap();
+    assert_eq!(exchange(last, HEALTHZ.as_bytes()).await.status, 200);
+    until(async || ask().await.starts_with(b"HTTP/1.1 200")).await;
 }
 
 // The front
@@ -349,6 +349,40 @@ async fn one_client_has_32_places_for_requests_on_their_way() {
     }
     assert_eq!(guess_from(&test, "192.0.2.1").await, 429);
     assert_eq!(guess_from(&test, "192.0.2.2").await, 403);
+}
+
+/// Whatever the next one is for. To find out who is asking is work as well.
+#[tokio::test]
+async fn one_client_has_64_requests_at_the_same_time() {
+    // Without room for pairing, all of these wait.
+    let test = TestServer::without_engine(|config| config.limits.pairings = 0).await;
+    let ask = async |client: &str, path: &str| {
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\
+             Authorization: Bearer guess\r\n\r\n"
+        );
+        let stream = test.connect_for(client).await;
+        exchange(stream, request.as_bytes()).await
+    };
+    let guess = guess().to_string();
+    let (here, there) = ("192.0.2.1", "192.0.2.2");
+    let mut waiting = Vec::new();
+    for _ in 0..64 {
+        let mut pairing = let_in_for(&test, here, "POST /api/v1/pair", "", &guess).await;
+        pairing.write_all(guess.as_bytes()).await.unwrap();
+        waiting.push(pairing);
+    }
+    for (path, status) in [("/api/v1/status", 401), ("/api/v1/session", 200)] {
+        let refused = ask(here, path).await;
+        assert_eq!(
+            (refused.status, refused.error()),
+            (429, "too_many_requests".into())
+        );
+        assert!(refused.head.contains("retry-after: 1"), "{refused:?}");
+        assert_eq!(ask(there, path).await.status, status);
+    }
+    waiting.pop();
+    until(async || ask(here, "/api/v1/status").await.status == 401).await;
 }
 
 /// All of them pass the first check, because none has failed yet.
