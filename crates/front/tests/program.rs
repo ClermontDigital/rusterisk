@@ -1116,6 +1116,9 @@ fn the_log_has_only_so_many_lines_about_strangers_and_counts_the_others() {
     let most = usize::try_from(LOG_LINES).unwrap();
     assert_eq!(lines.len(), most, "{said}");
     assert_eq!(left_out(&said), [usize::from(all) - most], "{said}");
+    // The count says how they ended, so that a crowd of one kind does not hide another.
+    let counted = said.lines().find(|line| line.contains(" left out "));
+    assert!(counted.unwrap().contains(" not_tls"), "{said}");
     // What the front says about itself is no part of that count.
     assert!(said.contains(" ready as phones on "), "{said}");
     assert!(said.contains(" ends, and so do the connections"), "{said}");
