@@ -29,6 +29,7 @@ struct State {
     panics: bool,
     /// For all files together.
     room: usize,
+    meanwhile: Option<Box<dyn FnMut() + Send>>,
 }
 
 impl Default for State {
@@ -42,6 +43,7 @@ impl Default for State {
             fails: 0..0,
             panics: false,
             room: usize::MAX,
+            meanwhile: None,
         }
     }
 }
@@ -188,6 +190,11 @@ impl MadeUp {
         self.state().room = bytes;
     }
 
+    /// Happens each time that something is saved, while the disk is still busy with it.
+    pub fn meanwhile(&self, happens: impl FnMut() + Send + 'static) {
+        self.state().meanwhile = Some(Box::new(happens));
+    }
+
     /// Changes a file behind the back of the engine.
     pub fn damage(&self, path: &str, change: impl FnOnce(&mut Vec<u8>)) {
         let mut state = self.state();
@@ -288,6 +295,9 @@ impl Files for MadeUp {
     fn save(&self, path: &str) -> io::Result<()> {
         let mut state = self.state();
         let step = state.step();
+        if let Some(happens) = &mut state.meanwhile {
+            happens();
+        }
         if state.has_folder(path) {
             step?;
             let state = &mut *state;
@@ -334,15 +344,5 @@ impl Files for MadeUp {
             true => Ok(()),
             false => state.add(path, Node::Folder),
         }
-    }
-
-    fn remove_folder(&self, path: &str) -> io::Result<()> {
-        let mut state = self.state();
-        state.step()?;
-        if state.names.keys().any(|other| parent(other) == path) {
-            return Err(io::ErrorKind::DirectoryNotEmpty.into());
-        }
-        state.change(Change::Remove(path.into()));
-        Ok(())
     }
 }

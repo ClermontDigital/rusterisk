@@ -83,6 +83,8 @@ All containers run without root, with a read-only file system, without capabilit
 | Voicemail | `/voicemail` | `/voicemail`, read only | |
 | Certificate | | | `/data` |
 
+The socket for the server has to be in a volume in memory (`tmpfs`) that belongs to user 10002. If it were on the disk, a disk that hangs would hold up the engine as well.
+
 Both sockets accept one user each, which the kernel vouches for: `engine.sock` the server, and `ws.sock` the proxy. **Planned:** `phones.sock` does the same for the proxy of desk phones.
 
 ## Inside the engine
@@ -96,7 +98,7 @@ Both sockets accept one user each, which the kernel vouches for: `engine.sock` t
 | Sound | The sockets for sound, and `Sound` |
 | Link | The connection of the server. Reads and checks a whole site without holding up a call |
 | Disk, two | The site and the journal, and recordings |
-| Log | What the engine writes to its output. While Docker is stopped, nobody reads that. So no other thread ever waits for it: what has no room is counted, and the log says where lines are missing and how many. Warnings have some room of their own, and so does each call to 000 |
+| Log | What the engine writes to its output. While Docker is stopped, nobody reads that. So no other thread ever waits for it: what has no room is counted, and the log says where lines are missing and how many. Warnings have some room of their own, and so does each call to 000. Each entry is one line of at most 4,000 characters, whatever text of others is in it |
 | Watchdog | Looks once a second whether every thread has moved on, but not those for the disk and the log, and ends the process when one has missed five checks in a row. It counts checks and not seconds, so a machine that was paused loses no calls |
 
 One thread owns all calls, because a transfer, a group, a limit and "an emergency call takes the place of another call" concern several calls at once. With one owner there are no locks.
@@ -109,7 +111,7 @@ One thread owns all calls, because a transfer, a group, a limit and "an emergenc
 
 **When a whole part fails or hangs,** the engine ends and starts again. Unless it is the network thread itself, each phone hears of it first, however young its call is: one that is calling gets 500, one that rings stops, and one in a call gets a `BYE`. Only a phone whose first reply or `ACK` is still on its way in that moment hears nothing. What gets lost of that is repeated for up to a second. If the exchange hangs, there is no time for that, and it goes out once.
 
-**Memory.** Everything takes its share from a fixed budget before it exists. The engine also measures what it really uses. Above 300 MB there are no new recordings. Above 380 MB there are no new ordinary calls, and it restarts as soon as no call is up. It never ends an emergency call for that. The container ends at 512 MB.
+**Memory.** Everything takes its share from a fixed budget before it exists. The engine also measures what it really uses. Above 300 MB there are no new recordings. Above 380 MB there are no new ordinary calls, and it restarts as soon as no call is up, though not within an hour of the last start. After half an hour of short memory, the ordinary calls that are still up end for it. It never ends an emergency call for that. The container ends at 512 MB.
 
 ## The link between engine and server
 
@@ -169,9 +171,9 @@ A number that can be shown is not a 13, 1300, 1800 or 190 number, because those 
 
 **A number outside in a `then`** that is one of the site or that the site does not allow is not a mistake of the site. The page warns of it, and the engine decides at the call. Otherwise a country that somebody closes in a hurry could make the site one that nobody accepts.
 
-**Versions.** An update of the engine waits for calls, so a new server with an older engine is normal. The engine says which formats it reads, and the server writes the newest of them that it knows. Both know the present format and the one before. A rule of `check` that gets looser is a new format as well, or an older engine would refuse what its server accepts. Until the first release, the format is 1 and can still change.
+**Versions.** An update of the engine waits for calls, so a new server with an older engine is normal. The engine says which formats it reads, and the server writes the newest of them that it knows. Both know the present format and the one before. A rule of `check` that gets looser is a new format as well, or an older engine would refuse what its server accepts. Until the first release, the format is 1 and can still change. The engine keeps its sites in a folder for each format, and leaves folders of other formats alone. What it does with a site that is only there in an older format is decided when there is a second one.
 
-**Planned: a site that was set aside.** If the engine has failed with a site, it goes on with the one before, or with what is left for 000. `revision` in its `Hello` and its `Status` is always the site that is really in use, and 0 while that is only `emergency.json`, or a site that has lost its apps and browsers. `set_aside` is the revision that it has failed with. It stays until that site or one that came after it has run for a minute, also when the engine or the server starts again.
+**Planned: a site that was set aside.** If the engine has failed with a site, it goes on with the one before, or with what is left for 000. `revision` in its `Hello` and its `Status` is always the site that is really in use, and 0 while that is only `emergency.json`, or a site that has lost its apps and browsers. `set_aside` is the revision that it has failed with. It stays until that site or one that came after it has run for a minute, also when the engine or the server starts again. Another release of the engine may name none, see "What the engine keeps on its disk".
 
 - The server never sends that revision again by itself, or it would end the calls that work now. The next change has a new revision and is sent as always. "Try again" on the page makes one without a change. A new revision is always higher than both numbers in `Hello`, also after a restore.
 - While the site before it is in use, calls work as that site says. `devices.json` says which desk phones count, so one that was removed since then stays out, and so does an old password. Apps and browsers cannot sign in until the server has sent a site. See "which phones of a kept site count".
@@ -208,7 +210,8 @@ The server saves an entry and its number in one database transaction and then co
 
 - The oldest entries of a store that is full. The status says how many.
 - If an old copy of the disk starts several times without the server, nobody notices that it is one. The server never gets a number twice, but it can take entries from those starts for some that it has.
-- If the disk does not answer at a start, or the engine reads nothing because it has failed while it was reading, the journal of that run is only in memory.
+- If the disk does not answer at a start, or the engine reads nothing because it has failed while it was reading, the journal of that run is only in memory. The status says so for the whole run.
+- If `journal-id` is damaged, or a file of a store cannot be read, what is in the files is not sent. The same is true for entries from before an old copy of the disk. They stay on the disk until there are 10,000 newer ones, and the status warns about them until the next start.
 
 ### What the engine keeps on its disk
 
@@ -222,7 +225,7 @@ The server saves an entry and its number in one database transaction and then co
 | `emergency.json` | A small site with only what 000 needs: offices, lines, their main numbers, which lead to the extension for calls back, and no phones. Written when a site that has a line has run for a minute, or at once if there is none yet |
 | `*.aside.json` | What the engine has failed with. A day after it is of no more use, it goes, because it holds digests of phones that may have been removed. A new start does not make it stay any longer |
 | `reserve` | 8 MB that are there only to be given up |
-| `registrations.json` | Where the desk phones are, and for how many seconds that is still good. Not until when, because the clock can be wrong after a power cut. A place can be good for up to an hour, so a start takes off the time that the engine was gone. **Planned:** if nobody can know how long that was, a place counts for 5 minutes at most |
+| `registrations.json` | Where the desk phones are, and for how many seconds that is still good. Not until when, because the clock can be wrong after a power cut. Written every 5 seconds if a phone has come, gone or moved, and at once with a new site. A place can be good for up to an hour, so a start takes off the time that the engine was gone. **Planned:** if nobody can know how long that was, a place counts for 5 minutes at most |
 | `journal/`, `emergency/`, `lines/` | The three stores `Calls`, `Emergency` and `Lines`, in files of up to 1,000 entries. Each line begins with its checksum, so a fault costs one entry and not the others |
 | `journal-id` | The ID of the journal, or several if the server does not have everything of the first yet. Up to which numbers may have been given, and up to which the server has them |
 | `minutes.json` | How many minutes to the outside there were in the last 24 hours |
@@ -253,15 +256,15 @@ This accepts one case. If the disk took neither the new list nor the new site, o
 
 - If it fails with `emergency.json` as well, it runs without any site for a minute and tries that one again. If it fails again, the next try comes with those of the whole sites.
 - If it is still reading when it fails for the fourth time in a row, or later, nobody knows with which file. So it reads none, and then tries them one after the other as if they had been left out. If only the older site works then, the engine puts the newer one aside. The server does not hear of that, and sends it again like a new one.
-- With another release, the last failure does not count, and what was set aside gets another try. The new release may have repaired the fault, or the old one may never have had it.
+- With another release, the last failure does not count, and what was set aside gets another try. The new release may have repaired the fault, or the old one may never have had it. If there is no file of it, because the engine had failed before it was saved, `Hello` does not name it any more, and the server sends it again.
 - With `RUSTERISK_SITE_FILE`, nothing of this is counted until the server has sent a site. So it does not belong on a machine with a server: if the engine fails with the site of the server, no start would ever name it.
 - The status says how often the engine has ended in the last 24 hours without being asked to, however long it had run. A site that it fails with only after an hour is never set aside, so somebody has to see that.
 
 **A kept site that breaks a rule** is used all the same, and the status says which rule. The engine has written it itself, and a release with stricter rules must not leave an office without phones. Only a site that comes from the server is refused.
 
-**If the disk is full,** the engine gives up its `reserve` and tries once more, and the status says so. It makes the file again when there is room.
+**If the disk is full,** the engine gives up its `reserve` and tries once more, and the status says so. It makes the file again when there is room. Until then, what is left is for sites, the notes about starts, and the entries of `Emergency`. Those of `Calls` and `Lines` wait in memory, or a few busy days could use it up.
 
-**If the disk does not answer,** nobody waits for it for long. A start waits 10 seconds, begins without a site and says so, and hears all the same when it is asked to stop. What comes from the disk later is used only if the server has not brought a site by then. The phones have to sign in again in that case.
+**If the disk does not answer,** nobody waits for it for long. A start waits 10 seconds, begins without a site and says so, and hears all the same when it is asked to stop. What comes from the disk later is used only if the server has not brought a site by then. Until the engine knows what is on the disk, it refuses a site without phones, unless the server says that it may be one of another database. A server that has lost its data would otherwise take the phones away. The phones have to sign in again in that case.
 
 **If the disk can only be read,** the engine works, but its starts cannot be counted. Then each of them begins with the same site.
 
@@ -747,7 +750,7 @@ If the office address does not exist yet when the engine starts, it tries again 
 | `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out, and not for a machine with a server. Without it, a new engine has no phones until the server sends a site. If the file is missing or wrong, the engine does not start |
 | `RUSTERISK_LOG` | How much is logged, such as `info` or `debug`. With `debug`, the engine also writes down whom people call |
 
-These are for tests only, and an engine in an office has none of them:
+These are for tests only, and an engine in an office has none of them. If one is set, the log and the status name it:
 
 | Setting | Meaning |
 |---|---|
@@ -756,6 +759,7 @@ These are for tests only, and an engine in an office has none of them:
 | `RUSTERISK_TEST_SOUND_PORTS` | Other ports for sound |
 | `RUSTERISK_TEST_PHONE_PORT` | Another port for desk phones |
 | `RUSTERISK_TEST_SOCKET` | Another place for `engine.sock` |
+| `RUSTERISK_TEST_DATA` | Another folder than `/var/lib/engine` |
 
 ### Settings of the site
 
