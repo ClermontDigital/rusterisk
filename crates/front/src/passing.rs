@@ -190,6 +190,11 @@ impl Passing<'_> {
 
     /// Whether one way has passed on as much as a round allows. If so, the connection asks to
     /// be called again, which is after the others that have something to do.
+    ///
+    /// That bounds a round in bytes. Where the pieces are very small it is tokio that ends
+    /// the round before: a task has only so many operations in one turn (128 in tokio 1.55), and
+    /// is then told to wait, which comes to the same. So a connection must never be served
+    /// inside `tokio::task::unconstrained`, which takes that bound away.
     fn rests(went: usize, cx: &mut Context<'_>) -> bool {
         if went < limits::ROUND_BYTES {
             return false;
