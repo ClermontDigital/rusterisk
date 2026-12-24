@@ -7,6 +7,7 @@ use std::{
     convert::Infallible,
     fs::{self, Permissions},
     io, mem,
+    net::IpAddr,
     os::unix::fs::{FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
@@ -65,6 +66,8 @@ pub struct Seen {
     pub legs: usize,
     pub emergency_legs: usize,
     pub registered: Vec<DeviceId>,
+    /// Who tries from where no phone can be, and how often.
+    pub dropped: Vec<(IpAddr, u32)>,
 }
 
 impl Message for Task {
@@ -415,8 +418,7 @@ impl Desk {
             } else {
                 EmergencyState::NoRoute
             },
-            // Nobody counts them yet.
-            dropped: Vec::new(),
+            dropped: seen.dropped,
             warnings: warnings.map(Into::into).collect(),
         })))
     }

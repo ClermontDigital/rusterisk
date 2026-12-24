@@ -410,10 +410,12 @@ fn the_status_says_how_things_are() {
             panic!("not a question");
         };
         let registered = vec![DeviceId::parse("d3f9c2a81b7e4d605").unwrap()];
+        let dropped = vec![("203.0.113.9".parse().unwrap(), 7)];
         say.send(Seen {
             legs: 4,
             emergency_legs: 2,
             registered: registered.clone(),
+            dropped: dropped.clone(),
         })
         .unwrap();
         let Some(Event::Status(status)) = server.hear() else {
@@ -432,7 +434,7 @@ fn the_status_says_how_things_are() {
                 memory_mb: status.memory_mb,
                 registered,
                 emergency,
-                dropped: vec![],
+                dropped,
                 warnings,
             }
         );
