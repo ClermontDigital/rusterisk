@@ -731,7 +731,8 @@ fn where_a_phone_listens() {
         // It gives up after 32 seconds. What was on its way when it hung up may still arrive.
         line.run(4 * SECOND);
         line.send_sound_to(who, new);
-        assert!(line.complaints().contains(lost), "without a reply");
+        let complaints = line.complaints();
+        assert!(complaints.contains("sound without a call"), "{complaints}");
     }
     let mut line = talking(Weather::Fine, 1);
     let new = line.call(0).sound_port + 1000;

@@ -670,8 +670,12 @@ fn two_calls_on_one_phone() {
             // One of them ends, and the other one goes on.
             office.do_with(0, |phone, now| phone.hang_up(now, 0));
             is_good = office.wait("one phone to be free", patience, |o| has_ended(o, 1));
+            let before = hear(&office)[1];
             office.run(2 * SECOND);
             is_good = is_good && both_talk(&office, 0, 2);
+            let after = hear(&office)[1];
+            let goes_on = [0, 1].map(|who| after[who] > before[who] + 20);
+            assert!(!is_good || goes_on == [true; 2], "{before:?}, then {after:?}");
         }
         assert!(is_good || office.is_storm());
         for call in 0..office.phone(0).calls.len() {

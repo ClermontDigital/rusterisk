@@ -1399,7 +1399,11 @@ impl Phone {
             sent.has_reply = true;
             if method == "INVITE" {
                 sent.next = None;
-                sent.until = if ends_soon { now + GIVE_UP } else { Duration::MAX };
+                sent.until = if ends_soon {
+                    now + GIVE_UP
+                } else {
+                    Duration::MAX
+                };
             }
         } else if !sent.is_done {
             sent.is_done = true;
@@ -1990,9 +1994,8 @@ impl Phone {
     /// its reply soon, also if a "Ringing" from before that comes only now.
     fn ends_soon(&self, place: usize) -> bool {
         let call = self.sent.get(place).and_then(|sent| sent.call);
-        let is_cancel = |sent: &Sent| {
-            sent.call == call && sent.message.method() == "CANCEL" && sent.is_done
-        };
+        let is_cancel =
+            |sent: &Sent| sent.call == call && sent.message.method() == "CANCEL" && sent.is_done;
         let of_call = call.and_then(|call| self.calls.get(call));
         self.sent.iter().any(is_cancel)
             || of_call.is_some_and(|call| call.both_know_the_end.is_some())
