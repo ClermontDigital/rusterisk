@@ -47,6 +47,16 @@ fn start_on(machine: &str, files: &MadeUp) -> (Kept<MadeUp>, Option<Arc<Site>>) 
     (kept, site)
 }
 
+/// Starts again and again, and fails each time, until this is so.
+fn fail_until(
+    files: &MadeUp,
+    is_so: impl Fn(&Kept<MadeUp>, Option<&Site>) -> bool,
+) -> Kept<MadeUp> {
+    let mut starts = (0..20).map(|_| start_on("this", files));
+    let start = starts.find(|(kept, site)| is_so(kept, site.as_deref()));
+    start.expect("it never comes to that").0
+}
+
 /// Another disk with the same on it.
 fn copy(files: &MadeUp) -> MadeUp {
     files.power_cut(&mut Repeatable::new(1))
@@ -537,7 +547,7 @@ fn if_it_fails_while_it_reads_it_reads_nothing() {
 fn the_small_site_gets_another_try_after_a_minute() {
     let without_any = || {
         let files = two_sites();
-        while start_on("this", &files).1.is_some() {}
+        fail_until(&files, |_, site| site.is_none());
         files
     };
     let files = without_any();
@@ -562,7 +572,7 @@ fn the_small_site_gets_another_try_after_a_minute() {
     without_line.revision = 1;
     let (mut kept, _) = start(&files);
     kept.uses(at(5), Arc::new(without_line));
-    while start_on("this", &files).1.is_some() {}
+    fail_until(&files, |_, site| site.is_none());
     let (mut kept, _) = start_on("this", &files);
     let again = next_try(&mut kept, 600);
     assert_eq!(again.map(|site| site.revision), Some(1));
@@ -581,7 +591,7 @@ fn the_small_site_gets_another_try_after_a_minute() {
         kept.due(at((after - 1).min(60)));
         let mut tried = Vec::new();
         let mut next = told(next_try(&mut kept, after));
-        while next.is_some() {
+        while next.is_some() && tried.len() < 10 {
             tried.push(next);
             next = told(start_on("this", &files).1);
         }
@@ -640,7 +650,7 @@ fn another_release_begins_anew() {
     };
     let one_left = || {
         let files = two_sites();
-        while start_on("this", &files).0.failed_with().is_none() {}
+        fail_until(&files, |kept, _| kept.failed_with().is_some());
         assert_eq!(found(&files), whole(1));
         files
     };
@@ -679,12 +689,8 @@ fn left(files: &MadeUp) -> usize {
 /// It has failed with the last site, and now it uses the one before.
 fn without_the_last() -> (MadeUp, Kept<MadeUp>) {
     let files = two_sites();
-    loop {
-        let (kept, _) = start_on("this", &files);
-        if kept.failed_with().is_some() {
-            return (files, kept);
-        }
-    }
+    let kept = fail_until(&files, |kept, _| kept.failed_with().is_some());
+    (files, kept)
 }
 
 /// They hold digests of phones that may have been removed since.
@@ -693,7 +699,7 @@ fn what_was_left_out_goes_a_day_after_it_was_of_use() {
     let files = two_sites();
     let (mut kept, _) = start_on("this", &files);
     kept.set_phones(now(5), phones(2));
-    while start_on("this", &files).1.is_some() {}
+    fail_until(&files, |_, site| site.is_none());
     assert_eq!(left(&files), 4);
     let (mut kept, _) = start_on("this", &files);
     kept.uses(at(100), numbered(3));
@@ -969,7 +975,7 @@ fn a_site_that_could_not_be_saved_is_to_blame_itself() {
 /// Until it had no phones any more.
 fn without_phones() -> MadeUp {
     let files = two_sites();
-    while start_on("this", &files).1.unwrap().revision != 0 {}
+    fail_until(&files, |_, site| site.unwrap().revision == 0);
     files
 }
 

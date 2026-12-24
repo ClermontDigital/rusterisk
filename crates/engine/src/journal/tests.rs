@@ -149,13 +149,12 @@ impl World {
     }
 
     fn talk_to_the_end(&mut self) {
-        loop {
+        let is_done = (0..1_000).any(|_| {
             let told = open(&self.book).id();
             self.talk(usize::MAX, || true);
-            if open(&self.book).id() == told {
-                break;
-            }
-        }
+            open(&self.book).id() == told
+        });
+        assert!(is_done, "there is always another name");
         for store in STORES {
             assert!(open(&self.book).stores.get(store).unseen.is_empty());
         }

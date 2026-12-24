@@ -434,7 +434,7 @@ fn without_phones_it_tries_the_last_site_again_by_itself() {
     let (mut kept, _) = begin();
     kept.uses(Duration::ZERO, Arc::new(site(3, &["101"])));
     drop(kept);
-    while begin().1.is_some() {}
+    assert!((0..20).any(|_| begin().1.is_none()), "it always has a site");
 
     let settings = settings();
     let ten_minutes = Duration::from_secs(10 * 60);
