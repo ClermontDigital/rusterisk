@@ -1410,16 +1410,21 @@ fn where_the_phones_are_is_written_when_the_disk_has_room_again() {
 const STAYS: &str = "d3f9c2a81b7e4d605";
 const REMOVED: &str = "d0000000000000e0e";
 
-/// Two good ones, of which each has one more desk phone.
+/// The server has just sent it, with one more desk phone.
+fn with_another_phone(revision: u64) -> Chosen {
+    let mut site = Site::clone(&numbered(revision));
+    let mut phone = site.extensions[0].devices[0].clone();
+    phone.id = types::DeviceId::parse(REMOVED).unwrap();
+    site.extensions[1].devices.push(phone);
+    sent(Arc::new(site))
+}
+
+/// Two good ones.
 fn two_with_another_phone() -> (MadeUp, Kept<MadeUp>) {
     let files = MadeUp::default();
     let (mut kept, _) = start_on("this", &files);
     for revision in [1, 2] {
-        let mut site = Site::clone(&numbered(revision));
-        let mut phone = site.extensions[0].devices[0].clone();
-        phone.id = types::DeviceId::parse(REMOVED).unwrap();
-        site.extensions[1].devices.push(phone);
-        kept.uses(at(100 * revision), sent(Arc::new(site)));
+        kept.uses(at(100 * revision), with_another_phone(revision));
         kept.due(at(100 * revision + 60));
     }
     (files, kept)
@@ -1463,13 +1468,12 @@ fn a_phone_that_was_removed_stays_out_of_every_site_from_the_disk() {
         kept.came_too_late(at(100));
         let late = kept.try_again(at(101)).unwrap();
         assert_eq!(told_of(Some(&late)), whole(2));
-        let has_list = fails.is_empty();
         files.fail(fails);
         kept.announce(new_site(3));
         kept.take_back(at(102));
         let late = kept.try_again(at(103)).unwrap();
         assert_eq!(told_of(Some(&late)), cut(2));
-        assert!(!has_list || phones_of(late.site()) == [STAYS]);
+        assert_eq!(phones_of(late.site()), [STAYS]);
     }
 
     // The new one works, and is damaged later.
@@ -1524,6 +1528,44 @@ fn a_list_that_was_not_saved_is_saved_later() {
     kept.due(at(310));
     assert!(kept.saved().is_some());
     assert_eq!(found(&files), whole(3));
+}
+
+/// Whichever site is in use, and whatever the disk did not take before.
+#[test]
+fn the_list_is_the_one_of_the_last_site_from_the_server() {
+    for (is_late, is_taken) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (files, mut kept) = two_with_another_phone();
+        files.fail(0..1);
+        kept.uses(at(300), with_another_phone(3));
+        assert_eq!(kept.next_due(), Some(at(310)));
+        let new = new_site(4);
+        kept.announce(new.clone());
+        if is_late {
+            kept.due(at(310));
+        }
+        if is_taken {
+            kept.uses(at(311), new);
+        } else {
+            kept.take_back(at(311));
+        }
+        assert_eq!((kept.saved().is_some(), kept.is_behind()), (is_taken, false));
+        let site = start(&files).1.unwrap();
+        assert!(!has_removed(&site));
+        assert_eq!(told(Some(site)), if is_taken { whole(4) } else { cut(3) });
+    }
+
+    // The disk takes it later, when nobody waits for the site any more.
+    let (files, mut kept) = two_with_another_phone();
+    files.fail(0..usize::MAX);
+    kept.announce(new_site(3));
+    kept.take_back(at(300));
+    files.fail(0..0);
+    assert!(kept.is_behind());
+    kept.due(at(310));
+    assert!(!kept.is_behind());
+    let site = start(&files).1.unwrap();
+    assert_eq!(phones_of(&site), [STAYS]);
+    assert_eq!(told(Some(site)), cut(2));
 }
 
 #[test]
