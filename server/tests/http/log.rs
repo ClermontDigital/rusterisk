@@ -11,6 +11,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use tokio::net::TcpStream;
 
 use crate::{
     people::{Authenticator, Browser, PASSWORD, SITE},
@@ -21,7 +22,7 @@ use crate::{
 pub struct Program {
     child: Child,
     log: Arc<Mutex<String>>,
-    pub addr: SocketAddr,
+    addr: SocketAddr,
 }
 
 impl Drop for Program {
@@ -40,7 +41,8 @@ impl Program {
             .env_clear()
             .env("RUSTERISK_DATA_DIR", dir.join("data"))
             .env("RUSTERISK_ENGINE_SOCKET", dir.join("engine.sock"))
-            .env("RUSTERISK_LISTEN", "127.0.0.1:0")
+            .env("RUSTERISK_DEV_LISTEN", "127.0.0.1:0")
+            .env("RUSTERISK_NAME", "test")
             .env("RUSTERISK_APPLY_WAIT_MS", "1")
             .envs(settings.iter().copied())
             .stdout(Stdio::piped())
@@ -65,6 +67,10 @@ impl Program {
         program
     }
 
+    pub async fn connect(&self) -> TcpStream {
+        TcpStream::connect(self.addr).await.unwrap()
+    }
+
     pub fn id(&self) -> u32 {
         self.child.id()
     }
@@ -81,18 +87,17 @@ async fn a_bad_setting_is_reported_and_stops_nothing() {
     let bad = [
         ("RUSTERISK_URL", "pbx.example"),
         ("RUSTERISK_WS_URL", "http://pbx.example/ws"),
-        ("RUSTERISK_TRUSTED_PROXIES", "127.0.0.1, proxy"),
     ];
     let program = Program::start(dir.path(), &bad).await;
     let token = std::fs::read_to_string(dir.path().join("data/admin-token")).unwrap();
     let call = async |method: &str, path: &str, headers: &str, body: Value| {
         let body = body.to_string();
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{headers}\
+            "{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n{headers}\
              Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
-        exchange(program.addr, request.as_bytes()).await
+        exchange(program.connect().await, request.as_bytes()).await
     };
     let admin = format!("Authorization: Bearer {}\r\n", token.trim());
     let status = call("GET", "/api/v1/status", &admin, json!({})).await;
@@ -114,13 +119,20 @@ async fn a_bad_setting_is_reported_and_stops_nothing() {
     assert_eq!(refused.error(), "no_app_address");
     let deleted = call("DELETE", "/api/v1/extensions/101", &admin, json!({})).await;
     assert_eq!(deleted.status, 200);
-    // Nobody is trusted to name another address, not even the proxy that was written well.
-    let claim = format!("X-Forwarded-For: 192.0.2.7\r\n{admin}");
-    let new = json!({"number": "102", "name": "Kitchen"});
-    let created = call("POST", "/api/v1/extensions", &claim, new).await;
-    assert_eq!(created.status, 201);
-    let record = call("GET", "/api/v1/audit", &admin, json!({})).await;
-    assert_eq!(record.json()["entries"][0]["address"], "127.0.0.1");
+}
+
+/// Each of the two is valid, so nothing else would say why no browser gets an answer.
+#[tokio::test]
+async fn an_address_that_does_not_fit_the_name_is_reported() {
+    for (url, is_reported) in [("https://pbx.example", true), ("https://test", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = Program::start(dir.path(), &[("RUSTERISK_URL", url)]).await;
+        let text = program.text();
+        let mut lines = text.lines();
+        let line = lines.find(|line| line.contains("the address in RUSTERISK_URL"));
+        assert_eq!(line.is_some(), is_reported, "{text}");
+        assert!(line.is_none_or(|line| line.contains("ERROR")), "{text}");
+    }
 }
 
 /// The two that change nothing about calls are no reason to stop either.
@@ -134,11 +146,11 @@ async fn a_bad_log_level_or_waiting_time_is_reported_too() {
     let program = Program::start(dir.path(), &bad).await;
     let token = std::fs::read_to_string(dir.path().join("data/admin-token")).unwrap();
     let request = format!(
-        "GET /api/v1/status HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+        "GET /api/v1/status HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\
          Authorization: Bearer {}\r\n\r\n",
         token.trim()
     );
-    let status = exchange(program.addr, request.as_bytes()).await;
+    let status = exchange(program.connect().await, request.as_bytes()).await;
     let names = bad.map(|(name, _)| name);
     assert_eq!(status.json()["ignored_settings"], json!(names));
     for name in names {
@@ -168,12 +180,12 @@ async fn secrets_are_never_logged() {
             .collect();
         let body = body.to_string();
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\nOrigin: {SITE}\r\n\
+            "{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nOrigin: {SITE}\r\n\
              Content-Type: application/json\r\nCookie: {}\r\nContent-Length: {}\r\n\r\n{body}",
             cookies.join("; "),
             body.len()
         );
-        let answer = exchange(program.addr, request.as_bytes()).await;
+        let answer = exchange(program.connect().await, request.as_bytes()).await;
         browser.keep_cookies(&answer);
         assert!(answer.status < 300, "{answer:?}");
         let cookies = browser.cookies.values().cloned().collect::<Vec<_>>();
