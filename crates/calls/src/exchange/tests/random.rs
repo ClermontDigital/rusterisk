@@ -1576,6 +1576,7 @@ fn is_written_down(
                 record,
                 office,
                 more,
+                waited: 0,
                 ..
             } = entry
             else {
