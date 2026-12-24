@@ -37,7 +37,8 @@ pub trait Message {
     }
 }
 
-/// How many lanes are crowded. Those of all queues that have a copy of it.
+/// How many reasons there are not to begin new ordinary calls. Each lane that is crowded is one, of
+/// all queues that have a copy of this, and memory that is short is another.
 ///
 /// A lane is crowded from three quarters full until it is half empty again. The distance keeps new
 /// calls from being refused and accepted in turns.
@@ -47,6 +48,15 @@ pub struct Crowd(Arc<AtomicUsize>);
 impl Crowd {
     pub fn is_here(&self) -> bool {
         self.0.load(Ordering::Relaxed) > 0
+    }
+
+    pub fn begin(&self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Once for each `begin`.
+    pub fn end(&self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -102,10 +112,10 @@ impl<T> Waiting<T> {
         let count = self.messages.len();
         if !self.is_crowded && count >= self.most / 4 * 3 {
             self.is_crowded = true;
-            self.crowd.0.fetch_add(1, Ordering::Relaxed);
+            self.crowd.begin();
         } else if self.is_crowded && count <= self.most / 2 {
             self.is_crowded = false;
-            self.crowd.0.fetch_sub(1, Ordering::Relaxed);
+            self.crowd.end();
         }
     }
 

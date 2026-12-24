@@ -401,6 +401,11 @@ mod tests {
                 unreachable!()
             };
             self.told.add(Told::Order(leg.n));
+            if leg.n == RINGS_ANOTHER {
+                let (n, early) = (leg.n + 1, None);
+                let leg = LegId { n, ..leg };
+                out.events.push(SignalEvent::Rings { leg, early });
+            }
             if leg.n == u64::from(BROKEN) {
                 let why = Gone::Lost;
                 out.events.push(SignalEvent::Gone { leg, why });
@@ -442,6 +447,8 @@ mod tests {
     }
 
     const BROKEN: u8 = b'!';
+    /// The end of this leg says something about the next one.
+    const RINGS_ANOTHER: u64 = 8;
 
     fn broken() -> SignalEvent {
         let (leg, why) = (leg(Lane::Ordinary, 99), Gone::Broken);
@@ -639,10 +646,20 @@ mod tests {
             let hung_up = SignalEvent::Gone { leg: gone, why };
             bench.says(hung_up.clone());
             assert_eq!(bench.told.take(), []);
+            // What does not fit while a leg is ended counts as well.
+            let [first, second] = [RINGS_ANOTHER, RINGS_ANOTHER + 1].map(|n| leg(lane, n));
+            bench.says(SignalEvent::Rings {
+                leg: first,
+                early: None,
+            });
+            assert_eq!(bench.told.take(), [first, second].map(|leg| Told::Order(leg.n)));
             // The exchange never heard of the call that did not fit itself, and never has to.
-            let (leg, why) = (rings, Gone::Broken);
-            let broken = SignalEvent::Gone { leg, why };
-            assert_eq!(bench.heard(), [broken, hung_up].map(Input::Signal));
+            let broken = |leg| {
+                let why = Gone::Broken;
+                SignalEvent::Gone { leg, why }
+            };
+            let expected = [broken(rings), hung_up, broken(first), broken(second)];
+            assert_eq!(bench.heard(), expected.map(Input::Signal));
         }
     }
 
@@ -740,7 +757,10 @@ mod tests {
             while told.0.lock().unwrap().is_empty() {
                 time::sleep(Duration::from_millis(1)).await;
             }
-            assert!(clock.now().since_start >= due);
+            let time = clock.now().since_start;
+            assert!(time >= due);
+            // Not only when the thread looks by itself.
+            assert!(time < due + Duration::from_millis(300), "{time:?}");
             drop(orders);
         };
         time::timeout(LONG, async { tokio::join!(run, watch) })

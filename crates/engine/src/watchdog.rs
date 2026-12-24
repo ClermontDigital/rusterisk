@@ -11,8 +11,6 @@ use std::{
     time::Duration,
 };
 
-use tokio::time;
-
 pub const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// A thread that has nothing to do beats all the same, so it cannot wait for longer than this.
 const LONGEST_WAIT: Duration = Duration::from_millis(500);
@@ -70,17 +68,6 @@ impl Watchdog {
         }
         let hangs = self.threads.iter().find(|thread| thread.looks >= LOOKS);
         hangs.map(|thread| thread.name)
-    }
-
-    /// Ends when a thread hangs, and gives its name.
-    pub async fn wait_for_hang(&mut self, look_every: Duration) -> &'static str {
-        loop {
-            // Counted from the last look, so that after a pause there are not several at once.
-            time::sleep(look_every).await;
-            if let Some(thread) = self.look() {
-                return thread;
-            }
-        }
     }
 }
 

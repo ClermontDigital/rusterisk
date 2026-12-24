@@ -1,6 +1,7 @@
 //! The thread that decides about calls.
 
 use std::{
+    io,
     sync::{
         Arc,
         mpsc::{self, SyncSender, TrySendError},
@@ -15,6 +16,7 @@ use types::{Cause, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent,
 use crate::{
     complaints::Complaints,
     link::{Seen, Task},
+    memory::Memory,
     network,
     queue::{Full, Message, Receiver, Sender},
     watchdog::{self, Pulse},
@@ -29,6 +31,7 @@ pub const STALL: &str = "*993";
 pub trait Rules: Send + 'static {
     fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>);
     fn next_due(&self) -> Option<Duration>;
+    fn legs(&self, lane: Lane) -> usize;
 }
 
 impl Rules for Exchange {
@@ -38,6 +41,10 @@ impl Rules for Exchange {
 
     fn next_due(&self) -> Option<Duration> {
         Exchange::next_due(self)
+    }
+
+    fn legs(&self, lane: Lane) -> usize {
+        Exchange::legs(self, lane)
     }
 }
 
@@ -77,15 +84,17 @@ pub struct ExchangeThread<R> {
     pub from_link: Receiver<Task>,
     pub to_network: Sender<network::Order>,
     pub to_sound: Sender<SoundOrder>,
+    pub memory: Memory,
 }
 
 impl<R: Rules> ExchangeThread<R> {
     /// Ends when the network or the sound has ended, or when it is asked to stop and there is no
-    /// call to end.
-    pub fn run(mut self, pulse: &Pulse) {
+    /// call to end. Fails if the engine has to start again to have its memory free.
+    pub fn run(mut self, pulse: &Pulse) -> io::Result<()> {
         let mut out = Vec::new();
         let mut lost = Complaints::default();
         let mut sound_first = false;
+        let mut result = Ok(());
         while !self.from_network.is_over() && !self.from_sound.is_over() {
             pulse.beat();
             let due = self.rules.next_due();
@@ -105,20 +114,37 @@ impl<R: Rules> ExchangeThread<R> {
                 self.rules.handle(self.clock.now(), input, &mut out);
             }
             if stops && out.is_empty() {
-                return;
+                return Ok(());
             }
             if let Some(task) = task {
                 self.work_on(task, &mut out);
             }
             self.carry_out(&mut out, &mut lost);
             if is_idle {
+                let (legs, now) = (self.legs(), self.clock.now().since_start);
+                if self.memory.has_to_end(now, legs.legs, legs.emergency_legs) {
+                    // Whoever calls for help from now on gets no answer. The phone tries again until
+                    // the new engine is there, which is soon.
+                    result = Err(io::Error::other("memory was short, so it starts again"));
+                    break;
+                }
                 let next = due.map(|due| self.clock.until(due));
                 self.rung.wait(watchdog::wait(next));
             }
         }
-        // If it was the sound that failed, phones can still hear that their calls are over.
+        // Phones can still hear that their calls are over, unless it was the network that failed.
         self.rules.handle(self.clock.now(), Input::Stop, &mut out);
         self.carry_out(&mut out, &mut lost);
+        result
+    }
+
+    /// Without the phones, which only the network knows.
+    fn legs(&self) -> Seen {
+        Seen {
+            legs: self.rules.legs(Lane::Ordinary),
+            emergency_legs: self.rules.legs(Lane::Emergency),
+            registered: Vec::new(),
+        }
     }
 
     /// Both queues take turns, so that neither can hold up the other.
@@ -149,9 +175,7 @@ impl<R: Rules> ExchangeThread<R> {
             }
             Task::Look(say) => {
                 // If there is no room for it, the server gets no answer and asks again.
-                let _ = self
-                    .to_network
-                    .send(network::Order::Look(Seen::default(), say));
+                let _ = self.to_network.send(network::Order::Look(self.legs(), say));
             }
         }
     }
@@ -229,6 +253,7 @@ fn leg_to_end(lost: &impl Message) -> Option<LegId> {
 mod tests {
     use super::*;
     use crate::{
+        memory::Meter,
         queue::{Crowd, queue},
         test_support::{Diary, LANES, leg},
     };
@@ -240,6 +265,8 @@ mod tests {
         due: Option<Duration>,
         answers: Vec<Output>,
         other_ends: Option<(Sender<Input>, Sender<Input>)>,
+        legs: usize,
+        emergency_legs: usize,
     }
 
     impl Rules for StandIn {
@@ -254,6 +281,13 @@ mod tests {
 
         fn next_due(&self) -> Option<Duration> {
             self.due
+        }
+
+        fn legs(&self, lane: Lane) -> usize {
+            match lane {
+                Lane::Ordinary => self.legs,
+                Lane::Emergency => self.emergency_legs,
+            }
         }
     }
 
@@ -280,6 +314,8 @@ mod tests {
                 due,
                 answers: Vec::new(),
                 other_ends: Some((network_out, sound_out)),
+                legs: 0,
+                emergency_legs: 0,
             };
             let thread = ExchangeThread {
                 rules,
@@ -290,6 +326,7 @@ mod tests {
                 from_link,
                 to_network,
                 to_sound,
+                memory: Memory::default(),
             };
             Self {
                 thread,
@@ -312,7 +349,7 @@ mod tests {
         /// Runs the thread to its end and gives what it was told before it had to stop.
         fn run(self) -> Vec<Input> {
             let told = self.thread.rules.told.clone();
-            self.thread.run(&Pulse::default());
+            self.thread.run(&Pulse::default()).unwrap();
             let told = told.take().into_iter().map(|(input, _)| input);
             let mut told: Vec<_> = told.collect();
             assert_eq!(told.pop(), Some(Input::Stop));
@@ -379,11 +416,13 @@ mod tests {
         let due = Duration::from_millis(40);
         let bench = Bench::new(1, Some(due));
         let told = bench.thread.rules.told.clone();
-        bench.thread.run(&Pulse::default());
+        bench.thread.run(&Pulse::default()).unwrap();
         let told = told.take();
         let (input, now) = &told[0];
         assert_eq!((told.len(), input), (2, &Input::Due));
         assert!(now.since_start >= due);
+        // Not only when the thread looks by itself.
+        assert!(now.since_start < due + Duration::from_millis(300));
     }
 
     #[test]
@@ -403,7 +442,7 @@ mod tests {
                 Box::new(network)
             };
             let told = bench.thread.rules.told.clone();
-            bench.thread.run(&Pulse::default());
+            bench.thread.run(&Pulse::default()).unwrap();
             assert_eq!(told.take()[0].0, Input::Stop);
             assert_eq!(orders(&network_orders), [end]);
             assert!(network_orders.is_over());
@@ -441,7 +480,7 @@ mod tests {
             vec![Output::Sound(close.clone()), Output::Signal(end.clone())];
         bench.signal(Lane::Ordinary, 1);
         let (network, sound) = (bench.network, bench.sound);
-        bench.thread.run(&Pulse::default());
+        bench.thread.run(&Pulse::default()).unwrap();
         assert_eq!(orders(&network), [end]);
         assert_eq!((sound.next(), sound.next()), (Some(close), None));
         assert!(network.is_over() && sound.is_over());
@@ -478,6 +517,41 @@ mod tests {
                 assert_eq!((says, passed_on), ([false, true], vec![]));
             }
         }
+    }
+
+    #[test]
+    fn it_ends_for_want_of_memory_only_when_no_call_is_in_the_way() {
+        const MB: usize = 1024 * 1024;
+        let run = |used, legs, emergency_legs| {
+            let mut bench = Bench::new(1, None);
+            bench.thread.clock = Clock::started(Duration::from_secs(60 * 60));
+            let meter = Meter {
+                memory: bench.thread.memory.clone(),
+                crowd: Crowd::default(),
+                clock: bench.thread.clock,
+                used,
+            };
+            meter.look();
+            let rules = &mut bench.thread.rules;
+            (rules.legs, rules.emergency_legs) = (legs, emergency_legs);
+            let other_ends = rules.other_ends.take();
+            let told = rules.told.clone();
+            // If it does not end by itself, this ends it.
+            let end = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(other_ends);
+            });
+            let is_well = bench.thread.run(&Pulse::default()).is_ok();
+            end.join().unwrap();
+            // Either way, phones hear of it.
+            let told = told.take();
+            assert_eq!((told.len(), &told[0].0), (1, &Input::Stop));
+            is_well
+        };
+        assert!(!run(|| Some(381 * MB), 0, 0));
+        assert!(run(|| Some(381 * MB), 1, 0));
+        assert!(run(|| Some(381 * MB), 0, 1));
+        assert!(run(|| Some(379 * MB), 0, 0));
     }
 
     #[test]
