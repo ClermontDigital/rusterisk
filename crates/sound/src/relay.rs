@@ -279,7 +279,8 @@ impl Sound {
     }
 
     /// Does one step of offer and answer, which may give something to say. If it fails, the round
-    /// is over, and what was agreed before it stays. A step that does not fit changes nothing.
+    /// is over, and what was agreed before the step stays, also in this round. A step that does not
+    /// fit changes nothing.
     fn round(
         &mut self,
         leg: LegId,
@@ -288,18 +289,24 @@ impl Sound {
         out: &mut Out,
         work: impl FnOnce(&mut Leg, Option<&Leg>) -> Result<Option<Sdp>, Problem>,
     ) {
+        let known = self.legs.get(&leg);
+        let is_agreed = known.is_some_and(|leg| leg.has_agreed_in(id));
         let done = self.step(leg, like, out, |leg, like, _| {
             let done = work(leg, like.as_deref());
-            if matches!(done, Err(Problem::Unusable(_) | Problem::NoNews)) {
+            let has_failed = matches!(done, Err(Problem::Unusable(_) | Problem::NoNews));
+            if has_failed && !is_agreed {
                 leg.withdraw(id);
             }
             leg.follow();
             (done, leg.turned())
         });
         let Some((done, turned)) = done else {
-            // After a panic, only legs of an emergency call are still here. They stay as they were.
+            // After a panic, only legs of an emergency call are still here. For them it is a step
+            // that has failed.
             let stays = self.step(leg, None, out, |leg, _, _| {
-                leg.withdraw(id);
+                if !is_agreed {
+                    leg.withdraw(id);
+                }
                 leg.follow();
             });
             if stays.is_some() {
