@@ -1,4 +1,6 @@
-//! All three threads together, with stand-ins for what they carry.
+//! All threads together, with stand-ins for what they carry.
+
+mod whole;
 
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -8,13 +10,14 @@ use std::{
 use calls::{Input, Output};
 use sip::Path;
 use types::{
-    Caller, Cause, Dialled, Gone, Lane, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
+    Caller, Cause, DeviceId, Dialled, Gone, Lane, Now, SignalEvent, SignalOrder, SoundEvent,
+    SoundOrder,
 };
 
 use super::*;
 use crate::{
     exchange::STALL,
-    test_support::{HERE, LONG, free_ports, hear, leg, phone},
+    test_support::{HERE, LONG, free_ports, hear, leg, own_user, phone},
 };
 
 /// Who fails when a message comes by.
@@ -86,6 +89,12 @@ impl Signalling for StandIn {
         None
     }
 
+    fn site(&mut self, _: Now, _: Arc<Site>, _: &mut sip::Out) {}
+
+    fn registered(&self, _: Now) -> Vec<DeviceId> {
+        Vec::new()
+    }
+
     fn busy(&mut self, _: bool) {}
 
     fn recover(&mut self, _: &mut sip::Out) {
@@ -147,6 +156,7 @@ fn start(fault: Fault) -> Running {
     let address = socket.local_addr().unwrap();
     let stand_in = StandIn::new(fault);
     let hangs = Arc::clone(&stand_in.hangs);
+    let folder = tempfile::TempDir::new().unwrap();
     let engine = Engine {
         clock: Clock::start(),
         rules: stand_in.clone(),
@@ -154,9 +164,16 @@ fn start(fault: Fault) -> Running {
         bridge: stand_in,
         socket,
         ports: free_ports(2).0,
+        link: Link {
+            path: folder.path().join("engine.sock"),
+            user: own_user(),
+            journal: JournalId::generate(&mut types::Repeatable::new(1)),
+            site: None,
+        },
     };
     let (ask, asked) = mpsc::channel(2);
     let engine = thread::spawn(move || {
+        let _folder = folder;
         let threads = engine.start(runtime, LONG)?;
         let patience = Patience {
             look_every: LOOK,

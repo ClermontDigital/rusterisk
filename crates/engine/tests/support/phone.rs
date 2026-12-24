@@ -233,6 +233,18 @@ impl Phone {
     }
 
     pub fn sign_in(&mut self) {
+        self.register();
+        self.expect("SIP/2.0 200");
+    }
+
+    /// The engine does not know this phone, and asks for a password again and again.
+    pub fn is_refused(&mut self) {
+        self.register();
+        self.expect("SIP/2.0 401");
+    }
+
+    /// Up to the answer to the password.
+    fn register(&mut self) {
         let own = self.id.clone();
         let mut dialog = self.dialog(&own, format!("sip:{}", self.engine));
         let expires = "Expires: 300\r\n";
@@ -245,7 +257,6 @@ impl Phone {
         let more = format!("Authorization: {proof}\r\n{expires}");
         let branch = self.new_word();
         self.request("REGISTER", &dialog, &branch, &more, "");
-        self.expect("SIP/2.0 200");
     }
 
     /// Up to the moment when the call is signed and on its way.

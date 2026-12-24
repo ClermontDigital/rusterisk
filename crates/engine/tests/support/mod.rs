@@ -9,6 +9,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read},
     net::{Ipv4Addr, UdpSocket},
+    path::PathBuf,
     process::{Child, ChildStdout, Command, Stdio},
     sync::atomic::{AtomicU16, Ordering},
     time::{Duration, Instant},
@@ -46,6 +47,11 @@ impl Site {
         }
     }
 
+    /// Where the server would connect.
+    pub fn socket(&self) -> PathBuf {
+        self.folder.path().join("engine.sock")
+    }
+
     pub fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rusterisk-engine"));
         command
@@ -55,6 +61,7 @@ impl Site {
             .env("RUSTERISK_LOCAL_NETS", "127.0.0.0/8")
             .env("RUSTERISK_TEST_PHONE_PORT", self.phone_port.to_string())
             .env("RUSTERISK_TEST_SOUND_PORTS", &self.sound_ports)
+            .env("RUSTERISK_TEST_SOCKET", self.socket())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -71,7 +78,11 @@ pub struct Running {
 
 impl Running {
     pub fn start(site: &Site) -> Self {
-        let mut child = site.command().spawn().unwrap();
+        Self::start_with(&mut site.command())
+    }
+
+    pub fn start_with(command: &mut Command) -> Self {
+        let mut child = command.spawn().unwrap();
         let mut log = BufReader::new(child.stdout.take().unwrap());
         let mut said = String::new();
         while !said.contains("ready for calls") {

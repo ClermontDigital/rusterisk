@@ -1,0 +1,491 @@
+use std::{
+    os::unix::net::UnixStream as Stream,
+    thread,
+    time::{Duration, Instant},
+};
+
+use link::Store;
+use tempfile::TempDir;
+use types::{Lane, TrunkId};
+
+use super::*;
+use crate::{
+    queue::{Crowd, Receiver, queue},
+    test_support::{LONG, Server, own_user, site},
+};
+
+/// The thread, and the test in place of the exchange and the network.
+struct Bench {
+    _folder: TempDir,
+    path: PathBuf,
+    journal: JournalId,
+    tasks: Receiver<Task>,
+    end: Option<oneshot::Sender<()>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+fn bench(user: u32, site: Option<Site>) -> Bench {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    bench_at(folder, path, user, site)
+}
+
+fn bench_at(folder: TempDir, path: PathBuf, user: u32, site: Option<Site>) -> Bench {
+    let (to_exchange, tasks) = queue(&Crowd::default(), || {});
+    let journal = JournalId::generate(&mut types::Repeatable::new(5));
+    let link = LinkThread {
+        link: Link {
+            path: path.clone(),
+            user,
+            journal,
+            site: site.map(Arc::new),
+        },
+        clock: Clock::start(),
+        to_exchange,
+    };
+    let (end, ended) = oneshot::channel();
+    let thread = thread::spawn(move || {
+        let runtime = crate::new_runtime().unwrap();
+        link.run(&runtime, ended, &Pulse::default());
+    });
+    Bench {
+        _folder: folder,
+        path,
+        journal,
+        tasks,
+        end: Some(end),
+        thread: Some(thread),
+    }
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        self.end = None;
+        let thread = self.thread.take().unwrap().join();
+        assert!(thread::panicking() || thread.is_ok());
+    }
+}
+
+impl Bench {
+    fn task(&self) -> Task {
+        let start = Instant::now();
+        loop {
+            if let Some(task) = self.tasks.next() {
+                return task;
+            }
+            assert!(start.elapsed() < LONG, "nothing for the exchange");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The server, after both have greeted each other.
+    fn server(&self) -> Server {
+        let mut server = Server::connect(&self.path);
+        assert!(matches!(server.hear(), Some(Event::Hello { .. })));
+        server.greet();
+        assert!(matches!(self.task(), Task::ServerHere(true)));
+        server
+    }
+
+    /// The exchange and the network both use what the server has sent.
+    fn use_site(&self) -> Arc<Site> {
+        let Task::Site(site, use_it) = self.task() else {
+            panic!("not a site");
+        };
+        for _ in 0..USERS_OF_A_SITE {
+            use_it.try_send(()).unwrap();
+        }
+        site
+    }
+}
+
+fn apply(site: Site) -> Order {
+    let allow = Allow::default();
+    let site = Box::new(site);
+    Order::Apply { site, allow }
+}
+
+fn rejected(revision: u64, row: &str, start: &str, event: Option<Event>) {
+    let Some(Event::Rejected { revision: r, why }) = event else {
+        panic!("{event:?}");
+    };
+    assert_eq!((r, why.len()), (revision, 1), "{why:?}");
+    assert_eq!(&*why[0].row, row);
+    assert!(why[0].rule.starts_with(start), "{why:?}");
+}
+
+#[test]
+fn the_engine_greets_first_and_says_what_it_uses() {
+    let old = site();
+    let bench = bench(own_user(), Some(old.clone()));
+    let mut hello = Event::Hello {
+        protocol: 1,
+        formats: vec![1],
+        database: Some(old.database),
+        revision: 7,
+        journal: bench.journal,
+    };
+    let mut server = Server::connect(&bench.path);
+    assert_eq!(server.hear().as_ref(), Some(&hello));
+    server.say(&apply(Site { revision: 8, ..old }));
+    bench.use_site();
+    assert!(matches!(server.hear(), Some(Event::Applied { .. })));
+    // The next connection hears of the new one.
+    drop(server);
+    let Event::Hello { revision, .. } = &mut hello else {
+        unreachable!()
+    };
+    *revision = 8;
+    assert_eq!(Server::connect(&bench.path).hear(), Some(hello));
+}
+
+#[test]
+fn before_there_is_a_site_it_says_so() {
+    let bench = bench(own_user(), None);
+    let mut server = Server::connect(&bench.path);
+    let hello = server.hear();
+    let Some(Event::Hello {
+        database, revision, ..
+    }) = hello
+    else {
+        panic!("{hello:?}");
+    };
+    assert_eq!((database, revision), (None, 0));
+}
+
+#[test]
+fn nobody_else_gets_in() {
+    let bench = bench(own_user() + 1, Some(site()));
+    for _ in 0..3 {
+        let mut server = Server::connect(&bench.path);
+        // Not even the greeting.
+        assert_eq!(server.hear(), None);
+    }
+    assert!(bench.tasks.next().is_none());
+}
+
+/// The server is another user, and it is the kernel that says who connects.
+#[test]
+fn everybody_may_knock() {
+    let bench = bench(own_user(), None);
+    drop(Server::connect(&bench.path));
+    let mode = fs::metadata(&bench.path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o666);
+}
+
+#[test]
+fn a_second_connection_is_closed_while_the_first_one_lives() {
+    let bench = bench(own_user(), None);
+    let mut first = bench.server();
+    for _ in 0..3 {
+        assert_eq!(Server::connect(&bench.path).hear(), None);
+    }
+    first.say(&Order::Status);
+    let Task::Look(say) = bench.task() else {
+        panic!("not a question");
+    };
+    say.send(Seen::default()).unwrap();
+    assert!(matches!(first.hear(), Some(Event::Status(_))));
+}
+
+/// A server that starts again must not be taken for a second one.
+#[test]
+fn the_next_connection_is_open_as_soon_as_the_last_one_has_ended() {
+    let bench = bench(own_user(), None);
+    for _ in 0..50 {
+        let server = bench.server();
+        drop(server);
+        // The next loop connects at once, and then the exchange has heard of both.
+        let mut next = Server::connect(&bench.path);
+        assert!(matches!(next.hear(), Some(Event::Hello { .. })));
+        assert!(matches!(bench.task(), Task::ServerHere(false)));
+        next.greet();
+        assert!(matches!(bench.task(), Task::ServerHere(true)));
+        drop(next);
+        assert!(matches!(bench.task(), Task::ServerHere(false)));
+    }
+}
+
+#[test]
+fn both_sides_have_to_say_that_they_are_alive() {
+    let bench = bench(own_user(), None);
+    // As long as it says something, it stays. Half a message is something as well.
+    let mut talks = Server::connect(&bench.path);
+    assert!(matches!(talks.hear(), Some(Event::Hello { .. })));
+    let start = Instant::now();
+    let alive = link::write(&Order::Alive).unwrap();
+    for part in alive.chunks(alive.len().div_ceil(4)) {
+        thread::sleep(ALIVE_EVERY);
+        talks.write(part);
+        assert_eq!(talks.next(), Some(Event::Alive));
+    }
+    assert!(start.elapsed() > SILENT_AFTER);
+    // Then it says nothing any more.
+    let start = Instant::now();
+    assert_eq!(talks.hear(), None);
+    let time = start.elapsed();
+    let expected = SILENT_AFTER - Duration::from_millis(200)..SILENT_AFTER + ALIVE_EVERY;
+    assert!(expected.contains(&time), "{time:?}");
+}
+
+#[test]
+fn a_site_is_applied_once_all_threads_use_it() {
+    let bench = bench(own_user(), Some(site()));
+    let mut server = bench.server();
+    let mut new = site();
+    new.revision = 8;
+    new.extensions.truncate(1);
+    server.say(&apply(new.clone()));
+    let Task::Site(found, use_it) = bench.task() else {
+        panic!("not a site");
+    };
+    assert_eq!(*found, new);
+    use_it.try_send(()).unwrap();
+    server.hears_nothing();
+    use_it.try_send(()).unwrap();
+    let (revision, saved) = (8, false);
+    assert_eq!(server.hear(), Some(Event::Applied { revision, saved }));
+}
+
+#[test]
+fn a_site_that_the_others_did_not_take_is_refused() {
+    let bench = bench(own_user(), Some(site()));
+    let mut server = bench.server();
+    for uses in 0..USERS_OF_A_SITE {
+        server.say(&apply(Site {
+            revision: 8,
+            ..site()
+        }));
+        let Task::Site(_, use_it) = bench.task() else {
+            panic!("not a site");
+        };
+        for _ in 0..uses {
+            use_it.try_send(()).unwrap();
+        }
+        drop(use_it);
+        rejected(8, "site", "The engine has too much to do", server.hear());
+    }
+}
+
+/// Nothing of it reaches the threads that carry calls.
+#[test]
+fn a_site_with_a_mistake_is_refused_by_this_thread_alone() {
+    let bench = bench(own_user(), Some(site()));
+    let mut server = bench.server();
+
+    let mut broken = site();
+    broken.emergency[0].trunk = TrunkId(9);
+    server.say(&apply(broken));
+    rejected(7, "emergency route 1", "", server.hear());
+
+    let mut other = site();
+    other.database = types::DatabaseId::generate(&mut types::Repeatable::new(6));
+    server.say(&apply(other.clone()));
+    rejected(7, "site", "This is the site of another", server.hear());
+
+    // What cannot even be read says no secret.
+    let mut json = serde_json::to_value(apply(site())).unwrap();
+    json["Apply"]["site"]["extensions"][0]["devices"][0]["digest"] = "hunter2".into();
+    server.say_json(&json);
+    rejected(7, "site", "a value is not what it has to be", server.hear());
+
+    // As large as it can be, and wrong from the first row to the last.
+    let mut large = site();
+    let extension = large.extensions[0].clone();
+    large.extensions = vec![extension; 4_000];
+    let order = apply(large);
+    assert!(link::write(&order).unwrap().len() > types::limits::APPLY_BYTES / 2);
+    server.say(&order);
+    let Some(Event::Rejected { why, .. }) = server.hear() else {
+        panic!("not refused");
+    };
+    assert_eq!(why.len(), types::limits::BROKEN_ROWS_TOLD);
+    assert!(bench.tasks.next().is_none());
+
+    // The connection has seen all this and still works.
+    let site = Box::new(other);
+    let allow = Allow {
+        other_database: true,
+        ..Allow::default()
+    };
+    server.say(&Order::Apply { site, allow });
+    bench.use_site();
+    assert!(matches!(server.hear(), Some(Event::Applied { .. })));
+}
+
+#[test]
+fn what_is_usually_an_accident_needs_a_word_from_the_server() {
+    let old = site();
+    let mut empty = old.clone();
+    empty.extensions.iter_mut().for_each(|e| e.devices.clear());
+    let mut other = old.clone();
+    other.database = types::DatabaseId::generate(&mut types::Repeatable::new(6));
+    let mut helpless = old.clone();
+    helpless.emergency.clear();
+    let none = Allow::default();
+    let phones = Allow {
+        remove_all_phones: true,
+        ..none
+    };
+    let database = Allow {
+        other_database: true,
+        ..none
+    };
+    let emergency = Allow {
+        remove_emergency: true,
+        ..none
+    };
+    for (new, needs, rule) in [
+        (&empty, phones, "This would remove every phone."),
+        (&other, database, "This is the site of another database."),
+        (&helpless, emergency, "This would remove the last route"),
+    ] {
+        for allow in [none, phones, database, emergency] {
+            let found = accidents(Some(&old), new, allow);
+            if allow == needs {
+                assert_eq!(found, []);
+            } else {
+                assert_eq!(found.len(), 1, "{found:?}");
+                assert_eq!(&*found[0].row, "site");
+                assert!(found[0].rule.starts_with(rule), "{found:?}");
+            }
+        }
+        // Nothing gets lost that was not there.
+        assert_eq!(accidents(None, new, none), []);
+        assert_eq!(accidents(Some(new), new, none), []);
+    }
+    let mut fewer = old.clone();
+    fewer.extensions.truncate(1);
+    assert_eq!(accidents(Some(&old), &fewer, none), []);
+    // All three at once, each with its own reason.
+    let all = Site {
+        database: other.database,
+        emergency: Vec::new(),
+        ..empty
+    };
+    assert_eq!(accidents(Some(&old), &all, none).len(), 3);
+}
+
+#[test]
+fn the_status_says_how_things_are() {
+    for (site, warnings, emergency) in [
+        (None, vec![NO_SITE.into()], EmergencyState::NoRoute),
+        (Some(site()), vec![], EmergencyState::NoTrunkAnswers),
+        (
+            Some(Site {
+                emergency: Vec::new(),
+                ..site()
+            }),
+            vec![],
+            EmergencyState::NoRoute,
+        ),
+    ] {
+        let revision = site.as_ref().map_or(0, |site| site.revision);
+        let bench = bench(own_user(), site);
+        let mut server = bench.server();
+        server.say(&Order::Status);
+        let Task::Look(say) = bench.task() else {
+            panic!("not a question");
+        };
+        let registered = vec![DeviceId::parse("d3f9c2a81b7e4d605").unwrap()];
+        say.send(Seen {
+            legs: 4,
+            emergency_legs: 2,
+            registered: registered.clone(),
+        })
+        .unwrap();
+        let Some(Event::Status(status)) = server.hear() else {
+            panic!("not a status");
+        };
+        assert!(status.memory_mb < 1000);
+        assert_eq!(
+            *status,
+            EngineStatus {
+                version: env!("CARGO_PKG_VERSION").into(),
+                revision,
+                saved: false,
+                legs: 4,
+                emergency_legs: 2,
+                memory_mb: status.memory_mb,
+                registered,
+                emergency,
+                dropped: vec![],
+                warnings,
+            }
+        );
+    }
+}
+
+#[test]
+fn what_it_does_not_know_is_passed_over() {
+    let bench = bench(own_user(), None);
+    let mut server = bench.server();
+    for json in [
+        serde_json::json!({ "Dial": { "number": "000" } }),
+        serde_json::json!({ "Read": "/etc/passwd" }),
+        serde_json::json!("Reboot"),
+    ] {
+        server.say_json(&json);
+    }
+    let (store, seq) = (Store::Calls, 9);
+    server.say(&Order::Seen { store, seq });
+    // Another version of the messages is no reason to do without a server.
+    server.say(&Order::Hello {
+        protocol: 9,
+        journal: None,
+        calls_seen: 0,
+        emergency_seen: 0,
+    });
+    server.say(&Order::Status);
+    // The first that anyone hears of all this is the last one.
+    let Task::Look(say) = bench.task() else {
+        panic!("not a question");
+    };
+    say.send(Seen::default()).unwrap();
+    assert!(matches!(server.hear(), Some(Event::Status(_))));
+}
+
+#[test]
+fn a_length_that_nobody_may_send_ends_the_connection() {
+    let bench = bench(own_user(), None);
+    for length in [0, 1024 * 1024 + 1, u32::MAX] {
+        let mut server = bench.server();
+        server.write(&length.to_be_bytes());
+        assert_eq!(server.hear(), None);
+        assert!(matches!(bench.task(), Task::ServerHere(false)));
+    }
+}
+
+#[test]
+fn a_socket_of_an_earlier_run_is_replaced_and_nothing_else() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    assert!(Stream::connect(&path).is_err());
+    drop(bench_at(folder, path, own_user(), None).server());
+
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    fs::write(&path, "a file of someone").unwrap();
+    let bench = bench_at(folder, path, own_user(), None);
+    thread::sleep(TRY_AGAIN + TRY_AGAIN / 2);
+    assert_eq!(fs::read(&bench.path).unwrap(), b"a file of someone");
+    // It goes on trying.
+    fs::remove_file(&bench.path).unwrap();
+    bench.server();
+}
+
+#[test]
+fn it_ends_when_the_exchange_has_ended_also_with_a_server() {
+    let bench = bench(own_user(), None);
+    let mut server = bench.server();
+    drop(bench);
+    assert_eq!(server.hear(), None);
+}
+
+#[test]
+fn what_the_server_wants_belongs_to_no_leg() {
+    let task = Task::ServerHere(true);
+    assert_eq!((task.leg(), task.lane()), (None, Lane::Ordinary));
+    assert!(!task.is_ending());
+}

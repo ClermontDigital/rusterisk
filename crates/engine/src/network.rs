@@ -11,13 +11,21 @@ use std::{
 };
 
 use calls::Input;
+use link::Site;
 use sip::{Out, Path, Sip};
-use tokio::{net::UdpSocket, sync::Notify, time};
+use tokio::{
+    net::UdpSocket,
+    sync::{Notify, mpsc, oneshot},
+    time,
+};
 use tracing::{error, info, warn};
-use types::{Cause, DeviceId, Gone, LegId, Now, SignalEvent, SignalOrder, limits::SIP_BYTES_UDP};
+use types::{
+    Cause, DeviceId, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, limits::SIP_BYTES_UDP,
+};
 
 use crate::{
     complaints::Complaints,
+    link::Seen,
     queue::{Crowd, Full, Message, Receiver, Sender},
     watchdog::{self, Pulse},
     world::Clock,
@@ -29,12 +37,48 @@ const PACKETS_IN_A_ROW: usize = 64;
 /// for one repeat.
 pub const GOODBYE: Duration = Duration::from_secs(1);
 
+/// What the exchange wants of this thread.
+#[derive(Debug)]
+pub enum Order {
+    Signal(SignalOrder),
+    /// Says when it is in use.
+    Site(Arc<Site>, mpsc::Sender<()>),
+    /// Adds who has signed in, and passes it on.
+    Look(Seen, oneshot::Sender<Seen>),
+}
+
+impl Message for Order {
+    fn leg(&self) -> Option<LegId> {
+        match self {
+            Self::Signal(order) => order.leg(),
+            Self::Site(..) | Self::Look(..) => None,
+        }
+    }
+
+    fn is_ending(&self) -> bool {
+        match self {
+            Self::Signal(order) => order.is_ending(),
+            Self::Site(..) | Self::Look(..) => false,
+        }
+    }
+
+    fn lane(&self) -> Lane {
+        match self {
+            Self::Signal(order) => order.lane(),
+            Self::Site(..) | Self::Look(..) => Lane::Ordinary,
+        }
+    }
+}
+
 /// `sip::Sip`, or what stands in for it in tests.
 pub trait Signalling: Send + 'static {
     fn received(&mut self, now: Now, path: Path, bytes: &[u8], out: &mut Out);
     fn order(&mut self, now: Now, order: SignalOrder, out: &mut Out);
+    fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out);
     fn due(&mut self, now: Now, out: &mut Out);
     fn next_due(&self) -> Option<Duration>;
+    /// The phones that have signed in.
+    fn registered(&self, now: Now) -> Vec<DeviceId>;
     /// Whether to refuse new ordinary calls.
     fn busy(&mut self, refuse_ordinary: bool);
     /// Only after a panic in one of the functions that take `out`, and with the same `out`.
@@ -50,12 +94,21 @@ impl Signalling for Sip {
         Sip::order(self, now, order, out);
     }
 
+    fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
+        Sip::site(self, now, site, out);
+    }
+
     fn due(&mut self, now: Now, out: &mut Out) {
         Sip::due(self, now, out);
     }
 
     fn next_due(&self) -> Option<Duration> {
         Sip::next_due(self)
+    }
+
+    fn registered(&self, now: Now) -> Vec<DeviceId> {
+        let kept = Sip::registrations(self, now).into_iter();
+        kept.map(|registration| registration.device).collect()
     }
 
     fn busy(&mut self, refuse_ordinary: bool) {
@@ -73,7 +126,7 @@ pub struct NetworkThread<S> {
     pub socket: UdpSocket,
     /// Rings when there is an order, or when the exchange has ended.
     pub rung: Arc<Notify>,
-    pub orders: Receiver<SignalOrder>,
+    pub orders: Receiver<Order>,
     pub to_exchange: Sender<Input>,
     /// Of all queues.
     pub crowd: Crowd,
@@ -119,7 +172,7 @@ impl<S: Signalling> NetworkThread<S> {
                 _ = self.socket.readable() => {}
             }
             while let Some(order) = self.orders.next() {
-                self.step(|signalling, now, out| signalling.order(now, order, out));
+                self.carry_out(order);
             }
             self.tell_of_phones();
             self.read(&mut bytes);
@@ -130,9 +183,27 @@ impl<S: Signalling> NetworkThread<S> {
         }
     }
 
-    /// One call to `signalling`, and what comes of it.
-    fn step(&mut self, work: impl FnOnce(&mut S, Now, &mut Out)) {
-        self.attempt(work);
+    fn carry_out(&mut self, order: Order) {
+        match order {
+            Order::Signal(order) => {
+                self.step(|signalling, now, out| signalling.order(now, order, out));
+            }
+            Order::Site(site, use_it) => {
+                if self.step(|signalling, now, out| signalling.site(now, site, out)) {
+                    // Nobody listens any more if the server has gone in the meantime.
+                    let _ = use_it.try_send(());
+                }
+            }
+            Order::Look(mut seen, say) => {
+                seen.registered = self.signalling.registered(self.clock.now());
+                let _ = say.send(seen);
+            }
+        }
+    }
+
+    /// One call to `signalling`, and what comes of it. Whether it went well.
+    fn step(&mut self, work: impl FnOnce(&mut S, Now, &mut Out)) -> bool {
+        let is_well = self.attempt(work);
         let mut lost = self.pass_on();
         // Without what got lost, the two sides of a leg would not agree about it any more.
         while let Some(leg) = lost.pop() {
@@ -141,17 +212,20 @@ impl<S: Signalling> NetworkThread<S> {
             self.attempt(|signalling, now, out| signalling.order(now, end, out));
             lost.append(&mut self.pass_on());
         }
+        is_well
     }
 
     /// If it breaks, one call ends and no other.
-    fn attempt(&mut self, work: impl FnOnce(&mut S, Now, &mut Out)) {
+    fn attempt(&mut self, work: impl FnOnce(&mut S, Now, &mut Out)) -> bool {
         let now = self.clock.now();
         let (signalling, out) = (&mut self.signalling, &mut self.state.out);
         let work = AssertUnwindSafe(|| work(signalling, now, out));
         // What it said is in the log already.
-        if catch_unwind(work).is_err() {
+        let is_well = catch_unwind(work).is_ok();
+        if !is_well {
             self.signalling.recover(&mut self.state.out);
         }
+        is_well
     }
 
     fn has_come(&self, time: Option<Duration>) -> bool {
@@ -279,7 +353,7 @@ struct Troubles {
 mod tests {
     use std::future::{pending, ready};
 
-    use types::{Caller, ContactId, Dialled, Lane};
+    use types::{Caller, ContactId, Dialled};
 
     use super::*;
     use crate::{
@@ -295,13 +369,15 @@ mod tests {
         /// With how many packets and events there were by then.
         Recovered(usize, usize),
         Busy(bool),
+        /// With its revision.
+        Site(u64),
     }
 
     /// Answers each message with its length and an event, and then breaks if it began with `BROKEN`.
     /// At the first one, it gives itself an order and a timer.
     struct StandIn {
         told: Diary<Told>,
-        order_itself: Option<Sender<SignalOrder>>,
+        order_itself: Option<Sender<Order>>,
         due: Option<Duration>,
     }
 
@@ -330,6 +406,16 @@ mod tests {
                 out.events.push(SignalEvent::Gone { leg, why });
                 panic!("on purpose");
             }
+        }
+
+        /// Breaks if it has a revision like `BROKEN`.
+        fn site(&mut self, _: Now, site: Arc<Site>, _: &mut Out) {
+            self.told.add(Told::Site(site.revision));
+            assert!(site.revision != u64::from(BROKEN), "on purpose");
+        }
+
+        fn registered(&self, _: Now) -> Vec<DeviceId> {
+            vec![device(1)]
         }
 
         fn due(&mut self, _: Now, _: &mut Out) {
@@ -362,12 +448,13 @@ mod tests {
         SignalEvent::Gone { leg, why }
     }
 
-    fn order(lane: Lane, n: u64) -> SignalOrder {
-        let why = Cause::HungUp;
-        SignalOrder::End {
-            leg: leg(lane, n),
-            why,
-        }
+    fn order(lane: Lane, n: u64) -> Order {
+        let (leg, why) = (leg(lane, n), Cause::HungUp);
+        Order::Signal(SignalOrder::End { leg, why })
+    }
+
+    fn device(n: u8) -> DeviceId {
+        DeviceId::parse(&format!("d{n:016x}")).unwrap()
     }
 
     struct Bench {
@@ -379,7 +466,7 @@ mod tests {
 
     /// With `orders`, the test keeps the exchange's end. Without, the stand-in has it until the
     /// first message comes.
-    async fn bench(gives_itself_orders: bool) -> (Bench, Option<Sender<SignalOrder>>) {
+    async fn bench(gives_itself_orders: bool) -> (Bench, Option<Sender<Order>>) {
         let rung = Arc::new(Notify::new());
         let ring = Arc::clone(&rung);
         let crowd = Crowd::default();
@@ -565,7 +652,6 @@ mod tests {
         let pulse = Pulse::default();
         let (mut bench, _orders) = bench(false).await;
         bench.fill(Lane::Ordinary);
-        let device = |n: u8| DeviceId::parse(&format!("d{n:016x}")).unwrap();
         let here = |n, contact| SignalEvent::Registered {
             device: device(n),
             contact: ContactId(contact),
@@ -603,6 +689,42 @@ mod tests {
                 assert_eq!(bench.told.take(), expected);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_new_site_is_in_use_before_it_says_so() {
+        let (mut bench, _orders) = bench(false).await;
+        let mut use_site = |revision| {
+            let site = Site {
+                revision,
+                ..crate::test_support::site()
+            };
+            let (use_it, mut in_use) = mpsc::channel(1);
+            let order = Order::Site(Arc::new(site), use_it);
+            bench.thread.carry_out(order);
+            assert_eq!(bench.told.take().first(), Some(&Told::Site(revision)));
+            in_use.try_recv().is_ok()
+        };
+        assert!(use_site(3));
+        // One that breaks something is not in use.
+        assert!(!use_site(BROKEN.into()));
+    }
+
+    #[tokio::test]
+    async fn it_says_who_has_signed_in() {
+        let (mut bench, _orders) = bench(false).await;
+        let (say, seen) = oneshot::channel();
+        let before = Seen {
+            legs: 3,
+            ..Seen::default()
+        };
+        bench.thread.carry_out(Order::Look(before, say));
+        let expected = Seen {
+            legs: 3,
+            emergency_legs: 0,
+            registered: vec![device(1)],
+        };
+        assert_eq!(seen.await, Ok(expected));
     }
 
     #[tokio::test]

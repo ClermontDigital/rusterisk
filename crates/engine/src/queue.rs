@@ -126,7 +126,7 @@ type Shared<T> = Arc<Mutex<Lanes<T>>>;
 
 pub struct Sender<T> {
     lanes: Shared<T>,
-    wake: Box<dyn Fn() + Send>,
+    wake: Box<dyn Fn() + Send + Sync>,
 }
 
 pub struct Receiver<T> {
@@ -141,7 +141,7 @@ pub struct Full<T>(pub T);
 /// thread, or keep it from falling asleep.
 pub fn queue<T: Message>(
     crowd: &Crowd,
-    wake: impl Fn() + Send + 'static,
+    wake: impl Fn() + Send + Sync + 'static,
 ) -> (Sender<T>, Receiver<T>) {
     let lanes = Arc::new(Mutex::new(Lanes {
         emergency: Waiting::new(EMERGENCY_QUEUE_MESSAGES, EMERGENCY_LEGS, crowd.clone()),
