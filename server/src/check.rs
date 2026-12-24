@@ -12,7 +12,7 @@ use rustix::{
     io::Errno,
 };
 use thiserror::Error;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout};
 
 use crate::{
     config::Config,
@@ -28,6 +28,11 @@ pub enum CheckError {
     #[error("there is no valid RUSTERISK_NAME, and without it the server never counts as healthy")]
     NoName,
     #[error(
+        "RUSTERISK_DEV_LISTEN is set. With it there is no web.sock, and the server never counts as \
+         healthy"
+    )]
+    InDevelopment,
+    #[error(
         "the server cannot make its socket in {0}: {1}. This release needs the compose.yaml that \
          belongs to it"
     )]
@@ -41,10 +46,10 @@ pub enum CheckError {
     #[error("the data is damaged: {0}")]
     Damaged(String),
     #[error(
-        "it takes {0} seconds to bring the data up to date, and an update waits for at most {1}. \
+        "the data was not up to date after {0} seconds, and an update does not wait any longer. \
          The notes of this release say what to do"
     )]
-    TooSlow(u64, u64),
+    TooSlow(u64),
     #[error("{0}")]
     Db(#[from] DbError),
 }
@@ -63,6 +68,9 @@ async fn check_within(
     if config.name.is_none() {
         return Err(CheckError::NoName);
     }
+    if config.listen.is_some() {
+        return Err(CheckError::InDevelopment);
+    }
     let place = config.web_socket.parent().unwrap_or(Path::new("/"));
     access(place, Access::WRITE_OK | Access::EXEC_OK)
         .map_err(|error| CheckError::NoPlace(place.into(), error))?;
@@ -79,16 +87,13 @@ async fn check_within(
     }
 
     let start = Instant::now();
-    let db = Db::open(&path).await?;
-    let took = start.elapsed();
+    // What goes on in the copy then ends with this program.
+    let opened = timeout(longest, Db::open(&path)).await;
+    let db = opened.map_err(|_| CheckError::TooSlow(longest.as_secs()))??;
+    let ms = start.elapsed().as_millis();
     let checked = read_all(&db).await;
     db.close().await;
     checked?;
-    if took >= longest {
-        let (took, longest) = (took.as_secs(), longest.as_secs());
-        return Err(CheckError::TooSlow(took, longest));
-    }
-    let ms = took.as_millis();
     Ok(format!("{name} is good. It was up to date after {ms} ms."))
 }
 
@@ -110,7 +115,6 @@ mod tests {
 
     use sqlx::{ConnectOptions, Connection, Row, sqlite::SqliteConnectOptions};
     use tempfile::TempDir;
-    use tokio::time::timeout;
 
     use super::*;
 
@@ -226,6 +230,12 @@ mod tests {
         };
         let refused = check(&nameless, "copy").await;
         assert!(matches!(refused, Err(CheckError::NoName)));
+        let in_development = Config {
+            listen: "127.0.0.1:0".parse().ok(),
+            ..config.clone()
+        };
+        let refused = check(&in_development, "copy").await;
+        assert!(matches!(refused, Err(CheckError::InDevelopment)));
         let homeless = Config {
             web_socket: dir.path().join("web/web.sock"),
             ..config
