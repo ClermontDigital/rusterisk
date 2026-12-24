@@ -53,7 +53,6 @@
   --edge: #6f828c;
   --focus: #0a5fd0;
   --good: #1f6b4f;
-  --strip: #1c2b33;
   --signal: #ffd447;
   --on-signal: #1c2b33;
 
@@ -73,7 +72,6 @@
     --edge: #71858f;
     --focus: #8cc4ff;
     --good: #7fd1ae;
-    --strip: #2a3a43;
   }
 }
 
@@ -211,11 +209,12 @@ main:focus {
 
 /* The top of every page */
 
+/* Nothing on a page is worse than this, so nothing else is as wide and as bright. */
 .no-line {
-  padding-block: 0.5rem;
-  background: var(--strip);
-  color: #ffffff;
-  font-size: 0.9375rem;
+  padding-block: 0.75rem;
+  background: var(--signal);
+  color: var(--on-signal);
+  font-size: 1.125rem;
   line-height: 1.4;
 }
 .no-line p {
@@ -312,6 +311,7 @@ main.inside > h2 {
  * they would not. Out of the flow, they leave no gap.
  */
 main > [role]:empty,
+.notices:empty,
 .rows li > [role]:empty,
 .buttons > [role]:empty,
 form > [role]:empty,
@@ -352,6 +352,17 @@ dialog > [role]:empty {
 .notice h2 {
   font-size: 1.0625rem;
   line-height: 1.4;
+}
+.notice ul {
+  margin-top: 0.25rem;
+  padding-left: 1.25rem;
+  list-style: disc;
+}
+.notice .buttons {
+  margin-top: 0.5rem;
+}
+.notice :focus-visible {
+  outline-color: var(--on-signal);
 }
 .done,
 .error,
@@ -891,7 +902,7 @@ dialog > h2 {
     font-weight: 800;
     line-height: 1;
   }
-  /* The star, which is what "asterisk" means. */
+  /* The star key. */
   .keys :nth-child(10) {
     color: #ffffff;
   }

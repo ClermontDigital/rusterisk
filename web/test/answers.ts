@@ -1,0 +1,100 @@
+// What the server really answers. A test of the server writes the file, and fails when it answers
+// anything else. When a name changes there, "npm run check" fails here until api.ts has it too.
+
+import real from "../../server/tests/answers.json" with { type: "json" };
+import type {
+  Account,
+  Applied,
+  AuditPage,
+  Enrolment,
+  Extension,
+  Invitation,
+  LinkedMessage,
+  NewExtension,
+  NewPhone,
+  Pairing,
+  RecoveryCodes,
+  SessionState,
+  Status,
+  Voicemail,
+} from "../src/api.ts";
+
+/** The same with any text where only some are right, because a file cannot say which those are. */
+type Written<T> = T extends string
+  ? string
+  : T extends object
+    ? { [Name in keyof T]: Written<T[Name]> }
+    : T;
+
+type Statuses =
+  | "fine"
+  | "busy"
+  | "not_known_yet"
+  | "unreachable"
+  | "silent"
+  | "wrong_user"
+  | "other_version"
+  | "other_database"
+  | "nonsense"
+  | "unsaved"
+  | "left_out"
+  | "not_taken"
+  | "held"
+  | "previous"
+  | "emergency_only"
+  | "goes_back"
+  | "older_copy"
+  | "failing"
+  | "unreadable"
+  | "no_voicemail";
+
+interface Answers {
+  "GET status": Record<Statuses, Written<Status>>;
+  "GET session": {
+    [State in SessionState["state"]]: Written<Extract<SessionState, { state: State }>>;
+  };
+  "GET extensions": Written<Extension[]>;
+  "GET extensions/101/voicemail": Written<Voicemail>;
+  "GET voicemail-link": Written<LinkedMessage>;
+  "GET audit": Written<AuditPage>;
+  "GET accounts": Written<Account[]>;
+  "POST extensions": Written<NewExtension>;
+  "POST extensions/101/devices": Written<NewPhone>;
+  "POST extensions/101/pairing": Written<Pairing>;
+  "POST accounts": Written<Invitation>;
+  "POST account/authenticator/start": Written<Enrolment>;
+  "POST account/authenticator/finish": Written<RecoveryCodes>;
+  "PATCH extensions/101": Applied;
+  "PATCH extensions/101/voicemail": Applied;
+  "DELETE devices/d1": Applied;
+  "DELETE extensions/101": Applied;
+  "POST extensions/101/new-person": Applied;
+  "POST engine/try-again": Applied;
+  /** The form of every refusal. */
+  error: { error: { code: string; message: string } };
+}
+
+export const REAL: Answers = real;
+
+/** The names that the server sends and the types do not have, such as "engine_status.legs". */
+type Unknown<Sent, Known, In extends string> = Sent extends readonly (infer One)[]
+  ? Known extends readonly (infer Other)[]
+    ? Unknown<One, Other, In>
+    : never
+  : Sent extends object
+    ? {
+        [Name in keyof Sent & string]-?: Name extends keyof Known
+          ? Unknown<Sent[Name], NonNullable<Known[Name]>, Name>
+          : `${In}.${Name}`;
+      }[keyof Sent & string]
+    : never;
+
+/**
+ * What the pages leave out on purpose, and why. "npm run check" fails here for any other name that
+ * they do not know, and for one that the server does not send any more.
+ */
+export const NOT_SHOWN: Record<Unknown<typeof real, Answers, "">, string> = {
+  "engine_status.memory_kb": "The engine warns when it is too much.",
+  "engine_status.processor_ms": "It says nothing that an office could act on.",
+  "engine_status.dropped": "For whoever runs the server. It does not stop calls.",
+};

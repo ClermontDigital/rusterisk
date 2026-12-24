@@ -34,6 +34,8 @@ export function suggestNumber(extensions: Extension[]): string {
   const taken = extensions.map((extension) => Number(extension.number));
   let next = Math.max(100, ...taken) + 1;
   while (EMERGENCY.has(next)) next += 1;
+  // Six digits that start with 13 are the number of a business in Australia.
+  if (next >= 130_000 && next <= 139_999) next = 140_000;
   return next <= 999_999 ? String(next) : "";
 }
 

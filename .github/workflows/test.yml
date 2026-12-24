@@ -167,6 +167,22 @@ jobs:
           docker run --detach --name server rusterisk-server
           timeout 60 sh -c 'until docker exec server rusterisk-server healthcheck; do sleep 1; done' ||
             { docker logs server; exit 1; }
+      # One file of a kind that the server does not know is enough for it to send no page at all.
+      - name: The server sends the web pages, with their script and style sheet
+        run: |
+          address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' server)
+          get() { curl --silent --show-error --fail "http://$address:8080$1" "${@:2}"; }
+          get / --dump-header "$RUNNER_TEMP/headers" --output "$RUNNER_TEMP/page"
+          cat "$RUNNER_TEMP/headers" "$RUNNER_TEMP/page"
+          grep --ignore-case "^content-type: text/html; charset=utf-8" "$RUNNER_TEMP/headers"
+          grep --ignore-case "^content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; " \
+            "$RUNNER_TEMP/headers"
+          for kind in js=text/javascript css=text/css; do
+            name=$(grep --only-matching "/assets/[^\"]*\.${kind%=*}" "$RUNNER_TEMP/page")
+            type=$(get "$name" --output /dev/null --write-out '%{content_type}')
+            echo "$name is $type"
+            [ "$type" = "${kind#*=}; charset=utf-8" ]
+          done
       # The limits are a few times what it is now, here and in the test: 15 MB, 24 MB, 1 MB of
       # memory at rest, and 50 ms for a start.
       - name: The size of the program and of the image
@@ -267,6 +283,7 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
+      - run: node test/built.ts
       - run: npm audit
 
   scripts:
@@ -400,14 +417,13 @@ jobs:
           fi
       # The design stands on its own. A few pages may name Asterisk, to say that this is none, and a
       # list of common passwords has the word as well.
-      # web/ is left out until it has moved to the new engine.
       - name: Nothing of Asterisk
         run: |
           # git grep ends with 1 when it has found nothing. Anything else is a find or a failure.
           found=0
           git grep -inI asterisk -- . ':!README.md' ':!docs/ARCHITECTURE.md' \
             ':!docs/architecture/decisions.md' ':!.github/workflows/test.yml' \
-            ':!server/src/types/common_passwords.txt' ':!web' || found=$?
+            ':!server/src/types/common_passwords.txt' || found=$?
           if [ "$found" -ne 1 ]; then
             echo "::error::Only the pages in this list may name it"
             exit 1

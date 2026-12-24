@@ -3,12 +3,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { Device, Extension, SessionState } from "../src/api.ts";
+import type { Device, Extension, SessionState, Status } from "../src/api.ts";
 import {
   ANNA,
   FINE,
   focusOn,
   held,
+  hurry,
   NO_ANSWER,
   open,
   type Page,
@@ -129,6 +130,28 @@ test("when a removal was refused, the page says that the phone is still there", 
   await page.sees("Extension 101 was NOT deleted. Whoever has a phone of it can still use that.");
 });
 
+test("a stolen phone can be removed as soon as nothing holds the database any more", async () => {
+  let isHeld = true;
+  const page = open(
+    "/extensions/101",
+    server({
+      "GET extensions": () => [isHeld ? TWO_PHONES : RECEPTION],
+      "DELETE devices/d-lost": () =>
+        isHeld ? new Refused(503, "database_held", 60) : { applied: true },
+    }),
+  );
+  await until("the phones", () => document.querySelector(REMOVE));
+  document.querySelector<HTMLElement>(REMOVE)?.click();
+  await page.click("Remove phone");
+  await page.sees("This phone was NOT removed. Whoever has it can still use it.");
+  assert.ok(page.says("because another program holds its database"));
+  isHeld = false;
+  // It is the same button, and does not count down first.
+  await page.click("Remove phone");
+  await until("it is closed", () => !page.dialog());
+  assert.deepEqual(page.changes, ["DELETE devices/d-lost", "DELETE devices/d-lost"]);
+});
+
 const NOT_DONE = "If you were changing something, it was not done.";
 const UNSURE = "This page cannot tell whether your last change was done.";
 const SIGNED_OUT = new Refused(401, "unauthorized");
@@ -241,6 +264,8 @@ test("after a lost answer, a new password is not said to be the old one", async 
     }),
   );
   await page.click("Change password");
+  await page.sees("Your recovery codes go on working after this.");
+  assert.ok(page.says("replace your authenticator, which gives you new ones"));
   page.type("New password", "correct horse battery");
   page.type("Password you have now", "old password 12");
   page.type("Code from your authenticator", "123456");
@@ -351,6 +376,120 @@ test("this tab notices when another one signed in as someone else, or out", asyn
   session = { state: "signed_out" };
   page.comeBack();
   await page.sees("You were signed out");
+  assert.ok(page.says("and when the server could not save anything for 30 minutes."));
+});
+
+test("a sign-in that cannot go on for longer says so, whatever the reason is", async () => {
+  const expires_at = new Date(Date.now() + 90_000).toISOString();
+  const page = open("/", server({ "GET session": () => ({ ...ANNA, expires_at }) }));
+  await page.sees("Are you still there?");
+  await page.click("Stay signed in");
+  await page.sees("That is so after 12 hours, and while the server cannot save anything.");
+  await page.click("Go on");
+  await until("it is closed", () => !page.dialog());
+});
+
+test("whoever stays signed in sees that the page asks, and why it did not work", async () => {
+  const soon = { ...ANNA, expires_at: new Date(Date.now() + 90_000).toISOString() };
+  let session: unknown = soon;
+  const asking = held(() => NO_ANSWER);
+  // The page itself has an answer. This is only about what the person has asked for.
+  const status = (_: unknown, headers: Record<string, string>) =>
+    "X-Rusterisk-Background" in headers ? FINE : asking.answer({}, {});
+  const page = open("/", server({ "GET session": () => session, "GET status": status }));
+  await page.sees("Are you still there?");
+  await page.click("Stay signed in");
+  await until("it says so", () => page.has("Asking the server"));
+  page.escape();
+  assert.ok(page.dialog(), "it does not go while nobody knows");
+  asking.release();
+  await until("the reason", () => words(page.dialog()).includes("The server does not answer."));
+
+  // The server knows that it is used, but the page does not hear for how long it goes on.
+  const answers = server({ "GET session": () => session });
+  const other = open("/", answers);
+  await other.sees("Are you still there?");
+  session = NO_ANSWER;
+  await other.click("Stay signed in");
+  await until("the reason", () => words(other.dialog()).includes("The server does not answer."));
+  session = { ...ANNA, expires_at: new Date(Date.now() + 1_800_000).toISOString() };
+  await other.click("Stay signed in");
+  await until("it is closed", () => !other.dialog());
+});
+
+test("a page that has gone does not go on asking how long someone is signed in", async (t) => {
+  hurry(t);
+  const soon = { ...ANNA, expires_at: new Date(Date.now() + 90_000).toISOString() };
+  const asking = held(() => NO_ANSWER);
+  let asked = 0;
+  const session = () => {
+    asked += 1;
+    return asked === 1 ? soon : asking.answer({}, {});
+  };
+  const page = open("/", server({ "GET session": session }));
+  await until("it asks", () => asked === 2);
+  page.close();
+  asking.release();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(asked, 2);
+});
+
+test("what was done is news only once, and goes when something is wrong", async () => {
+  let status: Status = FINE;
+  const answers = server({
+    "GET status": () => status,
+    "PATCH extensions/101": () => ({ applied: true }),
+  });
+  const page = open("/extensions/101", answers);
+  const DONE = "Extension 101 is now called Front desk.";
+  const rename = async () => {
+    await page.click("Rename");
+    page.type("Name", "Front desk");
+    await page.click("Rename");
+    await page.sees(DONE);
+  };
+  await rename();
+  await page.click("Account");
+  await page.sees("People who can sign in");
+  await page.click("Extensions");
+  await page.click("101 Reception 1 desk phone");
+  await page.sees("Pair a mobile phone");
+  assert.ok(!page.says(DONE));
+
+  await rename();
+  await page.later();
+  assert.ok(page.says(DONE), "nothing has happened since");
+  status = { ...FINE, journal: "failing" };
+  await page.later();
+  await page.sees("The page Activity may miss calls to emergency services");
+  assert.ok(!page.says(DONE));
+
+  await rename();
+  await page.later();
+  assert.ok(page.says(DONE), "that was wrong before");
+  status = FINE;
+  await page.later();
+  await until("it is over", () => !page.says("The page Activity may miss"));
+  assert.ok(page.says(DONE), "what is over takes nothing away");
+});
+
+test("every right password with a wrong code is an entry of its own", async () => {
+  const attempt = (id: number) => ({
+    id,
+    at: "2026-01-31T09:30:00Z",
+    refused: true,
+    action: "second_factor",
+    who: { kind: "unknown", name: null },
+    address: "192.0.2.7",
+    extension: null,
+    device: null,
+    account: "anna",
+    number: null,
+  });
+  const entries = [attempt(3), attempt(2), attempt(1)];
+  const page = open("/activity", server({ "GET audit": () => ({ entries, more: false }) }));
+  await page.sees("Someone gave the right password for anna but a wrong code.");
+  assert.equal(document.querySelectorAll(".activity li").length, 3);
 });
 
 test("signing in does not seem to do nothing when the server goes away", async () => {

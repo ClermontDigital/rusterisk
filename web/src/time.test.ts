@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { calendarDay, day, duration, playingTime, timeLeft } from "./time.ts";
+import { calendarDay, clockTime, day, duration, playingTime, shortTime, timeLeft } from "./time.ts";
 
 test("durations are never less than they are", () => {
   assert.equal(duration(0), "1 second");
@@ -19,6 +19,12 @@ test("time left counts down and ends", () => {
   assert.equal(timeLeft("2026-01-31T09:20:00Z", now), null);
   assert.equal(timeLeft("2026-01-31T09:10:00Z", now), null);
   assert.equal(timeLeft("not a time", now), null);
+});
+
+test("a time that is not near has its date", () => {
+  const near = new Date(Date.now() - 3_600_000).toISOString();
+  assert.equal(shortTime(near), clockTime(near));
+  assert.match(shortTime("2026-01-31T09:30:00Z", "UTC"), /31.*9:30/);
 });
 
 test("days are those of the calendar, not of 24 hours", () => {

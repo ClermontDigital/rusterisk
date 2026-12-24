@@ -1,6 +1,6 @@
 // What is around every page once someone is signed in.
 
-import { type MouseEvent, useCallback, useMemo, useRef, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, type SessionState } from "./api.ts";
 import type { Farewell } from "./app.tsx";
@@ -17,8 +17,8 @@ import { useStatus } from "./status.ts";
 import { FormError } from "./ui/form.tsx";
 import { useAction } from "./ui/hooks.ts";
 import { DoneIcon } from "./ui/icons.tsx";
-import { Link } from "./ui/navigation.tsx";
-import { NoPhoneLine, Notices } from "./ui/notices.tsx";
+import { Link, usePath } from "./ui/navigation.tsx";
+import { EmergencyWarning, Notices } from "./ui/notices.tsx";
 
 interface Props {
   route: Route;
@@ -42,16 +42,32 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
   const say = useCallback((text: string) => {
     setMessage({ text, page: location.pathname });
   }, []);
+  const path = usePath();
+  useEffect(() => {
+    // Whoever comes back to that page later must not take it for news.
+    setMessage((message) => (message?.page === path ? message : null));
+  }, [path]);
+  const list = notices(status, answers, removals, paired);
+  const shown = list.map(({ id }) => id).join(" ");
+  const shownBefore = useRef("");
+  useEffect(() => {
+    const before = shownBefore.current.split(" ");
+    shownBefore.current = shown;
+    // What is wrong now can be the opposite of what was done.
+    if (shown !== "" && shown.split(" ").some((id) => !before.includes(id))) setMessage(null);
+  }, [shown]);
   const main = useRef<HTMLElement>(null);
   const skip = (event: MouseEvent) => {
     // Not by the address, or the next Back would seem to do nothing.
     event.preventDefault();
     main.current?.focus();
   };
+  // The last good news is worth nothing once the server has stopped answering.
+  const current = answers ? status : null;
   const site: Site = useMemo(
     () => ({
       account,
-      status,
+      status: current,
       refreshStatus: refresh,
       say,
       watchRemoval: (what) => {
@@ -61,7 +77,7 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
       },
       leave: onLeave,
     }),
-    [account, status, refresh, say, watchRemoval, onLeave],
+    [account, current, refresh, say, watchRemoval, onLeave],
   );
   const signOut = useAction(async () => {
     await api.signOut();
@@ -74,7 +90,10 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
       <a href="#main" className="skip" onClick={skip}>
         Skip to the page
       </a>
-      <NoPhoneLine status={status} />
+      {/* It can come while the page is open, and a screen reader has to say it then. */}
+      <div role="alert">
+        <EmergencyWarning status={current} />
+      </div>
       <header className="masthead">
         <div className="inside">
           <Link href="/" className="name">
@@ -100,10 +119,10 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
         </div>
       </header>
       <main id="main" ref={main} tabIndex={-1} className="inside">
-        <Notices list={notices(status, answers, removals, paired)} />
+        <Notices list={list} />
         <FormError error={signOut.error} />
         <div role="status">
-          {message?.page === location.pathname && (
+          {message?.page === path && (
             <p className="done">
               <DoneIcon />
               <span>{message.text}</span>
@@ -111,6 +130,9 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
           )}
         </div>
         <Page key={page} route={route} />
+        {status?.engine_status && (
+          <footer className="hint">Call engine {status.engine_status.version}</footer>
+        )}
       </main>
       <SessionEnd expiresAt={session.expires_at} onAsk={onAsk} onSignOut={signOut.submit} />
     </SiteContext>
