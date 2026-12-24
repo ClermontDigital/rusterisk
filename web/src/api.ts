@@ -82,6 +82,8 @@ export interface Pairing {
 
 export interface Status {
   engine: "connected" | "unreachable";
+  /** What the engine says about itself. Null while nobody knows. */
+  engine_status: { version: string; warnings: string[] } | null;
   /** What a call to emergency services would find, for each office. Null while nobody knows. */
   emergency: OfficeEmergency[] | null;
   pending_changes: boolean;
@@ -99,7 +101,12 @@ export interface Status {
   /** Settings of the server that are not valid, so that it works as if they were not there. */
   ignored_settings: string[];
   /** What the engine was not told, because it is not right. A row is such as "extension 101". */
-  problems: { row: string; rule: string }[];
+  problems: Problem[];
+}
+
+export interface Problem {
+  row: string;
+  rule: string;
 }
 
 export interface OfficeEmergency {
