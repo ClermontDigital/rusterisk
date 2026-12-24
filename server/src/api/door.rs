@@ -34,7 +34,7 @@ use super::{
 pub struct Client {
     /// Good for limits, for the record and to show it. It proves nobody.
     pub address: IpAddr,
-    /// It is the health check, which gets nothing else.
+    /// It is a command of this program, which gets only what is made for it.
     pub is_own: bool,
 }
 
@@ -88,11 +88,12 @@ fn log(
     started: Instant,
     response: &Response,
 ) {
-    // The route as written, because the real path may hold what someone typed by mistake.
-    let route = found.route.get().map_or("", MatchedPath::as_str);
-    if route == "/healthz" {
+    // It comes every half minute, for ever.
+    if client.is_own && response.status().is_success() {
         return;
     }
+    // The route as written, because the real path may hold what someone typed by mistake.
+    let route = found.route.get().map_or("", MatchedPath::as_str);
     // Without a session, anyone can send as many as they like, and the log must not grow with them.
     let line = if found.is_signed.load(Ordering::Relaxed) {
         Some(None)
@@ -122,13 +123,13 @@ fn refusal(host: &OwnHost, client: Client, request: &Request) -> Option<ApiError
     let (true, Some(asked), None) = (is_plain, hosts.next(), hosts.next()) else {
         return Some(ApiError::from_status(StatusCode::BAD_REQUEST));
     };
-    if !host.is(asked) {
-        return Some(ApiError::OTHER_HOST);
+    if client.is_own {
+        // Whatever the name of the site is, and also if it has none.
+        let is_for_it =
+            request.method() == Method::GET && ["/healthz", "/calls"].contains(&uri.path());
+        return (!is_for_it).then_some(ApiError::NO_RULE);
     }
-    if client.is_own && (request.method(), uri.path()) != (&Method::GET, "/healthz") {
-        return Some(ApiError::NO_RULE);
-    }
-    None
+    (!host.is(asked)).then_some(ApiError::OTHER_HOST)
 }
 
 /// The `Host` that a request for this site has.
@@ -203,8 +204,12 @@ mod tests {
     };
 
     fn status(host: &OwnHost, request: Builder) -> u16 {
+        status_for(FRONT, host, request)
+    }
+
+    fn status_for(client: Client, host: &OwnHost, request: Builder) -> u16 {
         let request = request.body(Body::empty()).unwrap();
-        let refusal = refusal(host, FRONT, &request);
+        let refusal = refusal(host, client, &request);
         refusal.map_or(200, |refusal| refusal.into_response().status().as_u16())
     }
 
@@ -259,6 +264,28 @@ mod tests {
         }
     }
 
+    /// Otherwise a mistake in the settings would keep the server's own commands out as well.
+    #[test]
+    fn its_own_commands_need_no_name() {
+        let own = Client {
+            is_own: true,
+            ..FRONT
+        };
+        for host in [own_host("pbx.example", false), own_host("", false)] {
+            let ask = |path: &str| Request::builder().uri(path).header(HOST, "other");
+            assert_eq!(status_for(own, &host, ask("/healthz")), 200);
+            assert_eq!(status_for(own, &host, ask("/calls")), 200);
+            assert_eq!(status_for(own, &host, ask("/calls").method("POST")), 403);
+            assert_eq!(status_for(own, &host, ask("/")), 403);
+            assert_eq!(status_for(FRONT, &host, ask("/healthz")), 421);
+            // It speaks HTTP as everybody has to.
+            assert_eq!(
+                status_for(own, &host, Request::builder().uri("/healthz")),
+                400
+            );
+        }
+    }
+
     #[test]
     fn only_plain_requests_with_one_host() {
         let site = own_host("pbx.example", false);
@@ -295,7 +322,7 @@ mod tests {
         let router = router(state, Duration::from_millis(500));
         let ask = async |from: u8, request: Builder, body: Body| {
             let address = Ipv4Addr::new(192, 0, 2, from).into();
-            let is_own = false;
+            let is_own = from >= 8;
             let request = request.extension(Client { address, is_own });
             let answer = router.clone().oneshot(request.body(body).unwrap());
             answer.await.unwrap().status().as_u16()
@@ -323,7 +350,14 @@ mod tests {
             ask(6, request("GET", "/api/v1/session"), Body::empty()).await,
             200
         );
-        assert_eq!(ask(7, request("GET", "/healthz"), Body::empty()).await, 200);
+        for (from, path, status) in [
+            (7, "/healthz", 200),
+            (8, "/healthz", 200),
+            (9, "/api/v1/session", 403),
+        ] {
+            let answer = ask(from, request("GET", path), Body::empty()).await;
+            assert_eq!(answer, status, "{path}");
+        }
 
         let line = |from: u8| {
             let address = format!(" address=192.0.2.{from}");
@@ -342,12 +376,14 @@ mod tests {
             (4, r#"code="too_slow""#),
             (5, r#"method=MMMMMMM route="#),
             (6, r#"route="/api/v1/session" status=200 "#),
+            (7, r#"route="/healthz" status=200 "#),
+            (9, r#"route="" status=403 "#),
         ] {
             assert!(line(from).contains(wanted), "{wanted}: {}", line(from));
         }
         assert!(!line(6).contains("code="), "{}", line(6));
-        // It comes every half minute, for ever.
-        assert!(!logged.text().contains("192.0.2.7"));
+        // The health check comes every half minute, for ever.
+        assert!(!logged.text().contains("192.0.2.8"));
     }
 
     #[test]

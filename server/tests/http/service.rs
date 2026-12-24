@@ -430,6 +430,8 @@ async fn every_answer_tells_browsers_to_keep_out() {
         ("PATCH", "/api/v1/status", &token, 405),
         ("POST", "/api/v1/extensions", &token, 400),
         ("GET", "/", "", 404),
+        // Only the server's own command has it.
+        ("GET", "/calls", &token, 404),
     ] {
         let response = test.call(method, path, token, Value::Null).await;
         assert_eq!(response.status, status, "{method} {path}");

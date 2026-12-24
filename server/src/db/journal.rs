@@ -46,6 +46,18 @@ fn name(store: Store) -> &'static str {
 }
 
 impl Db {
+    /// When somebody last tried to call emergency services.
+    pub async fn last_emergency(&self) -> Result<Option<Timestamp>, DbError> {
+        let row = sqlx::query(
+            "SELECT at FROM journal WHERE store = 'emergency' ORDER BY place DESC LIMIT 1",
+        );
+        let Some(row) = row.fetch_optional(&self.pool).await? else {
+            return Ok(None);
+        };
+        let at = Timestamp::from_millisecond(row.try_get("at")?);
+        Ok(Some(at.map_err(|_| DbError::Corrupt("time of a call"))?))
+    }
+
     pub async fn journal_seen(&self, journal: JournalId) -> Result<Seen, DbError> {
         let mut connection = self.pool.acquire().await?;
         seen(&mut connection, journal).await

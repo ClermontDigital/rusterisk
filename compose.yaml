@@ -104,8 +104,9 @@ services:
     memswap_limit: 512m
     # It can use 512 threads for files alone.
     pids_limit: 1024
-    # When the processor is busy, the engine gets four times as much of it. Checking passwords takes
-    # a lot, and must not be heard in calls.
+    # At most one processor, and when all are busy, the engine gets four times as much. Checking
+    # passwords takes a lot, and must not be heard in calls.
+    cpus: 1
     cpu_shares: 256
     # A core dump would hold passwords and keys.
     ulimits:

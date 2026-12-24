@@ -54,6 +54,7 @@ RUN install -d -o 10001 -g 10001 -m 0700 /data \
 COPY --from=build /src/target/release/rusterisk-server /usr/local/bin/
 COPY --from=web /src/dist /usr/share/rusterisk/web
 USER 10001:10001
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=1s \
+# As long as an update waits for it. It brings its database up to date before it answers.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --start-interval=1s \
   CMD ["rusterisk-server", "healthcheck"]
 ENTRYPOINT ["rusterisk-server"]
