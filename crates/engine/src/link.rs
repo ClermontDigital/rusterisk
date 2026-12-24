@@ -464,7 +464,12 @@ impl Desk {
     async fn apply(&self, site: Site, allow: Allow) -> Event {
         let revision = site.revision;
         let _alone = self.changing.lock().await;
-        let accidents = || accidents(self.site().as_deref(), &site, allow);
+        let accidents = || {
+            if self.is_too_early(&site, allow) {
+                return vec![rule(TOO_EARLY)];
+            }
+            accidents(self.site().as_deref(), &site, allow)
+        };
         let broken = link::check(&site).map_or_else(|broken| broken, |()| accidents());
         if !broken.is_empty() {
             return refuse(revision, broken);
@@ -479,6 +484,14 @@ impl Desk {
         info!(revision, "using a new site");
         let saved = self.disk.uses(site).await;
         Event::Applied { revision, saved }
+    }
+
+    /// If the engine has begun without a site only because its disk is slow, nobody can say yet what
+    /// would be an accident. One without phones can wait for that, because it helps nobody.
+    fn is_too_early(&self, site: &Site, allow: Allow) -> bool {
+        let disk = self.disk.report();
+        let may_have_one = self.site().is_none() && (!disk.has_read || disk.can_try);
+        may_have_one && !has_phones(site) && !allow.other_database
     }
 
     /// Whether all threads use it now.
@@ -604,6 +617,9 @@ fn used_mb() -> u32 {
 pub const NO_SITE: &str =
     "The engine has no site yet, so there are no phones. It waits for the server.";
 
+const TOO_EARLY: &str = "The engine does not know yet which site is on its disk, so it takes none \
+     without phones. Send it again.";
+
 const DISK_IS_FULL: &str = "The disk is full, and the engine has no reserve left on it.";
 
 pub const DISK_IS_SLOW: &str =
@@ -661,13 +677,16 @@ fn refuse(revision: u64, broken: Vec<Broken>) -> Event {
     Event::rejected(revision, broken)
 }
 
+fn has_phones(site: &Site) -> bool {
+    site.extensions.iter().any(|it| !it.devices.is_empty())
+}
+
 /// What follows every rule and is still a mistake most of the time, unless the server says that it
 /// is meant.
 fn accidents(old: Option<&Site>, new: &Site, allow: Allow) -> Vec<Broken> {
     let Some(old) = old else {
         return Vec::new();
     };
-    let has_phones = |site: &Site| site.extensions.iter().any(|it| !it.devices.is_empty());
     let accidents = [
         (
             has_phones(old) && !has_phones(new) && !allow.remove_all_phones,

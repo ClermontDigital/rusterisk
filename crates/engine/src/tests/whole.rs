@@ -9,7 +9,7 @@ use std::net::UdpSocket as Socket;
 
 use ::link::{Allow, EngineStatus, Entry, Event, Order, Store};
 use tempfile::TempDir;
-use types::{DeviceId, Secret, SipDigest};
+use types::{DatabaseId, DeviceId, Secret, SipDigest};
 
 use self::phone::{Dialog, Phone, id_of, password_of};
 use super::*;
@@ -220,8 +220,12 @@ fn an_office_without_a_file_works_as_soon_as_the_server_has_sent_a_site() {
     let [mut first, mut second] = ["101", "102"].map(|number| Phone::new(number, office.phones));
     first.is_refused();
 
-    let new = site(1, &["101", "102"]);
-    assert_eq!(apply(&mut server, new, Allow::default()), applied(1));
+    // Everyone begins with a site without phones.
+    for (revision, numbers) in [(1, &[][..]), (2, &["101", "102"])] {
+        let new = site(revision, numbers);
+        let answer = apply(&mut server, new, Allow::default());
+        assert_eq!(answer, applied(revision));
+    }
     first.sign_in();
     second.sign_in();
     let both = ["101", "102"].map(id_of).to_vec();
@@ -372,12 +376,33 @@ fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
         assert!(begin.elapsed() < LONG, "{:?}", ask(&mut server).warnings);
         thread::sleep(Duration::from_millis(10));
     }
+    // A server that has lost its phones as well does not know that this is not its engine.
+    let refuses = |server: &mut Server, start: &str| {
+        let allow = Allow {
+            remove_all_phones: true,
+            ..Allow::default()
+        };
+        let empty = Site {
+            database: DatabaseId::generate(&mut Repeatable::new(6)),
+            ..site(9, &[])
+        };
+        let Some(Event::Rejected { why, .. }) = apply(server, empty, allow) else {
+            panic!("it takes a site without phones");
+        };
+        assert!(why[0].rule.starts_with(start), "{why:?}");
+    };
+    refuses(&mut server, "The engine does not know yet");
     drop((server, hangs));
     let begin = Instant::now();
-    while !matches!(office.server().1, Some(Event::Hello { revision: 3, .. })) {
+    let mut server = loop {
+        let (server, hello) = office.server();
+        if matches!(hello, Some(Event::Hello { revision: 3, .. })) {
+            break server;
+        }
         assert!(begin.elapsed() < LONG, "it stays without phones");
         thread::sleep(Duration::from_millis(100));
-    }
+    };
+    refuses(&mut server, "This is the site of another database");
     Phone::new("101", office.phones).sign_in();
     office.close();
 

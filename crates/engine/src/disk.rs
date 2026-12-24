@@ -57,6 +57,8 @@ impl Wanted {
 /// What others can know without waiting.
 #[derive(Clone, Default)]
 pub struct Report {
+    /// The engine knows what the last one has left.
+    pub has_read: bool,
     /// The last site that is on the disk.
     pub saved: Option<Arc<Site>>,
     /// The revision that was set aside.
@@ -268,6 +270,9 @@ impl Opening {
         let phones = kept.read_phones(clock.now().wall);
         let mut thread = DiskThread::new(kept, clock, self.shared);
         thread.shelf = shelf;
+        // As soon as somebody hears that there is no site, one from the server can come.
+        thread.has_read = site.is_none();
+        thread.publish();
         let found = Found {
             site,
             phones,
@@ -277,8 +282,9 @@ impl Opening {
             thread.kept.came_too_late(clock.now().since_start);
             // The journal has begun without it, and its numbers have nothing to do with those.
             thread.shelf = None;
-            thread.publish();
         }
+        thread.has_read = true;
+        thread.publish();
         thread.run();
         Ok(())
     }
@@ -331,6 +337,7 @@ pub struct DiskThread<F> {
     /// What belongs on it.
     book: Option<Arc<Mutex<Book>>>,
     reserve: Reserve,
+    has_read: bool,
     clock: Clock,
     shared: Arc<Shared>,
 }
@@ -348,23 +355,25 @@ pub fn disk_with<F: Files>(
     clock: Clock,
 ) -> (Disk, DiskThread<F>) {
     let (disk, opening, _) = begin(Duration::ZERO);
-    let thread = DiskThread::new(kept, clock, opening.shared);
-    (disk, DiskThread { shelf, ..thread })
+    let mut thread = DiskThread::new(kept, clock, opening.shared);
+    thread.shelf = shelf;
+    thread.has_read = true;
+    thread.publish();
+    (disk, thread)
 }
 
 impl<F: Files> DiskThread<F> {
     fn new(kept: Kept<F>, clock: Clock, shared: Arc<Shared>) -> Self {
-        let thread = Self {
+        Self {
             files: kept.files().clone(),
             kept,
             shelf: None,
             book: None,
             reserve: Reserve::default(),
+            has_read: false,
             clock,
             shared,
-        };
-        thread.publish();
-        thread
+        }
     }
 
     /// Ends when nobody can want anything any more, and everything that was wanted is done.
@@ -444,6 +453,7 @@ impl<F: Files> DiskThread<F> {
     fn publish(&self) {
         let journal = self.shelf.as_ref().and_then(Shelf::next_due);
         let report = Report {
+            has_read: self.has_read,
             saved: self.kept.saved().cloned(),
             failed_with: self.kept.failed_with(),
             can_try: self.kept.can_try(),
