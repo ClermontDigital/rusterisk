@@ -104,7 +104,7 @@ short() { # the name that the test knows an image by
   case $1 in
     "$O") echo o ;; "$N") echo n ;; "$P") echo p ;; "$L") echo l ;; "$B") echo b ;;
     "$E") echo e ;; "$F") echo f ;; "$G") echo g ;; "$H") echo h ;; "$I") echo i ;;
-    "$X") echo x ;; "$Y") echo y ;; "$J") echo j ;; "$S") echo s ;; "$K") echo k ;; "$T") echo t ;; '') echo none ;;
+    "$X") echo x ;; "$Y") echo y ;; "$J") echo j ;; "$S") echo s ;; "$K") echo k ;; "$T") echo t ;; "$M") echo m ;; '') echo none ;;
     *) echo another ;;
   esac
 }
@@ -125,8 +125,10 @@ twice docker build --quiet --target plain "$here" > /dev/null || exit 1
 # month, and one that ends after 2 s.
 O=$(image o server 1 0 '') && N=$(image n server 2 0 '') && P=$(image p server 1 0 '') &&
   L=$(image l server 1 0 '') && B=$(image b server 2 3 2) &&
-  # Engines, which count as healthy once they have run for 3 s: old, new, and one that ends after 2 s.
+  # Engines, which count as healthy once they have run for 3 s: old, new, one that ends after 2 s,
+  # and one that ends 9 s after its start.
   E=$(image e engine 1 3 '') && F=$(image f engine 1 3 '') && G=$(image g engine 1 3 2) &&
+  M=$(image m engine 1 3 9) &&
   H=$(image h phones 1 0 '') && I=$(image i phones 1 0 '') &&
   # Phones that end after 2 s, and a new server that counts as healthy only after 6 s.
   J=$(image j phones 1 3 2) && S=$(image s server 2 6 '') &&
@@ -516,7 +518,7 @@ if [ "$part" = update-server ]; then
   calls 9
   update
   want 'a call to 000 does not stop an update of the server' "$? $(state)" "0 ${NEW}trial"
-  for x in 1 10; do
+  for x in 1 10 11; do
     fresh
     calls "$x"
     update
@@ -747,7 +749,7 @@ if [ "$part" = back-server ]; then
   want 'a variable of the shell does not count' "$(state)" "${OLD}waits"
 
   section 'The engine and the server after going back'
-  for x in 1 10; do
+  for x in 1 10 11; do
     fresh
     update
     calls "$x"
@@ -936,15 +938,18 @@ if [ "$part" = replace ]; then
     swap yes engine "$F"
     want "nobody knows, and calls says $x during the question" "$? $(started engine)" "1 $before"
     has 'it says so' "$W/out" 'while a call to 000 is up'
+    calls 11 "$x"
+    swap yes engine "$F"
+    want "calls says 11, and $x during the question" "$? $(started engine)" "1 $before"
+    has 'it says so' "$W/out" 'while a call to 000 is up'
   done
-  calls 0 1
-  swap yes engine "$F"
-  want 'the engine loses its site during the question' "$? $(started engine)" "1 $before"
-  has 'it says so' "$W/out" 'Begin again'
-  calls 1 0
-  swap yes engine "$F"
-  want 'the engine gets its site during the question' "$? $(started engine)" "1 $before"
-  has 'it says so' "$W/out" 'Begin again'
+  for x in '0 1' '1 0' '0 11' '11 0' '1 11' '11 1'; do
+    # shellcheck disable=SC2086
+    calls $x
+    swap yes engine "$F"
+    want "calls says ${x% *}, and ${x#* } during the question" "$? $(started engine)" "1 $before"
+    has 'it says so' "$W/out" 'Begin again'
+  done
   calls 0 0 9
   swap yes engine "$F"
   want 'a call to 000 comes afterwards' "$? $(engine)" '0 yes f f'
@@ -961,10 +966,41 @@ if [ "$part" = replace ]; then
     want "nobody knows, with another number ($x)" "$? $(engine)" '0 yes f f'
   done
   fresh
+  calls 11 11 10
+  swap yes engine "$F"
+  want 'calls says 11: a person decides, and calls is not asked after the swap' "$? $(engine)" '0 yes f f'
+  want 'it says that the engine does not have the site' \
+    "$(grep -cx 'The engine does not have the site of this server.' "$W/out")" 1
+  want 'and not that nobody knows' "$(grep -c 'Nobody knows' "$W/out")" 0
+  fresh
+  calls 0 0 11
+  swap yes engine "$F"
+  want 'the new engine does not get the site: the old one is back' "$? $(engine)" '1 yes e e'
+  has 'it says so' "$W/out" 'The old one runs again.'
+  fresh
   calls 0 0 1
   swap yes engine "$F"
-  want 'the new engine has no site: the old one is back' "$? $(engine)" '1 yes e e'
-  has 'it says so' "$W/out" 'The old one runs again.'
+  want 'nobody can say whether a call to 000 is up on the new engine: it stays, and .env names the old one' \
+    "$? $(engine)" '1 yes f e'
+  has 'it says where to look and how to go back' "$W/out" \
+    "Nobody can say whether a call to 000 is up on the new engine, so it stays. Look: docker compose exec server rusterisk-server calls   Or ask in the office. To go back: ./replace engine $E"
+  want 'and it says nothing of the old one' "$(grep -c 'The old one' "$W/out")" 0
+  swap yes engine "$E"
+  want 'then the way back that it names' "$? $(engine)" '0 yes e e'
+  fresh
+  before=$(started engine)
+  calls 0 0 11
+  swap yes engine "$E"
+  want 'the engine that .env names is healthy and does not get the site: it is not started again' \
+    "$? $(engine) $(started engine)" "1 yes e e $before"
+  has 'it says so' "$W/out" 'This engine is the one that .env names, and it does not have the site of this server.'
+  for x in 1 10 11; do
+    fresh
+    calls 0 0 "$x"
+    swap yes phones "$I"
+    want "new phones that Docker calls healthy are kept, and calls is not asked about them (it would say $x)" \
+      "$? $(phones)" '0 yes i i'
+  done
   fresh
   calls 0 0 10
   swap yes engine "$F"
@@ -1008,9 +1044,18 @@ if [ "$part" = replace ]; then
   has 'it says so' "$W/out" 'The old one runs again.'
 
   fresh
+  calls 0 0 9
   swap yes phones "$J"
-  want 'new phones that end after 2 s: the old ones are back' "$? $(phones)" '1 yes h h'
+  want 'new phones that end after 2 s: the old ones are back, and calls is not asked about them' \
+    "$? $(phones)" '1 yes h h'
   has 'it says so' "$W/out" 'The old one runs again.'
+
+  section 'A new engine that is healthy after 3 s and ends 9 s after its start'
+  fresh
+  SLOWLY=1 swap yes engine "$M"
+  want 'the old one is back' "$? $(engine)" '1 yes e e'
+  has 'it says so' "$W/out" 'The old one runs again.'
+  want 'and Docker had called the new one healthy' "$(grep -c 'Docker does not call' "$W/out")" 0
 
   section 'The printed command, typed at once'
   for who in engine nobody phones; do
@@ -1057,7 +1102,7 @@ if [ "$part" = replace ]; then
   says=$(line_of replace 'The new one does not work')
   for n in $(seq "$(line_of replace '^else$')" "$(line_of replace '^fi$')"); do
     fresh
-    calls 0 0 1
+    calls 0 0 11
     kill_after replace "$n" engine "$F"
     if [ "$n" -lt "$says" ]; then
       want "the new one has no site, a stop after line $n: it runs, and .env names the old one" \
