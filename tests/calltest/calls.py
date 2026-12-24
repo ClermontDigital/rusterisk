@@ -173,7 +173,7 @@ def answered_twice(caller, desks, quiet):
 
 
 def nothing_left(site):
-    """2i. More calls than there are ports, each kind of ending in turn.
+    """2i. More calls than there are ports, hung up, given up and refused in turn.
 
     If only one ending kept a leg or its port, there would be none left for the
     last calls.

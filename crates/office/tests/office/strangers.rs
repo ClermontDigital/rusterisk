@@ -219,8 +219,8 @@ fn nobody_else_can_cancel_a_call() {
     let mut office = open(Setup::default());
     office.dial(0, "102");
     office.wait("the phone to ring", SECOND, |o| is(o, 1, State::Ringing));
-    let invites = office.sent.iter().filter(|m| m.starts_with(b"INVITE"));
-    let signed = String::from_utf8(invites.last().unwrap().clone()).unwrap();
+    let mut invites = office.sent.iter().filter(|m| m.starts_with(b"INVITE"));
+    let signed = String::from_utf8(invites.next_back().unwrap().clone()).unwrap();
     let (head, _) = signed.split_once("\r\n\r\n").unwrap();
     let kept = |line: &&str| {
         !["Content", "Contact", "Authorization"]
