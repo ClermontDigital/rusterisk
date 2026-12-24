@@ -8,6 +8,8 @@
 // Whatever the front says goes through its log, which nobody waits for. A line that is printed
 // waits for whoever reads the output, and that can be nobody for a long time.
 #![deny(clippy::print_stdout, clippy::print_stderr)]
+// Tests have addresses of this machine, and no names.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod certificates;
 mod connection;
