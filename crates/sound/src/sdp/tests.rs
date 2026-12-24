@@ -297,6 +297,17 @@ fn line_ends_and_unknown_lines() {
     assert_eq!(read(odd), Ok(theirs));
 }
 
+/// A vertical tab is a space in Unicode, but not in ASCII. If only one end of our parser takes it for
+/// one, we cannot read the line with which we refuse such a stream.
+#[test]
+fn the_same_characters_are_spaces_everywhere() {
+    let offer = "v=0\r\nm=x 1 \u{b} \u{b} 9\r\nm=audio 5004 RTP/AVP 8\r\n";
+    let answer = answer(offer, None);
+    let expected = ["m=x 0 \u{b} \u{b}", "m=audio 10000 RTP/AVP 8"];
+    assert_eq!(streams(&answer), expected);
+    assert_eq!(read(&answer).unwrap().port, 10000);
+}
+
 #[test]
 fn offers_have_only_what_the_other_phone_can_do() {
     let like = |rest: &str| Formats::to_offer(Some(&read(&sound(rest)).unwrap().formats)).0;
