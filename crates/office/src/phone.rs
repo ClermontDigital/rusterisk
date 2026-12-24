@@ -29,6 +29,9 @@ const ON_THE_WAY: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone)]
 pub struct Habits {
     pub takes_calls: TakesCalls,
+    /// Says 100 as soon as a call is there, as most phones do. After that nobody sends the INVITE
+    /// again (RFC 3261, 17.1.1.2), so a 180 that gets lost does not come again either.
+    pub says_trying: bool,
     /// Says 180 when it rings. Some phones say nothing until they are answered.
     pub says_it_rings: bool,
     /// Rings for as long as `Expires` in the INVITE says, and then refuses it with 487 (RFC 3261,
@@ -58,6 +61,7 @@ impl Default for Habits {
     fn default() -> Self {
         Self {
             takes_calls: TakesCalls::WhenTold,
+            says_trying: false,
             says_it_rings: true,
             keeps_to_expires: false,
             keeps_challenge: false,
@@ -865,6 +869,9 @@ impl Phone {
                 _ => Duration::MAX,
             },
         });
+        if self.habits.says_trying && self.habits.takes_calls != TakesCalls::Silent {
+            self.reply(&message.reply(100, "Trying"), 100, call);
+        }
         match self.habits.takes_calls {
             TakesCalls::Silent => return Ok(()),
             TakesCalls::Never(code) => {
@@ -886,7 +893,7 @@ impl Phone {
             false => Some(RINGS_AT_MOST),
         };
         if let Some(it) = self.calls.get_mut(call) {
-            it.rings_until = rings_for.map(|time| now + time);
+            it.rings_until = rings_for.map(|time| now.saturating_add(time));
         }
         if self.habits.says_it_rings {
             let reply = self.reply_to_invite(call, 180, "Ringing");

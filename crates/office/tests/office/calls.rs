@@ -98,6 +98,35 @@ fn a2_the_caller_hears_ringing() {
     });
 }
 
+/// Somebody takes the call when the phone has been ringing for 20 seconds.
+fn is_answered_late(setup: Setup, says_trying: bool) -> bool {
+    let mut office = open(setup);
+    let habits = &mut office.phones[1].habits;
+    habits.says_trying = says_trying;
+    habits.takes_calls = TakesCalls::After(20 * SECOND);
+    let limit = 20 * SECOND + office.patience();
+    office.dial(0, "102");
+    office.wait("both to talk, or the call to fail", limit, |o| {
+        both_talk(o, 0, 1) || has_ended(o, 0)
+    });
+    let is_good = both_talk(&office, 0, 1);
+    close(office);
+    is_good
+}
+
+#[test]
+fn a2_a_call_that_is_answered_late() {
+    in_all_weathers(|setup| is_answered_late(setup, false));
+    assert!(is_answered_late(Setup::default(), true));
+}
+
+/// Its 180 can get lost when its 100 has arrived.
+#[test]
+#[ignore = "waits for an INVITE that comes again while a phone has said only 100"]
+fn a2_a_call_that_is_answered_late_by_a_phone_that_says_100() {
+    in_all_weathers(|setup| is_answered_late(setup, true));
+}
+
 /// Each phone rings while it waits for the other one. One of the two calls is taken, and the other
 /// one is given up.
 #[test]
@@ -484,6 +513,9 @@ fn a2k_a_call_that_nobody_takes_goes_on() {
             ..setup
         });
         let patience = office.patience();
+        for phone in &mut office.phones {
+            phone.habits.says_trying = true;
+        }
         office.phones[1].habits.takes_calls = TakesCalls::Never(486);
         office.dial(0, "102");
         // So long the group rings.
@@ -666,6 +698,10 @@ fn a2h_one_is_busy_and_the_other_answers() {
 fn habits_of_phones() {
     let plain = Habits::default();
     let all = [
+        Habits {
+            says_trying: true,
+            ..plain.clone()
+        },
         Habits {
             says_it_rings: false,
             ..plain.clone()
