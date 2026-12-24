@@ -4,7 +4,8 @@ answer. The thread goes on until it asks the system for something, such as to op
     python3 -m calltest.hold <how its name begins> [<file>]
 
 With a file, it goes on until there is another one with this name, and is held right after that.
-The disk has to be at the same place here as in the other program.
+The disk has to be at the same place here as in the other program. Says "caught" each time that a
+thread is held from then on.
 
 Runs among the processes of a container, whose program is the first of them. See hold in run.sh.
 """
@@ -69,7 +70,11 @@ def main():
     print("held", flush=True)
     while True:  # those that have asked stay where they are, and all go on when this ends
         thread, status = os.waitpid(-1, THREADS_TOO)
-        if os.WIFSTOPPED(status) and not (asks(thread) and (not file or which(file) != before)):
+        if not os.WIFSTOPPED(status):
+            continue
+        if asks(thread) and (not file or which(file) != before):
+            print("caught", flush=True)
+        else:
             ptrace(SYSCALL, thread)
 
 
