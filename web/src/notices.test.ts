@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 
 import type { Platform, ServiceState, Status } from "./api.ts";
+import { emergencyWarning } from "./emergency.ts";
 import {
   APPS,
   goneForAMoment,
@@ -13,7 +14,7 @@ import {
   takesPhone,
   triesAgain,
 } from "./engine.ts";
-import { emergencyWarning, mobilePlatforms, notices, TROUBLES, whoIsCalling } from "./notices.ts";
+import { mobilePlatforms, notices, TROUBLES, whoIsCalling } from "./notices.ts";
 import { stillWaiting } from "./removals.ts";
 
 const NO_PUSH: Status["push"] = { apns: "not_configured", fcm: "not_configured" };
@@ -62,6 +63,15 @@ const ASIDE: Status = {
 const NOT_TAKEN = "The call engine refused the changes, because of extension 103: No.";
 const NONE: ReadonlySet<Platform> = new Set();
 const ids = (...args: Parameters<typeof notices>) => notices(...args).map(({ id }) => id);
+
+/** What is said from the day on that apps can connect. After the test it is as it was. */
+function connectApps(t: TestContext): void {
+  const before = APPS.canConnect;
+  t.after(() => {
+    APPS.canConnect = before;
+  });
+  APPS.canConnect = true;
+}
 
 test("nothing is said when all is well, or when nothing is known yet", () => {
   assert.deepEqual(ids(FINE, true, [], NONE), []);
@@ -157,7 +167,8 @@ test("the pages have words for every trouble that the server can name", () => {
   assert.deepEqual(kinds.filter((kind) => kind !== "unknown").sort(), Object.keys(TROUBLES).sort());
 });
 
-test("a restart is only the advice when the engine does not answer", () => {
+test("a restart is only the advice when the engine does not answer", (t) => {
+  connectApps(t);
   const kinds = [...Object.keys(TROUBLES), "unknown", "newer_than_this_page"];
   for (const kind of kinds) {
     for (const engine of ["unreachable", "connected"] as const) {
@@ -311,9 +322,12 @@ test("whoever can end all calls hears how many phones are in one", () => {
   assert.equal(says(1, 0), "1 phone is in a call now.");
   assert.equal(says(3, 0), "3 phones are in calls now.");
   // The engine counts calls to emergency services apart from all others.
-  assert.equal(says(0, 1), "1 phone is in a call now, to emergency services.");
-  assert.equal(says(0, 2), "2 phones are in calls now, 2 of them to emergency services.");
-  assert.equal(says(2, 1), "3 phones are in calls now, 1 of them to emergency services.");
+  const forHelp = "to emergency services now";
+  assert.equal(says(0, 1), `1 phone is in a call ${forHelp}.`);
+  assert.equal(says(0, 2), `2 phones are in calls ${forHelp}.`);
+  assert.equal(says(1, 1), `1 phone is in a call ${forHelp}, and 1 other is in a call.`);
+  assert.equal(says(2, 1), `1 phone is in a call ${forHelp}, and 2 others are in calls.`);
+  assert.equal(says(3, 2), `2 phones are in calls ${forHelp}, and 3 others are in calls.`);
   const nobodyKnows = "This page does not know whether anybody is on the phone.";
   const newer = { ...FINE, engine: "new" } as unknown as Status;
   for (const status of [null, { ...FINE, engine_status: null }, newer]) {
@@ -390,13 +404,10 @@ test("a setting that the server cannot use is named, with what does not work wit
     one?.text ?? "",
     /^Ask whoever runs the server to correct RUSTERISK_WS_URL and .* no mobile phone can be paired\.$/,
   );
-  const [two] = shown("RUSTERISK_WS_URL", "RUSTERISK_TRUSTED_PROXIES");
+  const [two] = shown("RUSTERISK_WS_URL", "RUSTERISK_VOICEMAIL_DAYS");
   assert.equal(two?.title, "Some settings of the server are not valid");
-  assert.match(two?.text ?? "", /RUSTERISK_WS_URL and RUSTERISK_TRUSTED_PROXIES and start/);
-  assert.match(
-    two?.text ?? "",
-    /paired\. Until then, one person's wrong password can make others wait\.$/,
-  );
+  assert.match(two?.text ?? "", /RUSTERISK_WS_URL and RUSTERISK_VOICEMAIL_DAYS and start/);
+  assert.match(two?.text ?? "", /paired\. Until then, messages are deleted after 90 days\.$/);
   // This one stops people who are signed in already, and they may be in a hurry.
   for (const names of [["RUSTERISK_URL"], ["RUSTERISK_WS_URL", "RUSTERISK_URL"]]) {
     const [url] = shown(...names);
@@ -420,21 +431,37 @@ test("a setting that the server cannot use is named, with what does not work wit
   assert.match(shown("RUSTERISK_NEW")[0]?.text ?? "", /Its log says what is wrong\.$/);
 });
 
-test("nobody is told to count on an app before one can connect", (t) => {
-  t.after(() => {
-    APPS.canConnect = false;
-  });
+test("nobody is told to count on an app before one can connect, or that it rings", (t) => {
+  connectApps(t);
+  const paired = new Set<Platform>(["ios"]);
   for (const state of ["failing", "not_configured"] as const) {
     const status: Status = { ...FINE, push: { apns: state, fcm: "ready" } };
-    const text = () => notices(status, true, [], new Set<Platform>(["ios"]))[0]?.text ?? "";
-    APPS.canConnect = false;
-    assert.match(text(), /, count only on desk phones\.$/);
+    const notice = () => notices(status, true, [], paired)[0];
     APPS.canConnect = true;
-    assert.match(text(), /, count only on phones where the app is open, and on desk phones\.$/);
+    assert.match(
+      notice()?.text ?? "",
+      /, count only on phones where the app is open, and on desk phones\.$/,
+    );
+    APPS.canConnect = false;
+    assert.match(notice()?.text ?? "", /, count only on desk phones\.$/);
+    const title = {
+      failing: "The server may not be able to wake iPhones",
+      not_configured: "The server cannot wake iPhones yet",
+    }[state];
+    assert.equal(notice()?.title, title);
   }
+  // Here it could be read as if it rang at all other times.
+  const rule = "Not woken: its token is not valid.";
+  const small: Status = { ...DOWN, problems: [{ row: "extension 101", rule }] };
+  const said = () => JSON.stringify(notices(small, true, [], paired));
+  assert.match(said(), /The server cannot wake it\./);
+  assert.doesNotMatch(said(), /\bring/);
+  APPS.canConnect = true;
+  assert.match(said(), /It does not ring while its app is closed\./);
 });
 
-test("a kind of phone that cannot be woken is named, with the settings to look at", () => {
+test("a kind of phone that cannot be woken is named, with the settings to look at", (t) => {
+  connectApps(t);
   const shown = (apns: ServiceState, fcm: ServiceState, ...paired: Platform[]) =>
     notices({ ...FINE, push: { apns, fcm } }, true, [], new Set(paired));
   const [iphones, ...others] = shown("not_configured", "not_configured", "ios");
@@ -657,9 +684,11 @@ test("what is not right in the database is named in plain words", () => {
   }
 });
 
-test("a problem that does not keep a phone from calling is not made worse than it is", () => {
+test("a problem that does not keep a phone from calling is not made worse than it is", (t) => {
+  connectApps(t);
   const source = readFileSync(new URL("../../server/src/db.rs", import.meta.url), "utf8");
-  for (const [start, meaning] of Object.entries(SMALL_PROBLEMS)) {
+  for (const [start, says] of Object.entries(SMALL_PROBLEMS)) {
+    const meaning = says();
     const from = source.indexOf(`"${start}`);
     assert.ok(from >= 0, start);
     const rule = source.slice(from + 1, source.indexOf('"', from + 1));

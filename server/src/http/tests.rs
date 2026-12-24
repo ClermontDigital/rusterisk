@@ -12,6 +12,8 @@ use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
+    sync::oneshot,
+    task::JoinHandle,
     time::Instant,
 };
 
@@ -19,7 +21,7 @@ use super::{
     listener::{Socket, WebUsers},
     *,
 };
-use crate::test_log::capture;
+use crate::test_log::{Logged, capture};
 
 const REQUEST: &str = "1 192.0.2.1 50000 1.3\nGET / HTTP/1.1\r\nHost: test\r\n\r\n";
 
@@ -198,49 +200,212 @@ impl Listener for Both {
     }
 }
 
+/// Nothing took any time.
+const AT_ONCE: Duration = Duration::from_millis(100);
+
+/// A server with a page that takes 20 seconds, and the ways to it for the front and for the
+/// server's own commands.
+struct Office {
+    front: Place,
+    own: Place,
+    stop: oneshot::Sender<()>,
+    serves: JoinHandle<()>,
+}
+
+impl Office {
+    fn with(limits: HttpLimits) -> Self {
+        let (front_place, front) = open();
+        let (own_place, own) = open_for(|own| WebUsers { front: 65_533, own });
+        let app = Router::new()
+            .route("/", get(async || "here"))
+            .route("/slow", get(async || sleep(Duration::from_secs(20)).await));
+        let (stop, stopped) = oneshot::channel::<()>();
+        let stopped = async move { drop(stopped.await) };
+        Self {
+            front: front_place,
+            own: own_place,
+            stop,
+            serves: tokio::spawn(serve(Both { front, own }, app, limits, stopped)),
+        }
+    }
+
+    /// A connection of the front that keeps its place for 20 seconds, whatever becomes of it: the
+    /// next request has begun already.
+    async fn is_busy(&self) -> UnixStream {
+        let mut stream = UnixStream::connect(&self.front.path).await.unwrap();
+        let request = REQUEST.replace("GET /", "GET /slow") + "G";
+        stream.write_all(request.as_bytes()).await.unwrap();
+        stream
+    }
+}
+
+/// Connections that have an answer and stay open.
+async fn answered(place: &Place, count: usize) -> Vec<UnixStream> {
+    let mut open = Vec::new();
+    for _ in 0..count {
+        let mut stream = place.ask().await;
+        assert!(is_answered(&mut stream).await);
+        open.push(stream);
+    }
+    open
+}
+
+async fn is_answered(stream: &mut UnixStream) -> bool {
+    let mut answer = [0; 15];
+    let answered = stream.read_exact(&mut answer).await;
+    answered.is_ok() && &answer == b"HTTP/1.1 200 OK"
+}
+
+/// Without a word.
+async fn is_closed(stream: &mut UnixStream) -> bool {
+    stream.read(&mut [0]).await.unwrap_or_default() == 0
+}
+
+/// How many lines say that the front has too many.
+fn lines(logged: &Logged) -> usize {
+    let line = "closed a connection from the front";
+    logged.text().matches(line).count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_of_the_front_gets_the_place_of_one_that_ends_after_it_came() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let office = Office::with(HttpLimits::default());
+    let mut open = answered(&office.front, 264).await;
+    let start = Instant::now();
+    // Whoever has got a place does not count among those that wait.
+    for _ in 0..3 {
+        let mut new = Vec::new();
+        for _ in 0..100 {
+            new.push(office.front.ask().await);
+        }
+        open.drain(..100);
+        for stream in &mut new {
+            assert!(is_answered(stream).await);
+        }
+        open.extend(new);
+    }
+    assert!(start.elapsed() < AT_ONCE, "{:?}", start.elapsed());
+    assert_eq!(logged.text(), "");
+}
+
 /// Whatever the front does, and however many of its clients have gone again.
 #[tokio::test(start_paused = true)]
 async fn the_front_leaves_room_for_the_health_check() {
     let (logged, _guard) = capture(tracing::Level::INFO);
-    let (place, front) = open();
-    let (own_place, own) = open_for(|own| WebUsers { front: 65_533, own });
-    let late = async || sleep(Duration::from_secs(20)).await;
-    let app = Router::new()
-        .route("/", get(late))
-        .route("/healthz", get(async || "here"));
-    let limits = HttpLimits::default();
-    let forever = std::future::pending();
-    tokio::spawn(serve(Both { front, own }, app, limits, forever));
-
-    let mut waiting = Vec::new();
+    let office = Office::with(HttpLimits::default());
+    let mut busy = Vec::new();
     for _ in 0..264 {
-        let mut stream = place.ask().await;
-        // The next request has begun already.
-        stream.write_all(b"G").await.unwrap();
-        waiting.push(stream);
+        busy.push(office.is_busy().await);
     }
     sleep(Duration::from_millis(1)).await;
     assert_eq!(logged.text(), "");
-    drop(waiting);
-    for _ in 0..264 {
-        let mut stream = UnixStream::connect(&place.path).await.unwrap();
-        let _ = stream.write_all(REQUEST.as_bytes()).await;
-        assert_eq!(stream.read(&mut [0]).await.unwrap_or_default(), 0);
-    }
-    let log = logged.text();
-    assert_eq!(log.lines().count(), 1, "{log}");
-    assert!(log.contains("closed a connection from the front"), "{log}");
+    drop(busy);
 
     let start = Instant::now();
-    let mut check = UnixStream::connect(&own_place.path).await.unwrap();
-    let request = REQUEST.replace("GET /", "GET /healthz");
-    check.write_all(request.as_bytes()).await.unwrap();
-    check.read_exact(&mut [0; 15]).await.unwrap();
-    assert!(start.elapsed() < Duration::from_secs(1));
+    let mut new = Vec::new();
+    for _ in 0..200 {
+        let mut stream = UnixStream::connect(&office.front.path).await.unwrap();
+        let _ = stream.write_all(REQUEST.as_bytes()).await;
+        new.push(stream);
+    }
+    for stream in &mut new[128..] {
+        assert!(is_closed(stream).await);
+    }
+    // While the others wait.
+    let own = answered(&office.own, 8).await;
+    assert!(start.elapsed() < AT_ONCE, "{:?}", start.elapsed());
+    for stream in &mut new[..128] {
+        assert!(is_closed(stream).await);
+        let took = start.elapsed();
+        assert!(took >= Duration::from_secs(1), "{took:?}");
+        assert!(took < Duration::from_secs(1) + AT_ONCE, "{took:?}");
+    }
+    assert_eq!(lines(&logged), 1, "{}", logged.text());
 
-    // The front gets its places back.
+    // All the places come back, also those for waiting.
+    drop(own);
     sleep(Duration::from_secs(20)).await;
-    place.ask().await.read_exact(&mut [0; 15]).await.unwrap();
+    let start = Instant::now();
+    let open = answered(&office.front, 264).await;
+    drop(answered(&office.own, 8).await);
+    let mut last = Vec::new();
+    for _ in 0..128 {
+        last.push(office.front.ask().await);
+    }
+    drop(open);
+    for stream in &mut last {
+        assert!(is_answered(stream).await);
+    }
+    assert!(start.elapsed() < AT_ONCE, "{:?}", start.elapsed());
+}
+
+/// It needs one of the front's places and one of them all, and does not wait a second for each.
+#[tokio::test(start_paused = true)]
+async fn a_connection_of_the_front_waits_a_second_in_all() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let office = Office::with(HttpLimits {
+        connections: 3,
+        for_front: 2,
+        ..HttpLimits::default()
+    });
+    let mut open = answered(&office.front, 2).await;
+
+    let start = Instant::now();
+    let mut waits = office.front.ask().await;
+    sleep(Duration::from_millis(1)).await;
+    let _own = answered(&office.own, 1).await;
+    sleep(Duration::from_millis(500)).await;
+    // The server keeps this place for the next one that comes.
+    open.pop();
+    assert!(is_closed(&mut waits).await);
+    let took = start.elapsed();
+    assert!(took >= Duration::from_secs(1), "{took:?}");
+    assert!(took < Duration::from_secs(1) + AT_ONCE, "{took:?}");
+    assert_eq!(lines(&logged), 1, "{}", logged.text());
+    answered(&office.front, 1).await;
+}
+
+/// The wait for a place is not taken from the time for the first line.
+#[tokio::test(start_paused = true)]
+async fn the_time_for_the_first_line_begins_with_the_place() {
+    let office = Office::with(HttpLimits {
+        for_front: 1,
+        ..HttpLimits::default()
+    });
+    let first = answered(&office.front, 1).await;
+    let mut next = UnixStream::connect(&office.front.path).await.unwrap();
+    sleep(Duration::from_millis(900)).await;
+    drop(first);
+    sleep(Duration::from_millis(900)).await;
+    next.write_all(REQUEST.as_bytes()).await.unwrap();
+    assert!(is_answered(&mut next).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn whoever_waits_for_a_place_does_not_hold_up_the_end() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let office = Office::with(HttpLimits {
+        for_front: 1,
+        ..HttpLimits::default()
+    });
+    let _busy = office.is_busy().await;
+    let start = Instant::now();
+    let mut waiting = Vec::new();
+    for _ in 0..3 {
+        waiting.push(office.front.ask().await);
+    }
+    sleep(Duration::from_millis(1)).await;
+    office.stop.send(()).unwrap();
+    for stream in &mut waiting {
+        assert!(is_closed(stream).await);
+    }
+    assert!(start.elapsed() < AT_ONCE, "{:?}", start.elapsed());
+    // Only the request in progress is waited for.
+    office.serves.await.unwrap();
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(20) + AT_ONCE, "{took:?}");
+    assert_eq!(logged.text(), "");
 }
 
 /// Nobody else has any business here, so whoever looks after the machine should know.

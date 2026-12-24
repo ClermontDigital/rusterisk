@@ -403,6 +403,53 @@ jobs:
       - run: node test/built.ts
       - run: npm audit
 
+  # What no test without a browser can see, see web/browser/pages.mjs.
+  browser:
+    name: Pages in a real browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      COMPOSE_FILE: ../../compose.yaml:compose.yaml
+      COMPOSE_PROFILES: server
+      # An empty one. The containers have a way to the internet, so no line may be in it.
+      RUSTERISK_SITE_FILE: /dev/null
+    defaults:
+      run:
+        working-directory: web/browser
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # They come with GitHub's machine, so one of them can be why this job fails all at once.
+      - name: Which Chrome, Node and Docker this is
+        run: |
+          google-chrome --version
+          node --version
+          docker --version
+          docker compose version
+      # Docker Hub sometimes refuses one of GitHub's machines for a moment.
+      - run: |
+          docker compose build || {
+            sleep 60
+            docker compose build
+          }
+      - run: npm ci --ignore-scripts
+      - run: npm audit
+      - name: The engine and the server start
+        run: |
+          docker compose up --detach
+          curl --silent --show-error --fail --retry 20 --retry-delay 1 --retry-connrefused \
+            http://localhost:8080/healthz
+      - run: npm test
+      - name: What the server and the engine said
+        if: failure()
+        run: docker compose logs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: Pictures of the pages
+          path: web/browser/pictures
+
   scripts:
     name: Shell scripts
     runs-on: ubuntu-24.04

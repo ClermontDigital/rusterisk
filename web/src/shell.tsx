@@ -3,7 +3,6 @@
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, type SessionState } from "./api.ts";
-import type { Farewell } from "./app.tsx";
 import { notices } from "./notices.ts";
 import { AccountPage } from "./pages/account.tsx";
 import { ActivityPage } from "./pages/activity.tsx";
@@ -14,17 +13,25 @@ import type { Route } from "./route.ts";
 import { SessionEnd } from "./session-end.tsx";
 import { type Site, SiteContext } from "./site.ts";
 import { useStatus } from "./status.ts";
+import { EmergencyWarning } from "./ui/emergency.tsx";
 import { FormError } from "./ui/form.tsx";
 import { useAction } from "./ui/hooks.ts";
 import { DoneIcon } from "./ui/icons.tsx";
 import { Link, usePath } from "./ui/navigation.tsx";
-import { EmergencyWarning, Notices } from "./ui/notices.tsx";
+import { Notices } from "./ui/notices.tsx";
+import type { Farewell } from "./visitor.tsx";
 
 interface Props {
   route: Route;
   session: Extract<SessionState, { state: "signed_in" }>;
   onAsk: () => Promise<SessionState | null>;
   onLeave: (why: Farewell) => void;
+}
+
+interface Message {
+  text: string;
+  page: string;
+  isInUse: boolean;
 }
 
 const PAGES = [
@@ -35,12 +42,12 @@ const PAGES = [
 
 export function Shell({ route, session, onAsk, onLeave }: Props) {
   const { status, answers, removals, paired, refresh, watchRemoval } = useStatus();
-  const [message, setMessage] = useState<{ text: string; page: string } | null>(null);
+  const [message, setMessage] = useState<Message | null>(null);
   const page = route.page === "extension" ? route.number : route.page;
   const account = session.account.name;
 
-  const say = useCallback((text: string) => {
-    setMessage({ text, page: location.pathname });
+  const say = useCallback((text: string, isInUse = false) => {
+    setMessage({ text, page: location.pathname, isInUse });
   }, []);
   const path = usePath();
   useEffect(() => {
@@ -53,8 +60,10 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
   useEffect(() => {
     const before = shownBefore.current.split(" ");
     shownBefore.current = shown;
-    // What is wrong now can be the opposite of what was done.
-    if (shown !== "" && shown.split(" ").some((id) => !before.includes(id))) setMessage(null);
+    if (shown === "" || shown.split(" ").every((id) => before.includes(id))) return;
+    // What is wrong now can be the opposite of that. Any other message points to the notices, or
+    // has nothing to do with them.
+    setMessage((message) => (message?.isInUse ? null : message));
   }, [shown]);
   const main = useRef<HTMLElement>(null);
   const skip = (event: MouseEvent) => {
@@ -79,10 +88,11 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
     }),
     [account, current, refresh, say, watchRemoval, onLeave],
   );
-  const signOut = useAction(async () => {
+  const leave = async () => {
     await api.signOut();
     onLeave("signed-out");
-  });
+  };
+  const signOut = useAction(leave);
 
   return (
     <SiteContext value={site}>
@@ -134,7 +144,7 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
           <footer className="hint">Call engine {status.engine_status.version}</footer>
         )}
       </main>
-      <SessionEnd expiresAt={session.expires_at} onAsk={onAsk} onSignOut={signOut.submit} />
+      <SessionEnd expiresAt={session.expires_at} onAsk={onAsk} onSignOut={leave} />
     </SiteContext>
   );
 }
