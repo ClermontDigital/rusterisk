@@ -102,7 +102,7 @@ export function VoicemailOf({ extension, loaded }: Props) {
     <>
       <h2>Voicemail</h2>
       <LoadState loaded={loaded} />
-      {site.status?.voicemail.state === "off" && (
+      {site.status?.voicemail?.state === "off" && (
         <p className="once">
           <WarningIcon />
           <span>

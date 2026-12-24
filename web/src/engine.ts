@@ -13,7 +13,7 @@ const TURNED_DOWN = "The call engine refused the changes, because of ";
 /** Whether every change that was made is in effect. */
 export function usesAllChanges(status: Status): boolean {
   const { engine, engine_trouble: trouble, pending_changes: waits, pending } = status;
-  const hasAll = !waits || pending?.state === "not_saved";
+  const hasAll = waits === false || pending?.state === "not_saved";
   return engine === "connected" && trouble === null && hasAll;
 }
 
@@ -64,11 +64,14 @@ export function smallProblem({ rule }: Problem): string | null {
   return known?.[1] ?? null;
 }
 
-/** Whether the engine lets this phone sign in, so that it can call and be called. */
+/**
+ * Whether the engine lets this phone sign in, so that it can call and be called. Never so when this
+ * page cannot read the status.
+ */
 export function takesPhone(status: Status, number: string, username: string): boolean {
   const rows = [`extension ${number}`, `device ${username}`];
   const isLeftOut = (one: Problem) => rows.includes(one.row) && smallProblem(one) === null;
-  return usesAllChanges(status) && !status.problems.some(isLeftOut);
+  return isUnderstood(status) && usesAllChanges(status) && !status.problems.some(isLeftOut);
 }
 
 const isTime = (at: string) => !Number.isNaN(Date.parse(at));
@@ -106,6 +109,7 @@ export function isUnderstood(status: Status): boolean {
     [status.push?.apns, status.push?.fcm, status.mail].every((state) => SERVICE.includes(state)) &&
     ["ready", "full", "unreadable", "off"].includes(status.voicemail?.state) &&
     Array.isArray(status.ignored_settings) &&
-    Array.isArray(status.problems)
+    Array.isArray(status.problems) &&
+    status.problems.every((one) => typeof one?.row === "string" && typeof one.rule === "string")
   );
 }

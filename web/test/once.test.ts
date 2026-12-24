@@ -111,6 +111,7 @@ test("a new desk phone is ready only when the call engine takes it", async () =>
   const NOT_YET = "This phone cannot sign in yet";
   const UNKNOWN = "This page does not know yet whether the phone can sign in.";
   const never = () => new Promise(() => {});
+  const without = (field: string) => () => ({ ...FINE, [field]: undefined });
   const cases: [string, boolean, () => unknown, string][] = [
     ["all is well", true, () => FINE, READY],
     ["only its name is not right", true, () => ({ ...FINE, problems: [shown] }), READY],
@@ -128,14 +129,26 @@ test("a new desk phone is ready only when the call engine takes it", async () =>
     ["the engine is gone, maybe for a moment", true, () => gone, UNKNOWN],
     ["nobody knows", true, never, UNKNOWN],
     ["the server does not answer", true, () => NO_ANSWER, UNKNOWN],
+    // The server may have been updated since the page was opened.
+    ["it does not say whether changes wait", true, without("pending_changes"), UNKNOWN],
+    ["it does not say what was left out", true, without("problems"), UNKNOWN],
+    ["it does not say why", true, () => ({ ...FINE, problems: [{ row: left.row }] }), UNKNOWN],
+    ["it says something new", true, () => ({ ...FINE, engine: "new" }), UNKNOWN],
+    ["it says nothing that is known here", true, () => ({}), UNKNOWN],
+    ["it says nothing at all", true, () => null, UNKNOWN],
   ];
   for (const [when, applied, status, says] of cases) {
     const added = { device: NEW_PHONE.device, applied };
     let isAdded = false;
+    let looks = 0;
     const page = open(
       "/extensions/101",
       server({
-        "GET status": () => (isAdded ? status() : FINE),
+        "GET status": () => {
+          if (!isAdded) return FINE;
+          looks += 1;
+          return status();
+        },
         "POST extensions/101/devices": () => {
           isAdded = true;
           return added;
@@ -145,10 +158,13 @@ test("a new desk phone is ready only when the call engine takes it", async () =>
     await page.click("Add a desk phone");
     await page.sees("the only password");
     const said = () => words(page.dialog());
-    await until(when, () => said().includes(says));
+    // The page has asked, and so has the dialog.
+    await until(when, () => looks > 1 && said().includes(says));
     for (const other of [READY, NOT_YET, UNKNOWN].filter((text) => text !== says)) {
       assert.ok(!said().includes(other), `${when}: ${other}`);
     }
+    assert.ok(page.says("the only password"), when);
+    assert.ok(!page.says("This page has a fault"), when);
   }
 });
 
