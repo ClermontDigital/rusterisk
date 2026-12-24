@@ -278,6 +278,40 @@ jobs:
           persist-credentials: false
       - run: shellcheck -x tests/run.sh tests/try.sh .github/encrypt.sh
 
+  # The scripts that replace a container on a machine that is in use. See deploy/README.md.
+  host:
+    name: Scripts for the host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck deploy/update-server deploy/back-server deploy/replace deploy/try.sh
+      # They were written with bash 3.2, and a machine that runs them has bash 5.
+      - run: '[ "${BASH_VERSINFO[0]}" -ge 5 ]'
+      # A number that falls means that somebody has taken a check out, so it fails too.
+      - name: Every way through them, with stand-ins for docker
+        run: |
+          deploy/try.sh > "$RUNNER_TEMP/checks" || { cat "$RUNNER_TEMP/checks"; exit 1; }
+          tail -n 1 "$RUNNER_TEMP/checks"
+          right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, bash 5\..*/\1/p' "$RUNNER_TEMP/checks")
+          if [ "${right:-0}" -lt 502 ]; then
+            echo "::error::There were 502 checks, and all of them were right"
+            exit 1
+          fi
+      - name: Each rule is taken out once, and a check notices
+        if: ${{ !cancelled() }}
+        run: |
+          deploy/try.sh breaks > "$RUNNER_TEMP/breaks" || { cat "$RUNNER_TEMP/breaks"; exit 1; }
+          cat "$RUNNER_TEMP/breaks"
+          breaks=$(sed -n '$s/^\([0-9]*\) breaks, bash 5\..*/\1/p' "$RUNNER_TEMP/breaks")
+          noticed=$(grep -c '^noticed ' "$RUNNER_TEMP/breaks")
+          if [ "${breaks:-0}" -lt 71 ] || [ "$noticed" != "$breaks" ]; then
+            echo "::error::There were 71 breaks, and each of them was noticed"
+            exit 1
+          fi
+
   calls:
     name: Calls between softphones
     runs-on: ubuntu-24.04
