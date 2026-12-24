@@ -30,7 +30,7 @@ Rusterisk is not ready for production. An office also needs these:
 
 - Rebuild the images on a schedule, and watch for security advisories of nginx and the base images.
 - Sign the list of image digests of each release, and check it before an update.
-- Put a file with the licences of all crates into the images before they are published. Generate it from `Cargo.lock` in the build. Several licences ask for their text to go with the program.
+- Put a file with the licences of everything in the images into them before the first release. Generate the part for the crates from `Cargo.lock` in the build. Several licences ask for their text to go with the program, and CDLA-Permissive-2.0 asks for its text to go with Mozilla's list of certificates.
 
 ## Waking mobile phones
 
@@ -50,6 +50,7 @@ Rusterisk is not ready for production. An office also needs these:
 ## Server
 
 - Build the commands that `rusterisk` needs: `snapshot`, `check-database` and `check`, and watch the end of the certificate. [ARCHITECTURE.md](ARCHITECTURE.md) says what each must do.
+- Save attempts to call emergency services in the audit record again. Since the server uses the call engine, only the log of the engine has them, until the server saves the engine's journal.
 - Never edit a migration once a site has run it. Add a new one.
 - Start with a database in which a single row belongs to nothing any more, such as a recovery code without its account. Today the server stops and says to restore a backup, and `reset-account` stops as well. Calls go on meanwhile.
 - Let the API list and delete an extension whose stored number is not valid.
