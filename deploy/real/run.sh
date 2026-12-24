@@ -1145,11 +1145,26 @@ if [ "$part" = docker ]; then
   echo "Docker: for a container whose health check says unhealthy, it ends with $1 after $(tenths "$2") s. Compose says then: $(said turns)"
   want 'and it fails for a check that says unhealthy' "$1 $([ "$2" -lt 150 ] && echo early)" '1 early'
 
-  set -- $(waited never 5)
-  echo "Docker: for a container whose health check says neither healthy nor unhealthy, it ends with $1 after $(tenths "$2") s when it is given 5 s. Compose says then: $(said never)"
-  want 'and it gives up when its time is over' "$1 $([ "$2" -ge 50 ] && [ "$2" -lt 150 ] && echo 'in time')" \
-    '1 in time'
-  probe rm -sf never > /dev/null 2>&1
+  # Six times, because Compose does not end with the same number each time.
+  ends='' in_time=0 longest=0 states='' with_0='' with_1=''
+  for _ in 1 2 3 4 5 6; do
+    set -- $(waited never 2)
+    ends="$ends$1 "
+    states="$states$(how '{{.State.Health.Status}}' never) "
+    case $1 in
+      0) with_0=$(said never) ;;
+      1) with_1=$(said never) ;;
+    esac
+    if [ "$1" -le 1 ] && [ "$2" -ge 20 ] && [ "$2" -lt 120 ]; then in_time=$((in_time + 1)); fi
+    if [ "$2" -gt "$longest" ]; then longest=$2; fi
+    probe rm -sf never > /dev/null 2>&1
+  done
+  echo "Docker: for a container whose health check says neither healthy nor unhealthy, and that is given 2 s, six times, it ends with: ${ends% }, at the latest after $(tenths "$longest") s. Docker itself says of that container then: $(echo "$states" | tr ' ' '\n' | sort -u | xargs)"
+  echo "Docker: when it ends with 0, Compose says: ${with_0:-(not seen in this run)}"
+  echo "Docker: when it ends with 1, Compose says: ${with_1:-(not seen in this run)}"
+  want 'and it gives up each time when its time is over, with 0 or with 1' "$in_time" 6
+  want 'and Docker does not call that container healthy then' "$states" \
+    'starting starting starting starting starting starting '
 
   section 'A health check that turns to unhealthy'
   tell phones health well
