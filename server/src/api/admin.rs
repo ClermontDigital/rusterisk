@@ -114,6 +114,7 @@ struct VoicemailView {
 struct PendingView {
     since: String,
     reason: String,
+    state: &'static str,
 }
 
 impl From<&EngineStatus> for EngineView {
@@ -166,6 +167,11 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
     let pending = state.engine.pending().map(|pending| PendingView {
         since: rfc3339(pending.since),
         reason: pending.reason.into_owned(),
+        state: if pending.is_in_use {
+            "not_saved"
+        } else {
+            "not_applied"
+        },
     });
     let status = state.engine.status();
     let set_aside = state.engine.set_aside().map(|aside| SetAsideView {

@@ -1,10 +1,13 @@
-use std::fs;
+use std::{fs, time::Duration};
 
 use ::types::DeviceId;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 
-use crate::support::{TestServer, exchange, make_pipe, mode, until};
+use crate::{
+    fake_engine::Fault,
+    support::{TestServer, exchange, make_pipe, mode, until},
+};
 
 #[tokio::test]
 async fn healthz_answers_ok_without_a_call_engine() {
@@ -144,6 +147,36 @@ async fn lost_data_takes_no_phones_away() {
         test.start_again().await;
         test.until_status("connected", false).await;
     }
+}
+
+/// A page has to tell a phone that may still ring from one that may ring after a restart.
+#[tokio::test]
+async fn the_status_says_what_a_change_still_needs() {
+    let test = TestServer::with(|config| {
+        config.timing.engine.ask_every = Duration::from_millis(20);
+    })
+    .await;
+    let until_pending = async |state: Value| {
+        until(async || {
+            let status = test.admin("GET", "/api/v1/status", Value::Null).await;
+            status.json()["pending"]["state"] == state
+        })
+        .await;
+    };
+    test.create("101").await;
+    until_pending(Value::Null).await;
+    test.engine.goes_wrong(Fault::CannotSave);
+    assert_eq!(test.create("102").await["applied"], true);
+    until_pending(json!("not_saved")).await;
+    test.engine.stop();
+    test.until_status("unreachable", true).await;
+    assert_eq!(test.create("103").await["applied"], false);
+    until_pending(json!("not_applied")).await;
+    test.engine.start_again();
+    until_pending(json!("not_saved")).await;
+    // It tries again by itself, and then the engine says so.
+    test.engine.goes_wrong(Fault::None);
+    until_pending(Value::Null).await;
 }
 
 /// Somebody has put a copy from before a phone was stolen back, and the engine has its own disk.
