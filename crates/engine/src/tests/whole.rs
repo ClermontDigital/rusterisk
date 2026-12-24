@@ -97,7 +97,7 @@ impl Office {
                 link: engine.link,
                 used: engine.used,
             };
-            let threads = engine.start(runtime, Duration::from_millis(100))?;
+            let threads = engine.start(runtime, GOODBYE)?;
             new_runtime()?.block_on(threads.watch(asked, PATIENCE))
         });
         Self {
@@ -329,4 +329,73 @@ fn a_leg_that_only_one_side_knows_does_not_stay() {
     no_end.close();
     third.expect("SIP/2.0 500");
     no_sound.close();
+}
+
+/// An exchange that fails as a whole, and not only in one call.
+struct Fails {
+    exchange: Exchange,
+    now: Arc<AtomicBool>,
+}
+
+impl Rules for Fails {
+    fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>) {
+        self.exchange.handle(now, input, out);
+    }
+
+    fn next_due(&self) -> Option<Duration> {
+        assert!(!self.now.load(Ordering::SeqCst), "on purpose");
+        self.exchange.next_due()
+    }
+
+    fn legs(&self, lane: Lane) -> usize {
+        self.exchange.legs(lane)
+    }
+}
+
+/// The exchange cannot tell them any more.
+#[test]
+fn phones_hear_that_their_call_is_over_when_the_exchange_has_failed() {
+    let fails = Arc::new(AtomicBool::new(false));
+    let now = Arc::clone(&fails);
+    let numbers = ["101", "102"];
+    let office = Office::open_with(Some(site(1, &numbers)), |exchange| Fails { exchange, now });
+    // Its phones can sign in when the server can connect.
+    office.server();
+    let [mut first, mut second] = numbers.map(|number| {
+        let mut phone = Phone::new(number, office.phones);
+        phone.sign_in();
+        phone
+    });
+    connect(&mut first, &mut second);
+    // The exchange may not know of a younger one yet.
+    thread::sleep(Duration::from_secs(6));
+    fails.store(true, Ordering::SeqCst);
+    for phone in [&first, &second] {
+        let bye = phone.expect("BYE ");
+        // Nobody has answered it, so it comes once more.
+        let again = phone.expect("BYE ");
+        assert_eq!(bye.header("via"), again.header("via"));
+    }
+    let error = office.engine.join().unwrap().unwrap_err().to_string();
+    assert_eq!(error, "the exchange thread failed: it panicked");
+}
+
+/// Then there is no time for a second goodbye, because the engine has to be back soon.
+#[test]
+fn phones_hear_that_their_call_is_over_when_the_exchange_hangs() {
+    let numbers = ["101", "102", "103"];
+    let office = Office::open(Some(site(1, &numbers)));
+    office.server();
+    let [mut first, mut second, mut third] = numbers.map(|number| {
+        let mut phone = Phone::new(number, office.phones);
+        phone.sign_in();
+        phone.waits(2 * LONG);
+        phone
+    });
+    connect(&mut first, &mut second);
+    third.call(STALL);
+    first.is_hung_up();
+    second.is_hung_up();
+    let error = office.engine.join().unwrap().unwrap_err().to_string();
+    assert!(error.contains("the exchange thread did not move on"), "{error}");
 }
