@@ -54,6 +54,8 @@ const BEN: Phone = Phone {
         "10.11.12.8:5062",
     ],
 };
+/// Where a phone can say that it is. Nobody is at the last one, so nothing may ever go there.
+const CONTACTS: [&str; 3] = [BEN.at, ANNA.at, "192.168.1.99"];
 /// Someone in the office who never signs in.
 const STRANGER: &str = "192.168.1.13:5060";
 /// Of the password that both phones have.
@@ -378,7 +380,10 @@ impl World {
             }
             1 => {
                 let method = *input.choose(&["INVITE", "ACK", "BYE", "CANCEL", "INFO"])?;
-                (self.path, self.goes_on(method))
+                let phone = *input.choose(&[ANNA, BEN])?;
+                let via = *input.choose(&phone.vias)?;
+                let contact = *input.choose(&CONTACTS)?;
+                (self.path, self.goes_on(method, via, contact))
             }
             _ => {
                 let status = *input.choose(&[
@@ -390,7 +395,8 @@ impl World {
                     "486 Busy Here",
                     "491 Request Pending",
                 ])?;
-                (self.path, self.replies(status))
+                let contact = *input.choose(&CONTACTS)?;
+                (self.path, self.replies(status, contact))
             }
         };
         let body = match input.int_in_range(0..=4u8)? {
@@ -440,7 +446,7 @@ impl World {
     }
 
     /// A request in the call that the last packet belongs to.
-    fn goes_on(&self, method: &str) -> String {
+    fn goes_on(&self, method: &str, via: &str, contact: &str) -> String {
         // In a request of ours, the phone is the one that it was sent to.
         let (phone, office) = match self.is_reply {
             true => ("From", "To"),
@@ -455,7 +461,7 @@ impl World {
             }
             _ => {
                 let n = self.n;
-                let via = format!("SIP/2.0/UDP phone;rport;branch=z9hG4bK{n}");
+                let via = format!("SIP/2.0/UDP {via};branch=z9hG4bK{n}");
                 (via, n.to_string())
             }
         };
@@ -466,7 +472,7 @@ impl World {
              To: {}\r\n\
              Call-ID: {}\r\n\
              CSeq: {number} {method}\r\n\
-             Contact: <sip:phone@192.168.1.12>\r\n",
+             Contact: <sip:phone@{contact}>\r\n",
             self.header(phone),
             self.header(office),
             self.header("Call-ID"),
@@ -474,7 +480,7 @@ impl World {
     }
 
     /// To the last request that a phone got. If `To` has a tag already, that is the one that counts.
-    fn replies(&self, status: &str) -> String {
+    fn replies(&self, status: &str, contact: &str) -> String {
         format!(
             "SIP/2.0 {status}\r\n\
              Via: {}\r\n\
@@ -482,7 +488,7 @@ impl World {
              To: {};tag=phone\r\n\
              Call-ID: {}\r\n\
              CSeq: {}\r\n\
-             Contact: <sip:phone@192.168.1.12>\r\n",
+             Contact: <sip:phone@{contact}>\r\n",
             self.header("Via"),
             self.header("From"),
             self.header("To"),

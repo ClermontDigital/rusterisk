@@ -192,18 +192,21 @@ fn a_phone_that_stops_replying_does_not_stay_longer_than_it_was_told() {
 /// If one that always came back in time does not, then it is gone, whoever replies at its address.
 #[test]
 fn a_phone_that_keeps_to_our_time_is_held_to_it() {
-    let mut world = World::new();
-    let mut ben = Phone::ben();
-    let contact = ben.register(&mut world);
-    for _ in 0..3 {
-        world.wait(150.0);
-        ben.nonce.clear();
-        assert_eq!(ben.register(&mut world), contact);
+    // Some renew half way, and others when the time is over.
+    for after in [150.0, 301.0] {
+        let mut world = World::new();
+        let mut ben = Phone::ben();
+        let contact = ben.register(&mut world);
+        for _ in 0..3 {
+            world.wait(after);
+            ben.nonce.clear();
+            assert_eq!(ben.register(&mut world), contact);
+        }
+        world.wait(331.9);
+        world.no_event();
+        world.wait(0.1);
+        assert_eq!(world.event(), unregistered(BEN), "{after}");
     }
-    world.wait(331.9);
-    world.no_event();
-    world.wait(0.1);
-    assert_eq!(world.event(), unregistered(BEN));
 }
 
 #[test]
@@ -1042,5 +1045,8 @@ fn a_page_is_not_kept_for_a_restart() {
     let [ben] = &world.phones()[..] else {
         panic!("{:?}", world.phones());
     };
-    assert_eq!((&ben.device, &ben.model, ben.replies), (&device, &None, None));
+    assert_eq!(
+        (&ben.device, &ben.model, ben.replies),
+        (&device, &None, None)
+    );
 }
