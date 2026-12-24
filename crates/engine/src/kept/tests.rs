@@ -625,11 +625,14 @@ fn a_site_that_was_read_too_late_is_used_if_there_is_no_other() {
         assert_eq!(told(start_on("this", &files).1), whole(expected));
     }
 
-    // The server was faster.
+    // The server was faster, and what it has sent stays in use whatever comes after it.
     let (files, mut kept) = begin();
     kept.announce(numbered(3));
     kept.uses(at(101), numbered(3));
     assert!(!kept.can_try() && kept.try_again(at(102)).is_none());
+    kept.announce(numbered(4));
+    kept.take_back(at(103));
+    assert!(!kept.can_try());
     assert_eq!(found(&files), whole(3));
 
     // There was none.
@@ -1028,6 +1031,14 @@ fn without_phones_it_tries_the_last_sites_again() {
 }
 
 #[test]
+fn a_site_that_cannot_be_read_again_does_not_hide_the_one_before() {
+    let files = without_phones();
+    break_file(&files, &Place::Current.aside());
+    let (mut kept, _) = start(&files);
+    assert_eq!(told(next_try(&mut kept, 600)), whole(1));
+}
+
+#[test]
 fn the_older_site_that_works_again_stays_in_use() {
     let files = without_phones();
     let (mut kept, _) = start_on("later", &files);
@@ -1076,6 +1087,50 @@ fn a_site_of_long_ago_is_not_tried_again() {
     assert_eq!(told(site), only_small(3));
     kept.due(at(DAY));
     assert!(!kept.can_try());
+
+    // The engine fails with the one after it, and the old one is still there.
+    let files = without_phones();
+    let (mut kept, _) = start(&files);
+    kept.uses(at(5), numbered(3));
+    kept.due(at(65));
+    fail_until(&files, |_, site| site.unwrap().revision == 0);
+    assert_eq!(left(&files), 2);
+    let (mut kept, _) = start(&files);
+    assert_eq!(told(next_try(&mut kept, 600)), whole(3));
+    let machine = kept.record.machine.clone().unwrap();
+    assert_eq!(told(start_on(&machine, &files).1), only_small(3));
+}
+
+/// Otherwise the server would send it again, and the engine would fail with it as often as before.
+#[test]
+fn no_site_is_put_aside_without_a_note() {
+    let begin = || {
+        let files = two_sites();
+        for _ in 0..4 {
+            assert_eq!(told(start_on("this", &files).1), whole(2));
+        }
+        files
+    };
+    let files = begin();
+    let before = files.steps();
+    assert_eq!(told(start_on("this", &files).1), whole(1));
+    let steps = files.steps() - before;
+    let mut had = [0; 2];
+    for step in 0..=steps {
+        let files = begin();
+        files.fail(step..usize::MAX);
+        start_on("this", &files);
+        for seed in 0..5 {
+            // This is as far as it has come when the power fails.
+            let files = files.power_cut(&mut Repeatable::new(seed));
+            let (kept, site) = start(&files);
+            let found = (told(site), kept.failed_with());
+            let is_put_aside = found == (whole(1), Some(2));
+            assert!(is_put_aside || found == (whole(2), None), "{step}: {found:?}");
+            had[usize::from(is_put_aside)] += 1;
+        }
+    }
+    assert!(had[0] > 0 && had[1] > 0, "{had:?}");
 }
 
 /// Any site from the third one on, in any order: some of them work, with some the engine fails at
@@ -1149,11 +1204,14 @@ fn whatever_the_server_sends_the_engine_goes_on() {
 /// Without a site, no phone can sign in. When it works again, they are still where they were.
 #[test]
 fn an_engine_without_phones_does_not_forget_where_they_are() {
-    let files = without_phones();
     let known = |files: &MadeUp| start(&copy(files)).0.read_phones(now(5).wall).len();
-    let mut before = Phones::default();
-    before.set(now(5), phones(2), false);
-    before.save(&files).unwrap();
+    let with_two = |files: MadeUp| {
+        let mut before = Phones::default();
+        before.set(now(5), phones(2), false);
+        before.save(&files).unwrap();
+        files
+    };
+    let files = with_two(without_phones());
     let (mut kept, _) = start(&files);
     kept.set_phones(now(5), phones(0));
     kept.end(at(6));
@@ -1163,6 +1221,13 @@ fn an_engine_without_phones_does_not_forget_where_they_are() {
     kept.uses(at(10), numbered(3));
     kept.set_phones(now(15), phones(0));
     assert_eq!(known(&files), 0);
+
+    // The disk was so slow that the engine has begun without its site.
+    let files = with_two(two_sites());
+    let (mut kept, _) = start(&files);
+    kept.came_too_late(at(10));
+    kept.set_phones(now(15), phones(0));
+    assert_eq!(known(&files), 2);
 }
 
 #[test]

@@ -225,11 +225,8 @@ impl<F: Files> Shelf<F> {
         if let Err(error) = files::replace_json(&files, NAMES, &saved) {
             error!(%error, "the engine cannot write its journal to the disk. It tries again");
             again = Some(TRY_AGAIN);
+            // So the first entry gets a new name, and that one waits for the disk.
             saved.reserved = last.clone();
-            if is_new {
-                // No disk knows it.
-                saved.names.clear();
-            }
         }
         let past = Past {
             names: saved.names,

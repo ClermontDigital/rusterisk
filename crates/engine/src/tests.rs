@@ -11,13 +11,15 @@ use std::{
 use calls::{Input, Output};
 use sip::Path;
 use types::{
-    Caller, Cause, Dialled, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent,
-    SoundOrder,
+    Caller, Cause, Dialled, Gone, Lane, LegId, Now, Repeatable, SignalEvent, SignalOrder,
+    SoundEvent, SoundOrder,
 };
 
 use super::*;
 use crate::{
     exchange::STALL,
+    files::made_up::MadeUp,
+    kept::Kept,
     test_support::{self, HERE, LONG, free_ports, hear, leg, own_user, phone, record},
 };
 
@@ -350,16 +352,73 @@ fn a_lack_of_memory_ends_the_engine_as_soon_as_no_call_is_up() {
     assert_eq!(error, expected);
 }
 
-/// Nobody knows what it did in the meantime, so the engine has to start again.
-#[test]
-fn a_thread_that_moves_on_too_late_is_no_good_end() {
-    let (stop, stopped) = oneshot::channel();
-    let meter = Meter {
+fn meter() -> Meter {
+    Meter {
         memory: Memory::default(),
         crowd: Crowd::default(),
         clock: Clock::start(),
         used: || None,
+    }
+}
+
+/// Nobody is to blame for that, also if the engine has not begun yet, or does not come to its end.
+#[test]
+fn the_next_start_knows_that_somebody_has_asked_it_to_stop() {
+    let runtime = new_runtime().unwrap();
+    let begin = || {
+        let (files, mut threads) = (MadeUp::default(), Threads::default());
+        let (disk, opening, at_start) = disk::begin(LONG);
+        let on_it = files.clone();
+        let run = move || {
+            let opened = opening.run(|| Ok(on_it));
+            opened.map_err(|InUse| io::Error::other("in use"))
+        };
+        threads.start_unwatched("disk", run).unwrap();
+        let found = runtime.block_on(at_start.read(Clock::start(), true));
+        assert!(found.is_some());
+        (files, threads, disk)
     };
+    let has_failed = |files: &MadeUp| {
+        let files = files.power_cut(&mut Repeatable::new(1));
+        !Kept::open_somewhere(files).failed_at().is_empty()
+    };
+    let (files, threads, disk) = begin();
+    assert!(has_failed(&files));
+    runtime.block_on(threads.give_up(disk));
+    assert!(!has_failed(&files));
+
+    let (files, mut threads, disk) = begin();
+    let hangs = |_: &Pulse| -> io::Result<()> {
+        loop {
+            thread::park();
+        }
+    };
+    threads.start("hangs", hangs).unwrap();
+    let (ask, asked) = mpsc::channel(1);
+    ask.try_send(()).unwrap();
+    let work = Work {
+        threads,
+        stop: oneshot::channel().0,
+        meter: meter(),
+        disk,
+    };
+    let patience = Patience {
+        look_every: LONG,
+        longest_end: Duration::from_millis(100),
+    };
+    let end = runtime.block_on(work.watch(asked, patience));
+    assert!(matches!(end, Err(EngineError::Hangs)), "{end:?}");
+    let start = Instant::now();
+    while has_failed(&files) {
+        assert!(start.elapsed() < LONG, "nobody has written it down");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Nobody knows what it did in the meantime, so the engine has to start again.
+#[test]
+fn a_thread_that_moves_on_too_late_is_no_good_end() {
+    let (stop, stopped) = oneshot::channel();
     let mut threads = Threads::default();
     let (disk, ..) = disk::begin(LONG);
     let work = move |_: &Pulse| {
@@ -371,7 +430,7 @@ fn a_thread_that_moves_on_too_late_is_no_good_end() {
     let work = Work {
         threads,
         stop,
-        meter,
+        meter: meter(),
         disk,
     };
     let patience = Patience {

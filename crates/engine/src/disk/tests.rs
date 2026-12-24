@@ -1,10 +1,12 @@
 use std::{thread, time::Instant};
 
+use link::{Entry, Store};
 use tokio::runtime::Runtime;
 
 use super::*;
 use crate::{
     files::made_up::MadeUp,
+    journal::{Each, Journal},
     test_support::{LONG, site},
 };
 
@@ -48,6 +50,19 @@ impl Bench {
         drop(self.disk);
         self.thread.join().unwrap();
         self.files
+    }
+}
+
+fn journal(past: Option<Past>, disk: &Disk) -> Journal {
+    let random = Box::new(SystemRandom::new().unwrap());
+    Journal::new(Book::new(past, random, Timestamp::UNIX_EPOCH), disk.clone())
+}
+
+fn wait_until(is_so: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_so() {
+        assert!(start.elapsed() < LONG, "it never comes to that");
+        thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -150,6 +165,78 @@ fn a_start_waits_only_for_a_while() {
     assert_eq!(found(&files), Some(1));
 }
 
+/// The engine has begun another one, and the next start still has to find this one.
+#[test]
+fn a_journal_that_was_read_too_late_stays_as_it_is() {
+    let runtime = crate::new_runtime().unwrap();
+    let files = with_reserve();
+    let ids = [true, false, true].map(|has_time| {
+        let hangs = (!has_time).then(|| files.hang());
+        let soon = Duration::from_millis(50);
+        let (disk, opening, at_start) = begin(if has_time { LONG } else { soon });
+        let on_it = files.clone();
+        let thread = thread::spawn(|| opening.run(|| Ok(on_it)));
+        let found = runtime.block_on(at_start.read(Clock::start(), true));
+        assert_eq!(found.is_some(), has_time);
+        let journal = journal(found.and_then(|found| found.journal), &disk);
+        drop(hangs);
+        let id = journal.id();
+        drop((journal, disk));
+        thread.join().unwrap().unwrap();
+        id
+    });
+    assert_eq!(ids[0], ids[2]);
+    assert_ne!(ids[0], ids[1]);
+}
+
+/// The disk took so long that nobody waits for the answer any more.
+#[test]
+fn a_site_that_nobody_took_gets_another_try() {
+    let files = with_reserve();
+    Kept::open_somewhere(files.clone()).uses(Duration::ZERO, numbered(1));
+    let mut kept = Kept::open_somewhere(files.clone());
+    assert!(kept.choose().is_some());
+    kept.came_too_late(Duration::ZERO);
+    let (disk, thread) = disk(kept, Clock::start());
+    let thread = thread::spawn(|| thread.run());
+    assert!(disk.report().can_try);
+    let (say, answer) = oneshot::channel();
+    drop(answer);
+    disk.want(|wanted| wanted.next = Some(Next::Again(say)));
+    wait_until(|| {
+        let state = disk.shared.state();
+        state.wanted.is_empty() && state.busy_since.is_none()
+    });
+    assert!(disk.report().can_try);
+    drop(disk);
+    thread.join().unwrap();
+}
+
+/// It can have room again by then.
+#[test]
+fn what_the_disk_did_not_take_gets_another_try_at_the_end() {
+    let files = with_reserve();
+    let begin = || {
+        let (shelf, past) = Shelf::open(files.clone(), &mut SystemRandom::new().unwrap());
+        let kept = Kept::open_somewhere(files.clone());
+        let (disk, thread) = disk_with(kept, Some(shelf), Clock::start());
+        (journal(Some(past), &disk), disk, thread)
+    };
+    let (journal, disk, thread) = begin();
+    let thread = thread::spawn(|| thread.run());
+    files.fail(0..usize::MAX);
+    journal.add(Store::Emergency, Entry::Started, Timestamp::UNIX_EPOCH);
+    wait_until(|| disk.report().is_behind);
+    files.fail(0..0);
+    drop((journal, disk));
+    thread.join().unwrap();
+
+    let (journal, ..) = begin();
+    journal.hello(journal.id(), None, &Each::default());
+    // Two for each start, and that one.
+    assert_eq!(std::iter::from_fn(|| journal.next()).count(), 5);
+}
+
 #[test]
 fn whoever_comes_second_hears_it_or_ends_later() {
     let runtime = crate::new_runtime().unwrap();
@@ -159,7 +246,8 @@ fn whoever_comes_second_hears_it_or_ends_later() {
     assert!(runtime.block_on(at_start.open()).is_err());
     assert!(thread.join().unwrap().is_err());
 
-    let (_disk, opening, mut at_start) = begin(Duration::from_millis(50));
+    let patience = Duration::from_secs(1);
+    let (_disk, opening, mut at_start) = begin(patience);
     let (go_on, waits) = std::sync::mpsc::channel::<()>();
     let thread = thread::spawn(move || {
         opening.run(|| {
@@ -168,6 +256,10 @@ fn whoever_comes_second_hears_it_or_ends_later() {
         })
     });
     assert!(runtime.block_on(at_start.open()).is_ok());
+    // It has waited long enough, and does not wait once more.
+    let start = Instant::now();
+    let found = runtime.block_on(at_start.read(Clock::start(), true));
+    assert!(found.is_none() && start.elapsed() < patience);
     drop(go_on);
     assert!(thread.join().unwrap().is_err());
 }

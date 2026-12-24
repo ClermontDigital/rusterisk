@@ -558,7 +558,7 @@ impl Journal {
         open(&self.book).next()
     }
 
-    /// Waits until there may be something for `next`, or another name.
+    /// Waits until there may be something for `next`.
     pub async fn news(&self) {
         self.news.notified().await;
     }
