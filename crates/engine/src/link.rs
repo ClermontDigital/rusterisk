@@ -742,6 +742,7 @@ pub fn no_way_in(is_shut: bool, site: Option<&Site>) -> Option<&'static str> {
     (is_shut && has_desk_phone).then_some(NO_WAY_IN)
 }
 
+/// Not true any more once desk phones can connect over 5061 from anywhere.
 const NO_WAY_IN: &str = "No desk phone can connect, and none can call 000: RUSTERISK_LOCAL_NETS \
      names no IPv4 network. Name there those of the phones. With RUSTERISK_PLACE=cloud, they have \
      to be behind a VPN.";
