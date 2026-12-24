@@ -753,6 +753,17 @@ fn a_phone_that_holds_the_call_does_not_listen() {
     line.send_sound_to(0, port);
     assert!(line.call(0).later_offers.len() == 1);
     assert_eq!(line.complaints(), "");
+    // An offer that it has turned away meanwhile changes nothing about that.
+    let mut line = talking(Weather::Fine, 1);
+    line.wants(0, Change::Hold);
+    line.run(3 * SECOND);
+    line.change = Box::new(|_, text| (!text.starts_with("INVITE sip:phone1@")).then_some(text));
+    line.wants(0, Change::GoOn);
+    line.wants(1, Change::GoOn);
+    line.run(SECOND / 10);
+    assert_eq!(line.call(1).later_offers, [491]);
+    line.send_sound_to(0, port);
+    assert_eq!(line.complaints(), "");
 }
 
 #[test]
