@@ -10,6 +10,11 @@
 //! can have. Such a connection ends after its handshake: nothing of it reaches the socket behind
 //! the front, and it has no line in the log. And until the front has run for a while, it is
 //! closed at once, so that a front that fails soon after each start never counts as well.
+//!
+//! If the front is installed where its clients seem to come from that address, as with the
+//! network of the host or behind a proxy on the same machine, nobody is served and the answer
+//! to the question is still yes. So the front counts what comes from there, and its log says
+//! so when that is far more than Docker asks.
 
 use std::{
     fmt::Display,
@@ -37,6 +42,43 @@ const OWN: Ipv4Addr = Ipv4Addr::LOCALHOST;
 /// Whether a connection is the question, by where it comes from.
 pub fn own(peer: SocketAddrV4) -> bool {
     *peer.ip() == OWN
+}
+
+/// What the log says when more comes from that address than the question.
+pub const TOO_MANY: &str = "connections come from 127.0.0.1 far more often than anybody asks \
+                            whether the front is well, and none of them is passed on. If they \
+                            are clients, the front runs where it must not: in the network of \
+                            the host, or behind a proxy on its own machine";
+
+/// Counts what comes from the address of the question.
+#[derive(Debug, Default)]
+pub struct Asked {
+    /// Since when they are counted, and how many have come since.
+    since: Option<Instant>,
+    count: u32,
+    /// When the log last said that they are too many.
+    said: Option<Instant>,
+}
+
+impl Asked {
+    /// One more has come. Gives whether the log is to say now that they are too many.
+    pub fn one_more(&mut self, now: Instant) -> bool {
+        let counted = |since: Instant| now.saturating_duration_since(since) < limits::OWN_TIME;
+        if self.since.is_some_and(counted) {
+            self.count = self.count.saturating_add(1);
+        } else {
+            (self.since, self.count) = (Some(now), 1);
+        }
+        if self.count <= limits::OWN_QUESTIONS {
+            return false;
+        }
+        let lately = |said: Instant| now.saturating_duration_since(said) < limits::OWN_SAID;
+        if self.said.is_some_and(lately) {
+            return false;
+        }
+        self.said = Some(now);
+        true
+    }
 }
 
 /// Takes every certificate, and still wants the proof that the other side has its key.
@@ -125,4 +167,34 @@ pub fn check(settings: &Settings) -> Result<(), String> {
     client.send_close_notify();
     let _ = client.complete_io(&mut tcp);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn far_more_than_the_question_from_its_address_is_said_once_a_minute() {
+        let start = Instant::now();
+        let mut asked = Asked::default();
+        let mut comes = |after: u64| asked.one_more(start + Duration::from_millis(after));
+        // As often as Docker asks while a front starts, and twice as often.
+        for second in 0..120 {
+            assert!(!comes(second * 1000));
+            assert!(!comes(second * 1000 + 500));
+        }
+        // Far more often. It is said at the first one beyond the number, and then once a
+        // minute for as long as they come.
+        let said: Vec<u64> = (0..2000)
+            .filter(|number| comes(200_000 + number * 100))
+            .collect();
+        assert_eq!(said, [u64::from(limits::OWN_QUESTIONS), 620, 1220, 1820]);
+        // After a pause it is counted anew.
+        for number in 0..u64::from(limits::OWN_QUESTIONS) {
+            assert!(!comes(900_000 + number));
+        }
+        assert!(comes(900_100));
+    }
 }
