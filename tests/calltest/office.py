@@ -77,7 +77,7 @@ class Office(Site):
             except (OSError, http.client.HTTPException) as e:
                 says = {"nothing": repr(e)}
             if time.monotonic() > deadline:
-                raise Failed(f"waited {within} s for {what}, and the server says {json.dumps(says)}")
+                raise Failed(f"waited {within} s for {what}. The server says {json.dumps(says)}")
             time.sleep(0.05)
 
     def agree(self, within=10):

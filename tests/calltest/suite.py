@@ -6,8 +6,8 @@ summary    look at how the engine ended, print every result, and fail if any tes
            failed or did not run. Its log comes in on standard input
 
 The suite "calls" has the engine alone, "server" has it with one that the
-tests play, "both" has the real server, "hostile" sends messages that nobody should
-send, "faults" has an engine that breaks when someone dials *990 to *993, and
+tests play, "both" and "disks" have the real server, "hostile" sends messages that
+nobody should send, "faults" has an engine that breaks when someone dials *990 to *993, and
 "stand-ins" has phones that others have written.
 """
 
@@ -15,7 +15,7 @@ import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from . import both, calls, faults, hostile, served, stand_ins, tests
+from . import both, calls, disks, faults, hostile, served, stand_ins, tests
 from .audio import TONE_A, TONE_B
 from .results import Ended, check, run, small_and_quick, summary, wait_until
 from .site import Site, sip_answers
@@ -65,6 +65,7 @@ SUITES = {
     "calls": (lambda: prepare(calls.NUMBERS), place_calls, "0", ran_without_fault),
     "server": (lambda: None, served.everything, "0s", ran_without_fault),
     "both": (lambda: None, both.everything, "0b", ran_without_fault),
+    "disks": (lambda: None, disks.everything, "0d", ran_without_fault),
     "hostile": (lambda: prepare(hostile.NUMBERS), hostile.everything, "0h", ran_without_fault),
     "faults": (lambda: prepare(faults.NUMBERS), faults.everything, "0f", faults.log_is_right),
     "stand-ins": (lambda: prepare(stand_ins.NUMBERS), stand_ins.everything, "0t",
