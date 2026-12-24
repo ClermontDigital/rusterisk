@@ -419,7 +419,6 @@ mod tests {
     use axum::{
         Router,
         body::to_bytes,
-        extract::ConnectInfo,
         http::{
             Method, Request,
             header::{AUTHORIZATION, RANGE, RETRY_AFTER},
@@ -434,7 +433,7 @@ mod tests {
     use crate::{
         api::{
             routes,
-            tests::{engine, service},
+            tests::{HERE, engine, service},
         },
         db::{NewDevice, NewMobile},
         fake_engine::FakeEngine,
@@ -522,10 +521,9 @@ mod tests {
         }
 
         async fn ask(&self, request: axum::http::request::Builder, body: &str) -> Answer {
-            let from = ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 1)));
             let request = request
                 .header("Content-Type", "application/json")
-                .extension(from)
+                .extension(HERE)
                 .body(axum::body::Body::from(body.to_owned()))
                 .unwrap();
             let response = self.router.clone().oneshot(request).await.unwrap();
