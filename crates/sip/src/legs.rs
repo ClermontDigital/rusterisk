@@ -10,7 +10,7 @@ use std::{
 
 use types::{DeviceId, Lane, LegId, limits};
 
-use crate::{dialog::Leg, transaction::Key};
+use crate::{leg::Leg, transaction::Key};
 
 #[derive(Debug, Default)]
 pub struct Legs {
