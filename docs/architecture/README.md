@@ -34,11 +34,12 @@ flowchart LR
     end
 
     desk <-->|"SIP and sound"| engine
+    desk -->|"from outside:<br/>SIP over TLS"| proxy
     provider <-->|"SIP and sound"| engine
     app <-->|"sound, encrypted"| engine
     app -->|"SIP in a WebSocket"| proxy
     browser -->|"HTTPS"| proxy
-    proxy -->|"ws.sock"| engine
+    proxy -->|"ws.sock, phones.sock"| engine
     proxy -->|"HTTP"| server
     server <-->|"engine.sock"| engine
     server -->|"mail, pushes"| outside
