@@ -4,13 +4,16 @@
 import real from "../../server/tests/answers.json" with { type: "json" };
 import type {
   Account,
+  Applied,
   AuditPage,
   Enrolment,
   Extension,
   Invitation,
+  LinkedMessage,
   NewExtension,
   NewPhone,
   Pairing,
+  RecoveryCodes,
   SessionState,
   Status,
   Voicemail,
@@ -23,13 +26,29 @@ type Written<T> = T extends string
     ? { [Name in keyof T]: Written<T[Name]> }
     : T;
 
-type Statuses = "fine" | "left_out" | "unreachable" | "previous" | "emergency_only";
+type Statuses =
+  | "fine"
+  | "busy"
+  | "unreachable"
+  | "refused"
+  | "unsaved"
+  | "left_out"
+  | "not_taken"
+  | "previous"
+  | "emergency_only"
+  | "goes_back"
+  | "failing"
+  | "unreadable"
+  | "no_voicemail";
 
-export const REAL: {
+interface Answers {
   "GET status": Record<Statuses, Written<Status>>;
-  "GET session": Written<Extract<SessionState, { state: "signed_in" }>>;
+  "GET session": {
+    [State in SessionState["state"]]: Written<Extract<SessionState, { state: State }>>;
+  };
   "GET extensions": Written<Extension[]>;
   "GET extensions/101/voicemail": Written<Voicemail>;
+  "GET voicemail-link": Written<LinkedMessage>;
   "GET audit": Written<AuditPage>;
   "GET accounts": Written<Account[]>;
   "POST extensions": Written<NewExtension>;
@@ -37,4 +56,39 @@ export const REAL: {
   "POST extensions/101/pairing": Written<Pairing>;
   "POST accounts": Written<Invitation>;
   "POST account/authenticator/start": Written<Enrolment>;
-} = real;
+  "POST account/authenticator/finish": Written<RecoveryCodes>;
+  "PATCH extensions/101": Applied;
+  "PATCH extensions/101/voicemail": Applied;
+  "DELETE devices/d1": Applied;
+  "DELETE extensions/101": Applied;
+  "POST extensions/101/new-person": Applied;
+  "POST engine/try-again": Applied;
+  /** The form of every refusal. */
+  error: { error: { code: string; message: string } };
+}
+
+export const REAL: Answers = real;
+
+/** The names that the server sends and the types do not have, such as "engine_status.legs". */
+type Unknown<Sent, Known, In extends string> = Sent extends readonly (infer One)[]
+  ? Known extends readonly (infer Other)[]
+    ? Unknown<One, Other, In>
+    : never
+  : Sent extends object
+    ? {
+        [Name in keyof Sent & string]-?: Name extends keyof Known
+          ? Unknown<Sent[Name], NonNullable<Known[Name]>, Name>
+          : `${In}.${Name}`;
+      }[keyof Sent & string]
+    : never;
+
+/**
+ * What the pages leave out on purpose, and why. "npm run check" fails here for any other name that
+ * they do not know, and for one that the server does not send any more.
+ */
+export const NOT_SHOWN: Record<Unknown<typeof real, Answers, "">, string> = {
+  "engine_status.legs": "Nobody has to do anything about how many phones are in calls.",
+  "engine_status.emergency_legs": "The same.",
+  "engine_status.memory_mb": "The engine warns when it is too much.",
+  "engine_status.dropped": "For whoever runs the server. It does not stop calls.",
+};
