@@ -146,11 +146,14 @@ fn read_lines(store: Store, bytes: &[u8]) -> (Vec<Page>, bool) {
     (pages, is_whole)
 }
 
-/// All files of a store, and all entries in them. Whatever is wrong with one, the others count.
-fn read_store(files: &impl Files, store: Store) -> (Vec<Part>, Vec<Page>) {
+/// All files of a store, all entries in them, and whether each file could be read. Whatever is wrong
+/// with one, the others count.
+fn read_store(files: &impl Files, store: Store) -> (Vec<Part>, Vec<Page>, bool) {
     let folder = folder(store);
+    let mut has_all = true;
     let names = files.names(folder).unwrap_or_else(|error| {
         warn!(folder, %error, "a folder of the journal cannot be read");
+        has_all = false;
         Vec::new()
     });
     let mut firsts: Vec<u64> = names.iter().filter_map(|name| number(name)).collect();
@@ -158,20 +161,28 @@ fn read_store(files: &impl Files, store: Store) -> (Vec<Part>, Vec<Page>) {
     let (mut parts, mut all) = (Vec::new(), Vec::new());
     for first in firsts {
         let file = path(store, first);
+        let mut is_read = true;
         let read = files.read(&file, READ_BYTES).unwrap_or_else(|error| {
             warn!(file, %error, "a file of the journal cannot be read");
+            is_read = false;
             None
         });
+        has_all &= is_read;
         let (mut pages, is_whole) = read_lines(store, &read.unwrap_or_default());
         if !is_whole {
             warn!(file, "some entries of the journal cannot be read");
         }
         parts.push(Part {
             last: pages.iter().map(|page| page.seq).fold(first, u64::max),
-            entries: pages.len(),
             // What this run adds stays apart from what it has found.
             is_open: false,
-            goes_at: stays(store, Duration::ZERO),
+            // Nobody knows what the server has of a file that cannot be read, or how much is in it.
+            // So only enough newer entries can remove it.
+            entries: if is_read { pages.len() } else { FILE_ENTRIES },
+            goes_at: match is_read {
+                true => stays(store, Duration::ZERO),
+                false => Duration::MAX,
+            },
             ..Part::new(first)
         });
         all.append(&mut pages);
@@ -179,7 +190,7 @@ fn read_store(files: &impl Files, store: Store) -> (Vec<Part>, Vec<Page>) {
     // After a write that has failed, the same entry can be there twice.
     all.sort_by_key(|page| page.seq);
     all.dedup_by_key(|page| page.seq);
-    (parts, all)
+    (parts, all, has_all)
 }
 
 fn stays(store: Store, now: Duration) -> Duration {
@@ -197,15 +208,17 @@ impl<F: Files> Shelf<F> {
             None
         });
         let read: Option<Saved> = read.filter(|saved: &Saved| !saved.names.is_empty());
-        let mut pages = Each::default();
+        let (mut pages, mut has_all) = (Each::default(), true);
         let parts = Each::new(|store| {
-            let (parts, found) = read_store(&files, store);
+            let (parts, found, is_all) = read_store(&files, store);
+            has_all &= is_all;
             *pages.get_mut(store) = found;
             parts
         });
         let highest = |store| parts.get(store).iter().map(|part: &Part| part.last).max();
         let found = Each::new(|store| highest(store).unwrap_or_default());
         let is_new = read.is_none();
+        let has_files = STORES.into_iter().any(|it| !parts.get(it).is_empty());
         // Nobody knows under which name the entries were that are there. So they stay where they
         // are.
         let mut saved = read.unwrap_or_else(|| Saved {
@@ -241,6 +254,7 @@ impl<F: Files> Shelf<F> {
             reserved: saved.reserved,
             unseen,
             lost: saved.lost,
+            leaves_some: !has_all || (is_new && has_files),
         };
         let shelf = Self {
             files,

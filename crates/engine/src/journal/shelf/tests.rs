@@ -150,7 +150,7 @@ fn whatever_is_on_the_disk_there_is_a_journal() {
         add(&book, 1);
         shelf.catch_up(&book, Duration::ZERO);
         assert_eq!(shelf.next_due(), None);
-        let (_, pages) = read_store(&files, Store::Emergency);
+        let (_, pages, _) = read_store(&files, Store::Emergency);
         let last = open(&book).stores.emergency.last;
         assert_eq!(pages.last().unwrap().seq, last);
     }

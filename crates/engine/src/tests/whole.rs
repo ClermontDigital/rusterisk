@@ -191,6 +191,13 @@ fn ask(server: &mut Server) -> EngineStatus {
     *status
 }
 
+/// Among other things.
+fn warns(server: &mut Server, start: &str) {
+    let warnings = ask(server).warnings;
+    let is_there = warnings.iter().any(|it| it.starts_with(start));
+    assert!(is_there, "{warnings:?}");
+}
+
 /// A call that both have answered, as the caller knows it.
 fn connect(caller: &mut Phone, other: &mut Phone) -> Dialog {
     let mut call = caller.call(&other.number);
@@ -370,9 +377,9 @@ fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
         matches!(hello, Some(Event::Hello { revision: 0, .. })),
         "{hello:?}"
     );
-    // There is no site, and the status says why.
+    // There is no site, and the status says why. The journal is only in memory now.
     let begin = Instant::now();
-    while status(&mut server).1 != 2 {
+    while status(&mut server).1 != 3 {
         assert!(begin.elapsed() < LONG, "{:?}", ask(&mut server).warnings);
         thread::sleep(Duration::from_millis(10));
     }
@@ -403,6 +410,8 @@ fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
         thread::sleep(Duration::from_millis(100));
     };
     refuses(&mut server, "This is the site of another database");
+    // It stays there, also once the disk is well.
+    warns(&mut server, "The engine could not read its journal");
     Phone::new("101", office.phones).sign_in();
     office.close();
 
@@ -411,6 +420,17 @@ fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
     let begin = Instant::now();
     office.close();
     assert!(begin.elapsed() < LONG, "{:?}", begin.elapsed());
+}
+
+#[test]
+fn it_says_when_the_server_cannot_get_everything_that_is_on_the_disk() {
+    let folder = Office::open(None).close();
+    let names = folder.path().join("data").join("journal-id");
+    assert!(names.exists());
+    std::fs::write(names, "?").unwrap();
+    let office = Office::open_in(folder, settings(), None, |exchange| exchange);
+    warns(&mut office.server().0, "On the disk of the engine");
+    office.close();
 }
 
 /// It was kept by a release with other rules. Every part has to live with that.
