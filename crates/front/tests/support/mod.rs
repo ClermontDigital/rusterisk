@@ -3,6 +3,7 @@
 
 #![allow(dead_code, clippy::indexing_slicing, clippy::unwrap_used)]
 
+pub mod image;
 pub mod made;
 
 use std::{
@@ -10,7 +11,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream},
     os::unix::net::{UnixListener, UnixStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     thread::{self, JoinHandle},
@@ -84,6 +85,29 @@ pub fn until<T>(what: &str, mut is_so: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+/// Bytes that are not the same from one place to the next, so that a piece that is lost or
+/// comes twice is noticed.
+pub fn much(bytes: usize) -> Vec<u8> {
+    (0..bytes).map(|at| (at % 251) as u8).collect()
+}
+
+/// The beginning of a first message that says of itself that it is nearly as long as TLS allows,
+/// cut after so many bytes.
+pub fn long_hello(bytes: usize) -> Vec<u8> {
+    // A message of a handshake begins with its kind and its length in three bytes.
+    let mut message: Vec<u8> = vec![1, 0, 0xff, 0];
+    message.resize(4 + 0xff00, 0);
+    // It comes in records, each with its kind, a version, and its length in two bytes.
+    let mut sent: Vec<u8> = Vec::new();
+    for record in message.chunks(16_384) {
+        sent.extend([0x16, 0x03, 0x03]);
+        sent.extend(u16::try_from(record.len()).unwrap().to_be_bytes());
+        sent.extend(record);
+    }
+    sent.truncate(bytes);
+    sent
+}
+
 /// The folders of one front, and whoever signs its certificates.
 pub struct Site {
     folder: TempDir,
@@ -155,7 +179,12 @@ impl Site {
     }
 
     pub fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_rusterisk-front"));
+        self.command_of(Path::new(env!("CARGO_BIN_EXE_rusterisk-front")))
+    }
+
+    /// The same for a program that was built elsewhere, as the one in the image is.
+    pub fn command_of(&self, program: &Path) -> Command {
+        let mut command = Command::new(program);
         command
             .env_clear()
             .env("RUSTERISK_FRONT", self.role)
