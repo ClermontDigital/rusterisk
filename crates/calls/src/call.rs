@@ -260,6 +260,10 @@ impl Call {
         if phones.is_empty() {
             return Err(Cause::Full);
         }
+        // Whoever has a phone here has their first one here.
+        let first = phones.iter().filter(|(n, ..)| *n == 0);
+        let who = first.map(|(_, _, extension, ..)| extension.id);
+        office.journal(self.record.rings(who.collect()));
         for (_, place, extension, device, call) in phones {
             let mut leg = Leg::of_called(self.lane(), office);
             leg.open(device.kind, place.address, office);

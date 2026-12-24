@@ -166,15 +166,17 @@ fn a2e_the_other_side_hears_who_hung_up() {
             office.wait("legs and sound to be free", patience, Office::is_free);
             let [
                 (_, Entry::Began { .. }),
+                (_, Entry::Rings { extensions, .. }),
                 (_, Entry::Answered { by, .. }),
                 (_, Entry::Ended { talked, why, .. }),
             ] = &office.journal[..]
             else {
                 panic!("the journal has {:?}", office.journal);
             };
-            let Party::Extension { number, device, .. } = by else {
+            let Party::Extension { id, number, device } = by else {
                 panic!("answered by {by:?}");
             };
+            assert_eq!(extensions, &[*id]);
             let phone = office.phone(1);
             assert_eq!((number.as_str(), device.as_str()), ("102", &*phone.user));
             assert_eq!(*why, Cause::HungUp);

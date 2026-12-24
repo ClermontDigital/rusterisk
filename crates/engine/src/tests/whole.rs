@@ -323,6 +323,7 @@ fn the_server_gets_every_entry_once_also_after_a_restart() {
             [
                 Entry::Started,
                 Entry::Began { .. },
+                Entry::Rings { .. },
                 Entry::Answered { .. },
                 Entry::Ended { .. },
                 Entry::Started,
