@@ -157,7 +157,8 @@ function Linked({ linkKey, linked, onEnded }: LinkedProps) {
       </div>
       <p>
         This link works until {dateAndTime(expires_at)} for anyone who has it, so do not pass the
-        mail on. The message itself will be deleted on {calendarDay(message.delete_on)}.
+        mail on. The message itself will be deleted on {calendarDay(message.delete_on)} at the
+        latest.
       </p>
       {message.from.name === null && message.from.number !== null && (
         <p className="hint">

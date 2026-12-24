@@ -184,7 +184,7 @@ export function DeleteMessage({ number, message, onDeleted, onClose }: DeletePro
           It is gone for good, here and on the phones, and a link to it in a mail stops working. If
           the recording was sent by mail, that copy stays in the mail account.
         </p>
-        <p>If you keep it, it is deleted on {calendarDay(message.delete_on)}.</p>
+        <p>If you keep it, it is deleted on {calendarDay(message.delete_on)} at the latest.</p>
         <FormError error={action.error} notRemoved="The message was NOT deleted." />
         <div className="buttons">
           <Submit action={action} busy="Deleting">

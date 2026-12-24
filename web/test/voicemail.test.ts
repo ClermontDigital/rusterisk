@@ -76,7 +76,10 @@ test("each message says who, when, how long, whether it is new and when it goes"
   const page = openPage(mailbox({ messages: [MESSAGE, KITCHEN] }).answers);
   await page.sees("2 messages, 1 of them new");
   assert.match(words(row("0412345678")), /New.*2026.*42 seconds, not heard yet\. Will be deleted/);
-  assert.match(words(row("Kitchen (102)")), /42 seconds, heard\. Will be deleted on .*2026/);
+  assert.match(
+    words(row("Kitchen (102)")),
+    /42 seconds, heard\. Will be deleted on .*2026 at the latest\./,
+  );
   assert.doesNotMatch(words(row("Kitchen (102)")), /New/);
   assert.ok(page.says("A caller from outside can make any number appear here."));
 });
@@ -315,6 +318,7 @@ test("a number goes to a new person only when someone types it", async () => {
   await focusOn("H2");
   const question = words(page.dialog());
   assert.match(question, /Gone for good.*1 new message.*desk@example\.com.*mobile phone.*Stays/);
+  assert.match(question, /Calls that are going on there end .*, except to emergency services/);
   assert.match(question, /Stays.*The number 101.*desk phone.*mail account/);
   page.type("Name of the new person", "Ben");
   const yes = "Delete all this and change the name";

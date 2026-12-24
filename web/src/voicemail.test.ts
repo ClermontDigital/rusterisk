@@ -48,7 +48,10 @@ test("a caller has a name only when one of our phones called", () => {
 });
 
 test("a message says how long it is, whether someone heard it and when it goes", () => {
-  assert.match(facts(MESSAGE), /^42 seconds, not heard yet\. Will be deleted on .*24/);
+  assert.match(
+    facts(MESSAGE),
+    /^42 seconds, not heard yet\. Will be deleted on .*24.* at the latest\.$/,
+  );
   assert.match(facts(HEARD), /^42 seconds, heard\. /);
 });
 
