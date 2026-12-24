@@ -15,12 +15,12 @@ Desk phones, a mobile app, lines to the outside, voicemail by email, and web pag
 | Transfer, music, voicemail, lines to the outside, emergency calls | Designed, not built yet |
 | Server: accounts, extensions, pairing, mail, pushes | Written for an earlier design. Being moved to the new engine, and does not build until then |
 | Web pages | Work, and are tested without a server |
-| Installation, updates and backups | Written for an earlier design, whose files still name Asterisk. They cannot work with the new engine and are being replaced. Do not use them yet |
+| Installation, updates and backups | Designed, not built yet. What was written for an earlier design has been removed |
 | Mobile app and SDK | In a repository of their own, not public yet |
 
 An earlier version of Rusterisk was a management service for Asterisk. This one replaces it, and nothing of Asterisk stays in it.
 
-The engine and the server are written in Rust. Around them, the web pages are TypeScript, the proxy in front is nginx, and the installer is a shell script. The tests that place calls between softphones are Python.
+The engine and the server are written in Rust. So will be the program in front of them, which handles the encryption of what comes from the internet. The web pages are TypeScript, the database is SQLite, and the tests that place calls between softphones are Python.
 
 ## Fast, secure, lightweight, and without faults
 
@@ -64,7 +64,6 @@ tests/run.sh              # real calls between softphones, and what each side he
 | `crates/` | The engine |
 | `server/`, `web/` | The server and its web pages. See [web/README.md](web/README.md) |
 | `tests/` | Calls between real softphones. See [tests/README.md](tests/README.md) |
-| `proxy/`, `host/`, `rusterisk` | The installation |
 | `docs/` | How it works, and why |
 
 ## How it is made
