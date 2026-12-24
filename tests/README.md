@@ -42,6 +42,8 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | | Rule | Tests |
 |---|---|---|
 | 2 | Two phones call each other and hear each other. Whoever gives up, declines or is not there costs nothing | `2a` to `2j`. office: `calls.rs` |
+| Way | A call that nobody takes goes where the site says, in at most five steps. Nobody rings in a circle or without an end, not even with a site that breaks the rules | calls: `a_call_that_nobody_takes_goes_on`, `a_circle_has_an_end`, `what_cannot_be_done_yet_ends_the_call`. link: `circles`, `how_far_a_call_can_go`. office: `a2k_a_call_that_nobody_takes_goes_on` |
+| Groups | All phones of all members who are here ring at once, but never the one that calls | calls: `a_group_rings_all_members_who_are_here`, `a_large_group` |
 | Hold | Whoever holds a call, goes on or moves its sound agrees on that with the engine alone. The other phone is asked only when a codec goes that it may send | `t1`, `t2`, `t9`. office: `hold_and_resume`, `the_sound_of_a_phone_moves`, `another_codec_needs_both_phones` |
 | 4 | A wrong password gets nothing, and nobody learns which phones there are | `4`. office: `a4_a_wrong_password_and_an_unknown_phone_look_alike` |
 | 5 | Nobody calls without the password of a phone | `5`. office: `a5_nobody_calls_without_the_password` |
@@ -50,6 +52,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | B2 | A challenge is good for 5 minutes, one address and one use. An unknown phone and a wrong password look alike | sip: `a_challenge_is_good_for_one_address_and_five_minutes`, `a_signature_is_good_once`, `counters_go_up_and_old_challenges_are_forgotten`. office: `a4_a_wrong_password_and_an_unknown_phone_look_alike` |
 | B3 | Who guesses passwords gets one answer in 5 seconds, but can always call for help | sip: `whoever_guesses_gets_one_answer_in_five_seconds`, `a_phone_that_gets_the_right_password_can_go_on`, `an_emergency_call_is_not_held_up` |
 | B4 | A phone that is removed or gets a new password is out within 5 seconds, except from an emergency call | `s2`. calls: `a_phone_with_a_new_password_is_out_of_its_calls_at_once`, `a_new_site_does_not_end_an_emergency_call` |
+| B5 | A phone that was removed does not come back with an older site from the disk. With the list of desk phones alone, nobody outside can be called but emergency services | link: `only_phones_that_are_still_there`, `the_small_site_with_its_desk_phones`, `a_list_that_makes_no_sense`. office: `a2g_with_the_list_of_desk_phones_nobody_outside_can_be_called_but_help` |
 | C1 | 200 legs of 512 KB, 20 rounds that wait, 20 requests a second. Refused offers leave nothing | `s6`. sip: `a_leg_keeps_to_its_budget`, `offers_wait_in_order_and_not_too_many`, `a_device_can_ask_twenty_times_a_second`, `ten_thousand_refused_offers_leave_nothing` |
 | C2 | Only the phones of a call can change or end it | office: `nobody_else_can_end_or_change_a_call`, `nobody_else_can_cancel_a_call`. sip: `nobody_else_can_answer_a_call` |
 | C3 | Messages go only to where a phone has signed in from, and its `Contact` comes back as it was | sip: `what_a_called_phone_is_sent`, `a_phone_that_has_just_moved_rings_where_it_is_now` |
@@ -60,7 +63,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | P1 | A fault ends one call and no other, and nothing is left of it. A call for help goes on | `f1`. engine: `a_fault_ends_one_call_and_no_other`. sound: `an_emergency_call_goes_on_after_a_panic`, `a_panic_in_a_report_that_is_due`. calls: `an_emergency_call_that_breaks_stays_connected_until_someone_hangs_up` |
 | P2 | A pause ends no call, and does not cost the server its connection. If the exchange fails or stalls, phones hear that their call is over. Whatever stalls, they can call again within 10 seconds | `f2`, `f3`, `f4`. engine: `a_thread_that_stalls_ends_the_program_soon`, `phones_hear_that_their_call_is_over_when_the_exchange_has_failed`, `phones_hear_that_their_call_is_over_when_the_exchange_hangs` |
 | P3 | Room for the end of every call is kept free, and a leg that only one part knows is found and ended | engine: `the_end_of_every_possible_leg_still_fits`, `what_does_not_fit_ends_its_leg`, `a_leg_that_only_one_side_knows_does_not_stay` |
-| M1 | 100 calls at once need at most 5 MB, and give it back. Half of their sound is through the engine within 0.2 ms, and 999 of 1,000 packets within 5 ms | `s6` |
+| M1 | 100 calls at once need at most 5 MB, and give it back, and half of one processor. Half of their sound is through the engine within 0.2 ms, and 999 of 1,000 packets within 5 ms | `s6` |
 | M2 | The image has at most 5 MB, and the engine is ready for calls half a second after its start, with a site and without one | `0r`, `s7` |
 | R1 | An offer may come late, in the first `INVITE` and in every other one | `t3`. office: `a_late_offer_in_the_first_invite`, `a_late_offer_during_a_call` |
 | R2 | Both sides want something at the same moment, and both get it | office: `both_want_something_at_once`, `both_have_their_answers_soon` |
