@@ -5,12 +5,10 @@
 
 use std::{
     net::IpAddr,
-    sync::PoisonError,
     time::{Duration, SystemTime},
 };
 
 use sqlx::{Row, SqliteConnection, SqliteExecutor, sqlite::SqliteRow};
-use tokio::time::Instant;
 use tracing::error;
 
 use super::{Action, Caller, Db, DbError, already_exists, found, from_unix_seconds, unix_seconds};
@@ -267,16 +265,7 @@ impl Db {
 
     /// Says no if it cannot be saved. That is no reason to refuse somebody who only wants to look.
     async fn keep_going(&self, id: &SecretHash, now: SystemTime) -> bool {
-        let unsaved = || {
-            let last = self.use_unsaved.lock();
-            last.unwrap_or_else(PoisonError::into_inner)
-        };
-        let is_recent = |last: Instant| last.elapsed() < USE_COUNTS_AFTER;
-        // Each try can take seconds, in which nobody else gets the connection.
-        if unsaved().is_some_and(is_recent) {
-            return false;
-        }
-        let saved = async {
+        let save = async {
             let mut tx = self.begin().await?;
             sqlx::query("UPDATE sessions SET last_used_at = ? WHERE id_hash = ?")
                 .bind(unix_seconds(now))
@@ -286,14 +275,11 @@ impl Db {
             tx.commit().await?;
             Ok::<_, DbError>(())
         };
-        let Err(error) = saved.await else {
-            return true;
-        };
-        // Others may have tried at the same time.
-        if !unsaved().replace(Instant::now()).is_some_and(is_recent) {
-            error!(%error, "sessions end early, because it cannot be saved that they are used");
+        let saved = save.await;
+        if let Err(error) = &saved {
+            error!(%error, "a session ends early, because it cannot be saved that it is used");
         }
-        false
+        saved.is_ok()
     }
 
     pub async fn end_session(&self, id: &SecretHash) -> Result<(), DbError> {
@@ -800,6 +786,7 @@ mod tests {
     use crate::{
         db::NewDevice,
         random,
+        test_log::capture,
         types::{DeviceId, DisplayName, ExtensionNumber, SipDigest, new_device_id, new_password},
     };
 
@@ -860,6 +847,24 @@ mod tests {
             ..Caller::arriving(&session.name, ADDRESS)
         };
         (by, session)
+    }
+
+    #[tokio::test]
+    async fn the_log_says_why_a_session_ends_early() {
+        let (logged, _guard) = capture(tracing::Level::ERROR);
+        let (_dir, db, _) = with_account().await;
+        let id = SecretHash::of("session");
+        for sql in [
+            "UPDATE sessions SET last_used_at = last_used_at - 60",
+            "CREATE TRIGGER full BEFORE UPDATE ON sessions \
+             BEGIN SELECT RAISE(ABORT, 'no room'); END",
+        ] {
+            sqlx::raw_sql(sql).execute(&db.pool).await.unwrap();
+        }
+        let used = db.session(&id, true).await.unwrap().unwrap();
+        let unused = db.session(&id, false).await.unwrap().unwrap();
+        assert_eq!(used.expires_at, unused.expires_at);
+        assert!(logged.text().contains("no room"), "{}", logged.text());
     }
 
     const NEW_AUTHENTICATOR: NewAuthenticator<'_> = NewAuthenticator {

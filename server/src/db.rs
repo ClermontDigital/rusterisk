@@ -65,11 +65,15 @@ pub const FILE: &str = "rusterisk.db";
 /// What SQLite calls it when another program holds the file.
 const SQLITE_BUSY: u32 = 5;
 
-/// How a change begins while another program is known to hold the file. Nobody can look anything up
-/// while a change waits, so each one tries only for a moment. The one that gets in has the normal
-/// time again, which is the one in `options`.
+/// How a change begins. It has the file to itself from the start, so it never waits for another
+/// program later on, when it has our only connection and nobody can say how long that takes.
+const BEGIN: &str = "BEGIN EXCLUSIVE";
+
+/// The same while another program is known to hold the file. Nobody can look anything up while a
+/// change waits, so each one tries only for a moment. The one that gets in has the normal time
+/// again, which is the one in `options`.
 const BEGIN_BRIEFLY: &str =
-    "PRAGMA busy_timeout = 100; BEGIN IMMEDIATE; PRAGMA busy_timeout = 5000";
+    "PRAGMA busy_timeout = 100; BEGIN EXCLUSIVE; PRAGMA busy_timeout = 5000";
 
 /// Keeps one extension from ringing without end.
 const MAX_DEVICES_PER_EXTENSION: usize = ::types::limits::DEVICES_PER_EXTENSION;
@@ -227,8 +231,6 @@ pub struct Db {
     /// Whether another program held the file when the last change wanted to begin. Whoever wants to
     /// begin one takes this first.
     is_held: Arc<tokio::sync::Mutex<bool>>,
-    /// When it could not be saved the last time that somebody uses their session.
-    use_unsaved: Arc<Mutex<Option<Instant>>>,
     keep: Keep,
 }
 
@@ -286,7 +288,6 @@ impl Db {
             pool,
             handed_out,
             is_held: Arc::default(),
-            use_unsaved: Arc::default(),
             keep: Keep::default(),
         })
     }
@@ -328,11 +329,7 @@ impl Db {
         let (pool, is_held) = (self.pool.clone(), self.is_held.clone());
         let begun = tokio::spawn(async move {
             let mut is_held = is_held.lock().await;
-            let begin = if *is_held {
-                BEGIN_BRIEFLY
-            } else {
-                "BEGIN IMMEDIATE"
-            };
+            let begin = if *is_held { BEGIN_BRIEFLY } else { BEGIN };
             let begun = pool.begin_with(begin).await.map_err(DbError::from);
             *is_held = matches!(begun, Err(DbError::Held));
             begun

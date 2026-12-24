@@ -355,29 +355,32 @@ async fn a_session_ends_after_12_hours_however_much_it_is_used() {
 async fn whoever_is_signed_in_can_look_while_another_program_holds_the_database() {
     let test = site().await;
     let mut alice = Person::first(&test, "alice").await;
-    // Otherwise the next use is still the same one, and nothing has to be saved.
-    let_pass(&test, 60).await;
     let mut other = database(&test).await;
     let mut sql = async |statement| {
         let done = sqlx::raw_sql(statement).execute(&mut other);
         done.await.unwrap();
     };
-    sql("BEGIN IMMEDIATE").await;
-    assert!(alice.browser.is_in(&test).await);
-    // Each try to save something takes five seconds.
-    let start = Instant::now();
-    assert!(alice.browser.is_in(&test).await);
-    assert!(start.elapsed() < Duration::from_secs(4));
-
     let new = json!({"number": "101", "name": "Reception"});
-    let refused = alice.call(&test, "POST", "/api/v1/extensions", new.clone());
-    let refused = refused.await;
-    assert_eq!(
-        (refused.status, refused.error()),
-        (503, "database_held".into())
-    );
-    assert!(refused.head.contains("retry-after: 60"), "{refused:?}");
-    sql("ROLLBACK").await;
+    // One that wants to write, and one that only reads.
+    for hold in ["BEGIN IMMEDIATE", "BEGIN; SELECT * FROM site"] {
+        // Otherwise the next use is still the same one, and nothing has to be saved.
+        let_pass(&test, 60).await;
+        sql(hold).await;
+        assert!(alice.browser.is_in(&test).await);
+        // Only the first try to save something takes five seconds.
+        let start = Instant::now();
+        assert!(alice.browser.is_in(&test).await);
+        assert!(start.elapsed() < Duration::from_secs(4), "{hold}");
+
+        let refused = alice.call(&test, "POST", "/api/v1/extensions", new.clone());
+        let refused = refused.await;
+        assert_eq!(
+            (refused.status, refused.error()),
+            (503, "database_held".into())
+        );
+        assert!(refused.head.contains("retry-after: 60"), "{refused:?}");
+        sql("ROLLBACK").await;
+    }
     let made = alice.call(&test, "POST", "/api/v1/extensions", new).await;
     assert_eq!(made.status, 201, "{made:?}");
 }
