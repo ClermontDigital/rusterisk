@@ -13,9 +13,6 @@ use tokio::time::Instant;
 use super::Worker;
 use crate::db::JournalEntry;
 
-/// Of an entry that this server cannot read. No real one is so long.
-const LONGEST: usize = 2_000;
-
 /// What has come of the journal on this connection.
 pub(super) struct Incoming {
     journal: JournalId,
@@ -55,10 +52,7 @@ impl Incoming {
                 seq,
                 at,
                 json,
-            }) => {
-                let json: String = json.chars().take(LONGEST).collect();
-                (store, seq, at, Err(json.into()))
-            }
+            }) => (store, seq, at, Err(json)),
             other => return Some(other),
         };
         if !rests {

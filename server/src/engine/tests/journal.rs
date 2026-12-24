@@ -178,11 +178,17 @@ async fn an_entry_that_only_a_newer_server_can_read_is_kept() {
     let long = format!("\"{}\"", "x".repeat(10_000));
     setup.fake.writes_something_new(Store::Calls, &long);
     setup.fake.writes(Store::Calls, call());
+    // This one it can read, and it would fill the disk all the same.
+    let limit = "x".repeat(100_000).into();
+    let device = None;
+    let too_long = Entry::LimitReached { limit, device };
+    setup.fake.writes(Store::Calls, too_long);
     setup.until_confirmed().await;
-    assert_eq!(setup.saved("calls").await, all(1..=3));
+    assert_eq!(setup.saved("calls").await, all(1..=4));
     let rows = setup.rows("calls").await;
     assert_eq!(rows[0].get::<&str, _>("entry"), new);
     assert_eq!(rows[1].get::<&str, _>("entry"), &long[..2_000]);
+    assert_eq!(rows[3].get::<&str, _>("entry").len(), 2_000);
     assert_eq!(setup.fake.hellos(), 1);
 }
 

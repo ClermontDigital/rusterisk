@@ -264,3 +264,4 @@ CREATE TABLE audit (
 ) STRICT;
 
 CREATE INDEX audit_by_kind ON audit (kind, id);
+CREATE INDEX audit_by_device ON audit (device, id);
