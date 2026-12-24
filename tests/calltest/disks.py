@@ -6,14 +6,13 @@ copies, and either side is killed at any moment.
 import random
 import sqlite3
 import time
-from contextlib import suppress
 
 from .audio import TONE_A, TONE_B
 from .both import AGAIN, calls_work, is_pending, let_in_again, refuses
 from .host import host, kill, start, stop
 from .journal import DATABASE, Callers, Ledger, entries
 from .office import Changes, Office, is_well
-from .results import Failed, check, run, wait_until
+from .results import Failed, check, run, say, wait_until
 from .served import Talkers
 from .site import sip_answers
 
@@ -41,7 +40,8 @@ def everything():
     with office.phone("101", TONE_A) as first, office.phone("102", TONE_B) as second:
         for phone in (first, second):
             phone.wait_registered()
-        attempt("d2", held_database, office, ledger, Talkers(first, second))
+        if not attempt("d2", held_database, office, ledger, Talkers(first, second)):
+            in_use_since = time.monotonic()
         attempt("d3", site_set_aside, office, ledger, in_use_since)
     attempt("d4", server_is_killed, office, ledger)
     attempt("d5", full_disk, office, ledger)
@@ -56,18 +56,21 @@ def everything():
 
 
 def attempt(test, function, office, *others):
-    """The next one must not fail because this one has. It can have stopped a program, or killed the
-    engine so often that it leaves out its site for a minute.
+    """Whether it has passed. The next one must not fail because this one has. It can have stopped a
+    program, or killed the engine so often that it leaves out its site for a minute.
     """
     if run(test, function, office, *others):
-        return
+        return True
     for name in ("server", "engine"):
         stop(name)
     host("disk", "damage", "starts.json")  # how often the engine has failed
     for name in ("engine", "server"):
         start(name)
-    with suppress(Failed):
+    try:
         office.agree(AGAIN)
+    except Failed as e:
+        say(f"after {test}, both programs were started again and do not agree: {e}")
+    return False
 
 
 def answers_again():
@@ -280,6 +283,7 @@ def slow_disk(office):
                 kill("server")
             start("server")
             office.until(is_pending("not_saved"), AGAIN, "the engine to use the change")
+            check("108" in office.listed(), "the server was killed before it had the change")
             somebody.check(phone, least=0)  # each change takes longer than that
     finally:
         host("release")
