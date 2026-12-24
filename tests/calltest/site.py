@@ -15,6 +15,7 @@ from .softphone import MobilePhone, Softphone
 STATE = f"{WORK}/state.json"
 FOR_ENGINE = f"{WORK}/site/site.json"
 REALM = "rusterisk"
+RING_FOR = 30  # seconds, as the server says it for each extension
 
 
 def engine():
@@ -64,7 +65,7 @@ class Site:
                 "id": hashlib.md5(number.encode()).hexdigest(), "number": number,
                 "name": f"Test {number}", "devices": [device(login) for login in logins.values()],
                 "takes_messages": False, "shows": None, "minutes_a_day": None,
-                "seconds": 30, "then": None, "away": False,
+                "seconds": RING_FOR, "then": None, "away": False,
             } for number, logins in self.devices.items()],
             "trunks": [], "emergency": [],
             "offices": [{"id": 1, "name": "Office", "networks": [], "area_code": "07"}],
