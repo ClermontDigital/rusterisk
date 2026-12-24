@@ -81,7 +81,7 @@ test("before a script runs, and when none ever does, the page is not without wor
   assert.equal(
     text,
     `${ELSEWHERE} Loading. If this stays, load the page again. If it still stays, this browser ` +
-      "is too old for Rusterisk.",
+      "may be too old for Rusterisk.",
   );
   assert.match(root, /<aside [^>]*aria-label="Emergency calls"/);
   assert.match(html, /<html lang="en-AU">/);
