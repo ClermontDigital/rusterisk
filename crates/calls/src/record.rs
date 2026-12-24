@@ -72,6 +72,8 @@ impl Record {
 /// line, or that somebody has answered there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attempt {
+    /// When the exchange heard of it, counted from the start.
+    pub heard: Duration,
     pub record: RecordId,
     pub by: Caller,
     pub address: IpAddr,
@@ -86,8 +88,15 @@ pub struct Attempt {
 
 impl Attempt {
     /// No line has been tried.
-    pub fn new(record: RecordId, by: Caller, address: IpAddr, dialled: Dialled) -> Self {
+    pub fn new(
+        now: Duration,
+        record: RecordId,
+        by: Caller,
+        address: IpAddr,
+        dialled: Dialled,
+    ) -> Self {
         Self {
+            heard: now,
             record,
             by,
             address,
@@ -104,7 +113,8 @@ impl Attempt {
         self.tried.as_ref().map(|tried| tried.trunk)
     }
 
-    pub fn entry(self) -> Entry {
+    /// It is written down now.
+    pub fn entry(self, now: Duration) -> Entry {
         Entry::Emergency {
             record: self.record,
             by: self.by,
@@ -115,6 +125,7 @@ impl Attempt {
             connected: self.connected,
             more: self.more,
             more_tried: self.more_tried,
+            waited: seconds(self.heard, now),
         }
     }
 }

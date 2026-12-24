@@ -203,6 +203,9 @@ pub enum Entry {
         /// How many of `more` had reached a line.
         #[serde(default)]
         more_tried: u32,
+        /// The seconds from when the exchange heard of this until it was written down.
+        #[serde(default)]
+        waited: u32,
     },
     Trunk {
         trunk: TrunkId,

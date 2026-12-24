@@ -519,6 +519,7 @@ mod tests {
                 connected: false,
                 more,
                 more_tried: 0,
+                waited: 0,
             };
             Output::Journal(Store::Emergency, entry)
         });

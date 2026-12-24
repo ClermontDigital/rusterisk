@@ -11,20 +11,30 @@ fn phone(extension: &str) -> Caller {
     Caller::Device(device(extension, 1))
 }
 
-/// The entries: which call it is, and how many others each of them speaks for.
-fn entries(out: &[Output]) -> Vec<(RecordId, u32)> {
+/// An entry: which call it is, how many others it speaks for, and for how many seconds it has
+/// waited.
+type Short = (RecordId, u32, u32);
+
+fn entries(out: &[Output]) -> Vec<Short> {
     let entries = out.iter().filter_map(|output| match output {
-        Output::Journal(Store::Emergency, Entry::Emergency { record, more, .. }) => {
-            Some((*record, *more))
-        }
+        Output::Journal(Store::Emergency, entry) => Some(entry),
         _ => None,
+    });
+    let entries = entries.map(|entry| match entry {
+        Entry::Emergency {
+            record,
+            more,
+            waited,
+            ..
+        } => (*record, *more, *waited),
+        other => panic!("{other:?}"),
     });
     entries.collect()
 }
 
 /// Call `n` for help. Whatever the journal has of it, the phone is told at once that there is no
 /// line.
-fn dial(bench: &mut Bench, n: u64, from: &Caller, address: [u8; 4]) -> Vec<(RecordId, u32)> {
+fn dial(bench: &mut Bench, n: u64, from: &Caller, address: [u8; 4]) -> Vec<Short> {
     let leg = LegId {
         lane: Lane::Emergency,
         ..theirs(n)
@@ -46,13 +56,13 @@ fn dial(bench: &mut Bench, n: u64, from: &Caller, address: [u8; 4]) -> Vec<(Reco
 }
 
 /// What the journal has when a call is written at once.
-fn whole(n: u64) -> [(RecordId, u32); 1] {
-    [(record_of(theirs(n)), 0)]
+fn whole(n: u64) -> [Short; 1] {
+    [(record_of(theirs(n)), 0, 0)]
 }
 
 /// So many calls from home at once, from number `first` on, that the last two are not written yet.
 /// Gives what waits.
-fn use_up(bench: &mut Bench, first: u64, from: &Caller) -> [(RecordId, u32); 1] {
+fn use_up(bench: &mut Bench, first: u64, from: &Caller) -> [Short; 1] {
     for n in first..first + WHOLE {
         assert_eq!(dial(bench, n, from, AT_HOME), whole(n));
     }
@@ -60,7 +70,7 @@ fn use_up(bench: &mut Bench, first: u64, from: &Caller) -> [(RecordId, u32); 1] 
     for n in [last - 1, last] {
         assert_eq!(dial(bench, n, from, AT_HOME), []);
     }
-    [(record_of(theirs(last)), 1)]
+    [(record_of(theirs(last)), 1, 0)]
 }
 
 #[test]
@@ -93,15 +103,40 @@ fn whoever_dials_again_and_again_hides_nobody() {
             written.extend(entries(&bench.wait(limits::RECORD_SELDOM.as_secs())));
         }
         assert_eq!(written.last().unwrap().0, record_of(theirs(20_001)));
-        let calls: BTreeSet<_> = written.iter().map(|(record, _)| record).collect();
+        let calls: BTreeSet<_> = written.iter().map(|(record, ..)| record).collect();
         assert_eq!(calls.len(), written.len());
-        let more: u32 = written.iter().map(|(_, more)| more).sum();
+        let more: u32 = written.iter().map(|(_, more, _)| more).sum();
         assert_eq!(calls.len() + more as usize, 20_001);
 
         // Two others have talked all the time.
         assert_eq!(bench.exchange.legs.len(), 2);
         assert_eq!(orders(bench.gone(A, Gone::HungUp)).len(), 3);
         assert!(bench.is_empty());
+    }
+}
+
+/// Somebody hears that there is no line and dials again every 20 seconds, twice more than what is
+/// written at once. The entry about the last call comes later, and says when that call was.
+#[test]
+fn an_entry_that_is_written_later_says_when_the_call_was() {
+    for (from, at_once) in [(phone("101"), WHOLE), (Caller::Stranger, 5)] {
+        let mut bench = Bench::new();
+        let mut written = Vec::new();
+        let last = at_once + 2;
+        for second in 0..=20 * last {
+            let mut out = entries(&bench.wait(second.min(1)));
+            if second % 20 == 0 && second < 20 * last {
+                out.extend(dial(&mut bench, second / 20 + 1, &from, AT_HOME));
+            }
+            written.extend(out.into_iter().map(|entry| (second, entry)));
+        }
+        let expected = (0..at_once).map(|n| (20 * n, whole(n + 1)[0]));
+        let mut expected: Vec<_> = expected.collect();
+        // The last one of those was a minute before.
+        let later = 20 * (at_once - 1) + 60;
+        expected.push((later, (record_of(theirs(last)), 1, 20)));
+        assert_eq!(written, expected, "{from:?}");
+        assert_eq!(bench.exchange.crowd.next_due(), None);
     }
 }
 
@@ -116,8 +151,8 @@ fn what_waits_is_written_when_the_program_ends() {
 
     // There can be calls until the very end, and each has its time or the next stop.
     assert_eq!(dial(&mut bench, 101, &phone, AT_HOME), []);
-    let out = bench.wait(limits::RECORD_THEN_EVERY.as_secs());
-    assert_eq!(entries(&out), whole(101));
+    let out = bench.wait(60);
+    assert_eq!(entries(&out), [(record_of(theirs(101)), 0, 60)]);
     assert_eq!(dial(&mut bench, 102, &phone, AT_HOME), []);
     assert_eq!(entries(&bench.handle(Input::Stop)), whole(102));
     assert_eq!(bench.exchange.next_due(), None);
@@ -136,6 +171,7 @@ fn after_a_restart_the_counts_go_on() {
             connected: false,
             more: 0,
             more_tried: 0,
+            waited: 0,
         };
         (Timestamp::UNIX_EPOCH, entry)
     });

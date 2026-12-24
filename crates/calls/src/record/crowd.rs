@@ -153,15 +153,15 @@ impl Crowd {
 
     /// Something about a call. Gives it back if it is written now. If not, it waits.
     pub fn hear(&mut self, now: Duration, whose: &Whose, attempt: Attempt) -> Option<Entry> {
-        let now = clock(now);
+        let at = clock(now);
         let result = match whose {
-            Whose::Here(id) => self.device(id).here.hear(now, Kind::Device, attempt),
-            Whose::Elsewhere(id) => self.device(id).elsewhere.hear(now, Kind::Device, attempt),
-            Whose::Address(address) => self.strangers.hear(now, *address, attempt),
-            Whose::Nobody => self.strangers.all.hear(now, Kind::Strangers, attempt),
+            Whose::Here(id) => self.device(id).here.hear(at, Kind::Device, attempt),
+            Whose::Elsewhere(id) => self.device(id).elsewhere.hear(at, Kind::Device, attempt),
+            Whose::Address(address) => self.strangers.hear(at, *address, attempt),
+            Whose::Nobody => self.strangers.all.hear(at, Kind::Strangers, attempt),
         };
         match result {
-            Ok(attempt) => Some(attempt.entry()),
+            Ok(attempt) => Some(attempt.entry(now)),
             Err(until) => {
                 self.next = Some(self.next.map_or(until, |next| next.min(until)));
                 None
@@ -192,8 +192,7 @@ impl Crowd {
 
     /// What has waited long enough.
     pub fn due(&mut self, now: Duration) -> Vec<Entry> {
-        let now = clock(now);
-        if self.next.is_none_or(|next| next > now) {
+        if self.next_due().is_none_or(|due| due > now) {
             return Vec::new();
         }
         self.let_go(now, false)
@@ -201,26 +200,27 @@ impl Crowd {
 
     /// The program is about to end, so nothing can wait any more.
     pub fn flush(&mut self, now: Duration) -> Vec<Entry> {
-        self.let_go(clock(now), true)
+        self.let_go(now, true)
     }
 
     fn let_go(&mut self, now: Duration, all_of_it: bool) -> Vec<Entry> {
+        let at = clock(now);
         let mut out = Vec::new();
         // What an address lets through can still have to wait with the others.
         let Strangers { addresses, all } = &mut self.strangers;
         for count in addresses.values_mut() {
-            while let Some((attempt, is_over)) = count.due(now, all_of_it) {
+            while let Some((attempt, is_over)) = count.due(at, all_of_it) {
                 let record = attempt.record;
-                let result = all.count.hear(now, Kind::Strangers, false, attempt);
-                out.extend(result.ok().map(Attempt::entry));
+                let result = all.count.hear(at, Kind::Strangers, false, attempt);
+                out.extend(result.ok().map(|attempt| attempt.entry(now)));
                 if is_over {
                     all.count.over(record);
                 }
             }
         }
         for group in self.groups() {
-            while let Some((attempt, _)) = group.count.due(now, all_of_it) {
-                out.push(attempt.entry());
+            while let Some((attempt, _)) = group.count.due(at, all_of_it) {
+                out.push(attempt.entry(now));
             }
         }
         let groups = self.groups().filter_map(|group| group.count.next_due());
@@ -240,7 +240,7 @@ impl Crowd {
         devices: &BTreeSet<&DeviceId>,
         lines: &BTreeSet<TrunkId>,
     ) -> Vec<Entry> {
-        let now = clock(now);
+        let at = clock(now);
         let mut out = Vec::new();
         self.past.retain(|id, _| devices.contains(id));
         self.devices.retain(|id, device| {
@@ -250,8 +250,8 @@ impl Crowd {
                 return true;
             }
             for group in groups {
-                while let Some((attempt, _)) = group.count.due(now, true) {
-                    out.push(attempt.entry());
+                while let Some((attempt, _)) = group.count.due(at, true) {
+                    out.push(attempt.entry(now));
                 }
             }
             false

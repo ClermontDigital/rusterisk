@@ -974,6 +974,7 @@ fn emergency_numbers_come_first() {
                     connected: false,
                     more: 0,
                     more_tried: 0,
+                    waited: 0,
                 };
                 let expected = [
                     end(leg, Cause::NoTrunk),
@@ -1097,6 +1098,7 @@ fn a_call_for_help_that_was_not_taken_has_its_entry_and_nothing_else() {
                     connected: false,
                     more,
                     more_tried: 0,
+                    waited: 0,
                 };
                 let out = bench.signal(in_vain(from, "000", count));
                 assert_eq!(out, [Output::Journal(Store::Emergency, entry)]);
