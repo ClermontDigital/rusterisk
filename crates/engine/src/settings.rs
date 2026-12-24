@@ -241,10 +241,12 @@ impl Settings {
         (!names.is_empty()).then(|| format!("{text} {names}").into())
     }
 
-    /// The same, for what can only be said once the office address is known. In an office, a list
-    /// of its networks always holds this machine.
-    pub fn warning_at(&self, office: IpAddr) -> Option<Box<str>> {
-        let mut own = iter::once(office).chain(self.listen.map(IpAddr::V4));
+    /// The same, for what can only be said once the office address is known. `route` is the address
+    /// of the default route, if there is one. In an office, a list of its networks always holds
+    /// this machine.
+    pub fn warning_at(&self, office: IpAddr, route: Option<Ipv4Addr>) -> Option<Box<str>> {
+        let others = self.listen.into_iter().chain(route);
+        let mut own = iter::once(office).chain(others.map(IpAddr::V4));
         let is_local = |ip| self.local.iter().any(|net| net.contains(ip));
         let is_wrong = self.place == Place::Cloud && own.any(is_local);
         is_wrong.then(|| {
@@ -505,18 +507,21 @@ mod tests {
     #[test]
     fn a_list_with_this_machine_in_it_is_told_only_in_a_data_centre() {
         let office = IpAddr::from([10, 1, 2, 3]);
+        let route = Some(Ipv4Addr::new(10, 2, 0, 1));
         for (place, nets, listen, expected) in [
             ("cloud", "10.9.0.0/16", "", false),
             ("cloud", "10.9.0.0/16", "0.0.0.0", false),
             ("cloud", "10.9.0.0/16, 10.1.0.0/16", "", true),
             ("cloud", "10.9.0.0/16", "10.9.0.1", true),
+            ("cloud", "10.2.0.0/16", "0.0.0.0", true),
             ("cloud", "", "", false),
-            ("office", "10.1.0.0/16", "", false),
+            ("office", "10.1.0.0/16, 10.2.0.0/16", "", false),
             ("", "", "", false),
         ] {
             let set = [(PLACE, place), (LOCAL_NETS, nets), (LISTEN, listen)];
             let settings = settings(&set).unwrap();
-            assert_eq!(settings.warning_at(office).is_some(), expected, "{set:?}");
+            let warning = settings.warning_at(office, route);
+            assert_eq!(warning.is_some(), expected, "{set:?}");
             assert_eq!(settings.warning(), None);
         }
     }
