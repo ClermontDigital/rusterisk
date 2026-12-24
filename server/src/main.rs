@@ -8,7 +8,7 @@ use std::{
 
 use rusterisk_server::{
     calls, check::check_database, config::Config, own, restored::restored, server::Server,
-    signin::reset,
+    signin::reset, snapshot::snapshot,
 };
 use tokio::{
     runtime::{Builder, Runtime},
@@ -37,9 +37,10 @@ fn main() -> ExitCode {
         ["check-database", copy] => finish(check(&config, copy)),
         ["reset-account", name] => finish(reset_account(&config, name)),
         ["restored", name] => finish(end_the_wait(&config, name)),
+        ["snapshot"] => finish(copy_database(&config)),
         _ => {
             eprintln!(
-                "usage: rusterisk-server [healthcheck | calls | check-database <copy> | \
+                "usage: rusterisk-server [healthcheck | calls | snapshot | check-database <copy> | \
                  reset-account <name> | restored <name>]"
             );
             ExitCode::FAILURE
@@ -78,6 +79,12 @@ fn end_the_wait(config: &Config, name: &str) -> Result<(), Box<dyn Error>> {
         let _ = writeln!(io::stdout(), "{text}");
     };
     Ok(runtime.block_on(restored(config, name, ask, say))?)
+}
+
+fn copy_database(config: &Config) -> Result<(), Box<dyn Error>> {
+    let runtime = Runtime::new()?;
+    println!("{}", runtime.block_on(snapshot(config))?.display());
+    Ok(())
 }
 
 /// Not on the standard output, which has only the result. `None` if nobody is there to answer.

@@ -26,6 +26,7 @@ pub mod server;
 pub mod shut;
 pub mod signin;
 pub mod site;
+pub mod snapshot;
 #[cfg(test)]
 mod test_log;
 pub mod time;
