@@ -516,6 +516,9 @@ impl Desk {
         let no_site = site.is_none().then_some(NO_SITE);
         let is_full = disk.is_full.then_some(DISK_IS_FULL);
         let warnings = [no_site, self.memory.level().warning(), is_full];
+        let warnings = warnings.into_iter().flatten().map(Into::into);
+        let breaks = |rule| format!("{BREAKS_A_RULE} {rule}").into();
+        let breaks: Option<Box<str>> = disk.breaks.map(breaks);
         Some(Event::Status(Box::new(EngineStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             revision: site.map_or(0, |site| site.revision),
@@ -530,7 +533,7 @@ impl Desk {
             minutes: 0,
             overseas_minutes: 0,
             dropped: seen.dropped,
-            warnings: warnings.into_iter().flatten().map(Into::into).collect(),
+            warnings: warnings.chain(breaks).collect(),
         })))
     }
 }
@@ -558,6 +561,9 @@ pub const NO_SITE: &str =
     "The engine has no site yet, so there are no phones. It waits for the server.";
 
 const DISK_IS_FULL: &str = "The disk is full, and the engine has no reserve left on it.";
+
+/// Another release has kept it, and had other rules.
+const BREAKS_A_RULE: &str = "The site that the engine has kept breaks a rule:";
 
 const NO_BROWSERS: &str = "This engine cannot take calls from browsers yet.";
 

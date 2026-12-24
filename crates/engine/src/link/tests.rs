@@ -625,6 +625,24 @@ fn the_status_says_that_the_disk_is_full() {
 }
 
 #[test]
+fn the_status_says_that_the_kept_site_breaks_a_rule() {
+    let files = MadeUp::default();
+    let mut kept = Kept::open(files.clone(), None);
+    let mut broken = site();
+    broken.emergency[0].trunk = TrunkId(9);
+    kept.uses(Duration::ZERO, Arc::new(broken));
+    let mut kept = Kept::open(files.clone(), None);
+    let site = kept.choose();
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let clock = Clock::start();
+    let bench = bench_on(folder, path, own_user(), site, (files, kept), clock);
+    let warnings = bench.status(&mut bench.server()).warnings;
+    let expected = format!("{BREAKS_A_RULE} emergency route 1: ");
+    assert!(warnings.len() == 1 && warnings[0].starts_with(&expected));
+}
+
+#[test]
 fn what_it_does_not_know_is_passed_over() {
     let bench = bench(own_user(), None);
     let mut server = bench.server();

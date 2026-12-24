@@ -243,10 +243,13 @@ impl Engine<Exchange, Sip, Sound> {
         let from_file = from_file.transpose()?;
         // Only from here on, it counts as a start.
         let clock = Clock::start();
-        let mut kept = Kept::open(folder, world::machine());
-        let in_use = match from_file {
-            Some(site) => Some(Arc::new(site)),
-            None => kept.choose(),
+        let (kept, in_use) = match from_file {
+            Some(site) => (Kept::open_uncounted(folder), Some(Arc::new(site))),
+            None => {
+                let mut kept = Kept::open(folder, world::machine());
+                let site = kept.choose();
+                (kept, site)
+            }
         };
         let phones = kept.read_phones(clock.now().wall);
         let site = match &in_use {

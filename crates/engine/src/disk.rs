@@ -60,6 +60,8 @@ pub struct Report {
     pub failed_with: Option<u64>,
     /// Whether it is time to ask for `try_again`.
     pub can_try: bool,
+    /// The rule that the site in use breaks.
+    pub breaks: Option<Box<str>>,
     /// It has no room for the reserve.
     pub is_full: bool,
 }
@@ -253,6 +255,7 @@ impl<F: Files> DiskThread<F> {
             saved: self.kept.saved().cloned(),
             failed_with: self.kept.failed_with(),
             can_try: self.kept.can_try(),
+            breaks: self.kept.breaks().map(Into::into),
             is_full: self.reserve.is_missing(),
         };
         self.shared.state().report = report;

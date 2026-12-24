@@ -250,6 +250,34 @@ fn after_a_restart_the_phones_work_without_the_server() {
     office.close();
 }
 
+/// It was kept by a release with other rules. Every part has to live with that.
+#[test]
+fn a_kept_site_that_breaks_many_rules_still_has_phones() {
+    let mut broken = site(3, &["101", "102", "102"]);
+    broken.zone = "Nowhere".into();
+    broken.offices.clear();
+    broken.extensions[1].shows = Some(types::FullNumber::parse("+61733334444").unwrap());
+    let mut nobody = site(3, &["103"]).extensions;
+    nobody[0].devices[0].digest = None;
+    broken.extensions.append(&mut nobody);
+    assert!(::link::check(&broken).unwrap_err().len() > 3);
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let mut kept = Kept::open(Folder::open(&data).unwrap(), world::machine());
+    kept.uses(Duration::ZERO, Arc::new(broken));
+    drop(kept);
+
+    let office = Office::open_in(folder, settings(), None, |exchange| exchange);
+    let [mut first, mut second] = ["101", "102"].map(|number| Phone::new(number, office.phones));
+    first.sign_in();
+    second.sign_in();
+    connect(&mut first, &mut second);
+    let (mut server, _) = office.server();
+    assert_eq!(status(&mut server).1, 1);
+    office.close();
+}
+
 /// The server is down, and the engine has failed with the site again and again. Now it works, for
 /// example because the memory of the machine was the reason.
 #[test]
