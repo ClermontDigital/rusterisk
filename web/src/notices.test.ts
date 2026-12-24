@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 
 import type { Platform, ServiceState, Status } from "./api.ts";
+import { emergencyWarning } from "./emergency.ts";
 import {
   APPS,
   goneForAMoment,
@@ -13,7 +14,7 @@ import {
   takesPhone,
   triesAgain,
 } from "./engine.ts";
-import { emergencyWarning, mobilePlatforms, notices, TROUBLES, whoIsCalling } from "./notices.ts";
+import { mobilePlatforms, notices, TROUBLES, whoIsCalling } from "./notices.ts";
 import { stillWaiting } from "./removals.ts";
 
 const NO_PUSH: Status["push"] = { apns: "not_configured", fcm: "not_configured" };
