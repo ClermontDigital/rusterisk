@@ -39,7 +39,7 @@ authors expect of `docker`.
 
 **Only on a machine that is thrown away afterwards.** It writes `/etc/rusterisk` and
 `/var/lib/rusterisk`, takes port 80, removes containers and restarts Docker. So it refuses
-everywhere but on a runner of GitHub, where it runs with every change.
+everywhere but on a runner that GitHub hosts, where it runs with every change.
 
 There the three scripts run as they are, as root, with the real `docker`. The images are stand-ins,
 and so is the compose file: three services without a network, each with the health check of the
