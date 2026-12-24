@@ -59,7 +59,7 @@ const READ_BYTES: usize = 16 * 1024;
 const TAKES_APPS: bool = false;
 /// So many characters of a warning are told. The server shows no more, and a message has to have
 /// room for all of them.
-const WARNING_CHARACTERS: usize = 200;
+pub const WARNING_CHARACTERS: usize = 200;
 /// The exchange and the network each say when they use a new site.
 const USERS_OF_A_SITE: usize = 2;
 

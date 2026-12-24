@@ -349,7 +349,7 @@ impl Engine<Exchange, Sip, Sound> {
         } = opened;
         let route = settings::default_address().ok();
         let about_networks = settings.warning_at(office.ip(), route);
-        if let Some(warning) = &about_networks {
+        if let Some(warning) = about_networks {
             warn!("{warning}");
         }
         let is_shut = settings.local.is_empty();
@@ -390,7 +390,7 @@ impl Engine<Exchange, Sip, Sound> {
                 settings: settings
                     .warning()
                     .into_iter()
-                    .chain(about_networks)
+                    .chain(about_networks.map(Box::from))
                     .collect(),
                 is_shut,
             },

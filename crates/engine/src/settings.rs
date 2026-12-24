@@ -57,6 +57,22 @@ const PRIVATE: [(Ipv4Addr, u8); 3] = [
     (Ipv4Addr::new(172, 16, 0, 0), 12),
     (Ipv4Addr::new(192, 168, 0, 0), 16),
 ];
+/// Not public either: what some VPNs use, this machine, and what a machine gives itself.
+const OTHERS_INSIDE: [(Ipv4Addr, u8); 3] = [
+    (Ipv4Addr::new(100, 64, 0, 0), 10),
+    (Ipv4Addr::new(127, 0, 0, 0), 8),
+    (Ipv4Addr::new(169, 254, 0, 0), 16),
+];
+
+const HAS_THIS_MACHINE: &str = "RUSTERISK_LOCAL_NETS has the address of this machine. In a data \
+     centre, it should name only networks with desk phones in them, such as those behind a VPN.";
+const HAS_A_PUBLIC_ONE: &str = "RUSTERISK_LOCAL_NETS has a public network. Calls from there cross \
+     the internet in the clear, and whoever comes from there counts as a desk phone. Put these \
+     phones behind a VPN.";
+/// One warning, because the server takes only so many.
+const HAS_BOTH: &str = "RUSTERISK_LOCAL_NETS has the address of this machine and a public network. \
+     Whoever comes from there counts as a desk phone, and its calls are in the clear. Name only \
+     networks behind a VPN.";
 
 /// Why the engine cannot start, for the person who has to do something about it.
 #[derive(Debug, Error)]
@@ -241,19 +257,20 @@ impl Settings {
         (!names.is_empty()).then(|| format!("{text} {names}").into())
     }
 
-    /// The same, for what can only be said once the office address is known. `route` is the address
-    /// of the default route, if there is one. In an office, a list of its networks always holds
-    /// this machine.
-    pub fn warning_at(&self, office: IpAddr, route: Option<Ipv4Addr>) -> Option<Box<str>> {
+    /// The same for the local networks, once the office address is known. `route` is the address of
+    /// the default route, if there is one.
+    pub fn warning_at(&self, office: IpAddr, route: Option<Ipv4Addr>) -> Option<&'static str> {
         let others = self.listen.into_iter().chain(route);
         let mut own = iter::once(office).chain(others.map(IpAddr::V4));
         let is_local = |ip| self.local.iter().any(|net| net.contains(ip));
-        let is_wrong = self.place == Place::Cloud && own.any(is_local);
-        is_wrong.then(|| {
-            let text = "holds the address of this machine. In a data centre, it should name only \
-                        networks with desk phones in them, such as those behind a VPN";
-            format!("{LOCAL_NETS} {text}").into()
-        })
+        // In an office, a list of its networks always has this machine.
+        let has_this_machine = self.place == Place::Cloud && own.any(is_local);
+        match (has_this_machine, self.local.iter().any(is_public)) {
+            (true, true) => Some(HAS_BOTH),
+            (true, false) => Some(HAS_THIS_MACHINE),
+            (false, true) => Some(HAS_A_PUBLIC_ONE),
+            (false, false) => None,
+        }
     }
 }
 
@@ -286,6 +303,16 @@ fn net(address: Ipv4Addr, bits: u8) -> Net {
         address: address.into(),
         bits,
     }
+}
+
+/// Also if only a part of it is. While the engine opens only IPv4 ports, no call comes from an IPv6
+/// network. Whoever opens others has to say here which of those are public.
+fn is_public(local: &Net) -> bool {
+    let mut inside = PRIVATE.iter().chain(&OTHERS_INSIDE);
+    let is_inside = inside.any(|(address, bits)| {
+        *bits <= local.bits && net(*address, *bits).contains(local.address)
+    });
+    local.address.to_canonical().is_ipv4() && !is_inside
 }
 
 fn local_nets(value: &str) -> Result<Vec<Net>, StartError> {
@@ -412,6 +439,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::link::WARNING_CHARACTERS;
 
     const EXAMPLE: &str = include_str!("../../link/testdata/site.json");
 
@@ -508,21 +536,60 @@ mod tests {
     fn a_list_with_this_machine_in_it_is_told_only_in_a_data_centre() {
         let office = IpAddr::from([10, 1, 2, 3]);
         let route = Some(Ipv4Addr::new(10, 2, 0, 1));
+        let told = Some(HAS_THIS_MACHINE);
         for (place, nets, listen, expected) in [
-            ("cloud", "10.9.0.0/16", "", false),
-            ("cloud", "10.9.0.0/16", "0.0.0.0", false),
-            ("cloud", "10.9.0.0/16, 10.1.0.0/16", "", true),
-            ("cloud", "10.9.0.0/16", "10.9.0.1", true),
-            ("cloud", "10.2.0.0/16", "0.0.0.0", true),
-            ("cloud", "", "", false),
-            ("office", "10.1.0.0/16, 10.2.0.0/16", "", false),
-            ("", "", "", false),
+            ("cloud", "10.9.0.0/16", "", None),
+            ("cloud", "10.9.0.0/16", "0.0.0.0", None),
+            ("cloud", "10.9.0.0/16, 10.1.0.0/16", "", told),
+            ("cloud", "10.9.0.0/16", "10.9.0.1", told),
+            ("cloud", "10.2.0.0/16", "0.0.0.0", told),
+            ("cloud", "10.2.0.0/16, 203.0.113.0/24", "", Some(HAS_BOTH)),
+            ("cloud", "", "", None),
+            ("office", "10.1.0.0/16, 10.2.0.0/16", "", None),
+            ("", "", "", None),
         ] {
             let set = [(PLACE, place), (LOCAL_NETS, nets), (LISTEN, listen)];
             let settings = settings(&set).unwrap();
-            let warning = settings.warning_at(office, route);
-            assert_eq!(warning.is_some(), expected, "{set:?}");
+            assert_eq!(settings.warning_at(office, route), expected, "{set:?}");
             assert_eq!(settings.warning(), None);
+        }
+    }
+
+    #[test]
+    fn a_public_network_in_the_list_is_told_everywhere() {
+        let inside = "10.0.0.0/8, 10.7.0.0/16, 172.16.0.0/12, 172.31.255.0/24, 192.168.0.0/16, \
+                      100.64.0.0/10, 100.127.1.1, 127.0.0.0/8, 169.254.0.0/16";
+        let outside = "203.0.113.0/24, 198.51.100.7, 172.0.0.0/8, 172.16.0.0/11, 172.32.0.0/16, \
+                       192.0.0.0/8, 192.168.0.0/15, 100.64.0.0/9, 100.128.0.0/16, 126.0.0.0/8, \
+                       169.254.0.0/15, ::ffff:203.0.113.0/24";
+        let no_ports = "2001:db8::/32, fd00::/8";
+        for place in ["office", "cloud"] {
+            let warning = |nets: &str| {
+                let settings = settings(&[(PLACE, place), (LOCAL_NETS, nets)]).unwrap();
+                settings.warning_at(IpAddr::from([192, 0, 2, 1]), None)
+            };
+            let one_by_one = inside.split(", ").chain(no_ports.split(", "));
+            for net in one_by_one.chain([inside]) {
+                assert_eq!(warning(net), None, "{net}");
+            }
+            for net in outside.split(", ") {
+                let expected = match (place, net) {
+                    // That one has the office address.
+                    ("cloud", "192.0.0.0/8") => HAS_BOTH,
+                    _ => HAS_A_PUBLIC_ONE,
+                };
+                assert_eq!(warning(net), Some(expected), "{net}");
+                let among_others = format!("{inside}, {net}");
+                assert_eq!(warning(&among_others), Some(expected), "{net}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_told_about_the_list_is_told_whole() {
+        for text in [HAS_THIS_MACHINE, HAS_A_PUBLIC_ONE, HAS_BOTH] {
+            assert!(text.starts_with(LOCAL_NETS), "{text}");
+            assert!(text.chars().count() <= WARNING_CHARACTERS, "{text}");
         }
     }
 
