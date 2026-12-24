@@ -1540,7 +1540,6 @@ fn without_a_list_that_can_be_read_no_phone_counts() {
         assert_eq!(kept.has_no_list(), count == 0);
         (told(site), count)
     };
-    let list = |files: &MadeUp| files.read(LIST, usize::MAX).unwrap().unwrap();
     let only_aside = |files: &MadeUp| files::rename(files, LIST, LIST_ASIDE).unwrap();
     let too_long = vec![b' '; LIST_BYTES + 1];
     for (files, with_aside, without) in [
@@ -1555,10 +1554,11 @@ fn without_a_list_that_can_be_read_no_phone_counts() {
             files::replace(&files, LIST, content).unwrap();
             assert_eq!(look(&files), (without, 0));
         }
+        let list = files::read(&files, LIST, LIST_BYTES).unwrap().unwrap();
         let damaged = copy(&files);
         only_aside(&damaged);
-        damaged.create(LIST).unwrap();
-        damaged.append(LIST, &list(&files)[1..]).unwrap();
+        files::replace(&damaged, LIST, &list).unwrap();
+        break_file(&damaged, LIST);
         assert_eq!(look(&damaged), (without, 0));
 
         // The next one from the server ends it.
