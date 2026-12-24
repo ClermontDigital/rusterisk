@@ -66,6 +66,19 @@ fn with_journal(files: &MadeUp) -> (Journal, Disk, DiskThread<MadeUp>) {
     (journal(Some(past), &disk), disk, thread)
 }
 
+/// How many entries the next start has for the server, with the two about itself.
+fn entries(files: &MadeUp) -> usize {
+    let (journal, ..) = with_journal(files);
+    journal.hello(journal.id(), None, &Each::default());
+    std::iter::from_fn(|| journal.next()).count()
+}
+
+/// It has done everything that anyone has wanted so far.
+fn is_idle(disk: &Disk) -> bool {
+    let state = disk.shared.state();
+    state.wanted.is_empty() && state.busy_since.is_none()
+}
+
 fn wait_until(is_so: impl Fn() -> bool) {
     let start = Instant::now();
     while !is_so() {
@@ -211,12 +224,24 @@ fn a_site_that_nobody_took_gets_another_try() {
     let (say, answer) = oneshot::channel();
     drop(answer);
     disk.want(|wanted| wanted.next = Some(Next::Again(say)));
-    wait_until(|| {
-        let state = disk.shared.state();
-        state.wanted.is_empty() && state.busy_since.is_none()
-    });
+    wait_until(|| is_idle(&disk));
     assert!(disk.report().can_try);
     drop(disk);
+    thread.join().unwrap();
+}
+
+/// Not only at the end, because the power can fail at any time.
+#[test]
+fn an_entry_goes_to_the_disk_at_once() {
+    let files = with_reserve();
+    let (journal, disk, thread) = with_journal(&files);
+    let thread = thread::spawn(|| thread.run());
+    wait_until(|| is_idle(&disk));
+    journal.add(Store::Emergency, Entry::Started, Timestamp::UNIX_EPOCH);
+    wait_until(|| is_idle(&disk));
+    let after_a_power_cut = files.power_cut(&mut types::Repeatable::new(1));
+    assert_eq!(entries(&after_a_power_cut), 2 + 1 + 2);
+    drop((journal, disk));
     thread.join().unwrap();
 }
 
@@ -232,11 +257,7 @@ fn what_the_disk_did_not_take_gets_another_try_at_the_end() {
     files.fail(0..0);
     drop((journal, disk));
     thread.join().unwrap();
-
-    let (journal, ..) = with_journal(&files);
-    journal.hello(journal.id(), None, &Each::default());
-    // Two for each start, and that one.
-    assert_eq!(std::iter::from_fn(|| journal.next()).count(), 5);
+    assert_eq!(entries(&files), 2 + 1 + 2);
 }
 
 #[test]
