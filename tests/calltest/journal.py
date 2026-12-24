@@ -97,8 +97,10 @@ class Ledger:
         deadline = time.monotonic() + within
         while missing := self.refused.keys() - (found := self._found())[0]:
             if time.monotonic() > deadline:
-                raise Failed(f"{len(missing)} of {len(self.refused)} calls have not come within "
-                             f"{within} s, such as {sorted(missing)[:3]}")
+                for number in missing:
+                    self.lost[number] = self.refused.pop(number)  # once is enough
+                raise Failed(f"{len(missing)} calls have not come within {within} s, such as "
+                             f"{sorted(missing)[:3]}")
             time.sleep(0.2)
         numbers, twice, journals = found
         check(not twice, f"these are in the database more than once: {twice}")
