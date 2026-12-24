@@ -35,6 +35,8 @@ fn two_phones_call_each_other_talk_and_hang_up() {
             other.hang_up(&mut call.other);
             caller.is_hung_up();
         }
+        caller.hears_goodbye();
+        other.hears_goodbye();
     }
     // It takes far less, also on a busy machine, unless one thread waits for another until it looks
     // by itself.
@@ -58,8 +60,7 @@ fn a_phone_can_have_its_sound_at_another_local_address() {
     let site = small_site();
     let running = Running::start(&site);
     let [mut caller, mut other] = phones(&site);
-    caller.sound = std::net::UdpSocket::bind(("127.0.0.2", 0)).unwrap();
-    caller.sound.set_read_timeout(Some(support::LONG)).unwrap();
+    caller.has_sound_at("127.0.0.2".parse().unwrap());
     let call = connect(&mut caller, &mut other);
     talk(&call, &caller, &other);
     let (is_well, said) = running.stop(Signal::TERM);
