@@ -3,7 +3,11 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use types::{ContactId, ContactState, DeviceId, Random, Registration, SignalEvent, limits};
+use link::PhoneStatus;
+use types::{
+    ContactId, ContactState, DeviceId, Now, PhoneModel, Random, Registration, SignalEvent,
+    Timestamp, limits,
+};
 
 use crate::{
     Out, Path,
@@ -32,6 +36,10 @@ pub struct Contact {
     /// It is not later than `until` once that would only help another device at this address.
     wanted_until: Duration,
     since: Duration,
+    /// When it came to this place.
+    here_since: Duration,
+    /// What it says of itself, for people.
+    model: Option<PhoneModel>,
     /// Empty after a restart of ours, until the phone signs in again.
     call_id: Box<str>,
     cseq: u32,
@@ -63,11 +71,13 @@ impl Contact {
         asking.map_or(self.ends(), |next| next.min(self.ends()))
     }
 
-    /// Whether a phone that signs in again now keeps to the time that we gave it. If such a phone
-    /// does not come back one day, it is gone, whoever replies at its address.
+    /// Whether a phone that signs in again now keeps to the time that we gave it. Some come back
+    /// only at the very end of it, and so a moment later. If such a phone does not come back one
+    /// day, it is gone, whoever replies at its address.
     fn is_in_time(&self, now: Duration, call_id: &str) -> bool {
         let is_soon = now < self.since.saturating_add(SOON);
-        *self.call_id == *call_id && !is_soon && now < self.until
+        let is_late = now >= self.until.saturating_add(GIVE_UP);
+        *self.call_id == *call_id && !is_soon && !is_late
     }
 
     /// For how many more seconds a phone hears that it may stay.
@@ -144,11 +154,13 @@ impl Registrar {
         let change = match wish {
             Wish::Ask => Change::Nothing,
             Wish::Stay { uri, seconds } => {
-                let id = old.filter(|old| old.path == path).map(|old| old.id);
-                let id = id.unwrap_or_else(|| {
+                let old_place = old.filter(|old| old.path == path);
+                let old_place = old_place.map(|old| (old.id, old.here_since));
+                let (id, here_since) = old_place.unwrap_or_else(|| {
                     self.made = self.made.saturating_add(1);
-                    ContactId(self.made)
+                    (ContactId(self.made), now)
                 });
+                let model = request.headers.all(Name::UserAgent).next();
                 let (least, most) = limits::REGISTRATION_TIME.into_inner();
                 let wanted = Duration::from_secs(seconds.into());
                 let until = now.saturating_add(wanted.clamp(least, most));
@@ -177,6 +189,8 @@ impl Registrar {
                     until,
                     wanted_until,
                     since: now,
+                    here_since,
+                    model: model.and_then(PhoneModel::of),
                     call_id: request.call_id.clone(),
                     cseq: request.cseq,
                     asking,
@@ -215,6 +229,25 @@ impl Registrar {
         self.contacts.iter().filter_map(to_keep).collect()
     }
 
+    /// For people, so that they see which phone is where.
+    pub fn phones(&self, now: Now) -> Vec<PhoneStatus> {
+        let phone = |(device, contact): (&DeviceId, &Contact)| {
+            // Counted back from now, because after a power cut the clock can be set right later.
+            let ago = now.since_start.saturating_sub(contact.here_since);
+            let since = now.wall.checked_sub(ago).unwrap_or(now.wall);
+            Some(PhoneStatus {
+                device: device.clone(),
+                // A connection does not say yet from where it comes.
+                address: contact.path.remote()?.ip().to_canonical(),
+                since: Timestamp::from_second(since.as_second()).unwrap_or(since),
+                encrypted: false,
+                model: contact.model.clone(),
+                replies: contact.asking.as_ref().and_then(Asking::still_replies),
+            })
+        };
+        self.contacts.iter().filter_map(phone).collect()
+    }
+
     /// `None` if it makes no sense, or if we know something newer.
     pub fn restore(
         &mut self,
@@ -241,6 +274,8 @@ impl Registrar {
             until: now.saturating_add(left.min(most)),
             wanted_until: now.saturating_add(left.min(LONGEST)),
             since: now,
+            here_since: now,
+            model: None,
             call_id: Box::default(),
             cseq: 0,
             asking: Some(Asking::new(&kept.device, now, random)),

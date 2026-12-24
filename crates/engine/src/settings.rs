@@ -199,7 +199,7 @@ impl Settings {
             settings.data = value.into();
         }
         if let Some(value) = get(RING_SECONDS)? {
-            settings.calls.ring = seconds(RING_SECONDS, &value)?;
+            settings.calls.ring = Some(seconds(RING_SECONDS, &value)?);
         }
         if let Some(value) = get(MAX_CALL_SECONDS)? {
             settings.calls.longest_call = seconds(MAX_CALL_SECONDS, &value)?;
@@ -445,7 +445,7 @@ mod tests {
             socket: "/tmp/engine.sock".into(),
             data: "/tmp/data".into(),
             calls: calls::Settings {
-                ring: Duration::from_secs(3),
+                ring: Some(Duration::from_secs(3)),
                 longest_call: Duration::from_secs(15),
             },
             for_tests: FOR_TESTS.into(),
@@ -532,7 +532,7 @@ mod tests {
         let spaces = " ".repeat(limits::APPLY_BYTES - EXAMPLE.len());
         assert_eq!(read(&format!("{EXAMPLE}{spaces}")), Ok(site));
         let error = read(&format!("{EXAMPLE}{spaces} ")).unwrap_err();
-        assert!(error.contains("longer than 2097152 bytes"), "{error}");
+        assert!(error.contains("longer than 3145728 bytes"), "{error}");
     }
 
     #[test]
@@ -542,7 +542,11 @@ mod tests {
             ("\"revision\"", "\"version\"", "unknown field `version`"),
             ("\"port\": null", "\"port\": \"hunter2\"", "a value is not"),
             ("\"format\":", "\"format\"", "expected `:` at line 2"),
-            ("\"102\"", "\"101\"", "\n  extension 101: Each extension"),
+            (
+                "\"102\"",
+                "\"101\"",
+                "\n  extension b60e3a5d18c7429f9e02d47f6a1c8b35: Each extension",
+            ),
             ("\"format\": 1,", "\"format\": 2,", "\n  site: The format"),
         ] {
             let json = EXAMPLE.replacen(from, to, 1);

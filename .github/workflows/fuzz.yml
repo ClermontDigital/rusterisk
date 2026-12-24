@@ -34,6 +34,8 @@ jobs:
         include:
           - part: link
             target: messages
+          - part: preface
+            target: line
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-12-20
       SYSTEM: x86_64-unknown-linux-gnu

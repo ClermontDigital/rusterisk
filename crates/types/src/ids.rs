@@ -64,7 +64,6 @@ macro_rules! number_id {
 }
 
 number_id!(TrunkId(u32));
-number_id!(MailboxId(u32));
 number_id!(OfficeId(u32));
 number_id!(GroupId(u32));
 number_id!(ScheduleId(u32));
@@ -122,6 +121,11 @@ macro_rules! random_id {
     };
 }
 
+random_id! {
+    /// Whoever an extension belongs to. Never given again, also not after a restore, so that nobody
+    /// gets the messages and the minutes of somebody else. The folder of its messages has this name.
+    ExtensionId
+}
 random_id! {
     /// A voicemail message, and the name of its files.
     MessageId

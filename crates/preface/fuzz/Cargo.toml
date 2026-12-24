@@ -1,0 +1,30 @@
+# Needs a nightly compiler and cargo-fuzz:
+# cargo +nightly fuzz run --fuzz-dir crates/preface/fuzz line
+[package]
+name = "preface-fuzz"
+description = "Looks for bytes that crates/preface cannot take"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a part of the workspace above it.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+preface = { path = ".." }
+
+[[bin]]
+name = "line"
+path = "fuzz_targets/line.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1
+overflow-checks = true

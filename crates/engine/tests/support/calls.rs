@@ -17,9 +17,11 @@ pub fn site(numbers: &[String]) -> Site {
         let id = DeviceId::parse(&id_of(number)).unwrap();
         let digest = SipDigest::new(&id, &Secret::parse(&password_of(number)).unwrap());
         format!(
-            r#"{{"number": "{number}", "name": "{number}", "mailbox": null, "devices": [{{
+            r#"{{"id": "{number:0>32}", "number": "{number}", "name": "{number}",
+                "takes_messages": false, "shows": null, "minutes_a_day": null, "seconds": 30,
+                "then": null, "away": false, "devices": [{{
                 "id": "{id}", "kind": "Desk", "digest": "{}", "connection_key": null,
-                "can_wake": false, "may_listen": false}}]}}"#,
+                "can_wake": false, "office": null}}]}}"#,
             digest.expose()
         )
     });
