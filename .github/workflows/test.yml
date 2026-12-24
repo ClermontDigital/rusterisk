@@ -168,11 +168,18 @@ jobs:
           timeout 60 sh -c 'until docker exec server rusterisk-server healthcheck; do sleep 1; done' ||
             { docker logs server; exit 1; }
       # One file of a kind that the server does not know is enough for it to send no page at all.
+      # The server has no port of its own any more. So a second one runs for this step alone, with
+      # the setting for development, which listens on this machine only.
       - name: The server sends the web pages, with their script and style sheet
         run: |
-          address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' server)
-          get() { curl --silent --show-error --fail "http://$address:8080$1" "${@:2}"; }
-          get / --dump-header "$RUNNER_TEMP/headers" --output "$RUNNER_TEMP/page"
+          docker run --detach --name pages --network host --env RUSTERISK_NAME=localhost \
+            --env RUSTERISK_DEV_LISTEN=127.0.0.1:8080 rusterisk-server
+          get() {
+            curl --silent --show-error --fail --retry 10 --retry-delay 1 --retry-connrefused \
+              "http://localhost:8080$1" "${@:2}"
+          }
+          get / --dump-header "$RUNNER_TEMP/headers" --output "$RUNNER_TEMP/page" ||
+            { docker logs pages; exit 1; }
           cat "$RUNNER_TEMP/headers" "$RUNNER_TEMP/page"
           grep --ignore-case "^content-type: text/html; charset=utf-8" "$RUNNER_TEMP/headers"
           grep --ignore-case "^content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; " \
@@ -183,6 +190,7 @@ jobs:
             echo "$name is $type"
             [ "$type" = "${kind#*=}; charset=utf-8" ]
           done
+          docker rm --force pages
       # The limits are a few times what it is now, here and in the test: 15 MB, 24 MB, 1 MB of
       # memory at rest, 9 MB with every connection that there can be, and 50 ms for a start.
       - name: The size of the program and of the image
