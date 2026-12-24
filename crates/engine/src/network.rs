@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     io, mem,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     panic::{AssertUnwindSafe, catch_unwind},
     pin::pin,
     sync::Arc,
@@ -43,7 +43,7 @@ pub enum Order {
     Signal(SignalOrder),
     /// Says when it is in use.
     Site(Arc<Site>, mpsc::Sender<()>),
-    /// Adds who has signed in, and passes it on.
+    /// Adds who has signed in and who may not, and passes it on.
     Look(Seen, oneshot::Sender<Seen>),
 }
 
@@ -79,6 +79,8 @@ pub trait Signalling: Send + 'static {
     fn next_due(&self) -> Option<Duration>;
     /// The phones that have signed in.
     fn registered(&self, now: Now) -> Vec<DeviceId>;
+    /// Who has sent something from where no phone can be, and how often.
+    fn dropped(&self) -> Vec<(IpAddr, u32)>;
     /// How many legs there are, also those that only finish their last messages.
     fn legs(&self) -> usize;
     /// Whether to refuse new ordinary calls.
@@ -111,6 +113,10 @@ impl Signalling for Sip {
     fn registered(&self, now: Now) -> Vec<DeviceId> {
         let kept = Sip::registrations(self, now).into_iter();
         kept.map(|registration| registration.device).collect()
+    }
+
+    fn dropped(&self) -> Vec<(IpAddr, u32)> {
+        Sip::dropped(self)
     }
 
     fn legs(&self) -> usize {
@@ -226,6 +232,7 @@ impl<S: Signalling> NetworkThread<S> {
             }
             Order::Look(mut seen, say) => {
                 seen.registered = self.signalling.registered(self.clock.now());
+                seen.dropped = self.signalling.dropped();
                 let _ = say.send(seen);
             }
         }
@@ -472,6 +479,10 @@ mod tests {
 
         fn registered(&self, _: Now) -> Vec<DeviceId> {
             vec![device(1)]
+        }
+
+        fn dropped(&self) -> Vec<(IpAddr, u32)> {
+            vec![(HERE.into(), 5)]
         }
 
         fn legs(&self) -> usize {
@@ -808,7 +819,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn it_says_who_has_signed_in() {
+    async fn it_says_who_has_signed_in_and_who_may_not() {
         let (mut bench, _orders) = bench(false).await;
         let (say, seen) = oneshot::channel();
         let before = Seen {
@@ -820,6 +831,7 @@ mod tests {
             legs: 3,
             emergency_legs: 0,
             registered: vec![device(1)],
+            dropped: vec![(HERE.into(), 5)],
         };
         assert_eq!(seen.await, Ok(expected));
     }

@@ -64,10 +64,11 @@ fn settings() -> Settings {
 impl Office {
     /// With a site from a file, or without any.
     fn open(site: Option<Site>) -> Self {
-        Self::open_with(site, |exchange| exchange)
+        Self::open_with(settings(), site, |exchange| exchange)
     }
 
     fn open_with<R: Rules>(
+        settings: Settings,
         site: Option<Site>,
         change: impl FnOnce(Exchange) -> R + Send + 'static,
     ) -> Self {
@@ -80,7 +81,7 @@ impl Office {
         let settings = Settings {
             site_file,
             socket: folder.path().join("engine.sock"),
-            ..settings()
+            ..settings
         };
         let phones = (HERE, settings.phone_port).into();
         let (ask, asked) = mpsc::channel(2);
@@ -232,6 +233,30 @@ fn a_site_of_the_server_takes_the_place_of_the_one_from_the_file() {
     office.close();
 }
 
+/// So that the owner sees a network that is missing in the settings, or someone who should not get
+/// that far.
+#[test]
+fn the_status_says_who_tries_from_where_no_phone_can_be() {
+    let settings = Settings {
+        local: vec!["10.0.0.0/8".parse().unwrap()],
+        ..settings()
+    };
+    let office = Office::open_with(settings, None, |exchange| exchange);
+    let (mut server, _) = office.server();
+    assert_eq!(ask(&mut server).dropped, []);
+    let stranger = Socket::bind((HERE, 0)).unwrap();
+    for _ in 0..3 {
+        stranger.send_to(b"OPTIONS", office.phones).unwrap();
+    }
+    let start = Instant::now();
+    let expected = [(IpAddr::from(HERE), 3)];
+    while ask(&mut server).dropped != expected {
+        assert!(start.elapsed() < LONG, "{:?}", ask(&mut server).dropped);
+        thread::sleep(Duration::from_millis(1));
+    }
+    office.close();
+}
+
 #[test]
 fn what_it_says_to_phones_is_marked_as_signalling() {
     let runtime = new_runtime().unwrap();
@@ -295,7 +320,8 @@ impl Rules for Loses {
 fn a_leg_that_only_one_side_knows_does_not_stay() {
     let open = |is_lost: fn(&Output) -> bool| {
         let site = site(1, &["101", "102"]);
-        let office = Office::open_with(Some(site), move |exchange| Loses { exchange, is_lost });
+        let loses = move |exchange| Loses { exchange, is_lost };
+        let office = Office::open_with(settings(), Some(site), loses);
         // Its phones can sign in when the server can connect.
         office.server();
         let phones = ["101", "102"].map(|number| {
@@ -358,7 +384,8 @@ fn phones_hear_that_their_call_is_over_when_the_exchange_has_failed() {
     let fails = Arc::new(AtomicBool::new(false));
     let now = Arc::clone(&fails);
     let numbers = ["101", "102"];
-    let office = Office::open_with(Some(site(1, &numbers)), |exchange| Fails { exchange, now });
+    let site = Some(site(1, &numbers));
+    let office = Office::open_with(settings(), site, |exchange| Fails { exchange, now });
     // Its phones can sign in when the server can connect.
     office.server();
     let [mut first, mut second] = numbers.map(|number| {
