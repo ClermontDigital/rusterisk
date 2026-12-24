@@ -388,7 +388,7 @@ fn phones_hear_that_their_call_is_over_when_the_exchange_has_failed() {
     let office = Office::open_with(settings(), site, |exchange| Fails { exchange, now });
     // Its phones can sign in when the server can connect.
     office.server();
-    let [mut first, mut second, mut third, fourth] = numbers.map(|number| {
+    let [mut first, mut second, mut third, mut fourth] = numbers.map(|number| {
         let mut phone = Phone::new(number, office.phones);
         phone.sign_in();
         phone
