@@ -1,3 +1,8 @@
+use std::{
+    net::Ipv4Addr,
+    time::{Duration, Instant},
+};
+
 use types::{
     CountryCode, DeviceId, DeviceKind, ExtensionNumber, FullNumber, KeyHash, MailboxId, Net,
     NumberKind, OfficeId, Origin, Repeatable, SipDigest, TrunkId, limits,
@@ -242,11 +247,16 @@ fn time_zones() {
 #[test]
 fn offices() {
     let row = "office 1";
-    for area_code in ["", "7", "77", "00", "007", "0a", "+61"] {
-        let rule = "The area code is a 0 and one more digit, such as 07.";
+    let rule = "The area code has to be 02, 03, 07 or 08.";
+    for area_code in [
+        "", "7", "77", "00", "01", "04", "05", "06", "09", "007", "0a", "+61",
+    ] {
         one(row, rule, |site| {
             site.offices[0].area_code = area_code.into()
         });
+    }
+    for area_code in ["02", "03", "07", "08"] {
+        good(|site| site.offices[0].area_code = area_code.into());
     }
     let many = |count| -> Vec<Net> { (0..count).map(|n| net(&format!("10.0.{n}.0/24"))).collect() };
     one(row, "An office can have at most 50 networks.", |site| {
@@ -417,13 +427,7 @@ fn devices() {
 #[test]
 fn trunks() {
     let row = "trunk 1";
-    let broken_by_count = broken(|site| grow_trunks(site, 21));
-    let expected = [
-        ("site", "There can be at most 20 trunks."),
-        ("trunk 120", "Our port has to be from 5062 to 5081."),
-    ];
-    let expected = expected.map(|(row, rule)| (row.to_owned(), rule.to_owned()));
-    assert_eq!(broken_by_count, expected);
+    one("site", "There can be at most 20 trunks.", |site| grow_trunks(site, 21));
     good(|site| grow_trunks(site, 20));
     one(row, "Each trunk needs an ID of its own.", |site| {
         site.trunks.push(Trunk {
@@ -716,13 +720,32 @@ fn emergency_routes() {
     // A site can be without a route.
     good(|site| site.emergency.clear());
 
-    // So many routes need as many trunks or use one twice, so this never comes alone.
-    let broken = broken(|site| {
+    // Once there are too many, nobody looks at each of them.
+    let rule = "There can be at most 20 emergency routes.";
+    one("site", rule, |site| {
         let route = site.emergency[0].clone();
         site.emergency.resize(limits::TRUNKS + 1, route);
     });
-    let rule = "There can be at most 20 emergency routes.";
-    assert_eq!(broken[0], ("site".into(), rule.into()));
+}
+
+/// The engine runs `check` too, and must not stand still for a server that went wrong. This is about
+/// as much as fits into a message.
+#[test]
+fn far_too_many_networks_are_refused_at_once() {
+    let started = Instant::now();
+    let found = broken(|site| {
+        grow_offices(site, 2);
+        for (first, office) in [0x0b00_0000_u32, 0x0c00_0000].into_iter().zip(&mut site.offices) {
+            let network = |n| Net {
+                address: Ipv4Addr::from(first + n).into(),
+                bits: 32,
+            };
+            office.networks = (0..90_000).map(network).collect();
+        }
+    });
+    let rules: Vec<_> = found.iter().map(|(_, rule)| &**rule).collect();
+    assert_eq!(rules, ["An office can have at most 50 networks."; 2]);
+    assert!(started.elapsed() < Duration::from_secs(1));
 }
 
 #[test]

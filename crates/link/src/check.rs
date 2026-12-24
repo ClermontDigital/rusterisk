@@ -2,6 +2,8 @@
 //!
 //! They are about the site alone. Nothing here looks at the table of prefixes, or at anything else
 //! that can differ between two releases: the server and the engine have to come to the same result.
+//! For the same reason, a rule that gets looser needs a new `FORMAT`. Otherwise an engine that is
+//! older than its server refuses the whole site, and a phone that was removed stays signed in.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -32,13 +34,18 @@ pub struct Broken {
     pub rule: Box<str>,
 }
 
-/// Names every row that breaks a rule, in the order of the site.
+/// Names every row that breaks a rule, in the order of the site. If the site has too much of
+/// something, it says only that.
 pub fn check(site: &Site) -> Result<(), Vec<Broken>> {
     let mut check = Check {
         known: Known::new(site),
         broken: Vec::new(),
     };
-    check.site(site);
+    check.size(site);
+    // The engine calls this as well, and to look at far too many rows would hold it up.
+    if check.broken.is_empty() {
+        check.site(site);
+    }
     if check.broken.is_empty() {
         Ok(())
     } else {
@@ -143,13 +150,7 @@ impl Check<'_> {
         }
     }
 
-    fn site(&mut self, site: &Site) {
-        self.need(
-            site.format == FORMAT,
-            "site",
-            format_args!("The format has to be {FORMAT}."),
-        );
-        self.zone(&site.zone, "site");
+    fn size(&mut self, site: &Site) {
         let devices = site.extensions.iter().map(|e| e.devices.len()).sum();
         for (count, most, what) in [
             (site.offices.len(), limits::OFFICES, "offices"),
@@ -165,6 +166,15 @@ impl Check<'_> {
             let rule = format_args!("There can be at most {most} {what}.");
             self.need(count <= most, "site", rule);
         }
+    }
+
+    fn site(&mut self, site: &Site) {
+        self.need(
+            site.format == FORMAT,
+            "site",
+            format_args!("The format has to be {FORMAT}."),
+        );
+        self.zone(&site.zone, "site");
         self.need(
             !site.offices.is_empty(),
             "site",
@@ -216,6 +226,8 @@ impl Check<'_> {
 
     fn offices(&mut self, offices: &[Office]) {
         let mut ids = Once::default();
+        let most = limits::NETWORKS_PER_OFFICE;
+        let has_few = |office: &Office| office.networks.len() <= most;
         for (place, office) in offices.iter().enumerate() {
             let row = format_args!("office {}", office.id);
             self.need(
@@ -224,13 +236,13 @@ impl Check<'_> {
                 "Each office needs an ID of its own.",
             );
             self.need(
-                matches!(office.area_code.as_bytes(), [b'0', b'1'..=b'9']),
+                // With 04, eight digits would ring somebody's mobile.
+                matches!(&*office.area_code, "02" | "03" | "07" | "08"),
                 row,
-                "The area code is a 0 and one more digit, such as 07.",
+                "The area code has to be 02, 03, 07 or 08.",
             );
-            let most = limits::NETWORKS_PER_OFFICE;
             self.need(
-                office.networks.len() <= most,
+                has_few(office),
                 row,
                 format_args!("An office can have at most {most} networks."),
             );
@@ -239,10 +251,12 @@ impl Check<'_> {
                 row,
                 "With several offices, each needs the networks of its phones.",
             );
-            let mut before = offices.iter().take(place).flat_map(|it| &it.networks);
+            // Each is compared with each, so not when there are too many.
+            let before = offices.iter().take(place).filter(|it| has_few(it));
+            let mut before = before.flat_map(|it| &it.networks);
             let is_apart = |net| office.networks.iter().all(|own| !own.overlaps(net));
             self.need(
-                before.all(is_apart),
+                !has_few(office) || before.all(is_apart),
                 row,
                 "The networks of two offices cannot overlap.",
             );
