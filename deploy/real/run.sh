@@ -993,6 +993,24 @@ if [ "$part" = docker ]; then
   want 'compose run --rm works beside that rule' "$policy $pass $refuse $left $(state)" \
     "unless-stopped 0 1 0 no o o [migration 1 old-data ] "
 
+  oneoff() { # the containers that "compose run" has made, each with its state
+    local id
+    for id in $(docker ps --all --quiet --filter label=com.docker.compose.oneoff=True); do
+      docker inspect --format '{{.State.Status}}' "$id"
+    done | sort | tr '\n' ' '
+  }
+  tell server check slow
+  cp -a "$d/rusterisk.db" "$d/before.new"
+  rm -f "$seen/checking"
+  interrupt INT "test -e $seen/checking" env "SERVER_IMAGE=$N" docker compose run --rm --no-deps -T \
+    server check-database before.new
+  at_once=$(oneoff)
+  sleep 8
+  echo "Docker: \"compose run --rm\" gets SIGINT while its command runs, which would take 5 s more ($reached). It ends with $code after $(tenths "$took") s. Right after that its containers are: ${at_once:-none}. 8 s later: $(oneoff)$(docker ps --all --quiet --filter label=com.docker.compose.oneoff=True | grep -q . || echo none). The command $(grep -q 'checked by' "$d/before.new" && echo 'went on to its end' || echo 'did not reach its end')."
+  docker ps --all --quiet --filter label=com.docker.compose.oneoff=True | xargs -r docker rm --force > /dev/null 2>&1
+  rm -f "$d/before.new"
+  forget
+
   section 'What compose up --wait takes as good'
   mkdir "$W/probe"
   cp "$here/probe.yaml" "$W/probe/compose.yaml"
@@ -1053,6 +1071,64 @@ if [ "$part" = docker ]; then
   want 'a command that comes while a container is being stopped does not start it' \
     "$is $start $1 $(how '{{.State.Status}}' turns)" 'running 0 0 exited'
   forget
+
+  section 'compose restart for a container that is still being stopped'
+  made() { # every container of a service of the probe: its image and its state
+    local id
+    for id in $(probe ps --all --quiet "$1"); do
+      set -- "$1" $(docker inspect --format '{{.Config.Image}} {{.State.Status}}' "$id")
+      echo "$(short "$2"):$3"
+    done | sort | tr '\n' ' '
+  }
+  asked() { # waits until the container says that it was asked to stop
+    for _ in $(seq 200); do
+      if [ -e "$seen/asked" ]; then return; fi
+      sleep 0.05
+    done
+  }
+  tell phones health well
+  tell phones stop 8
+  probe up -d --wait turns > /dev/null 2>&1
+  health healthy
+  before=$(how '{{.State.StartedAt}}' turns)
+  rm -f "$seen/asked"
+  probe stop turns > /dev/null 2>&1 &
+  stopping=$!
+  asked
+  is=$(how '{{.State.Status}}' turns)
+  began=$(now)
+  probe restart --no-deps -t 30 turns > "$W/out" 2>&1
+  code=$?
+  took=$(($(now) - began))
+  wait "$stopping"
+  set -- "$(made turns)" "$([ "$(how '{{.State.StartedAt}}' turns)" != "$before" ] && echo 'started anew' || echo 'not started anew')"
+  sleep 4
+  echo "Docker: \"compose restart\" comes while a container is being stopped ($is), which takes 8 s to end. It ends with $code after $(tenths "$took") s. Then there is, as image:state: $1, $2. 4 s later: $(made turns)"
+  show 'compose restart'
+
+  section 'compose up while the old container of a service is still being stopped'
+  tell phones stop 8
+  health healthy
+  rm -f "$seen/asked"
+  interrupt INT "test -e $seen/asked" env --chdir="$W/probe" "TURNS=$I" docker compose up -d --no-deps \
+    --wait --wait-timeout 60 turns
+  set -- "$reached" "$code" "$(made turns)"
+  began=$(now)
+  probe up -d --no-deps --wait --wait-timeout 60 turns > "$W/out" 2>&1
+  code=$?
+  took=$(($(now) - began))
+  at_once=$(made turns)
+  sleep 11
+  echo "Docker: \"compose up\" with a new image gets SIGINT while it stops the old container, which takes 8 s to end ($1, it ends with $2). Then there is: $3. \"compose up --wait\" with the old image comes at once: it ends with $code after $(tenths "$took") s, and there is: $at_once. Once nothing is being stopped any more: $(made turns)"
+  show 'compose up'
+  forget
+
+  section 'A service that has no container'
+  probe rm -sf turns > /dev/null 2>&1
+  probe start turns > "$W/out" 2>&1
+  start=$?
+  probe restart --no-deps -t 30 turns > "$W/out" 2>&1
+  echo "Docker: for a service that has no container, \"compose start\" ends with $start and \"compose restart\" with $?, and says: $(tail -n 1 "$W/out" | cut -c1-120). Then there is: $(made turns)$(made turns | grep -q . || echo none)"
 
   section 'After compose stop, and after a restart of the daemon'
   probe stop checked > /dev/null 2>&1
