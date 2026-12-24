@@ -9,6 +9,7 @@ use libfuzzer_sys::fuzz_target;
 use link::{
     DeskPhones, Event, FrameError, KeptSite, Message, Order, Reader, Unreadable, check, write,
 };
+use types::FileSum;
 
 fuzz_target!(|input: &[u8]| {
     let Some((kind, rest)) = input.split_first() else {
@@ -88,10 +89,14 @@ fn site(json: &[u8]) {
         write(&told).expect("a refusal fits into a message");
         return;
     }
-    let phones = DeskPhones::of(&site, "one");
-    let (small, _) = site.for_emergency().with_desk_phones(&phones);
+    let sum = FileSum::of(json);
+    let Some(phones) = DeskPhones::of(&site, sum) else {
+        assert_eq!(site.revision, 0);
+        return;
+    };
+    let (small, _) = site.with_desk_phones(&phones);
     assert_eq!(check(&small), Ok(()));
-    match site.without_removed_phones("another", Some(&phones)) {
+    match site.without_removed_phones(None, Some(&phones)) {
         KeptSite::Cut { site, .. } => assert_eq!(check(&site), Ok(())),
         KeptSite::Newest(_) => panic!("another site is not the newest one"),
     }

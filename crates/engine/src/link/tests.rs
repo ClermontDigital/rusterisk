@@ -73,6 +73,7 @@ fn bench_on(
             path: path.clone(),
             user,
             site,
+            settings: None,
         },
         clock,
         to_exchange,
@@ -674,14 +675,14 @@ fn the_status_says_what_the_disk_does_not_take() {
 fn the_status_says_how_the_last_starts_have_ended() {
     let clock = Clock::start();
     let open = |files: &MadeUp| Kept::open(files.clone(), None, clock.now());
-    let warnings = |files: MadeUp| {
-        let mut kept = open(&files);
+    let warnings_with = |mut kept: Kept<MadeUp>, files: MadeUp| {
         let site = kept.choose();
         let folder = TempDir::new().unwrap();
         let path = folder.path().join("engine.sock");
         let bench = bench_on(folder, path, own_user(), site, (files, kept), clock);
         bench.status(&mut bench.server()).warnings
     };
+    let warnings = |files: MadeUp| warnings_with(open(&files), files);
     let files = MadeUp::default();
     let mut kept = open(&files);
     kept.uses(Duration::ZERO, Arc::new(site()));
@@ -698,6 +699,13 @@ fn the_status_says_how_the_last_starts_have_ended() {
     let failed = format!("{HAS_FAILED} 4");
     let expected = [NO_SITE.into(), READS_NOTHING.into(), failed.into()];
     assert_eq!(*warnings(files), expected);
+
+    // That start was long ago.
+    let files = MadeUp::default();
+    Kept::open_somewhere(files.clone());
+    let kept = Kept::open_somewhere(files.clone());
+    assert_eq!(kept.failed_at().len(), 1);
+    assert_eq!(*warnings_with(kept, files), [NO_SITE.into()]);
 }
 
 fn ended(n: u32) -> Entry {
@@ -766,6 +774,21 @@ fn a_server_can_be_as_quick_as_it_wants() {
     assert_eq!(bench.server_with(2_001, 1).entries(), []);
     let report = bench.journal.report(types::Timestamp::UNIX_EPOCH);
     assert!(!report.is_server_wrong && report.lost == 0);
+}
+
+/// Somebody may be trying to call for help.
+#[test]
+fn the_server_hears_of_an_entry_at_once() {
+    let bench = bench(own_user(), None);
+    let mut server = bench.first_server();
+    let start = Instant::now();
+    for n in 0..20 {
+        bench.add(n);
+        let expected = (Store::Calls, u64::from(n) + 2, ended(n));
+        assert_eq!(server.entry(), Some(expected));
+    }
+    // It takes far less, also on a busy machine, unless the thread looks only by itself.
+    assert!(start.elapsed() < LONG / 2, "{:?}", start.elapsed());
 }
 
 /// The server cannot use half an entry, but it can have got all of it before the engine knows.
@@ -986,12 +1009,9 @@ fn without_phones_it_tries_the_last_site_again_when_nobody_calls() {
         let site = kept.choose();
         (kept, site)
     };
-    let (kept, small) = loop {
-        let (kept, site) = begin();
-        if site.as_ref().unwrap().revision == 0 {
-            break (kept, site);
-        }
-    };
+    let mut starts = (0..20).map(|_| begin());
+    let has_no_phones = starts.find(|(_, site)| site.as_ref().unwrap().revision == 0);
+    let (kept, small) = has_no_phones.expect("it always has phones");
     let folder = TempDir::new().unwrap();
     let path = folder.path().join("engine.sock");
     let clock = Clock::started(Duration::from_secs(10 * 60));
@@ -1027,9 +1047,65 @@ fn without_phones_it_tries_the_last_site_again_when_nobody_calls() {
     // was silent.
     let start = Instant::now();
     assert_eq!(server.hear(), None);
-    assert!(start.elapsed() < SILENT_AFTER);
+    assert!(start.elapsed() < 2 * ALIVE_EVERY);
     let mut server = Server::connect(&bench.path);
     assert_eq!(hello(&mut server), (7, Some(7)));
+}
+
+/// A server that has lost its phones could otherwise take away those that the disk still has.
+#[test]
+fn a_site_without_phones_waits_for_one_that_was_read_too_late() {
+    let mut empty = site();
+    empty.database = types::DatabaseId::generate(&mut types::Repeatable::new(6));
+    empty.extensions.iter_mut().for_each(|e| e.devices.clear());
+    let has_lost_them = Allow {
+        remove_all_phones: true,
+        ..Allow::default()
+    };
+    let is_meant = Allow {
+        other_database: true,
+        ..has_lost_them
+    };
+    for (good, allow) in [(&empty, is_meant), (&site(), Allow::default())] {
+        let files = MadeUp::default();
+        let mut kept = Kept::open_somewhere(files.clone());
+        kept.uses(Duration::ZERO, Arc::new(site()));
+        kept.came_too_late(Duration::ZERO);
+        let folder = TempDir::new().unwrap();
+        let path = folder.path().join("engine.sock");
+        let disk = (files, kept);
+        let bench = bench_on(folder, path, own_user(), None, disk, Clock::start());
+        let mut server = bench.server();
+        let mut apply = |site: &Site, allow| {
+            let site = Box::new(site.clone());
+            server.say(&Order::Apply { site, allow });
+            thread::scope(|scope| {
+                let answer = scope.spawn(|| server.hear());
+                while !answer.is_finished() {
+                    match bench.tasks.next() {
+                        Some(Task::Site(_, use_it)) => {
+                            for _ in 0..USERS_OF_A_SITE {
+                                use_it.try_send(()).unwrap();
+                            }
+                        }
+                        // Somebody calls, so it does not use the other one by itself.
+                        Some(Task::Look(say)) => {
+                            let legs = 1;
+                            let seen = Seen::default();
+                            say.send(Seen { legs, ..seen }).unwrap();
+                        }
+                        _ => thread::sleep(Duration::from_millis(1)),
+                    }
+                }
+                answer.join().unwrap()
+            })
+        };
+        let start = "The engine does not know yet which site is on its disk";
+        let answer = apply(&empty, has_lost_them);
+        rejected(empty.revision, "site", start, answer);
+        let answer = apply(good, allow);
+        assert!(matches!(answer, Some(Event::Applied { .. })), "{answer:?}");
+    }
 }
 
 /// It is in use then, whether anyone hears of it or not.

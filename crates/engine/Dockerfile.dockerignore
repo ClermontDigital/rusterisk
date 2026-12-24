@@ -4,3 +4,4 @@
 !Cargo.lock
 !crates/*/Cargo.toml
 !crates/*/src
+!server/Cargo.toml

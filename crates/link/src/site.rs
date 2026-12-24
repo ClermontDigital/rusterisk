@@ -65,7 +65,8 @@ pub struct Extension {
     pub takes_messages: bool,
     /// The number that people outside see. `None`: the main number of the trunk.
     pub shows: Option<FullNumber>,
-    /// `None`: as much as the site gives everyone.
+    /// For calls to the outside. `None`: as much as the site gives everyone. 0: nobody outside but
+    /// emergency services. It never means "no limit".
     pub minutes_a_day: Option<u32>,
     /// How long it rings.
     pub seconds: u8,

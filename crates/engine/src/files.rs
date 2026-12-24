@@ -54,9 +54,6 @@ pub trait Files: Clone + Send + 'static {
 
     /// Goes well if there is one already.
     fn make_folder(&self, path: &str) -> io::Result<()>;
-
-    /// Fails if there is still something in it.
-    fn remove_folder(&self, path: &str) -> io::Result<()>;
 }
 
 /// The folder on the disk. No other engine can use it at the same time.
@@ -205,11 +202,6 @@ impl Files for Folder {
             Err(Errno::EXIST) => Ok(()),
             made => Ok(made?),
         }
-    }
-
-    fn remove_folder(&self, path: &str) -> io::Result<()> {
-        let (folder, name) = self.find(path)?;
-        Ok(unlinkat(folder, name, AtFlags::REMOVEDIR)?)
     }
 }
 

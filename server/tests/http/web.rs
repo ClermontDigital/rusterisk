@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::{people::SITE, support::TestServer};
 
 async fn with_files(url: Option<&str>) -> TestServer {
-    TestServer::without_asterisk(|config| {
+    TestServer::without_engine(|config| {
         let dir = config.data_dir.with_file_name("web");
         fs::create_dir_all(dir.join("assets")).unwrap();
         fs::write(dir.join("index.html"), "<!doctype html>").unwrap();
