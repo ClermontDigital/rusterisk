@@ -21,7 +21,7 @@ use types::{
     Caller, DeviceId, RecordId, Timestamp, TrunkId,
     limits::{
         DEVICES, RECORD_A_DAY, RECORD_DAY, RECORD_MOST, RECORD_SELDOM, RECORD_THEN_EVERY,
-        RECORD_WHOLE, RECORD_WHOLE_OF_STRANGERS, RECORD_WHOLE_ON_LINE, RECORD_WITHIN,
+        RECORD_WHOLE_OF_ADDRESS, RECORD_WHOLE_OF_DEVICE, RECORD_WHOLE_OF_STRANGERS, RECORD_WITHIN,
         STRANGERS_COUNTED,
     },
 };
@@ -75,9 +75,11 @@ struct Group {
     lines: BTreeMap<Option<TrunkId>, Duration>,
 }
 
+/// Who counts together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    One,
+    Device,
+    Address,
     Strangers,
 }
 
@@ -87,7 +89,6 @@ struct Count {
     /// The 10 minutes: when they began, and what there was since.
     began: Duration,
     calls: usize,
-    calls_on_line: usize,
     entries: usize,
     /// The day.
     day_began: Duration,
@@ -107,8 +108,6 @@ struct Count {
 #[derive(Debug)]
 struct Open {
     record: RecordId,
-    /// Whether it was on a line when it was counted.
-    counted: Option<bool>,
     /// It is one of the first, so none of its entries has to wait for a minute.
     is_whole: bool,
     /// It has an entry already.
@@ -156,8 +155,8 @@ impl Crowd {
     pub fn hear(&mut self, now: Duration, whose: &Whose, attempt: Attempt) -> Option<Entry> {
         let now = clock(now);
         let result = match whose {
-            Whose::Here(id) => self.device(id).here.hear(now, Kind::One, attempt),
-            Whose::Elsewhere(id) => self.device(id).elsewhere.hear(now, Kind::One, attempt),
+            Whose::Here(id) => self.device(id).here.hear(now, Kind::Device, attempt),
+            Whose::Elsewhere(id) => self.device(id).elsewhere.hear(now, Kind::Device, attempt),
             Whose::Address(address) => self.strangers.hear(now, *address, attempt),
             Whose::Nobody => self.strangers.all.hear(now, Kind::Strangers, attempt),
         };
@@ -317,7 +316,7 @@ impl Crowd {
         let group = if is_here { here } else { elsewhere };
         for past in these {
             if past.at.saturating_add(RECORD_DAY) > now {
-                group.remember(Kind::One, &past);
+                group.remember(&past);
             }
         }
     }
@@ -359,16 +358,16 @@ impl Strangers {
         // What the others have heard of once, they hear to its end. So a call without an entry is
         // counted either here or there, and never twice.
         let at_once = is_first || count.has_written(attempt.record);
-        let attempt = count.hear(now, Kind::One, at_once, attempt)?;
+        let attempt = count.hear(now, Kind::Address, at_once, attempt)?;
         let all = &mut self.all.count;
         all.hear(now, Kind::Strangers, is_first, attempt)
     }
 
     fn remember(&mut self, now: Duration, past: &Past) {
         if let Some(count) = self.place(now, past.address) {
-            count.remember(Kind::One, past);
+            count.remember(past);
         }
-        self.all.remember(Kind::Strangers, past);
+        self.all.remember(past);
     }
 }
 
@@ -388,9 +387,20 @@ impl Group {
         !is_known
     }
 
-    fn remember(&mut self, kind: Kind, past: &Past) {
+    fn remember(&mut self, past: &Past) {
         self.lines.entry(past.line).or_insert(past.at);
-        self.count.remember(kind, past);
+        self.count.remember(past);
+    }
+}
+
+impl Kind {
+    /// How many calls in 10 minutes are written whole.
+    fn whole(self) -> usize {
+        match self {
+            Self::Device => RECORD_WHOLE_OF_DEVICE,
+            Self::Address => RECORD_WHOLE_OF_ADDRESS,
+            Self::Strangers => RECORD_WHOLE_OF_STRANGERS,
+        }
     }
 }
 
@@ -405,16 +415,10 @@ impl Count {
     ) -> Result<Attempt, Duration> {
         self.begin_anew(now);
         self.last_heard = now;
-        let call = self.take(attempt.record);
-        let mut call = call.unwrap_or_else(|| Open::new(attempt.record));
-        let has_line = attempt.line().is_some();
-        if call.counted.replace(has_line) != Some(has_line) {
-            let (calls, whole) = self.calls(kind, has_line);
-            call.is_whole |= *calls < whole;
-            // What an address has left out are no calls of the others.
-            let more = if kind == Kind::One { attempt.more } else { 0 };
-            *calls = calls.saturating_add(1).saturating_add(more as usize);
-        }
+        let mut call = match self.take(attempt.record) {
+            Some(call) => call,
+            None => self.begin(kind, &attempt),
+        };
         // Of one call, only the newest waits.
         if let Some(older) = call.waits.take() {
             attempt.more = attempt.more.saturating_add(older.more);
@@ -430,6 +434,23 @@ impl Count {
         };
         self.open.push(call);
         result
+    }
+
+    /// A call that this has not heard of before.
+    fn begin(&mut self, kind: Kind, attempt: &Attempt) -> Open {
+        let is_whole = self.calls < kind.whole();
+        // What an address has left out are no calls of the others.
+        let more = match kind {
+            Kind::Device | Kind::Address => attempt.more,
+            Kind::Strangers => 0,
+        };
+        self.calls = self.calls.saturating_add(1).saturating_add(more as usize);
+        Open {
+            record: attempt.record,
+            is_whole,
+            is_written: false,
+            waits: None,
+        }
     }
 
     fn has_written(&self, record: RecordId) -> bool {
@@ -524,7 +545,6 @@ impl Count {
         if now >= self.began.saturating_add(RECORD_WITHIN) {
             self.began = now;
             self.calls = 0;
-            self.calls_on_line = 0;
             self.entries = 0;
         }
         if now >= self.day_began.saturating_add(RECORD_DAY) {
@@ -533,18 +553,9 @@ impl Count {
         }
     }
 
-    /// The calls that are like this one, and how many of them are written whole.
-    fn calls(&mut self, kind: Kind, has_line: bool) -> (&mut usize, usize) {
-        match kind {
-            Kind::One if has_line => (&mut self.calls_on_line, RECORD_WHOLE_ON_LINE),
-            Kind::One => (&mut self.calls, RECORD_WHOLE),
-            Kind::Strangers => (&mut self.calls, RECORD_WHOLE_OF_STRANGERS),
-        }
-    }
-
     /// Goes through what was before the start as if it happened now. If somebody has called since
     /// the start, that has begun other 10 minutes, and this is not part of them.
-    fn remember(&mut self, kind: Kind, past: &Past) {
+    fn remember(&mut self, past: &Past) {
         self.begin_anew(past.at);
         self.last_heard = self.last_heard.max(past.at);
         let entries = self.entries;
@@ -552,8 +563,7 @@ impl Count {
         if past.at < self.began {
             self.entries = entries;
         } else if past.is_call {
-            let (calls, _) = self.calls(kind, past.line.is_some());
-            *calls = calls.saturating_add(1);
+            self.calls = self.calls.saturating_add(1);
         }
     }
 
@@ -566,18 +576,6 @@ impl Count {
     fn is_free(&self, now: Duration) -> bool {
         let waits = !self.open.is_empty() || self.last_over.is_some();
         !waits && now >= self.last_heard.saturating_add(RECORD_DAY)
-    }
-}
-
-impl Open {
-    fn new(record: RecordId) -> Self {
-        Self {
-            record,
-            counted: None,
-            is_whole: false,
-            is_written: false,
-            waits: None,
-        }
     }
 }
 

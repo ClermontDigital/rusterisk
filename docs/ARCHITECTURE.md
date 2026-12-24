@@ -709,9 +709,7 @@ An entry that is not written at once waits in the memory of the engine: at most 
 
 | What | How it is written |
 |---|---|
-| Without a line | The first 5 calls in 10 minutes whole, then one a minute, and after 200 entries in 24 hours one in 10 minutes |
-| **Planned:** on a line, answered or not, whoever ended it | The first 20 calls in 10 minutes whole, then one a minute, and after 200 entries in 24 hours one in 10 minutes. After 60 entries in 10 minutes everything only counts |
-| The 200 | Both kinds counted together |
+| A call, with a line or without, answered or not, whoever ended it. **Planned:** calls on a line | The first 20 calls of a device in 10 minutes whole, and the first 5 of an address without a sign-in. Then one a minute, and after 200 entries in 24 hours one in 10 minutes. After 60 entries in 10 minutes everything only counts |
 | **Planned:** one call | One entry for each line, and one more if it answers, however many rounds there are |
 | For whom | A device at the address where it is signed in. All its other addresses together. Each address without a sign-in. All without a sign-in together: 50 in 10 minutes, then the same steps |
 | Left out | `more` counts these calls, and `more_tried` those of them that had reached a line |
