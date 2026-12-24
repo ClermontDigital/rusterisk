@@ -1,5 +1,5 @@
 #!/bin/bash
-# ./try.sh          Tries the three scripts beside it with stand-ins for docker, sync, ln, cp and sleep, in a new empty folder.
+# ./try.sh          Tries the three scripts beside it with stand-ins for docker, flock, sync, ln, cp and sleep, in a new empty folder.
 #                   All is right here does not mean that they may be used: they have never run with the real server and the real engine.
 # ./try.sh breaks   Takes each rule out once, in a copy, and expects that the same checks notice it.
 # shellcheck disable=SC2012,SC2016
@@ -83,7 +83,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'a call to 000 stops going back' back-server 's/ || test "\$code" = 9 .*//'
   broken 'calls takes what is typed' back-server 's/ < \/dev\/null || code/ || code/'
   broken 'the language of the machine counts' back-server 's/ export LC_ALL=C;//'
-  broken 'without yes it says that the copy has gone' back-server '/^  next=.Nothing was changed\..$/d'
+  broken 'without yes it says that the copy has gone' back-server 's/^  next=.Nothing was changed\..; when=/  when=/'
   broken 'what it writes is open to others' back-server 's/ umask 077;//'
   broken 'the old server may touch a second service' back-server 's/up -d --no-deps/up -d/'
   broken 'nobody asks Docker whether the old server is healthy' back-server '/^healthy server || false$/d'
@@ -152,7 +152,7 @@ if [ "${1:-}" = breaks ]; then
   echo "$n breaks, bash $BASH_VERSION"; exit $bad
 fi
 
-mkdir "$top/bin"; export PATH="$top/bin:$PATH"
+mkdir "$top/bin"; export PATH="$top/bin:$PATH" TRY=$$ TRY_BASH=$BASH
 h() { printf '%064d' "$1"; }
 O=r/s@sha256:$(h 1); N=r/n@sha256:$(h 2); E=r/e@sha256:$(h 3); F=r/f@sha256:$(h 4); L=r/l@sha256:$(h 5); H=r/h@sha256:$(h 6); I=r/i@sha256:$(h 7)
 P=r/p@sha256:$(h 8); Q=r/q@sha256:$(h 9); C=r/c@sha256:$(h 10); D=r/d@sha256:$(h 11)
@@ -160,6 +160,7 @@ cat > "$top/bin/docker" <<'END'
 #!/bin/bash
 echo "docker $*" >> "$W/log"; d=$W/top/server; db=$d/rusterisk.db; j=$db-journal
 if [ -n "${FAIL:-}" ] && [[ "$*" == *$FAIL* ]]; then exit 1; fi
+if [ -n "${MEANWHILE_AT:-}" ] && [[ "$*" == *$MEANWHILE_AT* ]] && [ ! -e "$W/did" ]; then meanwhile; fi   # while this command runs, somebody types in a second window
 named() { local v; v=$(printenv "$1") || v=$(sed -n "s/^$1=//p" "$W/etc/.env"); echo "$v"; }
 # SQLite would roll a journal that belongs to another database into this one.
 roll() { if [ -s "$j" ] && [ "$(cat "$j")" != "of $(tail -1 "$db")" ]; then echo DAMAGED >> "$db"; fi; : > "$j"; }
@@ -206,6 +207,22 @@ case "$*" in
     f=${f//'{{.State.Status}}'/$status}; f=${f//'{{.Config.Image}}'/$image}; echo "${f//'{{.State.StartedAt}}'/T$n}" ;;   # what was asked for, in its order
 esac
 END
+cat > "$top/bin/flock" <<'END'
+#!/bin/bash
+# The lock of the folder, as the scripts ask for it: a file with the number of the script that has it. It is free once that script has ended.
+case $1 in
+  -n) owner=$(cat "$W/lock" 2> /dev/null); if [ -n "$owner" ] && [ "$owner" != "$PPID" ] && kill -0 "$owner" 2> /dev/null; then exit 1; fi; echo "$PPID" > "$W/lock" ;;
+  -u) rm -f "$W/lock"; if [ "${MEANWHILE_AT:-}" = question ] && [ ! -e "$W/did" ]; then meanwhile; fi ;;   # while the question waits, somebody types in a second window
+esac
+END
+cat > "$top/bin/meanwhile" <<'END'
+#!/bin/bash
+# What somebody types in a second window: another of the scripts, which says yes if it is asked. "busy" is one that is still at work there when this one goes on.
+: > "$W/did"
+if [ "$MEANWHILE" = busy ]; then echo "$TRY" > "$W/lock"; exit 0; fi
+read -r script arguments <<< "$MEANWHILE"
+MEANWHILE_AT='' "$TRY_BASH" "$W/$script" $arguments <<< yes > "$W/out2" 2>&1; echo $? > "$W/code2"
+END
 cat > "$top/bin/sync" <<'END'
 #!/bin/bash
 echo x >> "$W/syncs"
@@ -229,11 +246,11 @@ for f in "$W/running" "$W"/*.up; do
   case $(cat "$f") in stopping) echo no > "$f" ;; dies) echo yes > "$f"; echo again >> "${f%.up}.starts" ;; esac; done
 END
 chmod +x "$top/bin/cp" "$top/bin/sleep"
-chmod +x "$top/bin/docker" "$top/bin/sync" "$top/bin/ln"
+chmod +x "$top/bin/docker" "$top/bin/sync" "$top/bin/ln" "$top/bin/flock" "$top/bin/meanwhile"
 again() { unset FAIL STOP_AT CALLS; }
 fresh() {   # an old server that runs, and what an update of last month left behind
   local s; W=$(mktemp -d "$top/w.XXXXXX") || exit 1; export W; mkdir -p "$W/etc" "$W/top/server" "$W/top/copies" "$W/top/trial"
-  again; unset FULL_AT SPOILS SICK AWAY FROM_ASK AT_FIRST TWO_DISKS ENGINE_IMAGE SERVER_IMAGE SLOW NOT_MADE DIES MUTE_LATER FIXED RISES QUIET HANGS BARE ALL_SICK; d=$W/top/server; c=$W/top/copies; t=$W/top/trial/trial
+  again; unset FULL_AT SPOILS SICK AWAY FROM_ASK AT_FIRST TWO_DISKS ENGINE_IMAGE SERVER_IMAGE SLOW NOT_MADE DIES MUTE_LATER FIXED RISES QUIET HANGS BARE ALL_SICK MEANWHILE MEANWHILE_AT; d=$W/top/server; c=$W/top/copies; t=$W/top/trial/trial
   printf 'RUSTERISK_NAME=x\nSERVER_IMAGE=%s\nENGINE_IMAGE=%s\nPHONES_IMAGE=%s\nWEB_IMAGE=%s\nCERTIFICATES_IMAGE=%s\n' "$O" "$E" "$H" "$P" "$C" > "$W/etc/.env"
   echo old-data > "$d/rusterisk.db"; : > "$d/rusterisk.db-journal"; echo id > "$d/machine"
   echo last-month > "$c/before.db"; echo older > "$c/after.db"; echo "SERVER_IMAGE=$L" > "$c/image"; touch "$c/trial"
@@ -251,6 +268,8 @@ OLD='yes r/s r/s [old-data ] '; NEW='yes r/n r/n [old-data changed ] '
 update() { "$BASH" "$W/update-server" "$N" > "$W/out" 2>&1; }
 back() { "$BASH" "$W/back-server" "$@" <<< "${SAY:-yes}" > "$W/out" 2>&1; }
 swap() { local a=$1; shift; "$BASH" "$W/replace" "$@" <<< "$a" > "$W/out" 2>&1; }
+second() { cat "$W/code2" 2> /dev/null || echo none; }                                  # how the script in the second window ended
+wait_for='Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says.'
 engine() { echo "$(cut -c1-3 "$W/engine") $(sed -n 's/^ENGINE_IMAGE=//p' "$W/etc/.env" | cut -c1-3)"; }
 asks() { wc -l < "$W/asked" | tr -d ' '; }                                              # how often calls was asked
 phones() { echo "$(cut -c1-3 "$W/phones") $(sed -n 's/^PHONES_IMAGE=//p' "$W/etc/.env" | cut -c1-3)"; }
@@ -338,6 +357,10 @@ fresh; export CALLS=1; update; want 'an engine without a site does' $? 1; has 'a
 fresh; export CALLS=10; update; want 'the same during a call to 000' $? 1; has 'and it says' "$W/out" ./back-server
 fresh; export CALLS=11; update; want 'and so does an engine that says that it does not have the site' "$? $(state)" "1 ${NEW}trial"; has 'and it says' "$W/out" ./back-server
 fresh; export HANGS=r/n; update; want 'the wait for a new server that is not healthy ends with 0 and without a word: update-server stops' "$? $(state)" "1 ${NEW}trial"; has 'and it says what Docker says' "$W/out" 'Docker does not call the server healthy.'; unset HANGS; by_word; want 'and then what it says' "$(state)" "$OLD"
+fresh; echo "$TRY" > "$W/lock"; update; want 'update-server while another of the three scripts works' "$? $(state)$(cat "$W/log")" "1 $OLD"; want 'and all that it says is to wait for that one' "$(cat "$W/out")" "$wait_for"
+fresh; export MEANWHILE_AT=check-database MEANWHILE="update-server $N"; update; want 'update-server is typed again while the first one checks the database: the first ends as it does alone' "$? $(state) $(cat "$c/before.db")" "0 ${NEW}trial old-data"; want 'and the second one only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
+fresh; export MEANWHILE_AT=check-database MEANWHILE="replace engine $F"; update; want 'replace is typed while update-server checks the database: the update ends as it does alone, and no engine is replaced' "$? $(state) $(engine)" "0 ${NEW}trial r/e r/e"; want 'and replace only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
+fresh; export MEANWHILE_AT='compose up' MEANWHILE=back-server; update; want 'back-server is typed while the new server starts: the update ends as it does alone' "$? $(state)" "0 ${NEW}trial"; want 'and back-server only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
 fresh; export SLOW=1; update && want 'update, stopped by hand while Docker stops the server' went-on stopped; unset SLOW; has 'and it says so' "$W/out" 'STOPPED by hand.'; has 'and that the server may still be at it' "$W/out" 'is stopped or is being stopped'
 by_word; later; want 'then what it says, at once: the old server runs' "$(state)" "$OLD"
 fresh; export SLOW=1; update; unset SLOW; by_file; later; want 'or by the guide, at once' "$(state)" "$OLD"
@@ -381,6 +404,11 @@ back restore; want 'restore after an update that had put its copy away and never
 for x in 1 10 11; do fresh; update; export CALLS=$x; back; want "back, and calls says $x" "$? $(state)" "1 ${OLD}trial"; has 'and it says why the pages stay shut' "$W/out" 'The engine is not there or does not have its site yet'; has 'and where to look' "$W/out" 'docker compose logs server'; again; by_word; want 'then what it says' "$(state)" "$OLD"; done
 fresh; update; export HANGS=r/s; back; want 'the wait for an old server that is not healthy ends with 0 and without a word: the pages stay shut' "$? $(state)" "1 ${OLD}trial"; has 'and it says what Docker says' "$W/out" 'Docker does not call the server healthy.'; has 'and where the reason is' "$W/out" 'The old server did not come up.'; unset HANGS; by_word; want 'and then what it says' "$(state)" "$OLD"
 fresh; update; export CALLS=9; back; want 'back during a call to 000' "$? $(state)" "0 $OLD"
+for how in '' restore; do fresh; update; if [ -n "$how" ]; then rm "${t:?}"; fi; : > "$W/log"; echo "$TRY" > "$W/lock"; back $how; want "back-server $how while another of the three scripts works" "$? $(state)$(cat "$W/log")" "1 $NEW$([ -n "$how" ] || echo trial)"; want 'and all that it says is to wait for that one' "$(cat "$W/out")" "$wait_for"; done
+fresh; update; export MEANWHILE_AT='compose up' MEANWHILE="update-server $L"; back; want 'update-server is typed while the old server starts: back-server ends as it does alone' "$? $(state)" "0 $OLD"; want 'and update-server only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
+fresh; update; rm "${t:?}"; export MEANWHILE_AT=question MEANWHILE="replace engine $F"; back restore; want 'while restore waits for its yes, replace works in a second window, and restore goes on after the yes' "$? $(second) $(state) $(engine)" "0 0 ${OLD}waits r/f r/f"
+fresh; update; rm "${t:?}"; : > "$d/rusterisk.db-journal"; export MEANWHILE_AT=question MEANWHILE="update-server $L"; back restore; want 'an update goes on trial while restore waits for its yes: restore puts nothing back' "$? $(second) $(state)" '1 0 yes r/l r/l [old-data changed ] trial'; has 'and it says to begin again' "$W/out" 'The trial or the copy from before the update is not as it was at the question. Begin again'
+fresh; update; rm "${t:?}"; export MEANWHILE_AT=question MEANWHILE=busy; back restore; want 'another script is at work when restore gets its yes: restore puts nothing back' "$? $(state)" "1 $NEW"; want 'and its last line says to wait for that one' "$(tail -1 "$W/out")" "$wait_for"
 fresh; update; for x in restor -h now; do back "$x"; want "back-server $x" $? 1; want 'and nothing happened' "$(state)" "${NEW}trial"; done
 fresh; update; rm "${t:?}"; export SERVER_IMAGE=$L; back restore; want 'a variable of the shell does not count' "$(state)" "${OLD}waits"
 
@@ -449,6 +477,12 @@ fresh; export SICK=1 QUIET=1; swap yes web "$Q"; want 'the same for web' "$? $(o
 fresh; export SICK=1 QUIET=1 ALL_SICK=1; swap yes engine "$F"; want 'and an old engine that is not healthy either does not run again' $? 1; has 'the way back is named' "$W/out" "Type now: ./replace engine $E"; want 'and the script does not say that it runs' "$(grep -c 'The old one runs again' "$W/out")" 0
 fresh; swap yes certificates "$D"; want 'certificates without a health check is taken' "$? $(of certificates)" '0 r/d r/d'
 fresh; export BARE=web; swap yes web "$Q"; want 'web without a health check is not' $? 1; has 'and it says what Docker says' "$W/out" 'Docker does not call web healthy.'
+fresh; echo "$TRY" > "$W/lock"; swap yes engine "$F"; want 'replace while another of the three scripts works' "$? $(engine)$(cat "$W/log")" '1 r/e r/e'; want 'and all that it says is to wait for that one' "$(cat "$W/out")" "$wait_for"
+fresh; export MEANWHILE_AT='compose up' MEANWHILE="replace engine $E"; swap yes engine "$F"; want 'the way back is typed in a second window while replace waits for the new engine: the first ends as it does alone' "$? $(engine) $(wc -l < "$W/engine.starts" | tr -d ' ')" '0 r/f r/f 1'; want 'and the second only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
+fresh; export MEANWHILE_AT='compose up' MEANWHILE="update-server $N"; swap yes engine "$F"; want 'update-server is typed while replace waits for the new engine: replace ends as it does alone, and the server is not touched' "$? $(engine) $(state)" "0 r/f r/f $OLD"; want 'and update-server only says to wait' "$(second) $(cat "$W/out2")" "1 $wait_for"
+fresh; export MEANWHILE_AT=question MEANWHILE="replace phones $I"; swap yes engine "$F"; want 'while replace waits for its yes, another replace works in a second window, and the first goes on after the yes' "$? $(second) $(engine) $(phones)" '0 0 r/f r/f r/i r/i'
+fresh; export MEANWHILE_AT=question MEANWHILE="replace engine $F"; swap yes engine "$F"; want 'the engine is replaced in a second window while the first replace waits for its yes: the first replaces nothing' "$? $(second) $(engine) $(wc -l < "$W/engine.starts" | tr -d ' ')" '1 0 r/f r/f 1'; has 'and it says to begin again' "$W/out" 'Nothing was changed. .env names another image for engine now than at the question. Begin again, so that the way back is right.'
+fresh; export MEANWHILE_AT=question MEANWHILE=busy; swap yes engine "$F"; want 'another script is at work when replace gets its yes: nothing is replaced' "$? $(engine) $(grep -c 'compose up' "$W/log")" '1 r/e r/e 0'; want 'and its last line says to wait for that one' "$(tail -1 "$W/out")" "$wait_for"
 fresh; export NOT_MADE=1; swap yes engine "$F"; want 'a new engine that cannot be made: the old one runs' "$? $(engine) $(cat "$W/engine.up")" '1 r/e r/e yes'; want 'and was never started anew' "$(wc -l < "$W/engine.starts" | tr -d ' ')" 0; has 'and it says so' "$W/out" 'The old one runs again.'
 fresh; export SLOW=1 CALLS=1; swap yes engine "$F"; want 'replace engine, stopped by hand while Docker stops the old one' $? 1; has 'the way back is named' "$W/out" "Type now: ./replace engine $E"; unset SLOW
 swap yes engine "$E"; want 'then what it says, at once, while nobody knows about calls: it ends as it does when it is typed late' "$? $(tail -1 "$W/out")" "0 Let two phones call each other. If they do not hear each other: ./replace engine $E"; has 'and it says what it did' "$W/out" 'It does not run yet. It is started once more.'; want 'and calls was not asked about an engine of which nothing runs' "$(asks)" 4
