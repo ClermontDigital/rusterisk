@@ -13,7 +13,7 @@ use std::{
 use link::Broken;
 use sqlx::{
     ConnectOptions, Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
-    migrate::Migrator,
+    migrate::{MigrateError, Migrator},
     sqlite::{
         SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
     },
@@ -102,7 +102,9 @@ pub enum DbError {
     #[error("cannot create the database file: {0}")]
     Create(#[from] io::Error),
     #[error("cannot prepare the database: {0}")]
-    Migrate(#[from] sqlx::migrate::MigrateError),
+    Migrate(#[from] MigrateError),
+    #[error("a newer release has changed the data, and this one does not know how")]
+    FromNewerRelease,
     #[error("the table {0} refers to rows that do not exist. Restore the database from a backup")]
     BrokenReferences(String),
     /// SQLite has waited for it, for as long as `options` or `BEGIN_BRIEFLY` says.
@@ -296,6 +298,13 @@ impl Db {
         self.pool.close().await;
     }
 
+    /// Reads all of it, and gives the first thing that is wrong with it.
+    pub async fn damage(&self) -> Result<Option<String>, DbError> {
+        let row = sqlx::query("PRAGMA integrity_check(1)").fetch_one(&self.pool);
+        let found: String = row.await?.try_get(0)?;
+        Ok((found != "ok").then_some(found))
+    }
+
     /// Ends when whoever has our only connection has not given it back for a long time, so nobody
     /// else can read or change anything. A new start gives us another one. It would not help
     /// against another program that holds the file, or a full disk.
@@ -345,7 +354,8 @@ impl Db {
         let mut tx = self.begin().await?;
         let still_in = match (&by.who, &by.session) {
             (Who::Account(_), Some(session)) => {
-                accounts::live_session(&mut *tx, session).await?.is_some()
+                let session = session.to_hex();
+                accounts::live_session(&mut *tx, &session).await?.is_some()
             }
             (Who::Account(_), None) => false,
             (Who::AdminToken, _) => !accounts::any_account(&mut *tx).await?,
@@ -469,11 +479,12 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         let result = sqlx::query(
-            "INSERT INTO pairing_codes (code_hash, extension_id, expires_at) \
-             SELECT ?, id, ? FROM extensions WHERE number = ?",
+            "INSERT INTO pairing_codes (code_hash, extension_id, expires_at, session) \
+             SELECT ?, id, ?, ? FROM extensions WHERE number = ?",
         )
         .bind(code.to_hex())
         .bind(unix_seconds(expires_at))
+        .bind(by.session.as_ref().map(SecretHash::to_hex))
         .bind(number.as_str())
         .execute(&mut *tx)
         .await?;
@@ -516,25 +527,15 @@ impl Db {
     ) -> Result<(ExtensionNumber, DisplayName), DbError> {
         // Anyone can ask for this, and only one change can go on at a time. So a code has to be
         // good before it holds up anybody.
-        sqlx::query("SELECT 1 FROM pairing_codes WHERE code_hash = ? AND expires_at > ?")
-            .bind(code.to_hex())
-            .bind(unix_seconds(SystemTime::now()))
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(DbError::NotFound)?;
+        extension_to_pair(&mut *self.pool.acquire().await?, code).await?;
         let mut change = self.begin_site_change(by).await?;
         let tx = &mut change.tx;
-        // Finding the code and using it up is one statement, so only one request can have it.
-        let row = sqlx::query(
-            "DELETE FROM pairing_codes WHERE code_hash = ? AND expires_at > ? \
-             RETURNING extension_id",
-        )
-        .bind(code.to_hex())
-        .bind(unix_seconds(SystemTime::now()))
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(DbError::NotFound)?;
-        let id: &str = row.try_get("extension_id")?;
+        let id = extension_to_pair(tx, code).await?;
+        let id = id.as_str();
+        sqlx::query("DELETE FROM pairing_codes WHERE code_hash = ?")
+            .bind(code.to_hex())
+            .execute(&mut **tx)
+            .await?;
         let extension = sqlx::query("SELECT number, name FROM extensions WHERE id = ?")
             .bind(id)
             .fetch_one(&mut **tx)
@@ -604,7 +605,11 @@ fn options(path: &Path) -> SqliteConnectOptions {
 /// row that refers to it, and they cannot be turned off once a migration has begun.
 async fn migrate(path: &Path, migrations: &Migrator) -> Result<(), DbError> {
     let mut connection = options(path).foreign_keys(false).connect().await?;
-    migrations.run(&mut connection).await?;
+    let up_to_date = migrations.run(&mut connection).await;
+    up_to_date.map_err(|error| match error {
+        MigrateError::VersionMissing(_) => DbError::FromNewerRelease,
+        error => error.into(),
+    })?;
     let broken = sqlx::query("PRAGMA foreign_key_check")
         .fetch_optional(&mut connection)
         .await?;
@@ -613,6 +618,30 @@ async fn migrate(path: &Path, migrations: &Migrator) -> Result<(), DbError> {
     }
     connection.close().await?;
     Ok(())
+}
+
+/// The ID of the extension that this pairing code is for, as long as it is good. It ends with what
+/// let in the person who made it.
+async fn extension_to_pair(
+    connection: &mut SqliteConnection,
+    code: &SecretHash,
+) -> Result<String, DbError> {
+    let row = sqlx::query(
+        "SELECT extension_id, session FROM pairing_codes WHERE code_hash = ? AND expires_at > ?",
+    )
+    .bind(code.to_hex())
+    .bind(unix_seconds(SystemTime::now()))
+    .fetch_optional(&mut *connection)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    let still_in = match row.try_get("session")? {
+        Some(session) => accounts::live_session(connection, session).await?.is_some(),
+        None => !accounts::any_account(connection).await?,
+    };
+    if !still_in {
+        return Err(DbError::NotFound);
+    }
+    Ok(row.try_get("extension_id")?)
 }
 
 async fn read_extensions(connection: &mut SqliteConnection) -> Result<Stored, DbError> {
