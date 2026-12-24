@@ -260,7 +260,7 @@ function engine({ engine, engine_trouble: trouble }: Status): Notice[] {
   };
   // The two can be connected although something is wrong, and then the server does wake them.
   const others =
-    engine === "connected"
+    engine === "connected" || !APPS.canConnect
       ? ""
       : " Until this is over, a mobile phone may not ring while its app is closed.";
   return [{ id: "engine", title, text: text + others }];
@@ -537,9 +537,12 @@ function waking({ push }: Status, paired: ReadonlySet<Platform>): Notice[] {
   const list: Notice[] = [];
   const failing = WAKING.filter(({ service }) => push[service] === "failing");
   if (failing.length > 0) {
+    const phones = sentenceList(failing.map(({ phones }) => phones));
     list.push({
       id: "push-failing",
-      title: `${sentenceList(failing.map(({ phones }) => phones))} may not ring when the app is closed`,
+      title: APPS.canConnect
+        ? `${phones} may not ring when the app is closed`
+        : `The server may not be able to wake ${phones}`,
       text:
         "Ask whoever runs the server to look for the reason in its log, and to check the settings " +
         `that begin with ${sentenceList(failing.map(({ settings }) => settings))}. Until the ` +
@@ -550,9 +553,12 @@ function waking({ push }: Status, paired: ReadonlySet<Platform>): Notice[] {
     ({ platform, service }) => push[service] === "not_configured" && paired.has(platform),
   );
   if (missing.length > 0) {
+    const phones = sentenceList(missing.map(({ phones }) => phones));
     list.push({
       id: "push-not-configured",
-      title: `${sentenceList(missing.map(({ phones }) => phones))} do not ring when the app is closed`,
+      title: APPS.canConnect
+        ? `${phones} do not ring when the app is closed`
+        : `The server cannot wake ${phones} yet`,
       text:
         "Ask whoever runs the server to set up the waking of these phones, with the settings that " +
         `begin with ${sentenceList(missing.map(({ settings }) => settings))}. That takes a file ` +

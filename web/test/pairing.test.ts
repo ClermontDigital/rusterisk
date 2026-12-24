@@ -68,8 +68,9 @@ async function nextLook(): Promise<void> {
 }
 
 test("while no app can connect, nobody is told that a mobile phone rings", async (t) => {
+  const before = APPS.canConnect;
   t.after(() => {
-    APPS.canConnect = true;
+    APPS.canConnect = before;
     mock.restoreAll();
   });
   APPS.canConnect = TODAY;
