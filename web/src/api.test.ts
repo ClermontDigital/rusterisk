@@ -73,6 +73,14 @@ test("nobody waits as long for the status as for anything else", async (t) => {
   assert.deepEqual(limits, [6_000, 30_000]);
 });
 
+test("a change that was refused while the pages are shut was not made", async () => {
+  for (const code of ["update_on_trial", "data_waits"]) {
+    answer(503, `{"error":{"code":"${code}","message":"Not now."}}`, { "Retry-After": "60" });
+    await assert.rejects(api.deleteExtension("101"), (error: ApiError) => error.code === code);
+    assert.ok(knowsAllEndings(), code);
+  }
+});
+
 test("a name cannot lead to another address", async () => {
   const asked = answer(204, "");
   await api.removeAccount("../session", { password: "p", totp: "123456" });
