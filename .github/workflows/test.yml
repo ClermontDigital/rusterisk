@@ -179,7 +179,7 @@ jobs:
           persist-credentials: false
       - run: >-
           shellcheck -x rusterisk host/rusterisk host/check.sh tests/command/standin
-          tests/run.sh tests/try.sh
+          tests/run.sh tests/try.sh .github/encrypt.sh
       - run: WORKERS=4 tests/command/test.py
         if: ${{ !cancelled() }}
 
@@ -226,7 +226,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: tests/run.sh --hostile
+      # Everyone can read this log, so it does not say what went wrong.
+      - name: Try it
+        run: |
+          mkdir "$RUNNER_TEMP/found"
+          if ! tests/run.sh --hostile > "$RUNNER_TEMP/found/run.log" 2>&1; then
+            echo "::error::It has failed. Do not write about it in public before it is repaired."
+            .github/encrypt.sh
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/found/run.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: found-hostile
+          path: ${{ runner.temp }}/found.cms
+          if-no-files-found: ignore
 
   broken:
     name: Calls while the engine breaks
