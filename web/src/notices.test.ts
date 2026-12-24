@@ -19,13 +19,13 @@ const FINE: Status = {
 const WAITING: Status = {
   ...FINE,
   pending_changes: true,
-  pending: { since: "2026-01-31T09:30:00Z", reason: "Asterisk is being told now." },
+  pending: { since: "2026-01-31T09:30:00Z", reason: "The call engine is being told now." },
 };
 const DOWN: Status = {
   ...FINE,
   asterisk: "unreachable",
   pending_changes: true,
-  pending: { since: "2026-01-31T09:30:00Z", reason: "Asterisk is unreachable." },
+  pending: { since: "2026-01-31T09:30:00Z", reason: "The call engine cannot be reached." },
 };
 const NONE: ReadonlySet<Platform> = new Set();
 const ids = (...args: Parameters<typeof notices>) => notices(...args).map(({ id }) => id);
@@ -44,14 +44,15 @@ test("each problem has its own notice", () => {
   ]);
 });
 
-test("an Asterisk that refuses the server has to be restarted, and calls go on until then", () => {
+test("an Asterisk that refuses the server is not restarted, and calls go on", () => {
   const refused = { ...DOWN, pending: { since: "2026-01-31T09:30:00Z", reason: REFUSED } };
   const [asterisk, pending] = notices(refused, true, [], NONE);
-  assert.equal(asterisk?.title, "Asterisk has to be restarted once");
-  assert.match(asterisk?.text ?? "", /Calls go on until then/);
-  assert.match(asterisk?.text ?? "", /docker compose restart asterisk/);
+  assert.equal(asterisk?.title, "Changes do not reach the phones");
+  assert.match(asterisk?.text ?? "", /Calls go on, but/);
+  assert.match(asterisk?.text ?? "", /no second Rusterisk server/);
+  assert.match(asterisk?.text ?? "", /Do not restart/);
   assert.doesNotMatch(asterisk?.text ?? "", /check that Asterisk is running/);
-  assert.doesNotMatch(pending?.text ?? "", /refuses/, "said once is enough");
+  assert.doesNotMatch(pending?.text ?? "", /let this server in/, "said once is enough");
   // With a removed phone there is no notice about waiting changes that could say it.
   const removals = [{ what: "the desk phone d1", at: 1 }];
   assert.deepEqual(notices(refused, true, removals, NONE)[0], asterisk);
@@ -65,11 +66,11 @@ test("the reason for waiting is said whether Asterisk is there or not", () => {
     const pending = { since: "2026-01-31T09:30:00Z", reason };
     assert.match(notices({ ...status, pending }, true, [], NONE).at(-1)?.text ?? "", /written\./);
   }
-  assert.doesNotMatch(notices(DOWN, true, [], NONE).at(-1)?.text ?? "", /unreachable/);
+  assert.doesNotMatch(notices(DOWN, true, [], NONE).at(-1)?.text ?? "", /cannot be reached/);
 });
 
 test("the reasons that these pages know are those of the server", () => {
-  const source = readFileSync(new URL("../../server/src/apply.rs", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../../server/src/engine.rs", import.meta.url), "utf8");
   for (const reason of [REFUSED, NOT_REACHED]) assert.ok(source.includes(`"${reason}"`), reason);
 });
 
@@ -87,7 +88,7 @@ test("nobody is told that calls work when the server does not answer", () => {
 test("a waiting change says since when, and warns about removed phones", () => {
   const [pending] = notices(WAITING, true, [], NONE, "UTC");
   assert.match(pending?.title ?? "", /since .*9:30/);
-  assert.match(pending?.text ?? "", /Asterisk is being told now\./);
+  assert.match(pending?.text ?? "", /The call engine is being told now\./);
   assert.match(pending?.text ?? "", /a phone that was removed may still be able to sign in/);
 });
 

@@ -71,7 +71,6 @@ impl MessageView {
 #[derive(Serialize)]
 pub struct MailboxView {
     on: bool,
-    desk_listening: bool,
     mail_to: Option<String>,
     mail_confirmed: bool,
     mail_recording: bool,
@@ -93,7 +92,6 @@ pub async fn show(
     let rules = state.voicemail.rules();
     Ok(Json(MailboxView {
         on: settings.on,
-        desk_listening: settings.desk_listening,
         mail_to: settings.mail_to.map(|address| address.expose().to_owned()),
         mail_confirmed: settings.mail_confirmed,
         mail_recording: settings.mail_recording,
@@ -107,7 +105,6 @@ pub async fn show(
 #[derive(Deserialize)]
 pub struct ChangeMailbox {
     on: Option<bool>,
-    desk_listening: Option<bool>,
     /// `null` takes the address away. Without the field, it stays.
     #[serde(default, deserialize_with = "even_null")]
     mail_to: Option<Option<String>>,
@@ -133,18 +130,14 @@ pub async fn change(
     };
     let change = VoicemailChange {
         on: body.on,
-        desk_listening: body.desk_listening,
         mail_to,
         mail_recording: body.mail_recording,
         mail_link: body.mail_link,
     };
     to_the_end(async move {
-        let gone = state.db.change_voicemail(&caller, &number, &change).await?;
-        if let Some(gone) = gone {
-            state.mailer.tell_of_change(gone);
-        }
-        let applied = state.applier.apply_with_voicemail().await;
-        Ok(Json(Outcome { applied }))
+        state.db.change_voicemail(&caller, &number, &change).await?;
+        state.mailer.look_soon();
+        Ok(state.tell_engine_of(&number).await)
     })
     .await
 }
@@ -163,12 +156,11 @@ pub async fn new_person(
     let number = existing_number(&number)?;
     let name = DisplayName::parse(&body.name)?;
     to_the_end(async move {
-        let gone = state.db.new_person(&caller, &number, &name).await?;
-        if let Some(gone) = gone {
-            state.mailer.tell_of_change(gone);
-        }
-        let applied = state.applier.apply_with_voicemail().await;
-        Ok(Json(Outcome { applied }))
+        state.db.new_person(&caller, &number, &name).await?;
+        state.mailer.look_soon();
+        // The files of the person before have to go.
+        state.voicemail.look_soon();
+        Ok(state.tell_engine_of(&number).await)
     })
     .await
 }
@@ -187,7 +179,7 @@ pub async fn test_mail(
 
 /// For everyone but whoever has the message, it does not exist.
 fn existing_message(id: &str) -> Result<MessageId, ApiError> {
-    MessageId::parse(id).ok_or(ApiError::MESSAGE_NOT_FOUND)
+    MessageId::parse(id).map_err(|_| ApiError::MESSAGE_NOT_FOUND)
 }
 
 fn missing(error: DbError) -> ApiError {
@@ -205,7 +197,7 @@ async fn play(
     id: &MessageId,
     headers: &HeaderMap,
 ) -> Result<Response, ApiError> {
-    let playing = (format!("{:?}", caller.who), id.clone());
+    let playing = (format!("{:?}", caller.who), *id);
     let is_new = !state.playing.has(&playing, Instant::now());
     let place = state.db.message_place(caller, owner, id, is_new).await;
     let place = match (place, owner) {
@@ -237,7 +229,7 @@ async fn play(
     Ok(audio::play(recording, headers))
 }
 
-/// Asterisk is told later. For everyone who asks, it is done now.
+/// The engine is asked later. For everyone who asks, it is done now.
 async fn want(
     state: &AppState,
     caller: &Caller,
@@ -440,17 +432,23 @@ mod tests {
 
     use super::*;
     use crate::{
-        api::{routes, tests::service},
+        api::{
+            routes,
+            tests::{engine, service},
+        },
         db::{NewDevice, NewMobile},
+        fake_engine::FakeEngine,
         mail::{
             MailTiming, Mailer,
             fake::{FakeServer, Mood},
         },
-        types::{DeviceName, DeviceUsername, MailboxId, Platform, SipDigest, SipPassword},
+        types::{
+            ConnectionKey, DeviceName, ExtensionId, Platform, SipDigest, new_device_id,
+            new_password,
+        },
         voicemail::{
             DAY,
-            office::{Office, ago, number, rules, until},
-            sample::{Sample, recording},
+            office::{Office, Sample, ago, message_id, number, recording, rules, until},
         },
     };
 
@@ -478,9 +476,10 @@ mod tests {
 
     struct Site {
         office: Office,
+        _engine: FakeEngine,
         server: FakeServer,
         router: Router,
-        mailbox: MailboxId,
+        extension: ExtensionId,
     }
 
     impl Site {
@@ -492,7 +491,7 @@ mod tests {
         async fn with(rules: VoicemailRules) -> Self {
             let office = Office::with(rules).await;
             let server = FakeServer::start().await;
-            let (mailbox, _) = office.add("101").await;
+            let (extension, _) = office.add("101").await;
             let mailer = Arc::new(Mailer::new(
                 &server.settings(),
                 Some(&"https://pbx.example".parse().unwrap()),
@@ -508,20 +507,17 @@ mod tests {
             ));
             office.keep();
             tokio::spawn(mailer.clone().run());
-            let state = service(
-                office.dir.path(),
-                office.db.clone(),
-                office.applier.clone(),
-                office.asterisk.status.subscribe(),
-                office.voicemail.clone(),
-                mailer,
-            )
-            .await;
+            let dir = office.dir.path();
+            let fake = FakeEngine::start(dir);
+            let (db, voicemail) = (office.db.clone(), office.voicemail.clone());
+            let engine = engine(dir, &db);
+            let state = service(dir, db, engine, voicemail, mailer).await;
             Self {
                 office,
+                _engine: fake,
                 server,
                 router: routes().build(state),
-                mailbox,
+                extension,
             }
         }
 
@@ -552,18 +548,17 @@ mod tests {
         }
 
         /// Someone leaves a message. Returns its ID once it is known.
-        async fn leave(&self, counter: u32) -> String {
-            let time = ago(600) + u64::from(counter);
-            let sample = Sample::new(time, counter);
-            self.office.leave(&self.mailbox, &sample);
+        async fn leave(&self, n: u32) -> String {
+            let sample = Sample::new(ago(600) + u64::from(n), n);
+            self.office.leave(self.extension, &sample);
             self.office.voicemail.look_soon();
-            let left_at = SystemTime::UNIX_EPOCH + Duration::from_secs(time);
             until(|| async {
                 let messages = self.office.messages("101").await;
-                let found = messages.iter().find(|message| message.left_at == left_at);
-                found.map(|message| message.id.to_string())
+                let is_known = messages.iter().any(|message| message.id == sample.id);
+                is_known.then_some(())
             })
-            .await
+            .await;
+            sample.id.to_string()
         }
 
         /// The key in the mail with this number, counted from one.
@@ -583,15 +578,16 @@ mod tests {
             let number = number(extension);
             let offered = db.create_pairing_code(&by, &number, &code, later);
             offered.await.unwrap();
-            let username = DeviceUsername::generate();
+            let username = new_device_id();
             let phone = NewMobile {
                 device: NewDevice {
                     username: &username,
-                    digest: &SipDigest::new(&username, &SipPassword::generate()),
+                    digest: &SipDigest::new(&username, &new_password()),
                 },
                 name: &DeviceName::parse("Phone").unwrap(),
                 platform: Platform::Ios,
                 token_hash: &SecretHash::of(extension),
+                connection_key: ConnectionKey::generate().hash(),
             };
             db.pair(&by, &code, phone).await.unwrap();
         }
@@ -636,7 +632,7 @@ mod tests {
         );
         assert!(shown["expires_at"].as_str().unwrap().ends_with('Z'));
         let message = shown["message"].as_object_mut().unwrap();
-        for (field, starts_with) in [("id", "v"), ("left_at", "20"), ("delete_on", "20")] {
+        for (field, starts_with) in [("id", "0000"), ("left_at", "20"), ("delete_on", "20")] {
             let value = message.remove(field).unwrap();
             assert!(
                 value.as_str().unwrap().starts_with(starts_with),
@@ -646,24 +642,29 @@ mod tests {
         assert_eq!(
             Value::from(message.clone()),
             json!({
-                "seconds": 9,
-                "from": {"number": "61299990000", "name": null},
+                "seconds": 2,
+                "from": {"number": "0299990000", "name": null},
                 "heard": false,
             })
         );
 
         let audio = format!("{LINK}/audio");
-        assert_eq!(site.get(&audio, &key).await.body, recording(9));
+        assert_eq!(site.get(&audio, &key).await.body, recording(2));
         // Neither opening it nor playing it is enough.
         assert_eq!(site.get(LINK, &key).await.json()["message"]["heard"], false);
         let heard = format!("{LINK}/heard");
         let marked = site.call(Method::PUT, &heard, &key, "").await;
         assert_eq!((marked.status, marked.body.len()), (204, 0));
         assert_eq!(site.get(LINK, &key).await.json()["message"]["heard"], true);
-        // Asterisk moves the message, and the link still leads to it.
-        let old = site.office.folder(&site.mailbox, "Old");
-        until(|| async { old.join("msg0000.txt").exists().then_some(()) }).await;
-        assert_eq!(site.get(&audio, &key).await.body, recording(9));
+        // When the engine has written it down, the link still leads there.
+        let folder = site.office.folder(site.extension);
+        let sheet = folder.join(format!("{}.json", message_id(1)));
+        until(|| async {
+            let text = std::fs::read_to_string(&sheet).unwrap();
+            text.contains("\"heard\":true").then_some(())
+        })
+        .await;
+        assert_eq!(site.get(&audio, &key).await.body, recording(2));
         let others = site.office.messages("101").await;
         assert_eq!(others.iter().filter(|message| message.heard).count(), 1);
 
@@ -850,8 +851,8 @@ mod tests {
         let site = Site::new().await;
         let settings = format!("{EXTENSION}/voicemail");
         let mut expected = json!({
-            "on": true, "desk_listening": true, "mail_to": null, "mail_confirmed": false,
-            "mail_recording": false, "mail_link": true, "nearly_full": false, "can_play": false,
+            "on": true, "mail_to": null, "mail_confirmed": false, "mail_recording": false,
+            "mail_link": true, "nearly_full": false, "can_play": false,
             "messages": [],
         });
         assert_eq!(site.get(&settings, "admin").await.json(), expected);
@@ -863,11 +864,6 @@ mod tests {
             ),
             (r#"{"mail_recording":true}"#, "mail_recording", json!(true)),
             (r#"{"mail_link":false}"#, "mail_link", json!(false)),
-            (
-                r#"{"desk_listening":false}"#,
-                "desk_listening",
-                json!(false),
-            ),
             (r#"{"on":false}"#, "on", json!(false)),
             ("{}", "on", json!(false)),
             (r#"{"mail_to":null}"#, "mail_to", Value::Null),
@@ -897,7 +893,7 @@ mod tests {
         let site = Site::new().await;
         for counter in 1..44 {
             let sample = Sample::new(ago(600) + u64::from(counter), counter);
-            site.office.leave(&site.mailbox, &sample);
+            site.office.leave(site.extension, &sample);
         }
         for (counter, nearly_full) in [(44, false), (45, true)] {
             site.leave(counter).await;
@@ -937,15 +933,15 @@ mod tests {
             let marked = site.call(Method::PUT, &heard, "admin", "").await;
             if admins_play {
                 assert_eq!((played.status, marked.status), (200, 204));
-                assert_eq!(played.body, recording(9));
+                assert_eq!(played.body, recording(2));
                 assert_eq!(site.plays_recorded().await, 1);
             } else {
                 let not_allowed = (403, "not_allowed".to_owned());
                 assert_eq!(played.refusal(), not_allowed);
                 assert_eq!(marked.refusal(), not_allowed);
                 // Whether there is such a message is not said either.
-                let other = "/api/v1/voicemail/v0011223344556677/audio";
-                assert_eq!(site.get(other, "admin").await.refusal(), not_allowed);
+                let other = format!("/api/v1/voicemail/{}/audio", message_id(9));
+                assert_eq!(site.get(&other, "admin").await.refusal(), not_allowed);
                 assert_eq!(site.plays_recorded().await, 0);
             }
             // They can always delete one, even if it is only to make room.
@@ -994,12 +990,12 @@ mod tests {
         assert_eq!(site.plays_recorded().await, 0);
 
         // A player asks for one part after the other.
-        for (range, from, to) in [("bytes=0-99", 0, 100), ("bytes=100-", 100, 144_044)] {
+        for (range, from, to) in [("bytes=0-99", 0, 100), ("bytes=100-", 100, 32_044)] {
             let request = Request::builder().uri(&audio).header(RANGE, range);
             let request = request.header(AUTHORIZATION, "Bearer 101");
             let part = site.ask(request, "").await;
             assert_eq!(part.status, 206);
-            assert!(part.body == recording(9)[from..to], "{range}");
+            assert!(part.body == recording(2)[from..to], "{range}");
         }
         assert_eq!(site.plays_recorded().await, 1);
 
@@ -1007,8 +1003,11 @@ mod tests {
         assert_eq!(deleted.status, 204);
         assert_eq!(site.get(list, "101").await.json(), json!({"messages": []}));
         assert_eq!(site.get(&audio, "101").await.status, 404);
-        let inbox = site.office.folder(&site.mailbox, "INBOX");
-        until(|| async { (!inbox.join("msg0000.txt").exists()).then_some(()) }).await;
+        let sheet = site
+            .office
+            .folder(site.extension)
+            .join(format!("{id}.json"));
+        until(|| async { (!sheet.exists()).then_some(()) }).await;
     }
 
     /// Such as on a full disk. People hear their own messages, and nobody hears those of others
@@ -1024,7 +1023,7 @@ mod tests {
         let id = site.leave(1).await;
         site.sql("ALTER TABLE audit RENAME TO away").await;
         let own = format!("/api/v1/device/voicemail/{id}/audio");
-        assert_eq!(site.get(&own, "101").await.body, recording(9));
+        assert_eq!(site.get(&own, "101").await.body, recording(2));
         let any = format!("/api/v1/voicemail/{id}/audio");
         assert_eq!(
             site.get(&any, "admin").await.refusal(),

@@ -1,0 +1,363 @@
+use std::time::SystemTime;
+
+use ::types::{
+    DeviceKind,
+    limits::{DEVICES, DEVICES_PER_EXTENSION, EXTENSIONS},
+};
+use link::Group;
+
+use super::*;
+use crate::{
+    types::{ConnectionKey, DeviceId, SipDigest, new_device_id, new_password},
+    voicemail::office::extension_id,
+};
+
+fn database() -> DatabaseId {
+    DatabaseId::parse("0123456789abcdef0123456789abcdef").unwrap()
+}
+
+fn facts() -> Facts {
+    Facts {
+        zone: "Australia/Brisbane".into(),
+        reach: Reach {
+            apns: true,
+            fcm: false,
+        },
+        has_voicemail: true,
+    }
+}
+
+fn device(kind: DeviceKind) -> Device {
+    let username = new_device_id();
+    Device {
+        digest: SipDigest::new(&username, &new_password()),
+        username,
+        kind,
+        name: None,
+        platform: None,
+        connection_key: match kind {
+            DeviceKind::App => Some(ConnectionKey::generate().hash()),
+            DeviceKind::Desk | DeviceKind::Browser => None,
+        },
+        woken_by: None,
+        created_at: SystemTime::UNIX_EPOCH,
+    }
+}
+
+fn extension(n: u32, devices: Vec<Device>) -> Extension {
+    Extension {
+        id: extension_id(n),
+        number: ExtensionNumber::parse(&n.to_string()).unwrap(),
+        name: DisplayName::parse("Reception").unwrap(),
+        devices,
+        takes_messages: true,
+        nearly_full: false,
+    }
+}
+
+fn stored(extensions: Vec<Extension>) -> Stored {
+    Stored {
+        extensions,
+        has_phones: true,
+        problems: Vec::new(),
+    }
+}
+
+fn numbers(site: &Site) -> Vec<&str> {
+    let extensions = site.extensions.iter();
+    extensions
+        .map(|extension| extension.number.as_str())
+        .collect()
+}
+
+fn rows(broken: &[Broken]) -> Vec<&str> {
+    broken.iter().map(|broken| &*broken.row).collect()
+}
+
+fn refusal(row: &str) -> Broken {
+    Broken {
+        row: row.into(),
+        rule: "Not like this.".into(),
+    }
+}
+
+#[test]
+fn the_newest_format_that_both_sides_know() {
+    assert_eq!(format_for(&[FORMAT]), Some(FORMAT));
+    assert_eq!(format_for(&[FORMAT + 1, FORMAT]), Some(FORMAT));
+    assert_eq!(format_for(&[FORMAT + 1]), None);
+    assert_eq!(format_for(&[]), None);
+}
+
+#[test]
+fn the_engine_gets_what_it_needs_and_no_names_of_phones() {
+    let desk = device(DeviceKind::Desk);
+    let app = Device {
+        name: Some(crate::types::DeviceName::parse("Sam’s phone").unwrap()),
+        woken_by: Some("apns"),
+        ..device(DeviceKind::App)
+    };
+    let other = Device {
+        woken_by: Some("fcm"),
+        ..device(DeviceKind::App)
+    };
+    let devices = vec![desk.clone(), app.clone(), other.clone()];
+    let described = describe(database(), stored(vec![extension(101, devices)]), &facts());
+    assert_eq!(described.left_out, []);
+    let site = described.site;
+    assert_eq!(site.format, FORMAT);
+    assert_eq!(site.database, database());
+    assert_eq!(&*site.zone, "Australia/Brisbane");
+    let [reception] = &site.extensions[..] else {
+        panic!("{site:?}");
+    };
+    assert_eq!(reception.id, extension_id(101));
+    assert!(reception.takes_messages);
+    assert_eq!((reception.seconds, reception.away), (30, false));
+    assert_eq!(reception.then, None);
+    // There is no key for the pushes of the last one.
+    let expected = [(&desk, false), (&app, true), (&other, false)];
+    assert_eq!(reception.devices.len(), expected.len());
+    for (sent, (device, can_wake)) in reception.devices.iter().zip(expected) {
+        assert_eq!(sent.id, device.username);
+        assert_eq!(sent.kind, device.kind);
+        assert_eq!(sent.digest.as_ref(), Some(&device.digest));
+        assert_eq!(sent.connection_key, device.connection_key);
+        assert_eq!((sent.can_wake, sent.office), (can_wake, None));
+    }
+    assert!(!format!("{site:?}").contains("Sam"));
+}
+
+#[test]
+fn voicemail_follows_its_settings() {
+    let takes_messages = |is_on, has_voicemail| {
+        let mut extension = extension(101, Vec::new());
+        extension.takes_messages = is_on;
+        let facts = Facts {
+            has_voicemail,
+            ..facts()
+        };
+        let site = describe(database(), stored(vec![extension]), &facts).site;
+        site.extensions[0].takes_messages
+    };
+    assert!(takes_messages(true, true));
+    assert!(!takes_messages(false, true));
+    // The engine takes no messages yet.
+    assert!(!takes_messages(true, false));
+}
+
+/// The second one of two that clash goes, whichever kind of thing they are.
+#[test]
+fn what_breaks_a_rule_is_left_out_and_named() {
+    let good = device(DeviceKind::Desk);
+    let no_key = Device {
+        connection_key: None,
+        ..device(DeviceKind::App)
+    };
+    let first = device(DeviceKind::App);
+    let same_key = Device {
+        connection_key: first.connection_key,
+        ..device(DeviceKind::App)
+    };
+    let same_id = Extension {
+        id: extension_id(101),
+        ..extension(103, vec![device(DeviceKind::Desk)])
+    };
+    let extensions = vec![
+        extension(101, vec![good.clone(), no_key.clone(), first.clone()]),
+        extension(102, vec![same_key.clone()]),
+        same_id,
+        extension(104, Vec::new()),
+    ];
+    let described = describe(database(), stored(extensions), &facts());
+    assert_eq!(check(&described.site), Ok(()));
+    assert_eq!(numbers(&described.site), ["101", "102", "104"]);
+    let devices = described.site.extensions.iter().flat_map(|e| &e.devices);
+    let devices: Vec<&DeviceId> = devices.map(|device| &device.id).collect();
+    assert_eq!(devices, [&good.username, &first.username]);
+    let mut left_out = rows(&described.left_out);
+    left_out.sort_unstable();
+    let mut expected = [
+        format!("device {}", no_key.username),
+        format!("device {}", same_key.username),
+        "extension 103".into(),
+    ];
+    expected.sort_unstable();
+    assert_eq!(left_out, expected);
+}
+
+#[test]
+fn what_the_database_and_the_engine_did_not_like_is_named_too() {
+    let phone = device(DeviceKind::Desk);
+    let row = format!("device {}", phone.username);
+    let mut from_database = stored(vec![
+        extension(101, vec![phone]),
+        extension(102, Vec::new()),
+        extension(103, Vec::new()),
+    ]);
+    from_database.problems = vec![refusal("extension 5")];
+    let refused = [
+        refusal(&format!("extension {}", extension_id(102))),
+        refusal(&row),
+        // Gone since, or nothing that could be left out.
+        refusal(&format!("extension {}", extension_id(104))),
+        refusal("extension 103"),
+        refusal("site"),
+        refusal("trunk 1"),
+    ];
+    let mut described = describe(database(), from_database, &facts());
+    described.leave_out(&refused);
+    assert_eq!(numbers(&described.site), ["101", "103"]);
+    assert_eq!(described.site.extensions[0].devices, []);
+    let left_out = rows(&described.left_out);
+    assert_eq!(left_out, ["extension 5", "extension 102", row.as_str()]);
+}
+
+/// Nobody loses a phone because of where calls go that nobody takes.
+#[test]
+fn where_calls_go_that_nobody_takes_is_left_out_alone() {
+    let phones = |n| extension(n, vec![device(DeviceKind::Desk)]);
+    let office = stored(vec![phones(101), phones(102), phones(103)]);
+    let mut described = describe(database(), office, &facts());
+    let [first, second, third] = [101, 102, 103].map(extension_id);
+    let group = |n, then| Group {
+        id: GroupId(n),
+        number: None,
+        name: DisplayName::parse("Sales").unwrap(),
+        members: vec![first],
+        seconds: 20,
+        then: Some(Target::Extension(then)),
+    };
+    let nobody = extension_id(9);
+    let site = &mut described.site;
+    site.extensions[0].then = Some(Target::Messages(nobody));
+    site.extensions[1].then = Some(Target::Messages(first));
+    site.extensions[2].then = Some(Target::Messages(first));
+    site.groups = vec![group(1, second), group(2, nobody), group(3, third)];
+    let refused = [
+        refusal(&format!("then of extension {third}")),
+        refusal("then of group 3"),
+        // These have none, or do not exist.
+        refusal(&format!("then of extension {nobody}")),
+        refusal("then of group 4"),
+        refusal("then of site"),
+        refusal("then of "),
+    ];
+    described.leave_out(&refused);
+
+    let site = &described.site;
+    assert_eq!(check(site), Ok(()));
+    let then = site.extensions.iter().map(|it| it.then.clone());
+    let messages = Some(Target::Messages(first));
+    assert_eq!(then.collect::<Vec<_>>(), [None, messages, None]);
+    let then = site.groups.iter().map(|it| it.then.clone());
+    let to_second = Some(Target::Extension(second));
+    assert_eq!(then.collect::<Vec<_>>(), [to_second, None, None]);
+    assert!(site.extensions.iter().all(|it| it.devices.len() == 1));
+    let left_out = rows(&described.left_out);
+    let expected = [
+        "then of extension 103",
+        "then of group 3",
+        "then of extension 101",
+        "then of group 2",
+    ];
+    assert_eq!(left_out, expected);
+}
+
+#[test]
+fn people_see_numbers_in_place_of_ids() {
+    let office = stored(vec![extension(101, Vec::new())]);
+    let numbers = describe(database(), office, &facts()).numbers;
+    let name = |row: String| numbers.name(refusal(&row)).row;
+    let (known, unknown) = (extension_id(101), extension_id(102));
+    let expected = "extension 101";
+    assert_eq!(*name(format!("extension {known}")), *expected);
+    let expected = "then of extension 101";
+    assert_eq!(*name(format!("then of extension {known}")), *expected);
+    for same in [
+        format!("extension {unknown}"),
+        "device d3f9c2a81b7e4d605".into(),
+        "then of group 101".into(),
+        "site".into(),
+        String::new(),
+    ] {
+        assert_eq!(*name(same.clone()), *same);
+    }
+    assert_eq!(numbers.name(refusal("site")), refusal("site"));
+}
+
+#[test]
+fn a_problem_with_the_whole_site_leaves_nothing_out() {
+    let facts = Facts {
+        zone: "Atlantis/Centre".into(),
+        ..facts()
+    };
+    let described = describe(database(), stored(vec![extension(101, Vec::new())]), &facts);
+    assert_eq!(numbers(&described.site), ["101"]);
+    assert_eq!(described.left_out, []);
+}
+
+#[test]
+fn what_is_too_much_is_left_out() {
+    let first = 1_000;
+    let mut extensions: Vec<Extension> = (first..first + 1 + u32::try_from(EXTENSIONS).unwrap())
+        .map(|n| extension(n, Vec::new()))
+        .collect();
+    let full = DEVICES / DEVICES_PER_EXTENSION;
+    for extension in &mut extensions[..=full] {
+        extension.devices = (0..DEVICES_PER_EXTENSION)
+            .map(|_| device(DeviceKind::Desk))
+            .collect();
+    }
+    let too_much = extensions[full].devices.clone();
+    let last = format!("extension {}", extensions[EXTENSIONS].number);
+    let described = describe(database(), stored(extensions), &facts());
+    assert_eq!(described.site.extensions.len(), EXTENSIONS);
+    let devices = described.site.extensions.iter().map(|e| e.devices.len());
+    assert_eq!(devices.sum::<usize>(), DEVICES);
+    assert_eq!(check(&described.site), Ok(()));
+    let mut expected = vec![last];
+    expected.extend(too_much.iter().map(|d| format!("device {}", d.username)));
+    assert_eq!(rows(&described.left_out), expected);
+}
+
+#[test]
+fn a_change_is_checked_as_the_engine_would() {
+    let fine = stored(vec![extension(101, vec![device(DeviceKind::App)])]);
+    assert_eq!(broken(fine), []);
+    let phone = device(DeviceKind::Desk);
+    let twice = stored(vec![
+        extension(101, vec![phone.clone()]),
+        extension(102, vec![phone.clone()]),
+    ]);
+    assert_eq!(rows(&broken(twice)), [format!("device {}", phone.username)]);
+    let same_number = Extension {
+        id: extension_id(5),
+        ..extension(101, Vec::new())
+    };
+    let twice = stored(vec![extension(101, Vec::new()), same_number]);
+    assert_eq!(rows(&broken(twice)), ["extension 101"]);
+}
+
+#[test]
+fn the_content_of_a_site_does_not_depend_on_its_revision() {
+    let phones = vec![device(DeviceKind::Desk)];
+    let describe_with = |devices: &[Device], facts: &Facts| {
+        let site = stored(vec![extension(101, devices.to_vec())]);
+        describe(database(), site, facts)
+    };
+    let first = describe_with(&phones, &facts());
+    let content = first.content().unwrap();
+    let mut again = describe_with(&phones, &facts());
+    again.site.revision = 7;
+    assert_eq!(again.content().unwrap(), content);
+    let elsewhere = Facts {
+        zone: "Australia/Perth".into(),
+        ..facts()
+    };
+    assert_ne!(
+        describe_with(&phones, &elsewhere).content().unwrap(),
+        content
+    );
+    assert_ne!(describe_with(&[], &facts()).content().unwrap(), content);
+}

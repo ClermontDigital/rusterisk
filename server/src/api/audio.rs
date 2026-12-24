@@ -118,10 +118,7 @@ mod tests {
     use axum::body::to_bytes;
 
     use super::*;
-    use crate::voicemail::{
-        office::{Office, ago},
-        sample::{Sample, recording},
-    };
+    use crate::voicemail::office::{Office, Sample, ago, number, recording};
 
     #[test]
     fn ranges() {
@@ -155,33 +152,33 @@ mod tests {
     #[tokio::test]
     async fn a_player_gets_what_it_asks_for() {
         let office = Office::new().await;
-        let (mailbox, _) = office.add("101").await;
+        let (extension, _) = office.add("101").await;
         let sample = Sample::new(ago(60), 1);
-        office.leave(&mailbox, &sample);
-        let whole = recording(9);
+        office.leave(extension, &sample);
+        let whole = recording(sample.seconds);
         let place = crate::db::MessagePlace {
-            number: crate::voicemail::office::number("101"),
-            mailbox,
-            message: crate::types::AsteriskId::parse(&sample.msg_id()).unwrap(),
+            number: number("101"),
+            extension,
+            message: sample.id,
         };
         for (range, status, content_range, expected) in [
             (None, 200, None, &whole[..]),
             (
                 Some("bytes=0-"),
                 206,
-                Some("bytes 0-144043/144044"),
+                Some("bytes 0-32043/32044"),
                 &whole[..],
             ),
             (
-                Some("bytes=70000-"),
+                Some("bytes=20000-"),
                 206,
-                Some("bytes 70000-144043/144044"),
-                &whole[70_000..],
+                Some("bytes 20000-32043/32044"),
+                &whole[20_000..],
             ),
             (
                 Some("bytes=10-99"),
                 206,
-                Some("bytes 10-99/144044"),
+                Some("bytes 10-99/32044"),
                 &whole[10..100],
             ),
         ] {
@@ -204,11 +201,11 @@ mod tests {
         }
 
         let mut headers = HeaderMap::new();
-        headers.insert(RANGE, HeaderValue::from_static("bytes=144044-"));
+        headers.insert(RANGE, HeaderValue::from_static("bytes=32044-"));
         let recording = office.voicemail.open(&place).await.unwrap();
         let response = play(recording, &headers);
         assert_eq!(response.status(), 416);
-        assert_eq!(response.headers()[CONTENT_RANGE], "bytes */144044");
+        assert_eq!(response.headers()[CONTENT_RANGE], "bytes */32044");
         assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
     }
 }

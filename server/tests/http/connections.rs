@@ -1,6 +1,6 @@
 //! Clients that are slow, many, or behind a proxy.
 
-use std::{net::SocketAddr, sync::atomic::Ordering, time::Duration};
+use std::{net::SocketAddr, time::Duration};
 
 use rusterisk_server::config::Config;
 use serde_json::{Value, json};
@@ -10,7 +10,10 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::support::{PATIENCE, TestServer, exchange, until};
+use crate::{
+    fake_engine::Fault,
+    support::{PATIENCE, TestServer, exchange, until},
+};
 
 /// Long enough to notice something that should not happen, without making the tests slow.
 const A_MOMENT: Duration = Duration::from_millis(100);
@@ -129,7 +132,7 @@ fn guess() -> Value {
     json!({"code": "x", "device_name": "Phone", "platform": "ios"})
 }
 
-/// Each kind of caller fills its own room, with a change that waits for Asterisk.
+/// Each kind of caller fills its own room, with a change that waits for the call engine.
 #[tokio::test]
 async fn nobody_can_use_up_the_room_of_others() {
     let test = TestServer::with(|config: &mut Config| {
@@ -142,8 +145,7 @@ async fn nobody_can_use_up_the_room_of_others() {
     let (leaving, staying) = (phone(&test).await, phone(&test).await);
     let code = test.pairing_code("101").await;
     let admin = test.admin_token();
-    let shared = &test.asterisk.shared;
-    shared.slow_reload.store(true, Ordering::Relaxed);
+    test.engine.goes_wrong(Fault::IsSlow);
 
     let ask = async |who: &str| {
         let (path, token) = match who {
@@ -155,7 +157,7 @@ async fn nobody_can_use_up_the_room_of_others() {
     };
     let everyone = [("admin", 200), ("phone", 404), ("pairing", 403)];
     for (who, _) in everyone {
-        let reloads = test.asterisk.reloads();
+        let asked = test.engine.asked().len();
         let change = async {
             match who {
                 "admin" => test.create("102").await["applied"].clone(),
@@ -167,7 +169,7 @@ async fn nobody_can_use_up_the_room_of_others() {
             }
         };
         let others = async {
-            until(async || test.asterisk.reloads() > reloads).await;
+            until(async || test.engine.asked().len() > asked).await;
             for (other, answer) in everyone {
                 if other != who {
                     assert_eq!(ask(other).await, answer, "{other} beside {who}");
@@ -178,7 +180,7 @@ async fn nobody_can_use_up_the_room_of_others() {
             assert_eq!(refused.await.status, 401);
             assert_eq!(healthz(test.addr()).await, 200);
             assert!(timeout(A_MOMENT, ask(who)).await.is_err(), "{who}");
-            shared.finish_reload.add_permits(1);
+            test.engine.answers();
         };
         let (applied, ()) = tokio::join!(change, others);
         assert_eq!(applied, json!(true), "{who}");
@@ -278,11 +280,10 @@ async fn guesses_that_wait_for_a_turn_are_checked_again() {
     .await;
     test.create("101").await;
     let code = test.pairing_code("101").await;
-    let shared = &test.asterisk.shared;
-    shared.slow_reload.store(true, Ordering::Relaxed);
-    let reloads = test.asterisk.reloads();
+    test.engine.goes_wrong(Fault::IsSlow);
+    let asked = test.engine.asked().len();
     let guesses = async {
-        until(async || test.asterisk.reloads() > reloads).await;
+        until(async || test.engine.asked().len() > asked).await;
         let guess = guess().to_string();
         let mut waiting = Vec::new();
         for _ in 0..5 {
@@ -291,7 +292,7 @@ async fn guesses_that_wait_for_a_turn_are_checked_again() {
             waiting.push(request);
         }
         sleep(A_MOMENT).await;
-        shared.finish_reload.add_permits(1);
+        test.engine.answers();
         let mut answers = Vec::new();
         for request in waiting {
             answers.push(finish(request, "").await[9..12].to_owned());
