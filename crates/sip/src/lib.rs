@@ -462,7 +462,10 @@ fn reply_to_stranger(path: Path, echo: &Echo, draft: Draft, out: &mut Out) {
     if echo.is_worth(&reply) {
         out.packets.push((path, reply));
     } else {
-        debug!(?path, "the reply would be too long for such a short request");
+        debug!(
+            ?path,
+            "the reply would be too long for such a short request"
+        );
     }
 }
 

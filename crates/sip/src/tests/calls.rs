@@ -1146,7 +1146,10 @@ fn a_leg_keeps_to_its_budget() {
         world.send(BEN_AT, &ok);
     }
     let size = size(&world);
-    assert!((50_000..=types::limits::LEG_BYTES).contains(&size), "{size}");
+    assert!(
+        (50_000..=types::limits::LEG_BYTES).contains(&size),
+        "{size}"
+    );
 }
 
 #[test]
@@ -1173,7 +1176,11 @@ fn what_is_left_of_a_call_is_small() {
 #[test]
 fn a_call_with_very_long_messages_leaves_nothing() {
     let mut world = World::new();
-    let more = format!("Contact: <sip:a@b>\r\n{}{}", long_routes(), with_body(OFFER));
+    let more = format!(
+        "Contact: <sip:a@b>\r\n{}{}",
+        long_routes(),
+        with_body(OFFER)
+    );
     let uri = "sip:102@192.168.1.2";
     Phone::anna().signed(&mut world, "INVITE", uri, "<sip:102@a>", &more);
     world.got_one(ANNA_AT, "100");
