@@ -6,7 +6,9 @@
 use std::fmt::Debug;
 
 use libfuzzer_sys::fuzz_target;
-use link::{Event, FrameError, Message, Order, Reader, Unreadable, check, write};
+use link::{
+    DeskPhones, Event, FrameError, KeptSite, Message, Order, Reader, Unreadable, check, write,
+};
 
 fuzz_target!(|input: &[u8]| {
     let Some((kind, rest)) = input.split_first() else {
@@ -86,6 +88,11 @@ fn site(json: &[u8]) {
         write(&told).expect("a refusal fits into a message");
         return;
     }
-    let (small, _) = site.for_emergency().with_desk_phones(&site.desk_phones());
+    let phones = DeskPhones::of(&site, "one");
+    let (small, _) = site.for_emergency().with_desk_phones(&phones);
     assert_eq!(check(&small), Ok(()));
+    match site.without_removed_phones("another", Some(&phones)) {
+        KeptSite::Cut { site, .. } => assert_eq!(check(&site), Ok(())),
+        KeptSite::Newest(_) => panic!("another site is not the newest one"),
+    }
 }

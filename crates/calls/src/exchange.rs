@@ -381,6 +381,8 @@ impl Exchange {
             office,
             tried: None,
             connected: false,
+            // Each one is written.
+            more: 0,
         };
         out.push(Output::Journal(Store::Emergency, entry));
     }

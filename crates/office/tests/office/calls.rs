@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use link::{Entry, Group, Party, Site, Store, Target};
+use link::{DeskPhones, Entry, Group, Party, Site, Store, Target};
 use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Way, Weather, phone::Change};
 use types::{Cause, DisplayName, GroupId};
 
@@ -413,7 +413,8 @@ fn a2g_emergency_calls_of_odd_phones() {
 #[test]
 fn a2g_with_the_list_of_desk_phones_nobody_outside_can_be_called_but_help() {
     fn small(site: Site) -> Site {
-        let (site, renumbered) = site.for_emergency().with_desk_phones(&site.desk_phones());
+        let phones = DeskPhones::of(&site, "");
+        let (site, renumbered) = site.for_emergency().with_desk_phones(&phones);
         assert_eq!(renumbered, []);
         site
     }

@@ -246,7 +246,10 @@ fn the_random_sites_are_not_all_alike() {
             let mut then = site.extensions.iter().map(|it| &it.then);
             then.any(|then| matches!(then, Some(Target::Outside { .. })))
         },
-        |site| site.desk_phones().iter().any(|it| it.office.is_some()),
+        |site| {
+            let mut devices = site.extensions.iter().flat_map(|it| &it.devices);
+            devices.any(|it| it.office.is_some())
+        },
         |site| site.offices.len() > 1 && site.offices.iter().any(|it| it.networks.is_empty()),
     ] {
         assert!(has(what) > 20);
