@@ -7,7 +7,7 @@ use std::{
 };
 
 use types::{
-    LegId, Net, Now, OfferId, Random, Sdp, Side, Unusable,
+    Lane, LegId, Net, Now, OfferId, Random, Sdp, Side, Unusable,
     limits::{SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND},
 };
 
@@ -247,16 +247,33 @@ impl Leg {
         }
     }
 
+    /// Whether there is sound that goes on if nothing else is agreed.
+    pub fn has_agreed(&self) -> bool {
+        self.agreed().next().is_some()
+    }
+
+    fn agreed(&self) -> impl Iterator<Item = &Round> {
+        let rounds = [&self.round, &self.before, &self.earlier];
+        rounds.into_iter().flatten().filter(|it| it.is_agreed())
+    }
+
     /// This round has failed, or the phone did not get our answer. What was agreed before it counts
-    /// again.
+    /// again. If nothing was, a phone in an emergency call keeps this one.
     pub fn withdraw(&mut self, id: OfferId) {
-        let is_this = |round: &Round| round.id == id;
-        if self.round.as_ref().is_some_and(is_this) {
-            self.round = self.before.take();
-            self.before = self.earlier.take();
-        } else if self.before.as_ref().is_some_and(is_this) {
-            self.before = self.earlier.take();
+        let is_this = |round: &&Round| round.id == id;
+        let newest = self.round.as_ref().filter(is_this);
+        let is_newest = newest.is_some();
+        let Some(round) = newest.or(self.before.as_ref().filter(is_this)) else {
+            return;
+        };
+        let is_only_one = round.is_agreed() && self.agreed().count() == 1;
+        if is_only_one && self.id.lane == Lane::Emergency {
+            return;
         }
+        if is_newest {
+            self.round = self.before.take();
+        }
+        self.before = self.earlier.take();
     }
 
     /// Belongs behind everything that changes a round.
@@ -362,9 +379,9 @@ impl Leg {
             origin.version = self.version;
             text = sdp::write(&origin, &ours, offer);
         }
-        round.ours = Some(ours);
         // An offer that is full of other streams can give an answer that is too long.
         let sdp = Sdp::new(text).ok_or(Problem::Unusable(Unusable::Malformed))?;
+        round.ours = Some(ours);
         self.said = Some(sdp.clone());
         Ok(sdp)
     }

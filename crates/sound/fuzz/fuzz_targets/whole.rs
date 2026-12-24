@@ -19,7 +19,7 @@ use libfuzzer_sys::{
 use sound::{Out, Settings, Sound};
 use types::{
     Clip, Lane, LegId, Maker, Net, Now, OfferId, Repeatable, Sdp, Side, SoundEvent, SoundKind,
-    SoundOrder, Timestamp,
+    SoundOrder, Timestamp, Unusable,
     limits::{EMERGENCY_LEGS, LEGS, SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND, SOUND_PORTS},
 };
 
@@ -91,14 +91,17 @@ enum Verb {
 /// What a phone has said about itself in one round.
 struct Round {
     id: OfferId,
+    /// Who has made the offer in it.
+    offer_by: Side,
     addresses: BTreeSet<IpAddr>,
     numbers: BTreeSet<u8>,
 }
 
 impl Round {
-    fn new(id: OfferId) -> Self {
+    fn new(id: OfferId, offer_by: Side) -> Self {
         Self {
             id,
+            offer_by,
             addresses: BTreeSet::new(),
             numbers: BTreeSet::new(),
         }
@@ -124,6 +127,7 @@ impl Round {
 
 /// What we know of a leg from outside.
 struct Leg {
+    is_emergency: bool,
     port: u16,
     opened: Duration,
     /// It has not failed. After that it has nothing but its port.
@@ -178,12 +182,37 @@ impl Leg {
         &self.rounds[self.rounds.len().saturating_sub(2)..]
     }
 
+    /// Whether this step can come now.
+    fn fits(&self, verb: Verb, id: OfferId) -> bool {
+        let newest = self.rounds.last().filter(|round| round.id == id);
+        let offer_by = newest.map(|round| round.offer_by);
+        let is_next = id.n >= self.next[usize::from(id.by == Side::Them)];
+        let can_begin = self.open.is_none() && is_next;
+        match verb {
+            Verb::MakeOffer => can_begin,
+            Verb::TakeOffer => can_begin && id.by == Side::Them,
+            Verb::MakeAnswer => offer_by == Some(Side::Them),
+            Verb::TakeAnswer => offer_by == Some(Side::Us),
+            Verb::Withdraw => true,
+        }
+    }
+
+    /// In a call for help, what was agreed stays whatever is ordered.
+    fn is_kept(&self) -> bool {
+        self.is_emergency && self.lives && self.has_agreed()
+    }
+
     /// A phone can take back an offer when our next round has begun, so it need not be the newest.
     fn end_round(&mut self, id: OfferId) {
         let mut newest_first = self.rounds.iter().rev();
         let Some(n @ 0..=1) = newest_first.position(|round| round.id == id) else {
             return;
         };
+        let agreed = self.rounds.len() - usize::from(self.open.is_some());
+        let is_open = n == 0 && self.open.is_some();
+        if self.is_kept() && agreed == 1 && !is_open {
+            return;
+        }
         if n == 0 {
             (self.open, self.again) = (None, None);
         }
@@ -377,13 +406,16 @@ impl World {
             kind,
             wait: false,
         };
+        let is_kept = self.is_kept(id);
         let events = self.order(order);
         let Some(port) = port else {
-            assert_eq!(events, [SoundEvent::Failed { leg: id }]);
+            let failed = (!is_kept).then_some(SoundEvent::Failed { leg: id });
+            assert_eq!(events, Vec::from_iter(failed));
             return;
         };
         assert_eq!(events, [], "there is a port for {id:?}");
         let new = Leg {
+            is_emergency: id.lane == Lane::Emergency,
             port,
             opened: self.now,
             lives: true,
@@ -435,6 +467,10 @@ impl World {
     fn living(&mut self, id: LegId) -> &mut Leg {
         let leg = self.legs.get_mut(&id).filter(|leg| leg.lives);
         leg.unwrap_or_else(|| panic!("{id:?} is gone"))
+    }
+
+    fn is_kept(&self, id: LegId) -> bool {
+        self.legs.get(&id).is_some_and(Leg::is_kept)
     }
 
     fn lives(&self, id: LegId) -> bool {
@@ -501,7 +537,7 @@ impl World {
         Ok(())
     }
 
-    /// Ends the leg, because all of this comes later.
+    /// Ends the leg, because all of this comes later. A call for help goes on.
     fn odd_order(&mut self, leg: LegId, input: &mut Unstructured<'_>) -> Result<()> {
         let play = SoundOrder::Play {
             leg,
@@ -515,8 +551,9 @@ impl World {
         };
         let (silence, start) = (SoundOrder::Silence { leg }, SoundOrder::Start { leg });
         let orders = [play, SoundOrder::Apart { leg }, silence, start, open];
+        let is_kept = self.is_kept(leg);
         self.order(input.choose(&orders)?.clone());
-        assert!(!self.lives(leg));
+        assert_eq!(self.lives(leg), is_kept);
         Ok(())
     }
 
@@ -592,7 +629,11 @@ impl World {
         like: Option<LegId>,
         input: &mut Unstructured<'_>,
     ) -> Result<()> {
-        let mut round = Round::new(id);
+        let offer_by = match verb {
+            Verb::MakeOffer | Verb::TakeAnswer => Side::Us,
+            _ => Side::Them,
+        };
+        let mut round = Round::new(id, offer_by);
         let order = match verb {
             Verb::MakeOffer => SoundOrder::MakeOffer { leg, id, like },
             Verb::MakeAnswer => SoundOrder::MakeAnswer { leg, id, like },
@@ -607,7 +648,18 @@ impl World {
             }
         };
         let is_question = matches!(verb, Verb::MakeOffer | Verb::MakeAnswer) && self.lives(leg);
+        let (is_kept, lives) = (self.is_kept(leg), self.lives(leg));
+        let fits = self.legs.get(&leg).is_none_or(|leg| leg.fits(verb, id));
         let mut events = self.order(order);
+        if lives && !fits {
+            let why = Unusable::Malformed;
+            let told = match is_kept {
+                true => SoundEvent::Unusable { leg, id, why },
+                false => SoundEvent::Failed { leg },
+            };
+            assert_eq!(events, [told], "{verb:?} {id:?} does not fit");
+            return Ok(());
+        }
         events.retain(|event| !matches!(event, SoundEvent::Direction { leg: l, .. } if *l == leg));
         let is_good = match events.as_slice() {
             [] => !is_question,
@@ -617,7 +669,6 @@ impl World {
                 can_be && like.is_some() && (*l, *i) == (leg, id)
             }
             [SoundEvent::Unusable { leg: l, id: i, .. }] => (*l, *i) == (leg, id),
-            [SoundEvent::Failed { leg: l }] => *l == leg,
             _ => false,
         };
         assert!(is_good, "{verb:?} {id:?} of {leg:?} gives {events:?}");
@@ -627,16 +678,14 @@ impl World {
         };
         match verb {
             Verb::MakeOffer | Verb::TakeOffer => {
-                let side = match verb {
-                    Verb::MakeOffer => Side::Us,
-                    _ => Side::Them,
-                };
                 leg.rounds.push(round);
                 let old = leg.rounds.len().saturating_sub(3);
                 leg.rounds.drain(..old);
-                (leg.open, leg.again) = (Some((id, side)), None);
+                (leg.open, leg.again) = (Some((id, offer_by)), None);
                 leg.next[usize::from(id.by == Side::Them)] = id.n.saturating_add(1);
             }
+            // The round ends below, or stays as it was.
+            Verb::MakeAnswer | Verb::TakeAnswer if has_failed => {}
             Verb::MakeAnswer | Verb::TakeAnswer => {
                 (leg.open, leg.again) = (None, Some((verb, id)));
                 if let Some(last) = leg.rounds.last_mut()

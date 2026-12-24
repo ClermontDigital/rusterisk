@@ -5,6 +5,7 @@ use types::{Clip, Lane, Maker, OfferId, Repeatable, Side, Timestamp, Unusable, l
 
 use super::*;
 
+mod emergency;
 mod faults;
 mod rounds;
 mod ways;
@@ -190,13 +191,18 @@ impl Bench {
 
     /// A calls B, and both talk. Gives the offer to B and the answer to A.
     fn call(&mut self, offer: &str, answer: &str) -> (String, String) {
-        self.open(A, A_IP);
-        self.take_offer(A, &sdp(A_IP, 5004, offer));
-        self.open(B, B_IP);
-        let offer = self.make_offer(B, A);
-        self.take_answer(B, &sdp(B_IP, 6000, answer));
-        let answer = self.make_answer(A, B);
-        self.join(A, B);
+        self.call_between([A, B], offer, answer)
+    }
+
+    /// The same with legs of other names.
+    fn call_between(&mut self, [a, b]: [LegId; 2], offer: &str, answer: &str) -> (String, String) {
+        self.open(a, A_IP);
+        self.take_offer(a, &sdp(A_IP, 5004, offer));
+        self.open(b, B_IP);
+        let offer = self.make_offer(b, a);
+        self.take_answer(b, &sdp(B_IP, 6000, answer));
+        let answer = self.make_answer(a, b);
+        self.join(a, b);
         (offer, answer)
     }
 
@@ -685,15 +691,20 @@ fn phones_that_do_not_fit() {
     assert_eq!(bench.sound.legs.len(), 3);
 }
 
-#[test]
-fn an_answer_that_would_be_too_long() {
-    let mut bench = Bench::new([10000]);
-    bench.open(A, A_IP);
+/// An offer that is full of other streams. Our answer has to refuse each of them.
+fn too_long_to_answer() -> String {
     let mut text = sdp(A_IP, 5004, "8");
     while text.len() + 8 <= SDP_BYTES {
         text += "m=a 1 b\n";
     }
-    bench.take_offer(A, &text);
+    text
+}
+
+#[test]
+fn an_answer_that_would_be_too_long() {
+    let mut bench = Bench::new([10000]);
+    bench.open(A, A_IP);
+    bench.take_offer(A, &too_long_to_answer());
     let events = bench.order(make(A, THEIRS, None));
     assert_eq!(events, unusable(A, THEIRS, Unusable::Malformed));
 }
