@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     files::made_up::MadeUp,
     journal::{Each, Journal},
-    test_support::{LONG, site},
+    test_support::{LONG, sent, site},
 };
 
 struct Bench {
@@ -43,7 +43,8 @@ fn numbered(revision: u64) -> Arc<Site> {
 
 impl Bench {
     fn uses(&self, site: &Arc<Site>) -> bool {
-        self.runtime.block_on(self.disk.uses(Arc::clone(site)))
+        let site = sent(Arc::clone(site));
+        self.runtime.block_on(self.disk.uses(site))
     }
 
     fn end(self) -> MadeUp {
@@ -152,7 +153,7 @@ fn a_start_waits_only_for_a_while() {
     };
     let files = with_reserve();
     let mut kept = Kept::open_somewhere(files.clone());
-    kept.uses(Duration::ZERO, numbered(1));
+    kept.uses(Duration::ZERO, sent(numbered(1)));
     kept.end(Duration::ZERO);
     for has_time in [true, false] {
         let hangs = (!has_time).then(|| files.hang());
@@ -214,7 +215,8 @@ fn a_journal_that_was_read_too_late_stays_as_it_is() {
 #[test]
 fn a_site_that_nobody_took_gets_another_try() {
     let files = with_reserve();
-    Kept::open_somewhere(files.clone()).uses(Duration::ZERO, numbered(1));
+    let mut kept = Kept::open_somewhere(files.clone());
+    kept.uses(Duration::ZERO, sent(numbered(1)));
     let mut kept = Kept::open_somewhere(files.clone());
     assert!(kept.choose().is_some());
     kept.came_too_late(Duration::ZERO);
@@ -326,7 +328,7 @@ fn would_blame(files: &MadeUp) -> Option<u64> {
 fn a_site_is_announced_until_it_is_used_or_taken_back() {
     let bench = bench();
     let announce = |site: &Arc<Site>| {
-        let site = Arc::clone(site);
+        let site = sent(Arc::clone(site));
         bench.runtime.block_on(bench.disk.announce(site));
     };
     let [first, second] = [1, 2].map(numbered);
@@ -363,7 +365,7 @@ fn it_writes_down_that_the_engine_was_asked_to_end() {
         kept.choose();
         let (disk, thread) = disk(kept, Clock::start());
         let thread = thread::spawn(|| thread.run());
-        let site = numbered(1);
+        let site = sent(numbered(1));
         let runtime = crate::new_runtime().unwrap();
         assert!(runtime.block_on(disk.uses(site)));
         disk.end();

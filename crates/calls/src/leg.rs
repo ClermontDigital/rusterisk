@@ -15,6 +15,10 @@ use crate::{Output, Settings};
 pub struct Place {
     pub contact: ContactId,
     pub address: IpAddr,
+    /// It has not replied to our last question, and it did before that. This can be old, because the
+    /// word that the phone is back has to wait when much is going on. Until it is here, the phone
+    /// comes last, and it is not called when few places are free.
+    pub seems_gone: bool,
 }
 
 pub struct Office<'a> {

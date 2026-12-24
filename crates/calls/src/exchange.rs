@@ -7,8 +7,8 @@ use std::{
 
 use link::{Entry, Event, Site, Store};
 use types::{
-    Caller, Cause, DeviceId, DeviceKind, Dialled, Lane, LegId, Now, OfferId, Random, Rejection,
-    SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp, limits,
+    Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, Lane, LegId, Now, OfferId, Random,
+    Rejection, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp, limits,
 };
 
 use crate::{
@@ -116,6 +116,9 @@ pub struct Exchange {
     last_leg: u64,
     #[cfg(test)]
     fuse: Option<u32>,
+    /// How many legs each lane can have, if that is fewer than usual. So a test need not fill them.
+    #[cfg(test)]
+    most_legs: usize,
 }
 
 impl Exchange {
@@ -137,6 +140,8 @@ impl Exchange {
             last_leg: 0,
             #[cfg(test)]
             fuse: None,
+            #[cfg(test)]
+            most_legs: usize::MAX,
         }
     }
 
@@ -258,9 +263,23 @@ impl Exchange {
                 device,
                 contact,
                 address,
-            } => self.registered(device, Place { contact, address }),
+            } => {
+                let place = Place {
+                    contact,
+                    address,
+                    seems_gone: false,
+                };
+                self.registered(device, place);
+            }
             SignalEvent::Unregistered { device } => {
                 self.places.remove(&device);
+            }
+            SignalEvent::Contact { contact, state } => {
+                let mut places = self.places.values_mut();
+                // It may have signed in from somewhere else since.
+                if let Some(place) = places.find(|place| place.contact == contact) {
+                    place.seems_gone = state != ContactState::Alive;
+                }
             }
             SignalEvent::Offered { leg, id, sdp } => {
                 if let Some(known) = self.legs.get_mut(&leg) {
@@ -295,7 +314,6 @@ impl Exchange {
             SignalEvent::Trying { .. }
             | SignalEvent::Confirmed { .. }
             | SignalEvent::Asked { .. }
-            | SignalEvent::Contact { .. }
             | SignalEvent::Trunk { .. }
             | SignalEvent::Transfer { .. }
             | SignalEvent::InVain { .. } => {}
@@ -494,6 +512,8 @@ impl Exchange {
             Lane::Emergency => limits::EMERGENCY_LEGS,
             Lane::Ordinary => limits::LEGS,
         };
+        #[cfg(test)]
+        let most = most.min(self.most_legs);
         most.saturating_sub(self.legs(lane))
     }
 

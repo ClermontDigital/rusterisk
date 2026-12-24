@@ -13,7 +13,12 @@ use types::{DatabaseId, DeviceId, Secret, SipDigest};
 
 use self::phone::{Dialog, Phone, id_of, password_of};
 use super::*;
-use crate::{files::made_up::MadeUp, journal::Each, kept::Kept, test_support::Server};
+use crate::{
+    files::made_up::MadeUp,
+    journal::Each,
+    kept::Kept,
+    test_support::{Server, sent},
+};
 
 struct Office {
     folder: TempDir,
@@ -323,6 +328,7 @@ fn the_server_gets_every_entry_once_also_after_a_restart() {
             [
                 Entry::Started,
                 Entry::Began { .. },
+                Entry::Rings { .. },
                 Entry::Answered { .. },
                 Entry::Ended { .. },
                 Entry::Started,
@@ -358,7 +364,7 @@ fn the_server_gets_every_entry_once_also_after_a_restart() {
 fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
     let start = |files: &MadeUp, patience| {
         let mut kept = Kept::open_somewhere(files.clone());
-        kept.uses(Duration::ZERO, Arc::new(site(3, &["101"])));
+        kept.uses(Duration::ZERO, sent(Arc::new(site(3, &["101"]))));
         kept.end(Duration::ZERO);
         let (disk, opening, at_start) = disk::begin(patience);
         let (mut threads, files) = (Threads::default(), files.clone());
@@ -468,7 +474,7 @@ fn a_kept_site_that_breaks_many_rules_still_has_phones() {
     std::fs::create_dir(&data).unwrap();
     let files = Folder::open(&data).unwrap();
     let mut kept = Kept::open(files, world::machine(), Clock::start().now());
-    kept.uses(Duration::ZERO, Arc::new(broken));
+    kept.uses(Duration::ZERO, sent(Arc::new(broken)));
     kept.end(Duration::ZERO);
     drop(kept);
 
@@ -496,7 +502,7 @@ fn without_phones_it_tries_the_last_site_again_by_itself() {
         (kept, site)
     };
     let (mut kept, _) = begin();
-    kept.uses(Duration::ZERO, Arc::new(site(3, &["101"])));
+    kept.uses(Duration::ZERO, sent(Arc::new(site(3, &["101"]))));
     drop(kept);
     assert!((0..20).any(|_| begin().1.is_none()), "it always has a site");
 
@@ -505,17 +511,19 @@ fn without_phones_it_tries_the_last_site_again_by_itself() {
     let office = Office::open_after(ten_minutes, folder, settings, None, |exchange| exchange);
     let start = Instant::now();
     loop {
-        let (_, hello) = office.server();
-        let Some(Event::Hello {
-            revision,
-            set_aside,
-            ..
-        }) = hello
-        else {
-            panic!("{hello:?}");
-        };
-        assert_eq!(set_aside, Some(3));
-        if revision == 3 {
+        // Its apps are missing, so for the server this is not its site.
+        let (mut server, hello) = office.server();
+        let is_told = matches!(
+            hello,
+            Some(Event::Hello {
+                revision: 0,
+                set_aside: Some(3),
+                ..
+            })
+        );
+        assert!(is_told, "{hello:?}");
+        let warnings = ask(&mut server).warnings;
+        if !warnings.iter().any(|it| **it == *NO_SITE) {
             break;
         }
         assert!(start.elapsed() < LONG, "it stays without phones");
