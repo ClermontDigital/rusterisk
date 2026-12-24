@@ -344,13 +344,14 @@ fn a_site_is_announced_until_it_is_used_or_taken_back() {
         let site = sent(Arc::clone(site));
         bench.runtime.block_on(bench.disk.announce(site));
     };
-    let [first, second] = [1, 2].map(numbered);
-    announce(&first);
-    assert_eq!(would_blame(&bench.files), Some(1));
+    let [first, second, third] = [1, 2, 3].map(numbered);
     assert!(bench.uses(&first));
-    assert_eq!(would_blame(&bench.files), None);
     announce(&second);
     assert_eq!(would_blame(&bench.files), Some(2));
+    assert!(bench.uses(&second));
+    assert_eq!(would_blame(&bench.files), None);
+    announce(&third);
+    assert_eq!(would_blame(&bench.files), Some(3));
     bench.disk.take_back();
     let start = Instant::now();
     while would_blame(&bench.files).is_some() {
@@ -362,10 +363,10 @@ fn a_site_is_announced_until_it_is_used_or_taken_back() {
     let hangs = bench.files.clone();
     let hangs = hangs.hang();
     let start = Instant::now();
-    announce(&second);
+    announce(&third);
     assert!(start.elapsed() < PATIENCE + LONG / 2);
     drop(hangs);
-    assert!(bench.uses(&second));
+    assert!(bench.uses(&third));
     assert_eq!(would_blame(&bench.end()), None);
 }
 
