@@ -9,6 +9,7 @@ mod complaints;
 mod disk;
 mod exchange;
 mod files;
+mod journal;
 mod kept;
 mod link;
 mod memory;
@@ -36,6 +37,7 @@ use crate::{
     disk::{AtStart, Disk, Found},
     exchange::{ExchangeThread, Rules, bell},
     files::{Folder, InUse},
+    journal::{Book, Journal},
     link::{DISK_IS_SLOW, Link, LinkThread, NO_SITE},
     memory::{Memory, Meter, Used},
     network::{GOODBYE, NetworkThread, Signalling},
@@ -59,7 +61,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
-use types::{DatabaseId, JournalId, Registration, limits::SERVER_USER};
+use types::{DatabaseId, Registration, limits::SERVER_USER};
 
 /// How the program ends if another engine has the same volume.
 const OTHER_ENGINE: u8 = 3;
@@ -269,6 +271,7 @@ struct Engine<R, S, B> {
     link: Link,
     phones: Vec<Registration>,
     disk: Disk,
+    journal: Journal,
     used: Used,
 }
 
@@ -302,6 +305,7 @@ impl Engine<Exchange, Sip, Sound> {
             socket,
             ports,
         } = opened;
+        let book = Book::new(found.journal, Box::new(random()?), clock.now().wall);
         let _inside = runtime.enter();
         let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
         let sip_settings = sip::Settings {
@@ -331,10 +335,10 @@ impl Engine<Exchange, Sip, Sound> {
             link: Link {
                 path: settings.socket.clone(),
                 user: server,
-                journal: JournalId::generate(&mut random()?),
                 site: found.site,
             },
             phones: found.phones,
+            journal: Journal::new(book, disk.clone()),
             disk,
             used: memory::used,
         })
@@ -377,6 +381,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             to_network,
             to_sound,
             memory: memory.clone(),
+            journal: self.journal.clone(),
         };
         let sound = SoundThread {
             bridge: self.bridge,
@@ -404,6 +409,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             to_exchange: link_to_exchange,
             memory: memory.clone(),
             disk: self.disk.clone(),
+            journal: self.journal,
         };
         let meter = Meter {
             memory,

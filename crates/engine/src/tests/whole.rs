@@ -7,13 +7,13 @@ mod phone;
 
 use std::net::UdpSocket as Socket;
 
-use ::link::{Allow, EngineStatus, Event, Order};
+use ::link::{Allow, EngineStatus, Entry, Event, Order, Store};
 use tempfile::TempDir;
 use types::{DeviceId, Secret, SipDigest};
 
 use self::phone::{Dialog, Phone, id_of, password_of};
 use super::*;
-use crate::{files::made_up::MadeUp, kept::Kept, test_support::Server};
+use crate::{files::made_up::MadeUp, journal::Each, kept::Kept, test_support::Server};
 
 struct Office {
     folder: TempDir,
@@ -144,6 +144,7 @@ impl Office {
                 link: engine.link,
                 phones: engine.phones,
                 disk: engine.disk,
+                journal: engine.journal,
                 used: engine.used,
             };
             let work = engine.start(threads, runtime, GOODBYE)?;
@@ -265,6 +266,75 @@ fn after_a_restart_the_phones_work_without_the_server() {
     drop(server);
     first.call("102");
     second.expect("INVITE ");
+    office.close();
+}
+
+/// The server is away during a call, and the engine starts again before it is back.
+#[test]
+fn the_server_gets_every_entry_once_also_after_a_restart() {
+    let numbers = ["101", "102"];
+    let settings = settings();
+    let office = Office::open_with(settings.clone(), None, |exchange| exchange);
+    let (mut server, _) = office.server();
+    let new = site(3, &numbers);
+    assert_eq!(apply(&mut server, new, Allow::default()), applied(3));
+    drop(server);
+    let [mut first, mut second] = numbers.map(|number| {
+        let mut phone = Phone::new(number, office.phones);
+        phone.sign_in();
+        phone
+    });
+    let mut call = connect(&mut first, &mut second);
+    first.hang_up(&mut call);
+    second.is_hung_up();
+    let folder = office.close();
+
+    // It has never confirmed anything.
+    let office = Office::open_in(folder, settings.clone(), None, |exchange| exchange);
+    let mut server = Server::connect(&office.folder.path().join("engine.sock"));
+    let Some(Event::Hello { journal, .. }) = server.hear() else {
+        panic!("no greeting");
+    };
+    server.greet_with(Some(journal), &Each::default());
+    let entries = server.entries();
+    let of = |store| {
+        let ours = entries.iter().filter(move |(its, ..)| *its == store);
+        ours.map(|(_, seq, entry)| (*seq, entry)).collect::<Vec<_>>()
+    };
+    let (calls, lines) = (of(Store::Calls), of(Store::Lines));
+    assert!(
+        matches!(
+            calls.iter().map(|(_, entry)| *entry).collect::<Vec<_>>()[..],
+            [
+                Entry::Started,
+                Entry::Began { .. },
+                Entry::Answered { .. },
+                Entry::Ended { .. },
+                Entry::Started,
+            ]
+        ),
+        "{calls:?}"
+    );
+    assert_eq!(lines.len(), 2);
+    assert!(calls.is_sorted_by_key(|(seq, _)| *seq));
+    let seen = Each {
+        calls: calls.last().unwrap().0,
+        emergency: 0,
+        lines: lines.last().unwrap().0,
+    };
+    let folder = office.close();
+
+    // Now it says that it has them, and nothing comes again but the news of this start.
+    let office = Office::open_in(folder, settings, None, |exchange| exchange);
+    let mut server = Server::connect(&office.folder.path().join("engine.sock"));
+    let hello = server.hear();
+    let is_the_same = matches!(hello, Some(Event::Hello { journal: its, .. }) if its == journal);
+    assert!(is_the_same, "{hello:?}");
+    server.greet_with(Some(journal), &seen);
+    for (store, seq, entry) in server.entries() {
+        assert_eq!(entry, Entry::Started);
+        assert!(seq > *seen.get(store));
+    }
     office.close();
 }
 

@@ -13,10 +13,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use link::{Event, Order, Reader, Site};
-use types::{Lane, LegId, Maker, RecordId, Repeatable};
+use link::{Entry, Event, Order, Reader, Site, Store};
+use types::{JournalId, Lane, LegId, Maker, RecordId, Repeatable, Timestamp};
 
-use crate::sound::Ports;
+use crate::{
+    disk::Disk,
+    journal::{Book, Each, Journal},
+    sound::Ports,
+};
 
 pub const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
 /// Far longer than anything here takes. Reached only when a test fails.
@@ -55,6 +59,12 @@ pub fn leg(lane: Lane, n: u64) -> LegId {
 
 pub fn record() -> RecordId {
     RecordId::generate(&mut Repeatable::new(5))
+}
+
+/// One that nobody writes down.
+pub fn journal(disk: &Disk) -> Journal {
+    let random = Box::new(Repeatable::new(5));
+    Journal::new(Book::new(None, random, Timestamp::UNIX_EPOCH), disk.clone())
 }
 
 /// Two phones, a trunk and a route for 000.
@@ -134,12 +144,17 @@ impl Server {
     }
 
     pub fn greet(&mut self) {
+        self.greet_with(None, &Each::default());
+    }
+
+    /// Says which journal it knows, and what it has of it.
+    pub fn greet_with(&mut self, journal: Option<JournalId>, seen: &Each<u64>) {
         self.say(&Order::Hello {
             protocol: link::PROTOCOL,
-            journal: None,
-            calls_seen: 0,
-            emergency_seen: 0,
-            lines_seen: 0,
+            journal,
+            calls_seen: seen.calls,
+            emergency_seen: seen.emergency,
+            lines_seen: seen.lines,
         });
     }
 
@@ -160,24 +175,62 @@ impl Server {
         }
     }
 
-    /// The next one that is more than a sign of life.
+    /// The next one that is more than a sign of life, and not for the journal.
     pub fn hear(&mut self) -> Option<Event> {
         loop {
             let event = self.next();
-            if event != Some(Event::Alive) {
+            if !matches!(event, Some(Event::Alive | Event::Journal { .. })) {
                 return event;
             }
         }
     }
 
-    pub fn hears_nothing(&mut self) {
+    /// The next entry of the journal.
+    pub fn entry(&mut self) -> Option<(Store, u64, Entry)> {
+        loop {
+            match self.next()? {
+                Event::Journal {
+                    store, seq, entry, ..
+                } => return Some((store, seq, entry)),
+                other => assert_eq!(other, Event::Alive),
+            }
+        }
+    }
+
+    /// Takes so many bytes, whatever they are.
+    pub fn read(&mut self, length: usize) {
+        self.stream.read_exact(&mut vec![0; length]).unwrap();
+    }
+
+    /// Everything for the journal that comes within a moment, and nothing else but signs of life.
+    pub fn entries(&mut self) -> Vec<(Store, u64, Entry)> {
         let short = Duration::from_millis(100);
         self.stream.set_read_timeout(Some(short)).unwrap();
-        let error = self.stream.read(&mut [0]).unwrap_err();
-        assert!(
-            matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
-            "{error}"
-        );
+        let mut entries = Vec::new();
+        loop {
+            while let Some(event) = self.reader.next().unwrap() {
+                match event.unwrap() {
+                    Event::Journal {
+                        store, seq, entry, ..
+                    } => entries.push((store, seq, entry)),
+                    other => assert_eq!(other, Event::Alive),
+                }
+            }
+            let mut bytes = [0; 4096];
+            match self.stream.read(&mut bytes) {
+                Ok(length) => {
+                    assert!(length > 0, "the engine has closed the connection");
+                    self.reader.add(&bytes[..length]);
+                }
+                Err(error) => {
+                    let kind = error.kind();
+                    let is_quiet = [ErrorKind::WouldBlock, ErrorKind::TimedOut].contains(&kind);
+                    assert!(is_quiet, "{error}");
+                    break;
+                }
+            }
+        }
         self.stream.set_read_timeout(Some(LONG)).unwrap();
+        entries
     }
 }

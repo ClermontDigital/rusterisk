@@ -17,8 +17,9 @@ use types::{Now, Registration};
 
 use crate::{
     files::{Files, InUse, reserve::Reserve},
+    journal::{Book, Past, shelf::Shelf},
     kept::Kept,
-    world::{self, Clock},
+    world::{self, Clock, SystemRandom},
 };
 
 /// How long the server's thread waits for the disk. In that time, the server still hears that the
@@ -36,6 +37,8 @@ struct Wanted {
     takes_back: bool,
     next: Option<Next>,
     phones: Option<(Now, Vec<Registration>)>,
+    /// It has something for the disk.
+    journal: Option<Arc<Mutex<Book>>>,
 }
 
 /// What the other threads are about to use.
@@ -47,7 +50,7 @@ enum Next {
 impl Wanted {
     fn is_empty(&self) -> bool {
         let has_sites = self.uses.is_some() || self.takes_back || self.next.is_some();
-        !self.ends && !has_sites && self.phones.is_none()
+        !self.ends && !has_sites && self.phones.is_none() && self.journal.is_none()
     }
 }
 
@@ -145,6 +148,11 @@ impl Disk {
         self.want(|wanted| wanted.phones = Some((now, phones)));
     }
 
+    /// There is something new in it.
+    pub fn journal(&self, book: Arc<Mutex<Book>>) {
+        self.want(|wanted| wanted.journal = Some(book));
+    }
+
     /// Somebody has asked the engine to end.
     pub fn end(&self) {
         self.want(|wanted| wanted.ends = true);
@@ -178,6 +186,8 @@ impl Disk {
 pub struct Found {
     pub site: Option<Arc<Site>>,
     pub phones: Vec<Registration>,
+    /// `None`: whatever happens is only in memory.
+    pub journal: Option<Past>,
 }
 
 /// The main thread has this while the engine starts. It asks for one thing after the other, and
@@ -240,22 +250,45 @@ impl Opening {
             return Ok(());
         };
         self.shared.state().busy_since = Some(Instant::now());
-        let (kept, site) = if needs_site {
-            let mut kept = Kept::open(files, world::machine());
-            let site = kept.choose();
-            (kept, site)
+        let mut kept = if needs_site {
+            Kept::open(files, world::machine())
         } else {
-            (Kept::open_uncounted(files), None)
+            Kept::open_uncounted(files)
         };
+        // Before a site is chosen, so that the next start knows that the engine was still reading.
+        let shelf = open_shelf(&kept);
+        let (shelf, journal) = shelf.unzip();
+        let site = needs_site.then(|| kept.choose()).flatten();
         let phones = kept.read_phones(clock.now().wall);
         let mut thread = DiskThread::new(kept, clock, self.shared);
-        if self.found.send(Found { site, phones }).is_err() {
+        thread.shelf = shelf;
+        let found = Found {
+            site,
+            phones,
+            journal,
+        };
+        if self.found.send(found).is_err() {
             thread.kept.came_too_late(clock.now().since_start);
+            // The journal has begun without it, and its numbers have nothing to do with those.
+            thread.shelf = None;
             thread.publish();
         }
         thread.run();
         Ok(())
     }
+}
+
+/// `None`: the engine has to do without what is on the disk.
+fn open_shelf<F: Files>(kept: &Kept<F>) -> Option<(Shelf<F>, Past)> {
+    if kept.reads_nothing() {
+        return None;
+    }
+    let open = || {
+        let mut random = SystemRandom::new().ok()?;
+        Some(Shelf::open(kept.files().clone(), &mut random))
+    };
+    // What it says is in the log already.
+    catch_unwind(AssertUnwindSafe(open)).ok().flatten()
 }
 
 /// `patience` is how long a start waits for the disk.
@@ -287,6 +320,10 @@ pub fn begin(patience: Duration) -> (Disk, Opening, AtStart) {
 pub struct DiskThread<F> {
     files: F,
     kept: Kept<F>,
+    /// `None`: this run writes down no journal.
+    shelf: Option<Shelf<F>>,
+    /// What belongs on it.
+    book: Option<Arc<Mutex<Book>>>,
     reserve: Reserve,
     clock: Clock,
     shared: Arc<Shared>,
@@ -295,8 +332,18 @@ pub struct DiskThread<F> {
 /// For tests that begin with what is on the disk.
 #[cfg(test)]
 pub fn disk<F: Files>(kept: Kept<F>, clock: Clock) -> (Disk, DiskThread<F>) {
+    disk_with(kept, None, clock)
+}
+
+#[cfg(test)]
+pub fn disk_with<F: Files>(
+    kept: Kept<F>,
+    shelf: Option<Shelf<F>>,
+    clock: Clock,
+) -> (Disk, DiskThread<F>) {
     let (disk, opening, _) = begin(Duration::ZERO);
-    (disk, DiskThread::new(kept, clock, opening.shared))
+    let thread = DiskThread::new(kept, clock, opening.shared);
+    (disk, DiskThread { shelf, ..thread })
 }
 
 impl<F: Files> DiskThread<F> {
@@ -304,6 +351,8 @@ impl<F: Files> DiskThread<F> {
         let thread = Self {
             files: kept.files().clone(),
             kept,
+            shelf: None,
+            book: None,
             reserve: Reserve::default(),
             clock,
             shared,
@@ -322,12 +371,16 @@ impl<F: Files> DiskThread<F> {
             }
             self.publish();
         }
+        if let (Some(shelf), Some(book)) = (&mut self.shelf, &self.book) {
+            shelf.end(book, self.clock.now().since_start);
+        }
     }
 
     /// Waits until something is wanted or due. `None`: it is over.
     fn next(&self) -> Option<Wanted> {
-        let due = self.reserve.next_due();
-        let due = self.kept.next_due().map_or(due, |other| other.min(due));
+        let shelf = self.shelf.as_ref().and_then(Shelf::next_due);
+        let others = [self.kept.next_due(), shelf].into_iter().flatten();
+        let due = others.fold(self.reserve.next_due(), Duration::min);
         let is_idle = |state: &mut State| state.wanted.is_empty() && !state.is_over;
         let (mut state, changed) = (self.shared.state(), &self.shared.changed);
         state.busy_since = None;
@@ -369,6 +422,10 @@ impl<F: Files> DiskThread<F> {
         }
         if let Some((now, phones)) = wanted.phones {
             self.kept.set_phones(now, phones);
+        }
+        self.book = wanted.journal.or_else(|| self.book.take());
+        if let (Some(shelf), Some(book)) = (&mut self.shelf, &self.book) {
+            shelf.catch_up(book, now);
         }
         let now = self.clock.now().since_start;
         self.kept.due(now);
