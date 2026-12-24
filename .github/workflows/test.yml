@@ -143,6 +143,27 @@ jobs:
       - run: cargo test --locked --package engine --test container -- --ignored
         if: ${{ !cancelled() }}
 
+  front:
+    name: Front image and limits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # The oldest version that Cargo.toml allows.
+      RUSTUP_TOOLCHAIN: "1.91"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      # The two images: what is in them, and that the program runs in them without rights.
+      - run: cargo test --locked --package front --test container -- --ignored
+      # Size, memory and times of the program as it is in the image. One test at a time, so that
+      # none slows another one down, and with what was measured in the log.
+      - run: >-
+          cargo test --locked --package front --test limits --
+          --ignored --test-threads 1 --nocapture
+        if: ${{ !cancelled() }}
+
   dependencies:
     name: Licences and advisories
     runs-on: ubuntu-24.04
