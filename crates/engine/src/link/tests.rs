@@ -73,7 +73,7 @@ fn bench_on(
             path: path.clone(),
             user,
             site,
-            settings: None,
+            settings: Vec::new(),
         },
         clock,
         to_exchange,
@@ -833,7 +833,7 @@ fn nothing(disk: &disk::Report) -> Facts<'_> {
             leaves_some: false,
             is_in_memory: false,
         },
-        settings: None,
+        settings: &[],
         now: Timestamp::UNIX_EPOCH,
     }
 }
@@ -877,6 +877,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         is_slow: true,
         ..disk::Report::default()
     };
+    let settings: [Box<str>; 2] = [longest.as_str(); 2].map(Box::from);
     let facts = Facts {
         site: Some(&site),
         phones: &phones,
@@ -887,12 +888,12 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
             leaves_some: true,
             is_in_memory: true,
         },
-        settings: Some(&longest),
+        settings: &settings,
         ..nothing(&disk)
     };
     let warnings = facts.warnings();
     // Everything but that there is no site. The server takes 20.
-    assert_eq!(warnings.len(), 16);
+    assert_eq!(warnings.len(), 17);
     let length = warnings.iter().map(|it| it.chars().count()).max();
     assert!(length <= Some(WARNING_CHARACTERS), "{length:?}");
     for whole in [
@@ -1444,7 +1445,7 @@ fn whatever_the_server_says_the_log_stays_short() {
         turned_away: Mutex::default(),
         not_used: Mutex::default(),
         site: Mutex::default(),
-        settings: None,
+        settings: Vec::new(),
         to_exchange,
         memory: Memory::default(),
         disk,

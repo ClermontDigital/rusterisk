@@ -20,6 +20,7 @@ use crate::{
     files::{Files, made_up::MadeUp},
     journal::Each,
     kept::Kept,
+    settings::Place,
     test_support::{Server, sent},
 };
 
@@ -63,6 +64,7 @@ fn settings() -> Settings {
         site_file: None,
         address: Some(HERE),
         listen: None,
+        place: Place::Office,
         local: vec!["127.0.0.0/8".parse().unwrap()],
         emergency_without_sign_in: true,
         log: "off".parse().unwrap(),
@@ -494,6 +496,23 @@ fn it_says_when_a_setting_for_tests_was_left_behind() {
     warns(&mut server, "Settings are used that are only for tests");
     drop(server);
     office.close();
+}
+
+#[test]
+fn it_says_in_a_data_centre_when_its_own_network_is_in_the_list() {
+    for (place, expected) in [(Place::Office, false), (Place::Cloud, true)] {
+        let settings = Settings {
+            place,
+            ..settings()
+        };
+        let office = Office::open_with(settings, None, |exchange| exchange);
+        let warnings = ask(&mut office.server().0).warnings;
+        let start = "RUSTERISK_LOCAL_NETS holds";
+        let told = warnings.iter().find(|it| it.starts_with(start));
+        assert_eq!(told.is_some(), expected, "{warnings:?}");
+        assert!(told.is_none_or(|it| it.ends_with("VPN")), "{warnings:?}");
+        office.close();
+    }
 }
 
 /// It was kept by a release with other rules. Every part has to live with that.
