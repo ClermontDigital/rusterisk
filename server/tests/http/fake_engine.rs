@@ -110,6 +110,8 @@ struct State {
     dislikes: HashSet<String>,
     /// How many of those it names at once.
     names: usize,
+    /// Phones that it takes, unless it takes all of them.
+    only_phones: Option<HashSet<String>>,
     site: Option<Site>,
     /// Whether that is on its disk.
     is_saved: bool,
@@ -155,6 +157,7 @@ impl FakeEngine {
                     formats: vec![FORMAT],
                     dislikes: HashSet::new(),
                     names: BROKEN_ROWS_TOLD,
+                    only_phones: None,
                     site: None,
                     is_saved: true,
                     set_aside: None,
@@ -214,6 +217,16 @@ impl FakeEngine {
 
     pub fn dislikes(&self, rows: &[&str]) {
         lock(&self.shared.state).dislikes = rows.iter().map(|row| row.to_string()).collect();
+    }
+
+    /// From now on it takes no phone that it does not have yet.
+    pub fn dislikes_new_phones(&self) {
+        let mut state = lock(&self.shared.state);
+        let extensions = state.site.iter().flat_map(|site| &site.extensions);
+        let phones = extensions.flat_map(|extension| &extension.devices);
+        let phones = phones.map(|device| format!("device {}", device.id));
+        let phones = phones.collect();
+        state.only_phones = Some(phones);
     }
 
     /// How many of the rows that it does not like it names at once.
@@ -666,8 +679,12 @@ impl State {
             let devices = devices.map(|device| format!("device {}", device.id));
             devices.chain([format!("extension {}", extension.number)])
         });
+        let is_new_phone = |row: &String| {
+            let known = self.only_phones.as_ref();
+            known.is_some_and(|known| row.starts_with("device ") && !known.contains(row))
+        };
         let disliked: Vec<Broken> = rows
-            .filter(|row| self.dislikes.contains(row))
+            .filter(|row| self.dislikes.contains(row) || is_new_phone(row))
             .take(self.names)
             .map(|row| problem(&row, "This engine does not like it."))
             .collect();

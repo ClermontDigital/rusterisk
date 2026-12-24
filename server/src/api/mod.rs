@@ -47,7 +47,10 @@ use crate::{
     mail::{Caretaker, Mailer},
     push::Pusher,
     signin::{Checks, SignIn, site::SiteUrl},
-    types::{AccountName, DeviceId, MessageId, Secret, SipDigest, new_device_id, new_password},
+    types::{
+        AccountName, DeviceId, ExtensionNumber, MessageId, Secret, SipDigest, new_device_id,
+        new_password,
+    },
     voicemail::Voicemail,
     wake::Calls,
 };
@@ -344,6 +347,12 @@ impl Service {
         Json(Outcome { applied })
     }
 
+    /// For something new in an extension, which an engine may not like.
+    async fn tell_engine_of(&self, number: &ExtensionNumber) -> Json<Outcome> {
+        let applied = self.engine.apply_to(number, None).await;
+        Json(Outcome { applied })
+    }
+
     fn checks(&self) -> Result<&Checks, ApiError> {
         self.sign_in.checks.as_ref().ok_or(ApiError::SIGN_IN_OFF)
     }
@@ -488,8 +497,7 @@ mod tests {
         push::{Network, PushSettings, PushTiming, Reach},
         site::Facts,
         types::{
-            ConnectionKey, DeviceName, DisplayName, ExtensionNumber, MailAddress, PairingCode,
-            Platform, SecretHash,
+            ConnectionKey, DeviceName, DisplayName, MailAddress, PairingCode, Platform, SecretHash,
         },
         voicemail::office::until,
     };
