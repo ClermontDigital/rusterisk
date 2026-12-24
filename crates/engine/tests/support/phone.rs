@@ -1,6 +1,7 @@
 //! A desk phone that does the least that RFC 3261 asks for, and no more.
 
 use std::{
+    cell::RefCell,
     net::{Ipv4Addr, SocketAddr, UdpSocket},
     time::Duration,
 };
@@ -23,6 +24,8 @@ pub struct Phone {
     engine: SocketAddr,
     /// Makes every branch and every call a new one.
     count: u32,
+    /// Every message until now.
+    heard: RefCell<String>,
 }
 
 /// A request or an answer.
@@ -125,6 +128,8 @@ fn open_two(address: Ipv4Addr) -> [UdpSocket; 2] {
 }
 
 impl Phone {
+    /// It can dial anything, so the site of that engine must not have a line. `calls::phone` looks
+    /// at that first.
     pub fn new(number: &str, engine: SocketAddr) -> Self {
         let [sound, reports] = open_two(HERE);
         Self {
@@ -136,6 +141,7 @@ impl Phone {
             reports,
             engine,
             count: 0,
+            heard: RefCell::default(),
         }
     }
 
@@ -193,7 +199,13 @@ impl Phone {
             panic!("{} waits in vain: {heard:?}", self.number);
         };
         assert_eq!(from, self.engine);
-        Message::parse(std::str::from_utf8(&bytes[..length]).unwrap())
+        let text = std::str::from_utf8(&bytes[..length]).unwrap();
+        self.heard.borrow_mut().push_str(text);
+        Message::parse(text)
+    }
+
+    pub fn has_heard(&self, text: &str) -> bool {
+        self.heard.borrow().contains(text)
     }
 
     /// The next message has to begin like this. Only a 100 may come before it.
