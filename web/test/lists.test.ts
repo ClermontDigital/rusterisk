@@ -16,6 +16,7 @@ import {
   type Page,
   RECEPTION,
   Refused,
+  type Server,
   server,
   until,
   VOICEMAIL,
@@ -353,6 +354,31 @@ test("a page that could not be loaded has a button to try again", async () => {
     // The button that had the focus is gone.
     await focusOn("H1");
   }
+});
+
+test("what a busy server refuses is loaded as soon as it can be, without a click", async (t) => {
+  hurry(t);
+  const BUSY = "Too many requests came from your network at the same time.";
+  const busy = new Refused(429, "too_many_requests", 1);
+  let works = false;
+  const right = server();
+  const later = (route: string): Server => ({
+    ...right,
+    [route]: (...asked) => (works ? right[route]?.(...asked) : busy),
+  });
+  const list = open("/", later("GET extensions"));
+  await list.sees(BUSY);
+  works = true;
+  await list.sees("Reception");
+  assert.ok(!list.says(BUSY));
+
+  works = false;
+  const visitor = open("/", later("GET session"));
+  await visitor.sees("The Rusterisk server is busy");
+  await visitor.sees(BUSY);
+  works = true;
+  await visitor.click("Try again");
+  await visitor.sees("Reception");
 });
 
 test("newer activity does not leave a gap above older entries", async () => {

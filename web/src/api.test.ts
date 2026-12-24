@@ -4,6 +4,7 @@ import { afterEach, test } from "node:test";
 import {
   type ApiError,
   api,
+  BUSY,
   knowsAllEndings,
   linkApi,
   onSignedOut,
@@ -102,6 +103,37 @@ test("no answer is an error of its own", async () => {
     throw new TypeError("network");
   };
   await assert.rejects(api.accounts(false), (error: ApiError) => error.code === UNREACHABLE);
+});
+
+test("a server that is busy for a moment is asked again, also to change something", async (t) => {
+  const { setTimeout } = globalThis;
+  const waits: number[] = [];
+  t.mock.method(globalThis, "setTimeout", (act: () => void, wait = 0) => {
+    waits.push(wait);
+    return setTimeout(act, 0);
+  });
+  const busy = `{"error":{"code":"${BUSY}","message":"Try again in a moment."}}`;
+  for (const [times, ask] of [
+    [2, () => api.accounts(true)],
+    [2, () => api.deleteExtension("101")],
+    [3, () => api.deleteExtension("101")],
+  ] as const) {
+    let asked = 0;
+    waits.length = 0;
+    globalThis.fetch = async () => {
+      asked += 1;
+      return asked <= times ? new Response(busy, { status: 429 }) : new Response("{}");
+    };
+    if (times === 2) await ask();
+    else await assert.rejects(ask, (error: ApiError) => error.code === BUSY);
+    assert.equal(asked, 3);
+    assert.deepEqual(waits, [1000, 1000]);
+    assert.ok(knowsAllEndings(), "the server has not begun with it");
+  }
+  // Asking again helps only then.
+  const asked = answer(429, '{"error":{"code":"too_many_attempts","message":"Wait."}}');
+  await assert.rejects(api.accounts(true));
+  assert.equal(asked.length, 1);
 });
 
 test("errors from a proxy get a code as well", () => {
