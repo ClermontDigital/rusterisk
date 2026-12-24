@@ -341,7 +341,9 @@ impl Sip {
             return;
         };
         let (id, device) = (leg.id, leg.device().cloned());
-        if request.method != Method::Bye && device.is_some_and(|it| !self.auth.may_ask(now, &it)) {
+        let may_ask = request.method == Method::Bye
+            || device.is_none_or(|it| self.auth.may_ask(now, &it, id.lane));
+        if !may_ask {
             self.reply(500, path, request, out);
             return;
         }
@@ -407,7 +409,7 @@ impl Sip {
         let Some((device, remote)) = self.sign_in(now, path, request, false, out) else {
             return;
         };
-        if !self.auth.may_ask(now, &device) {
+        if !self.auth.may_ask(now, &device, Lane::Ordinary) {
             self.reply(500, path, request, out);
             return;
         }
@@ -457,7 +459,7 @@ impl Sip {
         let Some((device, remote)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
-        if !is_emergency && !self.auth.may_ask(now, &device) {
+        if !is_emergency && !self.auth.may_ask(now, &device, Lane::Ordinary) {
             self.reply(500, path, request, out);
             return;
         }
