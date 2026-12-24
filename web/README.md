@@ -12,12 +12,13 @@ node test/built.ts  # after the build: whether the server can send it, and its s
 npm run dev      # http://localhost:5173, with the server at http://localhost:8080
 ```
 
-`npm run dev` needs a running server. The one that `compose.yaml` starts with `--profile server` cannot be reached from a browser, because its port is not published. Start the server from this repository with `RUSTERISK_URL=http://localhost:8080`, or set `RUSTERISK_DEV_SERVER` to its address, exactly as in its `RUSTERISK_URL`.
+`npm run dev` needs a running server. The one that `compose.yaml` starts with `--profile server` cannot be reached from a browser, because it has no port. Start the server from this repository with `RUSTERISK_DEV_LISTEN=127.0.0.1:8080`, `RUSTERISK_NAME=localhost` and `RUSTERISK_URL=http://localhost:8080`. For another port, set `RUSTERISK_DEV_SERVER` to its address, exactly as in its `RUSTERISK_URL`.
 
 ## Rules
 
 - **Only files of our own.** The server sends a policy that blocks everything else: no script or style inside the page, no other sites, no `data:` addresses. The build is set up for that in `vite.config.ts`.
-- **Few dependencies.** React shows the pages and `uqr` draws QR codes. Everything else is only for building and testing.
+- **Few dependencies.** React shows the pages and `uqr` draws QR codes. Everything else is only for building and testing. `test/built.ts` fails when there is a fourth.
+- **Small, above all for someone with a link from an email.** They wait for the first script before they can play a message, often on a phone. It has only what `src/app.tsx` imports: `/pair`, `/voicemail` and what they need. Everything for people who sign in is in a second script. `test/built.ts` has a limit for each. When the first reaches its limit, something in it has to move to the second. When the second does, the page that is opened least gets a script of its own, in the same way. A new page is no reason to raise a limit.
 - **Secrets stay on the page.** Passwords, codes and keys are never put into the browser's storage, into an address or into a log. The key of a link from an email comes in the address, and `src/pages/mail-link.tsx` takes it out before it shows anything.
 - **Recordings stay out of the cache.** `src/ui/recording.tsx` fetches them with `no-store` and plays them from memory. Only one is there at a time, and it goes with the page. That is why the policy needs `media-src blob:` and nothing more.
 - **Requests that nobody asked for** carry `background: true` in `src/api.ts`. Otherwise a page that is left open would keep its session going for ever. They are made only while the page is seen, with the helpers in `src/seen.ts`.
@@ -25,32 +26,37 @@ npm run dev      # http://localhost:5173, with the server at http://localhost:80
 - **Playing is not hearing.** A message counts as heard for someone with a link once there is sound. An administrator who plays one leaves it new, unless they say otherwise, because the person that it is for would miss it.
 - **The first words of every page** say that these phones cannot call emergency services, and that people have to call from a mobile phone. That includes pages that are loading or have a fault, and `test/notice.test.ts` checks them all. The words go only when the server says that a phone line answers for every office. On `/pair` and `/voicemail` they speak of the office's desk phones, because whoever opens those pages holds a phone that can call for help.
 - **No app can connect to the call engine yet.** `APPS` in `src/engine.ts` says so, in one place. Until it changes, no page may say that a mobile phone rings.
-- **Never say that calls work** when the page does not know. It knows only what the server said last, and that counts for no longer than `TOO_OLD` in `src/status.ts`. When there is something in the status that it cannot read, it says so.
+- **Never say that calls work** when the page does not know. It knows only what the server said last, and that counts for no longer than `TOO_OLD` in `src/status.ts`, and `LATE` more while an answer is due. When there is something in the status that it cannot read, it says so.
 - **Never say that something was done, or was not,** when the answer is not known. `knowsAllEndings` in `src/api.ts` tells the page that people see after a sign-out. A change names in `shownBy` what has to be loaded to see how it ended. Without that, a lost answer stays unknown.
 - **The focus goes somewhere** when a button disappears that had it, because the keyboard and a screen reader would start again at the top. `src/ui/navigation.tsx` has the helpers for that.
-- **Every error says what happened and what to do next**, in `src/errors.ts`. A test fails when the server has an error that is missing there.
+- **Every error says what happened and what to do next**, in `src/errors.ts`. A test fails when the server has an error that is missing there. Nobody hears of a server that is busy only for a moment: `send` in `src/api.ts` asks again, also to change something, because the server has not begun with what it refuses for that. When it gives up, it says that a change was not done. After `too_slow` nobody knows, as after a lost answer. With `429` and `503` the server puts something off. That signs nobody out, and the name and the password that were typed stay. A code stays only while it is still good: the six digits when the next try is a moment away, a recovery code also after a longer wait, and neither when it may be used up.
 - **One word for one thing.** It is "email", and "try a call to another extension". `test/words.test.ts` has the words that no page may use.
 - **The tests know what the server really answers.** A test of the server writes its answers into `server/tests/answers.json` and fails when they were different, so nobody edits that file by hand. `test/answers.ts` compares them with the types in `src/api.ts`, and `npm run check` fails when a name differs. It also fails for a name that the types do not know. What the pages leave out on purpose is listed there with the reason. A new route is not noticed by itself: it has to be added to `server/tests/http/answers.rs`. The call engine behind these answers is a stand-in.
 
-## Not seen yet
+## In a real browser
 
-Since the pages moved to the new call engine, nobody has opened any of them in a real browser. Somebody has to, before they are given to an office. These first:
+The job "Pages in a real browser" in `.github/workflows/test.yml` opens the built pages in Chrome, with the real server and the real call engine. `browser/pages.mjs` sets up an account, signs out and in, adds phones, copies a password, pairs a mobile phone, stops the engine and the server, opens a link from an email, and looks at every page 360 wide, in light and in dark. It also fails when the browser complains about anything, such as something that the policy blocks, and when a page puts anything into the browser's storage. Pictures of the pages are kept with each run, for somebody to look at.
 
-- **The dialog with the password of a new phone, on a small screen and with a screen reader.** Is what it says about the call engine seen, and is it read out when it changes? It points to the notices at the top of the page. They are behind the dialog, and a screen reader does not reach them while it is open.
-- **The real call engine, stopped and started again,** with a page open and with one that was just loaded. What is seen in the first 3 seconds, and does a short restart stay quiet?
+Playwright drives the browser. It is in `browser/` with a lock of its own, so that the pages do not depend on it, and it downloads no browser.
+
+Some things need a person, and nobody has looked at them yet. Somebody has to, before the pages are given to an office:
+
+- **The dialog with the password of a new phone, with a screen reader.** Is what it says about the call engine read out when it changes? It points to the notices at the top of the page. They are behind the dialog, and a screen reader does not reach them while it is open.
 - **A notice that comes and goes, with VoiceOver and with NVDA.** Only the new one should be read out, once, and with its button.
-- **A laptop that wakes from sleep.** What was so before has to be gone about a second after the page runs again, unless the server answers by then.
+- **A laptop that wakes from sleep.** What was so before has to be gone about 4 seconds after the page runs again, unless the server answers by then. How long does "The Rusterisk server does not answer" stay until the network is back?
 - **The band about emergency services with four notices below it, on a narrow phone.** How much of the page is left? Does the band stand out from the notices, in light and in dark?
-- **Playing a recording, also in Safari,** from the server itself and not from `npm run dev`, which does not send the policy.
+- **Playing a recording,** once the call engine takes messages, from the server itself and not from `npm run dev`, which does not send the policy.
+- **All of it in Safari and in Firefox.**
 
 ## Where things are
 
 | Place | What |
 |---|---|
 | `src/*.ts` | The logic, without React, and its tests |
-| `src/app.tsx`, `src/shell.tsx` | Who sees what, and what is around every page |
+| `src/app.tsx`, `src/visitor.tsx`, `src/shell.tsx` | What every address begins with, who sees what, and what is around every page |
 | `src/pages/` | One file for each page |
 | `src/ui/` | What the pages share |
+| `browser/` | What opens the built pages in Chrome |
 | `test/` | Tests that draw the pages in a stand-in for a browser, with a server that says what the test wants. They cannot see sizes, colours or how a real browser treats dialogs |
 | `src/styles.css` | All of the design, with the colours at the top |
 | `fonts/` | [Atkinson Hyperlegible](https://www.brailleinstitute.org/freefont/) Next and Mono, made for telling letters apart, under the [SIL Open Font License](public/licences/atkinson-hyperlegible-next.txt) |

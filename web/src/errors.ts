@@ -1,6 +1,6 @@
 // What to tell people when something did not work: what happened, and what to do next.
 
-import { ApiError, isRefusal, UNREACHABLE } from "./api.ts";
+import { ApiError, BUSY, isRefusal, NOT_BEGUN, UNREACHABLE } from "./api.ts";
 import { serverIsAhead } from "./clock.ts";
 import { duration } from "./time.ts";
 
@@ -77,9 +77,13 @@ const TEXTS: Record<string, string> = {
   invalid_link: "This link does not work any more.",
   link_expired: "This link has expired.",
   needs_account: "Only someone who is signed in with an account can do this. Sign in first.",
-  too_many_requests:
-    "Too many requests came from your network at the same time. Wait a moment and try again.",
-  too_slow: "The server took too long. Wait a moment and try again.",
+  [BUSY]: "Too many requests came from your network at the same time. Wait a moment and try again.",
+  [NOT_BEGUN]:
+    "This was not done, because too many requests came from your network at the same time. Wait " +
+    "a moment and try again.",
+  too_slow:
+    "The server took too long. If you were changing something, see whether it was done before " +
+    "you try again.",
   internal:
     "Something went wrong on the server. Try again. If it keeps happening, ask whoever runs the " +
     "server to look at its log.",
@@ -89,11 +93,11 @@ const TEXTS: Record<string, string> = {
     "that does not help, ask whoever runs the server to look at its log.",
   update_on_trial:
     "Nothing was changed. The phone system is being updated, and nobody can change anything here " +
-    "until that is over. Phones and calls carry on. Try again later.",
+    "until that is over. This does not stop phones or calls. Try again later.",
   data_waits:
-    "Nothing was changed. Whoever runs the server has to do something there first, because its " +
-    "data may be an older copy. Until then the app and calls in a browser do not work. Desk " +
-    "phones do.",
+    "Nothing was changed. These pages are shut until somebody has done something on the server " +
+    "itself. Ask whoever runs the server. Its log says what. Until then nobody can call with the " +
+    "app or in a browser. This does not stop desk phones.",
   sign_in_off:
     "Nothing was changed. The server has a problem with a setting or a file that it needs to " +
     "check who you are. Ask whoever runs the server to look at its log and put that right.",
@@ -113,18 +117,18 @@ const TEXTS: Record<string, string> = {
     "The password or the recovery code is wrong. Check the recovery code, or use another one. " +
     "After five wrong tries you are signed out.",
   extension_unanswered:
-    "The server did not answer, so this page cannot tell whether the extension was added. If it " +
-    "is in the list now, nobody has seen the password of its phone. Open it, remove that phone " +
-    "and add a desk phone.",
+    "The server did not answer in time, so this page cannot tell whether the extension was " +
+    "added. If it is in the list now, nobody has seen the password of its phone. Open it, remove " +
+    "that phone and add a desk phone.",
   phone_unanswered:
-    "The server did not answer, so this page cannot tell whether a phone was added. If there is " +
-    "a new one in the list now, nobody has seen its password. Remove it and add another.",
+    "The server did not answer in time, so this page cannot tell whether a phone was added. If " +
+    "there is a new one in the list now, nobody has seen its password. Remove it and add another.",
   invitation_unanswered:
-    "The server did not answer, so this page cannot tell whether a setup code was made. If it " +
-    "was, nobody has seen it, and it stops working after 24 hours. Make another.",
+    "The server did not answer in time, so this page cannot tell whether a setup code was made. " +
+    "If it was, nobody has seen it, and it stops working after 24 hours. Make another.",
   last_step_unanswered:
-    "The server did not answer, so this page cannot tell whether that worked. Check your network " +
-    "connection, then enter the next code.",
+    "The server did not answer in time, so this page cannot tell whether that worked. Check your " +
+    "network connection, then enter the next code.",
   no_new_link:
     "No new link can be sent now. If you have the Rusterisk app for this extension, you can hear " +
     "the message there. Otherwise ask whoever looks after the phone system.",
@@ -132,14 +136,14 @@ const TEXTS: Record<string, string> = {
     "This is not the number of the extension, so nothing was changed. Type the number to show " +
     "that you mean it.",
   password_unanswered:
-    "The server did not answer, so this page cannot tell whether your password was changed. When " +
-    "you sign in the next time, try the new one first, then the old one.",
+    "The server did not answer in time, so this page cannot tell whether your password was " +
+    "changed. When you sign in the next time, try the new one first, then the old one.",
   test_mail_unanswered:
-    "The server did not answer, so this page cannot tell whether a test email was sent. Look in " +
-    "the email account before you send another.",
+    "The server did not answer in time, so this page cannot tell whether a test email was sent. " +
+    "Look in the email account before you send another.",
   new_link_unanswered:
-    "The server did not answer, so this page cannot tell whether a new link was sent. Look in " +
-    "your email in a few minutes, before you ask for another.",
+    "The server did not answer in time, so this page cannot tell whether a new link was sent. " +
+    "Look in your email in a few minutes, before you ask for another.",
   authenticator_unsure:
     "An answer from the server was lost. The new authenticator may count already, but nobody has " +
     "seen the new recovery codes, so do this once more. Use a code from the new authenticator " +
@@ -150,26 +154,43 @@ export function isUnanswered(error: unknown): boolean {
   return error instanceof ApiError && error.code === UNREACHABLE;
 }
 
+/** The server answers, and has too much to do for this network at the moment. */
+export function isBusy(error: unknown): boolean {
+  return error instanceof ApiError && error.code === BUSY;
+}
+
 /** Whether what was to be removed is still there for certain. */
 export function isStillThere(error: unknown): boolean {
   return isRefusal(error) && !["not_found", "message_not_found"].includes(error.code);
 }
 
-/** Gives a lost answer a code of its own, when what to do next depends on what was asked. */
+/** There was no answer, or the server gave up in the middle. Either way it may have been done. */
+export function isUnsure(error: unknown): boolean {
+  return isUnanswered(error) || (error instanceof ApiError && error.code === "too_slow");
+}
+
+/** Gives an unknown ending a code of its own, when what to do next depends on what was asked. */
 export async function ifUnanswered<T>(code: string, answer: Promise<T>): Promise<T> {
   try {
     return await answer;
   } catch (error) {
-    throw isUnanswered(error) ? new ApiError(code, "The server did not answer.") : error;
+    throw isUnsure(error) ? new ApiError(code, "The server did not answer.") : error;
   }
 }
 
-/** Gives a refusal a code of its own, when the server's says too little about what was asked. */
-export async function ifRefused<T>(status: number, code: string, answer: Promise<T>): Promise<T> {
+/**
+ * Gives a refusal a code of its own, when the server's says too little about what was asked. `was`
+ * is the server's code, or the status when all codes with it mean the same here.
+ */
+export async function ifRefused<T>(
+  was: string | number,
+  code: string,
+  answer: Promise<T>,
+): Promise<T> {
   try {
     return await answer;
   } catch (error) {
-    if (!(error instanceof ApiError) || error.status !== status) throw error;
+    if (!(error instanceof ApiError) || ![error.code, error.status].includes(was)) throw error;
     throw new ApiError(code, error.message, error.status, error.retryAfter);
   }
 }
