@@ -72,14 +72,17 @@ jobs:
             exit 1
           fi
       # The front is the first thing that a stranger reaches. So every crate that goes into it is
-      # listed by name, as it is built for Linux and when nothing else is built with it. Crates that
-      # only build another one are not counted. A new name is a decision here as well.
+      # listed, as it is built for Linux and when nothing else is built with it: those that end up
+      # in the program, and those that only build one of them, because the front is the one that
+      # builds C. Each has the part of its version that decides what may take its place, and what
+      # is turned on in it. A new name or a new feature is a decision here as well.
       - name: What the front is built from
         if: ${{ !cancelled() }}
         run: |
-          cargo tree --locked --package front --edges normal \
-            --target x86_64-unknown-linux-musl --prefix none --format '{p}' |
-            awk '{ print $1 }' | LC_ALL=C sort -u > "$RUNNER_TEMP/crates"
+          cargo tree --locked --package front --edges normal,build \
+            --target x86_64-unknown-linux-musl --no-dedupe --prefix none --format '{p} [{f}]' |
+            awk '{ split(substr($2, 2), v, "."); print $1, (v[1] == "0" ? v[1] "." v[2] : v[1]), $NF }' |
+            LC_ALL=C sort -u > "$RUNNER_TEMP/crates"
           if ! diff crates/front/crates.txt "$RUNNER_TEMP/crates"; then
             echo "::error::crates/front/crates.txt does not say what the front is built from"
             exit 1
