@@ -884,7 +884,7 @@ These are for tests only, and an engine in an office has none of them. If one is
 
 The server does not stop when one of its settings is not valid. It logs the reason, carries on as if the setting were not there, and names it in `ignored_settings` of the status and on the web pages.
 
-For development, `RUSTERISK_LISTEN` takes connections over TCP in place of `web.sock`, for example at `127.0.0.1:8080`, without the line of the proxy. It can only be an address of this machine. With another one the server does not start.
+For development, `RUSTERISK_DEV_LISTEN` takes connections over TCP in place of `web.sock`, for example at `127.0.0.1:8080`, without the line of the proxy. It can only be an address of this machine. With another one the server does not start.
 
 ### The proxy
 

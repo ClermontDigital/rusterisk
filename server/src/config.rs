@@ -142,8 +142,8 @@ impl Config {
         if let Some(value) = get("RUSTERISK_WEB_SOCKET") {
             config.web_socket = value.into();
         }
-        if let Some(value) = get("RUSTERISK_LISTEN") {
-            config.listen = Some(this_machine("RUSTERISK_LISTEN", &value)?);
+        if let Some(value) = get("RUSTERISK_DEV_LISTEN") {
+            config.listen = Some(this_machine("RUSTERISK_DEV_LISTEN", &value)?);
         }
         if let Some(value) = get("RUSTERISK_NAME") {
             config.name = config.or_ignore(parse("RUSTERISK_NAME", &value));
@@ -445,13 +445,21 @@ mod tests {
 
     #[test]
     fn empty_variables_count_as_unset() {
-        assert_eq!(with("RUSTERISK_LISTEN", "").unwrap().listen, None);
+        assert_eq!(with("RUSTERISK_DEV_LISTEN", "").unwrap().listen, None);
+    }
+
+    /// Both programs may get their settings from the same file.
+    #[test]
+    fn the_address_of_the_engine_is_not_ours() {
+        let config = with("RUSTERISK_LISTEN", "0.0.0.0").unwrap();
+        assert_eq!(config.listen, None);
+        assert_eq!(config.ignored, []);
     }
 
     #[test]
     fn tcp_is_only_for_this_machine() {
         for address in ["127.0.0.1:8080", "[::1]:8080"] {
-            let config = with("RUSTERISK_LISTEN", address).unwrap();
+            let config = with("RUSTERISK_DEV_LISTEN", address).unwrap();
             assert_eq!(config.listen.unwrap().to_string(), address);
         }
         for address in [
@@ -462,8 +470,8 @@ mod tests {
             "localhost:8080",
             "127.0.0.1",
         ] {
-            let error = with("RUSTERISK_LISTEN", address).unwrap_err().to_string();
-            assert!(error.starts_with("RUSTERISK_LISTEN: must"), "{error}");
+            let error = with("RUSTERISK_DEV_LISTEN", address).unwrap_err().to_string();
+            assert!(error.starts_with("RUSTERISK_DEV_LISTEN: must"), "{error}");
         }
     }
 
@@ -559,7 +567,7 @@ mod tests {
     #[test]
     fn bad_values_name_the_variable() {
         for (name, value) in [
-            ("RUSTERISK_LISTEN", "8080"),
+            ("RUSTERISK_DEV_LISTEN", "8080"),
             ("RUSTERISK_START_EMPTY", "true"),
         ] {
             let error = with(name, value).unwrap_err().to_string();
