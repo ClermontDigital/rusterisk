@@ -71,6 +71,11 @@ pub const GROUP_RINGS: usize = 5;
 /// How long a call waits for the first phone to ring. A push needs a while to wake an app. Not
 /// measured, the phone decides.
 pub const RINGS_WITHIN: Duration = Duration::from_secs(15);
+/// After this long a phone stops ringing by itself, in case every message to it gets lost. It is a
+/// little longer than the exchange ever lets it ring. Not for calls to the outside: someone there
+/// can take longer to answer.
+pub const PHONE_RINGS_AT_MOST: Duration =
+    Duration::from_secs(RINGS_WITHIN.as_secs() + *RING_SECONDS.end() as u64 + 5);
 pub const CALLS_STARTED_PER_DEVICE: usize = 4;
 pub const LONGEST_CALL: Duration = Duration::from_secs(4 * 60 * 60);
 /// After this long without sound, the engine asks the phone whether it is still there, and again
@@ -398,6 +403,15 @@ mod tests {
         assert!(MORE_ROUNDS_EVERY * MORE_ROUNDS as u32 <= SENTENCE_TIME);
     }
 
+    /// While a number outside rings, the phones go on.
+    #[test]
+    fn no_phone_stops_ringing_before_its_time() {
+        let site_says = Duration::from_secs((*RING_SECONDS.end()).into());
+        for rings in [site_says, OUTSIDE_RINGS] {
+            assert!(RINGS_WITHIN + rings < PHONE_RINGS_AT_MOST, "{rings:?}");
+        }
+    }
+
     #[test]
     fn a_day_of_dialling_stays_a_short_record() {
         let steps = [
@@ -449,7 +463,6 @@ mod tests {
                 "REST",
                 "RETRY_AFTER",
                 "RINGING",
-                "RINGS_AT_MOST",
                 "ROUND_TRIP",
                 "SAY_EVERY",
                 "SELDOM",
