@@ -239,6 +239,9 @@ impl Db {
             // Changes take milliseconds, so nothing gains from more, and none has to wait for a
             // lock that another one holds.
             .max_connections(1)
+            // It does not get old, and another program can hold the file when a new one is opened.
+            .max_lifetime(None)
+            .idle_timeout(None)
             // SQLite takes a change back by itself when the disk is full, but sqlx goes on
             // believing that it has begun. Such a connection can never begin another, so a new one
             // takes its place.
