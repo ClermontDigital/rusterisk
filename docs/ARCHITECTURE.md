@@ -25,7 +25,7 @@ It is made of two programs. The **engine** makes the calls. The **server** has t
 | Transfers, voicemail, feature codes, waking a mobile phone | Not in the engine yet |
 | Apps and browsers | Cannot connect yet. Nothing can be signed in the name of a browser, and `Ticket` is answered with a `Done` that says so |
 | The journal | The engine writes `Began`, `Answered`, `Ended` and `Emergency` into its log. There is no journal on a disk, and the server gets nothing of it yet |
-| The server | Was written for an earlier design, and is being moved to this one. The routes under "API" exist, and those under "Planned routes" do not |
+| The server | Was written for an earlier design, and is being moved to this one. The routes under "API" exist, and those under "Planned routes" do not. With that move come `POST /api/v1/engine/try-again`, `engine_status`, `emergency`, `set_aside` and `problems` in the status, and the mail about a change that does not work |
 
 ## Principles
 
@@ -171,7 +171,7 @@ A number that can be shown is not a 13, 1300, 1800 or 190 number, because those 
 
 - The server never sends that revision again by itself, or it would end the calls that work now. The next change has a new revision and is sent as always. "Try again" on the page makes one without a change. A new revision is always higher than both numbers in `Hello`, also after a restore.
 - While the site before it is in use, phones work, and nothing else happens. But a phone that was removed since then works again, and so does an old password. The page and the mail name those phones.
-- While only `emergency.json` is in use, no phone is signed in. Then the engine tries the sites that it has kept again: after 10 minutes, after that once an hour, and only while no leg is up. Each time it tries the newest, and if it fails with that, the one before at once. It needs no server for that.
+- While only `emergency.json` is in use, no phone is signed in. Then the engine tries the sites that it has kept again: after 10 minutes, after that once an hour, and only while no leg is up. Each time it tries the newest, and if it fails with that, the one before at once. So each of them gets the mark that is described below, also one that has run before. It needs no server for that.
 - Pages, status and a mail say which site is in use and since when, and that the last change does not work. `applied` is false.
 
 ### The journal
@@ -191,7 +191,9 @@ Each call has one name, its `record`: 32 random hex digits that are the same in 
 
 The server saves an entry and its number in one database transaction and then confirms it with `Seen`. An entry that it cannot read, for example from a newer engine, is kept as it is and confirmed, so that it cannot block the others. If the engine has lost its disk, its journal has a new ID, and the server starts counting again. It keeps what it has seen for each ID, because an engine that cannot write to its disk takes an ID for that run only.
 
-**Planned.** An entry is sent once it is on the engine's disk. One about a call to 000 is sent after a second in any case, and still goes to the disk. No number is used twice, because the engine reserves them on its disk before it gives them. So there can be gaps, and nobody waits for a number that is missing. If the server has seen more than the engine can have given, the disk is an old copy, and the journal gets a new ID. What is confirmed is deleted, except calls to 000 from the last 24 hours.
+**Planned.** An entry is sent at once, and goes to the engine's disk at the same time. So a full or slow disk keeps nothing from the server. No number is used twice, because the engine reserves them on its disk before it gives them. So there can be gaps, and nobody waits for a number that is missing. What is confirmed is deleted, except calls to 000 from the last 24 hours.
+
+**Planned: a server that has seen more.** At each start the engine begins above everything that it had reserved. A number from the server, in `Hello` or `Seen`, is compared with the last one that was given. A `Seen` above that is ignored, with a warning. If `Hello` is above it and the ID was read from the disk at this start, the disk is an old copy: the engine takes a new ID, once in a run, and closes the connection, so that its next `Hello` says it. Entries from before this start are not sent again and not deleted. If the ID is of this run already, the server is wrong: nothing of the journal is sent on this connection, the status warns, and `Apply` and everything else go on.
 
 ### What the engine keeps on its disk
 
@@ -201,7 +203,7 @@ The server saves an entry and its number in one database transaction and then co
 |---|---|
 | `lock`, `starts.json` | Only one engine can use the volume. How often it failed within a minute, the site that it is about to use, and the one that it has set aside |
 | `sites/<format>/current.json`, `previous.json` | The site in use and the one before, with checksums. Written under a new name, saved and renamed. A site becomes `previous.json` only after it has run for a minute, and one that was set aside never does |
-| `emergency.json` | A small site with only what 000 needs: offices, lines, their main numbers, which lead to the extension for calls back, and no phones. Written with every site that has a line |
+| `emergency.json` | A small site with only what 000 needs: offices, lines, their main numbers, which lead to the extension for calls back, and no phones. Written when a site that has a line has run for a minute, or at once if there is none yet |
 | `registrations.json` | Where the desk phones are, and for how many seconds that is still good. Not until when, because the clock can be wrong after a power cut |
 | `journal/`, `emergency/`, `lines/`, `journal-id` | The three stores |
 | `minutes.json` | How many minutes to the outside there were in the last 24 hours |
@@ -268,7 +270,7 @@ A route must state who may call it. A route without a rule is refused.
 | Route | Who | Result |
 |---|---|---|
 | `GET /healthz` | anyone | `200 {"status":"ok"}`, even when the engine is down |
-| `GET /api/v1/status` | admin | `{"engine":"connected" or "unreachable","pending_changes":bool,"pending":{"since","reason"},"push":{"apns","fcm"},"mail","voicemail":{"state","bytes","limit"},"ignored_settings":[names],"certificate":{"expires_at","problem"},"engine_status":{"version","legs","emergency_legs","memory_mb","warnings":[text],"dropped":[{"address","times"}]},"emergency":[{"office","state"}],"set_aside":{"since","in_use":"previous" or "emergency_only"},"problems":[{"row","rule"}]}`. `engine_status` and `emergency` are null while nobody knows. The `state` of an office is `line_answers`, `other_office`, `no_line_answers` or `no_line`. `set_aside` is null when all is well, see "a site that was set aside". `problems` names what was left out of the site. `pending` is null when nothing is waiting, and `certificate` in development. `push` says if mobile phones can be woken: `ready`, `not_configured` or `failing`, and `mail` says the same of mail. The `state` of voicemail is `ready`, `full`, `unreadable` or `off`. `ignored_settings` names settings that are not valid, see "Network and settings" |
+| `GET /api/v1/status` | admin | `{"engine":"connected" or "unreachable","pending_changes":bool,"pending":{"since","reason"},"push":{"apns","fcm"},"mail","voicemail":{"state","bytes","limit"},"ignored_settings":[names],"certificate":{"expires_at","problem"},"engine_status":{"version","legs","emergency_legs","memory_mb","warnings":[text],"dropped":[{"address","times"}]},"emergency":[{"office","state"}],"set_aside":{"since","in_use":"previous" or "emergency_only"},"problems":[{"row","rule"}]}`. `engine_status` and `emergency` are null while nobody knows. The `state` of an office is `line_answers`, `other_office`, `no_line_answers` or `no_route`. `set_aside` is null when all is well, see "a site that was set aside". `problems` names what was left out of the site. `pending` is null when nothing is waiting, and `certificate` in development. `push` says if mobile phones can be woken: `ready`, `not_configured` or `failing`, and `mail` says the same of mail. The `state` of voicemail is `ready`, `full`, `unreadable` or `off`. `ignored_settings` names settings that are not valid, see "Network and settings" |
 | `POST /api/v1/engine/try-again` | admin | `200 {"applied":bool}`. Gives the engine the site again that it has set aside, with a new revision. In the audit record as `try_site_again` |
 | `GET /api/v1/extensions` | admin | `[{"number","name","devices":[{"username","kind":"desk" or "mobile","name","platform","created_at"}],"nearly_full":bool}]`, with no secrets. A desk device has null for `name` and `platform`. `nearly_full` is about the mailbox, see "Voicemail" |
 | `POST /api/v1/extensions` | admin | Body `{"number","name"}`. `201` with one desk device: `{"number","name","device":{"username","password","realm"},"applied":bool}` |
@@ -514,7 +516,7 @@ No limit for ordinary calls applies, on number, time or money. **Planned:** thes
 
 Ports, legs and memory for 20 emergency calls are always kept free.
 
-**Planned: trying the lines.** First the lines with a route are tried, those of the caller's office before the others, and then every line without one in the same order. None is left out because it is out of order. The page does not let anybody think that an office is ready while its lines have no route. Emergency services always see the main number of the line, because that one has an address. At most two are tried at the same time, and the first answer wins. As soon as one rings, no other begins.
+**Planned: trying the lines.** First the lines of the caller's office are tried, then those of the others, and within an office those with a route before those without one. None is left out because it is out of order. The page does not let anybody think that an office is ready while its lines have no route. Emergency services always see the main number of the line, because that one has an address. At most two are tried at the same time, and the first answer wins. As soon as one rings, no other begins.
 
 | When | What |
 |---|---|
