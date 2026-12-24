@@ -280,14 +280,16 @@ impl<F: Files> Kept<F> {
     pub fn open(files: F, machine: Option<Box<str>>, now: Now) -> Self {
         let mut kept = Self::open_uncounted(files, now);
         kept.counts = true;
-        if matches!(kept.record.trying, Some(Trying::New(_))) {
-            let [current, previous, small] = Place::ALL.map(|place| kept.sum_of(place));
-            let has_other = current.or(previous).or(small).is_some();
-            kept.record.look_at_mark(current, has_other);
-        }
-        kept.leaves_out = kept.record.begin(machine, RELEASE, now.wall);
+        let before = kept.record.clone();
+        let is_saved = kept.look_at_mark();
+        kept.leaves_out = kept.record.begin(machine.clone(), RELEASE, now.wall);
         // Before a site is read, because that can be what the engine fails with.
         kept.catch_up(Duration::ZERO);
+        if is_saved && kept.written.is_none() {
+            // Nobody counts how often the engine fails with it, so once has to be enough.
+            kept.record = before;
+            kept.leaves_out = kept.record.begin(machine, RELEASE, now.wall);
+        }
         if kept.leaves_out != LeavesOut::Nothing {
             warn!("the engine has failed again and again, so its phones have to sign in again");
             kept.record.asides_go_at = None;
@@ -296,6 +298,16 @@ impl<F: Files> Kept<F> {
             }
         }
         kept
+    }
+
+    /// Whether there is one of a site that is saved.
+    fn look_at_mark(&mut self) -> bool {
+        if !matches!(self.record.trying, Some(Trying::New(_))) {
+            return false;
+        }
+        let [current, previous, small] = Place::ALL.map(|place| self.sum_of(place));
+        let has_other = current.or(previous).or(small).is_some();
+        self.record.look_at_mark(current, has_other)
     }
 
     /// Only of its bytes. What they mean can be what the engine fails with. `None`: there is no

@@ -263,7 +263,7 @@ This accepts two cases. If the disk took nothing of a new site, not even the not
 
 In two cases the failure counts like any other, so the site is set aside only after the fourth in a row. Nobody can know whether the site was the reason, or whether somebody has killed the engine in that moment.
 
-- **The site is saved, and only the mark is still there.** The next start uses it.
+- **The site is saved, and only the mark is still there.** The next start uses it, if it could write down the count. Without a count the site would be tried for ever, so it is set aside at once.
 - **There is no other site that can be read, not even `emergency.json`.** Then there are no calls that could end. The engine names no site, and the server sends it again at once.
 
 **If saved data makes the engine fail at every start,** it leaves out more each time: after three starts within a minute the registrations, then the current site, then the one before, and then the list of phones. So it tries `emergency.json` first with the phones of `devices.json` and then without any. Only a fault, a hang or a kill counts. A stop on request does not, from the signal on, and neither does a setting, a port or an address that does not fit, or a machine that has started again. **Planned:** phones on local networks can then still call 000. With `emergency.json` alone no phone from another network can, not even over an encrypted connection, because nobody knows whose it is, and an open way to 000 for the whole internet would be worse. What it left out is kept, and the status says what happened. See "a site that was set aside" above.
