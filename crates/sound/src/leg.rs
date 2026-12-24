@@ -440,18 +440,26 @@ impl Leg {
         has_turned.then_some(direction)
     }
 
+    /// While one is open, no other can begin. But in a connected emergency call, the last thing
+    /// that the phone says counts, and what was agreed goes on until this is.
     fn begin(&mut self, id: OfferId, offer_by: Side) -> Result<&mut Round, Problem> {
+        let open = self.round.as_ref().filter(|last| !last.is_agreed());
+        let open = open.map(|round| round.id);
+        let is_kept = self.id.lane == Lane::Emergency && self.has_agreed();
+        let can_begin = open.is_none() || is_kept && id.by == Side::Them;
         let next = match id.by {
             Side::Us => &mut self.next.0,
             Side::Them => &mut self.next.1,
         };
-        let is_open = self.round.as_ref().is_some_and(|last| !last.is_agreed());
         // We never begin a round without an offer.
         let is_odd = id.by == Side::Us && offer_by == Side::Them;
-        if is_open || is_odd || id.n < *next {
+        if !can_begin || is_odd || id.n < *next {
             return Err(Problem::OutOfOrder);
         }
         *next = id.n.saturating_add(1);
+        if let Some(open) = open {
+            self.withdraw(open);
+        }
         self.earlier = self.before.take();
         self.before = self.round.take();
         Ok(self.round.insert(Round {

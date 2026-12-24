@@ -211,7 +211,8 @@ impl Leg {
         let newest = self.rounds.last().filter(|round| round.id == id);
         let offer_by = newest.map(|round| round.offer_by);
         let is_next = id.n >= self.next[usize::from(id.by == Side::Them)];
-        let can_begin = self.open.is_none() && is_next;
+        let is_last_word = self.is_kept() && id.by == Side::Them;
+        let can_begin = (self.open.is_none() || is_last_word) && is_next;
         match verb {
             Verb::MakeOffer => can_begin,
             Verb::TakeOffer => can_begin && id.by == Side::Them,
@@ -792,6 +793,9 @@ impl World {
         };
         match verb {
             Verb::MakeOffer | Verb::TakeOffer => {
+                if let Some((open, _)) = leg.open {
+                    leg.end_round(open);
+                }
                 leg.rounds.push(round);
                 let old = leg.rounds.len().saturating_sub(3);
                 leg.rounds.drain(..old);

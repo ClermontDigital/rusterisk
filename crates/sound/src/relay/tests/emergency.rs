@@ -53,8 +53,17 @@ fn orders(leg: LegId, other: LegId, said: (&str, u16)) -> Vec<SoundOrder> {
     orders
 }
 
+/// Where the sound of each side goes to, the caller first.
+fn heard(bench: &mut Bench, n: u16) -> [Vec<String>; 2] {
+    let packet = rtp(8, n, u32::from(n) * 160, 1, b"1");
+    [(10000, A_AT), (10002, B_AT)].map(|(port, from)| {
+        let heard = bench.packet(port, from, &packet);
+        heard.iter().map(|(_, to, _)| to.to_string()).collect()
+    })
+}
+
 /// Each order, and each one after each other one, for the phone that calls and for the one that is
-/// called.
+/// called. After that, the phone can still go on hold and come back.
 #[test]
 fn whatever_is_ordered_an_emergency_call_keeps_its_sound() {
     let both = |legs| [(legs, 0), (legs, 1)];
@@ -79,14 +88,19 @@ fn whatever_is_ordered_an_emergency_call_keeps_its_sound() {
                 continue;
             }
             assert!(!has_failed, "{first:?} {second:?}");
-            let packet = rtp(8, 1, 0, 1, b"1");
-            for (port, from, to) in [(10000, A_AT, B_AT), (10002, B_AT, A_AT)] {
-                let heard: Vec<String> = bench
-                    .packet(port, from, &packet)
-                    .iter()
-                    .map(|(_, to, _)| to.to_string())
-                    .collect();
-                assert_eq!(heard, [to], "{first:?} {second:?}");
+            let both = [vec![B_AT.to_string()], vec![A_AT.to_string()]];
+            assert_eq!(heard(&mut bench, 1), both, "{first:?} {second:?}");
+
+            let ((address, port), like) = (said[which], Some(legs[1 - which]));
+            let mut on_hold = both.clone();
+            on_hold[1 - which].clear();
+            for (n, more, expected) in [(10, "a=sendonly\r\n", on_hold), (11, "", both)] {
+                let offer = sdp(address, port, "8") + more;
+                let events = bench.order(take_offer(leg, their(n), &offer));
+                assert_eq!(events, [], "{first:?} {second:?}");
+                bench.ours(leg, their(n), like);
+                let heard = heard(&mut bench, n as u16);
+                assert_eq!(heard, expected, "{first:?} {second:?}");
             }
         }
     }
@@ -138,15 +152,47 @@ fn a_round_that_is_taken_back_makes_room_for_the_next_one() {
     bench.hear_each_other(7100, 6000);
 }
 
+#[test]
+fn the_last_offer_of_the_phone_counts_and_until_then_what_was_agreed() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call_between([CALLER, LINE], "8", "8");
+    let at = |port| sdp(A_IP, port, "8");
+    let offer = |n, port| take_offer(CALLER, their(n), &at(port));
+    // Nobody answers the first one of the phone, nor ours.
+    assert_eq!(bench.order(offer(1, 7000)), []);
+    assert_eq!(bench.order(offer(2, 7100)), []);
+    bench.hear_each_other(5004, 6000);
+    bench.ours(CALLER, their(2), Some(LINE));
+    bench.hear_each_other(7100, 6000);
+    bench.ours(CALLER, OURS, None);
+    assert_eq!(bench.order(offer(3, 7200)), []);
+    bench.hear_each_other(7100, 6000);
+    bench.ours(CALLER, their(3), Some(LINE));
+    bench.hear_each_other(7200, 6000);
+
+    // Only what is new can be the last.
+    let does_not_fit = |id| unusable(CALLER, id, Unusable::Malformed);
+    assert_eq!(bench.order(offer(3, 7300)), does_not_fit(their(3)));
+    // We do not begin a round while ours is open.
+    bench.ours(CALLER, our(1), None);
+    let next = make(CALLER, our(2), None);
+    assert_eq!(bench.order(next), does_not_fit(our(2)));
+    bench.hear_each_other(7200, 6000);
+}
+
 /// There is no sound yet that could go on, and the exchange has to know.
 #[test]
 fn before_anything_is_agreed_such_an_order_ends_the_leg() {
-    let mut bench = Bench::new([10000]);
-    bench.open(CALLER, A_IP);
     let offer = sdp(A_IP, 5004, "8");
-    bench.take_offer(CALLER, &offer);
-    let events = bench.order(take_answer(CALLER, THEIRS, &offer));
-    assert_eq!(events, [SoundEvent::Failed { leg: CALLER }]);
+    for order in [
+        take_answer(CALLER, THEIRS, &offer),
+        take_offer(CALLER, their(1), &offer),
+    ] {
+        let mut bench = Bench::new([10000]);
+        bench.open(CALLER, A_IP);
+        bench.take_offer(CALLER, &offer);
+        assert_eq!(bench.order(order), [SoundEvent::Failed { leg: CALLER }]);
+    }
 }
 
 #[test]
