@@ -39,3 +39,4 @@ services:
     user: "10004:10004"
     volumes:
       - { type: bind, source: /var/lib/rusterisk-told/phones, target: /told, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: /var/lib/rusterisk-told/seen, target: /seen, bind: { create_host_path: false } }
