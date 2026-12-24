@@ -52,7 +52,7 @@ fn a_phone_signs_in() {
     let contact = "Contact: \"Ben\" <sip:ben@192.168.1.12:5060;line=1;x=\u{25}41>;q=0.5\r\n";
     let ok = register(&mut world, &mut ben, contact);
     assert_eq!(ok.what(), "200");
-    let contact = "<sip:ben@192.168.1.12:5060;line=1;x=\u{25}41>;expires=3600";
+    let contact = "<sip:ben@192.168.1.12:5060;line=1;x=\u{25}41>;expires=300";
     assert_eq!(ok.header("Contact"), contact);
     assert!(matches!(world.event(), SignalEvent::Registered { .. }));
 }
@@ -60,22 +60,24 @@ fn a_phone_signs_in() {
 #[test]
 fn how_long_a_phone_stays() {
     for (headers, seconds) in [
-        ("m: <sip:ben@a>", 3600),
-        ("m: <sip:ben@a>;expires=600", 600),
-        ("m: <sip:ben@a>;EXPIRES = 600\r\nExpires: 1200", 600),
-        ("m: <sip:ben@a>\r\nExpires: 1200", 1200),
-        ("m: sip:ben@a;expires=600", 600),
+        ("m: <sip:ben@a>", 300),
+        ("m: <sip:ben@a>;expires=120", 120),
+        ("m: <sip:ben@a>;EXPIRES = 120\r\nExpires: 240", 120),
+        ("m: <sip:ben@a>\r\nExpires: 240", 240),
+        ("m: sip:ben@a;expires=120", 120),
         ("m: <sip:ben@a>;expires=1", 60),
         ("m: <sip:ben@a>;expires=61", 61),
-        ("m: <sip:ben@a>;expires=3601", 3600),
-        ("m: <sip:ben@a>;expires=99999999999999999999", 3600),
-        ("m: <sip:ben@a>;expires=-1\r\nExpires: 600", 600),
-        ("m: <sip:ben@a>;expires=soon", 3600),
+        ("m: <sip:ben@a>;expires=300", 300),
+        ("m: <sip:ben@a>;expires=301", 300),
+        ("m: <sip:ben@a>;expires=3600", 300),
+        ("m: <sip:ben@a>;expires=99999999999999999999", 300),
+        ("m: <sip:ben@a>;expires=-1\r\nExpires: 120", 120),
+        ("m: <sip:ben@a>;expires=soon", 300),
         (
             "m: <sip:ben@a>\r\nExpires: Thu, 01 Dec 1994 16:00:00 GMT",
-            3600,
+            300,
         ),
-        ("m: <sip:old@a>;expires=0, <sip:ben@a>;expires=600", 600),
+        ("m: <sip:old@a>;expires=0, <sip:ben@a>;expires=120", 120),
     ] {
         let mut world = World::new();
         let ok = register(&mut world, &mut Phone::ben(), &format!("{headers}\r\n"));
@@ -96,7 +98,9 @@ fn a_renewal_keeps_the_contact_and_a_move_does_not() {
     let mut world = World::new();
     let mut ben = Phone::ben();
     let first = ben.register(&mut world);
-    world.wait(1800.0);
+    world.wait(200.0);
+    assert_eq!(ben.register(&mut world), first);
+    world.wait(100.0);
     // The challenge is too old by now, so the phone gets a new one.
     let headers = format!("Contact: <sip:{BEN}@{BEN_AT}>\r\n");
     let stale = register(&mut world, &mut ben, &headers);
@@ -104,7 +108,7 @@ fn a_renewal_keeps_the_contact_and_a_move_does_not() {
     assert!(stale.header("WWW-Authenticate").ends_with(", stale=true"));
     ben.take_challenge(&stale);
     assert_eq!(ben.register(&mut world), first);
-    world.wait(3599.0);
+    world.wait(299.0);
     world.no_event();
     let moved = "192.168.1.12:40001";
     let mut ben = Phone::new(BEN, "ben's", moved);
@@ -112,7 +116,7 @@ fn a_renewal_keeps_the_contact_and_a_move_does_not() {
     assert_ne!(second, first);
     assert_eq!(ben.register(&mut world), second);
     // The time of the old place does not count for the new one.
-    world.wait(3599.0);
+    world.wait(299.0);
     world.no_event();
     world.wait(1.0);
     assert_eq!(world.event(), unregistered(BEN));
@@ -148,7 +152,7 @@ fn a_phone_asks_or_leaves() {
     world.no_event();
     ben.register(&mut world);
     world.wait(100.0);
-    let here = format!("<sip:{BEN}@{BEN_AT};x=y>;expires=3500");
+    let here = format!("<sip:{BEN}@{BEN_AT};x=y>;expires=200");
     assert_eq!(register(&mut world, &mut ben, "").header("Contact"), here);
     // It moved, and takes back where it was before.
     let old = "Contact: <sip:elsewhere@192.168.1.12>;expires=0\r\n";
@@ -820,7 +824,7 @@ fn a_page_is_not_kept_for_a_restart() {
         device: DeviceId::parse(id).unwrap(),
         contact: "sip:a@192.168.1.12".into(),
         address: BEN_AT.parse().unwrap(),
-        seconds_left: 3000,
+        seconds_left: 200,
     };
     let kept = vec![was_here(PAGE), was_here(BEN)];
     let mut world = World::with(with_a_page());

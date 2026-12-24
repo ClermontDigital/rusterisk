@@ -11,7 +11,10 @@ use super::*;
 struct Office {
     world: World,
     anna: Phone,
-    ben: ContactId,
+    ben: Phone,
+    bens_contact: ContactId,
+    /// When the two have signed in for the last time.
+    signed_in: Duration,
     said: Vec<(&'static str, String)>,
     /// Those that nobody has ended yet.
     open: BTreeSet<LegId>,
@@ -35,13 +38,16 @@ enum Next {
 impl Office {
     fn new() -> Self {
         let mut world = World::new();
-        let ben = Phone::ben().register(&mut world);
+        let mut ben = Phone::ben();
+        let bens_contact = ben.register(&mut world);
         let mut anna = Phone::anna();
         anna.register(&mut world);
         Self {
+            signed_in: world.now,
             world,
             anna,
             ben,
+            bens_contact,
             said: Vec::new(),
             open: BTreeSet::new(),
             dead: BTreeSet::new(),
@@ -61,7 +67,7 @@ impl Office {
         self.made += 1;
         let leg = leg(self.made);
         self.open.insert(leg);
-        call(&mut self.world, leg, self.ben);
+        call(&mut self.world, leg, self.bens_contact);
         self.look();
     }
 
@@ -262,6 +268,18 @@ impl Office {
     fn wait(&mut self, seconds: f64) {
         self.world.wait(seconds);
         self.look();
+        if self.world.now > self.signed_in + Duration::from_secs(200) {
+            self.sign_in_again();
+        }
+    }
+
+    fn sign_in_again(&mut self) {
+        self.signed_in = self.world.now;
+        for phone in [&mut self.anna, &mut self.ben] {
+            // The old challenge will soon be too old.
+            phone.nonce.clear();
+            phone.register(&mut self.world);
+        }
     }
 
     /// After the end of all calls, nothing is left of them.

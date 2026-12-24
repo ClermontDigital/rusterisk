@@ -557,7 +557,7 @@ The engine speaks SIP over UDP with desk phones and trunks, and over a WebSocket
 - **Nothing is remembered** of a UDP sender that has not answered a challenge. It gets one reply, at most twice as large as its request, and only if it is on a local network.
 - **Who may change a call.** Later requests must come from the same device, by its address, its connection or a new sign-in. The identifiers of a call prove nothing.
 - **Where messages go.** To the address that the phone signed in from, never to one that a message names. The port there is the one that the phone sends from if it asks for that with `rport`, and otherwise the one in its `Via`, or 5060 (RFC 3261, 18.2.2). Some phones listen on another port than they send from. For trunks, `Contact` and `Route` are followed within `networks`, and to the addresses that the name of the trunk's own server gives. If one of those is missing in `networks`, the page warns until somebody has added it. Names in a message are never looked up.
-- **One phone, one place.** A new registration replaces the old one. It lasts as long as the phone asks, from 1 minute to 1 hour. For a browser it lasts as long as its connection.
+- **One phone, one place.** A new registration replaces the old one. It lasts as long as the phone asks, from 1 to 5 minutes. For a browser it lasts as long as its connection.
 - Every 30 seconds the engine asks each phone whether it is there. One that does not answer is not rung until it signs in again or answers the next time.
 - **Planned: `X-Rusterisk-Call`** has the name of the call, in our `INVITE` and in our replies to phones. It never goes to a line. `X-PBX-Call-ID` is something else, see "Waking a mobile phone".
 
