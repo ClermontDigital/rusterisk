@@ -1,6 +1,6 @@
 //! Clients that are slow or many, and the front that passes them on.
 
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 use rusterisk_server::{config::Config, http::listener::WebUsers};
 use serde_json::{Value, json};
@@ -103,9 +103,9 @@ async fn connections_above_the_limit_wait_for_their_turn() {
 #[tokio::test]
 async fn the_front_can_fill_all_its_places() {
     let test = TestServer::without_engine(|config| config.limits.head = PATIENCE * 10).await;
-    let mut open = Vec::new();
+    let mut open = VecDeque::new();
     for _ in 0..256 {
-        open.push(connect(&test, "").await);
+        open.push_back(connect(&test, "").await);
     }
     let ask = async || {
         let mut stream = test.knock().await;
@@ -113,8 +113,27 @@ async fn the_front_can_fill_all_its_places() {
         let _ = stream.write_all(all.as_bytes()).await;
         rest_of(stream).await
     };
+    // It closes one and opens another at once.
+    let mut refused = 0;
+    for _ in 0..500 {
+        drop(open.pop_front());
+        let mut new = test.knock().await;
+        let all = first_line(HERE) + "GET /healthz HTTP/1.1\r\nHost: test\r\n\r\n";
+        let _ = new.write_all(all.as_bytes()).await;
+        let mut answer = [0; 12];
+        let answered = new.read_exact(&mut answer).await;
+        refused += u32::from(answered.is_err() || &answer != b"HTTP/1.1 200");
+        open.push_back(new);
+    }
+    assert_eq!(refused, 0);
+
+    // The few places more run out as well, once the server has noticed the last end.
+    sleep(A_MOMENT).await;
+    for _ in 0..8 {
+        open.push_back(connect(&test, "").await);
+    }
     assert_eq!(ask().await, b"");
-    let last = open.pop().unwrap();
+    let last = open.pop_back().unwrap();
     assert_eq!(exchange(last, HEALTHZ.as_bytes()).await.status, 200);
     until(async || ask().await.starts_with(b"HTTP/1.1 200")).await;
 }
