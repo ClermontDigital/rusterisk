@@ -6,6 +6,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use tokio::task::spawn_blocking;
 
 use crate::{
     people::{
@@ -222,12 +223,16 @@ async fn a_copy_of_the_database_does_not_reveal_authenticators() {
 
 // The command on the machine itself
 
-fn run(test: &TestServer, arguments: &[&str]) -> Output {
-    run_at(test, SITE, arguments)
+async fn run(test: &TestServer, arguments: &[&str]) -> Output {
+    run_at(test, SITE, arguments).await
 }
 
-fn run_at(test: &TestServer, url: &str, arguments: &[&str]) -> Output {
-    command(test, url, arguments).output().unwrap()
+/// On a thread of its own. The service may be in the middle of writing to the database, and the
+/// command waits for that.
+async fn run_at(test: &TestServer, url: &str, arguments: &[&str]) -> Output {
+    let mut command = command(test, url, arguments);
+    let output = spawn_blocking(move || command.output());
+    output.await.unwrap().unwrap()
 }
 
 fn command(test: &TestServer, url: &str, arguments: &[&str]) -> Command {
@@ -243,7 +248,11 @@ fn command(test: &TestServer, url: &str, arguments: &[&str]) -> Command {
 
 /// With someone at the keyboard. Returns whether it worked, what it printed, and what it asked or
 /// complained about.
-fn reset_and_answer(test: &TestServer, name: &str, answer: &str) -> (bool, String, String) {
+async fn reset_and_answer(
+    test: &TestServer,
+    name: &str,
+    answer: &'static str,
+) -> (bool, String, String) {
     let mut program = command(test, SITE, &["reset-account", name])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -252,7 +261,8 @@ fn reset_and_answer(test: &TestServer, name: &str, answer: &str) -> (bool, Strin
         .unwrap();
     // If it asks nothing, it may have ended already.
     let _ = program.stdin.take().unwrap().write_all(answer.as_bytes());
-    let output = program.wait_with_output().unwrap();
+    let output = spawn_blocking(move || program.wait_with_output());
+    let output = output.await.unwrap().unwrap();
     let text = |bytes| String::from_utf8(bytes).unwrap();
     (
         output.status.success(),
@@ -261,8 +271,8 @@ fn reset_and_answer(test: &TestServer, name: &str, answer: &str) -> (bool, Strin
     )
 }
 
-fn reset(test: &TestServer, name: &str) -> String {
-    let output = run(test, &["reset-account", name]);
+async fn reset(test: &TestServer, name: &str) -> String {
+    let output = run(test, &["reset-account", name]).await;
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
@@ -279,7 +289,7 @@ async fn reset_account_keeps_the_name_and_takes_everything_else() {
     let mut alice = Person::first(&test, "alice").await;
     let mut bob = Person::join(&test, "bob", &alice.offer(&test).await).await;
     let from_alice = alice.offer(&test).await;
-    let first = reset(&test, "alice");
+    let first = reset(&test, "alice").await;
 
     // The service is running, and notices at once.
     assert!(!alice.browser.is_in(&test).await);
@@ -309,7 +319,7 @@ async fn reset_account_keeps_the_name_and_takes_everything_else() {
     assert_eq!(last.error(), "last_account");
 
     // It can be repeated, and then only the last code works, for this name only.
-    let second = reset(&test, "alice");
+    let second = reset(&test, "alice").await;
     assert_eq!(start(&test, &first, "alice").await, "invalid_setup_code");
     assert_eq!(start(&test, &second, "carol").await, "other_account");
     assert_eq!(start(&test, &second, "bob").await, "other_account");
@@ -339,7 +349,7 @@ async fn reset_account_works_while_the_service_is_writing() {
         }
     });
     for _ in 0..5 {
-        reset(&test, "alice");
+        reset(&test, "alice").await;
     }
     writing.await.unwrap();
 }
@@ -350,7 +360,7 @@ async fn reset_account_does_not_bring_the_admin_token_back() {
     let mut test = site().await;
     let token = test.admin_token();
     Person::first(&test, "alice").await;
-    reset(&test, "alice");
+    reset(&test, "alice").await;
     test.stop().await;
     test.start_again().await;
     assert!(!test.path("data/admin-token").exists());
@@ -362,30 +372,27 @@ async fn reset_account_does_not_bring_the_admin_token_back() {
 #[tokio::test]
 async fn reset_account_explains_what_is_wrong() {
     let mut test = site().await;
-    let explain = |test: &TestServer, name: &str| {
-        let output = run(test, &["reset-account", name]);
+    let explain = async |test: &TestServer, name: &str| {
+        let output = run(test, &["reset-account", name]).await;
         assert!(!output.status.success() && output.stdout.is_empty());
         String::from_utf8(output.stderr).unwrap()
     };
-    assert!(explain(&test, "alice").contains("setup-code"));
+    assert!(explain(&test, "alice").await.contains("setup-code"));
     let mut alice = Person::first(&test, "alice").await;
-    assert!(explain(&test, "Bob").contains("The accounts are: alice"));
+    assert!(explain(&test, "Bob").await.contains("The accounts are: alice"));
     assert!(alice.browser.is_in(&test).await);
-    assert!(!run(&test, &["reset-account"]).status.success());
+    assert!(!run(&test, &["reset-account"]).await.status.success());
     // An empty database would later look as if someone had removed all phones.
     test.stop().await;
     let database = test.path("data/rusterisk.db");
     std::fs::remove_file(&database).unwrap();
-    assert!(explain(&test, "alice").contains("no database"));
+    assert!(explain(&test, "alice").await.contains("no database"));
     assert!(!database.exists());
 }
 
 /// Only someone at the server gets back in, and only by saying so. Otherwise, whoever can damage an
 /// account could make a new first one.
-///
-/// The service may still be writing down a refusal while this test waits for the command, so it
-/// needs a thread of its own.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn when_the_only_account_is_damaged_someone_at_the_server_can_start_afresh() {
     for (damage, shown) in [
         ("UPDATE accounts SET name = 'Not A Name'", "Not A Name"),
@@ -415,7 +422,7 @@ async fn when_the_only_account_is_damaged_someone_at_the_server_can_start_afresh
             assert!(!test.path("data/admin-token").exists());
         };
         for answer in ["", "\n", "y\n", "YES\n", "no\nyes\n"] {
-            let (worked, said, asked) = reset_and_answer(&test, "alice", answer);
+            let (worked, said, asked) = reset_and_answer(&test, "alice", answer).await;
             assert!(!worked && said.is_empty(), "{answer:?}: {said}");
             assert!(asked.contains(shown), "{asked}");
             assert!(asked.contains("nothing was changed"), "{asked}");
@@ -428,7 +435,7 @@ async fn when_the_only_account_is_damaged_someone_at_the_server_can_start_afresh
         is_shut(&test).await;
         assert_ne!(alice.sign_in(&test).await.status, 204);
 
-        let (worked, said, asked) = reset_and_answer(&test, "alice", "yes\n");
+        let (worked, said, asked) = reset_and_answer(&test, "alice", "yes\n").await;
         assert!(worked, "{asked}");
         assert!(said.contains("start the server again"), "{said}");
         let code = test.path("data/setup-code");
@@ -462,7 +469,7 @@ async fn a_damaged_account_is_kept_while_there_is_another_one() {
         "UPDATE accounts SET name = 'Not A Name' WHERE name = 'bob'",
     )
     .await;
-    let (worked, _, asked) = reset_and_answer(&test, "bob", "yes\n");
+    let (worked, _, asked) = reset_and_answer(&test, "bob", "yes\n").await;
     assert!(!worked);
     assert!(asked.contains("The accounts are: alice"), "{asked}");
     assert!(!asked.contains("yes"), "{asked}");
@@ -509,9 +516,8 @@ async fn the_last_account_that_works_cannot_be_deleted() {
     }
 }
 
-/// Someone may need them in order to repair just that. The service answers one of them while this
-/// test waits, so it needs a thread of its own.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// Someone may need them in order to repair just that.
+#[tokio::test]
 async fn the_commands_work_with_a_bad_site_address() {
     let mut test = site().await;
     let mut alice = Person::first(&test, "alice").await;
@@ -521,10 +527,11 @@ async fn the_commands_work_with_a_bad_site_address() {
         "http://pbx.example",
         "https://pbx.example/phones",
     ] {
-        let healthy = run_at(&test, bad, &["healthcheck"]);
+        let healthy = run_at(&test, bad, &["healthcheck"]).await;
         assert!(healthy.status.success(), "{bad}: {healthy:?}");
     }
-    let output = run_at(&test, "http://pbx.example", &["reset-account", "alice"]);
+    let reset = ["reset-account", "alice"];
+    let output = run_at(&test, "http://pbx.example", &reset).await;
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(
@@ -534,7 +541,8 @@ async fn the_commands_work_with_a_bad_site_address() {
     assert!(!alice.browser.is_in(&test).await);
     // It says no when it should.
     test.stop().await;
-    assert!(!run_at(&test, SITE, &["healthcheck"]).status.success());
+    let healthy = run_at(&test, SITE, &["healthcheck"]).await;
+    assert!(!healthy.status.success());
 }
 
 // The record
@@ -550,7 +558,7 @@ async fn the_record_says_who_changed_what() {
     let body = json!({"new_password": "another good one", "confirm": bob.confirm()});
     bob.call(&test, "PUT", "/api/v1/account/password", body)
         .await;
-    reset(&test, "bob");
+    reset(&test, "bob").await;
     let body = json!({"confirm": alice.confirm()});
     alice
         .call(&test, "DELETE", "/api/v1/accounts/bob", body)
