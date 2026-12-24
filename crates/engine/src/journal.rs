@@ -616,5 +616,28 @@ impl Journal {
     }
 }
 
+/// How much memory the entries take when each store is full of the largest there are: those of calls
+/// that ring as many extensions as they can.
+#[cfg(test)]
+pub fn most_bytes() -> usize {
+    use types::{ExtensionId, RecordId, Repeatable, limits::PHONES_PER_CALL};
+
+    let mut random = Repeatable::new(1);
+    let entry = Event::Journal {
+        store: Store::Calls,
+        seq: u64::MAX,
+        at: Timestamp::MAX,
+        entry: Entry::Rings {
+            record: RecordId::generate(&mut random),
+            extensions: vec![ExtensionId::generate(&mut random); PHONES_PER_CALL],
+        },
+    };
+    let json = serde_json::to_vec(&entry).unwrap_or_default().len();
+    // An entry has its place in two lists, and each of them can be half empty.
+    let places = 4 * size_of::<Page>();
+    let counters = 2 * size_of::<usize>();
+    STORES.len() * JOURNAL_ENTRIES * (json + counters + places)
+}
+
 #[cfg(test)]
 mod tests;
