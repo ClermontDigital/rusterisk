@@ -126,15 +126,27 @@ impl Described {
     }
 }
 
-/// Every rule that these extensions would break, with the rows as people know them. Nothing is left
-/// out.
-pub fn broken(stored: Stored) -> Vec<Broken> {
+/// What the engine would not be told of this, with the rows as people know them.
+pub fn left_out(stored: Stored) -> Vec<Broken> {
+    let (database, facts) = any_site();
+    describe(database, stored, &facts).left_out
+}
+
+/// For questions to which none of this makes a difference.
+fn any_site() -> (DatabaseId, Facts) {
     let database = DatabaseId::parse(&"0".repeat(32)).expect("an ID is 32 digits");
     let facts = Facts {
         zone: "UTC".into(),
         reach: Reach::default(),
         has_voicemail: true,
     };
+    (database, facts)
+}
+
+/// Every rule that these extensions would break, with the rows as people know them. Nothing is left
+/// out.
+pub fn broken(stored: Stored) -> Vec<Broken> {
+    let (database, facts) = any_site();
     let site = whole_site(database, stored.extensions, &facts);
     let numbers = Numbers::of(&site);
     let broken = check(&site).err().unwrap_or_default().into_iter();
