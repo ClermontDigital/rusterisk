@@ -110,7 +110,7 @@ fn health(name: &str) -> String {
 }
 
 /// The same question by hand, and as somebody else.
-fn is_well(name: &str) -> (bool, String) {
+fn ask_it(name: &str) -> (bool, String) {
     let who = ["exec", "--user", "65534:65534", name];
     let what = ["/rusterisk-engine", "healthcheck"];
     docker(&[&who[..], &what].concat())
@@ -121,7 +121,7 @@ fn wait_until_healthy(name: &str) {
     let start = Instant::now();
     while health(name) != "healthy" {
         let is_late = start.elapsed() > LONG_ENOUGH + LONG;
-        assert!(!is_late, "it is never healthy: {:?}", is_well(name));
+        assert!(!is_late, "it is never healthy: {:?}", ask_it(name));
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -459,7 +459,7 @@ fn the_container_can_do_no_more_than_it_has_to() {
     alone.wait_until("RUSTERISK_ADDRESS");
     std::thread::sleep(LONG_ENOUGH + Duration::from_secs(2));
     let not_open = "process 1 has no exchange thread";
-    let (works, said) = is_well(&alone.0);
+    let (works, said) = ask_it(&alone.0);
     assert!(!works && said.contains(not_open), "{said}");
     assert_eq!(health(&alone.0), "starting");
     let start = Instant::now();
@@ -471,21 +471,21 @@ fn the_container_can_do_no_more_than_it_has_to() {
     let address = well(&["inspect", "--format", address, &alone.0]);
     alone.wait_until(&format!("address={address}:5060"));
     alone.wait_until("ready for calls");
-    let (works, said) = is_well(&alone.0);
+    let (works, said) = ask_it(&alone.0);
     let too_new = "thread has been running for less than 10 seconds";
     assert!(!works && said.contains(too_new), "{said}");
     wait_until_healthy(&alone.0);
     // The kernel counts in hundredths of a second.
     let time = start.elapsed() + Duration::from_millis(10);
     assert!(time >= LONG_ENOUGH, "healthy after {time:?}");
-    assert_eq!(is_well(&alone.0), (true, String::new()));
+    assert_eq!(ask_it(&alone.0), (true, String::new()));
     drop(alone);
 
     // With another program as process 1, nobody can tell. That does not count as well.
     let how = ["--init", "--env", "RUSTERISK_ADDRESS=127.0.0.1"];
     let alone = Alone::start(&container, &how);
     alone.wait_until("ready for calls");
-    let (works, said) = is_well(&alone.0);
+    let (works, said) = ask_it(&alone.0);
     assert!(!works && said.contains(not_open), "{said}");
     drop(alone);
 
