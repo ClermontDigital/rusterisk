@@ -27,6 +27,9 @@ services:
       RUSTERISK_ADDRESS: ${RUSTERISK_ADDRESS:-127.0.0.1}
       # Docker's own network is between the phones and the engine.
       RUSTERISK_LISTEN: 0.0.0.0
+      # An empty one counts as not set.
+      RUSTERISK_PLACE: ${RUSTERISK_PLACE:-}
+      RUSTERISK_LOCAL_NETS: ${RUSTERISK_LOCAL_NETS:-}
       RUSTERISK_LOG: ${RUSTERISK_LOG:-}
       # Enough for 20 phones in calls. Publishing all 520 takes Docker a long time.
       RUSTERISK_TEST_SOUND_PORTS: 10000-10039
