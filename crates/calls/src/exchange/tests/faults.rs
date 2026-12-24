@@ -17,7 +17,7 @@ fn caller() -> Caller {
 }
 
 /// 101 talks with 102 in the lane for emergency calls, as it will be with a call to 000.
-fn emergency() -> Bench {
+pub(super) fn emergency() -> Bench {
     let mut bench = Bench::new();
     bench.call_from(urgent(A), caller(), "102");
     bench.ours(urgent(B), U0);
