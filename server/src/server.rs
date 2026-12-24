@@ -13,8 +13,8 @@ use tracing::{error, info, warn};
 
 use crate::{
     api::{
-        self, ONE_PLAY, Service,
-        limit::{AtOnce, Budget, RateLimit, Recent, RefusalLimit},
+        self, LINES_FOR_STRANGERS, ONE_PLAY, Service,
+        limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
         web::WebFiles,
     },
     config::Config,
@@ -193,6 +193,7 @@ impl Server {
             pair_limit: RateLimit::new(config.pair_attempts_per_minute),
             link_limit: RateLimit::new(WRONG_LINKS_PER_MINUTE),
             refusal_limit: RefusalLimit::new(REFUSALS_RECORDED_PER_MINUTE),
+            strangers_logged: LogLimit::new(LINES_FOR_STRANGERS),
             trusted_proxies: config.trusted_proxies.clone(),
             requests: Semaphore::new(config.limits.requests),
             phones: Semaphore::new(config.limits.phones),

@@ -2,7 +2,10 @@ use std::{
     collections::{HashMap, VecDeque},
     hash::Hash,
     net::{IpAddr, Ipv6Addr},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -249,6 +252,33 @@ impl RefusalLimit {
     }
 }
 
+/// Lets so many lines a minute into the log, and counts the others.
+#[derive(Debug)]
+pub struct LogLimit {
+    lines: Budget<()>,
+    left_out: AtomicU64,
+}
+
+impl LogLimit {
+    pub fn new(per_minute: usize) -> Self {
+        Self {
+            lines: Budget::new(per_minute),
+            left_out: AtomicU64::new(0),
+        }
+    }
+
+    /// With the line comes how many were left out before it, if any were. `None`: leave this one
+    /// out as well.
+    pub fn line(&self, now: Instant) -> Option<Option<u64>> {
+        if self.lines.take(&(), now).is_err() {
+            self.left_out.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        let left_out = self.left_out.swap(0, Ordering::Relaxed);
+        Some((left_out > 0).then_some(left_out))
+    }
+}
+
 /// One IPv6 customer usually has 2^64 addresses, so they count as one.
 pub fn network(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
@@ -384,6 +414,20 @@ mod tests {
         // That was enough for all addresses together.
         assert!(!record(Refusal::Pair, "192.0.2.3", now));
         assert!(record(Refusal::Pair, "192.0.2.1", now + WINDOW));
+    }
+
+    #[test]
+    fn the_log_says_how_much_was_left_out() {
+        let limit = LogLimit::new(2);
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!(limit.line(start), Some(None));
+        assert_eq!(limit.line(after(30)), Some(None));
+        for _ in 0..1_000 {
+            assert_eq!(limit.line(after(59)), None);
+        }
+        assert_eq!(limit.line(after(60)), Some(Some(1_000)));
+        assert_eq!(limit.line(after(90)), Some(None));
     }
 
     #[test]
