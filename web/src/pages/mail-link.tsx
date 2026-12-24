@@ -175,7 +175,7 @@ function Expired({ linkKey, onEnded }: Props & { onEnded: (error: unknown) => vo
     const sending = ifUnanswered("new_link_unanswered", linkApi.renew(linkKey));
     const asked = ifRefused(409, "no_new_link", sending);
     try {
-      await ifRefused(429, "too_many_mails", asked);
+      await ifRefused("too_many_attempts", "too_many_mails", asked);
     } catch (error) {
       if (codeOf(error) === "invalid_link") onEnded(error);
       throw error;

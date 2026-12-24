@@ -8,6 +8,7 @@ import {
   FINE,
   focusOn,
   held,
+  hurry,
   MESSAGE,
   NO_ANSWER,
   nameOf,
@@ -266,7 +267,7 @@ test("an address that the server refuses is an error of the address", async () =
   assert.equal(page.field("Email address").getAttribute("aria-invalid"), "true");
 });
 
-test("a test mail that did not go out says why and what to do", async () => {
+test("a test mail that did not go out says why and what to do", async (t) => {
   let why = new Refused(502, "mail_failed");
   const refusal = { "POST extensions/101/voicemail/test-mail": () => why };
   const page = openPage(mailbox(MAILED, refusal).answers);
@@ -276,6 +277,12 @@ test("a test mail that did not go out says why and what to do", async () => {
   why = new Refused(429, "too_many_attempts");
   await page.click("Send test email");
   await page.sees("Too many emails were asked for");
+
+  hurry(t);
+  why = new Refused(429, "too_many_requests", 1);
+  const other = openPage(mailbox(MAILED, refusal).answers);
+  await other.click("Send test email");
+  await other.sees("Too many requests came from your network");
 });
 
 test("where the server cannot send mail, the page says who can change that", async () => {
