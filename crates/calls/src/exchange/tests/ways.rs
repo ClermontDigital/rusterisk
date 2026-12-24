@@ -470,7 +470,7 @@ fn with_a_large_group() -> Bench {
 /// Other calls take the legs until so many are free for phones, apart from the one of the next
 /// caller.
 fn leave(bench: &mut Bench, free: usize) {
-    for n in 1000.. {
+    for n in 1000..2000 {
         // Three legs, or two.
         let number = match limits::LEGS - 1 - free - bench.exchange.legs.len() {
             0 => return,
@@ -480,6 +480,7 @@ fn leave(bench: &mut Bench, free: usize) {
         let caller = Caller::Device(device("103", 1));
         bench.call_from(theirs(n), caller, number);
     }
+    panic!("these calls take no legs");
 }
 
 /// Where the phones are that begin to ring, in this order.
