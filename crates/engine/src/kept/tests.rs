@@ -1536,30 +1536,30 @@ fn what_is_left_of_a_site_changes_nothing_on_the_disk() {
 fn without_a_list_that_can_be_read_no_phone_counts() {
     let look = |files: &MadeUp| {
         let (kept, site) = start(&copy(files));
-        let site = site.unwrap();
-        let count = phones_of(&site).len();
+        let count = phones_of(site.as_deref().unwrap()).len();
         assert_eq!(kept.has_no_list(), count == 0);
-        // The server has to send it once more.
-        assert_eq!(site.revision == 0, count == 0);
-        count
+        (told(site), count)
     };
     let list = |files: &MadeUp| files.read(LIST, usize::MAX).unwrap().unwrap();
     let only_aside = |files: &MadeUp| files::rename(files, LIST, LIST_ASIDE).unwrap();
     let too_long = vec![b' '; LIST_BYTES + 1];
-    for (files, with_aside) in [(two_sites(), 1), (with_only_the_small_one(), 0)] {
+    for (files, with_aside, without) in [
+        (two_sites(), (whole(2), 3), cut(2)),
+        (with_only_the_small_one(), (only_small(2), 0), only_small(2)),
+    ] {
         for content in [&b"{}"[..], &[], &too_long[..]] {
             let files = copy(&files);
             only_aside(&files);
             // The one that was put aside counts if there is no other, and only for a whole site.
             assert_eq!(look(&files), with_aside);
             files::replace(&files, LIST, content).unwrap();
-            assert_eq!(look(&files), 0);
+            assert_eq!(look(&files), (without, 0));
         }
         let damaged = copy(&files);
         only_aside(&damaged);
         damaged.create(LIST).unwrap();
         damaged.append(LIST, &list(&files)[1..]).unwrap();
-        assert_eq!(look(&damaged), 0);
+        assert_eq!(look(&damaged), (without, 0));
 
         // The next one from the server ends it.
         let (mut kept, _) = start(&damaged);
