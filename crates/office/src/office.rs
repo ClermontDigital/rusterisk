@@ -452,7 +452,7 @@ impl Office {
         let it = self.phone(phone);
         if port == it.address.port() {
             self.do_with(phone, |it, now| it.received(now, from, &packet.bytes));
-        } else if port & !1 == it.sound_port {
+        } else if it.listens_on(port) {
             let is_report = port % 2 == 1;
             self.do_with(phone, |it, now| {
                 it.heard(now, from, is_report, &packet.bytes)
