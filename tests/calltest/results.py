@@ -4,10 +4,11 @@ import json
 import os
 import threading
 import time
+from datetime import datetime
 
 WORK = "/work"
 RESULTS = f"{WORK}/results.jsonl"
-GENERATED = "/generated"  # the files that the server writes for Asterisk
+GENERATED = "/generated"  # only for later.py and guard.py
 
 # By the name of the run that they belong to. See suite.py.
 CALLS = {
@@ -32,6 +33,7 @@ SERVER = {
     "s4": "A second server has to wait until the first one is gone, and then takes over",
     "s5": "A site with a mistake changes nothing, and neither does nonsense",
     "s6": "100 calls at once, and no more: sound is not late, and memory stays in its limit",
+    "s7": "The program is small, and ready for calls within a second",
 }
 FAULTS = {
     "0f": "The log says what broke and nothing else, and Docker had to start the engine once",
@@ -66,16 +68,15 @@ SUITES = {"calls": CALLS, "server": SERVER, "faults": FAULTS, "hostile": HOSTILE
 TESTS = CALLS | SERVER | FAULTS | HOSTILE | STAND_INS
 
 # These need something that the engine cannot do yet. They are not run, and the summary says so.
-# Some still have the words of the phone system that was here before. See later.py.
+# See later.py.
 LATER = {
     "1a": "Two new extensions, and both devices register",
     "1b": "An emergency number cannot become an extension",
     "2d": "Hold and resume",
     "3a": "Calls work both ways while the server is stopped",
-    "3c": "Stopping Asterisk ends a call in progress cleanly",
-    "3b": "Phones can be called after Asterisk restarts, without registering again",
+    "3c": "Stopping the engine ends a call in progress cleanly",
+    "3b": "Phones can be called after the engine restarts, without registering again",
     "6": "Numbers that should not work get 404 and ring nobody",
-    "7": "The AMI port cannot be reached from the phones network",
     "8": "A deleted extension's device can no longer register or call",
     "9a": "Every emergency number gets 503 at once, and is recorded",
     "9b": "000 gets through from a device at its call limit",
@@ -94,7 +95,7 @@ LATER = {
     "15a": "A mobile calls a desk phone",
     "15b": "Desk and mobile ring together, and the mobile answers",
     "15c": "Desk and mobile ring together, and the desk phone answers",
-    "16": "A revoked phone that Asterisk still knows can call 000, and nothing else",
+    "16": "A revoked phone that the engine still knows can call 000, and nothing else",
     "18a": "A desk phone rings at once, and a mobile once it has registered again",
     "18b": "All mobiles of an extension get the same call ID, and each call a new one",
     "18c": "The server tells an app if its call still rings, and tells no other extension",
@@ -106,7 +107,7 @@ LATER = {
     "18i": "A mobile that declines does not end the call for the desk phone",
     "18j": "A mobile whose connection failed a check rings once it has connected again",
     "18k": "The server is told once when each call starts to ring, and once when it stops",
-    "18l": "An open app rings at once when Asterisk knows that the server is stopped",
+    "18l": "An open app rings at once when the engine knows that the server is stopped",
     "18m": "A call ends at once when its only phone declines",
     "18n": "A mobile that answers 503 and connects again can still take the call",
     "18o": "A mobile that failed a check rings once it has passed the next one",
@@ -138,6 +139,21 @@ class Ended:
               f"Docker has started it again {self.restarts} times, not {restarts}")
         check(self.code == 0, f"when it was told to stop, it ended with code {self.code}")
         check(self.seconds < 5, f"it took {self.seconds} s to stop")
+
+
+PROGRAM_MB = 10  # it is all that the image has in it
+READY = 1  # seconds from the start of the container until phones can call
+
+
+def small_and_quick():
+    """run.sh has looked at the size and at the times, because the phones cannot."""
+    size, started, ready = os.environ["RUSTERISK_TEST_PROGRAM"].split()
+    megabytes = int(size) / 1_000_000
+    seconds = (datetime.fromisoformat(ready) - datetime.fromisoformat(started)).total_seconds()
+    detail = f"{megabytes:.1f} MB, and ready after {seconds * 1000:.0f} ms"
+    check(megabytes <= PROGRAM_MB, f"more than {PROGRAM_MB} MB\n{detail}")
+    check(0 <= seconds <= READY, f"not ready within {READY} s\n{detail}")
+    return detail
 
 
 def wait_until(condition, timeout, what):
