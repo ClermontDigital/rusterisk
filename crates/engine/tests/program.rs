@@ -286,7 +286,7 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
     }
     // Then there is nothing left, and it still starts.
     let (is_well, said) = Running::start_with(command).stop(Signal::TERM);
-    assert!(is_well && said.contains("no site yet"), "{said}");
+    assert!(is_well && said.contains("has no other one"), "{said}");
     // Nothing of it is gone, so that a person can look at it.
     for file in [
         "sites/1/current.aside.json",
