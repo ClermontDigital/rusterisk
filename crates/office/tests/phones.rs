@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
+use std::{cell::RefCell, collections::BTreeMap, net::SocketAddr, rc::Rc, time::Duration};
 
 use office::{
     End, State, TakesCalls, Weather,
@@ -220,9 +220,18 @@ impl Line {
     fn send_sound_to(&mut self, who: usize, port: u16) {
         let mut packet = self.sound[1 - who].clone().unwrap();
         packet.to.set_port(port);
+        self.arrives(packet);
+    }
+
+    fn arrives(&mut self, packet: Packet) {
         self.count += 1;
         self.due.insert((self.now, self.count), packet);
         self.run(Duration::ZERO);
+    }
+
+    /// How many messages have gone out that look like this.
+    fn sent(&self, what: &str) -> usize {
+        self.trace.iter().filter(|it| it.contains(what)).count()
     }
 
     fn complaints(&self) -> String {
@@ -764,6 +773,121 @@ fn a_phone_that_holds_the_call_does_not_listen() {
     assert_eq!(line.call(1).later_offers, [491]);
     line.send_sound_to(0, port);
     assert_eq!(line.complaints(), "");
+    // But what the other one has refused does not count.
+    let mut line = talking(Weather::Fine, 1);
+    line.wants(0, Change::Hold);
+    line.run(3 * SECOND);
+    line.phones[1].habits.takes_changes = TakesChanges::Never(488);
+    line.wants(0, Change::GoOn);
+    line.run(SECOND / 10);
+    assert_eq!(line.call(0).later_offers, [200, 488]);
+    line.send_sound_to(0, port);
+    assert!(line.complaints().contains("does not listen"));
+    // Whoever has agreed to a pause knows that it has begun when the ACK is here.
+    let mut line = talking(Weather::Fine, 1);
+    let port = line.phones[1].sound_port;
+    line.wants(0, Change::Pause);
+    line.run(SECOND / 2);
+    line.send_sound_to(1, port);
+    assert_eq!(line.complaints(), "");
+    line.run(SECOND);
+    line.send_sound_to(1, port);
+    assert!(line.complaints().contains("does not listen"));
+}
+
+#[test]
+fn sound_from_somewhere_else() {
+    for (last, ports, is_right) in [(2, 0, true), (2, 10, false), (3, 0, false)] {
+        let mut line = talking(Weather::Fine, 1);
+        let mut packet = line.sound[1].clone().unwrap();
+        packet.from = SocketAddr::from(([192, 168, 1, last], packet.from.port() + ports));
+        line.arrives(packet);
+        let complaints = line.complaints();
+        assert_eq!(complaints.is_empty(), is_right, "{complaints}");
+        let is_it = complaints.contains("but it was to go to");
+        assert_eq!(is_it, !is_right, "{complaints}");
+    }
+}
+
+/// 14.1.
+#[test]
+fn a_phone_wants_one_thing_after_the_other() {
+    let mut line = talking(Weather::Fine, 1);
+    let before = line.sent("INVITE sip:");
+    line.wants(0, Change::Hold);
+    line.wants(0, Change::GoOn);
+    assert_eq!(line.sent("INVITE sip:"), before + 1);
+    line.run(SECOND);
+    assert_eq!(line.sent("INVITE sip:"), before + 2);
+    assert_eq!(line.call(0).later_offers, [200, 200]);
+    assert_eq!(line.ways(), [Direction::BOTH; 2]);
+    assert_eq!(line.complaints(), "");
+}
+
+/// 14.2: it gets a 500 that says when to come again. After 32 seconds, whoever sent the first one
+/// has given it up.
+#[test]
+fn a_second_invite_while_the_last_one_waits() {
+    for (later, is_right) in [(Duration::ZERO, false), (33 * SECOND, true)] {
+        let mut line = talking(Weather::Fine, 1);
+        line.phones[1].habits.takes_changes = TakesChanges::Silent;
+        let replies = Rc::new(RefCell::new(Vec::new()));
+        let all = Rc::clone(&replies);
+        line.change = Box::new(move |_, text| {
+            if text.starts_with("SIP/2.0 ") {
+                all.borrow_mut().push(text.clone());
+            }
+            Some(text)
+        });
+        line.invite_from_the_first();
+        assert!(line.phones[1].complaints.is_empty());
+        assert!(replies.borrow().is_empty());
+        line.run(later);
+        line.invite_from_the_first();
+        let complaints = line.phones[1].complaints.join("\n");
+        let is_it = complaints.contains("while the last one still waits");
+        assert_eq!((complaints.is_empty(), is_it), (is_right, !is_right));
+        let replies = replies.borrow();
+        assert_eq!(replies.is_empty(), is_right);
+        for reply in replies.iter() {
+            assert!(reply.starts_with("SIP/2.0 500 "), "{reply}");
+            assert!(reply.contains("\r\nRetry-After: 5\r\n"), "{reply}");
+        }
+    }
+}
+
+/// 15.1.2, and 17.1.1.2: after a 100, a phone waits for the answer without an end. But not when the
+/// call is over.
+#[test]
+fn an_open_change_ends_with_the_call() {
+    let mut line = talking(Weather::Fine, 1);
+    line.change = Box::new(|_, text| {
+        let is_it = text.starts_with("SIP/2.0 200 ") && text.contains(" INVITE\r\n");
+        Some(if is_it {
+            text.replacen("200 OK", "100 Trying", 1)
+        } else {
+            text
+        })
+    });
+    line.wants(0, Change::Hold);
+    line.run(SECOND);
+    line.hang_up(0);
+    line.run(30 * SECOND);
+    assert!(line.call(0).later_offers.is_empty());
+    line.run(5 * SECOND);
+    assert_eq!(line.call(0).later_offers, [0]);
+    assert!(line.phones[0].is_idle());
+}
+
+/// 17.1.1.3: whoever refuses repeats it until the ACK is here.
+#[test]
+fn a_refusal_gets_its_ack_at_once() {
+    let mut line = talking(Weather::Fine, 1);
+    line.phones[1].habits.takes_changes = TakesChanges::Never(488);
+    line.wants(0, Change::Hold);
+    line.run(5 * SECOND);
+    assert_eq!(line.call(0).later_offers, [488]);
+    assert_eq!(line.sent(" 488 "), 1);
 }
 
 #[test]
@@ -879,21 +1003,28 @@ fn with_body(text: &str, change: impl FnOnce(&str) -> String) -> String {
     String::from_utf8(message.write()).unwrap()
 }
 
-fn with_number_one(text: &str) -> String {
+fn with_number(text: &str, change: impl Fn(u64) -> u64) -> String {
     let message = Message::read(text.as_bytes()).unwrap();
-    let number = message.cseq().unwrap().0.to_string();
-    in_line(text, "CSeq: ", &number, "1")
+    let number = message.cseq().unwrap().0;
+    let [from, to] = [number, change(number)].map(|number| number.to_string());
+    in_line(text, "CSeq: ", &from, &to)
 }
 
 /// The same as at the beginning of a call, and what only a change can do wrong.
 #[test]
 fn they_complain_about_a_wrong_change() {
     type Wrong = fn(&str) -> String;
-    let cases: [(Change, &str, Wrong, &str); 20] = [
+    let cases: [(Change, &str, Wrong, &str); 21] = [
         (
             Change::Hold,
             "INVITE",
-            with_number_one,
+            |it| with_number(it, |_| 1),
+            "CSeq is not higher",
+        ),
+        (
+            Change::Hold,
+            "INVITE",
+            |it| with_number(it, |number| number - 1),
             "CSeq is not higher",
         ),
         (
@@ -1059,6 +1190,27 @@ fn a_number_that_jumps_is_counted_on_its_own() {
         let holds = is_good && change == Change::Hold;
         let way = [Direction::BOTH, Direction::HEARS][usize::from(holds)];
         assert_eq!(line.call(1).terms.way, way, "{what}");
+    }
+}
+
+/// An INVITE that never came had a CSeq of its own, and what was in it may have had a number.
+#[test]
+fn what_got_lost_explains_a_number() {
+    for (lost, number, is_jump) in [(0, 3, true), (1, 3, false), (1, 4, true), (2, 4, false)] {
+        let mut line = talking(Weather::Fine, 1);
+        line.change = Box::new(move |_, text| {
+            if !text.starts_with("INVITE") {
+                return Some(text);
+            }
+            let text = with_number(&text, |number| number + lost);
+            let next = format!("o=- 7 {number} ");
+            Some(text.replacen("o=- 7 2 ", &next, 1))
+        });
+        line.wants(0, Change::Hold);
+        line.run(SECOND / 10);
+        let phone = &line.phones[1];
+        assert!(phone.complaints.is_empty(), "{:?}", phone.complaints);
+        assert_eq!(phone.jumps.len(), usize::from(is_jump), "{lost}, {number}");
     }
 }
 
