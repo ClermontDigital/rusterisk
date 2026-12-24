@@ -1,7 +1,11 @@
 //! A made-up network. It loses, doubles and delays packets, always in the same way for the same
 //! seed.
 
-use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    net::SocketAddr,
+    time::Duration,
+};
 
 use types::{Random, Repeatable};
 
@@ -18,7 +22,9 @@ pub enum Weather {
     /// Everything arrives, after 1 ms.
     Fine,
     /// On each way between two ports, every third packet is lost. Which one is the first depends
-    /// on the seed. The rest arrives after 1 ms.
+    /// on the seed. The rest arrives after 1 ms. The same packet is lost three times at most, and
+    /// the next one is lost in its place. Otherwise a phone that sends three packets again and again
+    /// would always lose the same one, and nobody can answer what never arrives.
     EveryThird,
     /// One in three is lost, one in ten comes twice, and each takes up to 40 ms, so that they
     /// overtake each other.
@@ -28,18 +34,28 @@ pub enum Weather {
 pub struct Network {
     weather: Weather,
     random: Repeatable,
-    /// How many went each way.
-    counts: BTreeMap<(SocketAddr, SocketAddr), u64>,
+    ways: BTreeMap<(SocketAddr, SocketAddr), Way>,
+}
+
+/// From one port to another one, while every third packet is lost.
+struct Way {
+    count: u64,
+    /// The last ones that were lost.
+    lost: VecDeque<Vec<u8>>,
 }
 
 const SHORTEST: Duration = Duration::from_millis(1);
+/// How often the same packet is lost while every third one is.
+const MOST_LOSSES: usize = 3;
+/// More than anyone repeats at the same time.
+const REMEMBERED: usize = 30;
 
 impl Network {
     pub fn new(weather: Weather, seed: u64) -> Self {
         Self {
             weather,
             random: Repeatable::new(seed),
-            counts: BTreeMap::new(),
+            ways: BTreeMap::new(),
         }
     }
 
@@ -57,13 +73,25 @@ impl Network {
             Weather::Fine => vec![SHORTEST],
             Weather::EveryThird => {
                 let first = self.below(3);
-                let count = self.counts.entry((packet.from, packet.to)).or_insert(first);
-                *count += 1;
-                if count.is_multiple_of(3) {
-                    vec![]
-                } else {
-                    vec![SHORTEST]
+                let way = self.ways.entry((packet.from, packet.to));
+                let way = way.or_insert_with(|| Way {
+                    count: first,
+                    lost: VecDeque::new(),
+                });
+                way.count += 1;
+                if !way.count.is_multiple_of(3) {
+                    return vec![SHORTEST];
                 }
+                let is_same = |lost: &&Vec<u8>| **lost == packet.bytes;
+                if way.lost.iter().filter(is_same).count() == MOST_LOSSES {
+                    way.count -= 1;
+                    return vec![SHORTEST];
+                }
+                way.lost.push_back(packet.bytes.clone());
+                if way.lost.len() > REMEMBERED {
+                    way.lost.pop_front();
+                }
+                vec![]
             }
             Weather::Storm => {
                 let times = match self.below(30) {
@@ -92,7 +120,7 @@ mod tests {
         (0..3000).map(|n| Packet {
             from: SocketAddr::from(([192, 168, 1, 101], 5060 + n % 2)),
             to: SocketAddr::from(([192, 168, 1, 2], 5060)),
-            bytes: vec![],
+            bytes: n.to_be_bytes().to_vec(),
         })
     }
 
@@ -119,6 +147,22 @@ mod tests {
             for (place, is_lost) in way.iter().enumerate() {
                 assert_eq!(*is_lost, place % 3 == first, "{place}");
             }
+        }
+    }
+
+    /// Someone sends three packets again and again.
+    #[test]
+    fn nothing_is_lost_more_than_three_times() {
+        for seed in 0..10 {
+            let mut network = Network::new(Weather::EveryThird, seed);
+            let all: Vec<Packet> = packets().step_by(2).take(3).collect();
+            let mut lost = [0; 3];
+            for n in 0..300 {
+                if network.carry(&all[n % 3]).is_empty() {
+                    lost[n % 3] += 1;
+                }
+            }
+            assert_eq!(lost, [MOST_LOSSES; 3]);
         }
     }
 
