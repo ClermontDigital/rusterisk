@@ -243,8 +243,11 @@ fn both_want_something_at_once() {
 /// Until then the other one hears nothing, which is better than something that it cannot read.
 #[test]
 fn one_holds_and_the_other_gives_up_a_codec() {
+    let mut crossed = 0;
     for who in [0, 1] {
-        for step in 0..=24_u64 {
+        // The first phone is up to 4 ms ahead, or up to 12 behind. Our offer to it leaves in that
+        // time.
+        for step in 0..=64_u64 {
             let setup = Setup {
                 seed: step,
                 ..Setup::default()
@@ -257,11 +260,11 @@ fn one_holds_and_the_other_gives_up_a_codec() {
             let left = if sent == ALAW { ULAW } else { ALAW };
             office.phones[other].habits.codecs = vec![left];
             let mut both = [(who, Change::Hold), (other, Change::GoOn)];
-            if step > 12 {
+            if step > 16 {
                 both.reverse();
             }
             wants(&mut office, both[0].0, both[0].1);
-            office.run(Duration::from_micros(250 * step.abs_diff(12)));
+            office.run(Duration::from_micros(250 * step.abs_diff(16)));
             wants(&mut office, both[1].0, both[1].1);
 
             let (mut heard, mut last) = (office.heard(other, who), office.now());
@@ -276,12 +279,15 @@ fn one_holds_and_the_other_gives_up_a_codec() {
             let what = format!("phone {who} holds, step {step}");
             assert!(pause < Duration::from_millis(2200), "{pause:?}, {what}");
             assert!(office.now() - last < SECOND, "nothing any more, {what}");
+            let codes = &office.call(who).unwrap().later_offers;
+            crossed += u32::from(codes.contains(&491));
             assert_eq!([0, 1].map(|phone| replies(&office, phone)), [[200], [200]]);
             assert_eq!(codecs(&office), [left, left], "{what}");
             assert!(hears(&mut office, Weather::Fine, [who != 0, who != 1]));
             close(office);
         }
     }
+    assert!(crossed > 0, "the two offers have never met");
 }
 
 /// Whoever presses hold waits for it. Every third packet is lost while the two offers meet, and then
