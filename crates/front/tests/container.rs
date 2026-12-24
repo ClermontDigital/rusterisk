@@ -5,6 +5,8 @@
 //! Needs Linux and Docker:
 //! `cargo test --package front --test container -- --ignored`.
 
+// Compiled where it can run, and nowhere else.
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 mod support;

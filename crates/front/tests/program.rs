@@ -1,6 +1,9 @@
 //! The front as a program: what it does with clients, with the engine or the server behind it,
 //! and with the files of its certificates.
 
+// The clients here come from many addresses of this machine, and only Linux gives a machine
+// more than one of them without being asked. So this is compiled there and nowhere else.
+#![cfg(target_os = "linux")]
 // Tests have addresses of this machine, and no names.
 #![allow(
     clippy::unwrap_used,
