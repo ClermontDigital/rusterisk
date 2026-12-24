@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use super::*;
 
 const SERVER: &str = "sip:192.168.1.2";
@@ -398,6 +396,57 @@ fn a_removed_phone_is_signed_out() {
     assert_eq!(world.event(), unregistered(ANNA));
 }
 
+/// The exchange hears of each end once, also of a call that it does not know yet.
+#[test]
+fn a_phone_that_is_signed_out_loses_its_calls_except_those_for_help() {
+    let mut world = World::new();
+    let (mut anna, _) = Caller::talks(&mut world);
+    let mut calls = |world: &mut World, number| {
+        anna.phone.invite(world, number);
+        world.got_one(ANNA_AT, "100");
+        let SignalEvent::Called { leg, .. } = world.event() else {
+            panic!("no call");
+        };
+        leg
+    };
+    let begins = calls(&mut world, "102");
+    let help = calls(&mut world, "000");
+    let contact = Phone::ben().register(&mut world);
+    call(&mut world, leg(1), contact);
+    call(&mut world, leg(2), contact);
+    let invites = world.got_all(BEN_AT, &["INVITE", "INVITE"]);
+    world.send(BEN_AT, &invites[0].reply("200 OK", "ben", ANSWER));
+    world.got_one(BEN_AT, "ACK");
+    world.event();
+    world.send(BEN_AT, &invites[1].reply("180 Ringing", "ben", ""));
+    world.event();
+    let new_site = |world: &mut World, devices| {
+        world.act(|sip, now, out| sip.site(now, site(devices), out));
+    };
+
+    new_site(&mut world, &[(ANNA, "a new one"), (BEN, "ben's")]);
+    let lost = [anna.leg, begins];
+    world.events(&lost.map(|leg| gone(leg, Gone::Lost)));
+    world.got_all(ANNA_AT, &["BYE", "403"]);
+    // What the exchange says about those that it knows changes nothing any more.
+    for leg in lost {
+        world.end(leg, Cause::DeviceRemoved);
+    }
+    world.nothing_went_out();
+    world.no_event();
+    answer(&mut world, help);
+    world.got_one(ANNA_AT, "200");
+
+    // The calls of a phone that is not there any more, the one that rings as well.
+    new_site(&mut world, &[(ANNA, "a new one")]);
+    world.events(&[
+        unregistered(BEN),
+        gone(leg(1), Gone::Lost),
+        gone(leg(2), Gone::Lost),
+    ]);
+    world.got_all(BEN_AT, &["BYE", "CANCEL"]);
+}
+
 /// A signed request with this password, and what came back.
 fn try_password(world: &mut World, phone: &mut Phone, password: &'static str) -> Vec<Got> {
     phone.password = password;
@@ -437,33 +486,6 @@ fn whoever_guesses_gets_one_answer_in_five_seconds() {
         assert_eq!(answers(&mut world, &mut guesser, 30), 10);
         world.no_event();
     }
-}
-
-/// Counts the lines of the log that the owner sees.
-struct Log(Arc<AtomicUsize>);
-
-impl tracing::Subscriber for Log {
-    fn enabled(&self, line: &tracing::Metadata<'_>) -> bool {
-        *line.level() <= tracing::Level::INFO
-    }
-
-    fn event(&self, _: &tracing::Event<'_>) {
-        self.0.fetch_add(1, Ordering::Relaxed);
-    }
-
-    // Nobody here uses spans.
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn enter(&self, _: &tracing::span::Id) {}
-
-    fn exit(&self, _: &tracing::span::Id) {}
 }
 
 #[test]

@@ -3,6 +3,7 @@
 mod whole;
 
 use std::{
+    net::IpAddr,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
@@ -97,6 +98,14 @@ impl Signalling for StandIn {
 
     fn registered(&self, _: Now) -> Vec<DeviceId> {
         Vec::new()
+    }
+
+    fn dropped(&self) -> Vec<(IpAddr, u32)> {
+        Vec::new()
+    }
+
+    fn legs(&self) -> usize {
+        0
     }
 
     fn busy(&mut self, refuse_ordinary: bool) {

@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     io, mem,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     panic::{AssertUnwindSafe, catch_unwind},
     pin::pin,
     sync::Arc,
@@ -33,8 +33,8 @@ use crate::{
 
 /// How many messages are read before orders and timers get their turn again.
 const PACKETS_IN_A_ROW: usize = 64;
-/// How long phones have to hear that their calls have ended, when the engine stops. It is enough
-/// for one repeat.
+/// How long phones have to hear that their calls have ended, when the engine stops or a part of it
+/// has failed. It is enough for one repeat.
 pub const GOODBYE: Duration = Duration::from_secs(1);
 
 /// What the exchange wants of this thread.
@@ -43,7 +43,7 @@ pub enum Order {
     Signal(SignalOrder),
     /// Says when it is in use.
     Site(Arc<Site>, mpsc::Sender<()>),
-    /// Adds who has signed in, and passes it on.
+    /// Adds who has signed in and who may not, and passes it on.
     Look(Seen, oneshot::Sender<Seen>),
 }
 
@@ -79,6 +79,10 @@ pub trait Signalling: Send + 'static {
     fn next_due(&self) -> Option<Duration>;
     /// The phones that have signed in.
     fn registered(&self, now: Now) -> Vec<DeviceId>;
+    /// Who has sent something from where no phone can be, and how often.
+    fn dropped(&self) -> Vec<(IpAddr, u32)>;
+    /// How many legs there are, also those that only finish their last messages.
+    fn legs(&self) -> usize;
     /// Whether to refuse new ordinary calls.
     fn busy(&mut self, refuse_ordinary: bool);
     /// Only after a panic in one of the functions that take `out`, and with the same `out`.
@@ -109,6 +113,14 @@ impl Signalling for Sip {
     fn registered(&self, now: Now) -> Vec<DeviceId> {
         let kept = Sip::registrations(self, now).into_iter();
         kept.map(|registration| registration.device).collect()
+    }
+
+    fn dropped(&self) -> Vec<(IpAddr, u32)> {
+        Sip::dropped(self)
+    }
+
+    fn legs(&self) -> usize {
+        Sip::legs(self, Lane::Emergency) + Sip::legs(self, Lane::Ordinary)
     }
 
     fn busy(&mut self, refuse_ordinary: bool) {
@@ -147,8 +159,8 @@ pub struct State {
 }
 
 impl<S: Signalling> NetworkThread<S> {
-    /// Ends when the exchange has ended. Once `stop` has ended, the exchange ends all calls, and
-    /// this goes on until the phones know it.
+    /// Ends when the exchange has ended. Once `stop` has ended, the exchange ends all calls. In both
+    /// cases, this goes on for a moment, so that the phones hear of the end of their calls.
     pub async fn run(mut self, stop: impl Future<Output = ()>, pulse: &Pulse) {
         let mut stop = pin!(stop);
         // When this ends, counted from the start, once it was asked to stop.
@@ -164,6 +176,7 @@ impl<S: Signalling> NetworkThread<S> {
                 () = &mut stop, if end.is_none() => {
                     // If there is no room for it, the exchange hangs and cannot end calls anyway.
                     let _ = self.to_exchange.send(Input::Stop);
+                    info!("stopping");
                     end = Some(self.clock.now().since_start.saturating_add(self.goodbye));
                 }
                 () = self.rung.notified() => {}
@@ -177,6 +190,30 @@ impl<S: Signalling> NetworkThread<S> {
             self.tell_of_phones();
             self.read(&mut bytes);
             // Asked again, because what came in between can have changed it.
+            if self.has_come(self.signalling.next_due()) {
+                self.step(S::due);
+            }
+        }
+        self.say_goodbye(end, pulse).await;
+    }
+
+    /// Nobody decides about calls any more. What phones say now is not read: they repeat it, and the
+    /// next engine can work with it.
+    async fn say_goodbye(&mut self, end: Option<Duration>, pulse: &Pulse) {
+        let now = self.clock.now().since_start;
+        let end = end.unwrap_or_else(|| now.saturating_add(self.goodbye));
+        if self.signalling.legs() > 0 {
+            // If the exchange has failed or hangs, it has not ended its calls itself.
+            for lane in [Lane::Emergency, Lane::Ordinary] {
+                let legs = Vec::new();
+                let none = SignalOrder::Check { lane, legs };
+                self.step(|signalling, now, out| signalling.order(now, none, out));
+            }
+        }
+        while self.signalling.legs() > 0 && !self.has_come(Some(end)) {
+            pulse.beat();
+            let next = self.signalling.next_due().map_or(end, |due| due.min(end));
+            time::sleep(watchdog::wait(Some(self.clock.until(next)))).await;
             if self.has_come(self.signalling.next_due()) {
                 self.step(S::due);
             }
@@ -196,6 +233,7 @@ impl<S: Signalling> NetworkThread<S> {
             }
             Order::Look(mut seen, say) => {
                 seen.registered = self.signalling.registered(self.clock.now());
+                seen.dropped = self.signalling.dropped();
                 let _ = say.send(seen);
             }
         }
@@ -384,6 +422,8 @@ mod tests {
         Busy(bool),
         /// With its revision.
         Site(u64),
+        /// Without any leg.
+        Check(Lane),
     }
 
     /// Answers each message with its length and an event, and then breaks if it began with `BROKEN`.
@@ -392,6 +432,8 @@ mod tests {
         told: Diary<Told>,
         order_itself: Option<Sender<Order>>,
         due: Option<Duration>,
+        /// Each timer ends one.
+        legs: usize,
     }
 
     impl Signalling for StandIn {
@@ -410,8 +452,12 @@ mod tests {
         }
 
         fn order(&mut self, _: Now, order: SignalOrder, out: &mut Out) {
-            let SignalOrder::End { leg, .. } = order else {
-                unreachable!()
+            let leg = match order {
+                SignalOrder::End { leg, .. } => leg,
+                SignalOrder::Check { lane, legs } if legs.is_empty() => {
+                    return self.told.add(Told::Check(lane));
+                }
+                _ => unreachable!(),
             };
             self.told.add(Told::Order(leg.n));
             if leg.n == RINGS_ANOTHER {
@@ -436,8 +482,17 @@ mod tests {
             vec![device(1)]
         }
 
+        fn dropped(&self) -> Vec<(IpAddr, u32)> {
+            vec![(HERE.into(), 5)]
+        }
+
+        fn legs(&self) -> usize {
+            self.legs
+        }
+
         fn due(&mut self, _: Now, _: &mut Out) {
             let breaks = self.due.take() == Some(Duration::ZERO);
+            self.legs = self.legs.saturating_sub(1);
             self.told.add(Told::Due);
             assert!(!breaks, "on purpose");
         }
@@ -507,6 +562,7 @@ mod tests {
                 told: told.clone(),
                 order_itself: inside,
                 due: None,
+                legs: 0,
             },
             clock: Clock::start(),
             socket,
@@ -764,7 +820,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn it_says_who_has_signed_in() {
+    async fn it_says_who_has_signed_in_and_who_may_not() {
         let (mut bench, _orders) = bench(false).await;
         let (say, seen) = oneshot::channel();
         let before = Seen {
@@ -776,6 +832,7 @@ mod tests {
             legs: 3,
             emergency_legs: 0,
             registered: vec![device(1)],
+            dropped: vec![(HERE.into(), 5)],
         };
         assert_eq!(seen.await, Ok(expected));
     }
@@ -815,6 +872,34 @@ mod tests {
             .await
             .unwrap();
         assert!(bench.events.is_over());
+    }
+
+    /// The first goodbye can get lost, and then a timer repeats it.
+    #[tokio::test]
+    async fn after_the_exchange_has_ended_it_goes_on_until_the_phones_know() {
+        // It waits for no longer than it has to, and never longer than it may.
+        for (legs, goodbye) in [(1, LONG), (2, Duration::from_millis(40))] {
+            let pulse = Pulse::default();
+            let (mut bench, orders) = bench(false).await;
+            drop(orders);
+            bench.thread.goodbye = goodbye;
+            bench.thread.signalling.legs = legs;
+            bench.thread.signalling.due = Some(Duration::from_millis(10));
+            // It must not begin a call that nobody can answer any more.
+            let (phone, _) = phone();
+            phone.send_to(b"x", bench.address).unwrap();
+            let clock = bench.thread.clock;
+            bench.thread.run(pending(), &pulse).await;
+            let time = clock.now().since_start;
+            assert!(time < LONG, "{time:?}");
+            assert!(legs == 1 || time >= goodbye, "{time:?}");
+            let expected = [
+                Told::Check(Lane::Emergency),
+                Told::Check(Lane::Ordinary),
+                Told::Due,
+            ];
+            assert_eq!(bench.told.take(), expected);
+        }
     }
 
     #[tokio::test]

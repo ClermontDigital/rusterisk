@@ -114,6 +114,39 @@ impl Drop for Container {
     }
 }
 
+/// A container without a network. It is removed again, also if it does not end by itself.
+struct Alone(String);
+
+impl Alone {
+    fn start(container: &Container) -> Self {
+        let alone = Self(format!("{}-alone", container.project));
+        let how = ["run", "--detach", "--network", "none", "--name", &alone.0];
+        well(&[&how[..], &["rusterisk-engine"]].concat());
+        alone
+    }
+
+    /// Whether it ended well, and all it said.
+    fn end(&self) -> (bool, String) {
+        let state = "{{.State.Status}} {{.State.ExitCode}}";
+        let start = Instant::now();
+        loop {
+            let state = well(&["inspect", "--format", state, &self.0]);
+            let said = well(&["logs", &self.0]);
+            if let Some(code) = state.strip_prefix("exited ") {
+                return (code == "0", said);
+            }
+            assert!(start.elapsed() < LONG, "it does not end: {said}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        docker(&["rm", "--force", &self.0]);
+    }
+}
+
 #[test]
 #[ignore = "needs Docker"]
 fn the_container_can_do_no_more_than_it_has_to() {
@@ -166,8 +199,7 @@ fn the_container_can_do_no_more_than_it_has_to() {
     assert_eq!(well(&["inspect", "--format", mode, &name]), "non-blocking");
 
     // Without a network, there is no address that phones could be told.
-    let alone = ["run", "--rm", "--network", "none", "rusterisk-engine"];
-    let (is_well, said) = docker(&alone);
+    let (is_well, said) = Alone::start(&container).end();
     assert!(!is_well && said.contains("RUSTERISK_ADDRESS"), "{said}");
 
     // The server gets in, and nobody else, not even root or the engine's own user. Nobody can take

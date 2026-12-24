@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustix::process::Signal;
+use rustix::process::{Pid, Signal, kill_process};
 
 use crate::support::{HERE, LONG, Running, Site};
 
@@ -125,9 +125,9 @@ fn a_socket_that_cannot_be_opened_ends_nothing() {
     );
 }
 
-/// It would hold up whoever writes to it, also the one who looks after the threads.
-#[test]
-fn a_log_that_nobody_reads_ends_the_program_soon() {
+/// Nobody reads the log, and there is something to write all the time. Asks it to stop after this
+/// time, or not at all. Gives how it ended, and its errors.
+fn runs_with_a_full_log(mut asks_after: Option<Duration>) -> (bool, String) {
     let site = Site::new(SITE);
     let mut command = site.command();
     let mut child = command.env("RUSTERISK_LOG", "debug").spawn().unwrap();
@@ -136,6 +136,9 @@ fn a_log_that_nobody_reads_ends_the_program_soon() {
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
+        }
+        if asks_after.take_if(|time| start.elapsed() > *time).is_some() {
+            kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
         }
         if start.elapsed() > 2 * LONG {
             child.kill().unwrap();
@@ -147,11 +150,26 @@ fn a_log_that_nobody_reads_ends_the_program_soon() {
     };
     let mut errors = String::new();
     child.stderr.unwrap().read_to_string(&mut errors).unwrap();
-    assert!(!status.success(), "{errors}");
+    (status.success(), errors)
+}
+
+/// It would hold up whoever writes to it, also the one who looks after the threads.
+#[test]
+fn a_log_that_nobody_reads_ends_the_program_soon() {
+    let (is_well, errors) = runs_with_a_full_log(None);
+    assert!(!is_well, "{errors}");
     assert!(
         errors.contains("the network thread did not move on"),
         "{errors}"
     );
+}
+
+/// By then the log is full, and nobody has noticed yet that a thread hangs. On a machine that is too
+/// slow for that, it ends like any other time.
+#[test]
+fn it_stops_when_asked_although_nobody_reads_the_log() {
+    let (is_well, errors) = runs_with_a_full_log(Some(Duration::from_secs(3)));
+    assert!(is_well || errors.contains("ended by force"), "{errors}");
 }
 
 #[test]

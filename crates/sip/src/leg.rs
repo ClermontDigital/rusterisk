@@ -395,10 +395,19 @@ impl Leg {
 
     /// Something went wrong here, and the exchange has to know.
     pub fn fail(&mut self, cx: &mut Context<'_>) {
+        self.end_by_ourselves(Gone::Broken, Cause::Broken, cx);
+    }
+
+    /// The phone has no right to go on, and the exchange has to know.
+    pub fn sign_out(&mut self, cx: &mut Context<'_>) {
+        self.end_by_ourselves(Gone::Lost, Cause::DeviceRemoved, cx);
+    }
+
+    fn end_by_ourselves(&mut self, gone: Gone, why: Cause, cx: &mut Context<'_>) {
         if self.is_open {
-            let (leg, why) = (self.id, Gone::Broken);
-            cx.out.events.push(SignalEvent::Gone { leg, why });
-            self.end(Cause::Broken, cx);
+            let leg = self.id;
+            cx.out.events.push(SignalEvent::Gone { leg, why: gone });
+            self.end(why, cx);
         }
     }
 

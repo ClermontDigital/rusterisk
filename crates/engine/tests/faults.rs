@@ -44,6 +44,35 @@ fn a_fault_ends_one_call_and_no_other() {
     assert_eq!(said.matches("panicked at").count(), 9, "{said}");
 }
 
+/// Each of them ends one call, and whoever dials can cause one.
+#[test]
+fn a_fault_that_comes_again_and_again_does_not_fill_the_log() {
+    let site = small_site();
+    let running = Running::start(&site);
+    let mut phone = phone(&site, "101");
+    // Not faster than a phone may dial.
+    let mut dial = |number, times| {
+        for _ in 0..times {
+            let call = phone.call(number);
+            let refused = phone.expect("SIP/2.0 500");
+            phone.accept_refusal(&call, &refused);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    dial("*990", 25);
+    dial("*991", 1);
+    let (is_well, said) = running.stop(Signal::TERM);
+    assert!(is_well, "{said}");
+    let count = |thread| {
+        let start = format!("thread '{thread}'");
+        let is_one = |line: &&str| line.starts_with(&start) && line.contains(" panicked at ");
+        said.lines().filter(is_one).count()
+    };
+    // After the first ten, there may be one more in ten seconds.
+    assert!((10..15).contains(&count("exchange")), "{said}");
+    assert_eq!(count("network"), 1, "{said}");
+}
+
 /// Docker starts it again then. Together, that may take 10 seconds.
 #[test]
 fn a_thread_that_stalls_ends_the_program_soon() {

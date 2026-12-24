@@ -7,6 +7,7 @@ use std::{
     convert::Infallible,
     fs::{self, Permissions},
     io, mem,
+    net::IpAddr,
     os::unix::fs::{FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
@@ -34,13 +35,16 @@ use types::{
 
 use crate::{
     complaints::Complaints,
-    memory::{self, Memory},
+    memory::{self, Level, Memory},
     queue::{Message, Sender},
     watchdog::{self, Pulse},
     world::Clock,
 };
 
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// The silence of the server is counted in looks and not in seconds, as by the watchdog. After a
+/// pause of the engine, what the server has said in the meantime is still to be read.
+const LISTEN_EVERY: Duration = Duration::from_secs(1);
 /// How long the next connection waits for the last one to end.
 const LAST_ENDS: Duration = Duration::from_millis(200);
 const READ_BYTES: usize = 16 * 1024;
@@ -62,6 +66,8 @@ pub struct Seen {
     pub legs: usize,
     pub emergency_legs: usize,
     pub registered: Vec<DeviceId>,
+    /// Who tries from where no phone can be, and how often.
+    pub dropped: Vec<(IpAddr, u32)>,
 }
 
 impl Message for Task {
@@ -106,6 +112,8 @@ impl LinkThread {
             clock: self.clock,
             desk: Arc::new(Desk {
                 journal,
+                clock: self.clock,
+                turned_away: Mutex::default(),
                 site: Mutex::new(site),
                 to_exchange: self.to_exchange,
                 memory: self.memory,
@@ -115,15 +123,25 @@ impl LinkThread {
             tokio::select! {
                 _ = end => {}
                 never = door.serve() => match never {},
-                never = beat(pulse) => match never {},
+                never = beat(pulse, &door.desk.memory) => match never {},
             }
         });
     }
 }
 
-async fn beat(pulse: &Pulse) -> Infallible {
+/// Also says how much memory there is. The main thread, which looks at that, must not wait for
+/// whoever reads the log.
+async fn beat(pulse: &Pulse, memory: &Memory) -> Infallible {
+    let mut told = Level::default();
     loop {
         pulse.beat();
+        if let Some(level) = memory.news(&mut told) {
+            let used_mb = used_mb();
+            match level.warning() {
+                Some(warning) => warn!(used_mb, "{warning}"),
+                None => info!(used_mb, "the engine uses less memory again"),
+            }
+        }
         time::sleep(watchdog::wait(None)).await;
     }
 }
@@ -218,6 +236,10 @@ enum Over {
     Closed,
     #[error("it was silent for {} seconds", SILENT_AFTER.as_secs())]
     Silent,
+    #[error("it did not say which version of the messages it speaks")]
+    NoHello,
+    #[error("it speaks version {0} of the messages, and not {ours}", ours = PROTOCOL)]
+    OtherVersion(u16),
     #[error(transparent)]
     Broken(#[from] io::Error),
     #[error(transparent)]
@@ -227,6 +249,9 @@ enum Over {
 /// Answers the server.
 struct Desk {
     journal: JournalId,
+    clock: Clock,
+    /// Servers that cannot work with this engine. They may try again for hours.
+    turned_away: Mutex<Complaints>,
     site: Mutex<Option<Arc<Site>>>,
     to_exchange: Sender<Task>,
     memory: Memory,
@@ -237,6 +262,7 @@ struct Here<'a>(&'a Desk);
 
 impl<'a> Here<'a> {
     fn new(desk: &'a Desk) -> Self {
+        info!("the server has connected");
         desk.ask(Task::ServerHere(true));
         Self(desk)
     }
@@ -262,9 +288,16 @@ impl Desk {
     }
 
     async fn talk(self: Arc<Self>, stream: UnixStream) {
-        info!("the server has connected");
         let Err(why) = self.converse(stream).await;
-        info!(%why, "the server is gone");
+        if !matches!(why, Over::NoHello | Over::OtherVersion(_)) {
+            info!(%why, "the server is gone");
+            return;
+        }
+        let turned_away = self.turned_away.lock();
+        let mut turned_away = turned_away.unwrap_or_else(PoisonError::into_inner);
+        if let Some(unsaid) = turned_away.add(self.clock.now().since_start) {
+            warn!(unsaid, %why, "closed the connection of a server");
+        }
     }
 
     async fn converse(&self, mut stream: UnixStream) -> Result<Infallible, Over> {
@@ -274,10 +307,12 @@ impl Desk {
         let mut bytes = vec![0; READ_BYTES];
         let mut alive = time::interval_at(Instant::now() + ALIVE_EVERY, ALIVE_EVERY);
         alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut silent_at = Instant::now() + SILENT_AFTER;
+        let mut look = time::interval_at(Instant::now() + LISTEN_EVERY, LISTEN_EVERY);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut silence = Duration::ZERO;
         loop {
             tokio::select! {
-                // After a pause of the whole machine, what has come counts before the silence.
+                // What has come counts before the silence.
                 biased;
                 _ = alive.tick() => say(&mut stream, &Event::Alive).await?,
                 length = stream.read(&mut bytes) => {
@@ -287,16 +322,19 @@ impl Desk {
                     }
                     reader.add(bytes.get(..length).unwrap_or_default());
                     while let Some(order) = reader.next()? {
-                        if matches!(order, Ok(Order::Hello { .. })) && here.is_none() {
-                            here = Some(Here::new(self));
-                        }
-                        if let Some(answer) = self.answer(order).await {
+                        if let Some(answer) = self.answer(order, &mut here).await? {
                             say(&mut stream, &answer).await?;
                         }
                     }
-                    silent_at = Instant::now() + SILENT_AFTER;
+                    look.reset();
+                    silence = Duration::ZERO;
                 }
-                () = time::sleep_until(silent_at) => return Err(Over::Silent),
+                _ = look.tick() => {
+                    silence = silence.saturating_add(LISTEN_EVERY);
+                    if silence >= SILENT_AFTER {
+                        return Err(Over::Silent);
+                    }
+                }
             }
         }
     }
@@ -312,19 +350,24 @@ impl Desk {
         }
     }
 
-    async fn answer(&self, order: Result<Order, Unreadable>) -> Option<Event> {
-        match order {
+    /// The same words can mean something else in another version, so nothing counts before `Hello`.
+    async fn answer<'a>(
+        &'a self,
+        order: Result<Order, Unreadable>,
+        here: &mut Option<Here<'a>>,
+    ) -> Result<Option<Event>, Over> {
+        let answer = match order {
+            Ok(Order::Alive) => None,
             Ok(Order::Hello { protocol, .. }) => {
                 if protocol != PROTOCOL {
-                    warn!(
-                        protocol,
-                        "the server speaks another version of these messages"
-                    );
+                    return Err(Over::OtherVersion(protocol));
                 }
+                here.get_or_insert_with(|| Here::new(self));
                 None
             }
+            _ if here.is_none() => return Err(Over::NoHello),
             // Nothing is kept yet that the server could confirm.
-            Ok(Order::Alive | Order::Seen { .. }) => None,
+            Ok(Order::Seen { .. }) => None,
             Ok(Order::Apply { site, allow }) => Some(self.apply(*site, allow).await),
             Ok(Order::Status) => self.status().await,
             Err(Unreadable::Site { revision, why }) => Some(refuse(revision, vec![rule(why)])),
@@ -334,7 +377,8 @@ impl Desk {
                 None
             }
             Err(Unreadable::Entry { .. }) => None,
-        }
+        };
+        Ok(answer)
     }
 
     async fn apply(&self, site: Site, allow: Allow) -> Event {
@@ -347,6 +391,8 @@ impl Desk {
         let site = Arc::new(site);
         let (use_it, mut in_use) = mpsc::channel(USERS_OF_A_SITE);
         self.ask(Task::Site(Arc::clone(&site), use_it));
+        // Without a deadline, here and in `status`. A thread that hangs ends the engine, and a "no"
+        // would be wrong if the others used the site a moment later.
         for _ in 0..USERS_OF_A_SITE {
             if in_use.recv().await.is_none() {
                 let why = "The engine has too much to do to take it now. Send it again.";
@@ -369,14 +415,13 @@ impl Desk {
         let has_route = site.as_ref().is_some_and(|site| !site.emergency.is_empty());
         let no_site = site.is_none().then_some(NO_SITE);
         let warnings = no_site.into_iter().chain(self.memory.level().warning());
-        let memory = memory::used().unwrap_or_default() / (1024 * 1024);
         Some(Event::Status(Box::new(EngineStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             revision: site.map_or(0, |site| site.revision),
             saved: false,
             legs: seen.legs.try_into().unwrap_or(u16::MAX),
             emergency_legs: seen.emergency_legs.try_into().unwrap_or(u16::MAX),
-            memory_mb: memory.try_into().unwrap_or(u32::MAX),
+            memory_mb: used_mb(),
             registered: seen.registered,
             emergency: if has_route {
                 // No trunk can be called yet.
@@ -384,11 +429,16 @@ impl Desk {
             } else {
                 EmergencyState::NoRoute
             },
-            // Nobody counts them yet.
-            dropped: Vec::new(),
+            dropped: seen.dropped,
             warnings: warnings.map(Into::into).collect(),
         })))
     }
+}
+
+/// 0 if the system does not say it.
+fn used_mb() -> u32 {
+    let used = memory::used().unwrap_or_default() / (1024 * 1024);
+    used.try_into().unwrap_or(u32::MAX)
 }
 
 /// For the log and for the server.
