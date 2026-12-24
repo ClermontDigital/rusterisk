@@ -355,6 +355,64 @@ fn a_fault_in_a_call_hangs_up() {
     }
 }
 
+/// The phone has to know that the call was answered before it can be told that it is over.
+#[test]
+fn a_fault_before_the_phone_confirms_the_answer() {
+    for confirms in [true, false] {
+        let mut world = World::new();
+        let caller = Caller::calls(&mut world, "102");
+        let leg = caller.leg;
+        answer(&mut world, leg);
+        let ok = world.got_one(ANNA_AT, "200");
+        let ack = caller.within("ACK", &ok, "");
+        next_steps_break(&mut world, leg, 1);
+        breaks_and_ends(&mut world, leg, |sip, now, out| {
+            sip.received(now, path(ANNA_AT), ack.as_bytes(), out);
+        });
+        world.nothing_went_out();
+        if confirms {
+            // What broke has never been, so the answer comes again.
+            world.wait(0.5);
+            assert_eq!(world.got_one(ANNA_AT, "200"), ok);
+            world.send(ANNA_AT, &ack);
+        } else {
+            assert_eq!(world.repeats(31.9, ANNA_AT), each(&OFTEN, "200"));
+            world.wait(0.1);
+        }
+        world.got_one(ANNA_AT, "BYE");
+        world.no_event();
+    }
+}
+
+#[test]
+fn a_fault_during_a_change_hangs_up() {
+    for by in [Side::Them, Side::Us] {
+        let mut world = World::new();
+        let (caller, ok) = Caller::talks(&mut world);
+        let leg = caller.leg;
+        let expected = match by {
+            Side::Them => {
+                let hold = caller.within("INVITE", &ok, &with_body(OFFER));
+                world.send(ANNA_AT, &hold);
+                world.got_one(ANNA_AT, "100");
+                assert!(matches!(world.event(), SignalEvent::Offered { .. }));
+                &["487", "BYE"][..]
+            }
+            Side::Us => {
+                let (id, sdp) = (OfferId { by, n: 0 }, sdp(OFFER));
+                world.order(SignalOrder::Offer { leg, id, sdp });
+                world.got_one(ANNA_AT, "INVITE");
+                &["BYE"]
+            }
+        };
+        next_steps_break(&mut world, leg, 1);
+        breaks_and_ends(&mut world, leg, |sip, now, out| {
+            sip.order(now, SignalOrder::Progress { leg, early: None }, out);
+        });
+        world.got_all(ANNA_AT, expected);
+    }
+}
+
 /// Whoever hears at once that it did not work can try another way.
 #[test]
 fn a_fault_before_a_call_for_help_is_answered() {
