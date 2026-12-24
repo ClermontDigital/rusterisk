@@ -106,7 +106,8 @@ the address that the connection came from, so the server counts, limits and reco
 the tests by their real address (`b2`). All tests of a run are one container and so one
 client. A test that needs a second client needs a second container. The stand-in ends no
 TLS, although its line says so, shares out no places, and closes nobody who is slow or
-silent. So nothing here says anything about how the real front does that.
+silent. When one side ends, it closes both. So nothing here says anything about how the
+real front does that. Once there is one, it takes the place of the stand-in.
 
 The tests of the server itself have an engine that is made up. What only those show,
 because the real one takes hours for it or cannot do it yet: the longer waits for a
