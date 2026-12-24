@@ -594,7 +594,8 @@ fn phones_that_reply_ring_before_those_that_do_not() {
 #[test]
 fn nobody_calls_their_own_phones_with_a_group() {
     let begin = |members: &[&str], then| {
-        with(|site| site.groups = vec![group("600", members, then)])
+        let group = group("600", members, then);
+        with(|site| site.groups = vec![group])
     };
     let one_of_103 = || Caller::Device(device("103", 1));
     let mut bench = begin(&["103", "102"], None);
