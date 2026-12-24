@@ -82,7 +82,8 @@ jobs:
   engine:
     name: Engine tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Usually 4, but a slow machine of GitHub has needed 17.
+    timeout-minutes: 30
     env:
       # The oldest version that Cargo.toml allows.
       RUSTUP_TOOLCHAIN: "1.91"
