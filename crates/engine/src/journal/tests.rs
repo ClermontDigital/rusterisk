@@ -438,6 +438,41 @@ fn a_slow_disk_gets_no_number_that_is_not_reserved() {
     }
 }
 
+/// Somebody calls all the time. A new site waits until this is over, and with it the removal of a
+/// phone.
+#[test]
+fn the_disk_writes_only_what_was_there_when_it_began() {
+    let files = MadeUp::default();
+    let (mut shelf, book) = start(&files);
+    let book = Arc::new(book);
+    let last = open(&book).last().calls;
+    let calls = Arc::clone(&book);
+    files.meanwhile(move || open(&calls).add(CALLS, entry(0), at(0)));
+    shelf.catch_up(&book, Duration::ZERO);
+    let waits = |book: &Book| book.stores.calls.unsaved.front().map(|page| page.seq);
+    assert_eq!(waits(&open(&book)), Some(last + 1));
+    files.meanwhile(|| {});
+    shelf.catch_up(&book, Duration::ZERO);
+    assert_eq!(waits(&open(&book)), None);
+}
+
+/// The disk does not know which numbers this run gives, so the next one gives them again.
+#[test]
+fn a_start_that_can_reserve_nothing_costs_a_name_and_no_entry() {
+    let mut world = World::new();
+    world.talk_to_the_end();
+    let before = open(&world.book).id();
+    world.files.fail(0..usize::MAX);
+    world.restart();
+    world.add(CALLS, 3);
+    world.talk_to_the_end();
+    assert_ne!(open(&world.book).id(), before);
+    world.power_cut(&mut Repeatable::new(1));
+    world.add(CALLS, 2);
+    world.talk_to_the_end();
+    world.is_complete();
+}
+
 /// Whoever calls all the time cannot push out who has called for help.
 #[test]
 fn a_store_that_is_full_loses_its_oldest_and_counts_them() {
