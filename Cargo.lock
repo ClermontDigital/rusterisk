@@ -550,7 +550,7 @@ dependencies = [
  "getrandom 0.4.4",
  "jiff",
  "link",
- "md-5",
+ "md-5 0.11.0",
  "mio",
  "rustix",
  "serde",
@@ -1374,7 +1374,7 @@ dependencies = [
  "calls",
  "jiff",
  "link",
- "md-5",
+ "md-5 0.11.0",
  "proptest",
  "sip",
  "sound",
@@ -1767,6 +1767,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "types",
+ "unicode-normalization",
  "webpki-roots",
 ]
 
