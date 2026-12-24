@@ -32,7 +32,7 @@ flowchart LR
     away -->|"UDP 10000 to 10519,<br/>encrypted sound"| engine
     provider -->|"its own port,<br/>only from its networks"| engine
     desk -->|"UDP 5060 and sound"| engine
-    proxy -->|"pages"| server
+    proxy -->|"web.sock,<br/>only this proxy"| server
     proxy -->|"ws.sock,<br/>only this proxy"| engine
     front -->|"phones.sock,<br/>only this proxy"| engine
     server -->|"engine.sock, only the server"| engine
@@ -56,6 +56,7 @@ For apps, the office router forwards two ports to the machine, and none at all i
 | `engine.sock` | The server | The kernel says which user is on the other end |
 | `ws.sock` | The proxy for web pages and apps | The same |
 | `phones.sock` | The proxy for desk phones outside | The same |
+| `web.sock` | The proxy for web pages and apps, and the health check of the server | The same. The health check learns only whether the server works |
 
 ## Rules that hold everywhere
 
