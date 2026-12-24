@@ -112,6 +112,7 @@ pub struct Exchange {
     complained: Option<Duration>,
     unsaid: u64,
     has_stopped: bool,
+    caught: u64,
     /// Numbers are not used again.
     last_call: u64,
     last_leg: u64,
@@ -140,6 +141,7 @@ impl Exchange {
             complained: None,
             unsaid: 0,
             has_stopped: false,
+            caught: 0,
             last_call: 0,
             last_leg: 0,
             #[cfg(any(test, feature = "faults"))]
@@ -174,6 +176,11 @@ impl Exchange {
     /// How many legs this lane has.
     pub fn legs(&self, lane: Lane) -> usize {
         self.legs.keys().filter(|leg| leg.lane == lane).count()
+    }
+
+    /// How often something has broken here and was caught, so that at most one call has noticed it.
+    pub fn caught(&self) -> u64 {
+        self.caught
     }
 
     /// Each timer runs once, also if its call wants to be woken again at once.
@@ -419,6 +426,7 @@ impl Exchange {
         };
         let answer = catch_unwind(AssertUnwindSafe(ask)).ok();
         if answer.is_none() {
+            self.caught += 1;
             tracing::error!(%record, what, "a fault: the site gives no answer about a call");
         }
         answer
@@ -659,6 +667,7 @@ impl Exchange {
 
     /// A step has panicked, and its call is lost. The legs are still known as they were before it.
     fn broken(&mut self, now: Duration, record: Record, was_joined: bool, out: &mut Vec<Output>) {
+        self.caught += 1;
         let n = record.n;
         let mut legs = self.legs.values().filter(|known| known.call == n);
         let is_emergency = |leg: &Leg| leg.id.lane == Lane::Emergency && leg.in_signalling;

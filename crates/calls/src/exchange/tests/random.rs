@@ -734,8 +734,11 @@ impl Town {
     fn step(&mut self, input: Input) -> Vec<Output> {
         let is_armed = self.bench.exchange.fuse.is_some();
         let must = self.record(&input);
+        let caught = self.bench.exchange.caught();
         let out = self.bench.handle(input.clone());
         let has_broken = is_armed && self.bench.exchange.fuse.is_none();
+        let caught = self.bench.exchange.caught() - caught;
+        assert_eq!(caught, u64::from(has_broken), "{input:?}");
         for output in &out {
             self.follow(output);
         }

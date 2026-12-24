@@ -118,6 +118,7 @@ fn a_step_that_breaks_ends_its_call_and_no_other() {
             assert_eq!(orders(out), expected, "step {before}, place {place}");
 
             // The counts are right at once, and the first call goes on.
+            assert_eq!(bench.exchange.caught(), 1);
             let left: Vec<_> = bench.exchange.legs.keys().copied().collect();
             assert_eq!(left, [A, B]);
             assert_eq!(bench.exchange.calls.len(), 1);
@@ -182,6 +183,7 @@ fn a_plan_that_breaks_ends_one_call() {
         };
         assert_eq!(*began, expected);
         assert_eq!((*record, *why), (record_of(A2), Cause::Broken));
+        assert_eq!(bench.exchange.caught(), 1);
 
         // The two talk on, and the next call is as good as any.
         assert_eq!(bench.exchange.legs.len(), 2);
@@ -211,6 +213,7 @@ fn a_call_for_help_goes_on_when_nobody_finds_its_office() {
         assert_eq!(office_of_help(&mut bench, caller(), address), None);
         let office = office_of_help(&mut bench, caller(), address);
         assert_eq!(office, Some(OfficeId(1)));
+        assert_eq!(bench.exchange.caught(), 1);
         // The others talk on.
         assert_eq!(bench.exchange.legs.len(), 2);
         assert_eq!(orders(bench.gone(A, Gone::HungUp)).len(), 3);
