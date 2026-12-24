@@ -547,10 +547,11 @@ impl Leg {
             && matches!(&self.invite, Invite::Sent(invite) if !invite.is_done())
     }
 
-    /// The phone has signed in there. What is under way follows it, unless this is another phone
-    /// with the same name.
-    pub fn phone_is_at(&mut self, path: Path, is_same: bool, anew: bool) {
-        if is_same || self.path.sender() == path.sender() {
+    /// The device has signed in there. If its phone was here until now, what is under way follows
+    /// it. Otherwise that is another phone with the same name.
+    pub fn phone_is_at(&mut self, path: Path, was_at: Option<Path>, anew: bool) {
+        let is_here = |place: Path| place.sender() == self.path.sender();
+        if is_here(path) || was_at.is_some_and(is_here) {
             self.path = path;
             self.has_begun_anew |= anew;
         }

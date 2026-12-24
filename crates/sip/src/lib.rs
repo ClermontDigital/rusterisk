@@ -775,9 +775,9 @@ impl Sip {
         let reply = draft.finish(None);
         out.packets.push((path, reply.clone()));
         match (change, contact.map(|contact| contact.id)) {
-            (Ok(Change::Here { same_phone, anew }), Some(contact)) => {
+            (Ok(Change::Here { was_at, anew }), Some(contact)) => {
                 for leg in self.legs.of_device(&device) {
-                    leg.phone_is_at(path, same_phone, anew);
+                    leg.phone_is_at(path, was_at, anew);
                 }
                 let address = remote.ip();
                 out.events.push(SignalEvent::Registered {

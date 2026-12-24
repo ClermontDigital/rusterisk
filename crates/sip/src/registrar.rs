@@ -89,11 +89,11 @@ impl Contact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
     Nothing,
-    /// It is here, still or for the first time. `same_phone`: whatever it was doing, it goes on.
-    /// `anew`: it has begun to count its registrations from the start. Phones do that when they are
-    /// switched on.
+    /// It is here, still or for the first time. `was_at`: where the same phone was until now, and
+    /// its calls go with it. `anew`: at the same address, it has begun to count its registrations
+    /// from the start. Phones do that when they are switched on.
     Here {
-        same_phone: bool,
+        was_at: Option<Path>,
         anew: bool,
     },
     Gone,
@@ -138,10 +138,10 @@ impl Registrar {
         }
         let wish = wish(request).map_err(|why| (400u16, why))?;
         let old = self.contacts.get(device);
-        let same_phone = old.is_some_and(|old| {
-            old.call_id == request.call_id || old.path.sender() == path.sender()
-        });
-        let known = old.filter(|old| !old.call_id.is_empty());
+        let same_phone = old.filter(|old| old.call_id == request.call_id);
+        let was_at = same_phone.map(|old| old.path);
+        let known = old.filter(|old| old.path.sender() == path.sender());
+        let known = known.filter(|old| !old.call_id.is_empty());
         let anew = known.is_some_and(|old| old.call_id != request.call_id);
         // An older request that was overtaken by a newer one must not undo it. Later on, a lower
         // number means that the phone was switched off and has begun to count again.
@@ -196,7 +196,7 @@ impl Registrar {
                     asking,
                 };
                 self.contacts.insert(device.clone(), contact);
-                Change::Here { same_phone, anew }
+                Change::Here { was_at, anew }
             }
             // A phone that has moved can still take back where it was before.
             Wish::Leave(places) => {
@@ -381,8 +381,9 @@ impl Registrar {
         }
     }
 
-    /// What this phone has said since then, if it is at the address of this path. A phone that has
-    /// lost its power is signed out after a while. Then it still counts that it was silent before.
+    /// What this phone has said since then, if it is at the address of this path. If the device is
+    /// signed in at another one, that says nothing about this phone. One that has lost its power is
+    /// signed out after a while. Then it still counts that it was silent before.
     pub fn outside(&self, device: &DeviceId, path: Path, since: Duration) -> Outside {
         let contact = self.contacts.get(device);
         let contact = contact.filter(|it| it.path.sender() == path.sender());

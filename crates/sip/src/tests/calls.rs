@@ -1175,6 +1175,26 @@ fn another_phone_signs_in(knows_the_call: bool) {
     }
 }
 
+/// It stays where it is when the device signs in at other addresses, however often.
+#[test]
+fn a_call_goes_with_its_phone_from_where_it_was() {
+    let (there, further) = ("192.168.1.99:5060", "192.168.1.98:5060");
+    for (starts, ends_at) in [(2, BEN_AT), (1, further)] {
+        let mut world = World::new();
+        let (leg, _) = talk_to_ben(&mut world, 1);
+        let mut ben = Phone::ben();
+        // One that has not been switched off since then is the same phone.
+        ben.starts = starts;
+        for at in [there, there, further, further] {
+            ben.at = at.into();
+            ben.nonce.clear();
+            ben.register(&mut world);
+        }
+        world.end(leg, Cause::HungUp);
+        world.got_one(ends_at, "BYE");
+    }
+}
+
 #[test]
 fn a_request_from_another_port_moves_the_call() {
     let mut world = World::new();
