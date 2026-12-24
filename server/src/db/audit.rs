@@ -16,7 +16,7 @@ use crate::{
 /// In a day. Nobody mistypes a code that often, and whoever stays below needs about a hundred years
 /// to guess one.
 const GUESSES_WITH_THE_PASSWORD: u32 = 10;
-const DAY_SECONDS: i64 = 24 * 60 * 60;
+pub(super) const DAY_SECONDS: i64 = 24 * 60 * 60;
 
 /// Who is asking, and from where.
 #[derive(Debug, Clone)]

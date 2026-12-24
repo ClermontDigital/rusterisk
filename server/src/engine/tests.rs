@@ -996,6 +996,40 @@ async fn a_mail_says_that_a_change_does_not_work() {
     setup.mailed(&[CHANGE_FAILS; 2]).await;
 }
 
+/// There are only a few such mails a day. The one that had to wait still comes.
+#[tokio::test]
+async fn a_mail_that_finds_no_room_today_comes_later() {
+    let setup = Setup::new().await;
+    let site = setup.fake.site().unwrap();
+    assert!(setup.add("102").await);
+    setup
+        .sql(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6) \
+             INSERT INTO engine_mails (at) SELECT unixepoch() FROM n",
+        )
+        .await;
+    setup.sets_aside(site).await;
+    setup.wait_in_vain().await;
+    setup.mailed(&[]).await;
+    let a_day_goes_by = "UPDATE engine_mails SET at = at - 86401";
+    setup.sql(a_day_goes_by).await;
+    setup.mailed(&[CHANGE_FAILS]).await;
+}
+
+/// Whoever reads that can end it.
+#[tokio::test]
+async fn the_reason_names_a_program_that_holds_the_database() {
+    let setup = Setup::new().await;
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    assert!(!setup.add("102").await);
+    let other = setup.hold_database().await;
+    setup.fake.start_again();
+    setup.until_reason("Another program holds").await;
+    drop(other);
+    setup.until_nothing_waits().await;
+}
+
 /// The engine has the site from before a phone was stolen.
 #[tokio::test]
 async fn a_mail_names_the_removed_phones_that_work_again() {
@@ -1072,7 +1106,17 @@ async fn after_a_restore_a_new_site_has_a_new_number() {
     setup.until_connected(false).await;
     setup.fake.start_again();
     setup.until_connected(true).await;
-    setup.mailed(&["An older copy of the data is in use"]).await;
+    let news = ["An older copy of the data is in use"];
+    setup.mailed(&news).await;
+    // Until somebody has looked at it, nothing more that the engine knows is news.
+    for _ in 0..3 {
+        let newer = setup.fake.site().unwrap().revision + 1_000;
+        setup.fake.stop();
+        setup.fake.has(Some(with(newer)));
+        setup.fake.start_again();
+        setup.fake.until(|site| site.revision > newer).await;
+    }
+    setup.mailed(&news).await;
     let warned = logged.text().matches("an older copy of the data").count();
     assert_eq!(warned, 1);
 }

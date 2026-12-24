@@ -179,6 +179,12 @@ CREATE TABLE mail_notices (
     next_try_at INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
+-- When a mail was put in line because of what the call engine says. There are only a few a day,
+-- whatever it says.
+CREATE TABLE engine_mails (
+    at INTEGER NOT NULL
+) STRICT;
+
 CREATE TABLE accounts (
     -- Random and never used again. The authenticator secret is tied to it.
     id              TEXT    NOT NULL PRIMARY KEY,
