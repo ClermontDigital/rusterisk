@@ -278,6 +278,10 @@ function setAside({ set_aside: aside }: Status, zone?: string): Notice[] {
   const since = shortTime(aside.since, zone);
   // The server cannot tell yet whether desk phones still work then, so this is true either way.
   const isRest = aside.in_use === "emergency_only";
+  // An engine that uses all of an older change has not kept what came after it. With a time for
+  // the next try, its disk may have kept less than it was told, and that can be a removal.
+  const mayBeBack = !isRest || aside.again_at !== null;
+  const back = mayBeBack ? ", and one that was removed last may work again" : "";
   const cause =
     aside.again_at === null
       ? "The call engine has failed with the last change at every start."
@@ -289,15 +293,15 @@ function setAside({ set_aside: aside }: Status, zone?: string): Notice[] {
       ? "It can stay like this until someone changes something here, or tries again."
       : `The server tries again at ${shortTime(aside.again_at, zone)}.`;
   const meaning = isRest
-    ? `Since ${since} the call engine uses what is left of an older one. Apps and browsers ` +
-      "cannot sign in. Desk phones may work, but one that was added or changed last does not. " +
-      "In an emergency, use a mobile phone."
+    ? `Since ${since} the call engine works with only a part of what was set before. Nobody can ` +
+      "make or take calls in the app or in a browser. Desk phones may work, but one that was " +
+      `added or changed last does not${back}. In an emergency, call from a mobile phone.`
     : `Since ${since} phones and calls work as before it, so a phone that was added last does ` +
-      "not work.";
+      `not work${back}.`;
   return [
     {
       id: "set-aside",
-      title: "The last change does not work",
+      title: isRest ? "Phones may not work" : "The last change does not work",
       text: `${meaning} ${cause} ${next}`,
       canTryAgain: true,
     },

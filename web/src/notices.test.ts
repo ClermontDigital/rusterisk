@@ -505,32 +505,40 @@ test("a change that was set aside says what works, and what happens next", () =>
   assert.deepEqual(others, [], "the reason for waiting would say it again");
   assert.equal(previous?.title, "The last change does not work");
   assert.match(previous?.text ?? "", /^Since .*9:30.* phones and calls work as before it/);
-  assert.match(previous?.text ?? "", /a phone that was added last does not work\./);
+  // All of the older change is in use, with every phone that was there then.
+  const older = "a phone that was added last does not work, and one that was removed last may work";
+  assert.ok(previous?.text.includes(`${older} again. `), previous?.text);
   assert.match(previous?.text ?? "", /until someone changes something here, or tries again/);
   assert.equal(previous?.canTryAgain, true);
 
   const again_at = "2026-01-31T10:40:00Z";
   const back: Status = { ...ASIDE, set_aside: { since: SINCE, in_use: "previous", again_at } };
   const [relapse] = notices(back, true, [], NONE, "UTC");
+  assert.ok(relapse?.text.includes(`${older} again. `), relapse?.text);
   assert.match(relapse?.text ?? "", /disk may be full or broken/);
   assert.match(relapse?.text ?? "", /The server tries again at .*10:40/);
 
   const in_use = "emergency_only";
   const down: Status = { ...ASIDE, set_aside: { since: SINCE, in_use, again_at: null } };
   const [rest] = notices(down, true, [], NONE, "UTC");
-  assert.equal(rest?.title, "The last change does not work");
+  // Many people read only the title, and here it is not only the last change.
+  assert.equal(rest?.title, "Phones may not work");
   // Desk phones may work or not, and nobody may count on either.
-  const both =
-    " the call engine uses what is left of an older one. Apps and browsers cannot sign in. Desk " +
-    "phones may work, but one that was added or changed last does not. In an emergency, use a " +
-    "mobile phone. ";
-  assert.ok(rest?.text.includes(both), rest?.text);
+  const part =
+    " the call engine works with only a part of what was set before. Nobody can make or take " +
+    "calls in the app or in a browser. Desk phones may work, but one that was added or changed " +
+    "last does not";
+  const help = ". In an emergency, call from a mobile phone. ";
+  assert.ok(rest?.text.includes(part + help), rest?.text);
   assert.match(rest?.text ?? "", /It can stay like this until someone changes something here/);
   assert.equal(rest?.canTryAgain, true);
-  for (const notice of [previous, relapse, rest]) {
-    // The engine never lets such a phone in again.
-    assert.doesNotMatch(notice?.text ?? "", /removed/);
-    assert.doesNotMatch(JSON.stringify(notice), /[Nn]o phone|nobody can/);
+  // The disk may have taken only a part of the last change.
+  const less: Status = { ...ASIDE, set_aside: { since: SINCE, in_use, again_at } };
+  const [worst] = notices(less, true, [], NONE, "UTC");
+  const both = `${part}, and one that was removed last may work again${help}`;
+  assert.ok(worst?.text.includes(both), worst?.text);
+  for (const notice of [previous, relapse, rest, worst]) {
+    assert.doesNotMatch(JSON.stringify(notice), /[Nn]o phone works|cannot sign in/);
   }
 });
 
