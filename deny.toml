@@ -47,6 +47,9 @@ allow-wildcard-paths = true
 # - aws-lc-sys has the ciphers of TLS and of signing. cmake is only there to build it.
 # - libsqlite3-sys is the database.
 # - libfuzzer-sys looks for bugs in our own code. It is in no program that we ship.
+#
+# What the engine is built from is listed in crates/engine/crates.txt, and each new name there is a
+# decision.
 deny = [
     { crate = "cc", wrappers = [
         "aws-lc-sys",

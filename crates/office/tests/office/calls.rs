@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use link::{Entry, Party};
-use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Weather, phone::Change};
+use link::{Entry, Party, Store};
+use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Way, Weather, phone::Change};
 use types::Cause;
 
 use crate::common::{
@@ -12,6 +12,8 @@ use crate::common::{
 };
 
 const NOW: Duration = Duration::ZERO;
+/// Where no phone listens.
+const ANOTHER_PORT: u16 = 50_123;
 
 #[test]
 fn a1_phones_sign_in() {
@@ -342,6 +344,23 @@ fn a2g_a_phone_that_says_nothing() {
     refused(TakesCalls::Silent, "102", 480, 30 * SECOND);
 }
 
+/// After a while nobody waits for it any more. When it is back, it is found without signing in.
+#[test]
+fn a2g_a_phone_without_power() {
+    let mut office = open(Setup::default());
+    // By then it has said once that it is there.
+    office.run(61 * SECOND);
+    office.lose(|way, _| matches!(way, Way::From(1) | Way::To(1)));
+    office.run(61 * SECOND);
+    office.dial(0, "102");
+    office.wait("the call to end", SECOND, |o| has_ended(o, 0));
+    assert!(is(&office, 0, State::Ended(End::Refused(480))));
+    office.lose(|_, _| false);
+    office.run(5 * SECOND);
+    assert!(connect(&mut office, 0, "102", 1));
+    close(office);
+}
+
 #[test]
 fn a2g_a_phone_that_never_signed_in() {
     in_all_weathers(|setup| {
@@ -360,6 +379,33 @@ fn a2g_a_phone_that_never_signed_in() {
 fn a2g_emergency_calls_fail_at_once() {
     for number in ["000", "112", "+61000"] {
         refused(TakesCalls::WhenTold, number, 503, NOW);
+    }
+}
+
+/// However a phone calls for help, it is not refused for that, and the call is written down.
+#[test]
+fn a2g_emergency_calls_of_odd_phones() {
+    for uri in [
+        "sip:000@192.168.1.2",
+        "sip:000%23@192.168.1.2",
+        "urn:service:sos",
+    ] {
+        in_all_weathers(|setup| {
+            let mut office = open_with(setup, |office| {
+                let habits = &mut office.phones[0].habits;
+                (habits.dials_oddly, habits.sends_from) = (true, Some(ANOTHER_PORT));
+            });
+            let limit = office.patience();
+            office.do_with(0, |phone, now| phone.dial_address(now, uri.into()));
+            office.wait("the call to end", limit, |o| has_ended(o, 0));
+            let is_good = is(&office, 0, State::Ended(End::Refused(503)));
+            let stores = office.journal.iter().map(|(store, _)| store);
+            let written = stores.filter(|store| **store == Store::Emergency).count();
+            // A storm can take the reply, and every copy of the call.
+            assert!(written == 1 || (written == 0 && !is_good), "{written}");
+            close(office);
+            is_good
+        });
     }
 }
 
@@ -501,6 +547,10 @@ fn habits_of_phones() {
         },
         Habits {
             contact: ";transport=UDP;ob;line=a%20b".into(),
+            ..plain.clone()
+        },
+        Habits {
+            sends_from: Some(ANOTHER_PORT),
             ..plain
         },
     ];
@@ -695,14 +745,16 @@ fn both_hang_up_at_once() {
     });
 }
 
-/// The phones write addresses that nobody outside their own network knows, as behind Docker.
+/// The phones write addresses that nobody outside their own network knows, as behind Docker. Every
+/// second one does not ask for replies at the port that it sends from.
 #[test]
 fn phones_behind_a_router() {
     in_all_weathers(|setup| {
         let weather = setup.weather;
         let mut office = open_with(setup, |office| {
             for (last, phone) in (7..).zip(&mut office.phones) {
-                phone.believes(([10, 11, 12, last], 5060).into());
+                phone.habits.sends_from = (last % 2 == 0).then(|| phone.address.port());
+                phone.believes(([10, 11, 12, last], ANOTHER_PORT).into());
             }
         });
         let is_good = connect(&mut office, 0, "102", 1);

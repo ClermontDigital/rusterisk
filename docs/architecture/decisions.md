@@ -66,6 +66,8 @@ Why Rusterisk is built the way it is, what each choice costs, and when to think 
 
 **Decided:** RTP, G.711 and G.722 are our own. For the app we use `str0m` for ICE and encryption, behind an interface of our own, and Opus.
 
+**Replaced in part by number 18:** no Opus, no conversion of sound beyond the two kinds of G.711, whether the app gets `str0m` is open again, and for desk phones we write the packet format of SRTP ourselves.
+
 **Why:** Passing on RTP is little code, and has to be exactly right about where sound goes. Encryption is a lot of code, and nobody should write that alone.
 
 **Cost:** `str0m` is young and changes often. We pin its version, put a check of our own in front of it, and look at its state before each release.
@@ -155,3 +157,27 @@ Why Rusterisk is built the way it is, what each choice costs, and when to think 
 **Cost:** While the other system is down, no page can connect again. Desk phones and apps do not notice.
 
 **Think again if:** browsers let a page hold a key that it can use and not read, also for a WebSocket.
+
+## 17. A front of our own, and no web server in between
+
+**Decided:** One small program of our own in Rust ends TLS for web pages and for desk phones that connect over the internet, and passes the bytes on. It does not read SIP, and of HTTP only one thing, once apps can connect: whether the first request of a connection is for the engine. The server reads HTTP itself, and the engine reads SIP itself.
+
+**Why:** With a web server in between, two programs read each request, and where they read it differently, an attacker gets through. A program that only copies bytes is small enough to read in an afternoon, and it runs twice, so that a crowd on the web pages never touches a desk phone. It also takes the place of the last program that was not ours. The encryption in it is by others (`rustls` with AWS-LC, which is C), as in the server.
+
+**Cost:** What a web server does without being asked, we have to write and test in the server: limits for slow clients, for the size of a request and for each address. Certificates need a small program of their own.
+
+**Think again if:** the server has to serve many sites or large files, which is what web servers are good at.
+
+The contract still describes the earlier choice, and is changed with the next change of the types.
+
+## 18. Sound is passed on
+
+**Decided:** The engine does not convert sound between codecs, with one exception: between the two kinds of G.711, A-law and µ-law, it exchanges each byte by a table. Both sides of a call agree on one that both have, which for every phone, browser and provider is G.711, and G.722 is passed on where both sides speak it. There is no Opus. This replaces that part of number 7. Sound between us and a desk phone over the internet is encrypted with SRTP. Only an emergency call is also taken without it. We write the packet format of SRTP ourselves around ciphers that others wrote, and tests compare it with a second implementation. A handshake for keys is never our own code.
+
+**Why:** Converting is the most processor time that a call can cost, and the libraries for it are C. Without it the engine stays small, a call costs almost nothing, and no library in the engine is C.
+
+**Cost:** A call on a bad mobile network sounds worse with G.711 than it would with Opus. Whether the app and calls in the browser use `str0m` is open again, because it brings a library in C today. That is decided before they are built.
+
+**Think again if:** people on mobile networks complain about the sound. The first answers need no converter: send the previous packet along with each one, or pass Opus on between two apps that both speak it.
+
+The contract still describes the earlier choice, and is changed with the next change of the types.
