@@ -61,7 +61,7 @@ pub enum SignalEvent {
         sdp: Option<Sdp>,
     },
     /// The first reply of any kind to our call, also one that only says that it has arrived. It
-    /// comes once, and before what that reply means. `crates/sip` does not give it yet.
+    /// comes once, and before what that reply means.
     Trying {
         leg: LegId,
     },
@@ -174,8 +174,8 @@ pub enum SignalOrder {
         id: OfferId,
         why: Rejection,
     },
-    /// Whether this phone is still there. Gives `Asked`. `crates/sip` cannot ask yet, and says so in
-    /// the log.
+    /// Whether this phone is still there. Gives `Asked`. Nothing comes back if the call is not
+    /// connected, or ends before that.
     Ask {
         leg: LegId,
     },
@@ -229,7 +229,9 @@ pub enum Rejection {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContactState {
+    /// It has been heard again after `Failed`, at the same place.
     Alive,
+    /// It has replied before, and did not reply to the last question before the next one.
     Failed,
     Closed,
 }

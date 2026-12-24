@@ -19,9 +19,12 @@ use tracing::info;
 use types::{DeviceId, DeviceKind, REALM, Random, SipDigest, limits};
 
 use crate::{
-    complaints::Complaints,
+    complaints::{Complaints, clean},
     message::{Echo, Name, Request, Uri, split},
 };
+
+/// How long the ID of a device is. It is the username of a phone.
+const USERNAME: usize = 17;
 
 /// The number of a site that breaks while it is put to use.
 #[cfg(test)]
@@ -39,7 +42,11 @@ pub struct Auth {
     /// Stands in for a device that does not exist or has no password, so that all take the same way.
     nobody: String,
     brake: Brake,
-    wrong_passwords: Complaints,
+    /// For names and passwords together. Whether a line is written now, which takes time, must not
+    /// depend on whether there is such a name.
+    wrong_names: Complaints,
+    unusable: Complaints,
+    for_others: Complaints,
 }
 
 #[derive(Debug)]
@@ -91,7 +98,9 @@ impl Auth {
             removed: BTreeMap::new(),
             nobody: hex(&nobody),
             brake: Brake::default(),
-            wrong_passwords: Complaints::default(),
+            wrong_names: Complaints::default(),
+            unusable: Complaints::default(),
+            for_others: Complaints::default(),
         };
         auth.set_site(site);
         auth
@@ -153,6 +162,9 @@ impl Auth {
     }
 
     /// The device that signed this request. Nothing holds up an emergency call.
+    ///
+    /// A phone shows only that it cannot sign in, and what it hears back must not say more than
+    /// that. So the log says why.
     pub fn check(
         &mut self,
         now: Duration,
@@ -161,41 +173,72 @@ impl Auth {
         is_emergency: bool,
     ) -> Result<DeviceId, NotSignedIn> {
         use NotSignedIn::{Stale, TooOften, Unproven};
-        let all = request.headers.all(Name::Authorization);
-        let signed = all.filter_map(Signed::read).next().ok_or(Unproven)?;
+        let signed = match signature(request) {
+            Ok(signed) => signed.ok_or(Unproven)?,
+            Err(why) => {
+                if let Some(unsaid) = self.unusable.add(now) {
+                    info!(unsaid, %address, "a phone cannot sign in: its Authorization {why}");
+                }
+                return Err(Unproven);
+            }
+        };
         // This comes first. It proves that the sender is where the request says, so nothing is kept
         // of an address that somebody made up. And nobody finds out about a password past the brake
         // by answering a challenge that they made up.
         let serial = self.serial(now, address, &signed.nonce).ok_or(Stale)?;
-        let id = DeviceId::parse(&signed.user).map_err(|_| Unproven)?;
+        let Ok(id) = DeviceId::parse(&signed.user) else {
+            self.wrong_name(now, address, &signed.user);
+            return Err(Unproven);
+        };
         let pair = (id, address.to_canonical());
         if !is_emergency && self.brake.holds(now, &pair) {
             return Err(TooOften);
         }
-        let device = self.devices.get_mut(&pair.0);
-        // One without a password is treated like one that does not exist.
-        let device = device.filter(|device| device.digest.is_some());
-        let exists = device.is_some();
-        let digest = device.as_ref().and_then(|device| device.digest.as_ref());
-        let digest = digest.map_or(&*self.nobody, SipDigest::expose);
-        let expected = signed.expected(digest, request.method.as_str());
-        let is_right = bool::from(expected.as_bytes().ct_eq(signed.response.as_bytes()));
-        let Some(device) = device.filter(|_| is_right) else {
-            if exists && let Some(unsaid) = self.wrong_passwords.add(now) {
-                info!(unsaid, device = %pair.0, %address, "a phone has a wrong password");
-            }
+        if !self.is_signed_by(&pair.0, &signed, request) {
+            self.wrong_name(now, address, &signed.user);
             self.brake.failed(now, pair);
             return Err(Unproven);
-        };
+        }
         // Or someone could take the signature of one call for a call to another number.
         if !signed.is_for(request) {
+            if let Some(unsaid) = self.for_others.add(now) {
+                let (device, method) = (&pair.0, request.method.as_str());
+                info!(
+                    unsaid, %address, %device, method,
+                    "a phone cannot sign in: the uri that it signed is not the one of its request"
+                );
+            }
             return Err(Unproven);
         }
+        let device = self.devices.get_mut(&pair.0).ok_or(Unproven)?;
         if !device.used.take(serial, signed.count) {
             return Err(Stale);
         }
         self.brake.passed(&pair);
         Ok(pair.0)
+    }
+
+    /// Whether this device exists and its password was used. That takes as long for one that does
+    /// not exist. One without a password is treated in the same way.
+    fn is_signed_by(&self, id: &DeviceId, signed: &Signed, request: &Request) -> bool {
+        let device = self.devices.get(id);
+        let digest = device.and_then(|device| device.digest.as_ref());
+        let known = digest.map_or(&*self.nobody, SipDigest::expose);
+        let expected = signed.expected(known, request.method.as_str());
+        let is_right = bool::from(expected.as_bytes().ct_eq(signed.response.as_bytes()));
+        is_right && digest.is_some()
+    }
+
+    fn wrong_name(&mut self, now: Duration, address: IpAddr, user: &str) {
+        if let Some(unsaid) = self.wrong_names.add(now) {
+            let id = DeviceId::parse(user).ok();
+            let why = match id.is_some_and(|id| self.is_phone(&id)) {
+                true => "its password is wrong",
+                false => "no phone has this username",
+            };
+            let username = shown(user);
+            info!(unsaid, %address, %username, "a phone cannot sign in: {why}");
+        }
     }
 
     /// Whether this device may begin something now, or has to wait because it has begun too much.
@@ -221,7 +264,8 @@ impl Auth {
         format!("{made_at:x}.{serial:x}.{}", hex(&proof))
     }
 
-    /// `None` if it is not one of ours, too old, or was given to someone else.
+    /// The number of a challenge. `None` if we have not made it for this address, or if it is too
+    /// old.
     fn serial(&self, now: Duration, address: IpAddr, nonce: &str) -> Option<u64> {
         let mut parts = nonce.split('.');
         let made_at = u32::from_str_radix(parts.next()?, 16).ok()?;
@@ -256,6 +300,16 @@ impl Auth {
         }
         beginning
     }
+}
+
+/// What the log may say of a username. Some people put the password into the wrong field, so
+/// whatever does not look like the ID of a device is cut short.
+fn shown(user: &str) -> String {
+    if DeviceId::parse(user).is_ok() {
+        return user.to_owned();
+    }
+    let (start, length) = (clean(user, 4), user.chars().count());
+    format!("{start}... ({length} characters, an ID has {USERNAME})")
 }
 
 fn whole_seconds(now: Duration) -> u32 {
@@ -380,14 +434,28 @@ struct Signed {
     count: u32,
 }
 
-impl Signed {
-    /// `None` if it is not for us, or not what we asked for.
-    fn read(value: &str) -> Option<Self> {
-        let (scheme, rest) = value.split_once([' ', '\t'])?;
-        if !scheme.eq_ignore_ascii_case("Digest") {
-            return None;
+/// `None` if the request has no signature. The error says what is wrong with the first one.
+fn signature(request: &Request) -> Result<Option<Signed>, &'static str> {
+    let mut wrong = Ok(None);
+    for value in request.headers.all(Name::Authorization) {
+        match Signed::read(value) {
+            Ok(signed) => return Ok(Some(signed)),
+            Err(why) => wrong = wrong.and(Err(why)),
         }
-        let parts = split(rest, ',')?;
+    }
+    wrong
+}
+
+impl Signed {
+    /// The error says why it is not for us, or not what we asked for.
+    fn read(value: &str) -> Result<Self, &'static str> {
+        const UNREADABLE: &str = "cannot be read";
+        const INCOMPLETE: &str = "does not have all parts";
+        let (scheme, rest) = value.split_once([' ', '\t']).ok_or(UNREADABLE)?;
+        if !scheme.eq_ignore_ascii_case("Digest") {
+            return Err("is not of the kind Digest");
+        }
+        let parts = split(rest, ',').ok_or(UNREADABLE)?;
         let params: Option<Vec<(&str, String)>> = parts
             .iter()
             .map(|part| {
@@ -395,27 +463,34 @@ impl Signed {
                 Some((name.trim_end(), unquoted(value.trim_start())?))
             })
             .collect();
-        let params = params?;
+        let params = params.ok_or(UNREADABLE)?;
         let get = |name: &str| {
             let mut params = params.iter();
             let found = params.find(|(known, _)| known.eq_ignore_ascii_case(name));
             found.map(|(_, value)| value.clone())
         };
-        let is_md5 = get("algorithm").is_none_or(|name| name.eq_ignore_ascii_case("MD5"));
-        let count_text = get("nc")?;
+        if get("realm").is_none_or(|realm| realm != REALM) {
+            return Err("is for another realm");
+        }
+        if get("algorithm").is_some_and(|name| !name.eq_ignore_ascii_case("MD5")) {
+            return Err("has another algorithm than MD5");
+        }
+        let qop = get("qop").filter(|qop| qop.eq_ignore_ascii_case("auth"));
+        let qop = qop.ok_or("has no qop=auth")?;
+        let need = |name| get(name).ok_or(INCOMPLETE);
+        let count_text = need("nc")?;
         let is_count = count_text.len() == 8 && count_text.bytes().all(|b| b.is_ascii_hexdigit());
-        let signed = Self {
-            user: get("username")?,
-            nonce: get("nonce")?,
-            uri: get("uri")?,
-            response: get("response")?.to_ascii_lowercase(),
-            cnonce: get("cnonce")?,
-            qop: get("qop")?,
-            count: u32::from_str_radix(&count_text, 16).ok()?,
+        let count = u32::from_str_radix(&count_text, 16).ok();
+        Ok(Self {
+            user: need("username")?,
+            nonce: need("nonce")?,
+            uri: need("uri")?,
+            response: need("response")?.to_ascii_lowercase(),
+            cnonce: need("cnonce")?,
+            qop,
+            count: count.filter(|_| is_count).ok_or(UNREADABLE)?,
             count_text,
-        };
-        let is_ours = get("realm")? == REALM && is_md5 && signed.qop.eq_ignore_ascii_case("auth");
-        (is_ours && is_count).then_some(signed)
+        })
     }
 
     fn expected(&self, digest: &str, method: &str) -> String {

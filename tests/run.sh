@@ -97,7 +97,7 @@ suite prepare </dev/null
 # they show that it finds its own.
 docker run --detach --name "$run-engine" --network "$run" --network-alias engine \
   --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --memory-swap 512m \
-  --pids-limit 64 --restart on-failure \
+  --pids-limit 64 --ulimit core=0 --restart on-failure \
   --volume "$run-run:/run/engine" \
   --volume "$run-work:/work:ro" ${site_file:+--env RUSTERISK_SITE_FILE="$site_file"} \
   --env RUSTERISK_TEST_RING_SECONDS="$ring_seconds" \
@@ -113,9 +113,8 @@ if ! is_ready; then
   exit 1
 fi
 
-# How large the program is, when its container started, and when it was ready. It is all that the
-# image has in it.
-program="$(docker cp "$run-engine:/rusterisk-engine" - | wc -c | tr -d ' ')"
+# How large everything in the image is, when the container started, and when it was ready.
+program="$(docker export "$run-engine" | wc -c | tr -d ' ')"
 program="$program $(docker inspect --format '{{.State.StartedAt}}' "$run-engine")"
 program="$program $(awk '/ready for calls/ { print $1; exit }' \
   <<<"$(docker logs --timestamps "$run-engine" 2>&1)")"

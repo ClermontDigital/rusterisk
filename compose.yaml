@@ -42,6 +42,9 @@ services:
     mem_limit: 512m
     memswap_limit: 512m
     pids_limit: 64
+    # A core dump would hold passwords, keys and the sound of calls.
+    ulimits:
+      core: 0
     logging:
       driver: json-file
       # Not with "mode: non-blocking", in which Docker drops lines without a word. The engine never

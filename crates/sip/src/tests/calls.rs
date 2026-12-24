@@ -1,7 +1,7 @@
 use types::{Dialled, FullNumber, Refusal, ToSend, TrunkId};
 
 use super::*;
-use crate::leg::{Context, Leg, NewCall};
+use crate::leg::{Context, Leg, NewCall, Party};
 
 #[test]
 fn a_whole_call() {
@@ -15,7 +15,7 @@ fn a_whole_call() {
     assert!(!trying.header("To").contains("tag="));
     let SignalEvent::Called {
         leg: a,
-        record: _,
+        record: name,
         from,
         address,
         dialled,
@@ -32,12 +32,17 @@ fn a_whole_call() {
     assert_eq!((a.maker, a.lane), (Maker::Signalling, Lane::Ordinary));
     assert_eq!(offer, Some(sdp(OFFER)));
 
+    assert_eq!(trying.header("X-Rusterisk-Call"), name.to_string());
+
     // Ben's phone rings.
     let b = leg(1);
     call(&mut world, b, contact);
     let invite = world.got_one(BEN_AT, "INVITE");
     assert_eq!(invite.body(), OFFER);
+    assert_eq!(invite.header("X-Rusterisk-Call"), record().to_string());
+    assert_eq!(world.tried, []);
     world.send(BEN_AT, &invite.reply("100 Trying", "", ""));
+    assert_eq!(world.tried, [b]);
     world.no_event();
     world.send(BEN_AT, &invite.reply("180 Ringing", "ben", ""));
     assert_eq!(
@@ -78,10 +83,12 @@ fn a_whole_call() {
     world.send(ANNA_AT, &caller.within("ACK", &ok, ""));
     assert_eq!(world.event(), SignalEvent::Confirmed { leg: a });
 
-    // They talk for an hour, and nothing is sent.
-    world.wait(3000.0);
+    // They talk for more than an hour, and nothing is sent. That Ben's phone does not renew its
+    // sign-in changes nothing for them.
+    world.wait(3700.0);
     world.nothing_went_out();
-    world.no_event();
+    let device = DeviceId::parse(BEN).unwrap();
+    assert_eq!(world.event(), SignalEvent::Unregistered { device });
 
     // Anna hangs up, and then Ben's phone is told.
     world.send(ANNA_AT, &caller.within("BYE", &ok, ""));
@@ -461,6 +468,39 @@ fn a_phone_that_says_nothing() {
 }
 
 #[test]
+fn the_first_reply_is_told_whatever_it_says() {
+    for status in [
+        "100 Trying",
+        "180 Ringing",
+        "200 OK",
+        "401 Who are you",
+        "503 Full",
+    ] {
+        let mut world = World::new();
+        let (leg, invite) = ring_ben(&mut world, 1);
+        assert_eq!(world.tried, []);
+        world.send(BEN_AT, &invite.reply(status, "ben", ANSWER));
+        assert_eq!(world.tried, [leg], "{status}");
+    }
+    // Nobody wants to know any more.
+    let mut world = World::new();
+    let (leg, invite) = ring_ben(&mut world, 1);
+    world.end(leg, Cause::NoAnswer);
+    world.send(BEN_AT, &invite.reply("180 Ringing", "ben", ""));
+    world.got_one(BEN_AT, "CANCEL");
+    assert_eq!(world.tried, []);
+    // Nothing has come back.
+    let mut world = World::new();
+    ring_ben(&mut world, 1);
+    world.wait(33.0);
+    assert!(matches!(
+        world.events.pop_front(),
+        Some(SignalEvent::Refused { code: 0, .. })
+    ));
+    assert_eq!(world.tried, []);
+}
+
+#[test]
 fn what_a_called_phone_is_sent() {
     let mut world = World::new();
     let contact = Phone::ben().register(&mut world);
@@ -501,15 +541,20 @@ fn what_a_called_phone_is_sent() {
 }
 
 #[test]
-fn only_a_phone_is_told_how_long_to_ring() {
+fn a_trunk_is_told_less_than_a_phone() {
     let phone = types::Caller::Device(DeviceId::parse(BEN).unwrap());
     let trunk = types::Caller::Trunk(TrunkId(1));
-    for (peer, expected) in [(phone, vec!["45"]), (trunk, vec![])] {
-        let call = NewCall {
+    let name = record().to_string();
+    for (peer, rings, names) in [(phone, vec!["45"], vec![&*name]), (trunk, vec![], vec![])] {
+        let party = Party {
             id: leg(1),
+            record: record(),
             tag: "tag".into(),
             peer,
             path: path(BEN_AT),
+        };
+        let call = NewCall {
+            party,
             call_id: "call".into(),
             target: "sip:0400000000@192.168.1.12".into(),
             from: "<sip:101@192.168.1.2>".into(),
@@ -526,7 +571,9 @@ fn only_a_phone_is_told_how_long_to_ring() {
         };
         Leg::call(call, &mut context);
         let text = String::from_utf8(out.packets.remove(0).1).unwrap();
-        assert_eq!(Got { text }.all("Expires"), expected);
+        let got = Got { text };
+        assert_eq!(got.all("Expires"), rings);
+        assert_eq!(got.all("X-Rusterisk-Call"), names);
     }
 }
 
@@ -576,7 +623,6 @@ fn orders_for_later_stages_harm_no_call() {
     let numbers = vec![number];
     world.order(SignalOrder::LetThrough { numbers });
     let (leg, _) = talk_to_ben(&mut world, 1);
-    world.order(SignalOrder::Ask { leg });
     world.nothing_went_out();
     world.no_event();
     assert_eq!(world.sip.open(), [leg]);
