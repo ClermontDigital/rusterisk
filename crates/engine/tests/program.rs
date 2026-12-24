@@ -14,7 +14,6 @@ use std::{
 };
 
 use rustix::process::Signal;
-use types::FileSum;
 
 use crate::support::{
     HERE, LONG, Running, Site,
@@ -113,7 +112,12 @@ fn a_line_that_somebody_could_have_is_refused() {
         "invalid",
         "sip.notinvalid",
         "sip.invalid.example.com",
+        // Whoever reads only the beginning of these finds an address or another name.
         "203.0.113.10 sip.invalid",
+        "203.0.113.10\tsip.invalid",
+        "203.0.113.10;sip.invalid",
+        "203.0.113.10:5060.invalid",
+        "sip@sip.invalid",
         "203.0.113.10:5060",
         "203.0.113.010",
         " 203.0.113.10",
@@ -222,11 +226,12 @@ fn it_logs_no_secret_of_the_site() {
 }
 
 /// Two programs with the same version are two releases. Whoever hears which one this is can look up
-/// which repairs are missing.
+/// which repairs are missing. On other systems, the engine cannot read its own program.
 #[test]
+#[cfg(target_os = "linux")]
 fn only_this_machine_knows_which_program_it_is() {
     let program = std::fs::read(env!("CARGO_BIN_EXE_rusterisk-engine")).unwrap();
-    let sum = FileSum::of(&program).to_string();
+    let sum = types::FileSum::of(&program).to_string();
     let site = small_site();
     site.has_kept_whole(&std::fs::read(site.file()).unwrap());
     let mut command = site.command();
