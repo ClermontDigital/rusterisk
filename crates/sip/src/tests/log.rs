@@ -181,9 +181,34 @@ fn it_says_which_name_or_password_is_wrong() {
         let mut world = World::new();
         let request = signed(&mut world, &mut Phone::new(id, "wrong", BEN_AT));
         let lines = said(&mut world, BEN_AT, &request);
-        let username = format!("username={id}");
-        one_line(&lines, &[why, &username, "address=192.168.1.12"]);
+        one_line(&lines, &[why, "username=d000... ", "address=192.168.1.12"]);
     }
+}
+
+/// Every other test looks for whole names as well, in all lines that come up in it.
+#[test]
+fn a_line_has_only_the_beginning_of_the_name_of_a_phone() {
+    // Also while there is no list of phones.
+    let mut world = World::with(site(&[]));
+    let request = signed(&mut world, &mut Phone::new(BEN, "ben's", BEN_AT));
+    let lines = said(&mut world, BEN_AT, &request);
+    one_line(&lines, &["username=d000... "]);
+
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    let request = signed(&mut world, &mut ben);
+    let other = request.replacen(SERVER, "sip:192.168.1.3", 1);
+    let lines = said(&mut world, BEN_AT, &other);
+    one_line(&lines, &["the uri that it signed", "device=d000... "]);
+    let to = format!("<sip:{ANNA}@192.168.1.2>");
+    let request = ben.request("REGISTER", SERVER, &to, "");
+    let lines = said(&mut world, BEN_AT, &request);
+    one_line(&lines, &["could not register", "device=d000... "]);
+
+    let line = |text: &str| Line(text.into()).has_the_name_of_a_phone();
+    assert!(line(&format!("username={NOBODY}")));
+    assert!(line(&format!("a{BEN}0")));
+    assert!(!line("username=d000... (17 characters, an ID has 17)"));
 }
 
 /// People put the password into the field for the name.
@@ -254,7 +279,7 @@ fn phones_that_do_not_come_back_have_one_line_in_ten_seconds() {
     let lines = lines.lock().unwrap();
     let is_about = |line: &&String| line.contains("did not sign in again in time");
     let about: Vec<String> = lines.iter().filter(is_about).cloned().collect();
-    one_line(&about, &["unsaid=0 ", ANNA, "address=192.168.1.11:5060"]);
+    one_line(&about, &["unsaid=0 ", SHORT, "address=192.168.1.11:5060"]);
 }
 
 #[test]

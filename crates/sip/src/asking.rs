@@ -14,7 +14,7 @@ use types::{DeviceId, Random};
 
 use crate::{
     Out, Path,
-    complaints::Complaints,
+    complaints::{Complaints, short},
     dialog::{Dialog, branch, contact},
     host,
     message::{Method, Response},
@@ -257,7 +257,7 @@ impl Said {
     pub fn gone(&mut self, now: Duration, device: &DeviceId, path: Path) {
         self.silent_at = Some(path.sender());
         if let Some(unsaid) = self.outages.add(now) {
-            let address = path.remote().map(display);
+            let (device, address) = (short(device.as_str()), path.remote().map(display));
             info!(unsaid, %device, address, "a phone does not reply any more, and is not rung");
             self.is_gone = true;
         }
@@ -268,7 +268,7 @@ impl Said {
             self.silent_at = None;
         }
         if mem::take(&mut self.is_gone) {
-            let address = path.remote().map(display);
+            let (device, address) = (short(device.as_str()), path.remote().map(display));
             info!(%device, address, "a phone is there again");
         }
     }
@@ -279,7 +279,7 @@ impl Said {
 
     pub fn mute(&mut self, device: &DeviceId, path: Path) {
         if !mem::replace(&mut self.is_mute, true) {
-            let address = path.remote().map(display);
+            let (device, address) = (short(device.as_str()), path.remote().map(display));
             info!(
                 %device,
                 address, "a phone does not reply to OPTIONS, so it is rung while it is signed in"
