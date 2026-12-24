@@ -145,7 +145,10 @@ async fn a_code_works_as_long_as_the_session_that_made_it() {
     let mut alice = Person::first(&test, "alice").await;
     // The admin token has ended with the first account.
     let refused = test.pair_with(&by_token).await;
-    assert_eq!((refused.status, refused.error()), (403, "invalid_code".into()));
+    assert_eq!(
+        (refused.status, refused.error()),
+        (403, "invalid_code".into())
+    );
 
     let offer = async |browser: &mut Browser| {
         let path = "/api/v1/extensions/101/pairing";

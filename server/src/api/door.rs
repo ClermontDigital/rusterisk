@@ -276,7 +276,10 @@ mod tests {
             assert_eq!(status_for(own, &host, ask("/")), 403);
             assert_eq!(status_for(FRONT, &host, ask("/healthz")), 421);
             // It speaks HTTP as everybody has to.
-            assert_eq!(status_for(own, &host, Request::builder().uri("/healthz")), 400);
+            assert_eq!(
+                status_for(own, &host, Request::builder().uri("/healthz")),
+                400
+            );
         }
     }
 

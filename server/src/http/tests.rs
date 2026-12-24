@@ -140,7 +140,14 @@ async fn the_kernel_keeps_little_for_a_slow_client() {
     assert_eq!(peer, Peer::Front);
     let size = socket_send_buffer_size(&stream).unwrap();
     let most = 64 * 1024;
-    assert_eq!(size, if cfg!(target_os = "linux") { most } else { most / 2 });
+    assert_eq!(
+        size,
+        if cfg!(target_os = "linux") {
+            most
+        } else {
+            most / 2
+        }
+    );
     // And that is really all.
     let mut taken = 0;
     stream.writable().await.unwrap();
