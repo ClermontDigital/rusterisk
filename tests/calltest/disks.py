@@ -6,13 +6,14 @@ copies, and either side is killed at any moment.
 import random
 import sqlite3
 import time
+from contextlib import suppress
 
 from .audio import TONE_A, TONE_B
 from .both import AGAIN, calls_work, is_pending, let_in_again, refuses
 from .host import host, kill, start, stop
 from .journal import DATABASE, Callers, Ledger, entries
 from .office import Changes, Office, is_well
-from .results import check, run, wait_until
+from .results import Failed, check, run, wait_until
 from .served import Talkers
 from .site import sip_answers
 
@@ -35,23 +36,38 @@ def everything():
         office.add(number)
     # Whoever kills the engine three times in a minute makes it forget its phones. So this is first,
     # and all others leave it a minute in between.
-    run("d1", engine_is_killed, office, ledger)
+    attempt("d1", engine_is_killed, office, ledger)
     in_use_since = time.monotonic()
     with office.phone("101", TONE_A) as first, office.phone("102", TONE_B) as second:
         for phone in (first, second):
             phone.wait_registered()
-        run("d2", held_database, office, ledger, Talkers(first, second))
-        run("d3", site_set_aside, office, ledger, in_use_since)
-    run("d4", server_is_killed, office, ledger)
-    run("d5", full_disk, office, ledger)
-    run("d6", older_disk, office, ledger)
-    run("d7", slow_disk, office)
-    run("d8", closed_disk, office, ledger)
-    run("d9", two_names, office, ledger)
-    run("d10", damaged_files, office, ledger)
-    run("d11", killed_with_a_saved_site, office)
-    run("d12", killed_with_its_first_site, office)
-    run("d13", fails_with_its_first_site, office)
+        attempt("d2", held_database, office, ledger, Talkers(first, second))
+        attempt("d3", site_set_aside, office, ledger, in_use_since)
+    attempt("d4", server_is_killed, office, ledger)
+    attempt("d5", full_disk, office, ledger)
+    attempt("d6", older_disk, office, ledger)
+    attempt("d7", slow_disk, office)
+    attempt("d8", closed_disk, office, ledger)
+    attempt("d9", two_names, office, ledger)
+    attempt("d10", damaged_files, office, ledger)
+    attempt("d11", killed_with_a_saved_site, office)
+    attempt("d12", killed_with_its_first_site, office)
+    attempt("d13", fails_with_its_first_site, office)
+
+
+def attempt(test, function, office, *others):
+    """The next one must not fail because this one has. It can have stopped a program, or killed the
+    engine so often that it leaves out its site for a minute.
+    """
+    if run(test, function, office, *others):
+        return
+    for name in ("server", "engine"):
+        stop(name)
+    host("disk", "damage", "starts.json")  # how often the engine has failed
+    for name in ("engine", "server"):
+        start(name)
+    with suppress(Failed):
+        office.agree(AGAIN)
 
 
 def answers_again():
