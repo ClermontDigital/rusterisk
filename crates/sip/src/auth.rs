@@ -509,9 +509,14 @@ impl Signed {
         ))
     }
 
-    /// Whether the address that was signed is the one of the request.
+    /// Whether the address that was signed is the one of the request. All addresses of emergency
+    /// services are the same one, in whatever form a phone writes them.
     fn is_for(&self, request: &Request) -> bool {
-        Uri::read(&self.uri).is_some_and(|uri| uri.is_same_place(&request.uri))
+        let is_for = |uri: Uri| {
+            let are_for_help = uri.is_for_help() && request.uri.is_for_help();
+            are_for_help || uri.is_same_place(&request.uri)
+        };
+        Uri::read(&self.uri).is_some_and(is_for)
     }
 }
 
