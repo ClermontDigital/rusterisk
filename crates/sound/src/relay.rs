@@ -233,7 +233,7 @@ impl Sound {
     fn open(&mut self, now: Now, id: LegId, signed_in_from: IpAddr, out: &mut Out) {
         let most = match id.lane {
             Lane::Emergency => EMERGENCY_LEGS,
-            Lane::Ordinary => LEGS,
+            Lane::Ordinary => self.ports.ordinary,
         };
         if self.ports.legs().any(|leg| leg == id) {
             return self.refuse(id, "it is open already", out);
@@ -446,8 +446,8 @@ struct Ports {
     free: VecDeque<u16>,
     /// With the time when the leg was opened.
     used: HashMap<u16, (LegId, Duration)>,
-    /// So many legs of emergency calls have a port, whatever ordinary calls need.
-    kept: usize,
+    /// So many legs of ordinary calls can have one. The others are for emergency calls.
+    ordinary: usize,
 }
 
 impl Ports {
@@ -458,21 +458,19 @@ impl Ports {
             .filter(|port| *port != 0 && port % 2 == 0);
         // Each of them once.
         let ports: BTreeSet<u16> = even.collect();
-        // Only tests have so few that nothing would be left for ordinary calls.
-        let is_enough = ports.len() > EMERGENCY_LEGS;
+        let ordinary = match ports.len().saturating_sub(EMERGENCY_LEGS) {
+            // Only tests have so few. There, all calls share them.
+            0 => ports.len(),
+            others => others.min(LEGS),
+        };
         Self {
             free: ports.into_iter().collect(),
             used: HashMap::new(),
-            kept: if is_enough { EMERGENCY_LEGS } else { 0 },
+            ordinary,
         }
     }
 
     fn take(&mut self, leg: LegId, now: Duration) -> Option<u16> {
-        let emergency = self.legs().filter(|leg| leg.lane == Lane::Emergency);
-        let kept = self.kept.saturating_sub(emergency.count());
-        if leg.lane == Lane::Ordinary && self.free.len() <= kept {
-            return None;
-        }
         let port = self.free.pop_front()?;
         self.used.insert(port, (leg, now));
         Some(port)
