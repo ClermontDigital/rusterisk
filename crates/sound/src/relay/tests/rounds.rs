@@ -362,6 +362,36 @@ fn a_phone_is_asked_only_if_something_changes_for_it() {
     }
 }
 
+/// It goes by its own answer, whatever we think of that. So the next offer is made in any case.
+#[test]
+fn a_phone_that_gave_a_useless_answer_is_asked_again() {
+    for useless in ["hello".to_owned(), sdp(B_IP, 6000, "18")] {
+        let mut bench = Bench::new([10000, 10002]);
+        bench.call("8 0", "8 0");
+        assert_eq!(bench.order(make(B, our(1), Some(A))), no_news(B, our(1)));
+        bench.ours(B, our(2), None);
+        let events = bench.order(take_answer(B, our(2), &useless));
+        assert!(matches!(events[..], [SoundEvent::Unusable { .. }]));
+        // Until it has agreed to one.
+        for n in 3..6 {
+            bench.ours(B, our(n), Some(A));
+            let id = our(n);
+            assert_eq!(bench.order(SoundOrder::Withdraw { leg: B, id }), []);
+        }
+        // An offer of its own that it takes back is not enough.
+        let good = sdp(B_IP, 6000, "8 0");
+        assert_eq!(bench.order(take_offer(B, their(1), &good)), []);
+        bench.ours(B, their(1), Some(A));
+        assert_eq!(bench.order(make(B, our(6), Some(A))), no_news(B, our(6)));
+        let id = their(1);
+        assert_eq!(bench.order(SoundOrder::Withdraw { leg: B, id }), []);
+        bench.ours(B, our(7), Some(A));
+        assert_eq!(bench.order(take_answer(B, our(7), &good)), []);
+        assert_eq!(bench.order(make(B, our(8), Some(A))), no_news(B, our(8)));
+        bench.hear_each_other(5004, 6000);
+    }
+}
+
 /// Then both send and understand the same, whoever began.
 #[test]
 fn two_phones_agree_on_the_same_in_the_end() {
@@ -517,7 +547,8 @@ enum Turn {
     Bad,
     /// We offer something, or answer the phone.
     Ours,
-    /// We would offer what the phone knows already, or we answer it.
+    /// We would offer what the phone knows already, unless it has given a useless answer, or we
+    /// answer it.
     NoNews,
     /// The same, but the phone has asked for our offer.
     Late,
@@ -533,6 +564,8 @@ struct Model {
     /// With the next one, if the phone has made the offer.
     open: Option<(OfferId, Option<u16>)>,
     rounds: u32,
+    /// Its last answer was of no use.
+    is_astray: bool,
 }
 
 impl Model {
@@ -572,7 +605,7 @@ impl Model {
                 assert_eq!(events, []);
                 self.open = None;
             }
-            SoundOrder::MakeOffer { .. } if matches!(turn, Turn::NoNews) => {
+            SoundOrder::MakeOffer { .. } if matches!(turn, Turn::NoNews) && !self.is_astray => {
                 assert_eq!(events, no_news(leg, id));
             }
             SoundOrder::MakeOffer { .. } => {
@@ -582,10 +615,11 @@ impl Model {
             SoundOrder::MakeAnswer { .. } => {
                 assert!(matches!(events[..], [SoundEvent::Ours { .. }]));
                 self.agreed = self.open.take().unwrap().1.unwrap();
+                self.is_astray = false;
             }
             _ if named.is_none() => {
                 assert_eq!(events, unusable(self.leg, id, Unusable::NoCommonCodec));
-                self.open = None;
+                self.is_astray |= self.open.take().is_some();
             }
             SoundOrder::TakeOffer { .. } => {
                 assert_eq!(events, []);
@@ -595,6 +629,7 @@ impl Model {
                 assert_eq!(events, []);
                 self.agreed = named.unwrap();
                 self.open = None;
+                self.is_astray = false;
             }
         }
     }
@@ -614,7 +649,9 @@ proptest! {
     ]), 1..60)) {
         let mut bench = Bench::new([10000, 10002]);
         bench.call("8", "8");
-        let model = |leg, address, agreed| Model { leg, address, agreed, open: None, rounds: 0 };
+        let model = |leg, address, agreed| {
+            Model { leg, address, agreed, open: None, rounds: 0, is_astray: false }
+        };
         let (mut a, mut b) = (model(A, A_IP, 5004), model(B, B_IP, 6000));
         for (is_a, turn) in turns {
             if is_a {

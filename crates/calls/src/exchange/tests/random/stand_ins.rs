@@ -366,6 +366,8 @@ struct Heard {
     offer_by: Side,
     ours: Option<Sdp>,
     theirs: Option<Sdp>,
+    /// The phone goes by a later answer that was of no use.
+    is_left: bool,
 }
 
 impl Heard {
@@ -398,6 +400,7 @@ impl SoundLeg {
             offer_by,
             ours: None,
             theirs: None,
+            is_left: false,
         })
     }
 
@@ -443,7 +446,8 @@ impl SoundLeg {
     /// Whether the phone need not hear what the other one has said.
     fn suits(&self, other: &Self) -> bool {
         let is_in = |one: &str, other: &str| one.chars().all(|it| other.contains(it));
-        let (Some(_), Some(takes)) = (self.agreed_last(), self.takes()) else {
+        let agreed = self.agreed_last().filter(|round| !round.is_left);
+        let (Some(_), Some(takes)) = (agreed, self.takes()) else {
             return false;
         };
         let is_waiting = other.round.as_ref().is_some_and(|it| it.ours.is_none());
@@ -620,6 +624,9 @@ impl Sound {
                 let ours = round.ours.as_ref().expect("we have offered nothing");
                 assert!(round.theirs.is_none(), "it has answered {id:?} before");
                 if is_useless(&sdp) || both(codecs(&sdp), codecs(ours)).is_empty() {
+                    if let Some(before) = &mut it.before {
+                        before.is_left = true;
+                    }
                     return Err(Some(Unusable::Malformed));
                 }
                 round.theirs = Some(sdp);
