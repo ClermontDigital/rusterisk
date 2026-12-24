@@ -55,7 +55,9 @@ fn site() -> Site {
     Site {
         revision: 1,
         offices: vec![office(1, "192.168.0.0/16")],
-        extensions: phones.map(|(number, count)| extension(number, count)).into(),
+        extensions: phones
+            .map(|(number, count)| extension(number, count))
+            .into(),
         ..Site::empty(DatabaseId::generate(&mut Repeatable::new(1)))
     }
 }

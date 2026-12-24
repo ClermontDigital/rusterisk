@@ -1,3 +1,5 @@
+use std::slice;
+
 use super::*;
 use crate::{
     check,
@@ -217,7 +219,7 @@ fn a_phone_whose_office_nobody_knows() {
     site.offices.push(second);
     assert_eq!(check(&site), Ok(()));
     // An app is carried around, so nobody expects to know it.
-    assert_eq!(unsaid(&site, elsewhere), [desk.clone()]);
+    assert_eq!(unsaid(&site, elsewhere), slice::from_ref(&desk));
     assert_eq!(unsaid(&site, inside), nobody);
     assert_eq!(unsaid(&site, "10.2.0.9"), nobody);
     site.extensions[0].devices[0].office = Some(OfficeId(2));
