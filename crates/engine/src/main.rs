@@ -9,6 +9,7 @@ mod exchange;
 mod link;
 mod memory;
 mod network;
+mod panics;
 mod queue;
 mod settings;
 mod sound;
@@ -100,6 +101,7 @@ enum EngineError {
 }
 
 fn run() -> Result<(), EngineError> {
+    panics::limit();
     let settings = Settings::from_env()?;
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer().with_ansi(false))
