@@ -1,9 +1,9 @@
 //! What the journal is told about a call.
 
-use std::time::Duration;
+use std::{net::IpAddr, time::Duration};
 
 use link::{Entry, Party};
-use types::{Caller, Cause, Dialled, ExtensionId, RecordId};
+use types::{Caller, Cause, Dialled, ExtensionId, OfficeId, RecordId};
 
 /// Apart from the call, so that it can still be written down when the call has broken.
 #[derive(Debug)]
@@ -60,6 +60,34 @@ impl Record {
             rang: seconds(self.began, rang_until),
             talked: seconds(rang_until, now),
             why,
+        }
+    }
+}
+
+/// Somebody has called for help.
+#[derive(Debug)]
+pub struct Attempt {
+    pub record: RecordId,
+    pub by: Caller,
+    pub address: IpAddr,
+    pub dialled: Dialled,
+    /// How many calls this stands for, with the one that it describes.
+    pub count: u32,
+}
+
+impl Attempt {
+    /// No line has taken it.
+    pub fn entry(self, office: Option<OfficeId>) -> Entry {
+        Entry::Emergency {
+            record: self.record,
+            by: self.by,
+            address: self.address,
+            dialled: self.dialled,
+            office,
+            tried: None,
+            connected: false,
+            more: self.count.saturating_sub(1),
+            more_tried: 0,
         }
     }
 }

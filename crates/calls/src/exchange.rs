@@ -15,7 +15,7 @@ use crate::{
     call::{Arrival, Call, Outcome, cause_of},
     leg::{Leg, Office, Place},
     plan::{EmergencyPlan, OrdinaryPlan, emergency, office, owner, plan},
-    record::Record,
+    record::{Attempt, Record},
     round::Party,
 };
 
@@ -310,6 +310,25 @@ impl Exchange {
                     call.rejected(leg, id, why, office)
                 });
             }
+            // Nobody waits for an answer to this, and it takes nothing from anybody who calls.
+            SignalEvent::InVain {
+                record,
+                from,
+                address,
+                dialled,
+                count,
+            } => {
+                if emergency(&from, &dialled).is_some() {
+                    let attempt = Attempt {
+                        record,
+                        by: from,
+                        address,
+                        dialled,
+                        count,
+                    };
+                    self.write_down(attempt, out);
+                }
+            }
             // For later stages. Until then a phone hears that it cannot have this, and its call
             // goes on.
             SignalEvent::Transfer { leg, .. } if self.legs.contains_key(&leg) => {
@@ -320,8 +339,7 @@ impl Exchange {
             | SignalEvent::Confirmed { .. }
             | SignalEvent::Asked { .. }
             | SignalEvent::Trunk { .. }
-            | SignalEvent::Transfer { .. }
-            | SignalEvent::InVain { .. } => {}
+            | SignalEvent::Transfer { .. } => {}
         }
     }
 
@@ -424,26 +442,28 @@ impl Exchange {
             leg: arrival.leg,
             why: Cause::NoTrunk,
         }));
+        let attempt = Attempt {
+            record: arrival.record,
+            by: arrival.from,
+            address: arrival.address,
+            dialled: arrival.dialled,
+            count: 1,
+        };
+        self.write_down(attempt, out);
+    }
+
+    /// Each attempt to call for help has its entry, also after the end of all other calls. Nothing
+    /// else happens here.
+    fn write_down(&mut self, attempt: Attempt, out: &mut Vec<Output>) {
         #[cfg(any(test, feature = "faults"))]
         let breaks = std::mem::take(&mut self.breaks_an_office);
         // If this breaks, nobody knows the office, and the call goes on all the same.
         let office = self.ask(|site| {
             #[cfg(any(test, feature = "faults"))]
             assert!(!breaks, "the fault that someone has dialled");
-            office(site, &arrival.from, arrival.address)
+            office(site, &attempt.by, attempt.address)
         });
-        let entry = Entry::Emergency {
-            record: arrival.record,
-            by: arrival.from,
-            address: arrival.address,
-            dialled: arrival.dialled,
-            office: office.flatten(),
-            tried: None,
-            connected: false,
-            // Each one is written.
-            more: 0,
-            more_tried: 0,
-        };
+        let entry = attempt.entry(office.flatten());
         out.push(Output::Journal(Store::Emergency, entry));
     }
 
