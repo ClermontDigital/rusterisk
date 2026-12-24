@@ -1,17 +1,17 @@
 //! Everything the engine has to know about a site: who has which phone, the lines to the outside,
 //! and where a call goes.
 
-use std::fmt;
+use std::{collections::HashSet, fmt, net::IpAddr};
 
 use jiff::civil::Date;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use types::{
-    CountryCode, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionNumber, FullNumber,
-    GroupId, KeyHash, MailboxId, Net, NumberKind, OfficeId, Origin, ScheduleId, Secret, SipDigest,
+    CountryCode, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber,
+    FullNumber, GroupId, KeyHash, Net, NumberKind, OfficeId, Origin, ScheduleId, Secret, SipDigest,
     TrunkId,
 };
 
-use crate::FORMAT;
+use crate::{FORMAT, PhoneStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,7 +22,8 @@ pub struct Site {
     /// Such as `Australia/Brisbane`.
     pub zone: Box<str>,
     /// The network that a phone calls from decides to which one it belongs. If none fits, it is the
-    /// one of the number that its extension shows, or else the first one.
+    /// one that the phone names, then the one of the number that its extension shows, or else the
+    /// first one.
     pub offices: Vec<Office>,
     pub extensions: Vec<Extension>,
     /// Calls to the outside try them in this order.
@@ -47,7 +48,7 @@ pub struct Site {
 pub struct Office {
     pub id: OfficeId,
     pub name: DisplayName,
-    /// Where its phones are. May be empty if there is only one office.
+    /// Where its phones are. May be empty, and then each phone has to name its office.
     pub networks: Vec<Net>,
     /// What people leave out when they dial a number nearby, such as `07`.
     pub area_code: Box<str>,
@@ -56,15 +57,25 @@ pub struct Office {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Extension {
+    pub id: ExtensionId,
+    /// What colleagues dial. It can change, and somebody else can get it.
     pub number: ExtensionNumber,
     pub name: DisplayName,
     pub devices: Vec<Device>,
-    /// `None`: takes no messages.
-    pub mailbox: Option<MailboxId>,
+    pub takes_messages: bool,
     /// The number that people outside see. `None`: the main number of the trunk.
     pub shows: Option<FullNumber>,
-    /// `None`: as much as the site gives everyone.
+    /// For calls to the outside. `None`: as much as the site gives everyone. 0: nobody outside but
+    /// emergency services. It never means "no limit".
     pub minutes_a_day: Option<u32>,
+    /// How long it rings.
+    pub seconds: u8,
+    /// Where a call goes that nobody here has taken. It does not count while a group rings. `None`:
+    /// the call ends.
+    pub then: Option<Target>,
+    /// It does not ring, also not in a group, and a call goes to `then` at once. Only when emergency
+    /// services may be calling back, it rings all the same.
+    pub away: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,8 +89,8 @@ pub struct Device {
     pub connection_key: Option<KeyHash>,
     /// A push can wake it.
     pub can_wake: bool,
-    /// It can listen to the messages of its extension without a PIN.
-    pub may_listen: bool,
+    /// Where a desk phone is, for when no network says it. Nothing else has one.
+    pub office: Option<OfficeId>,
 }
 
 /// A line to the outside, from a phone provider.
@@ -151,7 +162,7 @@ pub enum NumberFormat {
 pub struct EmergencyRoute {
     pub trunk: TrunkId,
     /// Who is rung when they call back.
-    pub callback: ExtensionNumber,
+    pub callback: ExtensionId,
 }
 
 /// One of our numbers in the public network, and where a call to it goes.
@@ -159,6 +170,8 @@ pub struct EmergencyRoute {
 #[serde(deny_unknown_fields)]
 pub struct OutsideNumber {
     pub number: FullNumber,
+    /// Phones show it in front of the caller, so that people know what was called.
+    pub name: Option<DisplayName>,
     pub trunk: TrunkId,
     pub target: Target,
     /// Called when no phone of the target can be reached, such as when the office is offline.
@@ -182,10 +195,17 @@ pub struct Spending {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Target {
-    Extension(ExtensionNumber),
+    Extension(ExtensionId),
     Group(GroupId),
-    /// The mailbox of this extension, without ringing.
-    Messages(ExtensionNumber),
+    /// The messages of this extension, without ringing.
+    Messages(ExtensionId),
+    /// A number outside, such as a mobile. If the site does not allow it, or it is one of our own,
+    /// the call goes on to `then` at once.
+    Outside {
+        number: FullNumber,
+        seconds: u8,
+        then: Option<Box<Target>>,
+    },
     Say(Prompt),
     ByHours {
         schedule: ScheduleId,
@@ -209,7 +229,7 @@ pub struct Group {
     pub number: Option<ExtensionNumber>,
     pub name: DisplayName,
     /// If they have more phones than can ring at once, the first ones do.
-    pub members: Vec<ExtensionNumber>,
+    pub members: Vec<ExtensionId>,
     pub seconds: u8,
     /// Where the call goes if nobody has answered by then. `None`: it ends.
     pub then: Option<Target>,
@@ -333,54 +353,25 @@ impl Site {
         }
     }
 
-    /// What is left when the engine has failed with the whole site at each start: enough for calls
-    /// to emergency services, and for calls back from them. No phone can sign in.
-    ///
-    /// It has every trunk, because one without a route is tried as well. Whoever calls back on such
-    /// a trunk has to come to an extension too: after a sentence, nobody tries `if_unreachable`.
-    ///
-    /// A site that follows the rules still does so afterwards. The revision is 0, so the server
-    /// hears that its site is not in use.
-    pub fn for_emergency(&self) -> Self {
-        let mut small = Self {
-            zone: self.zone.clone(),
-            offices: self.offices.clone(),
-            emergency: self.emergency.clone(),
-            allowed: self.allowed.clone(),
-            spending: self.spending.clone(),
-            ..Self::empty(self.database)
-        };
-        let first_route = self.emergency.first().map(|it| &it.callback);
-        let anybody = first_route.or(self.extensions.first().map(|it| &it.number));
-        for trunk in &self.trunks {
-            let route = self.emergency.iter().find(|it| it.trunk == trunk.id);
-            let target = match route.map(|it| &it.callback).or(anybody) {
-                Some(number) => Target::Extension(number.clone()),
-                None => Target::Say(Prompt::Closed),
-            };
-            small.trunks.push(trunk.clone());
-            let mut numbers = self.numbers.iter();
-            let main_number = numbers.find(|it| it.number == trunk.main_number);
-            small.numbers.extend(main_number.map(|it| OutsideNumber {
-                target,
-                ..it.clone()
-            }));
+    /// The one whose network this address is in.
+    pub fn office_at(&self, address: IpAddr) -> Option<OfficeId> {
+        let has_it = |office: &&Office| office.networks.iter().any(|net| net.contains(address));
+        self.offices.iter().find(has_it).map(|office| office.id)
+    }
+
+    /// Desk phones that may be in another office than we think: there are several, the phone names
+    /// none, and no network fits. A call to emergency services could then lead to the wrong address.
+    pub fn without_office<'a>(&self, phones: &'a [PhoneStatus]) -> Vec<&'a DeviceId> {
+        if self.offices.len() <= 1 {
+            return Vec::new();
         }
-        for extension in &self.extensions {
-            let mut routes = self.emergency.iter();
-            let is_rung = routes.any(|route| route.callback == extension.number);
-            if is_rung || anybody == Some(&extension.number) {
-                small.extensions.push(Extension {
-                    number: extension.number.clone(),
-                    name: extension.name.clone(),
-                    devices: Vec::new(),
-                    mailbox: None,
-                    shows: None,
-                    minutes_a_day: None,
-                });
-            }
-        }
-        small
+        let devices = self.extensions.iter().flat_map(|it| &it.devices);
+        let unsaid = devices.filter(|it| it.kind == DeviceKind::Desk && it.office.is_none());
+        let unsaid: HashSet<_> = unsaid.map(|device| &device.id).collect();
+        let phones = phones.iter().filter(|phone| {
+            unsaid.contains(&phone.device) && self.office_at(phone.address).is_none()
+        });
+        phones.map(|phone| &phone.device).collect()
     }
 }
 

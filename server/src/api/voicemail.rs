@@ -71,7 +71,6 @@ impl MessageView {
 #[derive(Serialize)]
 pub struct MailboxView {
     on: bool,
-    desk_listening: bool,
     mail_to: Option<String>,
     mail_confirmed: bool,
     mail_recording: bool,
@@ -93,7 +92,6 @@ pub async fn show(
     let rules = state.voicemail.rules();
     Ok(Json(MailboxView {
         on: settings.on,
-        desk_listening: settings.desk_listening,
         mail_to: settings.mail_to.map(|address| address.expose().to_owned()),
         mail_confirmed: settings.mail_confirmed,
         mail_recording: settings.mail_recording,
@@ -107,7 +105,6 @@ pub async fn show(
 #[derive(Deserialize)]
 pub struct ChangeMailbox {
     on: Option<bool>,
-    desk_listening: Option<bool>,
     /// `null` takes the address away. Without the field, it stays.
     #[serde(default, deserialize_with = "even_null")]
     mail_to: Option<Option<String>>,
@@ -133,7 +130,6 @@ pub async fn change(
     };
     let change = VoicemailChange {
         on: body.on,
-        desk_listening: body.desk_listening,
         mail_to,
         mail_recording: body.mail_recording,
         mail_link: body.mail_link,
@@ -447,7 +443,8 @@ mod tests {
             fake::{FakeServer, Mood},
         },
         types::{
-            ConnectionKey, DeviceName, MailboxId, Platform, SipDigest, new_device_id, new_password,
+            ConnectionKey, DeviceName, ExtensionId, Platform, SipDigest, new_device_id,
+            new_password,
         },
         voicemail::{
             DAY,
@@ -482,7 +479,7 @@ mod tests {
         _engine: FakeEngine,
         server: FakeServer,
         router: Router,
-        mailbox: MailboxId,
+        extension: ExtensionId,
     }
 
     impl Site {
@@ -494,7 +491,7 @@ mod tests {
         async fn with(rules: VoicemailRules) -> Self {
             let office = Office::with(rules).await;
             let server = FakeServer::start().await;
-            let (mailbox, _) = office.add("101").await;
+            let (extension, _) = office.add("101").await;
             let mailer = Arc::new(Mailer::new(
                 &server.settings(),
                 Some(&"https://pbx.example".parse().unwrap()),
@@ -520,7 +517,7 @@ mod tests {
                 _engine: fake,
                 server,
                 router: routes().build(state),
-                mailbox,
+                extension,
             }
         }
 
@@ -553,7 +550,7 @@ mod tests {
         /// Someone leaves a message. Returns its ID once it is known.
         async fn leave(&self, n: u32) -> String {
             let sample = Sample::new(ago(600) + u64::from(n), n);
-            self.office.leave(self.mailbox, &sample);
+            self.office.leave(self.extension, &sample);
             self.office.voicemail.look_soon();
             until(|| async {
                 let messages = self.office.messages("101").await;
@@ -660,7 +657,7 @@ mod tests {
         assert_eq!((marked.status, marked.body.len()), (204, 0));
         assert_eq!(site.get(LINK, &key).await.json()["message"]["heard"], true);
         // When the engine has written it down, the link still leads there.
-        let folder = site.office.folder(site.mailbox);
+        let folder = site.office.folder(site.extension);
         let sheet = folder.join(format!("{}.json", message_id(1)));
         until(|| async {
             let text = std::fs::read_to_string(&sheet).unwrap();
@@ -854,8 +851,8 @@ mod tests {
         let site = Site::new().await;
         let settings = format!("{EXTENSION}/voicemail");
         let mut expected = json!({
-            "on": true, "desk_listening": true, "mail_to": null, "mail_confirmed": false,
-            "mail_recording": false, "mail_link": true, "nearly_full": false, "can_play": false,
+            "on": true, "mail_to": null, "mail_confirmed": false, "mail_recording": false,
+            "mail_link": true, "nearly_full": false, "can_play": false,
             "messages": [],
         });
         assert_eq!(site.get(&settings, "admin").await.json(), expected);
@@ -867,11 +864,6 @@ mod tests {
             ),
             (r#"{"mail_recording":true}"#, "mail_recording", json!(true)),
             (r#"{"mail_link":false}"#, "mail_link", json!(false)),
-            (
-                r#"{"desk_listening":false}"#,
-                "desk_listening",
-                json!(false),
-            ),
             (r#"{"on":false}"#, "on", json!(false)),
             ("{}", "on", json!(false)),
             (r#"{"mail_to":null}"#, "mail_to", Value::Null),
@@ -901,7 +893,7 @@ mod tests {
         let site = Site::new().await;
         for counter in 1..44 {
             let sample = Sample::new(ago(600) + u64::from(counter), counter);
-            site.office.leave(site.mailbox, &sample);
+            site.office.leave(site.extension, &sample);
         }
         for (counter, nearly_full) in [(44, false), (45, true)] {
             site.leave(counter).await;
@@ -1011,7 +1003,10 @@ mod tests {
         assert_eq!(deleted.status, 204);
         assert_eq!(site.get(list, "101").await.json(), json!({"messages": []}));
         assert_eq!(site.get(&audio, "101").await.status, 404);
-        let sheet = site.office.folder(site.mailbox).join(format!("{id}.json"));
+        let sheet = site
+            .office
+            .folder(site.extension)
+            .join(format!("{id}.json"));
         until(|| async { (!sheet.exists()).then_some(()) }).await;
     }
 

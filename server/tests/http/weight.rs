@@ -73,6 +73,8 @@ async fn the_server_is_light_and_starts_quickly() {
             office: None,
             tried: None,
             connected: false,
+            more: 0,
+            more_tried: 0,
         };
         engine.writes(Store::Emergency, emergency);
         engine.writes(Store::Lines, Entry::Started);

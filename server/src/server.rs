@@ -19,7 +19,7 @@ use crate::{
         web::WebFiles,
     },
     config::Config,
-    db::{Db, DbError},
+    db::{self, Db, DbError},
     engine::{Engine, EngineSettings},
     files, http,
     mail::{Caretaker, Mailer},
@@ -80,7 +80,7 @@ impl Server {
             path: data_dir.clone(),
             source,
         })?;
-        let db = Db::open(&data_dir.join("rusterisk.db")).await?;
+        let db = Db::open(&data_dir.join(db::FILE)).await?;
         if config.start_empty {
             warn!(
                 "RUSTERISK_START_EMPTY is set, so lost data goes unnoticed. Remove it after this \
@@ -450,6 +450,8 @@ mod tests {
         assert!(failed.is_err(), "{failed:?}");
         let mail = until(|| async { mails.received().into_iter().next() }).await;
         assert_eq!(mail.header("Subject"), "Calls are not being recorded");
+        let text = mail.text.replace("=\r\n", "");
+        assert!(text.contains("another program"), "{text}");
         server.db.extensions().await.unwrap();
 
         sql("ROLLBACK").await;

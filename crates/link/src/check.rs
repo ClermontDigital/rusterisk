@@ -4,6 +4,9 @@
 //! that can differ between two releases: the server and the engine have to come to the same result.
 //! For the same reason, a rule that gets looser needs a new `FORMAT`. Otherwise an engine that is
 //! older than its server refuses the whole site, and a phone that was removed stays signed in.
+//!
+//! The one exception is the list of time zones, which is a part of each program. An engine that is
+//! older than its server can refuse a zone that has only just been added.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -14,7 +17,9 @@ use std::{
 
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
-use types::{DeviceKind, ExtensionNumber, FullNumber, GroupId, ScheduleId, limits};
+use types::{
+    DeviceKind, ExtensionId, ExtensionNumber, FullNumber, GroupId, OfficeId, ScheduleId, limits,
+};
 
 use crate::{
     Device, Extension, FORMAT, Group, Hours, Office, OutsideNumber, Schedule, ShownIn, Site,
@@ -23,11 +28,13 @@ use crate::{
 
 /// Something in a site that breaks a rule.
 ///
-/// `row` is `site`, or what is wrong and its name: `office 1`, `extension 101`,
-/// `device d3f9c2a81b7e4d605`, `trunk 1`, `number +61733334444`, `group 1`, `schedule 1`. For the
-/// route to emergency services it is `emergency route 1`, counted from 1. When two rows have the
-/// same thing that only one can have, this is the later one. So a site without the named rows
-/// follows the rules, unless another row needs one of them.
+/// `row` is `site`, or what is wrong and its name: `office 1`,
+/// `extension 4f1d7c0a92be4e35a8d6b3097c21e5f8`, `device d3f9c2a81b7e4d605`, `trunk 1`,
+/// `number +61733334444`, `group 1`, `schedule 1`. For the route to emergency services it is
+/// `emergency route 1`, counted from 1. `then of extension ...` and `then of group 1` are only the
+/// `then` of that row: without it, the phones stay. When two rows have the same thing that only one
+/// can have, this is the later one. So a site without the named rows follows the rules, unless
+/// another row needs one of them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Broken {
     pub row: Box<str>,
@@ -37,28 +44,73 @@ pub struct Broken {
 /// Names every row that breaks a rule, in the order of the site. If the site has too much of
 /// something, it says only that.
 pub fn check(site: &Site) -> Result<(), Vec<Broken>> {
-    let mut check = Check {
-        known: Known::new(site),
-        broken: Vec::new(),
-    };
-    check.size(site);
     // The engine calls this as well, and to look at far too many rows would hold it up.
-    if check.broken.is_empty() {
+    let mut broken = too_much(site);
+    if broken.is_empty() {
+        let known = Known::new(site);
+        let mut check = Check { known, broken };
         check.site(site);
+        broken = check.broken;
     }
-    if check.broken.is_empty() {
+    if broken.is_empty() {
         Ok(())
     } else {
-        Err(check.broken)
+        Err(broken)
     }
 }
 
+fn too_much(site: &Site) -> Vec<Broken> {
+    let devices = site.extensions.iter().map(|e| e.devices.len()).sum();
+    let counts = [
+        (site.offices.len(), limits::OFFICES, "offices"),
+        (site.extensions.len(), limits::EXTENSIONS, "extensions"),
+        (devices, limits::DEVICES, "devices"),
+        (site.trunks.len(), limits::TRUNKS, "trunks"),
+        (site.numbers.len(), limits::NUMBERS, "numbers"),
+        (site.emergency.len(), limits::TRUNKS, "emergency routes"),
+        (site.groups.len(), limits::GROUPS, "groups"),
+        (site.schedules.len(), limits::SCHEDULES, "schedules"),
+        (site.origins.len(), limits::ORIGINS, "origins"),
+    ];
+    let too_many = counts.into_iter().filter(|(count, most, _)| count > most);
+    let broken = too_many.map(|(_, most, what)| Broken {
+        row: "site".into(),
+        rule: format!("There can be at most {most} {what}.").into(),
+    });
+    broken.collect()
+}
+
+/// What has a `then`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Ringing {
+    Extension(ExtensionId),
+    Group(GroupId),
+}
+
+impl Ringing {
+    fn of(target: &Target) -> Option<Self> {
+        match target {
+            Target::Extension(id) => Some(Self::Extension(*id)),
+            Target::Group(id) => Some(Self::Group(*id)),
+            _ => None,
+        }
+    }
+}
+
+/// Whoever rings is a step as well.
+const STEPS_AFTER_RINGING: usize = limits::TARGET_STEPS - 1;
+
 /// What one row can say of another one. Of two with the same name, it is the first.
 struct Known<'a> {
-    extensions: HashMap<&'a ExtensionNumber, &'a Extension>,
+    extensions: HashMap<ExtensionId, &'a Extension>,
+    /// What colleagues dial for an extension.
+    inside: HashSet<&'a ExtensionNumber>,
     numbers: HashMap<&'a FullNumber, &'a OutsideNumber>,
     groups: HashMap<GroupId, &'a Group>,
     schedules: HashSet<ScheduleId>,
+    offices: HashSet<OfficeId>,
+    /// Those whose `then` comes back to them, or goes too far.
+    endless: HashSet<Ringing>,
 }
 
 impl<'a> Known<'a> {
@@ -67,71 +119,115 @@ impl<'a> Known<'a> {
         let extensions = site.extensions.iter().rev();
         let numbers = site.numbers.iter().rev();
         let groups = site.groups.iter().rev();
-        Self {
-            extensions: extensions.map(|it| (&it.number, it)).collect(),
+        let mut known = Self {
+            extensions: extensions.map(|it| (it.id, it)).collect(),
+            inside: site.extensions.iter().map(|it| &it.number).collect(),
             numbers: numbers.map(|it| (&it.number, it)).collect(),
             groups: groups.map(|it| (it.id, it)).collect(),
             schedules: site.schedules.iter().map(|it| it.id).collect(),
-        }
+            offices: site.offices.iter().map(|it| it.id).collect(),
+            endless: HashSet::new(),
+        };
+        let extensions = known.extensions.keys().copied().map(Ringing::Extension);
+        let groups = known.groups.keys().copied().map(Ringing::Group);
+        let rows: Vec<_> = extensions.chain(groups).collect();
+        // The circles first, so that whoever only leads to one is not named with it.
+        let is_circle = |it: &Ringing| {
+            let then = known.then(*it);
+            then.is_some_and(|then| known.leads_to(then, *it, limits::TARGET_STEPS))
+        };
+        known.endless = rows.iter().copied().filter(is_circle).collect();
+        let is_too_long = |it: &Ringing| {
+            let then = known.then(*it);
+            then.is_some_and(|then| !known.ends_within(then, STEPS_AFTER_RINGING))
+        };
+        let too_long: Vec<_> = rows.into_iter().filter(is_too_long).collect();
+        known.endless.extend(too_long);
+        known
     }
 
-    /// Whether everything exists that this names itself. What a group names is for the row of that
-    /// group.
-    fn has(&self, target: &Target, steps: usize) -> bool {
-        // More than that is refused anyway.
-        let Some(steps) = steps.checked_sub(1) else {
-            return true;
+    fn then(&self, of: Ringing) -> Option<&'a Target> {
+        let then = match of {
+            Ringing::Extension(id) => self.extensions.get(&id)?.then.as_ref(),
+            Ringing::Group(id) => self.groups.get(&id)?.then.as_ref(),
         };
+        // It has a row of its own for that, and whatever leads to it is not wrong.
+        then.filter(|_| !self.endless.contains(&of))
+    }
+
+    /// Whether everything exists that this names itself. What a group or an extension names is for
+    /// its own row.
+    fn has(&self, target: &Target) -> bool {
         match target {
-            Target::Extension(number) | Target::Messages(number) => {
-                self.extensions.contains_key(number)
-            }
+            Target::Extension(id) | Target::Messages(id) => self.extensions.contains_key(id),
             Target::Group(group) => self.groups.contains_key(group),
-            Target::Say(_) => true,
-            Target::ByHours {
-                schedule,
-                open,
-                closed,
-            } => {
-                self.schedules.contains(schedule)
-                    && self.has(open, steps)
-                    && self.has(closed, steps)
-            }
+            Target::ByHours { schedule, .. } => self.schedules.contains(schedule),
+            Target::Outside { .. } | Target::Say(_) => true,
         }
     }
 
-    fn has_mailboxes(&self, target: &Target, steps: usize) -> bool {
-        let Some(steps) = steps.checked_sub(1) else {
+    fn takes_messages(&self, target: &Target) -> bool {
+        let Target::Messages(id) = target else {
             return true;
         };
+        let extension = self.extensions.get(id);
+        extension.is_none_or(|extension| extension.takes_messages)
+    }
+
+    /// Where a call can go after this step.
+    fn after<'b>(&'b self, target: &'b Target) -> [Option<&'b Target>; 2] {
         match target {
-            Target::Messages(number) => {
-                let extension = self.extensions.get(number);
-                extension.is_none_or(|it| it.mailbox.is_some())
-            }
-            Target::ByHours { open, closed, .. } => {
-                self.has_mailboxes(open, steps) && self.has_mailboxes(closed, steps)
-            }
-            Target::Extension(_) | Target::Group(_) | Target::Say(_) => true,
+            Target::Extension(id) => [self.then(Ringing::Extension(*id)), None],
+            Target::Group(id) => [self.then(Ringing::Group(*id)), None],
+            Target::Outside { then, .. } => [then.as_deref(), None],
+            Target::ByHours { open, closed, .. } => [Some(open), Some(closed)],
+            Target::Messages(_) | Target::Say(_) => [None, None],
         }
     }
 
-    /// Whether a call is through after this many steps, whatever way it takes. In a circle it never
-    /// is.
+    /// Whether a call is through after this many steps, whatever way it takes.
     fn ends_within(&self, target: &Target, steps: usize) -> bool {
         let Some(steps) = steps.checked_sub(1) else {
             return false;
         };
-        match target {
-            Target::Group(group) => {
-                let then = self.groups.get(group).and_then(|group| group.then.as_ref());
-                then.is_none_or(|then| self.ends_within(then, steps))
-            }
+        let mut after = self.after(target).into_iter().flatten();
+        after.all(|next| self.ends_within(next, steps))
+    }
+
+    fn leads_to(&self, target: &Target, row: Ringing, steps: usize) -> bool {
+        let Some(steps) = steps.checked_sub(1) else {
+            return false;
+        };
+        let mut after = self.after(target).into_iter().flatten();
+        Ringing::of(target) == Some(row) || after.any(|next| self.leads_to(next, row, steps))
+    }
+}
+
+/// Whether this holds for a target and for each one inside it.
+fn all(target: &Target, holds: &dyn Fn(&Target) -> bool) -> bool {
+    fn within(target: &Target, steps: usize, holds: &dyn Fn(&Target) -> bool) -> bool {
+        // Whatever is further away is refused for that alone, and there can be a lot of it.
+        let Some(steps) = steps.checked_sub(1) else {
+            return true;
+        };
+        let rest = match target {
             Target::ByHours { open, closed, .. } => {
-                self.ends_within(open, steps) && self.ends_within(closed, steps)
+                within(open, steps, holds) && within(closed, steps, holds)
             }
-            Target::Extension(_) | Target::Messages(_) | Target::Say(_) => true,
-        }
+            Target::Outside { then, .. } => {
+                then.as_ref().is_none_or(|then| within(then, steps, holds))
+            }
+            _ => true,
+        };
+        rest && holds(target)
+    }
+    within(target, limits::TARGET_STEPS, holds)
+}
+
+fn is_time_to_ring(target: &Target) -> bool {
+    match target {
+        Target::Outside { seconds, .. } => limits::RING_SECONDS.contains(seconds),
+        _ => true,
     }
 }
 
@@ -147,24 +243,6 @@ impl Check<'_> {
                 row: row.to_string().into(),
                 rule: rule.to_string().into(),
             });
-        }
-    }
-
-    fn size(&mut self, site: &Site) {
-        let devices = site.extensions.iter().map(|e| e.devices.len()).sum();
-        for (count, most, what) in [
-            (site.offices.len(), limits::OFFICES, "offices"),
-            (site.extensions.len(), limits::EXTENSIONS, "extensions"),
-            (devices, limits::DEVICES, "devices"),
-            (site.trunks.len(), limits::TRUNKS, "trunks"),
-            (site.numbers.len(), limits::NUMBERS, "numbers"),
-            (site.emergency.len(), limits::TRUNKS, "emergency routes"),
-            (site.groups.len(), limits::GROUPS, "groups"),
-            (site.schedules.len(), limits::SCHEDULES, "schedules"),
-            (site.origins.len(), limits::ORIGINS, "origins"),
-        ] {
-            let rule = format_args!("There can be at most {most} {what}.");
-            self.need(count <= most, "site", rule);
         }
     }
 
@@ -251,11 +329,6 @@ impl Check<'_> {
                 row,
                 format_args!("An office can have at most {most} networks."),
             );
-            self.need(
-                offices.len() <= 1 || !office.networks.is_empty(),
-                row,
-                "With several offices, each needs the networks of its phones.",
-            );
             // Each is compared with each, so not when there are too many.
             let before = offices.iter().take(place).filter(|it| has_few(it));
             let mut before = before.flat_map(|it| &it.networks);
@@ -270,11 +343,13 @@ impl Check<'_> {
 
     fn extensions(&mut self, site: &Site) {
         let mut numbers = Once::default();
-        let mut mailboxes = Once::default();
         let mut ids = Once::default();
+        let mut devices = Once::default();
         let mut keys = Once::default();
         for extension in &site.extensions {
-            let row = format_args!("extension {}", extension.number);
+            let row = format_args!("extension {}", extension.id);
+            let is_new = ids.is_new(extension.id);
+            self.need(is_new, row, "Each extension needs an ID of its own.");
             self.need(
                 numbers.is_new(&extension.number),
                 row,
@@ -286,10 +361,11 @@ impl Check<'_> {
                 row,
                 format_args!("An extension can have at most {most} devices."),
             );
+            let (least, most) = limits::RING_SECONDS.into_inner();
             self.need(
-                extension.mailbox.is_none_or(|id| mailboxes.is_new(id)),
+                (least..=most).contains(&extension.seconds),
                 row,
-                "Each extension needs a mailbox of its own.",
+                format_args!("An extension rings for {least} to {most} seconds."),
             );
             if let Some(number) = &extension.shows {
                 self.shows(site, number, row);
@@ -298,7 +374,7 @@ impl Check<'_> {
             for device in &extension.devices {
                 let row = format_args!("device {}", device.id);
                 self.need(
-                    ids.is_new(&device.id),
+                    devices.is_new(&device.id),
                     row,
                     "Each device needs an ID of its own.",
                 );
@@ -315,6 +391,9 @@ impl Check<'_> {
                     "An extension can have one browser.",
                 );
                 has_browser |= is_browser;
+            }
+            if is_new {
+                self.then(Ringing::Extension(extension.id), extension.then.as_ref());
             }
         }
     }
@@ -366,10 +445,20 @@ impl Check<'_> {
             row,
             "A browser cannot have a password.",
         );
+        self.need(
+            device.kind == DeviceKind::Desk || device.office.is_none(),
+            row,
+            "Only a desk phone can have an office.",
+        );
+        let office = device.office;
+        self.need(
+            office.is_none_or(|office| self.known.offices.contains(&office)),
+            row,
+            "The office has to exist.",
+        );
     }
 
     fn trunks(&mut self, site: &Site) {
-        let offices: HashSet<_> = site.offices.iter().map(|office| office.id).collect();
         let mut ids = Once::default();
         let mut ports = Once::default();
         for trunk in &site.trunks {
@@ -380,7 +469,7 @@ impl Check<'_> {
                 "Each trunk needs an ID of its own.",
             );
             self.need(
-                offices.contains(&trunk.office),
+                self.known.offices.contains(&trunk.office),
                 row,
                 "The office has to exist.",
             );
@@ -472,24 +561,44 @@ impl Check<'_> {
                 row,
                 "The trunk has to exist.",
             );
-            self.target(&number.target, limits::TARGET_STEPS, row);
+            let ends = self.known.ends_within(&number.target, limits::TARGET_STEPS);
+            self.target(&number.target, ends, row);
         }
     }
 
-    fn target(&mut self, target: &Target, steps: usize, row: impl Display + Copy) {
+    /// Where a call goes that nobody has taken. A row of its own, or the phones would go with it.
+    fn then(&mut self, of: Ringing, then: Option<&Target>) {
+        let Some(then) = then else {
+            return;
+        };
+        let ends = !self.known.endless.contains(&of);
+        match of {
+            Ringing::Extension(id) => {
+                self.target(then, ends, format_args!("then of extension {id}"));
+            }
+            Ringing::Group(id) => self.target(then, ends, format_args!("then of group {id}")),
+        }
+    }
+
+    fn target(&mut self, target: &Target, ends: bool, row: impl Display + Copy) {
+        let known = &self.known;
+        let exists = all(target, &|target| known.has(target));
+        let is_taken = all(target, &|target| known.takes_messages(target));
+        self.need(exists, row, "What a call goes to has to exist.");
         self.need(
-            self.known.has(target, steps),
+            is_taken,
             row,
-            "What a call goes to has to exist.",
+            "Messages can only go to an extension that takes them.",
         );
+        let (least, most) = limits::RING_SECONDS.into_inner();
         self.need(
-            self.known.has_mailboxes(target, steps),
+            all(target, &is_time_to_ring),
             row,
-            "An extension that takes messages needs a mailbox.",
+            format_args!("A number outside rings for {least} to {most} seconds."),
         );
         let most = limits::TARGET_STEPS;
         self.need(
-            self.known.ends_within(target, steps),
+            ends,
             row,
             format_args!(
                 "A call can take at most {most} steps, and cannot come back to where it was."
@@ -525,14 +634,11 @@ impl Check<'_> {
         let mut numbers = Once::default();
         for group in &site.groups {
             let row = format_args!("group {}", group.id);
-            self.need(
-                ids.is_new(group.id),
-                row,
-                "Each group needs an ID of its own.",
-            );
+            let is_new = ids.is_new(group.id);
+            self.need(is_new, row, "Each group needs an ID of its own.");
             self.need(
                 group.number.as_ref().is_none_or(|number| {
-                    numbers.is_new(number) && !self.known.extensions.contains_key(number)
+                    numbers.is_new(number) && !self.known.inside.contains(number)
                 }),
                 row,
                 "The number of a group cannot be that of another group or of an extension.",
@@ -554,15 +660,14 @@ impl Check<'_> {
                 row,
                 "Each member can be in a group once.",
             );
-            let (least, most) = limits::GROUP_SECONDS.into_inner();
+            let (least, most) = limits::RING_SECONDS.into_inner();
             self.need(
                 (least..=most).contains(&group.seconds),
                 row,
                 format_args!("A group rings for {least} to {most} seconds."),
             );
-            if let Some(then) = &group.then {
-                // The group is a step as well.
-                self.target(then, limits::TARGET_STEPS - 1, row);
+            if is_new {
+                self.then(Ringing::Group(group.id), group.then.as_ref());
             }
         }
     }

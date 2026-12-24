@@ -138,7 +138,7 @@ pub async fn call_state(
 ) -> Result<Json<CallView>, ApiError> {
     let call = CallId::parse(&call).map_err(|_| ApiError::CALL_NOT_FOUND)?;
     let extension = state.db.extension_of(&device).await?;
-    let known = extension.and_then(|extension| state.calls.state(&call, &extension));
+    let known = extension.and_then(|extension| state.calls.state(&call, extension));
     let state = match known.ok_or(ApiError::CALL_NOT_FOUND)? {
         CallState::Ringing => "ringing",
         CallState::Answered => "answered",

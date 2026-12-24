@@ -1,14 +1,15 @@
 use std::time::SystemTime;
 
-use ::types::limits::{DEVICES, DEVICES_PER_EXTENSION, EXTENSIONS};
+use ::types::{
+    DeviceKind,
+    limits::{DEVICES, DEVICES_PER_EXTENSION, EXTENSIONS},
+};
+use link::Group;
 
 use super::*;
 use crate::{
-    db::Mailbox,
-    types::{
-        ConnectionKey, DeviceId, DisplayName, ExtensionNumber, SipDigest, new_device_id,
-        new_password,
-    },
+    types::{ConnectionKey, DeviceId, SipDigest, new_device_id, new_password},
+    voicemail::office::extension_id,
 };
 
 fn database() -> DatabaseId {
@@ -45,14 +46,11 @@ fn device(kind: DeviceKind) -> Device {
 
 fn extension(n: u32, devices: Vec<Device>) -> Extension {
     Extension {
+        id: extension_id(n),
         number: ExtensionNumber::parse(&n.to_string()).unwrap(),
         name: DisplayName::parse("Reception").unwrap(),
         devices,
-        mailbox: Some(Mailbox {
-            id: MailboxId(n),
-            on: true,
-            desk_listening: false,
-        }),
+        takes_messages: true,
         nearly_full: false,
     }
 }
@@ -74,6 +72,13 @@ fn numbers(site: &Site) -> Vec<&str> {
 
 fn rows(broken: &[Broken]) -> Vec<&str> {
     broken.iter().map(|broken| &*broken.row).collect()
+}
+
+fn refusal(row: &str) -> Broken {
+    Broken {
+        row: row.into(),
+        rule: "Not like this.".into(),
+    }
 }
 
 #[test]
@@ -106,51 +111,39 @@ fn the_engine_gets_what_it_needs_and_no_names_of_phones() {
     let [reception] = &site.extensions[..] else {
         panic!("{site:?}");
     };
-    assert_eq!(reception.mailbox, Some(MailboxId(101)));
-    let expected = [
-        // Anyone could pick up a desk phone, and here someone has forbidden it.
-        (&desk, false, false),
-        (&app, true, true),
-        // There is no key for its pushes.
-        (&other, false, true),
-    ];
+    assert_eq!(reception.id, extension_id(101));
+    assert!(reception.takes_messages);
+    assert_eq!((reception.seconds, reception.away), (30, false));
+    assert_eq!(reception.then, None);
+    // There is no key for the pushes of the last one.
+    let expected = [(&desk, false), (&app, true), (&other, false)];
     assert_eq!(reception.devices.len(), expected.len());
-    for (sent, (device, can_wake, may_listen)) in reception.devices.iter().zip(expected) {
+    for (sent, (device, can_wake)) in reception.devices.iter().zip(expected) {
         assert_eq!(sent.id, device.username);
         assert_eq!(sent.kind, device.kind);
         assert_eq!(sent.digest.as_ref(), Some(&device.digest));
         assert_eq!(sent.connection_key, device.connection_key);
-        assert_eq!((sent.can_wake, sent.may_listen), (can_wake, may_listen));
+        assert_eq!((sent.can_wake, sent.office), (can_wake, None));
     }
     assert!(!format!("{site:?}").contains("Sam"));
 }
 
 #[test]
 fn voicemail_follows_its_settings() {
-    let describe_with = |on, desk_listening, has_voicemail| {
-        let devices = vec![device(DeviceKind::Desk), device(DeviceKind::App)];
-        let mut extension = extension(101, devices);
-        extension.mailbox = Some(Mailbox {
-            id: MailboxId(5),
-            on,
-            desk_listening,
-        });
+    let takes_messages = |is_on, has_voicemail| {
+        let mut extension = extension(101, Vec::new());
+        extension.takes_messages = is_on;
         let facts = Facts {
             has_voicemail,
             ..facts()
         };
-        let mut site = describe(database(), stored(vec![extension]), &facts).site;
-        let extension = site.extensions.remove(0);
-        let may_listen = extension.devices.iter().map(|device| device.may_listen);
-        (extension.mailbox, may_listen.collect::<Vec<_>>())
+        let site = describe(database(), stored(vec![extension]), &facts).site;
+        site.extensions[0].takes_messages
     };
-    let five = Some(MailboxId(5));
-    assert_eq!(describe_with(true, true, true), (five, vec![true, true]));
-    assert_eq!(describe_with(true, false, true), (five, vec![false, true]));
-    // Older messages can be heard even so.
-    assert_eq!(describe_with(false, true, true), (None, vec![true, true]));
+    assert!(takes_messages(true, true));
+    assert!(!takes_messages(false, true));
     // The engine takes no messages yet.
-    assert_eq!(describe_with(true, true, false), (None, vec![false; 2]));
+    assert!(!takes_messages(true, false));
 }
 
 /// The second one of two that clash goes, whichever kind of thing they are.
@@ -166,12 +159,14 @@ fn what_breaks_a_rule_is_left_out_and_named() {
         connection_key: first.connection_key,
         ..device(DeviceKind::App)
     };
-    let mut same_mailbox = extension(103, vec![device(DeviceKind::Desk)]);
-    same_mailbox.mailbox = extension(101, Vec::new()).mailbox;
+    let same_id = Extension {
+        id: extension_id(101),
+        ..extension(103, vec![device(DeviceKind::Desk)])
+    };
     let extensions = vec![
         extension(101, vec![good.clone(), no_key.clone(), first.clone()]),
         extension(102, vec![same_key.clone()]),
-        same_mailbox,
+        same_id,
         extension(104, Vec::new()),
     ];
     let described = describe(database(), stored(extensions), &facts());
@@ -193,10 +188,6 @@ fn what_breaks_a_rule_is_left_out_and_named() {
 
 #[test]
 fn what_the_database_and_the_engine_did_not_like_is_named_too() {
-    let broken = |row: &str| Broken {
-        row: row.into(),
-        rule: "Not like this.".into(),
-    };
     let phone = device(DeviceKind::Desk);
     let row = format!("device {}", phone.username);
     let mut from_database = stored(vec![
@@ -204,14 +195,15 @@ fn what_the_database_and_the_engine_did_not_like_is_named_too() {
         extension(102, Vec::new()),
         extension(103, Vec::new()),
     ]);
-    from_database.problems = vec![broken("extension 5")];
+    from_database.problems = vec![refusal("extension 5")];
     let refused = [
-        broken("extension 102"),
-        broken(&row),
+        refusal(&format!("extension {}", extension_id(102))),
+        refusal(&row),
         // Gone since, or nothing that could be left out.
-        broken("extension 104"),
-        broken("site"),
-        broken("trunk t0123456789abcdef"),
+        refusal(&format!("extension {}", extension_id(104))),
+        refusal("extension 103"),
+        refusal("site"),
+        refusal("trunk 1"),
     ];
     let mut described = describe(database(), from_database, &facts());
     described.leave_out(&refused);
@@ -219,6 +211,79 @@ fn what_the_database_and_the_engine_did_not_like_is_named_too() {
     assert_eq!(described.site.extensions[0].devices, []);
     let left_out = rows(&described.left_out);
     assert_eq!(left_out, ["extension 5", "extension 102", row.as_str()]);
+}
+
+/// Nobody loses a phone because of where calls go that nobody takes.
+#[test]
+fn where_calls_go_that_nobody_takes_is_left_out_alone() {
+    let phones = |n| extension(n, vec![device(DeviceKind::Desk)]);
+    let office = stored(vec![phones(101), phones(102), phones(103)]);
+    let mut described = describe(database(), office, &facts());
+    let [first, second, third] = [101, 102, 103].map(extension_id);
+    let group = |n, then| Group {
+        id: GroupId(n),
+        number: None,
+        name: DisplayName::parse("Sales").unwrap(),
+        members: vec![first],
+        seconds: 20,
+        then: Some(Target::Extension(then)),
+    };
+    let nobody = extension_id(9);
+    let site = &mut described.site;
+    site.extensions[0].then = Some(Target::Messages(nobody));
+    site.extensions[1].then = Some(Target::Messages(first));
+    site.extensions[2].then = Some(Target::Messages(first));
+    site.groups = vec![group(1, second), group(2, nobody), group(3, third)];
+    let refused = [
+        refusal(&format!("then of extension {third}")),
+        refusal("then of group 3"),
+        // These have none, or do not exist.
+        refusal(&format!("then of extension {nobody}")),
+        refusal("then of group 4"),
+        refusal("then of site"),
+        refusal("then of "),
+    ];
+    described.leave_out(&refused);
+
+    let site = &described.site;
+    assert_eq!(check(site), Ok(()));
+    let then = site.extensions.iter().map(|it| it.then.clone());
+    let messages = Some(Target::Messages(first));
+    assert_eq!(then.collect::<Vec<_>>(), [None, messages, None]);
+    let then = site.groups.iter().map(|it| it.then.clone());
+    let to_second = Some(Target::Extension(second));
+    assert_eq!(then.collect::<Vec<_>>(), [to_second, None, None]);
+    assert!(site.extensions.iter().all(|it| it.devices.len() == 1));
+    let left_out = rows(&described.left_out);
+    let expected = [
+        "then of extension 103",
+        "then of group 3",
+        "then of extension 101",
+        "then of group 2",
+    ];
+    assert_eq!(left_out, expected);
+}
+
+#[test]
+fn people_see_numbers_in_place_of_ids() {
+    let office = stored(vec![extension(101, Vec::new())]);
+    let numbers = describe(database(), office, &facts()).numbers;
+    let name = |row: String| numbers.name(refusal(&row)).row;
+    let (known, unknown) = (extension_id(101), extension_id(102));
+    let expected = "extension 101";
+    assert_eq!(*name(format!("extension {known}")), *expected);
+    let expected = "then of extension 101";
+    assert_eq!(*name(format!("then of extension {known}")), *expected);
+    for same in [
+        format!("extension {unknown}"),
+        "device d3f9c2a81b7e4d605".into(),
+        "then of group 101".into(),
+        "site".into(),
+        String::new(),
+    ] {
+        assert_eq!(*name(same.clone()), *same);
+    }
+    assert_eq!(numbers.name(refusal("site")), refusal("site"));
 }
 
 #[test]
@@ -266,6 +331,12 @@ fn a_change_is_checked_as_the_engine_would() {
         extension(102, vec![phone.clone()]),
     ]);
     assert_eq!(rows(&broken(twice)), [format!("device {}", phone.username)]);
+    let same_number = Extension {
+        id: extension_id(5),
+        ..extension(101, Vec::new())
+    };
+    let twice = stored(vec![extension(101, Vec::new()), same_number]);
+    assert_eq!(rows(&broken(twice)), ["extension 101"]);
 }
 
 #[test]

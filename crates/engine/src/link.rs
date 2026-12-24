@@ -18,8 +18,9 @@ use std::{
 
 use link::{
     Allow, Broken, EmergencyState, EngineStatus, Event, FORMAT, FrameError, OfficeStatus, Order,
-    PROTOCOL, Reader, Site, Trunk, Unreadable,
+    PROTOCOL, PhoneStatus, Reader, Site, Trunk, Unreadable,
 };
+use rustix::time::{ClockId, clock_gettime};
 use thiserror::Error;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -31,7 +32,7 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    DeviceId, JournalId, LegId, OfficeId, Timestamp,
+    JournalId, LegId, OfficeId, Timestamp,
     limits::{ALIVE_EVERY, SILENT_AFTER},
 };
 
@@ -69,7 +70,7 @@ pub enum Task {
 pub struct Seen {
     pub legs: usize,
     pub emergency_legs: usize,
-    pub registered: Vec<DeviceId>,
+    pub phones: Vec<PhoneStatus>,
     /// Who tries from where no phone can be, and how often.
     pub dropped: Vec<(IpAddr, u32)>,
 }
@@ -91,6 +92,8 @@ pub struct Link {
     pub user: u32,
     /// The one in use. `None`: there is none yet.
     pub site: Option<Arc<Site>>,
+    /// What is wrong with the settings.
+    pub settings: Option<Box<str>>,
 }
 
 pub struct LinkThread {
@@ -105,7 +108,12 @@ pub struct LinkThread {
 impl LinkThread {
     /// Goes on until the other end of `end` is gone.
     pub fn run(self, runtime: &Runtime, end: oneshot::Receiver<()>, pulse: &Pulse) {
-        let Link { path, user, site } = self.link;
+        let Link {
+            path,
+            user,
+            site,
+            settings,
+        } = self.link;
         let door = Door {
             path,
             user,
@@ -115,6 +123,7 @@ impl LinkThread {
                 clock: self.clock,
                 turned_away: Mutex::default(),
                 site: Mutex::new(site),
+                settings,
                 to_exchange: self.to_exchange,
                 memory: self.memory,
                 disk: self.disk,
@@ -138,7 +147,7 @@ async fn beat(pulse: &Pulse, memory: &Memory) -> Infallible {
     loop {
         pulse.beat();
         if let Some(level) = memory.news(&mut told) {
-            let used_mb = used_mb();
+            let used_mb = used_kb() / 1024;
             match level.warning() {
                 Some(warning) => warn!(used_mb, "{warning}"),
                 None => info!(used_mb, "the engine uses less memory again"),
@@ -257,6 +266,8 @@ struct Desk {
     /// Servers that cannot work with this engine. They may try again for hours.
     turned_away: Mutex<Complaints>,
     site: Mutex<Option<Arc<Site>>>,
+    /// What is wrong with them.
+    settings: Option<Box<str>>,
     to_exchange: Sender<Task>,
     memory: Memory,
     disk: Disk,
@@ -328,9 +339,6 @@ impl Desk {
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut silence = Duration::ZERO;
         loop {
-            if self.journal.id() != known.journal {
-                return Err(Over::News);
-            }
             while let Some(entry) = self.journal.next() {
                 send(&mut stream, &entry).await?;
             }
@@ -467,7 +475,12 @@ impl Desk {
     async fn apply(&self, site: Site, allow: Allow) -> Event {
         let revision = site.revision;
         let _alone = self.changing.lock().await;
-        let accidents = || accidents(self.site().as_deref(), &site, allow);
+        let accidents = || {
+            if self.is_too_early(&site, allow) {
+                return vec![rule(TOO_EARLY)];
+            }
+            accidents(self.site().as_deref(), &site, allow)
+        };
         let broken = link::check(&site).map_or_else(|broken| broken, |()| accidents());
         if !broken.is_empty() {
             return refuse(revision, broken);
@@ -482,6 +495,14 @@ impl Desk {
         info!(revision, "using a new site");
         let saved = self.disk.uses(site).await;
         Event::Applied { revision, saved }
+    }
+
+    /// If the engine has begun without a site only because its disk is slow, nobody can say yet what
+    /// would be an accident. One without phones can wait for that, because it helps nobody.
+    fn is_too_early(&self, site: &Site, allow: Allow) -> bool {
+        let disk = self.disk.report();
+        let may_have_one = self.site().is_none() && (!disk.has_read || disk.can_try);
+        may_have_one && !has_phones(site) && !allow.other_database
     }
 
     /// Whether all threads use it now.
@@ -545,8 +566,9 @@ impl Desk {
             saved,
             legs: seen.legs.try_into().unwrap_or(u16::MAX),
             emergency_legs: seen.emergency_legs.try_into().unwrap_or(u16::MAX),
-            memory_mb: used_mb(),
-            registered: seen.registered,
+            memory_kb: used_kb(),
+            processor_ms: processor_ms(),
+            phones: seen.phones,
             // No trunk can be called yet.
             lines: Vec::new(),
             offices: offices.unwrap_or_default(),
@@ -569,6 +591,8 @@ impl Desk {
             disk.is_slow.then_some(DISK_IS_SLOW),
             disk.reads_nothing.then_some(READS_NOTHING),
             journal.is_server_wrong.then_some(SERVER_IS_WRONG),
+            journal.is_in_memory.then_some(ONLY_IN_MEMORY),
+            journal.leaves_some.then_some(LEAVES_SOME),
         ];
         let is_recent = |at: &&Timestamp| world::is_within_a_day(**at, now);
         let failures = disk.failed_at.iter().filter(is_recent).count();
@@ -581,7 +605,7 @@ impl Desk {
         ];
         let texts = texts.into_iter().flatten().map(Into::into);
         let more = more.into_iter().flatten().map(Into::into);
-        texts.chain(more).collect()
+        texts.chain(more).chain(self.settings.clone()).collect()
     }
 }
 
@@ -598,14 +622,22 @@ fn offices(site: &Site) -> Vec<OfficeStatus> {
 }
 
 /// 0 if the system does not say it.
-fn used_mb() -> u32 {
-    let used = memory::used().unwrap_or_default() / (1024 * 1024);
+fn used_kb() -> u32 {
+    let used = memory::used().unwrap_or_default() / 1024;
     used.try_into().unwrap_or(u32::MAX)
+}
+
+fn processor_ms() -> u64 {
+    let used = Duration::try_from(clock_gettime(ClockId::ProcessCPUTime)).unwrap_or_default();
+    used.as_millis().try_into().unwrap_or(u64::MAX)
 }
 
 /// For the log and for the server.
 pub const NO_SITE: &str =
     "The engine has no site yet, so there are no phones. It waits for the server.";
+
+const TOO_EARLY: &str = "The engine does not know yet which site is on its disk, so it takes none \
+     without phones. Send it again.";
 
 const DISK_IS_FULL: &str = "The disk is full, and the engine has no reserve left on it.";
 
@@ -632,6 +664,12 @@ const JOURNAL_WAS_FULL: &str =
 
 const SERVER_IS_WRONG: &str = "The server says that it has entries of the journal that the engine \
      has never made. So it gets none of them.";
+
+const ONLY_IN_MEMORY: &str = "The engine could not read its journal when it started, so the journal \
+     of this run is only in memory. Start the engine again when nobody calls.";
+
+const LEAVES_SOME: &str = "On the disk of the engine, there may be entries of the journal that the \
+     server does not have and will not get. They are in the folders journal, emergency and lines.";
 
 const NO_BROWSERS: &str = "This engine cannot take calls from browsers yet.";
 
@@ -664,13 +702,16 @@ fn refuse(revision: u64, broken: Vec<Broken>) -> Event {
     Event::rejected(revision, broken)
 }
 
+fn has_phones(site: &Site) -> bool {
+    site.extensions.iter().any(|it| !it.devices.is_empty())
+}
+
 /// What follows every rule and is still a mistake most of the time, unless the server says that it
 /// is meant.
 fn accidents(old: Option<&Site>, new: &Site, allow: Allow) -> Vec<Broken> {
     let Some(old) = old else {
         return Vec::new();
     };
-    let has_phones = |site: &Site| site.extensions.iter().any(|it| !it.devices.is_empty());
     let accidents = [
         (
             has_phones(old) && !has_phones(new) && !allow.remove_all_phones,

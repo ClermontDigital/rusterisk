@@ -47,6 +47,16 @@ fn start_on(machine: &str, files: &MadeUp) -> (Kept<MadeUp>, Option<Arc<Site>>) 
     (kept, site)
 }
 
+/// Starts again and again, and fails each time, until this is so.
+fn fail_until(
+    files: &MadeUp,
+    is_so: impl Fn(&Kept<MadeUp>, Option<&Site>) -> bool,
+) -> Kept<MadeUp> {
+    let mut starts = (0..20).map(|_| start_on("this", files));
+    let start = starts.find(|(kept, site)| is_so(kept, site.as_deref()));
+    start.expect("it never comes to that").0
+}
+
 /// Another disk with the same on it.
 fn copy(files: &MadeUp) -> MadeUp {
     files.power_cut(&mut Repeatable::new(1))
@@ -333,42 +343,6 @@ fn the_largest_site_is_saved_and_found_again() {
     assert!(to_save.max(to_find) < LONG);
 }
 
-/// Until then, an older engine can come back and find its own.
-#[test]
-fn sites_of_another_format_go_after_a_day() {
-    let files = MadeUp::default();
-    let theirs = [
-        "sites/0/current.json",
-        "sites/2/current.json",
-        "sites/2/previous.aside.json",
-        "sites/2/previous.json.new",
-        "sites/3/notes.txt",
-        "sites/3/previous.json",
-        "sites/copy/current.json",
-    ];
-    for path in theirs {
-        files::replace(&files, path, b"theirs").unwrap();
-    }
-    let has = |path: &str| files.all().iter().any(|file| file == path);
-    let (mut kept, _) = start(&files);
-    // Without a site of this format, they are all there is.
-    kept.due(at(2 * DAY));
-    kept.uses(at(3 * DAY), numbered(1));
-    kept.due(at(4 * DAY - 1));
-    assert!(theirs.into_iter().all(has));
-    assert_eq!(kept.next_due(), Some(at(4 * DAY)));
-    kept.due(at(4 * DAY));
-    // Nothing was left out, so there is nothing else to remove.
-    assert_eq!(kept.next_due(), None);
-    for gone in ["sites/0", "sites/2", "sites/3/previous.json"] {
-        assert!(!has(gone), "{gone}");
-    }
-    // Nobody deletes what we did not write.
-    for stays in ["sites/3/notes.txt", "sites/copy/current.json", CURRENT] {
-        assert!(has(stays), "{stays}");
-    }
-}
-
 /// Two good sites, and the small one of the second.
 fn two_sites() -> MadeUp {
     let files = MadeUp::default();
@@ -537,7 +511,7 @@ fn if_it_fails_while_it_reads_it_reads_nothing() {
 fn the_small_site_gets_another_try_after_a_minute() {
     let without_any = || {
         let files = two_sites();
-        while start_on("this", &files).1.is_some() {}
+        fail_until(&files, |_, site| site.is_none());
         files
     };
     let files = without_any();
@@ -562,7 +536,7 @@ fn the_small_site_gets_another_try_after_a_minute() {
     without_line.revision = 1;
     let (mut kept, _) = start(&files);
     kept.uses(at(5), Arc::new(without_line));
-    while start_on("this", &files).1.is_some() {}
+    fail_until(&files, |_, site| site.is_none());
     let (mut kept, _) = start_on("this", &files);
     let again = next_try(&mut kept, 600);
     assert_eq!(again.map(|site| site.revision), Some(1));
@@ -581,7 +555,7 @@ fn the_small_site_gets_another_try_after_a_minute() {
         kept.due(at((after - 1).min(60)));
         let mut tried = Vec::new();
         let mut next = told(next_try(&mut kept, after));
-        while next.is_some() {
+        while next.is_some() && tried.len() < 10 {
             tried.push(next);
             next = told(start_on("this", &files).1);
         }
@@ -615,11 +589,14 @@ fn a_site_that_was_read_too_late_is_used_if_there_is_no_other() {
         assert_eq!(told(start_on("this", &files).1), whole(expected));
     }
 
-    // The server was faster.
+    // The server was faster, and what it has sent stays in use whatever comes after it.
     let (files, mut kept) = begin();
     kept.announce(numbered(3));
     kept.uses(at(101), numbered(3));
     assert!(!kept.can_try() && kept.try_again(at(102)).is_none());
+    kept.announce(numbered(4));
+    kept.take_back(at(103));
+    assert!(!kept.can_try());
     assert_eq!(found(&files), whole(3));
 
     // There was none.
@@ -640,7 +617,7 @@ fn another_release_begins_anew() {
     };
     let one_left = || {
         let files = two_sites();
-        while start_on("this", &files).0.failed_with().is_none() {}
+        fail_until(&files, |kept, _| kept.failed_with().is_some());
         assert_eq!(found(&files), whole(1));
         files
     };
@@ -661,13 +638,25 @@ fn another_release_begins_anew() {
     update(&files);
     assert_eq!(told(start_on("this", &files).1), whole(3));
 
+    // This one was never saved. The server sends it again once the engine does not name it any more.
+    for files in [two_sites(), one_left()] {
+        let (mut kept, _) = start_on("this", &files);
+        kept.announce(numbered(3));
+        assert_eq!(start_on("this", &files).0.failed_with(), Some(3));
+        update(&files);
+        let (mut kept, site) = start_on("this", &files);
+        assert_eq!((told(site), kept.failed_with()), (whole(2), None));
+        kept.due(at(60));
+        assert!(kept.record.left_out.is_empty());
+    }
+
     // Usually nothing has failed.
     let files = two_sites();
     update(&files);
     let (mut kept, site) = start_on("this", &files);
     assert_eq!((told(site), kept.failed_with()), (whole(2), None));
     kept.due(at(60));
-    assert_eq!(kept.next_due(), Some(OTHER_FORMATS_STAY));
+    assert_eq!(kept.next_due(), None);
 }
 
 /// How many files were left out and are still there.
@@ -679,12 +668,8 @@ fn left(files: &MadeUp) -> usize {
 /// It has failed with the last site, and now it uses the one before.
 fn without_the_last() -> (MadeUp, Kept<MadeUp>) {
     let files = two_sites();
-    loop {
-        let (kept, _) = start_on("this", &files);
-        if kept.failed_with().is_some() {
-            return (files, kept);
-        }
-    }
+    let kept = fail_until(&files, |kept, _| kept.failed_with().is_some());
+    (files, kept)
 }
 
 /// They hold digests of phones that may have been removed since.
@@ -693,7 +678,7 @@ fn what_was_left_out_goes_a_day_after_it_was_of_use() {
     let files = two_sites();
     let (mut kept, _) = start_on("this", &files);
     kept.set_phones(now(5), phones(2));
-    while start_on("this", &files).1.is_some() {}
+    fail_until(&files, |_, site| site.is_none());
     assert_eq!(left(&files), 4);
     let (mut kept, _) = start_on("this", &files);
     kept.uses(at(100), numbered(3));
@@ -931,7 +916,7 @@ fn a_disk_that_is_full_sets_no_site_aside() {
     let (mut kept, _) = start_on("this", &files);
     kept.announce(numbered(3));
     // The minute is over in the meantime, and that says nothing about the new one.
-    assert_eq!(kept.next_due(), Some(OTHER_FORMATS_STAY));
+    assert_eq!(kept.next_due(), None);
     kept.due(at(60));
     assert_eq!(start_on("this", &copy(&files)).0.failed_with(), Some(3));
     kept.take_back(at(100));
@@ -969,7 +954,7 @@ fn a_site_that_could_not_be_saved_is_to_blame_itself() {
 /// Until it had no phones any more.
 fn without_phones() -> MadeUp {
     let files = two_sites();
-    while start_on("this", &files).1.unwrap().revision != 0 {}
+    fail_until(&files, |_, site| site.unwrap().revision == 0);
     files
 }
 
@@ -1022,6 +1007,14 @@ fn without_phones_it_tries_the_last_sites_again() {
 }
 
 #[test]
+fn a_site_that_cannot_be_read_again_does_not_hide_the_one_before() {
+    let files = without_phones();
+    break_file(&files, &Place::Current.aside());
+    let (mut kept, _) = start(&files);
+    assert_eq!(told(next_try(&mut kept, 600)), whole(1));
+}
+
+#[test]
 fn the_older_site_that_works_again_stays_in_use() {
     let files = without_phones();
     let (mut kept, _) = start_on("later", &files);
@@ -1070,6 +1063,53 @@ fn a_site_of_long_ago_is_not_tried_again() {
     assert_eq!(told(site), only_small(3));
     kept.due(at(DAY));
     assert!(!kept.can_try());
+
+    // The engine fails with the one after it, and the old one is still there.
+    let files = without_phones();
+    let (mut kept, _) = start(&files);
+    kept.uses(at(5), numbered(3));
+    kept.due(at(65));
+    fail_until(&files, |_, site| site.unwrap().revision == 0);
+    assert_eq!(left(&files), 2);
+    let (mut kept, _) = start(&files);
+    assert_eq!(told(next_try(&mut kept, 600)), whole(3));
+    let machine = kept.record.machine.clone().unwrap();
+    assert_eq!(told(start_on(&machine, &files).1), only_small(3));
+}
+
+/// Otherwise the server would send it again, and the engine would fail with it as often as before.
+#[test]
+fn no_site_is_put_aside_without_a_note() {
+    let begin = || {
+        let files = two_sites();
+        for _ in 0..4 {
+            assert_eq!(told(start_on("this", &files).1), whole(2));
+        }
+        files
+    };
+    let files = begin();
+    let before = files.steps();
+    assert_eq!(told(start_on("this", &files).1), whole(1));
+    let steps = files.steps() - before;
+    let mut had = [0; 2];
+    for step in 0..=steps {
+        let files = begin();
+        files.fail(step..usize::MAX);
+        start_on("this", &files);
+        for seed in 0..5 {
+            // This is as far as it has come when the power fails.
+            let files = files.power_cut(&mut Repeatable::new(seed));
+            let (kept, site) = start(&files);
+            let found = (told(site), kept.failed_with());
+            let is_put_aside = found == (whole(1), Some(2));
+            assert!(
+                is_put_aside || found == (whole(2), None),
+                "{step}: {found:?}"
+            );
+            had[usize::from(is_put_aside)] += 1;
+        }
+    }
+    assert!(had[0] > 0 && had[1] > 0, "{had:?}");
 }
 
 /// Any site from the third one on, in any order: some of them work, with some the engine fails at
@@ -1143,11 +1183,14 @@ fn whatever_the_server_sends_the_engine_goes_on() {
 /// Without a site, no phone can sign in. When it works again, they are still where they were.
 #[test]
 fn an_engine_without_phones_does_not_forget_where_they_are() {
-    let files = without_phones();
     let known = |files: &MadeUp| start(&copy(files)).0.read_phones(now(5).wall).len();
-    let mut before = Phones::default();
-    before.set(now(5), phones(2), false);
-    before.save(&files).unwrap();
+    let with_two = |files: MadeUp| {
+        let mut before = Phones::default();
+        before.set(now(5), phones(2), false);
+        before.save(&files).unwrap();
+        files
+    };
+    let files = with_two(without_phones());
     let (mut kept, _) = start(&files);
     kept.set_phones(now(5), phones(0));
     kept.end(at(6));
@@ -1157,6 +1200,13 @@ fn an_engine_without_phones_does_not_forget_where_they_are() {
     kept.uses(at(10), numbered(3));
     kept.set_phones(now(15), phones(0));
     assert_eq!(known(&files), 0);
+
+    // The disk was so slow that the engine has begun without its site.
+    let files = with_two(two_sites());
+    let (mut kept, _) = start(&files);
+    kept.came_too_late(at(10));
+    kept.set_phones(now(15), phones(0));
+    assert_eq!(known(&files), 2);
 }
 
 #[test]
