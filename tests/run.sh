@@ -216,6 +216,8 @@ carry_out() {
     guest) invite "$2" ;;
     disk) change_disk "${@:2}" ;;
     hold) hold "${@:2}" ;;
+    # Until it is held, because it has written the file that this was about.
+    caught) holder_says caught ;;
     release) docker rm --force "$run-holder" ;;
     *) echo "nobody knows how to do that" && return 1 ;;
   esac
@@ -252,6 +254,10 @@ change_disk() {
     keep) how='rm -rf /kept/* && cp -a /disk/. /kept/' ;;
     back) how='find /disk -mindepth 1 -delete && cp -a /kept/. /disk/' ;;
     empty) how='find /disk -mindepth 1 -delete' ;;
+    # Only looks, at whether the engine was about to use a new site, and at the sites that it has.
+    sites)
+      how='grep -q "\"trying\":{\"New\":" /disk/starts.json && echo begins; ls /disk/sites/1 2>/dev/null; true'
+      ;;
     # Only looks, at how many calls for help are there.
     helps) how='cat /disk/emergency/* 2>/dev/null | wc -l' ;;
     # One byte of each of these files.
@@ -275,8 +281,13 @@ hold() {
   docker run --detach --name "$run-holder" --user 0:0 --network none --pid "container:$run-$1" \
     --cap-add SYS_PTRACE ${has_server:+--volume "$run-disk:/var/lib/engine:ro"} \
     "$phones_image" python3 -m calltest.hold "${@:2}" >/dev/null || return 1
+  holder_says held
+}
+
+# Waits until it has said this word.
+holder_says() {
   for _ in $(seq 100); do
-    if docker logs "$run-holder" 2>&1 | grep "^held$"; then return; fi
+    if docker logs "$run-holder" 2>&1 | grep "^$1$"; then return; fi
     sleep 0.1
   done
   docker logs "$run-holder"

@@ -986,55 +986,45 @@ fn a_site_from_elsewhere_counts_for_nothing_here() {
     assert_eq!((told(site), kept.failed_with()), (cut(2), Some(3)));
 }
 
-/// It can happen before it is saved and after it, but not once the note is gone.
+/// Two good ones, and the other threads are about to use a third.
+fn with_a_third() -> (MadeUp, Kept<MadeUp>, Chosen) {
+    let files = two_sites();
+    let (mut kept, _) = start_on("this", &files);
+    kept.due(at(60));
+    let new = new_site(3);
+    kept.announce(new.clone());
+    (files, kept, new)
+}
+
+/// The disk takes what this writes, but not the note at its end.
+fn without_the_note(files: &MadeUp, writes: impl FnOnce()) {
+    let record = files::read(files, RECORD, RECORD_BYTES).unwrap().unwrap();
+    writes();
+    files::replace(files, RECORD, &record).unwrap();
+}
+
 #[test]
 fn a_new_site_that_the_engine_fails_with_at_once_is_set_aside() {
-    let begin = || {
-        let files = two_sites();
-        let (mut kept, _) = start_on("this", &files);
-        kept.due(at(60));
-        let new = new_site(3);
-        kept.announce(new.clone());
-        (files, kept, new)
-    };
-    let (files, mut kept, new) = begin();
+    let (files, kept, _) = with_a_third();
     assert_eq!(kept.failed_with(), None);
-    let before = files.steps();
-    kept.uses(at(100), new);
-    let steps = files.steps() - before;
-    let mut had = [0; 2];
-    for step in 0..=steps {
-        let (files, mut kept, new) = begin();
-        files.fail(step..usize::MAX);
-        kept.uses(at(100), new);
-        files.fail(0..0);
-        let (mut kept, site) = start_on("this", &files);
-        let is_set_aside = kept.failed_with().is_some();
-        had[usize::from(is_set_aside)] += 1;
-        if !is_set_aside {
-            assert_eq!(told(site), whole(3));
-            continue;
-        }
-        assert_eq!((told(site), kept.failed_with()), (cut(2), Some(3)));
-        // The one before it is no news.
-        kept.due(at(60));
-        assert_eq!(kept.failed_with(), Some(3));
-        // The next one begins like any other, and the one that was set aside is no way back.
-        kept.announce(new_site(4));
-        kept.uses(at(70), new_site(4));
-        assert_eq!(kept.failed_with(), Some(3));
-        let files = copy(&files);
-        let (mut kept, site) = start(&files);
-        assert_eq!((told(site), kept.failed_with()), (whole(4), Some(3)));
-        kept.due(at(60));
-        assert_eq!(kept.failed_with(), None);
-        break_file(&files, CURRENT);
-        assert_eq!(found(&files), cut(2));
-    }
-    assert!(had[0] > 0 && had[1] > 2, "{had:?}");
+    let (mut kept, site) = start_on("this", &files);
+    assert_eq!((told(site), kept.failed_with()), (cut(2), Some(3)));
+    // The one before it is no news.
+    kept.due(at(60));
+    assert_eq!(kept.failed_with(), Some(3));
+    // The next one begins like any other, and the one that was set aside is no way back.
+    kept.announce(new_site(4));
+    kept.uses(at(70), new_site(4));
+    assert_eq!(kept.failed_with(), Some(3));
+    let (mut kept, site) = start(&files);
+    assert_eq!((told(site), kept.failed_with()), (whole(4), Some(3)));
+    kept.due(at(60));
+    assert_eq!(kept.failed_with(), None);
+    break_file(&files, CURRENT);
+    assert_eq!(found(&files), cut(2));
 
     // The server can also send the same one again, and maybe it works now.
-    let (files, _, _) = begin();
+    let (files, ..) = with_a_third();
     let (mut kept, _) = start_on("this", &files);
     assert_eq!(kept.failed_with(), Some(3));
     kept.announce(new_site(3));
@@ -1042,10 +1032,171 @@ fn a_new_site_that_the_engine_fails_with_at_once_is_set_aside() {
     assert_eq!(found(&files), whole(3));
     kept.due(at(70));
     assert_eq!(kept.failed_with(), None);
-    // By now it has shown what it is worth.
+    // By now it has shown what it is worth, also when another one has come since.
+    kept.announce(new_site(4));
+    kept.uses(at(80), new_site(4));
     kept.announce(new_site(3));
     assert_eq!(start(&copy(&files)).0.failed_with(), None);
     assert_eq!(start_on("this", &files).0.failed_with(), None);
+}
+
+/// Nobody can know whether the site was the reason. The disk stops at any step.
+#[test]
+fn a_site_that_was_saved_begins_again_although_its_mark_is_still_there() {
+    let (files, mut kept, new) = with_a_third();
+    let before = files.steps();
+    kept.uses(at(100), new);
+    let steps = files.steps() - before;
+    let mut had = [0; 3];
+    for step in 0..=steps {
+        let (files, mut kept, new) = with_a_third();
+        files.fail(step..usize::MAX);
+        kept.uses(at(100), new.clone());
+        files.fail(0..0);
+        let current = files::read(&files, CURRENT, SITE_BYTES).unwrap().unwrap();
+        let is_saved = FileSum::of(&current) == new.named.sum;
+        let record = files::read_json(&files, RECORD, RECORD_BYTES).unwrap();
+        let record: Record = record.unwrap();
+        let has_mark = record.trying == Some(Trying::New(new.named));
+        had[usize::from(is_saved) + usize::from(!has_mark)] += 1;
+        let (kept, site) = start_on("this", &files);
+        let expected = match is_saved {
+            true => (whole(3), None),
+            false => (cut(2), Some(3)),
+        };
+        assert_eq!((told(site), kept.failed_with()), expected, "{step}");
+        // It counts like any other failure with a site that was saved.
+        assert_eq!(kept.record.failures, u32::from(is_saved), "{step}");
+    }
+    assert!(had.iter().all(|times| *times > 0), "{had:?}");
+}
+
+#[test]
+fn a_saved_site_that_fails_each_time_goes_after_the_fourth() {
+    // Another one can have failed before it.
+    for older in [None, Some(3)] {
+        let files = two_sites();
+        let (mut kept, _) = start_on("this", &files);
+        if let Some(older) = older {
+            kept.announce(new_site(older));
+            (kept, _) = start_on("this", &files);
+        }
+        kept.due(at(60));
+        assert_eq!(kept.failed_with(), older);
+        let new = new_site(4);
+        kept.announce(new.clone());
+        without_the_note(&files, || kept.uses(at(70), new));
+        let again = (whole(4), older);
+        for (n, expected) in [again, again, again, (cut(2), Some(4))].iter().enumerate() {
+            let (kept, site) = start_on("this", &files);
+            assert_eq!((told(site), kept.failed_with()), *expected, "{n}");
+        }
+    }
+}
+
+/// Without a count, it would be tried for ever.
+#[test]
+fn a_saved_site_gets_no_more_starts_when_the_disk_takes_no_count() {
+    let (files, mut kept, new) = with_a_third();
+    without_the_note(&files, || kept.uses(at(100), new));
+    files.fail(0..usize::MAX);
+    for _ in 0..3 {
+        let (kept, site) = start_on("this", &files);
+        assert_eq!((told(site), kept.failed_with()), (cut(2), Some(3)));
+    }
+    // Nothing has failed when it was the power.
+    let (kept, site) = start(&files);
+    assert_eq!((told(site), kept.failed_with()), (whole(3), None));
+}
+
+#[test]
+fn a_mark_does_not_say_which_site_is_the_newest() {
+    let files = two_sites();
+    let (mut kept, _) = start_on("this", &files);
+    kept.due(at(60));
+    // There is room for notes, but not for a site.
+    files.limit(files.used() + 2000);
+    let new = new_site(3);
+    kept.announce(new.clone());
+    kept.uses(at(70), new);
+    files.fail(0..1);
+    kept.announce(new_site(4));
+    files.fail(0..1);
+    kept.take_back(at(71));
+    let record = files::read_json::<Record>(&files, RECORD, RECORD_BYTES);
+    let record = record.unwrap().unwrap();
+    assert!(matches!(record.trying, Some(Trying::New(it)) if it.revision == 3));
+    files.limit(usize::MAX);
+    files.fail(0..1);
+    without_the_note(&files, || kept.due(at(81)));
+    assert_eq!(told(start_on("this", &files).1), cut(3));
+}
+
+/// The server sends it again at once when the engine does not name it.
+#[test]
+fn the_first_site_is_not_given_up_after_one_failure() {
+    let files = MadeUp::default();
+    let (mut kept, _) = start_on("this", &files);
+    for expected in [None, None, None, Some(1), Some(1)] {
+        kept.announce(new_site(1));
+        let (next, site) = start_on("this", &files);
+        assert_eq!((told(site), next.failed_with()), (None, expected));
+        // The list of phones is not to blame.
+        assert_eq!(left(&files), 0);
+        kept = next;
+    }
+
+    // It works after all, and the count begins again.
+    kept.announce(new_site(1));
+    kept.uses(at(5), new_site(1));
+    kept.due(at(65));
+    assert_eq!((found(&files), kept.failed_with()), (whole(1), None));
+    assert_eq!(kept.record.failures, 0);
+}
+
+/// With that one, the phones can call each other.
+#[test]
+fn with_the_small_site_a_new_one_is_still_set_aside_at_once() {
+    let files = with_only_the_small_one();
+    let (mut kept, site) = start_on("this", &files);
+    assert_eq!((told(site), kept.failed_with()), (only_small(2), Some(2)));
+    kept.due(at(60));
+    kept.announce(new_site(3));
+    let (kept, site) = start_on("this", &files);
+    assert_eq!((told(site), kept.failed_with()), (only_small(2), Some(3)));
+}
+
+/// No start could begin with it.
+#[test]
+fn a_file_that_cannot_be_read_does_not_count_as_another_site() {
+    let all = [CURRENT, PREVIOUS, EMERGENCY];
+    for (path, is_damaged) in all.iter().flat_map(|path| [(path, false), (path, true)]) {
+        let files = two_sites();
+        for other in all.iter().filter(|other| *other != path) {
+            files.remove(other).unwrap();
+        }
+        if is_damaged {
+            break_file(&files, path);
+        }
+        start_on("this", &files).0.announce(new_site(3));
+        let (kept, _) = start_on("this", &files);
+        let expected = if is_damaged { (None, 1) } else { (Some(3), 0) };
+        let found = (kept.failed_with(), kept.record.failures);
+        assert_eq!(found, expected, "{path}, {is_damaged}");
+    }
+}
+
+#[test]
+fn a_site_that_is_sent_a_second_time_and_saved_is_not_left_out() {
+    let (files, _, new) = with_a_third();
+    let (mut kept, _) = start_on("this", &files);
+    assert_eq!(kept.failed_with(), Some(3));
+    kept.announce(new.clone());
+    without_the_note(&files, || kept.uses(at(5), new));
+    let (mut kept, site) = start_on("this", &files);
+    assert_eq!(told(site), whole(3));
+    kept.due(at(60));
+    assert_eq!(kept.failed_with(), None);
 }
 
 /// The server knows only numbers. After a restore it can give the same one to another site, and it
