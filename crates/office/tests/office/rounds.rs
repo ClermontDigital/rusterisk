@@ -220,37 +220,44 @@ fn both_want_something_at_once() {
     });
 }
 
-/// Whoever presses hold waits for it. With single packets lost, three attempts take 1.5 seconds,
-/// and a phone that has met an offer of ours waits up to 4 before it tries again.
+/// Whoever presses hold waits for it. Every third packet is lost while the two offers meet, and then
+/// none any more. So an INVITE arrives after 1.5 seconds at the latest, and a phone that has met an
+/// offer of ours waits up to 4 before it tries again.
+///
+/// Losing every third one all the time says nothing here. When a phone sends three packets again and
+/// again, it is always the same one that gets lost, and nobody can answer what does not arrive.
 #[test]
 fn both_have_their_answers_soon() {
     const DELAYS: [u64; 8] = [0, 1, 2, 4, 7, 20, 100, 300];
-    for (weather, longest) in [(Weather::Fine, 5), (Weather::EveryThird, 20)] {
-        for seed in 0..160 {
-            let n = seed as usize;
-            let delay = Duration::from_millis(DELAYS[n % 8]);
-            let first = n / 8 % 2;
-            let setup = Setup {
-                weather,
-                seed,
-                ..Setup::default()
-            };
-            let mut office = talking(setup, |_| {}).unwrap();
-            office.offers_may_cross = true;
-            for (count, change) in (1..).zip([Change::Hold, Change::GoOn]) {
-                wants(&mut office, first, change);
-                office.run(delay);
-                wants(&mut office, 1 - first, Change::Move);
-                let what = format!("answer {count} for both, {weather:?}, seed {seed}");
-                office.wait(what, longest * SECOND, |o| {
-                    [0, 1].iter().all(|who| replies(o, *who).len() >= count)
-                });
-                for who in [0, 1] {
-                    assert_eq!(replies(&office, who), vec![200; count], "seed {seed}");
-                }
+    const LOST_FOR: [u64; 4] = [50, 300, 700, 1200];
+    for seed in 0..192 {
+        let n = seed as usize;
+        let delay = Duration::from_millis(DELAYS[n % 8]);
+        let first = n / 8 % 2;
+        let lost_for = Duration::from_millis(LOST_FOR[n / 16 % 4]);
+        let setup = Setup {
+            weather: Weather::EveryThird,
+            seed,
+            ..Setup::default()
+        };
+        let mut office = talking(setup, |_| {}).unwrap();
+        office.offers_may_cross = true;
+        for (count, change) in (1..).zip([Change::Hold, Change::GoOn]) {
+            office.weather(Weather::EveryThird);
+            wants(&mut office, first, change);
+            office.run(delay);
+            wants(&mut office, 1 - first, Change::Move);
+            office.run(lost_for);
+            office.weather(Weather::Fine);
+            let what = format!("answer {count} for both, seed {seed}");
+            office.wait(what, 8 * SECOND, |o| {
+                [0, 1].iter().all(|who| replies(o, *who).len() >= count)
+            });
+            for who in [0, 1] {
+                assert_eq!(replies(&office, who), vec![200; count], "seed {seed}");
             }
-            close(office);
         }
+        close(office);
     }
 }
 
