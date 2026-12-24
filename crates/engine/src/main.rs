@@ -25,7 +25,7 @@ use std::{
 use crate::{
     exchange::{ExchangeThread, Rules, bell},
     network::{self, GOODBYE, NetworkThread, Signalling},
-    queue::queue,
+    queue::{Crowd, queue},
     settings::{Settings, StartError},
     sound::{Bridge, Ports, SoundThread},
     world::{Clock, SystemRandom},
@@ -188,10 +188,11 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
         let ring_network = Arc::clone(&network_rung);
         let waker = self.ports.waker();
 
-        let (to_exchange, from_network) = queue(move || bell.ring());
-        let (sound_to_exchange, from_sound) = queue(move || other_bell.ring());
-        let (to_network, network_orders) = queue(move || ring_network.notify_one());
-        let (to_sound, sound_orders) = queue(move || {
+        let crowd = Crowd::default();
+        let (to_exchange, from_network) = queue(&crowd, move || bell.ring());
+        let (sound_to_exchange, from_sound) = queue(&crowd, move || other_bell.ring());
+        let (to_network, network_orders) = queue(&crowd, move || ring_network.notify_one());
+        let (to_sound, sound_orders) = queue(&crowd, move || {
             // It fails only if the thread is so far behind that it is awake anyway.
             let _ = waker.wake();
         });
@@ -220,6 +221,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             rung: network_rung,
             orders: network_orders,
             to_exchange,
+            crowd,
             goodbye,
             state: network::State::default(),
         };
