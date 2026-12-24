@@ -608,6 +608,20 @@ fn a_connected_call_for_help_survives_a_fault() {
 }
 
 #[test]
+fn a_fault_says_nothing_about_a_phone() {
+    let mut world = World::new();
+    let (caller, _) = Caller::talks_to(&mut world, "000");
+    let leg = caller.leg;
+    next_steps_break(&mut world, leg, 1);
+    let out = breaks(&mut world, Out::default(), |sip, now, out| {
+        sip.order(now, SignalOrder::Ask { leg }, out);
+    });
+    let replied = true;
+    assert_eq!(out, only(SignalEvent::Asked { leg, replied }));
+    assert_eq!(world.sip.open(), [leg]);
+}
+
+#[test]
 fn a_timer_that_breaks_a_call_for_help_rests() {
     let mut world = World::new();
     let leg = Caller::calls(&mut world, "000").leg;

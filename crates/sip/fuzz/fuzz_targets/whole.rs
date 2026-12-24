@@ -56,6 +56,16 @@ fn at(address: &str) -> Path {
     Path::Udp { socket: 0, remote }
 }
 
+/// The reply of a phone, if this only asks whether it is there.
+fn yes(packet: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(packet);
+    let (start, rest) = text.split_once("\r\n")?;
+    let mut lines = rest.split("\r\n");
+    let is_in_call = lines.any(|line| line.starts_with("To: ") && line.contains(";tag="));
+    let is_question = start.starts_with("OPTIONS ") && !is_in_call;
+    is_question.then(|| format!("SIP/2.0 200 OK\r\n{rest}"))
+}
+
 /// Whether both are the same machine. A message can say on which port of it the reply is wanted.
 fn is_same_machine(a: Path, b: Path) -> bool {
     match (a, b) {
@@ -155,6 +165,8 @@ struct World {
     /// Where the last packet went, and whether it was a reply.
     path: Path,
     is_reply: bool,
+    /// Whether phones reply when they are asked whether they are there.
+    phones_say_yes: bool,
     /// The number of the step, so that nothing comes twice by accident.
     n: u32,
 }
@@ -170,6 +182,7 @@ impl World {
             headers: BTreeMap::new(),
             path: at(BEN.at),
             is_reply: false,
+            phones_say_yes: true,
             n: 0,
         };
         world.restore(vec![Registration {
@@ -186,8 +199,13 @@ impl World {
         act(&mut self.sip, now, &mut out);
         let next = self.sip.next_due();
         assert!(next.is_none_or(|next| next > self.now), "it would spin");
+        let mut replies = Vec::new();
         for (path, packet) in &out.packets {
             assert!(is_in_office(*path), "a packet for {path:?}");
+            if let Some(reply) = yes(packet).filter(|_| self.phones_say_yes) {
+                replies.push((*path, reply));
+                continue;
+            }
             if !is_same_machine(*path, at(STRANGER)) {
                 self.remember(*path, packet);
             }
@@ -197,6 +215,9 @@ impl World {
                 assert!(!self.legs.contains(leg), "{leg:?} came twice");
                 self.legs.push(*leg);
             }
+        }
+        for (path, reply) in replies {
+            self.receive(path, reply.as_bytes());
         }
         out
     }
@@ -409,7 +430,7 @@ impl World {
 
     fn order(&mut self, input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
         let sdp = Sdp::new(SDP).unwrap();
-        let what = input.int_in_range(0..=9u8)?;
+        let what = input.int_in_range(0..=10u8)?;
         let newest = self.legs.last().copied();
         let Some(newest) = newest.filter(|_| what > 0) else {
             let lane = *input.choose(&[Lane::Ordinary, Lane::Emergency])?;
@@ -442,6 +463,7 @@ impl World {
                 leg,
                 result: Ok(()),
             },
+            9 => SignalOrder::Ask { leg },
             _ => SignalOrder::End {
                 leg,
                 why: *input.choose(&[Cause::HungUp, Cause::Busy, Cause::AnsweredElsewhere])?,
@@ -476,9 +498,10 @@ impl World {
     }
 
     fn look_after(&mut self, input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
-        match input.int_in_range(0..=4u8)? {
+        match input.int_in_range(0..=5u8)? {
             0 => self.sip.busy(false),
             1 => self.sip.busy(true),
+            5 => self.phones_say_yes = !self.phones_say_yes,
             2 => {
                 self.site = site(input.choose(&[DIGEST, ANOTHER_DIGEST])?);
                 let site = self.site.clone();

@@ -578,7 +578,6 @@ fn orders_for_later_stages_harm_no_call() {
     let numbers = vec![number];
     world.order(SignalOrder::LetThrough { numbers });
     let (leg, _) = talk_to_ben(&mut world, 1);
-    world.order(SignalOrder::Ask { leg });
     world.nothing_went_out();
     world.no_event();
     assert_eq!(world.sip.open(), [leg]);
