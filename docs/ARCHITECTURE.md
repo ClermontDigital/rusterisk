@@ -4,7 +4,7 @@ This is the contract between the parts of Rusterisk. If code and this page disag
 
 > **The engine is being built.** This page says how Rusterisk works when it is finished. The [README](../README.md) says what works today, and the [backlog](BACKLOG.md) what comes later. Until an emergency call has been proven with a real phone line, nobody may rely on Rusterisk for one.
 
-**Planned** in front of a section, a row or a sentence means that no program does it yet. It is written down so that the other parts can be built to fit. What the types and `link::check` already know is in "What is there today".
+**Planned** in front of a section, a row or a sentence means that no program does it yet. It is written down so that the other parts can be built to fit. "What is there today" has everything else that is still missing.
 
 ## What it is
 
@@ -20,6 +20,7 @@ It is made of two programs. The **engine** makes the calls. The **server** has t
 | The link: `Hello`, `Alive`, `Apply`, `Status` | Works. A new site is checked and in use at once. It is not kept on the disk yet, so `saved` is false |
 | The site and its rules, all messages of the link, all entries of the journal, the form of numbers, the table of prefixes | Can be written, read and checked. Both sides can be built against them |
 | Offices, lines, outside numbers, groups, hours and limits | The engine takes a site that has them, and does nothing with them yet. An outside number or a group gets 404. A call to 000 gets 503 and is written down, and the status says for each office `NoTrunkAnswers`, or `NoRoute` if the site has no route |
+| Transfers, voicemail, feature codes, waking a mobile phone | Not in the engine yet |
 | Apps and browsers | Cannot connect yet. Nothing can be signed in the name of a browser, and `Ticket` is answered with a `Done` that says so |
 | The journal | The engine writes `Began`, `Answered`, `Ended` and `Emergency` into its log. There is no journal on a disk, and the server gets nothing of it yet |
 | The server | Was written for an earlier design, and is being moved to this one. The routes under "API" exist, and those under "Planned routes" do not |
