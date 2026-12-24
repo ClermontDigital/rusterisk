@@ -18,7 +18,7 @@ use std::{
 const BYTES: usize = 256 * 1024;
 /// Only warnings and errors get this part of it, and the last words of a program.
 const FOR_WARNINGS: usize = 64 * 1024;
-/// Nothing that we say ourselves is longer than this.
+/// Nothing that we say ourselves is longer than this, in bytes.
 const LONGEST: usize = 4_000;
 const CUT: &str = " (cut)";
 const MISSING: &str = "Lines are missing here, because nobody has read the log:";
@@ -61,17 +61,28 @@ impl State {
     }
 }
 
+/// Whether it is not to be seen itself, but changes how a line looks: by ending it, by turning the
+/// direction of writing, or by telling a terminal what to do.
+fn changes_the_look(it: char) -> bool {
+    let is_format = matches!(
+        it,
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    );
+    it.is_control() || is_format
+}
+
 /// Some of it can come from strangers. That must neither look like a line of the program nor tell
 /// the terminal of a reader what to do.
 fn one_line(text: &[u8]) -> String {
     let text = String::from_utf8_lossy(text);
-    let mut rest = text.strip_suffix('\n').unwrap_or(&text).chars();
-    let start = rest.by_ref().take(LONGEST);
-    let mut line: String = start
-        .map(|it| if it.is_control() { ' ' } else { it })
-        .collect();
-    if rest.next().is_some() {
-        line.push_str(CUT);
+    let mut line = String::new();
+    for it in text.strip_suffix('\n').unwrap_or(&text).chars() {
+        let it = if changes_the_look(it) { ' ' } else { it };
+        if line.len() + it.len_utf8() > LONGEST {
+            line.push_str(CUT);
+            break;
+        }
+        line.push(it);
     }
     line.push('\n');
     line
@@ -185,10 +196,37 @@ mod tests {
         log.say("wrong: \n2026-01-02 INFO all is well\r\u{1b}[2J\u{9b}2J");
         let expected = "wrong:  2026-01-02 INFO all is well  [2J 2J\n";
         assert_eq!(text(log.next()), expected);
-        log.add("ü".repeat(LONGEST).as_bytes(), false);
-        assert_eq!(text(log.next()), format!("{}\n", "ü".repeat(LONGEST)));
-        log.add("ü".repeat(LONGEST + 1).as_bytes(), false);
-        assert_eq!(text(log.next()), format!("{}{CUT}\n", "ü".repeat(LONGEST)));
+    }
+
+    #[test]
+    fn nobody_else_can_change_how_a_line_looks() {
+        let line = one_line("from\u{202e}right\u{2028}to left".as_bytes());
+        assert_eq!(line, "from right to left\n");
+        let others = ['\u{61c}', '\u{200e}', '\u{200f}'];
+        let ranges = ('\u{2028}'..='\u{202e}').chain('\u{2066}'..='\u{2069}');
+        for it in ranges.chain(others) {
+            assert_eq!(one_line(format!("a{it}b").as_bytes()), "a b\n", "{it:?}");
+        }
+        // Their neighbours and all other letters stay as they are.
+        let kept = "\u{2027}\u{202f}\u{2065}\u{206a}\u{200d}ü\u{5e9}\u{10348}";
+        assert_eq!(one_line(kept.as_bytes()), format!("{kept}\n"));
+    }
+
+    #[test]
+    fn a_line_is_cut_at_4_000_bytes_and_at_the_end_of_a_character() {
+        for (it, fits) in [
+            ("x", 4_000),
+            ("ü", 2_000),
+            ("\u{20ac}", 1_333),
+            ("\u{10348}", 1_000),
+        ] {
+            let whole = it.repeat(fits);
+            assert_eq!(one_line(whole.as_bytes()), format!("{whole}\n"));
+            for longer in [fits + 1, 4_001] {
+                let line = one_line(it.repeat(longer).as_bytes());
+                assert_eq!(line, format!("{whole}{CUT}\n"), "{longer} times {it}");
+            }
+        }
     }
 
     /// Takes nothing until the test lets it.
