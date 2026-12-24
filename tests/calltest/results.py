@@ -35,7 +35,11 @@ FAULTS = {
     "f1": "A fault in the exchange, SIP or the sound ends one call, and nothing is left of it",
     "f2": "The container is paused for 8 seconds, and nothing is lost",
     "f3": "A part stalls. The engine is back within 10 seconds, and phones can call",
+    "f4": "The pause does not cost the server its connection",
 }
+# Faults of the engine that are known and not repaired yet. These tests fail because of them. Once
+# one passes, the run fails until its line is gone from here.
+KNOWN_FAULTS = {"f4"}
 SUITES = {"calls": CALLS, "server": SERVER, "faults": FAULTS}
 TESTS = CALLS | SERVER | FAULTS
 
@@ -140,7 +144,8 @@ def run(test, function, *args):
         with open(RESULTS, "a") as f:
             f.write(json.dumps(result) + "\n")
         # In one piece, because two phases can run at the same time.
-        lines = [f"{'PASS' if ok else 'FAIL'}  {test:<3} {TESTS[test]} ({result['seconds']} s)"]
+        verdict = "PASS" if ok else "KNOWN" if test in KNOWN_FAULTS else "FAIL"
+        lines = [f"{verdict:<5} {test:<3} {TESTS[test]} ({result['seconds']} s)"]
         lines += [f"          {line}" for line in detail.splitlines()]
         print("\n".join(lines) + "\n", end="", flush=True)
     return ok
@@ -154,9 +159,16 @@ def summary(suite):
         with open(RESULTS) as f:
             results = {r["test"]: r for r in map(json.loads, f)}
     print("\nResults")
+    good = 0
     for test, name in wanted.items():
-        verdict = "did not run" if test not in results else \
-            "passed" if results[test]["ok"] else "FAILED"
+        is_known = test in KNOWN_FAULTS
+        if test not in results:
+            verdict = "did not run"
+        elif results[test]["ok"]:
+            verdict = "REPAIRED" if is_known else "passed"
+        else:
+            verdict = "known fault" if is_known else "FAILED"
+        good += verdict in ("passed", "known fault")
         print(f"  {verdict:<12} {test:<3} {name}")
     unknown = sorted(set(results) - set(wanted))
     if unknown:
@@ -166,7 +178,8 @@ def summary(suite):
         print("\nNot run, because the engine cannot do this yet")
     for test, name in later.items():
         print(f"  {'later':<12} {test:<3} {name}")
-    passed = sum(test in results and results[test]["ok"] for test in wanted)
-    print(f"\n{passed} of {len(wanted)} passed" +
+    known = len(KNOWN_FAULTS & set(wanted))
+    print(f"\n{good} of {len(wanted)} are as expected" +
+          (f", {known} of them a known fault of the engine" if known else "") +
           (f". {len(later)} more wait for a later stage" if later else ""))
-    return 0 if passed == len(wanted) and not unknown else 1
+    return 0 if good == len(wanted) and not unknown else 1

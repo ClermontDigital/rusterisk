@@ -19,6 +19,10 @@ version that used another program for its calls. They return one by one, as the
 engine learns what they test. The summary names those that wait as "later". They
 never count as passed.
 
+A test in `KNOWN_FAULTS` shows a fault that is not repaired yet. The summary
+says so each time, and the run fails once the test passes, until it is taken off
+that list.
+
 [`crates/office`](../crates/office) tests calls in fake time as well, with lost
 packets and with many more cases. It belongs to `cargo test`. The numbers of
 both agree, so `a2f` there and `2f` here are about the same thing.
