@@ -16,7 +16,8 @@ use std::{
 };
 
 use front::limits::{
-    HANDSHAKE_BYTES, LOG_LINES, PHONES, PIECE, SETTLED, STORE, STORE_BACK, UNFINISHED, WEB,
+    HANDSHAKE_BYTES, LOG_LINES, OWN_QUESTIONS, PHONES, PIECE, SETTLED, STORE, STORE_BACK,
+    UNFINISHED, WEB,
 };
 use preface::{Preface, Tls};
 use rustix::net::sockopt;
@@ -1304,6 +1305,16 @@ fn it_is_well_when_it_has_run_for_a_while_and_finishes_a_handshake() {
     let mut asking = own.connect(fronts[0].at);
     assert_eq!(asking.rest(), (Vec::new(), true));
     assert!(behind.gets_nothing(Duration::from_millis(300)));
+    // Far more comes from that address than Docker asks. Each gets as far as the question
+    // does, and the front says once that these cannot all be the question.
+    for _ in 0..=2 * OWN_QUESTIONS {
+        let mut asking = own.connect(fronts[0].at);
+        assert_eq!(asking.rest(), (Vec::new(), true));
+    }
+    let too_many = " connections come from 127.0.0.1 far more often than anybody asks";
+    until("the front says that this is not the question", || {
+        fronts[0].said().contains(too_many).then_some(())
+    });
     // And none of all that has a line in the log.
     for front in &fronts {
         assert!(front.all_ended().is_empty(), "{}", front.said());
@@ -1321,13 +1332,16 @@ fn it_is_well_when_it_has_run_for_a_while_and_finishes_a_handshake() {
     assert_eq!(engine.rest(), b"");
     drop(engine);
     assert_eq!(line(&fronts[0].end_of(phone.local)), ("1.3", "closed"));
-    for front in fronts {
+    for (number, front) in fronts.into_iter().enumerate() {
         let (well, said) = front.stop();
         assert!(well, "{said}");
         assert!(
             said.contains("ends, and so do the connections that were open: 0"),
             "{said}"
         );
+        if number == 0 {
+            assert_eq!(said.matches(too_many).count(), 1, "{said}");
+        }
     }
 }
 

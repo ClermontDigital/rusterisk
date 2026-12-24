@@ -244,6 +244,7 @@ fn listen(at: SocketAddrV4, numbers: &Numbers) -> io::Result<TcpListener> {
 async fn accept(front: Arc<Front>, listener: TcpListener) {
     let mut said: Option<Instant> = None;
     let mut taken: u32 = 0;
+    let mut asked = health::Asked::default();
     loop {
         // However many come at once, only so many are taken before the connections that are
         // there go on.
@@ -271,6 +272,9 @@ async fn accept(front: Arc<Front>, listener: TcpListener) {
         let began = Instant::now();
         // The question whether the front is well comes from its own address.
         let own = health::own(peer);
+        if own && asked.one_more(began) {
+            front.log.say(health::TOO_MANY);
+        }
         if own && !front.settled() {
             // Not yet. It is closed without an answer, and whoever asks takes that as a no.
             continue;
