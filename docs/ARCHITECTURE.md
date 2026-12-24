@@ -80,6 +80,8 @@ All containers run without root, with a read-only file system, without capabilit
 | Voicemail | `/voicemail` | `/voicemail`, read only | |
 | Certificate | | | `/data` |
 
+The socket for the server has to be in a volume in memory (`tmpfs`) that belongs to user 10002. If it were on the disk, a disk that hangs would hold up the engine as well.
+
 Both sockets accept one user each, which the kernel vouches for: `engine.sock` the server, and `ws.sock` the proxy.
 
 ## Inside the engine
@@ -106,7 +108,7 @@ One thread owns all calls, because a transfer, a group, a limit and "an emergenc
 
 **When a whole part fails or hangs,** the engine ends and starts again. Unless it is the network thread itself, each phone hears of it first, however young its call is: one that is calling gets 500, one that rings stops, and one in a call gets a `BYE`. Only a phone whose first reply or `ACK` is still on its way in that moment hears nothing. What gets lost of that is repeated for up to a second. If the exchange hangs, there is no time for that, and it goes out once.
 
-**Memory.** Everything takes its share from a fixed budget before it exists. The engine also measures what it really uses. Above 300 MB there are no new recordings. Above 380 MB there are no new ordinary calls, and it restarts as soon as no call is up. It never ends an emergency call for that. The container ends at 512 MB.
+**Memory.** Everything takes its share from a fixed budget before it exists. The engine also measures what it really uses. Above 300 MB there are no new recordings. Above 380 MB there are no new ordinary calls, and it restarts as soon as no call is up, though not within an hour of the last start. After half an hour of short memory, the ordinary calls that are still up end for it. It never ends an emergency call for that. The container ends at 512 MB.
 
 ## The link between engine and server
 
