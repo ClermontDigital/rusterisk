@@ -118,6 +118,48 @@ fn a_fault_that_was_ordered() {
     assert_eq!(bench.order(fault), []);
 }
 
+/// Nobody has ordered this step, only the clock.
+#[test]
+fn a_panic_in_a_report_that_is_due() {
+    let sound = |sequence| rtp(8, sequence, 0, 1, b"1");
+    for lane in [Lane::Ordinary, Lane::Emergency] {
+        let mut bench = Bench::new([10000, 10002, 10004, 10006]);
+        let [a, b] = [1, 2].map(|n| numbered(lane, n));
+        let [c, d] = [3, 4].map(|n| numbered(Lane::Ordinary, n));
+        join_callers(&mut bench, [(a, A_IP), (b, B_IP)]);
+        join_callers(&mut bench, [(c, C_IP), (d, "192.168.1.50")]);
+        bench.hear_each_other(6000, 6000);
+        let to = bench.heard(10004, C_AT, &sound(1)).to;
+        assert_eq!(bench.heard(10006, &to, &sound(1)).to, C_AT);
+
+        bench.sound.legs.get_mut(&a).unwrap().is_faulty = true;
+        // By then all of them are due.
+        bench.now += Duration::from_secs(20);
+        let now = bench.now();
+        bench.sound.due(now, &mut bench.out);
+        let reports = std::mem::take(&mut bench.out.packets);
+        let from: HashSet<u16> = reports.iter().map(|(port, ..)| *port).collect();
+        assert_eq!(from, HashSet::from([10003, 10005, 10007]), "{lane:?}");
+        let events = std::mem::take(&mut bench.out.events);
+        // The other call does not notice.
+        assert_eq!(bench.heard(10004, C_AT, &sound(2)).to, to);
+        if lane == Lane::Ordinary {
+            assert_eq!(events, [SoundEvent::Failed { leg: a }]);
+            assert_eq!(bench.sound.reports.len(), 3);
+            continue;
+        }
+        // The call for help goes on, and so do its reports when they can be made again.
+        assert_eq!(events, []);
+        bench.hear_each_other(6000, 6000);
+        bench.sound.legs.get_mut(&a).unwrap().is_faulty = false;
+        bench.now += Duration::from_secs(20);
+        let now = bench.now();
+        bench.sound.due(now, &mut bench.out);
+        assert!(bench.out.packets.iter().any(|(port, ..)| *port == 10001));
+        assert_eq!(bench.sound.reports.len(), 4);
+    }
+}
+
 #[test]
 fn an_emergency_call_goes_on_after_a_panic() {
     let mut bench = Bench::new([10000, 10002]);
