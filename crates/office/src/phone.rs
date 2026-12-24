@@ -653,10 +653,9 @@ impl Phone {
             return;
         };
         it.has_left.take_if(|(_, until)| *until <= now);
-        // Also a phone that sends no sound goes on counting, and sends its reports.
+        let is_silent = !it.terms.way.sends;
         if let Some(voice) = &mut it.voice
-            && let Some((packet, is_report)) = voice.due(now)
-            && (is_report || it.terms.way.sends)
+            && let Some((packet, is_report)) = voice.due(now, is_silent)
         {
             let mut to = voice.to;
             to.set_port(to.port() + u16::from(is_report));
@@ -702,9 +701,9 @@ impl Phone {
         };
         match sent.message.method() {
             "INVITE" if is_later(&sent.message) => {
-                self.is_over(call);
                 self.later_offer_got(call, 0);
-                // 14.1: without any reply, the call is over as well.
+                // 14.1: without any reply, the call is over as well. The last INVITE may have
+                // arrived all the same. Then the sound goes by it until our BYE is there.
                 self.give_up(now, call);
             }
             "INVITE" if !self.has_ended(call) => {
@@ -1113,6 +1112,12 @@ impl Phone {
         if it.state == State::Ended(End::HungUpHere) && forgets_at_once {
             return self.answer_once(now, message, gone.0, gone.1, Some(call));
         }
+        // It has given up, and the last copy of its INVITE has arrived all the same. So there is a
+        // call, and this is the first that it hears of it.
+        if it.state == State::Ended(End::NoReply) && tag(&it.there).is_none() {
+            it.both_know_the_end = Some(now);
+            return self.answer_once(now, message, gone.0, gone.1, Some(call));
+        }
         it.reason = message.get("Reason").map(str::to_owned);
         if tag(message.need("From")) != tag(&it.there) {
             return Err("a BYE from someone else than the one we talk to".into());
@@ -1366,6 +1371,7 @@ impl Phone {
             }
             return Err(format!("a reply to nothing: {}", message.summary()));
         };
+        let ends_soon = self.ends_soon(place);
         let sent = self.sent.get_mut(place).ok_or("nothing sent")?;
         for name in ["Via", "From", "Call-ID", "CSeq"] {
             // Only `received` and `rport` may be added to Via, and only by the one who replies.
@@ -1392,7 +1398,8 @@ impl Phone {
         if code < 200 {
             sent.has_reply = true;
             if method == "INVITE" {
-                (sent.next, sent.until) = (None, Duration::MAX);
+                sent.next = None;
+                sent.until = if ends_soon { now + GIVE_UP } else { Duration::MAX };
             }
         } else if !sent.is_done {
             sent.is_done = true;
@@ -1977,6 +1984,18 @@ impl Phone {
         if let Some(it) = self.calls.get_mut(call) {
             it.state = State::Ended(End::NoReply);
         }
+    }
+
+    /// Whether the other side has replied to a CANCEL or a BYE of ours. Then this INVITE has to get
+    /// its reply soon, also if a "Ringing" from before that comes only now.
+    fn ends_soon(&self, place: usize) -> bool {
+        let call = self.sent.get(place).and_then(|sent| sent.call);
+        let is_cancel = |sent: &Sent| {
+            sent.call == call && sent.message.method() == "CANCEL" && sent.is_done
+        };
+        let of_call = call.and_then(|call| self.calls.get(call));
+        self.sent.iter().any(is_cancel)
+            || of_call.is_some_and(|call| call.both_know_the_end.is_some())
     }
 
     /// The call is over, and an INVITE of ours in it still has to get its reply (15.1.2).

@@ -119,12 +119,24 @@ pub struct Voice {
     source: u32,
     sequence: u16,
     timestamp: u32,
-    pub sent: u32,
+    /// How many packets it has sent, and how many there would be if it had never been silent. The
+    /// sequence number counts the first, and the time goes on with the second (RFC 3550, 5.1).
+    sent: u32,
+    passed: u32,
     next: Duration,
     next_report: Duration,
-    /// What was pressed, and what is being sent of that: the key, and how much came before it.
+    /// What was pressed, and what is being sent of that.
     keys: VecDeque<u8>,
-    key: Option<(u8, u32)>,
+    key: Option<Key>,
+}
+
+/// It has the time when it was pressed in all of its packets.
+#[derive(Debug, Clone, Copy)]
+struct Key {
+    key: u8,
+    /// What was `sent` and what had `passed` before it.
+    sent: u32,
+    passed: u32,
 }
 
 impl Voice {
@@ -138,6 +150,7 @@ impl Voice {
             timestamp: u32::from_be_bytes([e, f, g, h]),
             sequence: u16::from_be_bytes([i, j]),
             sent: 0,
+            passed: 0,
             next: now,
             next_report: now + REPORT_EVERY,
             keys: VecDeque::new(),
@@ -158,13 +171,15 @@ impl Voice {
         (self.next, self.next_report) = (Duration::MAX, Duration::MAX);
     }
 
-    /// The packet, and whether it is a report, which goes to the port above.
-    pub fn due(&mut self, now: Duration) -> Option<(Vec<u8>, bool)> {
+    /// The packet, and whether it is a report, which goes to the port above. A phone that
+    /// `is_silent` sends only those.
+    pub fn due(&mut self, now: Duration, is_silent: bool) -> Option<(Vec<u8>, bool)> {
         if now >= self.next {
             self.next += EVERY;
-            let packet = self.packet();
-            self.sent += 1;
-            return Some((packet, false));
+            let packet = (!is_silent).then(|| self.packet());
+            self.sent += u32::from(!is_silent);
+            self.passed += 1;
+            return Some((packet?, false));
         }
         if now >= self.next_report {
             self.next_report += REPORT_EVERY;
@@ -174,19 +189,19 @@ impl Voice {
     }
 
     fn packet(&mut self) -> Vec<u8> {
-        let is_sent = |(_, start): (u8, u32)| self.sent >= start + WITH_REPEATS;
-        if self.key.is_none_or(is_sent) {
-            self.key = self.keys.pop_front().map(|key| (key, self.sent));
+        let (sent, passed) = (self.sent, self.passed);
+        if self.key.is_none_or(|key| sent >= key.sent + WITH_REPEATS) {
+            let next = self.keys.pop_front();
+            self.key = next.map(|key| Key { key, sent, passed });
         }
-        let (kind, start, content) = match self.key {
-            // All packets of a key have the time when it was pressed.
-            Some((key, start)) => (KEYS, start, key_packet(key, self.sent - start)),
-            None => (self.codec, self.sent, payload(self.who, self.sent)),
+        let (kind, time, content) = match self.key {
+            Some(it) => (KEYS, it.passed, key_packet(it.key, sent - it.sent)),
+            None => (self.codec, passed, payload(self.who, sent, passed)),
         };
         let mut packet = vec![0x80, kind];
-        let sequence = self.sequence.wrapping_add((self.sent & 0xffff) as u16);
+        let sequence = self.sequence.wrapping_add((sent & 0xffff) as u16);
         packet.extend(sequence.to_be_bytes());
-        let timestamp = self.timestamp.wrapping_add(start.wrapping_mul(SAMPLES));
+        let timestamp = self.timestamp.wrapping_add(time.wrapping_mul(SAMPLES));
         packet.extend(timestamp.to_be_bytes());
         packet.extend(self.source.to_be_bytes());
         packet.extend(content);
@@ -198,7 +213,9 @@ impl Voice {
         let mut packet = vec![0x80, 200, 0, 6];
         packet.extend(self.source.to_be_bytes());
         packet.extend([0; 8]);
-        let timestamp = self.timestamp.wrapping_add(self.sent.wrapping_mul(SAMPLES));
+        let timestamp = self
+            .timestamp
+            .wrapping_add(self.passed.wrapping_mul(SAMPLES));
         packet.extend(timestamp.to_be_bytes());
         packet.extend(self.sent.to_be_bytes());
         packet.extend((self.sent * SAMPLES).to_be_bytes());
@@ -217,11 +234,12 @@ fn key_packet(key: u8, number: u32) -> Vec<u8> {
     vec![key, is_over << 7 | 10, d1, d2]
 }
 
-fn payload(who: u16, number: u32) -> Vec<u8> {
+fn payload(who: u16, sent: u32, passed: u32) -> Vec<u8> {
     let mut payload = MARK.to_vec();
     payload.extend(who.to_be_bytes());
-    payload.extend(number.to_be_bytes());
-    let mut filling = who.to_be_bytes()[1].wrapping_add(number.to_be_bytes()[3]);
+    payload.extend(sent.to_be_bytes());
+    payload.extend(passed.to_be_bytes());
+    let mut filling = who.to_be_bytes()[1].wrapping_add(sent.to_be_bytes()[3]);
     while payload.len() < SAMPLES as usize {
         payload.push(filling);
         filling = filling.wrapping_mul(5).wrapping_add(1);
@@ -237,8 +255,10 @@ pub struct Heard {
     pub missed_at_first: u32,
     pub first: Duration,
     pub last: Duration,
-    /// Each key once, and when it was pressed, counted in packets of the sender.
+    /// Each key once, and when it was pressed, in packets of sound since the call began.
     pub keys: Vec<(u8, u32)>,
+    /// How many packets the sender had left out before the last one, because it was silent.
+    left_out: u32,
     /// Source, and how far sequence number and timestamp are from what the sender counted. They
     /// stay the same for the whole call.
     source: u32,
@@ -263,32 +283,33 @@ impl Ear {
         if kind & 0x7f != codec {
             return Err(format!("codec {}, agreed was {codec}", kind & 0x7f));
         }
-        let [m1, m2, m3, m4, w1, w2, n1, n2, n3, n4, ..] = *sound else {
+        let [_, _, _, _, w1, w2, n1, n2, n3, n4, p1, p2, p3, p4, ..] = *sound else {
             return Err(format!("{} bytes of sound", sound.len()));
         };
-        let (who, number) = (
-            u16::from_be_bytes([w1, w2]),
-            u32::from_be_bytes([n1, n2, n3, n4]),
-        );
-        if [m1, m2, m3, m4] != *MARK || sound != payload(who, number) {
+        let who = u16::from_be_bytes([w1, w2]);
+        let sent = u32::from_be_bytes([n1, n2, n3, n4]);
+        let passed = u32::from_be_bytes([p1, p2, p3, p4]);
+        if sound != payload(who, sent, passed) {
             return Err("the sound was changed on the way".into());
         }
         let source = u32::from_be_bytes([a, b, c, d]);
-        let sequence = u16::from_be_bytes([s1, s2]).wrapping_sub((number & 0xffff) as u16);
+        let sequence = u16::from_be_bytes([s1, s2]).wrapping_sub((sent & 0xffff) as u16);
         let timestamp =
-            u32::from_be_bytes([t1, t2, t3, t4]).wrapping_sub(number.wrapping_mul(SAMPLES));
+            u32::from_be_bytes([t1, t2, t3, t4]).wrapping_sub(passed.wrapping_mul(SAMPLES));
         let heard = self.heard.entry(who).or_insert(Heard {
             packets: 0,
-            missed_at_first: number,
+            missed_at_first: sent,
             first: now,
             last: now,
             keys: Vec::new(),
+            left_out: 0,
             source,
             sequence,
             timestamp,
         });
         heard.packets += 1;
         heard.last = now;
+        heard.left_out = passed.saturating_sub(sent);
         if (heard.source, heard.sequence, heard.timestamp) == (source, sequence, timestamp) {
             Ok(())
         } else {
@@ -309,7 +330,9 @@ impl Ear {
         let time = u32::from_be_bytes([t1, t2, t3, t4]).wrapping_sub(heard.timestamp);
         let start = time / SAMPLES;
         let key = content.first().copied().unwrap_or_default();
-        let is_right = u32::from(number).checked_sub(start).is_some_and(|number| {
+        let sent_before = start.checked_sub(heard.left_out);
+        let number = sent_before.and_then(|before| u32::from(number).checked_sub(before));
+        let is_right = number.is_some_and(|number| {
             number < WITH_REPEATS && key < 16 && *content == key_packet(key, number)
         });
         if !is_right || !time.is_multiple_of(SAMPLES) {
@@ -384,7 +407,7 @@ mod tests {
         let (mut voice, mut ear) = (voice(), Ear::default());
         let mut packets = Vec::new();
         for n in 0..300 {
-            let (packet, is_report) = voice.due(EVERY * n).unwrap();
+            let (packet, is_report) = voice.due(EVERY * n, false).unwrap();
             if is_report {
                 check_report(&packet).unwrap();
             } else {
@@ -417,7 +440,7 @@ mod tests {
                 voice.press(5);
                 voice.press(11);
             }
-            packets.push(voice.due(EVERY * n).unwrap().0);
+            packets.push(voice.due(EVERY * n, false).unwrap().0);
         }
         let is_key = |packet: &&Vec<u8>| packet[1] == KEYS;
         assert_eq!(packets.iter().filter(is_key).count(), 14);
@@ -438,6 +461,36 @@ mod tests {
             assert!(ear.key(&wrong).is_err(), "byte {place}");
         }
         assert!(ear.key(&packets[52][..15]).is_err());
+    }
+
+    /// On hold for more than a minute. That is more than the 3,000 packets after which a receiver
+    /// may take it for the sound of someone else (RFC 3550, A.1).
+    #[test]
+    fn a_silent_phone_leaves_nothing_out() {
+        let (mut voice, mut ear) = (voice(), Ear::default());
+        let mut numbers = Vec::new();
+        for n in 0..4000 {
+            let is_silent = (10..3990).contains(&n);
+            if n == 3995 {
+                voice.press(5);
+            }
+            let packet = match voice.due(EVERY * n, is_silent) {
+                Some((packet, false)) if packet[1] == KEYS => {
+                    assert_eq!(ear.key(&packet), Ok(()));
+                    packet
+                }
+                Some((packet, false)) => {
+                    assert_eq!(ear.packet(EVERY * n, ALAW, &packet), Ok(()));
+                    packet
+                }
+                _ => continue,
+            };
+            numbers.push(u16::from_be_bytes([packet[2], packet[3]]));
+        }
+        assert_eq!(numbers.len(), 20);
+        let is_next = |pair: &[u16]| pair[1] == pair[0].wrapping_add(1);
+        assert!(numbers.windows(2).all(is_next), "{numbers:?}");
+        assert_eq!(ear.heard[&7].keys, [(5, 3995)]);
     }
 
     #[test]

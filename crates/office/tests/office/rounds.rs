@@ -225,9 +225,6 @@ fn both_want_something_at_once() {
 /// Whoever presses hold waits for it. Every third packet is lost while the two offers meet, and then
 /// none any more. So an INVITE arrives after 1.5 seconds at the latest, and a phone that has met an
 /// offer of ours waits up to 4 before it tries again.
-///
-/// Losing every third one all the time says nothing here. When a phone sends three packets again and
-/// again, it is always the same one that gets lost, and nobody can answer what does not arrive.
 #[test]
 fn both_have_their_answers_soon() {
     const DELAYS: [u64; 8] = [0, 1, 2, 4, 7, 20, 100, 300];

@@ -1,6 +1,9 @@
 //! What both files of tests need.
 
-use std::time::Duration;
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    time::Duration,
+};
 
 use office::{Office, PhoneId, Setup, State, Weather};
 
@@ -8,27 +11,35 @@ pub const SECOND: Duration = Duration::from_secs(1);
 
 /// Runs a test in fine weather, then with every third packet lost, and then in storms.
 ///
-/// With every third packet lost, everything has to work. A message mostly arrives at the third
-/// attempt at the latest. But when a phone sends three packets again and again, it is always the same
-/// one that gets lost, so one `INVITE` took 19 seconds until something else came in between. A storm
-/// can lose every copy of a message. Then a call may fail, but nothing may be left of it, and it may
-/// not happen often.
+/// With every third packet lost, everything has to work, because a message arrives at the fourth
+/// attempt at the latest. A storm can lose every copy of a message. Then a call may fail, but nothing
+/// may be left of it, and it may not happen often.
 pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
-    // A long run finds what is rare: OFFICE_TIMES=20 cargo test --release --package office
+    // A long run finds what is rare, see .github/workflows/storms.yml.
     let times = std::env::var("OFFICE_TIMES").map_or(1, |times| times.parse::<u64>().unwrap());
     for (weather, seeds, percent) in [
         (Weather::Fine, 5 * times, 100),
         (Weather::EveryThird, 40 * times, 100),
         (Weather::Storm, 100 * times, 90),
     ] {
-        let good = (0..seeds).filter(|seed| {
-            test(Setup {
+        let (mut good, mut broken) = (0, Vec::new());
+        for seed in 0..seeds {
+            // A few are enough to see what they have in common.
+            if broken.len() == 5 {
+                break;
+            }
+            let setup = Setup {
                 weather,
-                seed: *seed,
+                seed,
                 ..Setup::default()
-            })
-        });
-        let good = good.count() as u64;
+            };
+            match catch_unwind(AssertUnwindSafe(|| test(setup))) {
+                Ok(true) => good += 1,
+                Ok(false) => {}
+                Err(_) => broken.push(seed),
+            }
+        }
+        assert!(broken.is_empty(), "{weather:?}: seeds {broken:?} of {seeds}");
         assert!(
             good * 100 >= seeds * percent,
             "{weather:?}: only {good} of {seeds} went well"

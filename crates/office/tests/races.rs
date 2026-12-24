@@ -6,7 +6,7 @@
 //! | R2 | Both sides offer at once | `office/rounds.rs`: `both_want_something_at_once`, `both_have_their_answers_soon`, `an_offer_that_never_left_counts_as_well` |
 //! | R3 | An answer crosses our `CANCEL` | `office/calls.rs`: `a2f_the_caller_gives_up_as_the_phone_answers`, `a2g_the_answer_comes_as_the_time_runs_out` |
 //! | R4 | Two phones answer | `office/calls.rs`: `a2h_three_phones_and_two_answer_at_once` |
-//! | R5 | The `ACK` or the 200 is lost | `r5_*`, `a_change_right_after_the_answer` |
+//! | R5 | The `ACK` or the 200 is lost | `r5_*`, one of them for a known fault, `a_change_right_after_the_answer` |
 //! | R6 | Hold and resume, 1,000 times | `r6_hold_and_resume_a_thousand_times` |
 //! | R7 | `BYE` from both sides at once | `r7_both_hang_up_a_moment_apart`, `hanging_up_right_after_the_answer` |
 //!
@@ -202,6 +202,29 @@ fn r5_nobody_ever_confirms() {
             assert!(count.get() > 3, "{what}: lost {} times", count.get());
             close(office);
         }
+    }
+}
+
+/// Our 200 to a change is lost, and the phone hangs up. Its `INVITE` still needs that reply (15.1.2),
+/// or it waits until it gives up.
+///
+/// A known fault: the signalling forgets the 200 together with the call. Whoever repairs that takes
+/// `should_panic` away.
+#[test]
+#[should_panic(expected = "the INVITE never had its reply")]
+fn r5_the_reply_to_a_change_is_lost_and_the_call_ends() {
+    for change in [Change::Hold, Change::Ask] {
+        let mut office = office_with(2);
+        assert!(connect(&mut office, 0, "102", 1));
+        office.run(SECOND);
+        let count = lose(&mut office, YES[2], 1);
+        wants(&mut office, 0, change);
+        office.wait("the 200 to be lost", SECOND, |_| count.get() == 1);
+        office.hang_up(0);
+        office.run(GIVE_UP);
+        let codes = &office.call(0).unwrap().later_offers;
+        assert_eq!(*codes, [200], "the INVITE never had its reply");
+        close(office);
     }
 }
 
