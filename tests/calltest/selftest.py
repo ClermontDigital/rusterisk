@@ -30,14 +30,17 @@ CASES = [
 
 
 HERE = socket.gethostbyname(socket.gethostname())
-STAND_IN, NETWORK = "198.51.100.7", "198.51.100.0/24"
+PROVIDERS = ["198.51.100.7", "198.51.100.8"]
+ONLY_THOSE = [f"{address}/32" for address in PROVIDERS]
 LINES = [
     # where it goes, the networks that it is good for, whether a test may have it
-    ("a stand-in", STAND_IN, [NETWORK], True),
-    ("a public address", "203.0.113.10", [NETWORK], False),
-    ("a name", "sip.example.com", [NETWORK], False),
-    ("another address in here", HERE, [NETWORK], False),
-    ("a stand-in, but others may use it too", STAND_IN, [NETWORK, "203.0.113.0/24"], False),
+    ("a stand-in", PROVIDERS[0], ONLY_THOSE[:1], True),
+    ("one of two stand-ins", PROVIDERS[1], ONLY_THOSE, True),
+    ("a public address", "203.0.113.10", ONLY_THOSE, False),
+    ("a name", "sip.example.com", ONLY_THOSE, False),
+    ("another address in here", HERE, ONLY_THOSE, False),
+    ("a stand-in, but others may use it too", PROVIDERS[0], [*ONLY_THOSE, f"{HERE}/32"], False),
+    ("a stand-in, and all of its network", PROVIDERS[0], ["198.51.100.0/24"], False),
 ]
 
 
@@ -52,12 +55,12 @@ def allows(check, *args):
 def line_cases():
     for where, server, networks, is_allowed in LINES:
         site = {"trunks": [{"server": server, "networks": networks}]}
-        yield f"a line to {where}", allows(check_lines, site, {STAND_IN}, NETWORK), is_allowed
+        yield f"a line to {where}", allows(check_lines, site, PROVIDERS), is_allowed
     # Both ways to an engine ask the check first. Without a stand-in, any line is too much.
     bad = Site()
     bad.for_engine = lambda: site
     yield "a file with a line", allows(bad.write), False
-    yield "a message with a line", allows(Server.apply, None, site), False
+    yield "a message with a line", allows(Server.send, None, {"Apply": {"site": site}}), False
 
 
 def run_case(index, case):
