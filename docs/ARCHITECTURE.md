@@ -166,7 +166,7 @@ A number that can be shown is not a 13, 1300, 1800 or 190 number, because those 
 
 **Versions.** An update of the engine waits for calls, so a new server with an older engine is normal. The engine says which formats it reads, and the server writes the newest of them that it knows. Both know the present format and the one before. A rule of `check` that gets looser is a new format as well, or an older engine would refuse what its server accepts. Until the first release, the format is 1 and can still change.
 
-**Planned: a site that was set aside.** If the engine has failed with a site, it goes on with the one before, or with what is left for 000. `revision` in its `Hello` is always the site that is really in use, and 0 while that is only `emergency.json`. `set_aside` is the revision that it has failed with. It stays until that site or one that came after it has run for a minute, also when the engine or the server starts again.
+**Planned: a site that was set aside.** If the engine has failed with a site, it goes on with the one before, or with what is left for 000. `revision` in its `Hello` is always the site that is really in use, and 0 while that is only `emergency.json`. `set_aside` is the revision that it has failed with. It stays until that site or one that came after it has run for a minute, also when the engine or the server starts again. Another release of the engine may name none, see "What the engine keeps on its disk".
 
 - The server never sends that revision again by itself, or it would end the calls that work now. The next change has a new revision and is sent as always. "Try again" on the page makes one without a change. A new revision is always higher than both numbers in `Hello`, also after a restore.
 - While the site before it is in use, phones work, and nothing else happens. But a phone that was removed since then works again, and so does an old password. The page and the mail name those phones.
@@ -230,7 +230,7 @@ The server saves an entry and its number in one database transaction and then co
 
 - If it fails with `emergency.json` as well, it runs without any site for a minute and tries that one again. If it fails again, the next try comes with those of the whole sites.
 - If it is still reading when it fails for the fourth time in a row, or later, nobody knows with which file. So it reads none, and then tries them one after the other as if they had been left out. If only the older site works then, the engine puts the newer one aside. The server does not hear of that, and sends it again like a new one.
-- With another release, the last failure does not count, and what was set aside gets another try. The new release may have repaired the fault, or the old one may never have had it.
+- With another release, the last failure does not count, and what was set aside gets another try. The new release may have repaired the fault, or the old one may never have had it. If there is no file of it, because the engine had failed before it was saved, `Hello` does not name it any more, and the server sends it again.
 - With `RUSTERISK_SITE_FILE`, nothing of this is counted until the server has sent a site. So it does not belong on a machine with a server: if the engine fails with the site of the server, no start would ever name it.
 - The status says how often the engine has ended in the last 24 hours without being asked to, however long it had run. A site that it fails with only after an hour is never set aside, so somebody has to see that.
 

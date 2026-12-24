@@ -674,6 +674,18 @@ fn another_release_begins_anew() {
     update(&files);
     assert_eq!(told(start_on("this", &files).1), whole(3));
 
+    // This one was never saved. The server sends it again once the engine does not name it any more.
+    for files in [two_sites(), one_left()] {
+        let (mut kept, _) = start_on("this", &files);
+        kept.announce(numbered(3));
+        assert_eq!(start_on("this", &files).0.failed_with(), Some(3));
+        update(&files);
+        let (mut kept, site) = start_on("this", &files);
+        assert_eq!((told(site), kept.failed_with()), (whole(2), None));
+        kept.due(at(60));
+        assert!(kept.record.left_out.is_empty());
+    }
+
     // Usually nothing has failed.
     let files = two_sites();
     update(&files);

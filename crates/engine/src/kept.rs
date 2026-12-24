@@ -294,8 +294,12 @@ impl<F: Files> Kept<F> {
         };
         let mut place = again;
         while let Some(whole) = place.filter(|place| *place != Place::Small) {
-            if let Some(found) = self.read_again(whole) {
-                return Some(found);
+            let found = self.read_again(whole);
+            if whole == Place::Current {
+                self.record.tries(found.as_ref().map(|it| &*it.sum));
+            }
+            if found.is_some() {
+                return found;
             }
             place = whole.next();
         }
