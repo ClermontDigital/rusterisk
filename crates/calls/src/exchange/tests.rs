@@ -933,6 +933,7 @@ fn emergency_numbers_come_first() {
                     tried: None,
                     connected: false,
                     more: 0,
+                    more_tried: 0,
                 };
                 let expected = [
                     end(leg, Cause::NoTrunk),
