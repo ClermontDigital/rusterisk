@@ -43,6 +43,10 @@ use crate::{
     complaints::Complaints,
 };
 
+/// The first line of a request with all its headers. More gets `431`, and so do more headers.
+const LONGEST_HEAD: usize = 16 * 1024;
+const MOST_HEADERS: usize = 64;
+
 /// Most likely there are no file handles left, which trying again at once does not help.
 const ACCEPT_AGAIN_AFTER: Duration = Duration::from_millis(100);
 
@@ -147,7 +151,9 @@ impl Talk {
     fn new(app: Router, limits: HttpLimits) -> Self {
         let mut http = http1::Builder::new();
         http.timer(TokioTimer::new())
-            .header_read_timeout(limits.head);
+            .header_read_timeout(limits.head)
+            .max_buf_size(LONGEST_HEAD)
+            .max_headers(MOST_HEADERS);
         Self {
             app,
             http,

@@ -27,7 +27,7 @@ use axum::{
     Json, Router,
     extract::{FromRequest, Request, rejection::JsonRejection},
     http::{Method, StatusCode},
-    middleware::{from_fn, map_response},
+    middleware::{from_fn_with_state, map_response},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::Semaphore;
@@ -36,6 +36,7 @@ use tracing::{error, warn};
 
 use self::{
     access::{Access, Routes},
+    door::OwnHost,
     error::ApiError,
     limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
     web::WebFiles,
@@ -75,6 +76,7 @@ pub struct Service {
     pub sign_in: SignIn,
     pub web: WebFiles,
     pub ws_url: Option<String>,
+    pub host: OwnHost,
     /// Those that are not valid. The log says what is wrong with them.
     pub ignored_settings: Vec<&'static str>,
     pub pairing_code_life: Duration,
@@ -97,18 +99,18 @@ pub struct Service {
 
 type AppState = Arc<Service>;
 
-pub fn router(service: Service, longest_request: Duration) -> Router {
+pub fn router(service: Arc<Service>, longest_request: Duration) -> Router {
     let site = service.sign_in.site.as_ref();
     let only_https = site.is_some_and(SiteUrl::is_encrypted);
     routes()
-        .build(Arc::new(service))
+        .build(service.clone())
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::SERVICE_UNAVAILABLE,
             longest_request,
         ))
-        .layer(from_fn(door::pass))
         .layer(map_response(error::shape_errors))
+        .layer(from_fn_with_state(service, door::pass))
         .layer(map_response(move |response| {
             ready(error::protect(response, only_https))
         }))
@@ -610,6 +612,10 @@ mod tests {
             sign_in,
             web: WebFiles::default(),
             ws_url: Some("wss://pbx.example/ws".into()),
+            host: OwnHost {
+                name: "test".parse().ok(),
+                any_port: false,
+            },
             ignored_settings: Vec::new(),
             pairing_code_life: Duration::from_secs(600),
             pair_limit: RateLimit::new(10),

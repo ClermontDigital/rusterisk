@@ -18,6 +18,7 @@ use tracing::{error, info, warn};
 use crate::{
     api::{
         self, LINES_FOR_STRANGERS, ONE_PLAY, Service,
+        door::OwnHost,
         limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
         web::WebFiles,
     },
@@ -195,6 +196,10 @@ impl Server {
             sign_in,
             web,
             ws_url: config.ws_url.clone(),
+            host: OwnHost {
+                name: config.name.clone(),
+                any_port: config.listen.is_some(),
+            },
             ignored_settings: config.ignored.iter().map(|problem| problem.name).collect(),
             pairing_code_life: config.timing.pairing_code_life,
             pair_limit: RateLimit::new(config.pair_attempts_per_minute),
@@ -209,7 +214,7 @@ impl Server {
             push_changes: Budget::new(PUSH_CHANGES_PER_MINUTE),
             playing: Recent::new(ONE_PLAY),
         };
-        let app = api::router(service, config.timing.request);
+        let app = api::router(Arc::new(service), config.timing.request);
 
         let (stop, stopped) = watch::channel(false);
         let stopped = wait_for_stop(stopped);
