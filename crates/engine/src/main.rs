@@ -219,7 +219,15 @@ impl Opened {
         let socket = settings::open_port(listen, settings.phone_port)?;
         mark([&socket], Mark::Signalling);
         let ports = Ports::open(listen, settings.sound_ports.clone())?;
-        info!(address = %office, %listen, sound_ports = ?settings.sound_ports, "everything is open");
+        let local: Vec<String> = settings.local.iter().map(ToString::to_string).collect();
+        info!(
+            address = %office,
+            %listen,
+            place = ?settings.place,
+            ?local,
+            sound_ports = ?settings.sound_ports,
+            "everything is open"
+        );
         Ok(Self {
             office,
             socket,
