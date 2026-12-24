@@ -886,8 +886,14 @@ mod tests {
 
     #[tokio::test]
     async fn what_was_cut_off_holds_up_no_later_change() {
-        let (_dir, db) = open().await;
+        let (dir, db) = open().await;
+        let file = dir.path().join("test.db");
+        let mut other = options(&file).connect().await.unwrap();
         for polls in 0..20 {
+            cut_off(db.begin(), polls).await;
+            // Such as `reset-account`, while this program does nothing else.
+            let begun = sqlx::raw_sql("BEGIN IMMEDIATE; ROLLBACK").execute(&mut other);
+            begun.await.unwrap();
             cut_off(db.begin(), polls).await;
             let next = timeout(Duration::from_secs(10), db.begin()).await;
             next.expect("in time").unwrap().commit().await.unwrap();
