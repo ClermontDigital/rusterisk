@@ -8,7 +8,8 @@
 //! A new `current.pem` is used only if its key fits, its name is right and, for desk phones, the
 //! chain leads to a root in `roots.pem` at that moment. A phone has few roots and no way to learn
 //! one, so a chain that it would refuse is worse than the certificate before it. Browsers know
-//! more roots than a file here could say, so pages need the key and the name only.
+//! more roots than a file here could say, so pages need the key and the name, and a
+//! certificate that has not ended: none of them takes one that has.
 //!
 //! If a new file is not used, the one in use stays. Only a front that has just started and finds
 //! nothing that passes takes what it can get: a certificate that has expired still lets a phone
@@ -64,7 +65,7 @@ pub enum Refused {
     Certificate,
     KeyDoesNotFit,
     OtherName,
-    /// A phone would not accept the chain now.
+    /// A client would not accept the chain now.
     Chain(&'static str),
     /// The file is good, but the roots are not there.
     Roots(Box<Refused>),
@@ -423,7 +424,7 @@ impl Keeper {
     }
 
     /// Whether what a file holds may be shown: the name is right and, for desk phones, the chain
-    /// leads to one of their roots now.
+    /// leads to one of their roots now. For pages it has not ended.
     fn passes(&self, slot: &Slot<Loaded>, now: u64) -> Result<Arc<Loaded>, Refused> {
         let loaded = slot.held.clone()?;
         if !loaded.is_for(&self.name) {
@@ -434,6 +435,9 @@ impl Keeper {
             let roots = roots.map_err(|refused| Refused::Roots(Box::new(refused.clone())))?;
             let led = loaded.leads_to(roots, now, &self.provider);
             led.map_err(|error| Refused::Chain(chain_word(&error)))?;
+        } else if now > loaded.ends {
+            // So one that has ended does not take the place of one that has not.
+            return Err(Refused::Chain("has expired"));
         }
         Ok(loaded)
     }
@@ -802,8 +806,8 @@ mod tests {
             (&not_yet, Role::Phones, false),
             // Without the certificate between it and the root.
             (&alone, Role::Phones, false),
-            // Browsers know more than a file here could say.
-            (&expired, Role::Web, true),
+            // Browsers know more than a file here could say. But none takes one that has ended.
+            (&expired, Role::Web, false),
             (&alone, Role::Web, true),
         ] {
             let mut folder = Folder::new(role);
@@ -828,6 +832,37 @@ mod tests {
         assert_eq!(folder.shows(), Some(first.der[0].clone()));
         let look = folder.keeper.look(UNTIL + 2);
         assert!(look.refused && !look.refused_anew);
+    }
+
+    #[test]
+    fn for_pages_one_that_has_ended_does_not_take_the_place_of_one_that_has_not() {
+        let authority = Authority::new("ours");
+        let ended = authority.issue(NAME, FROM, NOW - 1);
+        let mut folder = Folder::new(Role::Web);
+        let first = good(&authority);
+        folder.put(CURRENT, &first.file());
+        assert!(folder.look().shown.is_some());
+        folder.put(CURRENT, &ended.file());
+        let look = folder.look();
+        assert!(look.refused && look.refused_anew && look.shown.is_none());
+        assert_eq!(folder.shows(), Some(first.der[0].clone()));
+        assert_eq!(look.ends, Some(UNTIL));
+        assert!(look.says[0].contains("has expired"), "{:?}", look.says);
+
+        // One that ends while it is shown stays, and the file says that it does not pass.
+        let mut folder = Folder::new(Role::Web);
+        folder.put(CURRENT, &first.file());
+        assert!(!folder.keeper.look(UNTIL).refused);
+        let look = folder.keeper.look(UNTIL + 1);
+        assert!(look.refused && look.refused_anew && !look.no_certificate);
+        assert_eq!(folder.shows(), Some(first.der[0].clone()));
+
+        // A front that starts and has nothing else shows it, as for desk phones.
+        let mut folder = Folder::new(Role::Web);
+        folder.put(CURRENT, &ended.file());
+        let look = folder.look();
+        assert!(look.refused && !look.no_certificate);
+        assert_eq!(folder.shows(), Some(ended.der[0].clone()));
     }
 
     #[test]
@@ -955,7 +990,10 @@ mod tests {
         let authority = Authority::new("ours");
         let proof = made::proof(NAME);
         let mut folder = Folder::new(Role::Web);
-        folder.put(CURRENT, &good(&authority).file());
+        // A proof counts by the time of its file, which is the day on which this test runs. So
+        // the certificate of the site ends long after that day.
+        let site = authority.issue(NAME, FROM, NOW + 500_000_000);
+        folder.put(CURRENT, &site.file());
         assert!(folder.look().shown.unwrap().proof.is_none());
 
         let written = put(&folder, &proof.file());
