@@ -46,8 +46,9 @@ fn only_small(revision: u64) -> Option<(u64, String)> {
     Some((0, format!("Office {revision}")))
 }
 
+/// Twice is broken as well.
 fn break_file(files: &MadeUp, path: &str) {
-    files.damage(path, |bytes| bytes[100] ^= 1);
+    files.damage(path, |bytes| bytes.push(b' '));
 }
 
 #[test]
@@ -133,7 +134,10 @@ fn the_small_site_is_made_of_one_that_has_run_for_a_minute() {
     without_lines.trunks.clear();
     without_lines.numbers.clear();
     without_lines.emergency.clear();
-    without_lines.extensions.iter_mut().for_each(|it| it.shows = None);
+    without_lines
+        .extensions
+        .iter_mut()
+        .for_each(|it| it.shows = None);
     let without_lines = Arc::new(without_lines);
     kept.uses(at(0), Arc::clone(&without_lines));
     kept.due(at(60));
@@ -203,7 +207,11 @@ fn after_a_power_cut_there_is_always_a_whole_site() {
             if files.all().iter().any(|path| path == CURRENT) {
                 break_file(&files, CURRENT);
             }
-            let small = if revision == 2 { whole(1) } else { only_small(1) };
+            let small = if revision == 2 {
+                whole(1)
+            } else {
+                only_small(1)
+            };
             assert!([small, whole(1)].contains(&found(&files)));
 
             kept.uses(at(5), numbered(3));

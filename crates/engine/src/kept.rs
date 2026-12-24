@@ -181,11 +181,7 @@ impl<F: Files> Kept<F> {
 
     /// Writes everything that is not on the disk yet.
     fn catch_up(&mut self, now: Duration) {
-        let results = [
-            self.save_site(now),
-            self.save_small(),
-            self.save_record(),
-        ];
+        let results = [self.save_site(now), self.save_small(), self.save_record()];
         let failed = results.into_iter().find_map(Result::err);
         match &failed {
             Some(error) if self.again.is_none() => {
@@ -219,7 +215,11 @@ impl<F: Files> Kept<F> {
 
     /// The last net must not have the fault of a site that is not good. But any is better than none.
     fn save_small(&mut self) -> io::Result<()> {
-        let Some(in_use) = self.in_use.as_ref().filter(|it| !it.is_small && !it.has_small) else {
+        let Some(in_use) = self
+            .in_use
+            .as_ref()
+            .filter(|it| !it.is_small && !it.has_small)
+        else {
             return Ok(());
         };
         let has_to_wait = || !self.is_good && self.read_site(EMERGENCY).is_some();
