@@ -152,7 +152,13 @@ fn entries() -> Vec<Entry> {
         },
         Entry::Answered {
             record: record(),
-            by: phone,
+            by: phone.clone(),
+            instead_of: None,
+        },
+        Entry::Answered {
+            record: record(),
+            by: line(None),
+            instead_of: Some(phone),
         },
         Entry::Joined {
             record: record(),
@@ -173,6 +179,16 @@ fn entries() -> Vec<Entry> {
             seconds: 60,
             heard: true,
             why: Cause::LimitReached,
+            code: None,
+        },
+        Entry::LineEnded {
+            id,
+            extension: None,
+            answered: None,
+            seconds: 0,
+            heard: false,
+            why: Cause::NoTrunk,
+            code: Some(403),
         },
         Entry::LineEnded {
             id,
@@ -181,6 +197,7 @@ fn entries() -> Vec<Entry> {
             seconds: 0,
             heard: false,
             why: Cause::MadeRoom,
+            code: None,
         },
         emergency(None, None),
         emergency(

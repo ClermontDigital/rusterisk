@@ -67,7 +67,7 @@ The office router forwards two ports to the machine, and none at all if no app i
 | Part | What the attacker has | What they still do not have |
 |---|---|---|
 | The proxy | The certificate, and everything that passes through: pages, passwords and session cookies while people use them, and the SIP and keys of apps. With those they can also get into the sound of app calls | The database, the voicemail folder, calls between desk phones |
-| The server | The database, the recordings, the keys for mail and pushes, and the site: they can add a phone and call as an extension, or have messages deleted | A shell on the engine, or the sound of calls. The engine still refuses what a site may not contain |
+| The server | The database, the recordings, the keys for mail and pushes, and the site: they can add a phone and call as an extension, or have messages deleted. They can also raise every limit, so only the one at the provider holds | A shell on the engine, or the sound of calls. The engine still refuses what a site may not contain |
 | The engine | Calls, their sound, and recordings | Accounts, mail and push keys |
 | A desk phone's password | That phone's calls, from the local network | Other extensions, and the web pages |
 | Another system | The browsers and apps of its own extensions: it can call as them, up to their limits, and read their calls | Accounts, lines, limits, other extensions, and calls to 000 |
@@ -88,7 +88,7 @@ Every container runs without root and without extra rights, on a read-only file 
 
 ## Emergency calls are the exception
 
-000 has to work even when something is wrong with a phone. So a phone on a **local network** may call it even if its sign-in fails. To do so, it has to answer one challenge, which proves its address. The number of such calls is limited, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off.
+000 has to work even when something is wrong with a phone. So a phone on a **local network** may call it even if its sign-in fails. To do so, it has to answer one challenge, which proves its address. The number of such calls is limited, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off, except for the time in which the engine has only what emergency calls need, because no phone can sign in then.
 
 ## What this does not protect
 
