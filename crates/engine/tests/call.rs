@@ -45,6 +45,8 @@ fn two_phones_call_each_other_talk_and_hang_up() {
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
     assert!(!said.contains("ERROR") && !said.contains("WARN"), "{said}");
+    // Nor whom anyone has called.
+    assert!(!said.contains("Dialled"), "{said}");
 }
 
 /// The engine believes that only of a local network. Other systems do not have this address.

@@ -150,8 +150,8 @@ fn run(log: &Log) -> Result<(), EngineError> {
     };
     let runtime = new_runtime()?;
     let engine = Engine::open(&settings, prepared, disk, &runtime, SERVER_USER)?;
-    info!("ready for calls");
     let work = engine.start(threads, runtime, GOODBYE)?;
+    info!("ready for calls");
     listener.block_on(work.watch(asked, PATIENCE))
 }
 
