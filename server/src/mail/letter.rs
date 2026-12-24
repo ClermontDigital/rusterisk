@@ -208,8 +208,8 @@ impl Caretaker {
         }
     }
 
-    // Before the pages, name the command that ends what an older copy lets in, once there is one:
-    // see "After a restore" in the contract.
+    // Before the pages, name the command that ends this, once there is one: see "After a restore" in
+    // the contract.
     pub fn older_copy(&self) -> Letter {
         let mut text = String::from(
             "The call engine knows a newer configuration than the database of the server. So an \

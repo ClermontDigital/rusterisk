@@ -215,7 +215,7 @@ async fn an_older_copy_of_the_data_is_noticed() {
     assert!(gone.await.applied());
     test.stop().await;
     fs::copy(&copy, &database).unwrap();
-    // It is known until somebody has looked at it.
+    // Also after another start.
     for _ in 0..2 {
         test.start_again().await;
         test.until_status("connected", false).await;
@@ -224,13 +224,6 @@ async fn an_older_copy_of_the_data_is_noticed() {
         assert!(since.as_str().unwrap().ends_with('Z'));
         test.stop().await;
     }
-    test.start_again().await;
-    let checked = test.admin("POST", "/api/v1/older-copy/checked", Value::Null);
-    assert_eq!(checked.await.status, 204);
-    assert_eq!(older_copy(&test).await, Value::Null);
-    let audit = test.admin("GET", "/api/v1/audit?limit=1", Value::Null);
-    let newest = &audit.await.json()["entries"][0];
-    assert_eq!(newest["action"], "check_older_copy");
 }
 
 #[tokio::test]

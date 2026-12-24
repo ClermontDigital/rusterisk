@@ -240,18 +240,6 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
     }))
 }
 
-/// Ends the warning about an older copy of the data.
-pub async fn check_older_copy(
-    State(state): State<AppState>,
-    caller: Caller,
-) -> Result<StatusCode, ApiError> {
-    to_the_end(async move {
-        state.db.check_older_copy(&caller).await?;
-        Ok(StatusCode::NO_CONTENT)
-    })
-    .await
-}
-
 /// Gives the engine a site again that it has set aside. If it fails again, calls end.
 pub async fn try_site_again(
     State(state): State<AppState>,
