@@ -39,7 +39,10 @@ pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
                 Err(_) => broken.push(seed),
             }
         }
-        assert!(broken.is_empty(), "{weather:?}: seeds {broken:?} of {seeds}");
+        assert!(
+            broken.is_empty(),
+            "{weather:?}: seeds {broken:?} of {seeds}"
+        );
         assert!(
             good * 100 >= seeds * percent,
             "{weather:?}: only {good} of {seeds} went well"
