@@ -81,6 +81,12 @@ pub const LOOK: Duration = Duration::from_secs(1);
 pub const SETTLED: Duration = Duration::from_secs(10);
 /// How long the question whether the front is well waits for its answer.
 pub const CHECK: Duration = Duration::from_secs(3);
+/// Docker asks once a second at most. More connections than this from the address of the
+/// question, in this time, are not the question, and the log says so.
+pub const OWN_QUESTIONS: u32 = 20;
+pub const OWN_TIME: Duration = Duration::from_secs(10);
+/// It says so this often at most.
+pub const OWN_SAID: Duration = Duration::from_secs(60);
 
 /// After the system has refused a new connection, for want of memory or of open files.
 pub const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
