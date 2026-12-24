@@ -3,7 +3,6 @@
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, type SessionState } from "./api.ts";
-import type { Farewell } from "./app.tsx";
 import { notices } from "./notices.ts";
 import { AccountPage } from "./pages/account.tsx";
 import { ActivityPage } from "./pages/activity.tsx";
@@ -20,6 +19,7 @@ import { useAction } from "./ui/hooks.ts";
 import { DoneIcon } from "./ui/icons.tsx";
 import { Link, usePath } from "./ui/navigation.tsx";
 import { Notices } from "./ui/notices.tsx";
+import type { Farewell } from "./visitor.tsx";
 
 interface Props {
   route: Route;
