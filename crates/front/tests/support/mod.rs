@@ -275,12 +275,23 @@ pub fn all_ended(said: &str) -> Vec<Ended> {
 }
 
 /// How many lines about connections the front says it has left out, each time that it says so.
+/// It says how each of them ended as well, and those numbers are the same lines.
 pub fn left_out(said: &str) -> Vec<usize> {
     let counts = said.lines().filter_map(|line| {
-        let line = line.strip_suffix(" more lines about connections")?;
-        let (start, count) = line.rsplit_once(' ')?;
+        let (start, by_word) = line.split_once(" more lines about connections: ")?;
+        let (start, count) = start.rsplit_once(' ')?;
         let (time, words) = start.split_once(' ')?;
-        (is_stamp(time) && words == "left out").then(|| count.parse().unwrap())
+        if !is_stamp(time) || words != "left out" {
+            return None;
+        }
+        let count: usize = count.parse().unwrap();
+        let each = by_word.split(", ").map(|one| {
+            let (number, word) = one.split_once(' ').unwrap();
+            assert!(!word.is_empty() && !word.contains(' '), "{line}");
+            number.parse::<usize>().unwrap()
+        });
+        assert_eq!(each.sum::<usize>(), count, "{line}");
+        Some(count)
     });
     counts.collect()
 }

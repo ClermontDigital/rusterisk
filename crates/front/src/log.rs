@@ -7,7 +7,8 @@
 //!
 //! Strangers decide how many connections there are. So what they cause has only so many lines
 //! in a minute and is counted beyond that, and it never uses the part of the queue that is kept
-//! for what the front says about itself and for its last words.
+//! for what the front says about itself and for its last words. The count says how the
+//! connections ended that have no line, so that a crowd of one kind does not hide the others.
 //!
 //! Each line begins with the time and a word of ours, and nothing in a line was written by
 //! anybody else: an address is made of the numbers that the system gave.
@@ -33,18 +34,25 @@ pub struct Log {
     gate: Mutex<Gate>,
 }
 
+/// What stands in the count for a connection that the system did not give.
+const NOT_TAKEN: &str = "cannot_be_taken";
+
+/// How many lines were left out, by the word that each would have ended with. There are only so
+/// many words, so this is short.
+type LeftOut = Vec<(&'static str, u64)>;
+
 /// Counts the lines that strangers have caused in one minute.
 #[derive(Debug, Default)]
 struct Gate {
     /// Which minute it is, counted from the start of the front.
     minute: u64,
     lines: u32,
-    left_out: u64,
+    left_out: LeftOut,
 }
 
 impl Gate {
-    /// Goes on to this minute. Gives the number of lines that were left out before it, once.
-    fn turn(&mut self, minute: u64) -> Option<u64> {
+    /// Goes on to this minute. Gives the lines that were left out before it, once.
+    fn turn(&mut self, minute: u64) -> Option<LeftOut> {
         if minute == self.minute {
             return None;
         }
@@ -53,21 +61,24 @@ impl Gate {
         self.rest()
     }
 
-    /// Whether one more line may be written in the minute that it is at.
-    fn pass(&mut self) -> bool {
+    /// Whether one more line may be written in the minute that it is at. If not, it is counted
+    /// under its word.
+    fn pass(&mut self, word: &'static str) -> bool {
         if self.lines < LOG_LINES {
             self.lines += 1;
-            true
-        } else {
-            self.left_out = self.left_out.saturating_add(1);
-            false
+            return true;
         }
+        match self.left_out.iter_mut().find(|(of, _)| *of == word) {
+            Some((_, count)) => *count = count.saturating_add(1),
+            None => self.left_out.push((word, 1)),
+        }
+        false
     }
 
-    /// The number of lines that were left out and not said yet, once.
-    fn rest(&mut self) -> Option<u64> {
+    /// The lines that were left out and not said yet, once.
+    fn rest(&mut self) -> Option<LeftOut> {
         let left_out = mem::take(&mut self.left_out);
-        (left_out > 0).then_some(left_out)
+        (!left_out.is_empty()).then_some(left_out)
     }
 }
 
@@ -88,9 +99,13 @@ fn connection(
     format!("{stamp} connection {peer} {tls} {lasted:.3} {end}")
 }
 
-fn left_out(now: u64, count: u64) -> String {
+fn left_out(now: u64, counts: &[(&'static str, u64)]) -> String {
     let stamp = time::stamp(now);
-    format!("{stamp} left out {count} more lines about connections")
+    let all = counts.iter().map(|(_, count)| *count);
+    let all = all.fold(0_u64, u64::saturating_add);
+    let one = |(word, count): &(&'static str, u64)| format!("{count} {word}");
+    let each = counts.iter().map(one).collect::<Vec<_>>().join(", ");
+    format!("{stamp} left out {all} more lines about connections: {each}")
 }
 
 /// A line of the front about itself, with the time before it. It has room in the queue when
@@ -121,15 +136,15 @@ impl Log {
     }
 
     /// A line that strangers can cause as often as they like. So it is one of only so many in
-    /// a minute, and it takes the room of no warning.
-    fn caused(&self, line: impl FnOnce(u64) -> String) {
+    /// a minute, and it takes the room of no warning. Beyond that it is counted under the word.
+    fn caused(&self, word: &'static str, line: impl FnOnce(u64) -> String) {
         let (before, pass) = {
             let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-            (gate.turn(self.minute()), gate.pass())
+            (gate.turn(self.minute()), gate.pass(word))
         };
         let now = time::now();
-        if let Some(count) = before {
-            self.queue.add(left_out(now, count).as_bytes(), false);
+        if let Some(counts) = before {
+            self.queue.add(left_out(now, &counts).as_bytes(), false);
         }
         if pass {
             self.queue.add(line(now).as_bytes(), false);
@@ -137,15 +152,21 @@ impl Log {
     }
 
     /// The line of a connection that has ended: when, who, which TLS, for how long, and one word
-    /// for how it ended.
-    pub fn connection(&self, peer: SocketAddrV4, tls: Option<Tls>, lasted: Duration, end: &str) {
-        self.caused(|now| connection(now, peer, tls, lasted, end));
+    /// for how it ended. The word is one of ours.
+    pub fn connection(
+        &self,
+        peer: SocketAddrV4,
+        tls: Option<Tls>,
+        lasted: Duration,
+        end: &'static str,
+    ) {
+        self.caused(end, |now| connection(now, peer, tls, lasted, end));
     }
 
     /// The system gave no new connection, most likely because it has no more of something.
     /// A crowd of strangers can cause that. The reason is in the words of the system.
     pub fn not_taken(&self, error: &io::Error) {
-        self.caused(|now| {
+        self.caused(NOT_TAKEN, |now| {
             let stamp = time::stamp(now);
             format!("{stamp} connection cannot be taken: {error}")
         });
@@ -157,9 +178,9 @@ impl Log {
             let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
             gate.turn(self.minute())
         };
-        if let Some(count) = before {
+        if let Some(counts) = before {
             self.queue
-                .add(left_out(time::now(), count).as_bytes(), false);
+                .add(left_out(time::now(), &counts).as_bytes(), false);
         }
     }
 
@@ -169,9 +190,9 @@ impl Log {
             let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
             gate.rest()
         };
-        if let Some(count) = rest {
+        if let Some(counts) = rest {
             self.queue
-                .add(left_out(time::now(), count).as_bytes(), false);
+                .add(left_out(time::now(), &counts).as_bytes(), false);
         }
     }
 }
@@ -285,31 +306,32 @@ mod tests {
     fn a_minute_has_so_many_lines_and_then_a_count() {
         let mut gate = Gate::default();
         let mut written = 0;
-        for _ in 0..LOG_LINES + 30 {
+        for number in 0..LOG_LINES + 30 {
             assert_eq!(gate.turn(0), None);
-            written += u32::from(gate.pass());
+            let word = if number % 3 == 0 { "silent" } else { "fault" };
+            written += u32::from(gate.pass(word));
         }
         assert_eq!(written, LOG_LINES);
-        // The next minute says how many were left out, once, and begins anew.
-        assert_eq!(gate.turn(1), Some(30));
+        // The next minute says how many were left out and how each of them ended, once, and
+        // begins anew.
+        assert_eq!(gate.turn(1), Some(vec![("silent", 10), ("fault", 20)]));
         assert_eq!(gate.turn(1), None);
-        assert!(gate.pass());
+        assert!(gate.pass("closed"));
         assert_eq!(gate.turn(2), None);
         // Also when nothing was written in between.
         for _ in 0..LOG_LINES + 1 {
-            gate.pass();
+            gate.pass("closed");
         }
-        assert_eq!(gate.turn(9), Some(1));
+        assert_eq!(gate.turn(9), Some(vec![("closed", 1)]));
         // And at the end of the front, for the minute that is not over.
         for _ in 0..LOG_LINES + 4 {
-            gate.pass();
+            gate.pass("closed");
         }
-        assert_eq!(gate.rest(), Some(4));
+        assert_eq!(gate.rest(), Some(vec![("closed", 4)]));
         assert_eq!(gate.rest(), None);
-        assert_eq!(
-            left_out(1_798_160_523, 30),
-            "2026-12-25T01:02:03Z left out 30 more lines about connections"
-        );
+        let line = left_out(1_798_160_523, &[("not_tls", 25), ("silent", 5)]);
+        let counted = " left out 30 more lines about connections: 25 not_tls, 5 silent";
+        assert_eq!(line, ["2026-12-25T01:02:03Z", counted].concat());
     }
 
     /// What goes through the log as a whole: the lines of a minute, the count, and what the
@@ -333,8 +355,11 @@ mod tests {
         assert_eq!(of_strangers.count(), lines, "{said}");
         let own = said.lines().filter(|line| line.contains(" its own line "));
         assert_eq!(own.count(), 3 * lines, "{said}");
-        let count = format!(" left out {} more lines about connections\n", lines + 50);
-        assert!(said.ends_with(&count), "{said}");
+        // Half of the lines of the minute went to each kind, and the rest of each is counted.
+        let each = lines / 2 + 25;
+        let count = format!(" left out {} more lines about connections: ", 2 * each);
+        let by_word = format!("{each} not_tls, {each} cannot_be_taken\n");
+        assert!(said.ends_with(&[count, by_word].concat()), "{said}");
         assert_eq!(said.matches(" left out ").count(), 1, "{said}");
         // Each line begins with the time and a word of ours.
         for line in said.lines() {
@@ -362,10 +387,8 @@ mod tests {
         log.look();
         let said = heard.said();
         assert_eq!(said.matches(" left out ").count(), 1, "{said}");
-        assert!(
-            said.ends_with(" left out 7 more lines about connections\n"),
-            "{said}"
-        );
+        let counted = " left out 7 more lines about connections: 7 not_tls\n";
+        assert!(said.ends_with(counted), "{said}");
         // And the next minute has its lines again.
         log.connection(peer(), None, Duration::ZERO, "closed");
         assert!(heard.said().ends_with(" closed\n"));
