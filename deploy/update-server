@@ -1,5 +1,5 @@
 #!/bin/bash
-# NOT FOR USE YET: the server has no "calls", "check-database" and "trial", and this has never run with the real docker.
+# NOT FOR USE YET: the server has no "trial" and no "restored", and this has never run with the real server and the real engine.
 # ./update-server NAME@sha256:...   As root. Replaces the server and nothing else.
 set -Eeuo pipefail; umask 077; export LC_ALL=C; cd /etc/rusterisk; new=${1:-}
 unset ENGINE_IMAGE PHONES_IMAGE WEB_IMAGE SERVER_IMAGE CERTIFICATES_IMAGE     # they would beat .env

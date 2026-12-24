@@ -1,6 +1,6 @@
 #!/bin/bash
 # ./try.sh          Tries the three scripts beside it with stand-ins for docker, sync, ln, cp and sleep, in a new empty folder.
-#                   All is right here does not mean that they may be used: they have never run with the real docker.
+#                   All is right here does not mean that they may be used: they have never run with the real server and the real engine.
 # ./try.sh breaks   Takes each rule out once, in a copy, and expects that the same checks notice it.
 # shellcheck disable=SC2012,SC2016
 # They run in the bash that runs this. Says WRONG if the way that a script names does not lead to a good end.
