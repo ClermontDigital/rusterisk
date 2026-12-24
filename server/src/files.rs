@@ -31,12 +31,19 @@ pub fn write_atomic(path: &Path, contents: &str, mode: u32) -> io::Result<()> {
     let written = write_new(&temporary, contents, mode)
         .and_then(|()| fs::rename(&temporary, path))
         // Without this a power cut could bring the old file back.
-        .and_then(|()| File::open(dir)?.sync_all());
+        .and_then(|()| sync_folder(path));
     if written.is_err() {
         // Already failing. The next write removes what is left.
         let _ = fs::remove_file(&temporary);
     }
     written
+}
+
+/// Waits until it is on the disk that this file has another name, is there or is gone.
+pub fn sync_folder(file: &Path) -> io::Result<()> {
+    let dir = file.parent();
+    let dir = dir.ok_or_else(|| io::Error::other("not a path to a file"))?;
+    File::open(dir)?.sync_all()
 }
 
 fn write_new(path: &Path, contents: &str, mode: u32) -> io::Result<()> {
@@ -63,6 +70,18 @@ pub fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let mut contents = Vec::new();
     File::open(path)?.take(limit).read_to_end(&mut contents)?;
     Ok(contents)
+}
+
+/// How many percent of the disk with this folder are free for this program, as `df` counts them.
+pub fn free_percent(folder: &Path) -> io::Result<u8> {
+    let disk = rustix::fs::statvfs(folder)?;
+    let used = disk.f_blocks.saturating_sub(disk.f_bfree);
+    percent(disk.f_bavail, used).ok_or_else(|| io::Error::other("it says no size"))
+}
+
+fn percent(free: u64, used: u64) -> Option<u8> {
+    let all = u128::from(free) + u128::from(used);
+    u8::try_from((u128::from(free) * 100).checked_div(all)?).ok()
 }
 
 /// Far more than a secret takes.
@@ -205,6 +224,23 @@ mod tests {
         assert_eq!(read_regular(&path, 10).unwrap(), b"0123456789");
         let missing = read_regular(&dir.path().join("missing"), 10);
         assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn what_is_free() {
+        for (free, used, wanted) in [
+            (0, 5, Some(0)),
+            (99, 901, Some(9)),
+            (100, 900, Some(10)),
+            (5, 0, Some(100)),
+            (u64::MAX, u64::MAX, Some(50)),
+            (0, 0, None),
+        ] {
+            assert_eq!(percent(free, used), wanted, "{free} {used}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert!(free_percent(dir.path()).unwrap() <= 100);
+        assert!(free_percent(&dir.path().join("missing")).is_err());
     }
 
     #[test]

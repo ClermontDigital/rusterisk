@@ -22,6 +22,7 @@ pub mod own;
 pub mod push;
 mod random;
 pub mod server;
+pub mod shut;
 pub mod signin;
 pub mod site;
 #[cfg(test)]
@@ -30,3 +31,4 @@ pub mod time;
 pub mod types;
 pub mod voicemail;
 pub mod wake;
+pub mod warnings;

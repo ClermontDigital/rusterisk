@@ -129,14 +129,13 @@ async fn run(config: Config) -> Result<(), Box<dyn Error>> {
     let failed = tokio::select! {
         _ = terminate.recv() => None,
         _ = interrupt.recv() => None,
-        part = server.failed() => Some(part),
+        ended = server.failed() => Some(ended),
     };
     info!("stopping");
     server.shutdown().await;
     match failed {
         None => Ok(()),
-        // Whatever runs this service starts it again.
-        Some(part) => Err(format!("{part} ended unexpectedly").into()),
+        Some(ended) => Err(ended.into()),
     }
 }
 
