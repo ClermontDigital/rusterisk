@@ -137,7 +137,7 @@ where
         let panicked = matches!(ended, Some(Err(error)) if error.is_panic());
         error!(
             part,
-            panicked, "this part ended unexpectedly. It starts again, and calls carry on"
+            panicked, "this part ended unexpectedly. It starts again, and stops no call"
         );
         sleep(pause).await;
     }
