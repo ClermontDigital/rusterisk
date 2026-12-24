@@ -152,6 +152,11 @@ impl Exchange {
         timer.into_iter().chain(check).min()
     }
 
+    /// How many legs this lane has.
+    pub fn legs(&self, lane: Lane) -> usize {
+        self.legs.keys().filter(|leg| leg.lane == lane).count()
+    }
+
     /// Each timer runs once, also if its call wants to be woken again at once.
     fn due(&mut self, now: Duration, out: &mut Vec<Output>) {
         let timers = self.timers.iter().take_while(|(until, _)| *until <= now);
@@ -419,7 +424,7 @@ impl Exchange {
             Lane::Emergency => limits::EMERGENCY_LEGS,
             Lane::Ordinary => limits::LEGS,
         };
-        most.saturating_sub(self.legs.keys().filter(|leg| leg.lane == lane).count())
+        most.saturating_sub(self.legs(lane))
     }
 
     fn know(&mut self, call: &Call) {

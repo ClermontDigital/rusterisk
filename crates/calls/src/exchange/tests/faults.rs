@@ -215,6 +215,23 @@ fn an_emergency_call_that_breaks_stays_connected_until_someone_hangs_up() {
     assert!(bench.is_empty());
 }
 
+/// As long as there are any, nobody may start the engine again.
+#[test]
+fn the_legs_of_an_emergency_call_that_breaks_are_still_counted() {
+    let count = |bench: &Bench| {
+        [Lane::Emergency, Lane::Ordinary].map(|lane| bench.exchange.legs(lane))
+    };
+    for mut bench in [emergency(), pair()] {
+        assert_eq!(count(&bench), [2, 0]);
+        bench.call_from(A2, caller(), "103");
+        assert_eq!(count(&bench), [2, 4]);
+        bench.gone(urgent(B), Gone::HungUp);
+        assert_eq!(count(&bench), [0, 4]);
+        bench.gone(A2, Gone::Cancelled);
+        assert_eq!(count(&bench), [0, 0]);
+    }
+}
+
 #[test]
 fn a_new_site_does_not_end_an_emergency_call() {
     let mut empty = site();
