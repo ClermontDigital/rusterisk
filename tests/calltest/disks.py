@@ -178,7 +178,6 @@ def full_disk(office, ledger):
             callers.call(150)
             calls_for_help()
             first = all_is_there(1)
-            office.until_warned("The disk is full")
             stop("server")
             began = time.monotonic()
             callers.call(20)
@@ -189,6 +188,7 @@ def full_disk(office, ledger):
             back = time.monotonic()
             callers.call(10)
             second = all_is_there(2, [(began, back)])
+            office.until_warned("The disk is full")  # it looks once a minute, and at its start
         finally:
             host("disk", "free")
     return f"{first}\nafter the engine was killed, {second}"
@@ -342,7 +342,6 @@ def damaged_files(office, ledger):
     """
     check(office.add("137"), "the engine does not use 137")
     office.agree(SAVED_WITHIN)
-    lost = []
     with office.sip("101") as anna, office.sip("102", register=True) as ben, \
          Callers(office, CALLERS) as callers:
         callers.pause()
@@ -386,17 +385,28 @@ def damaged_files(office, ledger):
         ledger.balance(missing=1)
 
         # Nobody knows any more which of these the server has. So they stay where they are.
-        for damage in (("damage", "journal-id"), ("empty",)):
-            stop("server")
-            began = time.monotonic()
-            callers.call(20)
-            lost.append((began, time.monotonic()))
-            begins_with(*damage)
-            callers.call(20)
-            start("server")
-            office.agree(AGAIN)
-            if damage != ("empty",):
-                office.until_warned("entries of the journal that the server does not have")
-            ledger.add(callers, lost)
-            detail = ledger.balance()
-    return detail
+        stop("server")
+        began = time.monotonic()
+        callers.call(20)
+        lost = [(began, time.monotonic())]
+        begins_with("damage", "journal-id")
+        callers.call(20)
+        start("server")
+        office.agree(AGAIN)
+        office.until_warned("entries of the journal that the server does not have")
+        ledger.add(callers, lost)
+        ledger.balance()
+
+        # With nothing at all, it waits for the server.
+        stop("server")
+        began = time.monotonic()
+        callers.call(20)
+        lost.append((began, time.monotonic()))
+        begins_with("empty")
+        refuses(ben, "102")
+        start("server")
+        office.agree(AGAIN)
+        hears("137", 480)
+        callers.call(20)
+        ledger.add(callers, lost)
+    return ledger.balance()
