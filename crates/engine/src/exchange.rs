@@ -10,11 +10,13 @@ use std::{
 };
 
 use calls::{Exchange, Input, Output};
-use tracing::{error, info};
+use link::Store;
+use tracing::{debug, error, warn};
 use types::{Cause, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
 
 use crate::{
     complaints::Complaints,
+    journal::Journal,
     link::{Seen, Task},
     memory::Memory,
     network,
@@ -85,6 +87,7 @@ pub struct ExchangeThread<R> {
     pub to_network: Sender<network::Order>,
     pub to_sound: Sender<SoundOrder>,
     pub memory: Memory,
+    pub journal: Journal,
 }
 
 impl<R: Rules> ExchangeThread<R> {
@@ -222,11 +225,17 @@ impl<R: Rules> ExchangeThread<R> {
                 Some(Input::Sound(SoundEvent::Failed { leg }))
             }
             Output::Journal(store, entry) => {
-                info!(?store, ?entry, "for the journal");
+                match store {
+                    // The log has room for this also when nobody reads it.
+                    Store::Emergency => warn!(?entry, "somebody calls for help"),
+                    // Whom somebody has called is nobody's business who only reads the log.
+                    Store::Calls | Store::Lines => debug!(?store, ?entry, "for the journal"),
+                }
+                self.journal.add(store, entry, self.clock.now().wall);
                 None
             }
             Output::Tell(event) => {
-                info!(?event, "for the server");
+                debug!(?event, "for the server");
                 None
             }
         }
@@ -253,9 +262,10 @@ fn leg_to_end(lost: &impl Message) -> Option<LegId> {
 mod tests {
     use super::*;
     use crate::{
+        disk,
         memory::Meter,
         queue::{Crowd, queue},
-        test_support::{Diary, LANES, leg, record},
+        test_support::{self, Diary, LANES, leg, record},
     };
 
     /// Keeps what it is told, and lets the thread end after `most` of it.
@@ -327,6 +337,7 @@ mod tests {
                 to_network,
                 to_sound,
                 memory: Memory::default(),
+                journal: test_support::journal(&disk::begin(Duration::ZERO).0),
             };
             Self {
                 thread,

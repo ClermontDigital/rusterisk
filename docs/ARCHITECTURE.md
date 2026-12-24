@@ -17,14 +17,14 @@ It is made of two programs. The **engine** makes the calls. The **server** has t
 | | State |
 |---|---|
 | Calls between desk phones, changes to a call, what happens when a part fails | Work |
-| The link: `Hello`, `Alive`, `Apply`, `Status` | Works. A new site is checked and in use at once. It is not kept on the disk yet, so `saved` is false |
+| The link: `Hello`, `Alive`, `Apply`, `Status` | Works. A new site is checked and in use at once, and the engine keeps it on its disk. `saved` says whether that has gone well |
 | The site and its rules, all messages of the link, all entries of the journal, the form of numbers, the table of prefixes | Can be written, read and checked. Both sides can be built against them |
 | Offices, lines, outside numbers, groups, hours and limits | The engine takes a site that has them, and does nothing with them yet. An outside number or a group gets 404. A call to 000 gets 503 and is written down, and the status says for each office `NoTrunkAnswers`, or `NoRoute` if the site has no route |
 | Emergency calls | Each one from a phone that is signed in gets 503 at once and is written down. Room for them is kept free. The rest of the section "Emergency calls" is not built. A phone whose sign-in fails gets 401 and nothing is written down, and `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` has no effect yet |
 | G.722, Opus and converting, the limit for calls that a device starts, what happens to a call without sound | Not in the engine yet |
 | Transfers, voicemail, feature codes, waking a mobile phone | Not in the engine yet |
 | Apps and browsers | Cannot connect yet. Nothing can be signed in the name of a browser, and `Ticket` is answered with a `Done` that says so |
-| The journal | The engine writes `Began`, `Answered`, `Ended` and `Emergency` into its log. There is no journal on a disk, and the server gets nothing of it yet |
+| The journal | Works in the engine, for `Started`, `Began`, `Answered`, `Ended` and `Emergency`. The others come with what they are about. The server does not keep it yet |
 | The server | Was written for an earlier design, and is being moved to this one. The routes under "API" exist, and those under "Planned routes" do not. With that move come `POST /api/v1/engine/try-again`, `engine_status`, `emergency`, `set_aside` and `problems` in the status, and the mail about a change that does not work |
 | The proxy with its certificate and its settings, the containers of the server and the proxy, installation, updates and backups | Not there. What this page says about them is not final, see "The proxy" and "Installation, updates and backups" |
 
@@ -94,7 +94,8 @@ Both sockets accept one user each, which the kernel vouches for: `engine.sock` t
 | Sound | The sockets for sound, and `Sound` |
 | Link | The connection of the server. Reads and checks a whole site without holding up a call |
 | Disk, two | The site and the journal, and recordings |
-| Watchdog | Looks once a second whether every other thread has moved on, and ends the process when one has missed five checks in a row. It counts checks and not seconds, so a machine that was paused loses no calls |
+| Log | What the engine writes to its output. While Docker is stopped, nobody reads that. So no other thread ever waits for it: what has no room is counted, and the log says where lines are missing and how many. Warnings have some room of their own, and so does each call to 000 |
+| Watchdog | Looks once a second whether every thread has moved on, but not those for the disk and the log, and ends the process when one has missed five checks in a row. It counts checks and not seconds, so a machine that was paused loses no calls |
 
 One thread owns all calls, because a transfer, a group, a limit and "an emergency call takes the place of another call" concern several calls at once. With one owner there are no locks.
 
@@ -190,29 +191,57 @@ Each call has one name, its `record`: 32 random hex digits that are the same in 
 
 The server saves an entry and its number in one database transaction and then confirms it with `Seen`. An entry that it cannot read, for example from a newer engine, is kept as it is and confirmed, so that it cannot block the others. If the engine has lost its disk, its journal has a new ID, and the server starts counting again. It keeps what it has seen for each ID, because an engine that cannot write to its disk takes an ID for that run only.
 
-**Planned.** An entry is sent at once, and goes to the engine's disk at the same time. So a full or slow disk keeps nothing from the server. No number is used twice, because the engine reserves them on its disk before it gives them. So there can be gaps, and nobody waits for a number that is missing. What is confirmed is deleted, except calls to 000 from the last 24 hours.
+**Sending and keeping.** An entry is sent at once, and goes to the engine's disk at the same time. So a full or slow disk keeps nothing from the server. Up to 100 of each store can be on their way before the server confirms them, and those in `Emergency` go first. What is confirmed is deleted, except calls to 000 from the last 24 hours. No number is used twice, because the engine reserves them on its disk before it gives them. At each start it begins above everything that it had reserved. So there can be gaps, and nobody waits for a number that is missing.
 
-**Planned: a server that has seen more.** At each start the engine begins above everything that it had reserved. A number from the server, in `Hello` or `Seen`, is compared with the last one that was given. A `Seen` above that is ignored, with a warning. If `Hello` is above it and the ID was read from the disk at this start, the disk is an old copy: the engine takes a new ID, once in a run, and closes the connection, so that its next `Hello` says it. Entries from before this start are not sent again and not deleted. If the ID is of this run already, the server is wrong: nothing of the journal is sent on this connection, the status warns, and `Apply` and everything else go on.
+**A new ID.** An entry belongs to one ID for ever, and the numbers go on from one ID to the next. If the disk does not let the engine reserve more numbers, the next entries get a new ID, because after a crash the old one could give them again. The server hears of it once it has everything that belongs to the old one: the engine closes the connection, and its next `Hello` says the new ID.
+
+**A server that has seen more** than the engine has made. A number from the server is compared with the last one that was sent in this run, and before anything is sent with the end of what was reserved before the start. A number counts as sent before its first byte is on its way, so no server can be too quick. A `Seen` above that is ignored, with a warning. If `Hello` is above it, there are two cases:
+
+- The ID was read from the disk at this start. Then the disk is an old copy, and the same numbers mean something else to the server. So everything since this start gets a new ID, once in a run. Entries from before it are not sent again and not deleted.
+- The ID is of this run. Then the server is wrong. Nothing of the journal is sent on this connection, the status warns, and `Apply` and everything else go on.
+
+**What can still be lost:**
+
+- The oldest entries of a store that is full. The status says how many.
+- If an old copy of the disk starts several times without the server, nobody notices that it is one. The server never gets a number twice, but it can take entries from those starts for some that it has.
+- If the disk does not answer at a start, or the engine reads nothing because it has failed while it was reading, the journal of that run is only in memory.
 
 ### What the engine keeps on its disk
 
-**Planned.** Today it keeps nothing.
+`minutes.json` and `machine` are planned.
 
 | In `/var/lib/engine` | For |
 |---|---|
-| `lock`, `starts.json` | Only one engine can use the volume. How often it failed within a minute, the site that it is about to use, and the one that it has set aside |
+| `lock`, `starts.json` | Only one engine can use the volume. How often it failed within a minute, on which start of the machine and with which release, when it has failed in the last 24 hours, the site that it is about to use, the one that it has set aside, and when what it left out goes |
 | `sites/<format>/current.json`, `previous.json` | The site in use and the one before, with checksums. Written under a new name, saved and renamed. A site becomes `previous.json` only after it has run for a minute, and one that was set aside never does |
 | `emergency.json` | A small site with only what 000 needs: offices, lines, their main numbers, which lead to the extension for calls back, and no phones. Written when a site that has a line has run for a minute, or at once if there is none yet |
+| `*.aside.json` | What the engine has failed with. A day after it is of no more use, it goes, because it holds digests of phones that may have been removed. A new start does not make it stay any longer |
+| `reserve` | 8 MB that are there only to be given up |
 | `registrations.json` | Where the desk phones are, and for how many seconds that is still good. Not until when, because the clock can be wrong after a power cut |
-| `journal/`, `emergency/`, `lines/`, `journal-id` | The three stores |
+| `journal/`, `emergency/`, `lines/` | The three stores `Calls`, `Emergency` and `Lines`, in files of up to 1,000 entries. Each line begins with its checksum, so a fault costs one entry and not the others |
+| `journal-id` | The ID of the journal, or several if the server does not have everything of the first yet. Up to which numbers may have been given, and up to which the server has them |
 | `minutes.json` | How many minutes to the outside there were in the last 24 hours |
 | `machine` | The machine that this data is right for. See "After a restore" |
 
 **After a power cut** the engine reads the current site, or else the one before. If there is none, it starts without phones and says so. The last good site never runs out. The engine needs no server, no DNS and no right clock to start.
 
-**If the engine fails while it begins to use a new site,** that one is set aside at once. For this, the engine writes down which one it is about to use, unless that site has already run for a minute. The mark goes when the site is saved or could not be saved. If the disk does not take the mark, the site is used without one, or a full disk could hold up the removal of a stolen phone.
+**If the engine fails while it begins to use a new site,** that one is set aside at once. For this, the engine writes down which one it is about to use, unless that site has already run for a minute. The mark goes when the site is saved, or when it has run for a minute. Until then the next start would not find that site, and would blame the good one that it finds instead. If the disk does not take the mark, the site is used without one, or a full disk could hold up the removal of a stolen phone.
 
 **If saved data makes the engine fail at every start,** it leaves out more each time: after three starts within a minute the registrations, then the current site, and then everything but `emergency.json`. Only a fault, a hang or a kill counts. A stop on request does not, from the signal on, and neither does a setting, a port or an address that does not fit, or a machine that has started again. Phones on local networks can then still call 000. What it left out is kept, and the status says what happened. See "a site that was set aside" above.
+
+- If it fails with `emergency.json` as well, it runs without any site for a minute and tries that one again. If it fails again, the next try comes with those of the whole sites.
+- If it is still reading when it fails for the fourth time in a row, or later, nobody knows with which file. So it reads none, and then tries them one after the other as if they had been left out. If only the older site works then, the engine puts the newer one aside. The server does not hear of that, and sends it again like a new one.
+- With another release, the last failure does not count, and what was set aside gets another try. The new release may have repaired the fault, or the old one may never have had it.
+- With `RUSTERISK_SITE_FILE`, nothing of this is counted until the server has sent a site. So it does not belong on a machine with a server: if the engine fails with the site of the server, no start would ever name it.
+- The status says how often the engine has ended in the last 24 hours without being asked to, however long it had run. A site that it fails with only after an hour is never set aside, so somebody has to see that.
+
+**A kept site that breaks a rule** is used all the same, and the status says which rule. The engine has written it itself, and a release with stricter rules must not leave an office without phones. Only a site that comes from the server is refused.
+
+**If the disk is full,** the engine gives up its `reserve` and tries once more, and the status says so. It makes the file again when there is room.
+
+**If the disk does not answer,** nobody waits for it for long. A start waits 10 seconds, begins without a site and says so, and hears all the same when it is asked to stop. What comes from the disk later is used only if the server has not brought a site by then. The phones have to sign in again in that case.
+
+**If the disk can only be read,** the engine works, but its starts cannot be counted. Then each of them begins with the same site.
 
 ## Types
 
@@ -635,8 +664,8 @@ If the office address does not exist yet when the engine starts, it tries again 
 | `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` | **Planned.** `yes` or `no`. Whether phones on local networks can call emergency services when their sign-in fails. By default `yes`. While only `emergency.json` is in use, no phone can sign in, so they always can |
 | `RUSTERISK_EXTERNAL_ADDRESS` | **Planned.** The public address, which goes into messages to lines and to phones outside. An IPv4 address, or a name that is looked up every minute, where the last good answer stays. Without it, lines are told the office address, and the status warns |
 | `RUSTERISK_PLACE` | **Planned.** `office`, or `cloud` for a machine in a data centre. With `cloud`, there are no local networks unless `RUSTERISK_LOCAL_NETS` names them, or every machine in the same private network would count as a desk phone. By default `office` |
-| `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out. Without it, a new engine has no phones until the server sends a site. If the file is missing or wrong, the engine does not start |
-| `RUSTERISK_LOG` | How much is logged, such as `info` or `debug` |
+| `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out, and not for a machine with a server. Without it, a new engine has no phones until the server sends a site. If the file is missing or wrong, the engine does not start |
+| `RUSTERISK_LOG` | How much is logged, such as `info` or `debug`. With `debug`, the engine also writes down whom people call |
 
 These are for tests only, and an engine in an office has none of them:
 
