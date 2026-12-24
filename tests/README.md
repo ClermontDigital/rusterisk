@@ -6,6 +6,7 @@ sound that arrives at each end, and pass only if both hear the right tone.
 
     tests/run.sh             calls with the engine alone
     tests/run.sh --server    the engine with a server that comes, goes and makes mistakes
+    tests/run.sh --both      the engine with the real server, and each of them stops and comes back
     tests/run.sh --hostile   messages that nobody should send, while two phones talk
     tests/run.sh --faults    an engine that is broken on purpose
     tests/run.sh --stand-ins phones that other people have written
