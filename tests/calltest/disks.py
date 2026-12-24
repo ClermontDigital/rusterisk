@@ -20,6 +20,7 @@ GOOD_AFTER = 60  # seconds. A site with which the engine has run for so long is 
 CALLERS = ["130", "131", "132", "133", "134", "135"]
 # The engine tries its disk again every 10 seconds, and the server asks as often how it is.
 SAVED_WITHIN = 25
+CURRENT = "/var/lib/engine/sites/1/current.json"  # the newest site that the engine has
 # After an entry could not be saved, the server takes none for a minute.
 JOURNAL_AGAIN = 60
 
@@ -45,6 +46,7 @@ def everything():
     run("d8", closed_disk, office, ledger)
     run("d9", two_names, office, ledger)
     run("d10", damaged_files, office, ledger)
+    run("d11", killed_with_its_first_site, office)
 
 
 def answers_again():
@@ -436,3 +438,44 @@ def damaged_files(office, ledger):
         detail = ledger.balance()
         check(helps() == known and helps_on_the_disk() == 0, "a call for help was not lost")
     return detail
+
+
+def killed_with_its_first_site(office):
+    """The engine is killed when its disk has a new site, and still the note that the engine begins
+    to use it. ARCHITECTURE.md, "What the engine keeps on its disk": "If the engine fails while it
+    begins to use a new site, that one is set aside at once." And "A site that was set aside": "it
+    goes on with the one before, or with what is left for 000." No site has worked for a minute, and
+    there is no line, so it has neither. Then no phone can sign in until the next change, and all
+    have to do it again.
+    """
+    for each in ("server", "engine"):
+        stop(each)
+    host("disk", "empty")
+    for each in ("engine", "server"):
+        start(each)
+    office.agree(AGAIN)
+    with office.sip("101", register=True) as anna, office.sip("105", register=True) as other:
+        time.sleep(5.5)  # every 5 seconds, it writes down where the phones are
+        calls_work(anna, "before that")
+        host("hold", "engine", "disk", CURRENT)
+        try:
+            check(office.add("148"), "the engine does not use 148")
+            kill("engine")
+        finally:
+            host("release")
+        start("engine")
+        says = office.until(lambda says: says["set_aside"], AGAIN,
+                            "the server to say that the site was set aside")
+        check(says["set_aside"]["in_use"] == "emergency_only" and
+              not says["set_aside"]["again_at"], f"{says['set_aside']}")
+        check(is_pending("not_applied")(says), f"{says['pending']}")
+        time.sleep(3)  # nobody sends it again
+        check(office.status()["set_aside"], "the engine has the site that was set aside")
+        refuses(anna, "101")
+        check(office.add("149"), "the engine does not use the next change")
+        office.agree(AGAIN)
+        got = anna.invite("105")
+        check(got.status == 480, f"the engine knows where 105 is, although it had no site: {got}")
+        check(other.register().answered, "105 cannot sign in again")
+        calls_work(anna, "once 105 has signed in again")
+    return "without a site, the engine lets no phone in until the next change"

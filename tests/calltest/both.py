@@ -23,7 +23,6 @@ from .site import engine, sip_answers
 
 DATABASE = "/data/rusterisk.db"
 KEPT = f"{DATABASE}.kept"
-CURRENT = "/var/lib/engine/sites/1/current.json"  # the newest site that the engine has
 # What the engine says in every one of these tests, because run.sh sets them.
 FOR_TESTS = ("Settings are used that are only for tests, and an office must not have them: "
              "RUSTERISK_TEST_SOUND_PORTS, RUSTERISK_TEST_RING_SECONDS")
@@ -39,7 +38,6 @@ def everything():
     office = Office()
     if not run("b1", first_contact, office) or not run("b2", phones_come, office):
         return  # the others cannot work either
-    run("b14", killed_with_its_first_site, office)
     with office.phone("101", TONE_A) as first, office.phone("102", TONE_B) as second:
         for phone in (first, second):
             phone.wait_registered()
@@ -51,7 +49,7 @@ def everything():
     run("b8", start_empty, office)
     run("b9", held_database, office)
     # Now one site has worked for a minute. So the engine has that one, whatever it is doing when it
-    # is killed. b14 has the case that it has none.
+    # is killed. d11 has the case that it has none.
     run("b5", engine_goes, office)
     run("b10", stuck_database, office)
     run("b11", engine_hangs, office)
@@ -110,43 +108,6 @@ def phones_come(office):
         with office.sip(number, register=True) as phone:
             got = phone.invite("199")
             check(got.status == 404, f"{number} has signed in, and hears {got}")
-
-
-def killed_with_its_first_site(office):
-    """The engine is killed when its disk has a new site, and still the note that the engine begins
-    to use it. ARCHITECTURE.md, "What the engine keeps on its disk": "If the engine fails while it
-    begins to use a new site, that one is set aside at once." And "A site that was set aside": "it
-    goes on with the one before, or with what is left for 000." No site has worked for a minute yet
-    and there is no line, so it has neither. Then no phone can sign in until the next change, and
-    all have to do it again.
-    """
-    with office.sip("101", register=True) as anna, office.sip("105", register=True) as other:
-        time.sleep(5.5)  # every 5 seconds, it writes down where the phones are
-        calls_work(anna, "before that")
-        host("hold", "engine", "disk", CURRENT)
-        try:
-            check(office.add("148"), "the engine does not use 148")
-            kill("engine")
-        finally:
-            host("release")
-        start("engine")
-        says = office.until(lambda says: says["set_aside"], AGAIN,
-                            "the server to say that the site was set aside")
-        check(says["set_aside"]["in_use"] == "emergency_only" and
-              not says["set_aside"]["again_at"], f"{says['set_aside']}")
-        check(is_pending("not_applied")(says), f"{says['pending']}")
-        time.sleep(3)  # nobody sends it again
-        check(office.status()["set_aside"], "the engine has the site that was set aside")
-        refuses(anna, "101")
-        check(office.add("149"), "the engine does not use the next change")
-        office.agree(AGAIN)
-        got = anna.invite("105")
-        check(got.status == 480, f"the engine knows where 105 is, although it had no site: {got}")
-        check(other.register().answered, "105 cannot sign in again")
-        calls_work(anna, "once 105 has signed in again")
-        for number in ("148", "149"):
-            check(office.remove(number), f"the engine still uses {number}")
-    return "without a site, the engine lets no phone in until the next change"
 
 
 def phones_go(office, talkers):
