@@ -62,6 +62,7 @@ DISKS = {
     "d7": "The engine's disk does not answer, and a change is in use all the same",
     "d8": "The engine's disk takes nothing. The server says so, and all is well once it does",
     "d9": "The journal goes on under another name before the server has seen the last one",
+    "d10": "Files on the engine's disk are damaged or gone, and that costs only what was in them",
 }
 FAULTS = {
     "0f": "The log says what broke and nothing else, and Docker had to start the engine once",

@@ -184,7 +184,7 @@ carry_out() {
       docker rm --force "$run-server" && start_server "${@:2}"
       ;;
     guest) invite "$2" ;;
-    disk) change_disk "$2" ;;
+    disk) change_disk "${@:2}" ;;
     hold) hold "$2" "$3" ;;
     release) docker rm --force "$run-holder" ;;
     *) echo "nobody knows how to do that" && return 1 ;;
@@ -217,6 +217,15 @@ change_disk() {
     # An older copy takes its place.
     keep) how='rm -rf /kept/* && cp -a /disk/. /kept/' ;;
     back) how='find /disk -mindepth 1 -delete && cp -a /kept/. /disk/' ;;
+    empty) how='find /disk -mindepth 1 -delete' ;;
+    # One byte of each of these files.
+    damage)
+      how="cd /disk; for f in ${*:2}; do printf '\\1' | dd of=\$f bs=1 seek=40 conv=notrunc; done"
+      ;;
+    # One of the last entries of the journal.
+    damage-entry)
+      how="f=\$(ls /disk/journal/* | tail -1); sed -i \$((\$(wc -l <\$f) - 5))s/^./x/ \$f"
+      ;;
     *) return 1 ;;
   esac
   docker run --rm --user 0:0 --network none --volume "$run-disk:/disk" --volume "$run-kept:/kept" \
