@@ -14,7 +14,12 @@ fn read(change: impl FnOnce(&mut serde_json::Value)) -> Result<Site, String> {
 
 #[test]
 fn times_of_day() {
-    for (text, minutes) in [("00:00", 0), ("08:30", 510), ("23:59", 1439), ("24:00", 1440)] {
+    for (text, minutes) in [
+        ("00:00", 0),
+        ("08:30", 510),
+        ("23:59", 1439),
+        ("24:00", 1440),
+    ] {
         let time = TimeOfDay::parse(text).unwrap();
         assert_eq!(time.minutes(), minutes);
         assert_eq!(time.to_string(), text);
@@ -98,7 +103,10 @@ fn a_field_that_is_missing_or_unknown_is_named() {
 fn values_that_make_no_sense() {
     for (place, value) in [
         ("/numbers/0/target", serde_json::json!({ "Dial": "000" })),
-        ("/numbers/0/target", serde_json::json!({ "Extension": "000" })),
+        (
+            "/numbers/0/target",
+            serde_json::json!({ "Extension": "000" }),
+        ),
         ("/numbers/0/number", "0733334444".into()),
         ("/numbers/0/if_unreachable", "000".into()),
         ("/extensions/0/shows", "000".into()),
