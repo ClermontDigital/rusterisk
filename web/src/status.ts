@@ -47,6 +47,8 @@ export function useStatus(): Watch {
     const isOld = () => ago(known) >= TOO_OLD;
     let asked = 0;
     let isWaiting = false;
+    /** When the page asks again after a look that got no answer. */
+    let again = 0;
     let failures = 0;
     /** Whether the page knows which kinds of phone are paired. */
     let isListed = false;
@@ -56,6 +58,7 @@ export function useStatus(): Watch {
       const at = performance.now();
       asked = began;
       isWaiting = true;
+      again = 0;
       let next = SOON;
       try {
         const now = await api.status(true, signal);
@@ -84,6 +87,7 @@ export function useStatus(): Watch {
         next = Math.max(next, waitAfter(error));
         if (!isBusy(error)) failures += 1;
         if (failures >= NO_ANSWER || isOld()) setAnswers(false);
+        again = Date.now() + next;
       }
       isWaiting = false;
       return next;
@@ -91,12 +95,10 @@ export function useStatus(): Watch {
     const stopChecking = whileSeen(() => {
       const timer = setInterval(() => {
         if (!isOld()) return;
-        if (isWaiting) {
-          if (ago(asked) >= LATE) setAnswers(false);
-        } else if (ago(asked) >= USUAL) {
-          // The timer for the next look stops as well while a laptop sleeps.
-          looking.now();
-        }
+        // After a lost answer the next look may be about to tell that it was only a hiccup.
+        if (isWaiting ? ago(asked) >= LATE : again > Date.now() + CHECK) setAnswers(false);
+        // The timer for the next look stops as well while a laptop sleeps.
+        if (!isWaiting && ago(asked) >= USUAL) looking.now();
       }, CHECK);
       return () => clearInterval(timer);
     });
