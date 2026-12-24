@@ -125,6 +125,35 @@ fn a_socket_that_cannot_be_opened_ends_nothing() {
     );
 }
 
+/// It would hold up whoever writes to it, also the one who looks after the threads.
+#[test]
+fn a_log_that_nobody_reads_ends_the_program_soon() {
+    let site = Site::new(SITE);
+    let mut command = site.command();
+    let mut child = command.env("RUSTERISK_LOG", "debug").spawn().unwrap();
+    let phone = UdpSocket::bind((HERE, 0)).unwrap();
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > 2 * LONG {
+            child.kill().unwrap();
+            panic!("it does not end");
+        }
+        // Worth a line of the log, which soon has no more room.
+        let _ = phone.send_to(b"nonsense", (HERE, site.phone_port));
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let mut errors = String::new();
+    child.stderr.unwrap().read_to_string(&mut errors).unwrap();
+    assert!(!status.success(), "{errors}");
+    assert!(
+        errors.contains("the network thread did not move on"),
+        "{errors}"
+    );
+}
+
 #[test]
 fn it_says_what_is_wrong_when_it_cannot_start() {
     let site = Site::new(SITE);
