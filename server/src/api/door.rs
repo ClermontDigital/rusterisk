@@ -123,13 +123,12 @@ fn refusal(host: &OwnHost, client: Client, request: &Request) -> Option<ApiError
     let (true, Some(asked), None) = (is_plain, hosts.next(), hosts.next()) else {
         return Some(ApiError::from_status(StatusCode::BAD_REQUEST));
     };
-    if !host.is(asked) {
-        return Some(ApiError::OTHER_HOST);
+    if client.is_own {
+        // Whatever the name of the site is, and also if it has none.
+        let is_for_it = request.method() == Method::GET && uri.path() == "/healthz";
+        return (!is_for_it).then_some(ApiError::NO_RULE);
     }
-    if client.is_own && (request.method(), uri.path()) != (&Method::GET, "/healthz") {
-        return Some(ApiError::NO_RULE);
-    }
-    None
+    (!host.is(asked)).then_some(ApiError::OTHER_HOST)
 }
 
 /// The `Host` that a request for this site has.
@@ -204,8 +203,12 @@ mod tests {
     };
 
     fn status(host: &OwnHost, request: Builder) -> u16 {
+        status_for(FRONT, host, request)
+    }
+
+    fn status_for(client: Client, host: &OwnHost, request: Builder) -> u16 {
         let request = request.body(Body::empty()).unwrap();
-        let refusal = refusal(host, FRONT, &request);
+        let refusal = refusal(host, client, &request);
         refusal.map_or(200, |refusal| refusal.into_response().status().as_u16())
     }
 
@@ -257,6 +260,23 @@ mod tests {
         // Nobody can guess the name of a site that has none.
         for host in ["", "localhost", "pbx.example"] {
             assert_eq!(asked(&own_host("", false), host), 421, "{host}");
+        }
+    }
+
+    /// Otherwise a mistake in the settings would keep the server's own commands out as well.
+    #[test]
+    fn its_own_commands_need_no_name() {
+        let own = Client {
+            is_own: true,
+            ..FRONT
+        };
+        for host in [own_host("pbx.example", false), own_host("", false)] {
+            let ask = |path: &str| Request::builder().uri(path).header(HOST, "other");
+            assert_eq!(status_for(own, &host, ask("/healthz")), 200);
+            assert_eq!(status_for(own, &host, ask("/")), 403);
+            assert_eq!(status_for(FRONT, &host, ask("/healthz")), 421);
+            // It speaks HTTP as everybody has to.
+            assert_eq!(status_for(own, &host, Request::builder().uri("/healthz")), 400);
         }
     }
 
