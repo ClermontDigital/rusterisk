@@ -4,8 +4,10 @@ use std::{
     fs,
     io::Write,
     process::{Command, Output, Stdio},
+    time::Duration,
 };
 
+use link::{Entry, Store};
 use rusterisk_server::http::listener::WebUsers;
 use serde_json::{Value, json};
 use tokio::{
@@ -20,7 +22,7 @@ use crate::{
         Authenticator, Browser, PASSWORD, Person, SITE, change, let_pass, sign_in, site,
         wait_for_the_next_code,
     },
-    support::{PATIENCE, TestServer, mode},
+    support::{PATIENCE, TestServer, mode, until},
 };
 
 async fn names(test: &TestServer, person: &mut Person) -> Vec<String> {
@@ -602,6 +604,42 @@ async fn the_user_of_the_health_check_gets_nothing_else() {
     }
 }
 
+/// The scripts of an update go by the number that it ends with. It works without a name, because
+/// nobody may miss a call to emergency services for a mistake in the settings.
+#[tokio::test]
+async fn it_says_whether_calls_are_up() {
+    let mut test = TestServer::without_engine(|config| {
+        let WebUsers { front, own } = config.web_users;
+        config.web_users = WebUsers {
+            front: own,
+            own: front,
+        };
+        config.name = None;
+    })
+    .await;
+    test.engine.start_again();
+    let mut nameless = command(&test, SITE, &["calls"]);
+    nameless.env_remove("RUSTERISK_NAME");
+    let quiet = spawn_blocking(move || nameless.output().unwrap());
+    let quiet = quiet.await.unwrap();
+    assert_eq!(quiet.status.code(), Some(0), "{quiet:?}");
+    let text = String::from_utf8(quiet.stdout).unwrap();
+    assert!(text.contains("No ordinary call is up.\nLAST CALL TO 000: there is none"));
+
+    test.engine.has_emergency_legs(2);
+    test.engine.writes(Store::Emergency, Entry::Started);
+    until(async || test.engine.unconfirmed() == 0).await;
+    let emergency = run(&test, &["calls"]).await;
+    assert_eq!(emergency.status.code(), Some(9), "{emergency:?}");
+    let text = String::from_utf8(emergency.stdout).unwrap();
+    assert!(text.contains("\nA CALL TO 000 IS UP. "), "{text}");
+    assert!(text.contains("days ago, on 1 Jan 1970, 00:00."), "{text}");
+
+    test.stop().await;
+    let unknown = run(&test, &["calls"]).await;
+    assert_eq!(unknown.status.code(), Some(1), "{unknown:?}");
+}
+
 /// It says that it comes for nobody, and asks for the site that this server is for.
 #[tokio::test]
 async fn the_health_check_is_a_request_for_this_site() {
@@ -626,8 +664,14 @@ async fn the_health_check_is_a_request_for_this_site() {
         assert_eq!(String::from_utf8(request).unwrap(), wanted);
         let answer = format!("HTTP/1.1 {status} \r\n\r\n");
         stream.write_all(answer.as_bytes()).await.unwrap();
+        drop(stream);
         assert_eq!(checked.await.unwrap(), is_healthy, "{status}");
     }
+    // One that takes the question and never answers is not healthy, and Docker waits for 5 s.
+    let checked = check("pbx.example");
+    let _silent = listener.accept().await.unwrap();
+    let checked = timeout(Duration::from_millis(4500), checked).await;
+    assert!(!checked.expect("it gives up").unwrap());
     // Without a name the server answers nobody.
     for name in ["", "https://pbx.example"] {
         assert!(!check(name).await.unwrap(), "{name}");

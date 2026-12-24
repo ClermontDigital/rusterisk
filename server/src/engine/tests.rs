@@ -1271,6 +1271,46 @@ async fn the_engine_says_how_it_is() {
     assert_eq!(setup.engine.status(), None);
 }
 
+/// Otherwise it is asked, and looked for, only now and then.
+#[tokio::test]
+async fn whoever_looks_knows_more_a_moment_later() {
+    let hour = Duration::from_secs(60 * 60);
+    let rarely = EngineTiming {
+        ask_every: hour,
+        retry_first: hour,
+        retry_longest: hour,
+        ..QUICK
+    };
+    let setup = Setup::with(rarely, false).await;
+    until(|| async { setup.engine.link_trouble() }).await;
+    setup.fake.start_again();
+    sleep(Duration::from_millis(50)).await;
+    assert!(!setup.engine.is_connected());
+    let gone = setup.engine.look();
+    assert!(gone.away.is_some() && !gone.has_site && gone.legs.is_none());
+    until(|| async { (setup.engine.pending().is_none()).then_some(()) }).await;
+
+    until(|| async { setup.engine.status() }).await;
+    setup.fake.has_legs(3);
+    setup.fake.has_emergency_legs(1);
+    setup.wait_in_vain().await;
+    assert_eq!(setup.engine.status().unwrap().legs, 0);
+    let now = Instant::now();
+    let old = setup.engine.look();
+    assert!(old.away.is_none() && old.has_site);
+    assert!(old.legs.is_some_and(|legs| legs.asked < now));
+    let with_calls = || async { setup.engine.status().filter(|status| status.legs == 3) };
+    until(with_calls).await;
+    let new = setup.engine.look().legs.unwrap();
+    assert!(new.asked > now && new.asked < Instant::now());
+    assert_eq!((new.ordinary, new.emergency), (3, 1));
+
+    setup.fake.goes_wrong(Fault::IsSlow);
+    setup.store("101").await;
+    setup.engine.update();
+    assert!(!setup.engine.look().has_site);
+}
+
 /// It reads what strangers send, so one day somebody else may speak for it.
 #[tokio::test]
 async fn what_the_engine_says_has_a_limit() {
