@@ -38,7 +38,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustls::crypto::{CryptoProvider, aws_lc_rs::default_provider};
+use rustls::crypto::{CryptoProvider, SecureRandom, aws_lc_rs::default_provider};
 use tokio::{
     net::{TcpListener, TcpSocket},
     runtime,
@@ -236,6 +236,12 @@ fn run(settings: Settings) -> Result<(), Failed> {
     let numbers = role.numbers();
     let at = settings.listen;
     let provider = Arc::new(default_provider());
+    // The first random number of a program takes far longer than every later one, because
+    // their source is made ready then. The front draws it before its port opens, so that its
+    // first client does not wait for that.
+    let mut drawn = [0_u8; 32];
+    SecureRandom::fill(provider.secure_random, &mut drawn)
+        .map_err(|_| StartError::System(io::Error::other("random numbers")))?;
     let nothing = Shown {
         certificate: None,
         proof: None,
