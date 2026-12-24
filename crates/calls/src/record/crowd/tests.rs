@@ -50,6 +50,8 @@ struct Diary {
     on_line: BTreeSet<RecordId>,
     /// When those who count together have tried each line last.
     tried: BTreeMap<(Option<DeviceId>, bool, Option<u32>), Duration>,
+    /// When there was something new about each call.
+    heard: BTreeMap<RecordId, Duration>,
     written: Vec<(Duration, Entry)>,
 }
 
@@ -78,6 +80,7 @@ impl Diary {
             calls: 0,
             on_line: BTreeSet::new(),
             tried: BTreeMap::new(),
+            heard: BTreeMap::new(),
             written: Vec::new(),
         }
     }
@@ -86,9 +89,16 @@ impl Diary {
         self.now - self.started
     }
 
+    /// Each entry says how long ago it was that somebody called.
     fn write(&mut self, entries: Vec<Entry>) {
-        let entries = entries.into_iter().map(|entry| (self.now, entry));
-        self.written.extend(entries);
+        for entry in entries {
+            let Entry::Emergency { record, waited, .. } = &entry else {
+                panic!("{entry:?}");
+            };
+            let time = self.now - self.heard[record];
+            assert_eq!(u64::from(*waited), time.as_secs(), "{entry:?}");
+            self.written.push((self.now, entry));
+        }
     }
 
     /// Lets time pass, and does what has to be done meanwhile.
@@ -125,7 +135,10 @@ impl Diary {
     /// at once.
     fn hear(&mut self, call: &Call, line: Option<u32>, connected: bool, more: u32) -> bool {
         let dialled = Dialled::parse("000").unwrap();
-        let mut attempt = Attempt::new(call.record, call.by.clone(), call.address, dialled);
+        let now = self.since_start();
+        let (by, address) = (call.by.clone(), call.address);
+        let mut attempt = Attempt::new(now, call.record, by, address, dialled);
+        self.heard.insert(call.record, self.now);
         attempt.office = Some(OfficeId(1));
         attempt.tried = line.map(|line| Tried {
             trunk: TrunkId(line),
@@ -136,7 +149,7 @@ impl Diary {
         self.on_line.extend(line.map(|_| call.record));
         self.calls += more;
         let expected = attempt.clone();
-        let entry = self.crowd.hear(self.since_start(), &call.whose, attempt);
+        let entry = self.crowd.hear(now, &call.whose, attempt);
         if let Some(entry) = &entry {
             // Nothing of it has changed but the numbers.
             let (_, _, more, more_tried) = parts(entry);
@@ -145,7 +158,7 @@ impl Diary {
                 more_tried,
                 ..expected
             };
-            assert_eq!(*entry, expected.entry());
+            assert_eq!(*entry, expected.entry(now));
         }
         let is_written = entry.is_some();
         self.write(entry.into_iter().collect());

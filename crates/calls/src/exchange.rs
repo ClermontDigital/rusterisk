@@ -340,7 +340,7 @@ impl Exchange {
                 count,
             } => {
                 if emergency(&from, &dialled).is_ok() {
-                    let mut attempt = Attempt::new(record, from, address, dialled);
+                    let mut attempt = Attempt::new(now, record, from, address, dialled);
                     attempt.more = count.saturating_sub(1);
                     self.attempt(now, attempt, out);
                 }
@@ -449,6 +449,7 @@ impl Exchange {
             why: Cause::NoTrunk,
         }));
         let attempt = Attempt::new(
+            now,
             arrival.record,
             arrival.from,
             arrival.address,
@@ -482,7 +483,7 @@ impl Exchange {
             crowd.over(&whose, record);
             entry.into_iter().collect()
         });
-        write_down(entries.unwrap_or_else(|| vec![whole.entry()]), out);
+        write_down(entries.unwrap_or_else(|| vec![whole.entry(now)]), out);
     }
 
     /// Works on the record of calls for help. `None`: that broke. Then it begins anew, and what
