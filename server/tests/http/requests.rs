@@ -66,6 +66,7 @@ async fn only_requests_for_this_site_are_answered() {
         assert_eq!(answer.error(), "bad_request");
         assert!(answer.head.contains("connection: close"), "{answer:?}");
         assert!(answer.head.contains("x-content-type-options: nosniff"));
+        assert!(answer.head.contains("cross-origin-opener-policy: same-origin"));
         assert!(answer.head.contains("x-robots-tag: noindex"));
     }
     for host in ["test", "TEST", "test:443"] {
