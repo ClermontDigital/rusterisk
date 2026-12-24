@@ -244,7 +244,7 @@ pub struct Said {
     /// Its last line about an outage was not that the phone is back.
     is_gone: bool,
     is_mute: bool,
-    /// Where it has stopped replying, whatever has become of its sign-in since.
+    /// Where it has stopped replying. That counts until it is heard again, or signs in anywhere.
     silent_at: Option<Path>,
 }
 
@@ -270,9 +270,7 @@ impl Said {
     }
 
     pub fn back(&mut self, device: &DeviceId, path: Path) {
-        if self.is_silent_at(path) {
-            self.silent_at = None;
-        }
+        self.silent_at = None;
         if mem::take(&mut self.is_gone) {
             let (device, address) = (short(device.as_str()), path.remote().map(display));
             info!(%device, address, "a phone is there again");

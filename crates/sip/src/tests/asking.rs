@@ -690,18 +690,64 @@ fn only_the_phone_at_the_address_of_the_call_counts() {
     }
 }
 
+/// The device signs in at another address, or leaves it. This is not about what we hear of that.
+#[track_caller]
+fn is_elsewhere(world: &mut World, ben: &mut Phone, stays: bool) {
+    ben.at = "192.168.1.99:5060".into();
+    ben.starts = 2;
+    ben.nonce.clear();
+    let to = format!("<sip:{BEN}@a>");
+    let more = match stays {
+        true => format!("Contact: <sip:{BEN}@{}>\r\n", ben.at),
+        false => "Contact: *\r\nExpires: 0\r\n".into(),
+    };
+    ben.signed(world, "REGISTER", "sip:192.168.1.2", &to, &more);
+    world.got_one(&ben.at, "200");
+    world.events.clear();
+}
+
+/// It is gone only if it has replied in this very call before.
 #[test]
-fn a_silent_phone_stays_silent_when_another_one_signs_in() {
-    let mut world = new_world();
-    let contact = Phone::ben().register(&mut world);
-    let leg = leg(1);
+fn a_phone_whose_device_is_signed_in_elsewhere_is_mute() {
+    let (mut world, mut ben, leg) = (World::new(), Phone::ben(), leg(1));
+    let contact = ben.register(&mut world);
     ben_answers(&mut world, leg, contact);
-    becomes_silent(&mut world, contact);
-    let mut other = Phone::new(BEN, "ben's", "192.168.1.99:5060");
-    other.starts = 2;
-    other.register(&mut world);
-    world.phones_say_yes = true;
-    assert_eq!(without_a_reply(&mut world, leg).0, Presence::Gone);
+    // It replies outside of the call.
+    world.wait(65.0);
+    world.packets.clear();
+    // For 3 hours. What is at the other address does not reply any more after the first one.
+    for n in 0..180 {
+        if n % 4 == 0 {
+            is_elsewhere(&mut world, &mut ben, true);
+        }
+        world.phones_say_yes = n < 60;
+        assert_eq!(without_a_reply(&mut world, leg), (Presence::Mute, 32.0));
+        world.wait(28.0);
+        world.packets.clear();
+    }
+    world.order(SignalOrder::Ask { leg });
+    let question = world.got_one(BEN_AT, "OPTIONS");
+    world.events.clear();
+    world.send(BEN_AT, &question.reply("200 OK", "", ""));
+    assert_eq!(world.event(), asked(leg, Presence::Replied));
+    assert_eq!(without_a_reply(&mut world, leg), (Presence::Gone, 32.0));
+}
+
+/// It may have come back since then, and nobody has asked it.
+#[test]
+fn a_silence_from_before_the_device_was_elsewhere_does_not_count() {
+    for stays in [true, false] {
+        let (mut world, mut ben, leg) = (new_world(), Phone::ben(), leg(1));
+        let contact = ben.register(&mut world);
+        ben_answers(&mut world, leg, contact);
+        becomes_silent(&mut world, contact);
+        assert_eq!(without_a_reply(&mut world, leg).0, Presence::Gone);
+        is_elsewhere(&mut world, &mut ben, true);
+        if !stays {
+            is_elsewhere(&mut world, &mut ben, false);
+        }
+        assert_eq!(without_a_reply(&mut world, leg).0, Presence::Mute);
+    }
 }
 
 /// Whoever signs something is there, also if that is to sign out.
@@ -841,13 +887,38 @@ fn only_a_phone_at_the_address_of_the_call_can_have_been_away() {
     world.wait(70.0);
     world.packets.clear();
     world.phones_say_yes = true;
+    // It has begun anew, and that is not enough.
     let mut ben = Phone::ben();
-    ben.starts = 3;
-    ben.register(&mut world);
+    for starts in [3, 4] {
+        ben.starts = starts;
+        ben.register(&mut world);
+    }
+    does_not_know_the_call(&mut world, leg, Presence::Replied);
+}
+
+/// The one at another address has a name of its own.
+#[test]
+fn a_phone_has_begun_anew_only_with_a_new_name_at_the_same_address() {
+    let (mut world, mut ben, leg) = (World::new(), Phone::ben(), leg(1));
+    let contact = ben.register(&mut world);
+    ben_answers(&mut world, leg, contact);
+    replies_after(&mut world, 8.0);
+    let mut other = Phone::new(BEN, "ben's", "192.168.1.99:5060");
+    other.starts = 3;
+    other.register(&mut world);
+    renews(&mut world, &mut ben);
+    does_not_know_the_call(&mut world, leg, Presence::Replied);
+    starts_again(&mut world);
+    does_not_know_the_call(&mut world, leg, Presence::Gone);
+}
+
+/// Ben's phone says 481 to a question in the call, and the exchange hears this.
+#[track_caller]
+fn does_not_know_the_call(world: &mut World, leg: LegId, phone: Presence) {
     world.order(SignalOrder::Ask { leg });
     let question = world.got_one(BEN_AT, "OPTIONS");
     world.send(BEN_AT, &question.reply("481 Unknown", "", ""));
-    assert_eq!(world.event(), asked(leg, Presence::Replied));
+    assert_eq!(world.event(), asked(leg, phone));
 }
 
 /// After a restart of ours, nobody knows under which name the phone was signed in before.
@@ -858,16 +929,10 @@ fn a_phone_that_signs_in_after_our_restart_still_knows_its_call() {
     let leg = leg(1);
     ben_answers(&mut world, leg, contact);
     replies_after(&mut world, 8.0);
-    let says = |world: &mut World, phone| {
-        world.order(SignalOrder::Ask { leg });
-        let question = world.got_one(BEN_AT, "OPTIONS");
-        world.send(BEN_AT, &question.reply("481 Unknown", "", ""));
-        assert_eq!(world.event(), asked(leg, phone));
-    };
     assert_eq!(Phone::ben().register(&mut world), contact);
-    says(&mut world, Presence::Replied);
+    does_not_know_the_call(&mut world, leg, Presence::Replied);
     starts_again(&mut world);
-    says(&mut world, Presence::Gone);
+    does_not_know_the_call(&mut world, leg, Presence::Gone);
 }
 
 /// Or it would overtake what has got lost, and the phone would refuse that.
