@@ -559,6 +559,18 @@ fn if_it_fails_while_it_reads_it_reads_nothing() {
         kept.due(at(60));
         assert_eq!(kept.next_due(), Some(at(600)));
     }
+
+    // It gets no list from the server either, which waits because the disk has not taken it yet.
+    let files = fails_while_it_reads();
+    let (mut kept, _) = start_on("this", &files);
+    files.fail(0..usize::MAX);
+    kept.announce(new_site(3));
+    kept.take_back(at(1));
+    kept.due(at(60));
+    files.fail(0..0);
+    let small = kept.try_again(at(60)).unwrap();
+    assert_eq!(told_of(Some(&small)), only_small(2));
+    assert!(small.has_no_list);
 }
 
 /// Without it, nobody can call for help.
@@ -841,6 +853,22 @@ fn what_was_left_out_goes_a_day_after_it_was_of_use() {
     kept.due(at(4 * DAY + 59));
     assert_eq!(left(&files), 1);
     kept.due(at(4 * DAY + 60));
+    assert_eq!(left(&files), 0);
+
+    // The disk takes the new name only when the engine looks a second time.
+    let (files, _) = without_the_last();
+    files::rename(&files, &Place::Current.aside(), CURRENT).unwrap();
+    files.fail(0..usize::MAX);
+    let (mut kept, site) = start(&files);
+    assert_eq!((told(site), left(&files)), (cut(1), 0));
+    kept.came_too_late(at(10));
+    files.fail(0..0);
+    break_file(&files, PREVIOUS);
+    assert_eq!(told_of(kept.try_again(at(11)).as_ref()), only_small(2));
+    kept.uses(at(12), new_site(3));
+    kept.due(at(72));
+    assert_eq!(left(&files), 1);
+    kept.due(at(DAY + 72));
     assert_eq!(left(&files), 0);
 }
 
@@ -1410,16 +1438,21 @@ fn where_the_phones_are_is_written_when_the_disk_has_room_again() {
 const STAYS: &str = "d3f9c2a81b7e4d605";
 const REMOVED: &str = "d0000000000000e0e";
 
-/// Two good ones, of which each has one more desk phone.
+/// The server has just sent it, with one more desk phone.
+fn with_another_phone(revision: u64) -> Chosen {
+    let mut site = Site::clone(&numbered(revision));
+    let mut phone = site.extensions[0].devices[0].clone();
+    phone.id = types::DeviceId::parse(REMOVED).unwrap();
+    site.extensions[1].devices.push(phone);
+    sent(Arc::new(site))
+}
+
+/// Two good ones.
 fn two_with_another_phone() -> (MadeUp, Kept<MadeUp>) {
     let files = MadeUp::default();
     let (mut kept, _) = start_on("this", &files);
     for revision in [1, 2] {
-        let mut site = Site::clone(&numbered(revision));
-        let mut phone = site.extensions[0].devices[0].clone();
-        phone.id = types::DeviceId::parse(REMOVED).unwrap();
-        site.extensions[1].devices.push(phone);
-        kept.uses(at(100 * revision), sent(Arc::new(site)));
+        kept.uses(at(100 * revision), with_another_phone(revision));
         kept.due(at(100 * revision + 60));
     }
     (files, kept)
@@ -1463,13 +1496,12 @@ fn a_phone_that_was_removed_stays_out_of_every_site_from_the_disk() {
         kept.came_too_late(at(100));
         let late = kept.try_again(at(101)).unwrap();
         assert_eq!(told_of(Some(&late)), whole(2));
-        let has_list = fails.is_empty();
         files.fail(fails);
         kept.announce(new_site(3));
         kept.take_back(at(102));
         let late = kept.try_again(at(103)).unwrap();
         assert_eq!(told_of(Some(&late)), cut(2));
-        assert!(!has_list || phones_of(late.site()) == [STAYS]);
+        assert_eq!(phones_of(late.site()), [STAYS]);
     }
 
     // The new one works, and is damaged later.
@@ -1481,8 +1513,8 @@ fn a_phone_that_was_removed_stays_out_of_every_site_from_the_disk() {
     assert_eq!(told(Some(site)), cut(2));
 }
 
-/// The engine can fail between any two steps, and the disk can be full. The list on it fits the
-/// site on it until the new list is there.
+/// The engine can fail between any two steps, and the disk can be full. The new list is there
+/// before a start names the new site.
 #[test]
 fn no_site_is_whole_once_the_disk_has_heard_of_a_newer_one() {
     let (files, mut kept) = two_with_another_phone();
@@ -1499,10 +1531,9 @@ fn no_site_is_whole_once_the_disk_has_heard_of_a_newer_one() {
             let (kept, site) = start_on("this", &files);
             let is_out = !has_removed(site.as_deref().unwrap());
             let is_known = kept.failed_with() == Some(3);
-            let expected = if is_known { cut(2) } else { whole(2) };
+            let expected = if is_out { cut(2) } else { whole(2) };
             assert_eq!(told(site), expected, "{step}");
-            // Nobody can know more if the disk did not even take the note.
-            assert!(is_known || !is_out);
+            assert!(is_out || !is_known);
             had[usize::from(is_known) + usize::from(is_out)] += 1;
         }
     }
@@ -1524,6 +1555,47 @@ fn a_list_that_was_not_saved_is_saved_later() {
     kept.due(at(310));
     assert!(kept.saved().is_some());
     assert_eq!(found(&files), whole(3));
+}
+
+/// Whichever site is in use, and whatever the disk did not take before.
+#[test]
+fn the_list_is_the_one_of_the_last_site_from_the_server() {
+    for (is_late, is_taken) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (files, mut kept) = two_with_another_phone();
+        files.fail(0..1);
+        kept.uses(at(300), with_another_phone(3));
+        assert_eq!(kept.next_due(), Some(at(310)));
+        let new = new_site(4);
+        kept.announce(new.clone());
+        if is_late {
+            kept.due(at(310));
+        }
+        if is_taken {
+            kept.uses(at(311), new);
+        } else {
+            kept.take_back(at(311));
+        }
+        assert_eq!(
+            (kept.saved().is_some(), kept.is_behind()),
+            (is_taken, false)
+        );
+        let site = start(&files).1.unwrap();
+        assert!(!has_removed(&site));
+        assert_eq!(told(Some(site)), if is_taken { whole(4) } else { cut(3) });
+    }
+
+    // The disk takes it later, when nobody waits for the site any more.
+    let (files, mut kept) = two_with_another_phone();
+    files.fail(0..usize::MAX);
+    kept.announce(new_site(3));
+    kept.take_back(at(300));
+    files.fail(0..0);
+    assert!(kept.is_behind());
+    kept.due(at(310));
+    assert!(!kept.is_behind());
+    let site = start(&files).1.unwrap();
+    assert_eq!(phones_of(&site), [STAYS]);
+    assert_eq!(told(Some(site)), cut(2));
 }
 
 #[test]
@@ -1569,14 +1641,23 @@ fn a_site_is_saved_when_the_next_start_takes_all_of_it() {
     assert!(kept.is_behind() && kept.saved().is_some());
     assert_eq!(found(&files), whole(5));
 
-    // Nobody can say whether the note about another one is there, and later it is.
-    kept.announce(new_site(6));
-    kept.take_back(at(363));
-    assert!(kept.saved().is_none());
-    files.fail(0..0);
-    kept.due(at(373));
-    assert!(kept.saved().is_none());
-    assert_eq!(found(&files), cut(5));
+    // Nobody can say how much of another one is there, and later all of it is.
+    let (files, mut kept) = two_with_another_phone();
+    let before = files.steps();
+    kept.announce(new_site(3));
+    let steps = files.steps() - before;
+    for step in 0..=steps {
+        let (files, mut kept) = two_with_another_phone();
+        assert!(kept.saved().is_some());
+        files.fail(step..usize::MAX);
+        kept.announce(new_site(3));
+        kept.take_back(at(300));
+        assert!(kept.saved().is_none(), "{step}");
+        files.fail(0..0);
+        kept.due(at(310));
+        assert!(kept.saved().is_none(), "{step}");
+        assert_eq!(found(&files), cut(2));
+    }
 }
 
 /// Two minutes are enough for a whole site to be a good one.
