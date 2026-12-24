@@ -14,9 +14,13 @@ use types::{
     Caller, Lane, LegId, Maker, OfferId, Side, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
 };
 
+use crate::message::{Message, Start};
+
 /// In a round during a call, neither sip nor calls may take longer than this. An exchange that gets
 /// no answer stops waiting after 100 seconds.
 const LONGEST_TURN: Duration = Duration::from_secs(105);
+/// So long the engine waits for the `ACK` after its first 200 (RFC 3261, 13.3.1.4).
+const ACK_WITHIN: Duration = Duration::from_secs(32);
 /// The round in the first `INVITE` of a phone.
 const FIRST: OfferId = OfferId {
     by: Side::Them,
@@ -66,6 +70,9 @@ pub struct Referee {
     legs: BTreeMap<LegId, Leg>,
     sound: BTreeMap<LegId, SoundLeg>,
     rounds: BTreeMap<(LegId, OfferId), Round>,
+    /// When the engine has answered a phone that called, by `Call-ID`. `None`: nobody has to wait
+    /// for the `ACK` any more.
+    answered: BTreeMap<String, Option<Duration>>,
     began: BTreeSet<u64>,
     ended: BTreeSet<u64>,
     pub fouls: Vec<String>,
@@ -75,6 +82,37 @@ impl Referee {
     fn need(&mut self, is_kept: bool, who: &str, what: &str, message: &str) {
         if !is_kept {
             self.fouls.push(format!("{who}: {what}: {message}"));
+        }
+    }
+
+    /// RFC 3261, 15: whoever has answered a call may only end it when the `ACK` is there, or when it
+    /// has waited for that long enough. The phone cannot see that, because its `ACK` may be on its
+    /// way.
+    pub fn engine_sends(&mut self, message: &Message) {
+        let (now, call) = (self.now, message.need("Call-ID"));
+        let is_invite = message.cseq().is_some_and(|(_, method)| method == "INVITE");
+        match &message.start {
+            Start::Reply { code: 200, .. } if is_invite => {
+                self.answered.entry(call.into()).or_insert(Some(now));
+            }
+            // Here the phone was called, or the call is up.
+            Start::Request { .. } if is_invite => {
+                self.answered.entry(call.into()).or_insert(None);
+            }
+            Start::Request { method, .. } if method == "BYE" => {
+                let since = self.answered.get(call).copied().flatten();
+                let can_end = since.is_none_or(|since| now >= since + ACK_WITHIN);
+                self.need(can_end, "sip", "a BYE before the ACK", call);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn engine_gets(&mut self, message: &Message) {
+        if message.method() == "ACK"
+            && let Some(since) = self.answered.get_mut(message.need("Call-ID"))
+        {
+            *since = None;
         }
     }
 
@@ -623,6 +661,49 @@ mod tests {
             let foul = format!("{who}: a round without an end");
             assert!(referee.fouls[0].starts_with(&foul), "{:?}", referee.fouls);
         }
+    }
+
+    fn message(start: &str, cseq: &str) -> Message {
+        let head = "Via: SIP/2.0/UDP 192.168.1.2;branch=z9hG4bK1\r\nMax-Forwards: 70\r\n\
+                    From: <sip:101@192.168.1.2>;tag=a\r\nTo: <sip:102@192.168.1.2>;tag=b\r\n\
+                    Contact: <sip:192.168.1.2>\r\nCall-ID: 1\r\nContent-Length: 0\r\n";
+        Message::read(format!("{start}\r\n{head}CSeq: {cseq}\r\n\r\n").as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_bye_before_the_ack() {
+        let yes = message("SIP/2.0 200 OK", "2 INVITE");
+        let ack = message("ACK sip:192.168.1.2 SIP/2.0", "2 ACK");
+        let bye = message("BYE sip:101@192.168.1.101 SIP/2.0", "1 BYE");
+        let ours = message("INVITE sip:101@192.168.1.101 SIP/2.0", "1 INVITE");
+        for (before, wait, is_right) in [
+            (vec![], 0, true),
+            (vec![], 32, true),
+            (vec![], 31, false),
+            (vec![&ack], 0, true),
+            // This one can cross the ACK, and says nothing about it.
+            (vec![&ours], 0, false),
+        ] {
+            let mut referee = Referee::default();
+            // One for a refusal before that.
+            referee.engine_gets(&ack);
+            referee.engine_sends(&yes);
+            for message in before {
+                referee.engine_sends(message);
+                referee.engine_gets(message);
+            }
+            referee.now += Duration::from_secs(wait);
+            // It is the first 200 that counts.
+            referee.engine_sends(&yes);
+            referee.engine_sends(&bye);
+            assert_eq!(referee.fouls.is_empty(), is_right, "{:?}", referee.fouls);
+        }
+        // The other phone was called. It may hold the call, and gets a 200 for that.
+        let mut referee = Referee::default();
+        for message in [&ours, &yes, &bye] {
+            referee.engine_sends(message);
+        }
+        assert_eq!(referee.fouls, [""; 0]);
     }
 
     #[test]
