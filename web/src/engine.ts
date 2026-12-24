@@ -10,6 +10,13 @@ const ASIDE = ["The call engine has failed with ", "The call engine keeps going 
 /** This one goes on with the row that was refused, and with the rule. */
 const TURNED_DOWN = "The call engine refused the changes, because of ";
 
+/**
+ * Whether the call engine lets apps connect, so that a mobile phone can call and be called. None
+ * does yet, and the status does not say it. This goes with the first one that does. Until then, the
+ * tests switch it on for what the pages say from that day on.
+ */
+export const APPS = { canConnect: false };
+
 /** Whether every change that was made is in effect. */
 export function usesAllChanges(status: Status): boolean {
   const { engine, engine_trouble: trouble, pending_changes: waits, pending } = status;
@@ -53,7 +60,7 @@ export const SMALL_PROBLEMS: Record<string, string> = {
   "Shows its number:":
     "Other phones show its number, because its name is not valid. Give it a new name.",
   "Shown without its name": "It works, but these pages cannot show its name.",
-  "Not woken:": "It does not ring while its app is closed. Keep the app open on it.",
+  "Not woken:": "It does not ring while its app is closed.",
 };
 
 /** Such a row is only about where a call goes next. Whoever has it stays, with all phones. */

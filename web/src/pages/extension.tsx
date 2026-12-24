@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 
 import { api, type Device, type Extension } from "../api.ts";
+import { APPS } from "../engine.ts";
 import { ifUnanswered } from "../errors.ts";
 import { exactPhoneName, phoneName, platformName } from "../extensions.ts";
 import { useSite } from "../site.ts";
@@ -95,8 +96,8 @@ export function ExtensionPage({ number }: { number: string }) {
       <h2>Phones</h2>
       {devices.length === 0 ? (
         <p>
-          Nothing rings when someone calls {number}, because it has no phone. Add a desk phone or
-          pair a mobile phone.
+          Nothing rings when someone calls {number}, because it has no phone. Add a desk phone
+          {APPS.canConnect ? " or pair a mobile phone." : "."}
         </p>
       ) : (
         <ul className="rows">
@@ -111,13 +112,12 @@ export function ExtensionPage({ number }: { number: string }) {
       )}
       <FormError error={addDeskPhone.error} />
       <div className="buttons">
-        <Button onClick={() => setOpen({ dialog: "pair" })} look="main">
-          Pair a mobile phone
-        </Button>
-        <Button onClick={() => addDeskPhone.submit()} aria-disabled={addDeskPhone.busy}>
+        <Button look="main" onClick={() => addDeskPhone.submit()} aria-disabled={addDeskPhone.busy}>
           Add a desk phone
         </Button>
+        <Button onClick={() => setOpen({ dialog: "pair" })}>Pair a mobile phone</Button>
       </div>
+      {!APPS.canConnect && <p className="hint">Mobile phones cannot take calls yet.</p>}
 
       <VoicemailOf extension={extension} loaded={voicemail} />
 
