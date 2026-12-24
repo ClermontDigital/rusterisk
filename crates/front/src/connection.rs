@@ -20,7 +20,7 @@ use tokio::{
 use tokio_rustls::{LazyConfigAcceptor, server::TlsStream};
 
 use crate::{
-    Front,
+    Front, health,
     limits::{self, Numbers},
     passing::pass,
     places::Mark,
@@ -175,6 +175,8 @@ pub struct Visit {
     began: Instant,
     tls: Option<preface::Tls>,
     end: End,
+    /// It is the question whether the front is well, which comes from its own address.
+    own: bool,
 }
 
 impl Visit {
@@ -194,6 +196,7 @@ impl Visit {
             tls: None,
             // What it is, unless the connection gets as far as saying something else.
             end: End::Fault,
+            own: health::own(peer),
         }
     }
 }
@@ -202,8 +205,9 @@ impl Drop for Visit {
     fn drop(&mut self) {
         let front = &self.front;
         front.places.leave(self.place);
-        if front.leaves() {
-            // The front ends, and says once how many connections end with it.
+        if front.leaves() || self.own {
+            // The front ends, and says once how many connections end with it. And the question
+            // whether it is well comes all the time, so it has no line.
             return;
         }
         let end = if self.mark.pushed_out() {
@@ -315,8 +319,9 @@ async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
         _ => return End::Fault,
     };
     visit.tls = Some(tls);
-    if answer == Answer::Proof {
-        // The authority has seen what it came for. Nothing is passed on behind a proof.
+    if answer == Answer::Proof || visit.own {
+        // The authority has seen what it came for, and so has the question whether the front is
+        // well. Nothing is passed on behind a proof, and nothing from the front's own address.
         let _ = timeout_at(until, client.shutdown()).await;
         return End::Closed;
     }

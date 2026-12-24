@@ -42,6 +42,12 @@ pub const PROOF_AGE: u64 = 60 * 60;
 /// How often the front looks for a new certificate, and how often it writes `problem` at most.
 pub const LOOK: Duration = Duration::from_secs(1);
 
+/// The front counts as well only when it has run for this long, so that one which fails soon
+/// after each start never does.
+pub const SETTLED: Duration = Duration::from_secs(10);
+/// How long the question whether the front is well waits for its answer.
+pub const CHECK: Duration = Duration::from_secs(3);
+
 /// After the system has refused a new connection, for want of memory or of open files.
 pub const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 /// Connections that the kernel keeps until the front takes them.

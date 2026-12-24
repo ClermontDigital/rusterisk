@@ -11,16 +11,17 @@ mod support;
 
 use std::{
     fs,
-    net::SocketAddrV4,
+    net::{Ipv4Addr, SocketAddrV4},
     os::unix::fs::PermissionsExt,
     path::Path,
     time::{Duration, Instant},
 };
 
+use front::limits::SETTLED;
 use preface::Tls;
 
 use crate::support::{
-    Behind, Client, LONG, NAME, PHONES_NAME, Site,
+    Behind, Client, LONG, NAME, PHONES_NAME, Site, all_ended,
     image::{self, docker, well},
     until,
 };
@@ -70,6 +71,20 @@ fn an_image_holds_the_program_and_nothing_else() {
             told.contains(&format!("\"RUSTERISK_FRONT={role}\"")),
             "{told}"
         );
+
+        // Docker asks the program itself whether it is well: every second while it starts, for
+        // up to a minute, and every half minute after that.
+        let format = "{{json .Config.Healthcheck}}";
+        let asks = well(&["image", "inspect", "--format", format, &image]);
+        for part in [
+            "\"Test\":[\"CMD\",\"/rusterisk-front\",\"healthcheck\"]",
+            "\"Interval\":30000000000",
+            "\"Timeout\":5000000000",
+            "\"StartPeriod\":60000000000",
+            "\"StartInterval\":1000000000",
+        ] {
+            assert!(asks.contains(part), "{part} is not in {asks}");
+        }
     }
 }
 
@@ -145,6 +160,12 @@ impl Container {
         at.lines().next().unwrap().parse().unwrap()
     }
 
+    /// What Docker says about it: `starting`, `healthy` or `unhealthy`.
+    fn health(&self) -> String {
+        let format = "{{.State.Health.Status}}";
+        well(&["inspect", "--format", format, &self.name])
+    }
+
     /// What the kernel says about the program in it.
     fn status(&self) -> String {
         let id = well(&["inspect", "--format", "{{.State.Pid}}", &self.name]);
@@ -172,8 +193,10 @@ fn it_runs_without_rights_and_passes_clients_on() {
     for (role, user, port) in BOTH {
         let site = Site::new(role);
         let behind = Behind::new(&site);
+        let before = Instant::now();
         let container = Container::start(role, port, &site);
         let at = container.ready(role, port);
+        assert_eq!(container.health(), "starting");
 
         // It is the user of its image, and has no rights that a program could use.
         let status = container.status();
@@ -189,8 +212,28 @@ fn it_runs_without_rights_and_passes_clients_on() {
         }
         assert_eq!(line("NoNewPrivs:"), "1");
 
+        // Docker asks it every second whether it is well. The answer is yes when it has run
+        // for a while, and not before. Nothing of the question gets behind the front or into
+        // its log.
+        let waiting = Instant::now();
+        loop {
+            let health = container.health();
+            if health == "healthy" {
+                break;
+            }
+            let said = container.said();
+            assert!(waiting.elapsed() < 3 * SETTLED, "{health}: {said}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(before.elapsed() >= SETTLED, "{:?}", before.elapsed());
+        assert!(behind.gets_nothing(Duration::from_millis(100)));
+        let said = container.said();
+        assert!(all_ended(&said).is_empty(), "{said}");
+
         // A client from outside reaches the engine or the server through it, and back.
-        let mut client = Client::of(&site).connect(at);
+        let mut client = Client::of(&site);
+        client.from = Ipv4Addr::LOCALHOST;
+        let mut client = client.connect(at);
         client.send(ASKED);
         let mut passed = behind.next();
         assert_eq!(passed.first.tls, Tls::V1_3);

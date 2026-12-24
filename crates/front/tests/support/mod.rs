@@ -91,6 +91,30 @@ pub fn much(bytes: usize) -> Vec<u8> {
     (0..bytes).map(|at| (at % 251) as u8).collect()
 }
 
+/// Writes until nothing more is taken, and gives how much was taken. Whoever writes has to give
+/// up after a moment for this, or must not wait at all.
+pub fn pour(into: &mut impl Write) -> usize {
+    let piece = much(4096);
+    let mut taken = 0;
+    while taken < 64 * 1024 * 1024 {
+        match into.write(&piece) {
+            Ok(some) => taken += some,
+            Err(error) => {
+                let kinds = [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut];
+                assert!(kinds.contains(&error.kind()), "{error}");
+                break;
+            }
+        }
+    }
+    taken
+}
+
+/// What `pour` has written, as far as it goes.
+pub fn poured(bytes: usize) -> Vec<u8> {
+    let piece = much(4096);
+    piece.iter().copied().cycle().take(bytes).collect()
+}
+
 /// The beginning of a first message that says of itself that it is nearly as long as TLS allows,
 /// cut after so many bytes.
 pub fn long_hello(bytes: usize) -> Vec<u8> {
@@ -182,6 +206,16 @@ impl Site {
         self.command_of(Path::new(env!("CARGO_BIN_EXE_rusterisk-front")))
     }
 
+    /// Asks the front that listens there whether it is well, as Docker asks in its container.
+    /// Gives the answer, and what was said with it.
+    pub fn asked(&self, front: SocketAddrV4) -> (bool, String) {
+        let mut command = self.command();
+        command
+            .arg("healthcheck")
+            .env("RUSTERISK_TEST_LISTEN", front.to_string());
+        ended_by_itself(&mut command)
+    }
+
     /// The same for a program that was built elsewhere, as the one in the image is.
     pub fn command_of(&self, program: &Path) -> Command {
         let mut command = Command::new(program);
@@ -224,6 +258,11 @@ fn ended(line: &str) -> Option<Ended> {
     // 2026-12-25T01:02:03Z
     let stamped = time.len() == 20 && time.ends_with('Z') && time.contains('T');
     (stamped && parts.next().is_none()).then_some(ended)
+}
+
+/// The lines about connections that have ended, in what a front has said.
+pub fn all_ended(said: &str) -> Vec<Ended> {
+    said.lines().filter_map(ended).collect()
 }
 
 /// The front, ready for clients.
@@ -284,7 +323,7 @@ impl Running {
 
     /// The lines about connections that have ended, up to now.
     pub fn all_ended(&self) -> Vec<Ended> {
-        self.said().lines().filter_map(ended).collect()
+        all_ended(&self.said())
     }
 
     /// The line about the connection of this client, if the front has written it.
@@ -325,6 +364,37 @@ impl Running {
             reader.join().unwrap();
         }
         (status.success(), self.said())
+    }
+}
+
+/// Runs a program that has to end by itself, and does not wait for it without end. Gives
+/// whether it ended well, and all it said.
+pub fn ended_by_itself(command: &mut Command) -> (bool, String) {
+    let mut child = command.spawn().unwrap();
+    let said = Arc::default();
+    let readers = [
+        keep(child.stdout.take().unwrap(), &said),
+        keep(child.stderr.take().unwrap(), &said),
+    ];
+    let began = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if began.elapsed() > LONG {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        thread::sleep(Duration::from_millis(1));
+    };
+    for reader in readers {
+        reader.join().unwrap();
+    }
+    let said = said.lock().unwrap().clone();
+    match status {
+        Some(status) => (status.success(), said),
+        None => panic!("it runs on, and should have ended by itself\n{said}"),
     }
 }
 
@@ -588,7 +658,9 @@ impl Client {
     /// A client as this front expects it.
     pub fn of(site: &Site) -> Self {
         Self {
-            from: Ipv4Addr::LOCALHOST,
+            // Not the first address of this machine: who comes from that one is taken for the
+            // question whether the front is well.
+            from: address(0),
             name: site.name(),
             asks: true,
             versions: vec![&TLS13, &TLS12],
