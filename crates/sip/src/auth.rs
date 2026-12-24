@@ -46,7 +46,6 @@ pub struct Auth {
     /// depend on whether there is such a name.
     wrong_names: Complaints,
     unusable: Complaints,
-    from_elsewhere: Complaints,
     for_others: Complaints,
 }
 
@@ -101,7 +100,6 @@ impl Auth {
             brake: Brake::default(),
             wrong_names: Complaints::default(),
             unusable: Complaints::default(),
-            from_elsewhere: Complaints::default(),
             for_others: Complaints::default(),
         };
         auth.set_site(site);
@@ -184,18 +182,11 @@ impl Auth {
                 return Err(Unproven);
             }
         };
-        let id = DeviceId::parse(&signed.user);
         // This comes first. It proves that the sender is where the request says, so nothing is kept
         // of an address that somebody made up. And nobody finds out about a password past the brake
         // by answering a challenge that they made up.
-        let nonce = self.read_nonce(now, address, &signed.nonce).ok_or(Stale)?;
-        if !nonce.is_proven {
-            if let Ok(id) = id {
-                self.answers_from_elsewhere(now, (id, address), &signed, request);
-            }
-            return Err(Stale);
-        }
-        let Ok(id) = id else {
+        let serial = self.serial(now, address, &signed.nonce).ok_or(Stale)?;
+        let Ok(id) = DeviceId::parse(&signed.user) else {
             self.wrong_name(now, address, &signed.user);
             return Err(Unproven);
         };
@@ -220,7 +211,7 @@ impl Auth {
             return Err(Unproven);
         }
         let device = self.devices.get_mut(&pair.0).ok_or(Unproven)?;
-        if !device.used.take(nonce.serial, signed.count) {
+        if !device.used.take(serial, signed.count) {
             return Err(Stale);
         }
         self.brake.passed(&pair);
@@ -250,28 +241,6 @@ impl Auth {
         }
     }
 
-    /// Someone answers a challenge that we may have made, but not for this address. If the password
-    /// is right, that is a phone whose address changes on the way. The sender hears nothing of it.
-    fn answers_from_elsewhere(
-        &mut self,
-        now: Duration,
-        (id, address): Pair,
-        signed: &Signed,
-        request: &Request,
-    ) {
-        let is_right = self.is_signed_by(&id, signed, request);
-        let pair = (id, address.to_canonical());
-        if !is_right || self.brake.holds(now, &pair) {
-            return;
-        }
-        if let Some(unsaid) = self.from_elsewhere.add(now) {
-            info!(
-                unsaid, %address, device = %pair.0,
-                "a phone cannot sign in: it answers a challenge that another address got"
-            );
-        }
-    }
-
     /// Whether this device may begin something now, or has to wait because it has begun too much.
     pub fn may_ask(&mut self, now: Duration, device: &DeviceId, wish: Wish) -> bool {
         let known = self.devices.get_mut(device).map(|device| &mut device.asks);
@@ -295,17 +264,17 @@ impl Auth {
         format!("{made_at:x}.{serial:x}.{}", hex(&proof))
     }
 
-    /// `None` if we cannot have made it, or if it is too old.
-    fn read_nonce(&self, now: Duration, address: IpAddr, nonce: &str) -> Option<Nonce> {
+    /// The number of a challenge. `None` if we have not made it for this address, or if it is too
+    /// old.
+    fn serial(&self, now: Duration, address: IpAddr, nonce: &str) -> Option<u64> {
         let mut parts = nonce.split('.');
         let made_at = u32::from_str_radix(parts.next()?, 16).ok()?;
         let serial = u64::from_str_radix(parts.next()?, 16).ok()?;
         let expected = self.nonce(made_at, serial, address);
-        let is_proven = bool::from(expected.as_bytes().ct_eq(nonce.as_bytes()));
-        let age = whole_seconds(now).checked_sub(made_at)?;
+        let is_ours = bool::from(expected.as_bytes().ct_eq(nonce.as_bytes()));
+        let age = whole_seconds(now).saturating_sub(made_at);
         let is_fresh = Duration::from_secs(age.into()) < limits::CHALLENGE_TIME;
-        let nonce = Nonce { serial, is_proven };
-        (is_fresh && serial <= self.made).then_some(nonce)
+        (is_ours && is_fresh).then_some(serial)
     }
 
     /// Our tag in a reply of which nothing is kept. When the request comes again, it is the same.
@@ -331,13 +300,6 @@ impl Auth {
         }
         beginning
     }
-}
-
-/// What an answer to a challenge says about that challenge.
-struct Nonce {
-    serial: u64,
-    /// We have made it, and for this address.
-    is_proven: bool,
 }
 
 /// What the log may say of a username. Some people put the password into the wrong field, so
