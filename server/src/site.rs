@@ -169,3 +169,6 @@ fn remove(site: &mut Site, row: &str) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests;

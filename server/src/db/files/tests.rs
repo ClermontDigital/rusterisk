@@ -1,0 +1,279 @@
+use super::{
+    super::{
+        Caller, Owner,
+        tests::{add, open},
+        voicemail::tests::{
+            DAY, KEEP, PATIENCE, SAM, ago, confirm, entry, follow, look, mailbox, message,
+            message_id, messages, number, record, want,
+        },
+    },
+    *,
+};
+use crate::types::{DisplayName, new_device_id};
+
+fn all(mailbox: MailboxId, messages: Vec<FoundMessage>) -> Found {
+    Found {
+        mailboxes: HashMap::from([(mailbox, messages)]),
+        ..Found::default()
+    }
+}
+
+#[tokio::test]
+async fn rows_follow_the_files() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    let box_101 = mailbox(&db, "101").await;
+    let since = ago(DAY);
+    let (first, second) = (message(1, false, since), message(2, true, since));
+    assert!(!look(&db, box_101, vec![second.clone(), first.clone()]).await);
+    let shown = messages(&db, "101").await;
+    let brief: Vec<_> = shown.iter().map(|m| (m.id, m.left_at, m.heard)).collect();
+    assert_eq!(
+        brief,
+        [
+            (second.id, second.left_at, true),
+            (first.id, first.left_at, false)
+        ]
+    );
+    assert_eq!(shown[1].seconds, 42);
+    assert_eq!(shown[1].from_number, first.number);
+
+    // The same again changes nothing, and is not worth an entry.
+    let before = record(&db, 100).await;
+    look(&db, box_101, vec![first, second]).await;
+    assert_eq!(messages(&db, "101").await, shown);
+    assert_eq!(record(&db, 100).await, before);
+
+    // Someone listened to the first and deleted the second. That is one entry.
+    look(&db, box_101, vec![message(1, true, since)]).await;
+    let now = messages(&db, "101").await;
+    assert_eq!(now.len(), 1);
+    assert_eq!((now[0].id, now[0].heard), (message_id(1), true));
+    let after = record(&db, 100).await;
+    assert_eq!(after[0], entry("listen_voicemail", "system"));
+    assert_eq!(after[1..], before);
+}
+
+/// The engine has marked the message, and before anyone looks, it is to be deleted as well.
+#[tokio::test]
+async fn a_message_that_is_marked_and_then_deleted_was_not_changed_by_a_phone() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    let box_101 = mailbox(&db, "101").await;
+    let since = ago(DAY);
+    look(&db, box_101, vec![message(1, false, since)]).await;
+    for wanted in [Wanted::Heard, Wanted::Delete] {
+        want(&db, message_id(1), wanted).await;
+    }
+    let before = record(&db, 100).await;
+    look(&db, box_101, vec![message(1, true, since)]).await;
+    let delete = Task::Delete(box_101, message_id(1));
+    assert_eq!(db.tasks().await.unwrap(), [delete]);
+    look(&db, box_101, vec![]).await;
+    assert!(db.tasks().await.unwrap().is_empty());
+    assert_eq!(record(&db, 100).await, before);
+}
+
+/// Ninety days on both clocks, and never because the one on the wall was set to another year.
+#[tokio::test]
+async fn messages_go_when_their_time_is_up_and_not_when_a_clock_jumps() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    let box_101 = mailbox(&db, "101").await;
+    let start = SystemTime::now();
+    let disk = all(box_101, vec![message(1, false, start)]);
+    let look = async |now: SystemTime, elapsed: Option<Duration>| {
+        let followed = db.follow_files(&disk, KEEP, now, elapsed).await;
+        followed.unwrap();
+        !db.tasks().await.unwrap().is_empty()
+    };
+    let hour = Duration::from_secs(60 * 60);
+    assert!(!look(start, None).await);
+    // The clock jumps by ten years, and later it is set right again.
+    for _ in 0..3 {
+        assert!(!look(start + 3650 * DAY, Some(hour)).await);
+        assert!(!look(start, Some(hour)).await);
+    }
+    // A service that was away cannot say how long that was, so it counts for one day at most.
+    for _ in 0..3 {
+        assert!(!look(start + 3650 * DAY, None).await);
+        assert!(!look(start, None).await);
+    }
+
+    // The time goes by. About three days have been counted already, all in the past of `start`.
+    let mut now = start;
+    let mut deleted_after = None;
+    for day in 1..=95u32 {
+        now += DAY;
+        if look(now, Some(DAY)).await {
+            deleted_after = Some(day);
+            break;
+        }
+    }
+    assert_eq!(
+        deleted_after,
+        Some(91),
+        "it was left a second after the start"
+    );
+    assert_eq!(record(&db, 1).await, [entry("delete_voicemail", "system")]);
+}
+
+#[tokio::test]
+async fn too_many_heard_messages_make_room_oldest_first() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    let box_101 = mailbox(&db, "101").await;
+    let since = ago(DAY);
+    let mut on_disk: Vec<_> = (3..=44).map(|n| message(n, true, since)).collect();
+    // New ones do not go, even if they are older.
+    on_disk.extend([message(1, false, since), message(2, false, since)]);
+    look(&db, box_101, on_disk).await;
+    let expected = [3, 4].map(|n| Task::Delete(box_101, message_id(n)));
+    assert_eq!(db.tasks().await.unwrap(), expected);
+    assert_eq!(record(&db, 1).await, [entry("delete_voicemail", "system")]);
+}
+
+/// From 40 new messages on, those that were mailed with their recording count as heard, and never
+/// one that nobody has received.
+#[tokio::test]
+async fn room_is_made_only_for_what_someone_has_received() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    confirm(&db, "101", SAM).await;
+    let box_101 = mailbox(&db, "101").await;
+    let since = ago(DAY);
+    let new = |count: u32| -> Vec<_> { (1..=count).map(|n| message(n, false, since)).collect() };
+    look(&db, box_101, new(39)).await;
+    let due = db.due_mails(SystemTime::now(), PATIENCE).await.unwrap();
+    assert_eq!(due.len(), 39);
+    db.mail_sent(&[message_id(2)], true).await.unwrap();
+    db.mail_sent(&[message_id(3)], false).await.unwrap();
+    db.mail_sent(&[4, 5, 6].map(message_id), true)
+        .await
+        .unwrap();
+    look(&db, box_101, new(39)).await;
+    assert!(db.tasks().await.unwrap().is_empty());
+
+    look(&db, box_101, new(41)).await;
+    let expected = [2, 4].map(|n| Task::MarkHeard(box_101, message_id(n)));
+    assert_eq!(db.tasks().await.unwrap(), expected);
+    assert_eq!(record(&db, 1).await, [entry("mark_voicemail", "system")]);
+
+    // Only four can go, so the administrator has to know.
+    let nearly_full = async || db.extensions().await.unwrap().extensions[0].nearly_full;
+    assert!(!nearly_full().await);
+    look(&db, box_101, new(49)).await;
+    assert_eq!(db.tasks().await.unwrap().len(), 4);
+    assert!(nearly_full().await);
+}
+
+#[tokio::test]
+async fn our_own_phones_are_named_and_nobody_else() {
+    let (_dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    let caller = add(&db, "102").await.unwrap();
+    let by = Caller::admin();
+    let name = DisplayName::parse("Alex").unwrap();
+    db.rename_extension(&by, &number("102"), &name)
+        .await
+        .unwrap();
+    let box_101 = mailbox(&db, "101").await;
+    let since = ago(DAY);
+    let from = |n, device| FoundMessage {
+        device,
+        ..message(n, false, since)
+    };
+    let removed = new_device_id();
+    let on_disk = vec![
+        from(1, Some(caller.clone())),
+        from(2, Some(removed)),
+        from(3, None),
+    ];
+    look(&db, box_101, on_disk.clone()).await;
+    let names = async || -> Vec<_> {
+        let messages = messages(&db, "101").await;
+        messages.into_iter().map(|m| m.from_name).collect()
+    };
+    assert_eq!(names().await, [None, None, Some(name.clone())]);
+
+    // It stays what it was when the message came, whatever happens to the phone.
+    let next = DisplayName::parse("Kim").unwrap();
+    db.new_person(&by, &number("102"), &next).await.unwrap();
+    db.delete_device(&by, &caller).await.unwrap();
+    look(&db, box_101, on_disk).await;
+    assert_eq!(names().await, [None, None, Some(name)]);
+}
+
+/// Someone restored a backup by hand. The message belongs to whoever had it first.
+#[tokio::test]
+async fn a_message_in_two_mailboxes_counts_once() {
+    let (_dir, db) = open().await;
+    for extension in ["101", "102"] {
+        add(&db, extension).await.unwrap();
+    }
+    let boxes = [mailbox(&db, "101").await, mailbox(&db, "102").await];
+    let since = ago(DAY);
+    look(&db, boxes[1], vec![message(1, false, since)]).await;
+    let disk = Found {
+        mailboxes: HashMap::from([
+            (
+                boxes[0],
+                vec![message(1, false, since), message(2, false, since)],
+            ),
+            (boxes[1], vec![message(1, false, since)]),
+        ]),
+        ..Found::default()
+    };
+    assert_eq!(follow(&db, &disk).await.doubles, 1);
+    let ids = async |extension| -> Vec<_> {
+        let messages = messages(&db, extension).await;
+        messages.into_iter().map(|m| m.id).collect()
+    };
+    assert_eq!(ids("101").await, [message_id(2)]);
+    assert_eq!(ids("102").await, [message_id(1)]);
+}
+
+/// Nobody may ever hear what was left for the person before them.
+#[tokio::test]
+async fn a_mailbox_is_to_be_erased_until_the_engine_says_that_it_is() {
+    let (dir, db) = open().await;
+    add(&db, "101").await.unwrap();
+    let old = mailbox(&db, "101").await;
+    let disk = all(old, vec![message(1, false, ago(DAY))]);
+    follow(&db, &disk).await;
+    let by = Caller::admin();
+    db.delete_extension(&by, &number("101")).await.unwrap();
+    // Nobody can hear them any more, long before the files go.
+    let place = db
+        .message_place(&by, Owner::Everyone, &message_id(1), true)
+        .await;
+    assert!(matches!(place, Err(DbError::NotFound)));
+
+    let erase = [Task::Erase(old)];
+    assert_eq!(db.tasks().await.unwrap(), erase);
+    db.close().await;
+    let db = Db::open(&dir.path().join("test.db")).await.unwrap();
+    // Neither time nor a volume that is empty or missing is a reason to forget it.
+    for found in [&disk, &Found::default()] {
+        let later = SystemTime::now() + 3650 * DAY;
+        let followed = db.follow_files(found, KEEP, later, Some(KEEP)).await;
+        followed.unwrap();
+        assert_eq!(db.tasks().await.unwrap(), erase);
+    }
+    db.mailbox_erased(old).await.unwrap();
+    follow(&db, &Found::default()).await;
+    assert!(db.tasks().await.unwrap().is_empty());
+
+    // It comes back with a volume from a backup.
+    follow(&db, &disk).await;
+    assert_eq!(db.tasks().await.unwrap(), erase);
+    db.mailbox_erased(old).await.unwrap();
+    // The number gets another mailbox, and that one is not erased by mistake.
+    add(&db, "101").await.unwrap();
+    let new = mailbox(&db, "101").await;
+    assert_ne!(new, old);
+    db.mailbox_erased(new).await.unwrap();
+    follow(&db, &all(new, vec![message(2, false, ago(DAY))])).await;
+    assert!(db.tasks().await.unwrap().is_empty());
+    assert_eq!(messages(&db, "101").await.len(), 1);
+}

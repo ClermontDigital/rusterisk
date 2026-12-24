@@ -260,31 +260,31 @@ async fn changes_at_the_same_time_are_sent_one_after_the_other() {
         assert!(has(&site, extension), "{extension}");
     }
     let asked = setup.fake.asked();
-    let mut revisions = asked.iter().map(|(site, _)| site.revision);
+    let revisions = asked.iter().map(|(site, _)| site.revision);
     assert!(revisions.is_sorted_by(|a, b| a < b));
     assert_eq!(setup.engine.pending(), None);
 }
 
-/// A phone was stolen, and another one was paired by a release that had no keys yet.
+/// A phone was stolen, and something is wrong with another one.
 #[tokio::test]
 async fn a_row_that_breaks_a_rule_holds_up_nothing_else() {
     let setup = Setup::new().await;
     let stolen = setup.pair("101").await;
-    let old = setup.pair("101").await;
+    let broken = setup.pair("101").await;
     assert!(setup.engine.apply().await);
-    let no_key = "UPDATE devices SET connection_key = NULL WHERE username =";
-    setup.sql(&format!("{no_key} '{old}'")).await;
+    let no_key = "UPDATE devices SET connection_key = 'x' WHERE username =";
+    setup.sql(&format!("{no_key} '{broken}'")).await;
     assert!(setup.remove(&stolen).await);
     let site = setup.fake.site().unwrap();
     assert!(!devices(&site).contains(&&stolen));
-    assert!(!devices(&site).contains(&&old));
+    assert!(!devices(&site).contains(&&broken));
     assert_eq!(devices(&site).len(), 1);
     let problems = setup.engine.problems();
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert_eq!(*problems[0].row, format!("device {old}"));
+    assert_eq!(*problems[0].row, format!("device {broken}"));
     assert!(problems[0].rule.contains("connection key"), "{problems:?}");
     // Once it is gone, so is the problem.
-    assert!(setup.remove(&old).await);
+    assert!(setup.remove(&broken).await);
     assert!(setup.engine.problems().is_empty());
 }
 
@@ -442,8 +442,12 @@ async fn the_engine_says_when_phones_have_to_be_woken() {
 async fn what_a_push_can_reach_is_part_of_the_site() {
     let setup = Setup::new().await;
     let phone = setup.pair("101").await;
-    let token = "SET push_provider = 'fcm', push_token = 'x' WHERE kind = 'mobile'";
-    setup.sql(&format!("UPDATE devices {token}")).await;
+    setup
+        .sql(
+            "UPDATE devices SET push_provider = 'fcm', push_token = 'x',
+             push_environment = 'production' WHERE kind = 'mobile'",
+        )
+        .await;
     let can_wake = |site: &link::Site| {
         let mut devices = site.extensions.iter().flat_map(|e| &e.devices);
         devices.any(|device| device.id == phone && device.can_wake)

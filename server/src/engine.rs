@@ -220,8 +220,7 @@ impl Engine {
     /// not, the loop keeps trying.
     pub async fn apply(&self) -> bool {
         let mut mine = 0;
-        self.progress
-            .send_modify(|progress| mine = progress.want());
+        self.progress.send_modify(|progress| mine = progress.want());
         let mut progress = self.progress.subscribe();
         let tried = timeout(self.wait, progress.wait_for(|p| p.tried >= mine)).await;
         matches!(tried, Ok(Ok(progress)) if progress.applied >= mine)
@@ -562,7 +561,9 @@ impl Worker {
             let text = "changes are saved but not applied yet: a removed phone may still ring";
             self.warn(&format!("{text}. The call engine: {trouble}"));
         } else {
-            self.warn(&format!("the connection to the call engine is gone: {trouble}"));
+            self.warn(&format!(
+                "the connection to the call engine is gone: {trouble}"
+            ));
         }
         self.backoff.next_wait()
     }

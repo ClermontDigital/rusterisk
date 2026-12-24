@@ -47,9 +47,7 @@ use crate::{
     mail::Mailer,
     push::Pusher,
     signin::{Checks, SignIn, site::SiteUrl},
-    types::{
-        AccountName, DeviceId, MessageId, Secret, SipDigest, new_device_id, new_password,
-    },
+    types::{AccountName, DeviceId, MessageId, Secret, SipDigest, new_device_id, new_password},
     voicemail::Voicemail,
     wake::Calls,
 };
@@ -439,39 +437,44 @@ mod tests {
     use axum::extract::ConnectInfo;
     use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
     use tempfile::TempDir;
-    use tokio::time::{sleep, timeout};
+    use tokio::time::timeout;
     use tower::ServiceExt;
 
     use super::*;
     use crate::{
-        ami::{BoxFuture, Changed, Control, ControlError, MessageChange, Module},
-        apply::ApplyTiming,
         config::Config,
         db::{Caller, NewMobile},
-        generated::GeneratedFiles,
+        engine::{EngineSettings, EngineTiming},
+        fake_engine::FakeEngine,
         mail::MailTiming,
         push::{Network, PushSettings, PushTiming, Reach},
-        types::{DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, SecretHash},
+        site::Facts,
+        types::{
+            ConnectionKey, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform,
+            SecretHash,
+        },
     };
 
-    struct NoAsterisk(watch::Sender<Status>);
-
-    impl Control for NoAsterisk {
-        fn reload(&self, _: Module) -> BoxFuture<'_, Result<(), ControlError>> {
-            Box::pin(async { Err(ControlError::Unreachable) })
-        }
-
-        fn change_message(&self, _: MessageChange) -> BoxFuture<'_, Result<Changed, ControlError>> {
-            Box::pin(async { Err(ControlError::Unreachable) })
-        }
-
-        fn renew_rights(&self) -> BoxFuture<'_, Result<(), ControlError>> {
-            Box::pin(async { Err(ControlError::Unreachable) })
-        }
-
-        fn status(&self) -> watch::Receiver<Status> {
-            self.0.subscribe()
-        }
+    /// Looks for the engine at `engine.sock` in this folder.
+    pub fn engine(dir: &Path, db: &Db) -> Engine {
+        let settings = EngineSettings {
+            socket: dir.join("engine.sock"),
+            facts: Facts {
+                zone: "UTC".into(),
+                reach: Reach {
+                    apns: true,
+                    fcm: true,
+                },
+                has_voicemail: true,
+            },
+            start_empty: false,
+        };
+        let timing = EngineTiming {
+            retry_first: Duration::from_millis(10),
+            retry_longest: Duration::from_millis(50),
+            ..EngineTiming::default()
+        };
+        Engine::start(db.clone(), settings, timing).0
     }
 
     /// A service with the admin token `admin` and one phone with the token `device`.
@@ -503,23 +506,13 @@ mod tests {
                 name: &DeviceName::parse("Phone").unwrap(),
                 platform: Platform::Android,
                 token_hash: &SecretHash::of("device"),
+                connection_key: ConnectionKey::generate().hash(),
             },
         )
         .await
         .unwrap();
 
-        let control = Arc::new(NoAsterisk(watch::channel(Status::Unreachable).0));
-        let asterisk = control.status();
-        let files = GeneratedFiles::new(dir.path().join("generated")).unwrap();
-        let timing = ApplyTiming::default();
-        let reach = Reach {
-            apns: true,
-            fcm: true,
-        };
-        let secret = "abab".into();
-        let (applier, _) = Applier::start(db.clone(), files, secret, reach, control, timing)
-            .await
-            .unwrap();
+        let engine = engine(dir.path(), &db);
         let config = Config::default();
         let voicemail = Arc::new(Voicemail::new(config.voicemail.clone()));
         let mailer = Arc::new(Mailer::new(
@@ -531,7 +524,7 @@ mod tests {
             Arc::default(),
             MailTiming::default(),
         ));
-        let state = service(dir.path(), db, applier, asterisk, voicemail, mailer).await;
+        let state = service(dir.path(), db, engine, voicemail, mailer).await;
         (dir, state)
     }
 
@@ -539,8 +532,7 @@ mod tests {
     pub async fn service(
         data_dir: &Path,
         db: Db,
-        applier: Applier,
-        asterisk: watch::Receiver<Status>,
+        engine: Engine,
         voicemail: Arc<Voicemail>,
         mailer: Arc<Mailer>,
     ) -> AppState {
@@ -553,8 +545,7 @@ mod tests {
         sign_in.admin_token = Some(SecretHash::of("admin"));
         Arc::new(Service {
             db,
-            applier,
-            asterisk,
+            engine,
             calls: Arc::default(),
             pusher: Arc::new(Pusher::new(
                 &PushSettings::default(),
@@ -586,41 +577,37 @@ mod tests {
     /// change waits for the database, which another program has locked.
     #[tokio::test]
     async fn a_change_goes_on_when_the_caller_hangs_up() {
+        type Check = fn(&link::Site) -> bool;
         let new = r#"{"number":"102","name":"New"}"#;
+        let renamed = r#"{"name":"New"}"#;
         let phone = r#"{"code":"spare","device_name":"New","platform":"ios"}"#;
         let push = r#"{"provider":"fcm","token":"x","environment":"production"}"#;
         let extension = "/api/v1/extensions/101";
         let devices = "/api/v1/extensions/101/devices";
-        for (method, path, token, body, text, expected) in [
-            (Method::POST, "/api/v1/extensions", "admin", new, "[102]", 1),
-            (
-                Method::PATCH,
-                extension,
-                "admin",
-                r#"{"name":"New"}"#,
-                "name=New",
-                1,
-            ),
-            (Method::DELETE, extension, "admin", "", "[101]", 0),
-            (Method::POST, devices, "admin", "", "extension=101", 3),
-            (Method::POST, "/api/v1/pair", "", phone, "extension=101", 3),
-            (
-                Method::PUT,
-                "/api/v1/device/push",
-                "device",
-                push,
-                "wake=yes",
-                1,
-            ),
-            (
-                Method::DELETE,
-                "/api/v1/device",
-                "device",
-                "",
-                "extension=101",
-                1,
-            ),
-        ] {
+        let all: [(Method, &str, &str, &str, Check); 7] = [
+            (Method::POST, "/api/v1/extensions", "admin", new, |site| {
+                site.extensions.len() == 2
+            }),
+            (Method::PATCH, extension, "admin", renamed, |site| {
+                site.extensions[0].name.as_str() == "New"
+            }),
+            (Method::DELETE, extension, "admin", "", |site| {
+                site.extensions.is_empty()
+            }),
+            (Method::POST, devices, "admin", "", |site| {
+                site.extensions[0].devices.len() == 3
+            }),
+            (Method::POST, "/api/v1/pair", "", phone, |site| {
+                site.extensions[0].devices.len() == 3
+            }),
+            (Method::PUT, "/api/v1/device/push", "device", push, |site| {
+                site.extensions[0].devices.iter().any(|d| d.can_wake)
+            }),
+            (Method::DELETE, "/api/v1/device", "device", "", |site| {
+                site.extensions[0].devices.len() == 1
+            }),
+        ];
+        for (method, path, token, body, is_changed) in all {
             let (dir, state) = state().await;
             let number = ExtensionNumber::parse("101").unwrap();
             let later = SystemTime::now() + Duration::from_secs(60);
@@ -629,12 +616,9 @@ mod tests {
                 .create_pairing_code(&Caller::admin(), &number, &SecretHash::of("spare"), later)
                 .await
                 .unwrap();
-            let directory = dir.path().join("generated/directory.conf");
-            let changed = || {
-                let directory = std::fs::read_to_string(&directory).unwrap();
-                directory.matches(text).count() == expected
-            };
-            assert!(!changed(), "{method} {path}");
+            let fake = FakeEngine::start(dir.path());
+            let before = fake.until(|site| site.extensions.len() == 1).await;
+            assert!(!is_changed(&before), "{method} {path}");
 
             let options = SqliteConnectOptions::new().filename(dir.path().join("test.db"));
             let mut other = options.connect().await.unwrap();
@@ -655,13 +639,8 @@ mod tests {
             assert!(answer.is_err(), "{method} {path} was answered: {answer:?}");
             sqlx::query("ROLLBACK").execute(&mut other).await.unwrap();
 
-            timeout(Duration::from_secs(20), async {
-                while !changed() {
-                    sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .unwrap_or_else(|_| panic!("{method} {path} was left undone"));
+            let done = timeout(Duration::from_secs(20), fake.until(is_changed)).await;
+            assert!(done.is_ok(), "{method} {path} was left undone");
         }
     }
 }

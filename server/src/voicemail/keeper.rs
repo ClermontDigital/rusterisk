@@ -323,11 +323,7 @@ impl Keeper {
                 Err(NotDone::Unreachable | NotDone::Impossible) => break,
             }
         }
-        Ok(Some(if done > 0 {
-            Again::Soon
-        } else {
-            Again::Later
-        }))
+        Ok(Some(if done > 0 { Again::Soon } else { Again::Later }))
     }
 }
 

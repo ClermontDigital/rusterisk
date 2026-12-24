@@ -771,7 +771,7 @@ mod tests {
     use crate::{
         db::NewDevice,
         random,
-        types::{DeviceId, DisplayName, ExtensionNumber, SipDigest, new_password},
+        types::{DeviceId, DisplayName, ExtensionNumber, SipDigest, new_device_id, new_password},
     };
 
     const ADDRESS: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);

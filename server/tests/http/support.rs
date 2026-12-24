@@ -3,15 +3,14 @@ use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     process::Command,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime},
 };
 
+use ::types::Timestamp;
 use rusterisk_server::{
-    ami::AmiTiming,
-    apply::ApplyTiming,
     config::{Config, Timing},
+    engine::EngineTiming,
     server::Server,
-    time::rfc3339,
     voicemail::{VoicemailRules, VoicemailTiming},
 };
 use serde_json::{Value, json};
@@ -22,64 +21,60 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use crate::{fake_ami::FakeAmi, sample::Sample};
+use crate::fake_engine::FakeEngine;
 
 /// Long enough for a busy machine. Nothing waits this long when it works.
 pub const PATIENCE: Duration = Duration::from_secs(20);
 
 pub struct TestServer {
     server: Option<Server>,
-    pub asterisk: FakeAmi,
+    pub engine: FakeEngine,
     pub config: Config,
     dir: TempDir,
 }
 
 impl TestServer {
-    /// The service with an Asterisk that is up and connected.
+    /// The service with a call engine that is up and connected.
     pub async fn start() -> Self {
         Self::with(|_| {}).await
     }
 
     pub async fn with(change: impl FnOnce(&mut Config)) -> Self {
-        let mut test = Self::without_asterisk(change).await;
-        test.asterisk.start();
+        let test = Self::without_engine(change).await;
+        test.engine.start_again();
         test.until_status("connected", false).await;
         test
     }
 
-    pub async fn without_asterisk(change: impl FnOnce(&mut Config)) -> Self {
+    /// The same, but the engine was never started.
+    pub async fn without_engine(change: impl FnOnce(&mut Config)) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        fs::create_dir_all(dir.path().join("voicemail/boxes")).unwrap();
-        let asterisk = FakeAmi::stopped(dir.path().join("generated"));
+        fs::create_dir(dir.path().join("voicemail")).unwrap();
+        let engine = FakeEngine::stopped(dir.path());
         let mut config = Config {
             data_dir: dir.path().join("data"),
-            generated_dir: dir.path().join("generated"),
-            ami_addr: asterisk.addr.to_string(),
+            engine_socket: engine.socket().into(),
             listen: SocketAddr::from(([127, 0, 0, 1], 0)),
             ws_url: Some("wss://pbx.example/ws".into()),
             pair_attempts_per_minute: 1000,
             voicemail: VoicemailRules {
+                is_available: true,
                 dir: dir.path().join("voicemail"),
                 // The disk that this runs on may have less free than a site should have.
                 free_to_record: 1,
-                free_to_move: 1,
                 ..VoicemailRules::default()
             },
             timing: Timing {
-                ami: AmiTiming {
-                    retry_first: Duration::from_millis(10),
-                    retry_longest: Duration::from_millis(50),
-                    ..AmiTiming::default()
-                },
-                apply: ApplyTiming {
+                engine: EngineTiming {
                     wait: PATIENCE,
                     retry_first: Duration::from_millis(10),
                     retry_longest: Duration::from_millis(50),
-                    ..ApplyTiming::default()
+                    ..EngineTiming::default()
                 },
                 voicemail: VoicemailTiming {
+                    look_every: Duration::from_millis(20),
+                    try_again: Duration::from_millis(20),
                     pause: Duration::from_millis(5),
-                    ..VoicemailTiming::default()
                 },
                 request: PATIENCE * 2,
                 ..Timing::default()
@@ -89,7 +84,7 @@ impl TestServer {
         change(&mut config);
         Self {
             server: Some(Server::start(config.clone()).await.unwrap()),
-            asterisk,
+            engine,
             config,
             dir,
         }
@@ -162,60 +157,38 @@ impl TestServer {
         let body = json!({"number": number, "name": "Reception"});
         let response = self.admin("POST", "/api/v1/extensions", body).await;
         assert_eq!(response.status, 201, "{response:?}");
-        let created = response.json();
-        if created["applied"] == true {
-            // The answer does not wait for voicemail, but tests that look at the files have to.
-            until(async || {
-                let status = self.admin("GET", "/api/v1/status", Value::Null).await;
-                let status = status.json();
-                status["pending_changes"] == false || status["asterisk"] == "unreachable"
-            })
-            .await;
-        }
-        created
+        response.json()
     }
 
-    /// Adds a desk phone and returns its username.
-    pub async fn create_device(&self, number: &str) -> String {
-        let path = format!("/api/v1/extensions/{number}/devices");
-        let response = self.admin("POST", &path, Value::Null).await;
-        assert_eq!(response.status, 201, "{response:?}");
-        response.json()["device"]["username"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+    /// What the engine knows about this extension.
+    pub fn extension(&self, number: &str) -> Option<link::Extension> {
+        let extensions = self.engine.site()?.extensions;
+        let mut extensions = extensions.into_iter();
+        extensions.find(|extension| extension.number.as_str() == number)
     }
 
-    /// The mailbox that takes messages for this extension, as Asterisk knows it.
-    pub fn mailbox(&self, number: &str) -> String {
-        let directory = self.read("generated/directory.conf");
-        let (_, entry) = directory.split_once(&format!("[{number}]\n")).unwrap();
-        let mut lines = entry.lines().take_while(|line| !line.starts_with('['));
-        let mailbox = lines.find_map(|line| line.strip_prefix("voicemail="));
-        mailbox.expect("voicemail is on").to_owned()
+    /// Whether the engine has this device.
+    pub fn knows(&self, username: &str) -> bool {
+        has_device(&self.engine.site().expect("a site"), username)
     }
 
-    /// Someone leaves a message for this extension. Returns its ID here once it is known.
-    pub async fn leave(&self, number: &str, sample: &Sample) -> String {
-        self.asterisk.leave(&self.mailbox(number), sample);
-        let left_at = rfc3339(UNIX_EPOCH + Duration::from_secs(sample.origtime));
+    /// Where the engine puts messages for this extension.
+    pub fn folder(&self, number: &str) -> PathBuf {
+        let extension = self.extension(number).expect("the engine has it");
+        let mailbox = extension.mailbox.expect("voicemail is on");
+        self.path("voicemail").join(mailbox.0.to_string())
+    }
+
+    /// Someone leaves a message for this extension. Comes back once it can be seen.
+    pub async fn leave(&self, number: &str, message: &Message) {
+        message.put(&self.folder(number));
         let path = format!("/api/v1/extensions/{number}/voicemail");
-        let known = async {
-            loop {
-                let shown = self.admin("GET", &path, Value::Null).await.json();
-                let messages = shown["messages"].as_array().unwrap();
-                let found = messages
-                    .iter()
-                    .find(|message| message["left_at"] == left_at);
-                if let Some(message) = found {
-                    return message["id"].as_str().unwrap().to_owned();
-                }
-                sleep(Duration::from_millis(5)).await;
-            }
-        };
-        timeout(PATIENCE, known)
-            .await
-            .expect("the message is found")
+        until(async || {
+            let shown = self.admin("GET", &path, Value::Null).await.json();
+            let messages = shown["messages"].as_array().unwrap();
+            messages.iter().any(|shown| shown["id"] == message.id)
+        })
+        .await;
     }
 
     pub async fn pairing_code(&self, number: &str) -> String {
@@ -237,15 +210,20 @@ impl TestServer {
         response.json()
     }
 
-    pub async fn until_status(&self, asterisk: &str, pending: bool) {
+    pub async fn until_status(&self, engine: &str, pending: bool) {
         until(async || {
             let status = self.admin("GET", "/api/v1/status", Value::Null).await;
             let status = status.json();
             assert_eq!(status["pending"].is_object(), status["pending_changes"]);
-            status["asterisk"] == asterisk && status["pending_changes"] == pending
+            status["engine"] == engine && status["pending_changes"] == pending
         })
         .await;
     }
+}
+
+pub fn has_device(site: &link::Site, username: &str) -> bool {
+    let mut devices = site.extensions.iter().flat_map(|e| &e.devices);
+    devices.any(|device| device.id.as_str() == username)
 }
 
 pub async fn until(condition: impl AsyncFn() -> bool) {
@@ -258,10 +236,45 @@ pub async fn until(condition: impl AsyncFn() -> bool) {
     .expect("this becomes true");
 }
 
-/// So many seconds ago, as Asterisk writes it.
-pub fn ago(seconds: u64) -> u64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    now.as_secs() - seconds
+/// The size of the recording that comes with each message.
+pub const RECORDING: usize = 44 + 2 * 16_000;
+
+/// A message as the engine keeps it. `docs/ARCHITECTURE.md` describes the files.
+pub struct Message {
+    pub id: String,
+    pub sheet: Value,
+}
+
+impl Message {
+    /// It was left so many minutes ago.
+    pub fn new(n: u32, minutes: u64) -> Self {
+        let left_at = SystemTime::now() - Duration::from_secs(minutes * 60);
+        Self {
+            id: format!("{n:032x}"),
+            sheet: json!({
+                "left_at": Timestamp::try_from(left_at).unwrap(),
+                "seconds": 2,
+                "number": "0299990000",
+                "device": null,
+                "heard": false,
+            }),
+        }
+    }
+
+    pub fn put(&self, folder: &Path) {
+        fs::create_dir_all(folder).unwrap();
+        // Nobody looks into the sound here.
+        let sound = folder.join(format!("{}.wav", self.id));
+        fs::write(sound, vec![0; RECORDING]).unwrap();
+        self.write_sheet(folder);
+    }
+
+    /// Writes the part that says whether it was heard, as the engine does: never half of it.
+    pub fn write_sheet(&self, folder: &Path) {
+        let new = folder.join("new");
+        fs::write(&new, self.sheet.to_string()).unwrap();
+        fs::rename(new, folder.join(format!("{}.json", self.id))).unwrap();
+    }
 }
 
 /// A named pipe. Reading it takes for ever, because nobody writes to it.
@@ -288,7 +301,7 @@ impl Response {
         serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {self:?}"))
     }
 
-    /// What a change is answered with when Asterisk has been told.
+    /// Whether the call engine uses the change that this is the answer to.
     pub fn applied(&self) -> bool {
         assert_eq!(self.status, 200, "{self:?}");
         let json = self.json();

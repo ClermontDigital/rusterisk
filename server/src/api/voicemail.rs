@@ -436,17 +436,22 @@ mod tests {
 
     use super::*;
     use crate::{
-        api::{routes, tests::service},
+        api::{
+            routes,
+            tests::{engine, service},
+        },
         db::{NewDevice, NewMobile},
+        fake_engine::FakeEngine,
         mail::{
             MailTiming, Mailer,
             fake::{FakeServer, Mood},
         },
-        types::{DeviceName, DeviceId, MailboxId, Platform, SipDigest, new_password},
+        types::{
+            ConnectionKey, DeviceName, MailboxId, Platform, SipDigest, new_device_id, new_password,
+        },
         voicemail::{
             DAY,
-            office::{Office, ago, number, rules, until},
-            sample::{Sample, recording},
+            office::{Office, Sample, ago, message_id, number, recording, rules, until},
         },
     };
 
@@ -474,6 +479,7 @@ mod tests {
 
     struct Site {
         office: Office,
+        _engine: FakeEngine,
         server: FakeServer,
         router: Router,
         mailbox: MailboxId,
@@ -504,17 +510,14 @@ mod tests {
             ));
             office.keep();
             tokio::spawn(mailer.clone().run());
-            let state = service(
-                office.dir.path(),
-                office.db.clone(),
-                office.applier.clone(),
-                office.asterisk.status.subscribe(),
-                office.voicemail.clone(),
-                mailer,
-            )
-            .await;
+            let dir = office.dir.path();
+            let fake = FakeEngine::start(dir);
+            let (db, voicemail) = (office.db.clone(), office.voicemail.clone());
+            let engine = engine(dir, &db);
+            let state = service(dir, db, engine, voicemail, mailer).await;
             Self {
                 office,
+                _engine: fake,
                 server,
                 router: routes().build(state),
                 mailbox,
@@ -548,18 +551,17 @@ mod tests {
         }
 
         /// Someone leaves a message. Returns its ID once it is known.
-        async fn leave(&self, counter: u32) -> String {
-            let time = ago(600) + u64::from(counter);
-            let sample = Sample::new(time, counter);
-            self.office.leave(&self.mailbox, &sample);
+        async fn leave(&self, n: u32) -> String {
+            let sample = Sample::new(ago(600) + u64::from(n), n);
+            self.office.leave(self.mailbox, &sample);
             self.office.voicemail.look_soon();
-            let left_at = SystemTime::UNIX_EPOCH + Duration::from_secs(time);
             until(|| async {
                 let messages = self.office.messages("101").await;
-                let found = messages.iter().find(|message| message.left_at == left_at);
-                found.map(|message| message.id.to_string())
+                let is_known = messages.iter().any(|message| message.id == sample.id);
+                is_known.then_some(())
             })
-            .await
+            .await;
+            sample.id.to_string()
         }
 
         /// The key in the mail with this number, counted from one.
@@ -588,6 +590,7 @@ mod tests {
                 name: &DeviceName::parse("Phone").unwrap(),
                 platform: Platform::Ios,
                 token_hash: &SecretHash::of(extension),
+                connection_key: ConnectionKey::generate().hash(),
             };
             db.pair(&by, &code, phone).await.unwrap();
         }
@@ -632,7 +635,7 @@ mod tests {
         );
         assert!(shown["expires_at"].as_str().unwrap().ends_with('Z'));
         let message = shown["message"].as_object_mut().unwrap();
-        for (field, starts_with) in [("id", "v"), ("left_at", "20"), ("delete_on", "20")] {
+        for (field, starts_with) in [("id", "0000"), ("left_at", "20"), ("delete_on", "20")] {
             let value = message.remove(field).unwrap();
             assert!(
                 value.as_str().unwrap().starts_with(starts_with),
@@ -642,24 +645,29 @@ mod tests {
         assert_eq!(
             Value::from(message.clone()),
             json!({
-                "seconds": 9,
-                "from": {"number": "61299990000", "name": null},
+                "seconds": 2,
+                "from": {"number": "0299990000", "name": null},
                 "heard": false,
             })
         );
 
         let audio = format!("{LINK}/audio");
-        assert_eq!(site.get(&audio, &key).await.body, recording(9));
+        assert_eq!(site.get(&audio, &key).await.body, recording(2));
         // Neither opening it nor playing it is enough.
         assert_eq!(site.get(LINK, &key).await.json()["message"]["heard"], false);
         let heard = format!("{LINK}/heard");
         let marked = site.call(Method::PUT, &heard, &key, "").await;
         assert_eq!((marked.status, marked.body.len()), (204, 0));
         assert_eq!(site.get(LINK, &key).await.json()["message"]["heard"], true);
-        // Asterisk moves the message, and the link still leads to it.
-        let old = site.office.folder(&site.mailbox, "Old");
-        until(|| async { old.join("msg0000.txt").exists().then_some(()) }).await;
-        assert_eq!(site.get(&audio, &key).await.body, recording(9));
+        // When the engine has written it down, the link still leads there.
+        let folder = site.office.folder(site.mailbox);
+        let sheet = folder.join(format!("{}.json", message_id(1)));
+        until(|| async {
+            let text = std::fs::read_to_string(&sheet).unwrap();
+            text.contains("\"heard\":true").then_some(())
+        })
+        .await;
+        assert_eq!(site.get(&audio, &key).await.body, recording(2));
         let others = site.office.messages("101").await;
         assert_eq!(others.iter().filter(|message| message.heard).count(), 1);
 
@@ -893,7 +901,7 @@ mod tests {
         let site = Site::new().await;
         for counter in 1..44 {
             let sample = Sample::new(ago(600) + u64::from(counter), counter);
-            site.office.leave(&site.mailbox, &sample);
+            site.office.leave(site.mailbox, &sample);
         }
         for (counter, nearly_full) in [(44, false), (45, true)] {
             site.leave(counter).await;
@@ -933,15 +941,15 @@ mod tests {
             let marked = site.call(Method::PUT, &heard, "admin", "").await;
             if admins_play {
                 assert_eq!((played.status, marked.status), (200, 204));
-                assert_eq!(played.body, recording(9));
+                assert_eq!(played.body, recording(2));
                 assert_eq!(site.plays_recorded().await, 1);
             } else {
                 let not_allowed = (403, "not_allowed".to_owned());
                 assert_eq!(played.refusal(), not_allowed);
                 assert_eq!(marked.refusal(), not_allowed);
                 // Whether there is such a message is not said either.
-                let other = "/api/v1/voicemail/v0011223344556677/audio";
-                assert_eq!(site.get(other, "admin").await.refusal(), not_allowed);
+                let other = format!("/api/v1/voicemail/{}/audio", message_id(9));
+                assert_eq!(site.get(&other, "admin").await.refusal(), not_allowed);
                 assert_eq!(site.plays_recorded().await, 0);
             }
             // They can always delete one, even if it is only to make room.
@@ -990,12 +998,12 @@ mod tests {
         assert_eq!(site.plays_recorded().await, 0);
 
         // A player asks for one part after the other.
-        for (range, from, to) in [("bytes=0-99", 0, 100), ("bytes=100-", 100, 144_044)] {
+        for (range, from, to) in [("bytes=0-99", 0, 100), ("bytes=100-", 100, 32_044)] {
             let request = Request::builder().uri(&audio).header(RANGE, range);
             let request = request.header(AUTHORIZATION, "Bearer 101");
             let part = site.ask(request, "").await;
             assert_eq!(part.status, 206);
-            assert!(part.body == recording(9)[from..to], "{range}");
+            assert!(part.body == recording(2)[from..to], "{range}");
         }
         assert_eq!(site.plays_recorded().await, 1);
 
@@ -1003,8 +1011,8 @@ mod tests {
         assert_eq!(deleted.status, 204);
         assert_eq!(site.get(list, "101").await.json(), json!({"messages": []}));
         assert_eq!(site.get(&audio, "101").await.status, 404);
-        let inbox = site.office.folder(&site.mailbox, "INBOX");
-        until(|| async { (!inbox.join("msg0000.txt").exists()).then_some(()) }).await;
+        let sheet = site.office.folder(site.mailbox).join(format!("{id}.json"));
+        until(|| async { (!sheet.exists()).then_some(()) }).await;
     }
 
     /// Such as on a full disk. People hear their own messages, and nobody hears those of others
@@ -1020,7 +1028,7 @@ mod tests {
         let id = site.leave(1).await;
         site.sql("ALTER TABLE audit RENAME TO away").await;
         let own = format!("/api/v1/device/voicemail/{id}/audio");
-        assert_eq!(site.get(&own, "101").await.body, recording(9));
+        assert_eq!(site.get(&own, "101").await.body, recording(2));
         let any = format!("/api/v1/voicemail/{id}/audio");
         assert_eq!(
             site.get(&any, "admin").await.refusal(),

@@ -317,8 +317,8 @@ impl Db {
         Ok(())
     }
 
-    /// A phone called an emergency number. Asterisk says so after the fact, so check the number
-    /// and the device before they come here. The device may have been removed since.
+    /// A phone called an emergency number. The engine says so after the fact, so the device may have
+    /// been removed since.
     pub async fn record_emergency_call(
         &self,
         number: &str,
@@ -474,7 +474,7 @@ mod tests {
     };
     use crate::{
         db::MAX_DEVICES_PER_EXTENSION,
-        types::{DisplayName, ExtensionNumber},
+        types::{DisplayName, ExtensionNumber, new_device_id},
     };
 
     const MINUTE: Duration = Duration::from_secs(60);

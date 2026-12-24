@@ -1,5 +1,5 @@
-//! Whatever is wrong with signing in, phones need the service: an Asterisk without files waits for
-//! them, and someone may have to remove a lost phone.
+//! Whatever is wrong with signing in, phones need the service: a call engine that has lost its site
+//! waits for a new one, and someone may have to remove a lost phone.
 
 use std::{fs, path::Path};
 
@@ -7,20 +7,21 @@ use serde_json::{Value, json};
 
 use crate::{
     people::{Browser, PASSWORD, Person, SITE, change, setup_code, sign_in, site},
-    support::TestServer,
+    support::{TestServer, has_device},
 };
+
+/// The service with the web GUI on, and with a call engine.
+async fn office() -> TestServer {
+    let test = site().await;
+    test.engine.start_again();
+    test.until_status("connected", false).await;
+    test
+}
 
 /// A directory instead of a file stops even root, whom a file mode would not.
 fn make_unreadable(path: &Path) {
     fs::remove_file(path).unwrap();
     fs::create_dir(path).unwrap();
-}
-
-/// As when a disk was replaced: Asterisk has no files, and starts only when it gets them.
-fn lose_the_generated_files(test: &TestServer) {
-    for name in ["pjsip_devices.conf", "directory.conf", "manager_users.conf"] {
-        fs::remove_file(test.path("generated").join(name)).unwrap();
-    }
 }
 
 type Break = fn(&mut TestServer);
@@ -39,7 +40,8 @@ const UNREADABLE_CODE: Break = |test| make_unreadable(&test.path("data/setup-cod
 
 async fn restart_with(test: &mut TestServer, fault: Break) {
     test.stop().await;
-    lose_the_generated_files(test);
+    // As when its disk was replaced.
+    test.engine.has(None);
     fault(test);
     test.start_again().await;
 }
@@ -54,19 +56,14 @@ async fn before_the_first_account_nothing_about_signing_in_stops_the_phones() {
         ("damaged code", DAMAGED_CODE),
         ("unreadable code", UNREADABLE_CODE),
     ] {
-        let mut test = site().await;
+        let mut test = office().await;
         let code = setup_code(&test);
         let desk = test.create("101").await;
         let desk = desk["device"]["username"].as_str().unwrap();
         let phone = test.pair("101").await;
         restart_with(&mut test, fault).await;
 
-        for file in ["pjsip_devices.conf", "directory.conf"] {
-            assert!(
-                test.read(&format!("generated/{file}")).contains(desk),
-                "{name}"
-            );
-        }
+        test.engine.until(|site| has_device(site, desk)).await;
         let mut browser = Browser::default();
         assert_eq!(browser.state(&test).await, "off", "{name}");
         let body = json!({"code": code, "name": "alice", "password": PASSWORD});
@@ -92,18 +89,18 @@ async fn whoever_is_signed_in_can_still_remove_a_phone() {
         ("damaged key", DAMAGED_KEY),
         ("unreadable key", UNREADABLE_KEY),
     ] {
-        let mut test = site().await;
+        let mut test = office().await;
         let desk = test.create("101").await;
         let desk = desk["device"]["username"].as_str().unwrap();
         let mut alice = Person::first(&test, "alice").await;
         restart_with(&mut test, fault).await;
 
-        assert!(test.read("generated/pjsip_devices.conf").contains(desk));
+        test.engine.until(|site| has_device(site, desk)).await;
         assert_eq!(alice.browser.state(&test).await, "signed_in", "{name}");
         let path = format!("/api/v1/devices/{desk}");
         let removed = alice.call(&test, "DELETE", &path, json!({})).await;
         assert_eq!(removed.status, 200, "{name}");
-        assert!(!test.read("generated/pjsip_devices.conf").contains(desk));
+        assert!(!test.knows(desk));
 
         // Everything that checks a password says why it does not.
         let body = json!({"confirm": alice.confirm()});
@@ -122,7 +119,7 @@ async fn whoever_is_signed_in_can_still_remove_a_phone() {
 /// Repairing it is all it takes.
 #[tokio::test]
 async fn signing_in_works_again_after_a_repair() {
-    let mut test = site().await;
+    let mut test = office().await;
     let mut alice = Person::first(&test, "alice").await;
     let key = test.read("data/totp-key");
     restart_with(&mut test, DAMAGED_KEY).await;
@@ -139,12 +136,12 @@ async fn a_bad_admin_token_file_stops_only_the_token() {
         (|test| fs::write(test.path("data/admin-token"), "").unwrap()) as Break,
         |test| make_unreadable(&test.path("data/admin-token")),
     ] {
-        let mut test = site().await;
+        let mut test = office().await;
         let desk = test.create("101").await;
         let desk = desk["device"]["username"].as_str().unwrap();
         let token = test.admin_token();
         restart_with(&mut test, fault).await;
-        assert!(test.read("generated/directory.conf").contains(desk));
+        test.engine.until(|site| has_device(site, desk)).await;
         for token in [&token, "damaged"] {
             let refused = test.call("GET", "/api/v1/status", token, Value::Null);
             assert_eq!(refused.await.status, 401);
@@ -157,14 +154,14 @@ async fn a_bad_admin_token_file_stops_only_the_token() {
 #[tokio::test]
 async fn a_damaged_account_does_not_keep_the_others_out() {
     for name in ["'Not A Name'", "CAST(x'ff' AS TEXT)"] {
-        let mut test = site().await;
+        let mut test = office().await;
         test.create("101").await;
         let mut alice = Person::first(&test, "alice").await;
         let mut bob = Person::join(&test, "bob", &alice.offer(&test).await).await;
         let sql = format!("UPDATE accounts SET name = {name} WHERE name = 'bob'");
         change(&test, &sql).await;
         restart_with(&mut test, |_| {}).await;
-        assert!(test.read("generated/directory.conf").contains("[101]"));
+        test.engine.until(|site| !site.extensions.is_empty()).await;
         assert_eq!(alice.sign_in(&test).await.status, 204);
         let list = alice.call(&test, "GET", "/api/v1/accounts", Value::Null);
         let list = list.await.json();
@@ -178,7 +175,7 @@ async fn a_damaged_account_does_not_keep_the_others_out() {
 
 #[tokio::test]
 async fn without_an_address_the_pages_are_not_open_to_other_sites() {
-    let mut test = site().await;
+    let mut test = office().await;
     let mut alice = Person::first(&test, "alice").await;
     restart_with(&mut test, NO_ADDRESS).await;
     for origin in [SITE, "https://evil.example"] {

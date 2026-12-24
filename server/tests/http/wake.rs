@@ -1,5 +1,7 @@
-//! Calls to mobile phones, from the event of the dialplan to the answer that a phone gets.
+//! Calls to mobile phones, from what the call engine says to the answer that a phone gets.
 
+use ::types::{CallId, ExtensionNumber};
+use link::Event;
 use serde_json::{Value, json};
 
 use crate::support::{Response, TestServer, until};
@@ -9,6 +11,18 @@ const CALL: &str = "5f0c1d1e-8a39-4b56-9d1c-0123456789ab";
 async fn ask(test: &TestServer, token: &str, call: &str) -> Response {
     let path = format!("/api/v1/device/calls/{call}");
     test.call("GET", &path, token, Value::Null).await
+}
+
+fn rings(test: &TestServer, call: &str) {
+    test.engine.says(&Event::Ring {
+        call: CallId::parse(call).unwrap(),
+        extension: ExtensionNumber::parse("101").unwrap(),
+    });
+}
+
+fn is_over(test: &TestServer, call: &str, answered: bool) {
+    let call = CallId::parse(call).unwrap();
+    test.engine.says(&Event::RingOver { call, answered });
 }
 
 /// Pairs a phone and returns its token.
@@ -28,31 +42,18 @@ async fn a_phone_can_ask_if_its_call_still_rings() {
     assert_eq!(ask(&test, &phone_101, CALL).await.status, 404);
 
     // The end of a call that never began here changes nothing.
-    test.asterisk.event("WakeEnded", &[("CallID", CALL)]);
-    for (number, (result, state)) in [
-        (Some("answered"), "answered"),
-        (Some("ended"), "ended"),
-        (Some("Answered"), "ended"),
-        (Some("anything"), "ended"),
-        (None, "ended"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let call = &CALL.replace("89ab", &format!("000{number}"));
-        let fields = [("CallID", call.as_str()), ("Extension", "101")];
-        test.asterisk.event("WakePhones", &fields);
+    is_over(&test, CALL, true);
+    for (end, answered, state) in [("0001", true, "answered"), ("0002", false, "ended")] {
+        let call = &CALL.replace("89ab", end);
+        rings(&test, call);
         until(async || ask(&test, &phone_101, call).await.status == 200).await;
         let answer = ask(&test, &phone_101, call).await;
         assert_eq!(answer.json(), json!({"state": "ringing"}));
-        let mut fields = vec![("CallID", call.as_str())];
-        fields.extend(result.map(|result| ("Result", result)));
-        test.asterisk.event("WakeEnded", &fields);
+        is_over(&test, call, answered);
         let expected = json!({"state": state});
         until(async || ask(&test, &phone_101, call).await.json() == expected).await;
     }
-    let fields = [("CallID", CALL), ("Extension", "101")];
-    test.asterisk.event("WakePhones", &fields);
+    rings(&test, CALL);
     until(async || ask(&test, &phone_101, CALL).await.status == 200).await;
 
     // Nobody learns that someone else has a call, or what a call ID looks like.
@@ -71,45 +72,4 @@ async fn a_phone_can_ask_if_its_call_still_rings() {
     }
     let admin = ask(&test, &test.admin_token(), CALL).await;
     assert_eq!(admin.status, 401);
-}
-
-#[tokio::test]
-async fn an_emergency_call_is_recorded_without_the_caller() {
-    let mut test = TestServer::start().await;
-    let desk = test.create("101").await;
-    let desk = desk["device"]["username"].as_str().unwrap();
-    test.asterisk.event(
-        "EmergencyCall",
-        &[
-            ("Number", "000"),
-            ("Endpoint", desk),
-            ("Result", "no-trunk"),
-        ],
-    );
-    let path = test.path("data/rusterisk.db");
-    let newest = async || {
-        let record = test.admin("GET", "/api/v1/audit", Value::Null).await;
-        record.json()["entries"][0].clone()
-    };
-    until(async || newest().await["number"] == "000").await;
-    let entry = newest().await;
-    let expected = json!({
-        "id": entry["id"],
-        "at": entry["at"],
-        "refused": false,
-        "action": "emergency_call_failed",
-        "who": {"kind": "device", "name": desk},
-        "address": null,
-        "extension": "101",
-        "device": desk,
-        "account": null,
-        "number": "000",
-    });
-    assert_eq!(entry, expected);
-    test.stop().await;
-    let stored = std::fs::read(&path).unwrap();
-    let stored = String::from_utf8_lossy(&stored);
-    assert!(stored.contains(desk));
-    assert!(!stored.contains("Secret Caller"));
-    assert!(!stored.contains("0491570006"));
 }

@@ -8,8 +8,8 @@ use std::time::SystemTime;
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use super::{
-    Action, Caller, Db, DbError, add_mailbox, from_unix_seconds, mail::add_notice, text,
-    mailbox_from, unix_seconds,
+    Action, Caller, Db, DbError, add_mailbox, from_unix_seconds, mail::add_notice, mailbox_from,
+    text, unix_seconds,
 };
 use crate::types::{
     CallerNumber, DeviceId, DisplayName, ExtensionNumber, MailAddress, MailboxId, MessageId,
@@ -178,10 +178,7 @@ impl Db {
     }
 
     /// The messages of the extension that this device belongs to, newest first.
-    pub async fn voicemail_of_device(
-        &self,
-        device: &DeviceId,
-    ) -> Result<Vec<Message>, DbError> {
+    pub async fn voicemail_of_device(&self, device: &DeviceId) -> Result<Vec<Message>, DbError> {
         let sql =
             format!("SELECT {MESSAGE} FROM {JOINED} WHERE {OWNED} ORDER BY v.left_at DESC, v.id");
         let (kind, name) = Owner::Device(device).kind_and_name();
@@ -586,3 +583,6 @@ pub(super) fn options_from(row: &SqliteRow) -> Result<MailOptions, DbError> {
 pub(super) fn address_from(row: &SqliteRow) -> Result<Option<MailAddress>, DbError> {
     Ok(text(row, "mail_to")?.and_then(|address| MailAddress::parse(address).ok()))
 }
+
+#[cfg(test)]
+pub(super) mod tests;

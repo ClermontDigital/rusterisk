@@ -138,6 +138,7 @@ mod tests {
         super::tests::{add, new_code, open, pair},
         *,
     };
+    use crate::types::new_device_id;
 
     const MINUTE: Duration = Duration::from_secs(60);
 

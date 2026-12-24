@@ -513,7 +513,7 @@ async fn pairing_and_tokens_need_no_site() {
 
 #[tokio::test]
 async fn without_its_address_nobody_can_sign_in() {
-    let test = TestServer::without_asterisk(|_| {}).await;
+    let test = TestServer::without_engine(|_| {}).await;
     let mut browser = Browser::default();
     let body = json!({"code": setup_code(&test), "name": "alice", "password": PASSWORD});
     let refused = browser.call(&test, "POST", "/api/v1/setup/start", body);
@@ -762,7 +762,7 @@ async fn guess(test: &TestServer, address: &str, name: &str) -> Response {
 }
 
 async fn site_behind_a_proxy() -> TestServer {
-    TestServer::without_asterisk(|config| {
+    TestServer::without_engine(|config| {
         config.url = Some(SITE.parse().unwrap());
         config.trusted_proxies = "127.0.0.1".parse().unwrap();
     })
@@ -774,7 +774,7 @@ async fn site_behind_a_proxy() -> TestServer {
 async fn unfinished_sign_ins_and_setups_are_limited_for_each_client() {
     // More than there are places for checking passwords, so they do not take those either.
     const LIMIT: usize = 3;
-    let test = TestServer::without_asterisk(|config| {
+    let test = TestServer::without_engine(|config| {
         config.url = Some(SITE.parse().unwrap());
         config.trusted_proxies = "127.0.0.1".parse().unwrap();
         config.limits.arriving_per_address = LIMIT;
