@@ -299,7 +299,7 @@ This accepts two cases. If the disk took nothing of a new site, not even the not
 | Voicemail message | 32 random hex digits. Also the name of its files |
 | Mail address | One address in plain ASCII, at most 254 characters, without a name |
 | Link key | 256 bits, works for 7 days, stored hashed. In a mail, to play one message or to confirm the address |
-| Pairing code | 128 bits or more, single use, expires after 10 minutes, stored hashed |
+| Pairing code | 128 bits or more, single use, expires after 10 minutes or with the session that made it, stored hashed |
 | Ticket of a browser | 256 bits, single use, expires after a minute, stored hashed and in memory only |
 | Secret of a connection | `rsk_` and 256 bits, shown once, stored hashed |
 | Device token | 256 bits, shown once, stored hashed |
@@ -393,7 +393,7 @@ The GUI is one page that shows what belongs to its address. Anyone may load it, 
 
 `applied` is false when the change is saved but the engine does not use it. Mostly it does not have it yet, and the server keeps trying: after half a second, and then after twice as long each time, up to 30 seconds. Every further change is tried at once as well, and puts off none of these tries. Until then a removed phone still works, so whoever removed it must be told. Once it is applied, the phone cannot sign in, and its calls end within 5 seconds, except an emergency call. If `applied` is false and nothing is `pending` in the status, look at `problems`. If it names the extension or the phone, the engine has refused what was new, and `problems` says why. Otherwise the change took longer than the answer waited, and is in use by now.
 
-`expires_at` is UTC, such as `2026-01-31T09:30:00Z`. A value that breaks a rule gets `400`, a number that is taken gets `409`, and a pairing code that is unknown, used or expired gets `403` with the code `invalid_code`. An extension has at most 10 devices, and pairing one more gets `409`.
+`expires_at` is UTC, such as `2026-01-31T09:30:00Z`. A value that breaks a rule gets `400`, a number that is taken gets `409`, and a pairing code that is unknown, used or expired, or whose session has ended, gets `403` with the code `invalid_code`. An extension has at most 10 devices, and pairing one more gets `409`.
 
 In `GET /api/v1/status`, `since` is when the oldest change that is still waiting was made, and `reason` is a sentence for the admin. `state` is `not_applied` while the engine does not use that change, so a removed phone may still ring. It is `not_saved` when the engine uses all changes, but does not have them on its disk: a removed phone can only work again if the engine restarts before this server reaches it. That follows `saved` in the engine's `Status`, and ends as soon as it is true.
 
@@ -452,7 +452,7 @@ None of these exists yet. A route moves into the table above together with the c
 - **A message is not lost by looking after it.** When an administrator plays a message, it stays new for the person that it is for. A button marks it as heard.
 - **A link is for strangers.** The page behind a link in a mail does not ask who is signed in. It explains itself, and each of its ends says what to do next. An address is confirmed by a button and not by opening the link, because programs that check mails open every link in them.
 - **The end of a certificate, in time.** Every page says when the certificate has a `problem`, or ends within 10 days, because after its end nobody can open the page that says so.
-- **A pairing code works only while it is on the screen.** The GUI cancels it when the dialog is closed.
+- **A pairing code works only while it is on the screen.** The GUI cancels it when the dialog is closed. It also ends with the session in which it was made, however that ends. One that was made with the admin token ends with that token.
 
 ### Protecting the API
 
