@@ -1,17 +1,14 @@
-//! Runs the whole service on a free port and talks to it over the network, with a stand-in for
-//! Asterisk that speaks the real control protocol.
+//! Runs the whole service on a free port and talks to it over the network, with a stand-in for the
+//! call engine that speaks the real protocol.
 
 // The helpers here are test code too, which clippy only sees for functions marked as tests.
 #![allow(clippy::unwrap_used)]
 
-mod fake_ami;
+mod fake_engine;
 mod people;
-#[path = "../../src/voicemail/sample.rs"]
-mod sample;
 mod support;
 
 mod accounts;
-mod asterisk;
 mod audit;
 mod connections;
 mod extensions;
@@ -21,7 +18,8 @@ mod pairing;
 mod service;
 mod sign_in_off;
 mod signing_in;
-mod upgrade;
 mod voicemail;
 mod wake;
 mod web;
+#[cfg(target_os = "linux")]
+mod weight;

@@ -1,5 +1,6 @@
 use std::time::{Duration, SystemTime};
 
+use ::types::{DeviceKind, KeyHash};
 use rusterisk_server::time::rfc3339;
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
@@ -37,6 +38,7 @@ async fn a_phone_gets_everything_it_needs() {
                 "username": sip["username"],
                 "password": sip["password"],
                 "realm": "rusterisk",
+                "connection_key": sip["connection_key"],
                 "ws_url": "wss://pbx.example/ws",
             },
             "applied": true,
@@ -44,17 +46,21 @@ async fn a_phone_gets_everything_it_needs() {
     );
     assert_eq!(token.as_str().unwrap().len(), 64);
     let username = sip["username"].as_str().unwrap();
-    assert!(
-        test.asterisk
-            .knows(&format!("[{username}](endpoint-mobile)"))
-    );
+    // The engine gets the hash of the key, which is no use to anyone who finds it.
+    let key = sip["connection_key"].as_str().unwrap();
+    let extension = test.extension("101").unwrap();
+    let app = extension.devices.iter().find(|d| d.id.as_str() == username);
+    let app = app.expect("the engine has the phone");
+    assert_eq!(app.kind, DeviceKind::App);
+    assert_eq!(app.connection_key, Some(KeyHash::of(key)));
+    assert!(!format!("{extension:?}").contains(key));
 
     let token = token.as_str().unwrap();
     let response = test.call("PUT", "/api/v1/device/push", token, push()).await;
     assert_eq!(response.status, 204, "{response:?}");
     let response = test.call("DELETE", "/api/v1/device", token, Value::Null);
     assert!(response.await.applied());
-    assert!(!test.asterisk.knows(username));
+    assert!(!test.knows(username));
 }
 
 #[tokio::test]
@@ -255,12 +261,8 @@ async fn devices_cannot_act_on_each_other_or_as_the_admin() {
     let response = test.call("DELETE", &path, one_token, json!({"username": two_name}));
     assert!(response.await.applied());
     // The first is gone and the second is not.
-    assert!(
-        !test
-            .asterisk
-            .knows(one["sip"]["username"].as_str().unwrap())
-    );
-    assert!(test.asterisk.knows(two_name));
+    assert!(!test.knows(one["sip"]["username"].as_str().unwrap()));
+    assert!(test.knows(two_name));
     let response = test.call("PUT", "/api/v1/device/push", one_token, push());
     assert_eq!(response.await.status, 401);
     let response = test.call("PUT", "/api/v1/device/push", two_token, push());
@@ -279,6 +281,7 @@ async fn the_admin_token_and_a_hash_are_not_device_tokens() {
         test.admin_token(),
         sip["password"].as_str().unwrap().to_owned(),
         sip["username"].as_str().unwrap().to_owned(),
+        sip["connection_key"].as_str().unwrap().to_owned(),
         "%".to_owned(),
         "' OR 1=1 --".to_owned(),
     ] {

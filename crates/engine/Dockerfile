@@ -20,7 +20,9 @@ COPY crates/preface/Cargo.toml crates/preface/
 COPY crates/sip/Cargo.toml crates/sip/
 COPY crates/sound/Cargo.toml crates/sound/
 COPY crates/types/Cargo.toml crates/types/
-RUN for crate in crates/*; do mkdir "$crate/src" && touch "$crate/src/lib.rs"; done \
+# It is in the same workspace, so Cargo wants to know about it. Nothing of it is built here.
+COPY server/Cargo.toml server/
+RUN for crate in crates/* server; do mkdir "$crate/src" && touch "$crate/src/lib.rs"; done \
  && echo 'fn main() {}' > crates/engine/src/main.rs \
  && cargo build --release --locked --package engine
 

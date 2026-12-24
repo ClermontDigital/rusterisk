@@ -51,6 +51,15 @@ pub fn bytes<const N: usize>() -> [u8; N] {
     buffer
 }
 
+/// The same generator, for types that are made from randomness given to them.
+pub struct System;
+
+impl ::types::Random for System {
+    fn fill(&mut self, bytes: &mut [u8]) {
+        getrandom::fill(bytes).expect("the operating system has no random generator");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

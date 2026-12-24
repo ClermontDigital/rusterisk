@@ -1,10 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
-# The server joins when it builds without the parts that were removed. Fuzzing needs a nightly
-# compiler, so each of those is a workspace of its own.
+members = ["crates/*", "server"]
+# Fuzzing needs a nightly compiler, so each of those is a workspace of its own.
 exclude = [
-    "server",
     "crates/calls/fuzz",
     "crates/link/fuzz",
     "crates/preface/fuzz",
@@ -63,6 +61,13 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# Hashing a password is slow on purpose. Without this it takes a second in the tests.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 # A panic must end one call and not the program, so it has to unwind.
 [profile.release]

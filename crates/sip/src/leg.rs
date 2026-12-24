@@ -27,10 +27,6 @@ const MOST_ANSWERS: usize = 4;
 /// How many are kept for phones that say yes again. Nobody holds a call and goes on more often in
 /// the time that a phone repeats it.
 const MOST_ACKS: usize = 16;
-/// How long a phone rings at most when it cannot be told to stop, because every message to it gets
-/// lost. A little longer than the exchange lets it ring. Not for calls to the outside: someone there
-/// can take longer to answer.
-const RINGS_AT_MOST: Duration = Duration::from_secs(45);
 /// How long the timers of a call rest that goes on after a step that broke. It may have been one of
 /// them.
 const REST: Duration = Duration::from_secs(1);
@@ -184,7 +180,7 @@ impl Leg {
             .header("Contact", contact(cx.office))
             .header("Allow", ALLOW);
         if let Caller::Device(_) = party.peer {
-            draft = draft.header("Expires", RINGS_AT_MOST.as_secs());
+            draft = draft.header("Expires", limits::PHONE_RINGS_AT_MOST.as_secs());
         }
         if let Some(call) = call.call {
             draft = draft.header("X-PBX-Call-ID", call);

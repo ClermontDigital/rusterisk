@@ -32,7 +32,7 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    JournalId, LegId, OfficeId, Timestamp,
+    JournalId, Lane, LegId, OfficeId, Timestamp,
     limits::{ALIVE_EVERY, SILENT_AFTER},
 };
 
@@ -82,6 +82,10 @@ impl Message for Task {
 
     fn is_ending(&self) -> bool {
         false
+    }
+
+    fn lane(&self) -> Lane {
+        Lane::Ordinary
     }
 }
 
