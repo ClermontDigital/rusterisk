@@ -851,6 +851,7 @@ fn a_new_certificate_is_shown_to_whoever_connects_next() {
     let until_then = now() + 7200;
     let newer = site.authority.issue(PHONES_NAME, now() - 60, until_then);
     site.put("current.pem", &newer.key_last());
+    let put = Instant::now();
     let after = until("the new certificate is shown", || {
         let tried = client.connect(front.at);
         if tried.shown() == Some(newer.der[0].clone()) {
@@ -859,6 +860,9 @@ fn a_new_certificate_is_shown_to_whoever_connects_next() {
         thread::sleep(Duration::from_millis(50));
         None
     });
+    // The front looks at its files each second, so that does not take long.
+    let took = put.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
     assert_ne!(after.shown(), Some(first));
     let said = site.problem_is("the end of the new certificate", |problem| {
         problem.ends.is_some_and(|ends| ends.second == until_then)
