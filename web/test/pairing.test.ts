@@ -11,6 +11,7 @@ import {
   NO_ANSWER,
   open,
   type Page,
+  pass,
   RECEPTION,
   Refused,
   server,
@@ -253,6 +254,55 @@ test("the keyboard and a screen reader find the code that took the place of the 
 
   await page.click(CANCEL);
   await until("it is closed", () => !page.dialog());
+});
+
+test("the dialog names a phone that came with the code before", async () => {
+  const { answers, devices } = site();
+  let codes = 0;
+  const page = open("/extensions/101", {
+    ...answers,
+    "POST extensions/101/pairing": () => {
+      codes += 1;
+      if (codes === 2) devices.push(phone("d-new"));
+      const expires_at = new Date(Date.now() + 600_000).toISOString();
+      return { code: `code-${codes}`, expires_at };
+    },
+  });
+  await showCode(page);
+  pass(700_000);
+  await page.click("Show a new code");
+  await page.sees("The phone is paired");
+  assert.equal(codes, 2);
+});
+
+test("the dialog says that a code was not used once it has looked after its end", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  const NOTHING = "Nothing was paired with it.";
+  const { answers } = site();
+  const list = { now: answers["GET extensions"], looks: 0 };
+  const page = open("/extensions/101", {
+    ...answers,
+    "GET extensions": (...asked) => {
+      list.looks += 1;
+      return list.now?.(...asked);
+    },
+  });
+  await showCode(page);
+  // This one was asked before the end, and is answered after it.
+  const late = held(() => [RECEPTION]);
+  const { looks } = list;
+  list.now = late.answer;
+  await until("a look is under way", () => list.looks > looks);
+  pass(700_000);
+  await page.sees("This code is too old.");
+  list.now = () => NO_ANSWER;
+  late.release();
+  const { looks: before } = list;
+  await until("the page has looked again and again", () => list.looks > before + 5);
+  assert.ok(!page.says(NOTHING));
+  list.now = answers["GET extensions"];
+  await page.sees(NOTHING);
 });
 
 test("closing the dialog cancels the code", async () => {
