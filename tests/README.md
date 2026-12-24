@@ -4,6 +4,10 @@ These tests start a private copy of the engine, place real calls between
 softphones, and check what happens. Where people talk, the tests measure the
 sound that arrives at each end, and pass only if both hear the right tone.
 
+**Never dial 000 or another emergency number to try something,** on no phone system that
+has a line. The tests in [`crates/office`](../crates/office) do that, in fake time and
+without a network.
+
     tests/run.sh             calls with the engine alone
     tests/run.sh --server    the engine with a server that comes, goes and makes mistakes
     tests/run.sh --both      the engine with the real server, and each of them stops and comes back
@@ -11,7 +15,7 @@ sound that arrives at each end, and pass only if both hear the right tone.
     tests/run.sh --hostile   messages that nobody should send, while two phones talk
     tests/run.sh --faults    an engine that is broken on purpose
     tests/run.sh --stand-ins phones that other people have written
-    tests/run.sh --selftest  only prove that the check of the sound catches bad sound
+    tests/run.sh --selftest  only prove that the checks of the sound and of the lines work
     tests/try.sh             start the engine with two phones, to call by hand
 
 You need Docker, and nothing else. `run.sh` publishes nothing on your computer,
@@ -88,6 +92,12 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 When a test fails, its message and the logs of both programs are printed, and everyone
 can read them. The usernames of phones are left out. Addresses are not, but they are
 those of containers, which are gone after the run.
+
+**`run.sh` rings no real telephone.** Its containers have a network without a way to any other,
+and it stops before the engine starts if there is one. A site may have a line only to a
+stand-in for the provider that belongs to the same run (`check_lines` in
+[`site.py`](calltest/site.py)). No suite has one yet, and the real server knows no lines. The
+self-test shows that this check catches all others.
 
 **The front does not exist yet,** and the server lets in nobody else. So
 `calltest/front.py` stands in for it, as a user of its own, beside each server. It takes
