@@ -11,8 +11,10 @@ const SOON = 3_000;
 const USUAL = 15_000;
 /** What was known longer ago than between two looks says nothing about now. */
 const TOO_OLD = USUAL + SOON;
-/** How often the page asks itself whether that is so. An answer that takes longer is late. */
+/** How often the page asks itself whether that is so. */
 const CHECK = 1_000;
+/** An answer that takes longer is late. Nobody is to see an alarm because a server is slow. */
+const LATE = 3_000;
 /** Once can be a hiccup. */
 const NO_ANSWER = 2;
 
@@ -88,7 +90,7 @@ export function useStatus(): Watch {
       const timer = setInterval(() => {
         if (!isOld()) return;
         if (isWaiting) {
-          if (ago(asked) >= CHECK) setAnswers(false);
+          if (ago(asked) >= LATE) setAnswers(false);
         } else if (ago(asked) >= USUAL) {
           // The timer for the next look stops as well while a laptop sleeps.
           looking.now();

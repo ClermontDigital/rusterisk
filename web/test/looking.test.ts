@@ -56,11 +56,11 @@ test("good news goes when it is too old, also while an answer is still due", asy
   says.now = never;
   pass(15_000);
   page.comeBack();
-  pass(2_000);
+  pass(2_500);
   await aLittle();
   assert.equal(says.looks, 2);
   assert.ok(!page.says(NONE), "it is not too old yet");
-  pass(1_000);
+  pass(500);
   await page.sees(ALARM);
   assert.ok(page.says("This page cannot tell whether calls work."));
   assert.ok(page.says(NONE));
@@ -68,6 +68,43 @@ test("good news goes when it is too old, also while an answer is still due", asy
   says.now = () => WELL;
   page.comeBack();
   await until("all is well again", () => !page.says(ALARM) && !page.says(NONE));
+});
+
+test("a slow server is no reason for an alarm, and one that has stopped is", async (t) => {
+  const real = globalThis.setTimeout;
+  const soon = () => new Promise((resolve) => real(resolve, 4));
+  const { timers } = t.mock;
+  timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let looks = 0;
+  let isGone = false;
+  const slow = () => {
+    looks += 1;
+    return isGone ? never() : new Promise((resolve) => setTimeout(() => resolve(WELL), 2_500));
+  };
+  const page = open("/", server({ "GET status": slow }));
+  /** Every timer of the pages has its turn, as if that much time went by. */
+  const half = async () => {
+    pass(500);
+    timers.tick(500);
+    await soon();
+  };
+  for (let steps = 0; steps < 10; steps += 1) await half();
+  for (let steps = 0; looks < 4 && steps < 200; steps += 1) {
+    await half();
+    assert.ok(!page.says(ALARM) && !page.says(NONE), `after ${steps} steps`);
+  }
+  assert.equal(looks, 4);
+
+  // The answer that was asked for last is the last good one, and counts from then.
+  for (let steps = 0; steps < 6; steps += 1) await half();
+  isGone = true;
+  let steps = 6;
+  while (!page.says(ALARM) && steps < 200) {
+    await half();
+    steps += 1;
+  }
+  assert.ok(page.says(NONE));
+  assert.ok(steps / 2 <= 22, `the alarm came after ${steps / 2} seconds`);
 });
 
 test("one lost answer is an alarm only when the page knows nothing else", async (t) => {
