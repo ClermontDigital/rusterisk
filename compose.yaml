@@ -5,8 +5,9 @@
 # Softphones on this machine then find it at 127.0.0.1. For phones on the network, set
 # RUSTERISK_ADDRESS to the address of this machine.
 #
-# If your site has a line to a provider, never dial 000 or another emergency number to try something.
-# The tests do that without a line: see tests/README.md.
+# Never dial 000 or another emergency number to try something, also not when your site has no line. A
+# mobile, or a phone with a second account, can call it by another way. The tests do that without a
+# phone: see tests/README.md.
 #
 # With the server beside it, which then puts its own site in the place of the one from the file:
 #

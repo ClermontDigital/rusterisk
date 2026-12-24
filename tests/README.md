@@ -4,8 +4,9 @@ These tests start a private copy of the engine, place real calls between
 softphones, and check what happens. Where people talk, the tests measure the
 sound that arrives at each end, and pass only if both hear the right tone.
 
-**Never dial 000 or another emergency number to try something,** on no phone system that
-has a line. The tests in [`crates/office`](../crates/office) do that, in fake time and
+**Never dial 000 or another emergency number to try something,** also not when your site
+has no line. A mobile, or a phone with a second account, can call it by another way. The
+tests in [`crates/office`](../crates/office) do that without a phone, in fake time and
 without a network.
 
     tests/run.sh             calls with the engine alone
