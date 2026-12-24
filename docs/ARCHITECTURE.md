@@ -394,7 +394,7 @@ Keypad digits follow RFC 4733. The app encrypts its sound (DTLS-SRTP), and its c
 - **Trunk:** only to its `networks`. When we call, at once. When the trunk calls, nothing before its ACK, because a forged call could aim our sound at someone. For an emergency call we also send to the address that the provider names in its answer, unless that is on a local network: the call must not stay silent because a list is incomplete.
 - **App:** the addresses that it offers are ignored. We answer only connection checks that are signed with the password of this call, and then check that address ourselves. Until it answers, it gets at most 10 packets.
 
-Sound of a desk phone is accepted only from its own addresses. The first packet of a round fixes address and port until the next one.
+Sound of a desk phone is accepted only from its own addresses. The first packet of a round fixes address and port until the next one. During its first second, the place that the phone named in its SDP can still take over.
 
 ## Limits
 
