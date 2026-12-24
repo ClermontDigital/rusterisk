@@ -96,8 +96,9 @@ case ${1:-} in
     case $code in
       0) echo 'No call is up.' ;;
       9) echo 'A call to 000 is up.' ;;
-      10) echo 'A call to 000 is up. The engine does not have the site of this server.' ;;
-      *) echo 'The engine does not have the site of this server.' ;;
+      10) echo 'A call to 000 is up. The call engine does not have the site of this server.' ;;
+      11) echo 'No call to 000 is up. The call engine does not have the site of this server.' ;;
+      *) echo 'Whether calls are up is not known.' ;;
     esac
     exit "$code"
     ;;
