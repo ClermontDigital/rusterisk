@@ -28,7 +28,7 @@ These are the goals. Where a goal can be measured, a test fails when we miss it,
 
 | Goal | Measured | The tests allow |
 |---|---|---|
-| The time that sound needs through the engine, with 100 calls at once | 0.03 ms for half of it, less than 1 ms for 999 of 1,000 packets | 1 ms and 5 ms |
+| The time that sound needs through the engine, with 100 calls at once | Less than 0.05 ms for half of it, less than 1 ms for 999 of 1,000 packets | 1 ms and 5 ms |
 | 200 phones sign in, 100 calls begin | 0.2 s each at most | 2 s each |
 | Memory of the engine's own with 100 calls | 2 MB | 10 MB |
 | Size of the engine, which is all that its container has in it | 3.4 MB | 10 MB |
