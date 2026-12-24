@@ -20,8 +20,8 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    Cause, DeviceId, Gone, Lane, LegId, Now, Registration, SignalEvent, SignalOrder,
-    limits::SIP_BYTES_UDP,
+    Cause, ContactId, DeviceId, Gone, Lane, LegId, Now, Registration, SignalEvent, SignalOrder,
+    limits::{self, SIP_BYTES_UDP},
 };
 
 use crate::{
@@ -178,6 +178,8 @@ pub struct State {
     /// The last word about each phone that has signed in or out, until the exchange has it. It would
     /// not be said again, and without it the phone would not ring.
     phones: BTreeMap<DeviceId, SignalEvent>,
+    /// The same about each place where a phone is, if it is newer than the last sign-in there.
+    contacts: BTreeMap<ContactId, SignalEvent>,
     is_busy: bool,
     /// When the disk last heard of the phones, counted from the start.
     told_disk: Duration,
@@ -383,13 +385,34 @@ impl<S: Signalling> NetworkThread<S> {
 
     /// Gives the leg that has to end, if there was no room for this.
     fn tell(&mut self, event: SignalEvent) -> Option<LegId> {
-        if let SignalEvent::Registered { device, .. } | SignalEvent::Unregistered { device } =
-            &event
-        {
-            self.state.phones.insert(device.clone(), event);
-            self.tell_of_phones();
-            return None;
+        let State {
+            phones, contacts, ..
+        } = &mut self.state;
+        match &event {
+            SignalEvent::Registered {
+                device, contact, ..
+            } => {
+                contacts.remove(contact);
+                phones.insert(device.clone(), event);
+            }
+            SignalEvent::Unregistered { device } => {
+                phones.insert(device.clone(), event);
+            }
+            SignalEvent::Contact { contact, .. } => {
+                contacts.insert(*contact, event);
+                // More of them the exchange does not know either. The oldest place has the lowest
+                // number.
+                if contacts.len() > limits::PHONES_SIGNED_IN {
+                    contacts.pop_first();
+                }
+            }
+            _ => return self.tell_of_a_leg(event),
         }
+        self.tell_of_phones();
+        None
+    }
+
+    fn tell_of_a_leg(&mut self, event: SignalEvent) -> Option<LegId> {
         let event = self.send_event(event)?;
         let leg = event.leg().filter(|_| !event.is_ending())?;
         // The exchange has never heard of a call that got lost itself. For an end there is room.
@@ -400,10 +423,17 @@ impl<S: Signalling> NetworkThread<S> {
         Some(leg)
     }
 
+    /// First who is where, because the exchange knows no other places.
     fn tell_of_phones(&mut self) {
         while let Some((device, event)) = self.state.phones.pop_first() {
             if let Some(event) = self.send_event(event) {
                 self.state.phones.insert(device, event);
+                return;
+            }
+        }
+        while let Some((contact, event)) = self.state.contacts.pop_first() {
+            if let Some(event) = self.send_event(event) {
+                self.state.contacts.insert(contact, event);
                 return;
             }
         }
@@ -445,7 +475,7 @@ struct Troubles {
 mod tests {
     use std::future::{pending, ready};
 
-    use types::{Caller, ContactId, Dialled};
+    use types::{Caller, ContactState, Dialled};
 
     use super::*;
     use crate::{
@@ -893,17 +923,20 @@ mod tests {
         assert_eq!(bench.told.take(), expected);
     }
 
+    fn here(n: u8, contact: u64) -> SignalEvent {
+        SignalEvent::Registered {
+            device: device(n),
+            contact: ContactId(contact),
+            address: HERE.into(),
+        }
+    }
+
     /// `Sip` says it once, and a phone that the exchange does not know never rings.
     #[tokio::test]
     async fn no_phone_is_forgotten_while_there_is_no_room() {
         let pulse = Pulse::default();
         let (mut bench, _orders) = bench(false).await;
         bench.fill(Lane::Ordinary);
-        let here = |n, contact| SignalEvent::Registered {
-            device: device(n),
-            contact: ContactId(contact),
-            address: HERE.into(),
-        };
         let left = SignalEvent::Unregistered { device: device(2) };
         for event in [here(1, 1), here(2, 2), left.clone(), here(1, 3)] {
             bench.says(event);
@@ -915,6 +948,48 @@ mod tests {
         let events: Vec<_> = std::iter::from_fn(|| events.next()).collect();
         let expected = [Input::Stop, Input::Signal(here(1, 3)), Input::Signal(left)];
         assert_eq!(events, expected);
+    }
+
+    /// `Sip` says this once as well.
+    #[tokio::test]
+    async fn the_last_word_about_each_place_waits_for_room() {
+        use ContactState::{Alive, Closed, Failed};
+        let pulse = Pulse::default();
+        let (mut bench, _orders) = bench(false).await;
+        bench.fill(Lane::Ordinary);
+        let is = |contact, state| {
+            let contact = ContactId(contact);
+            SignalEvent::Contact { contact, state }
+        };
+        for (contact, state) in [(1, Failed), (2, Failed), (3, Failed), (1, Alive)] {
+            bench.says(is(contact, state));
+        }
+        // Two phones sign in again, and one of them is gone right after that.
+        for event in [here(5, 3), here(6, 2), is(2, Closed)] {
+            bench.says(event);
+        }
+        assert_eq!(bench.heard(), []);
+        let events = bench.events;
+        bench.thread.run(ready(()), &pulse).await;
+        let events: Vec<_> = std::iter::from_fn(|| events.next()).collect();
+        let expected = [here(5, 3), here(6, 2), is(1, Alive), is(2, Closed)];
+        let expected = expected.map(Input::Signal).into_iter();
+        let expected: Vec<_> = std::iter::once(Input::Stop).chain(expected).collect();
+        assert_eq!(events, expected);
+    }
+
+    #[tokio::test]
+    async fn what_waits_for_room_does_not_grow_without_a_limit() {
+        let (mut bench, _orders) = bench(false).await;
+        bench.fill(Lane::Ordinary);
+        let most = limits::PHONES_SIGNED_IN;
+        for contact in (0..).map(ContactId).take(most + 5) {
+            let state = ContactState::Failed;
+            bench.says(SignalEvent::Contact { contact, state });
+        }
+        let first = bench.thread.state.contacts.first_key_value();
+        assert_eq!(first.map(|(contact, _)| *contact), Some(ContactId(5)));
+        assert_eq!(bench.thread.state.contacts.len(), most);
     }
 
     #[tokio::test]

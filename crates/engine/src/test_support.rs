@@ -1,7 +1,7 @@
 //! What the tests of several threads need.
 
 use std::{
-    io::{ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     net::{Ipv4Addr, SocketAddr, UdpSocket},
     ops::RangeInclusive,
     os::unix::net::UnixStream,
@@ -19,6 +19,7 @@ use types::{DeviceId, JournalId, Lane, LegId, Maker, RecordId, Repeatable, Times
 use crate::{
     disk::Disk,
     journal::{Book, Each, Journal, Past},
+    kept::Chosen,
     sound::Ports,
 };
 
@@ -52,6 +53,35 @@ impl<T> Diary<T> {
     }
 }
 
+/// What this says in the log, on this thread.
+pub fn log_of(run: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let log = || tracing_subscriber::fmt().with_ansi(false);
+    // While there is only one log, `tracing` asks the thread that comes to a line first whether
+    // anybody reads it. In a test without a log that is a no, and it counts for good and for all.
+    let nobody = log().with_writer(io::sink).finish();
+    let _ = tracing::subscriber::set_global_default(nobody);
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let log = log().with_writer(move || writer.clone()).finish();
+    tracing::subscriber::with_default(log, run);
+    let lines = lines.0.lock().unwrap();
+    String::from_utf8(lines.clone()).unwrap()
+}
+
 pub fn leg(lane: Lane, n: u64) -> LegId {
     let maker = Maker::Signalling;
     LegId { maker, lane, n }
@@ -82,6 +112,11 @@ pub fn journal(disk: &Disk) -> Journal {
 /// Two phones, a trunk and a route for 000.
 pub fn site() -> Site {
     serde_json::from_str(include_str!("../../link/testdata/site.json")).unwrap()
+}
+
+/// As it is when it has just come from the server.
+pub fn sent(site: Arc<Site>) -> Chosen {
+    Chosen::new(site).unwrap()
 }
 
 pub fn phone() -> (UdpSocket, SocketAddr) {

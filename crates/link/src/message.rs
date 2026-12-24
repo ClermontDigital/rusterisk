@@ -135,7 +135,7 @@ pub enum Entry {
         /// A number of the public network has the form of `FullNumber`.
         dialled: Dialled,
     },
-    /// The phones of these extensions ring now.
+    /// The phones of these extensions are called now. Whether one of them does ring is not said.
     Rings {
         record: RecordId,
         extensions: Vec<ExtensionId>,
