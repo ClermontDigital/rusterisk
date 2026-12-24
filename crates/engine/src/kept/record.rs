@@ -56,6 +56,7 @@ pub struct Record {
     pub good: Option<FileSum>,
     /// Which start of the machine this was. `None`: nobody knows.
     pub machine: Option<Box<str>>,
+    /// The version of the engine and the beginning of the sum of its program.
     pub release: Option<Box<str>>,
     /// The engine has not run for a minute with what it uses, and nobody has asked it to stop. If
     /// the next start finds this, the engine has failed.
@@ -90,8 +91,25 @@ pub struct Record {
     pub has_tried_small: bool,
 }
 
+/// Nobody can say so if one of them is unknown.
 fn differ(one: Option<&str>, other: Option<&str>) -> bool {
     one.zip(other).is_some_and(|(one, other)| one != other)
+}
+
+/// The version, and which program it is, if that is known.
+fn version_and_program(release: &str) -> (&str, Option<&str>) {
+    match release.split_once(' ') {
+        Some((version, program)) => (version, Some(program)),
+        None => (release, None),
+    }
+}
+
+/// If the program could not be read, only the versions say so. Otherwise one that can be read only
+/// now and then would be another release each time, and no failure would ever count.
+fn is_another_release(one: &str, other: &str) -> bool {
+    let (version, program) = version_and_program(one);
+    let (its_version, its_program) = version_and_program(other);
+    version != its_version || differ(program, its_program)
 }
 
 impl Record {
@@ -99,7 +117,8 @@ impl Record {
     /// has failed. Most of the time it was the power. And nobody knows whether this release would
     /// fail as another one did.
     pub fn begin(&mut self, machine: Option<Box<str>>, release: &str, at: Timestamp) -> LeavesOut {
-        let is_another = differ(self.release.as_deref(), Some(release));
+        let before = self.release.as_deref();
+        let is_another = before.is_some_and(|before| is_another_release(before, release));
         let had_no_power = differ(self.machine.as_deref(), machine.as_deref());
         let is_blameless = is_another || had_no_power;
         let has_failed = self.at_risk && !is_blameless;
@@ -110,7 +129,11 @@ impl Record {
         let too_many = self.failed_at.len().saturating_sub(REMEMBERED);
         self.failed_at.drain(..too_many);
         self.machine = machine;
-        self.release = Some(release.into());
+        // What is known about the program stays when this start could not read it.
+        let (_, program) = version_and_program(release);
+        if is_another || program.is_some() || self.release.is_none() {
+            self.release = Some(release.into());
+        }
         self.at_risk = true;
         self.reads_nothing &= !is_blameless;
         let was_reading = mem::replace(&mut self.is_reading, true);
