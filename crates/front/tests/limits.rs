@@ -71,7 +71,9 @@ fn started(site: &Site) -> Running {
 /// code, and not what the kernel keeps for its sockets.
 fn own_memory(front: &Running) -> usize {
     let status = fs::read_to_string(format!("/proc/{}/status", front.id())).unwrap();
-    let line = status.lines().find_map(|line| line.strip_prefix("RssAnon:"));
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"));
     let kilobytes = line.unwrap().trim().strip_suffix("kB").unwrap();
     kilobytes.trim().parse().unwrap()
 }
@@ -179,19 +181,14 @@ fn clients_that_come_at_once_from_one_address_are_all_served() {
                 .collect();
             go.wait();
             let start = Instant::now();
-            let mut clients: Vec<Tried> = coming
-                .into_iter()
-                .map(|one| one.join().unwrap())
-                .collect();
+            let mut clients: Vec<Tried> =
+                coming.into_iter().map(|one| one.join().unwrap()).collect();
             until("all of them are passed on", || {
                 (kept.count() == all).then_some(())
             });
             let took = start.elapsed();
             // Each of them is heard and answered, and none was sent away.
-            let mut behind: Vec<Passed> = clients
-                .iter()
-                .map(|one| kept.take(one.local))
-                .collect();
+            let mut behind: Vec<Passed> = clients.iter().map(|one| kept.take(one.local)).collect();
             for (one, behind) in clients.iter_mut().zip(&mut behind) {
                 assert_eq!(behind.receive(ASKED.len()), ASKED);
                 behind.send(ANSWERED);
