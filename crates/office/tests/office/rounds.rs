@@ -238,9 +238,9 @@ fn both_want_something_at_once() {
 }
 
 /// In the moment in which one phone holds the call, the other one gives up the codec of its music.
-/// Nobody converts sound, so the music has to go on in the other codec. If the two offers meet on the
-/// way, the first phone hears of that only after the next try, two seconds later at the latest. Until
-/// then the other one hears nothing, which is better than something that it cannot read.
+/// Nobody converts sound, so the music has to go on in the other codec. If the two offers meet on
+/// the way, the first phone hears of that only after the next try, two seconds later at the latest.
+/// Until then the other one hears nothing, which is better than something that it cannot read.
 #[test]
 fn one_holds_and_the_other_gives_up_a_codec() {
     for who in [0, 1] {
