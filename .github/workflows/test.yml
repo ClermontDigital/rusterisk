@@ -70,6 +70,19 @@ jobs:
             echo "::error::crates/engine/crates.txt does not say what the engine is built from"
             exit 1
           fi
+      # The front is the first thing that a stranger reaches. So every crate that goes into it is
+      # listed by name, as it is built for Linux and when nothing else is built with it. Crates that
+      # only build another one are not counted. A new name is a decision here as well.
+      - name: What the front is built from
+        if: ${{ !cancelled() }}
+        run: |
+          cargo tree --locked --package front --edges normal \
+            --target x86_64-unknown-linux-musl --prefix none --format '{p}' |
+            awk '{ print $1 }' | LC_ALL=C sort -u > "$RUNNER_TEMP/crates"
+          if ! diff crates/front/crates.txt "$RUNNER_TEMP/crates"; then
+            echo "::error::crates/front/crates.txt does not say what the front is built from"
+            exit 1
+          fi
 
   lints:
     name: Engine lints
@@ -84,6 +97,10 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      # Built with the others, the front gets what they turn on in the crates that they share. It
+      # has to build without that.
+      - run: cargo clippy --locked --package front --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
       - if: ${{ !cancelled() }}
         run: |
           bad=0
