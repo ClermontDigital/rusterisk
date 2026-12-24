@@ -31,6 +31,9 @@ jobs:
       matrix:
         part: [sip, sound]
         target: [messages, whole]
+        include:
+          - part: link
+            target: messages
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-12-20
       SYSTEM: x86_64-unknown-linux-gnu
@@ -66,15 +69,19 @@ jobs:
       - name: Try it
         run: |
           code=0
-          mkdir "$RUNNER_TEMP/found"
+          mkdir -p "$RUNNER_TEMP/found" "$FOLDER/corpus/$TARGET"
+          inputs=("$FOLDER/corpus/$TARGET")
+          if [ -d "$FOLDER/seeds/$TARGET" ]; then inputs+=("$FOLDER/seeds/$TARGET"); fi
+          words=()
+          if [ -f "$FOLDER/$TARGET.dict" ]; then words=("-dict=$FOLDER/$TARGET.dict"); fi
           # Without -len_control=0, most inputs are so short that nothing happens after the first
           # call. No input may take 5 seconds, or one packet could hold up all calls.
-          cargo fuzz run --fuzz-dir "$FOLDER" --target "$SYSTEM" --sanitizer none "$TARGET" -- \
+          cargo fuzz run --fuzz-dir "$FOLDER" --target "$SYSTEM" --sanitizer none "$TARGET" \
+            "${inputs[@]}" -- "${words[@]}" \
             -max_total_time="$TIME" -len_control=0 -max_len=9000 -timeout=5 -rss_limit_mb=1024 \
             -print_final_stats=1 -jobs="$(nproc)" -workers="$(nproc)" > "$RUNNER_TEMP/found/run.log" 2>&1 || code=$?
           grep -ahE '^stat::(number_of_executed_units|new_units_added|peak_rss_mb)' fuzz-*.log || true
-          find "$FOLDER/corpus/$TARGET" -type f | wc -l | sed 's/$/ inputs are kept for the next run/'
-          mv fuzz-*.log "$RUNNER_TEMP/found/"
+          mv fuzz-*.log "$RUNNER_TEMP/found/" || true
           if [ -d "$FOLDER/artifacts/$TARGET" ]; then
             cp -R "$FOLDER/artifacts/$TARGET" "$RUNNER_TEMP/found/inputs"
           fi
@@ -90,6 +97,12 @@ jobs:
             fi
             exit 1
           fi
+          # Leaves out what others reach as well. Otherwise the next run would need more and more of
+          # its time to read all of them again.
+          cargo fuzz cmin --fuzz-dir "$FOLDER" --target "$SYSTEM" --sanitizer none "$TARGET" -- \
+            -max_len=9000 -timeout=5 -rss_limit_mb=1024 > /dev/null 2>&1 ||
+            echo "::warning::The inputs could not be sorted, so all of them stay."
+          find "$FOLDER/corpus/$TARGET" -type f | wc -l | sed 's/$/ inputs are kept for the next run/'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
