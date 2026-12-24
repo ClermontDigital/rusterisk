@@ -394,7 +394,13 @@ impl World {
             Lane::Ordinary => LEGS,
         };
         let is_new = !self.legs.contains_key(&id);
-        let has_room = self.legs.keys().filter(|leg| leg.lane == id.lane).count() < most;
+        let count = |lane| self.legs.keys().filter(|leg| leg.lane == lane).count();
+        // With as few ports as most inputs have, none are kept.
+        let kept = match self.ports.len() > EMERGENCY_LEGS && id.lane == Lane::Ordinary {
+            true => EMERGENCY_LEGS - count(Lane::Emergency),
+            false => 0,
+        };
+        let has_room = count(id.lane) < most && self.free.len() > kept;
         let port = match is_new && has_room {
             true => self.free.pop_front(),
             false => None,
