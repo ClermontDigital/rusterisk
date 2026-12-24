@@ -102,7 +102,7 @@ pub struct Trunk {
     pub sign_in: Option<TrunkSignIn>,
     /// What stands after the `@` in our addresses, if that is not `server`.
     pub domain: Option<Box<str>>,
-    /// What stands in front of it, if that is not the number that we show.
+    /// What stands in front of it, if that is not the name in `sign_in`.
     pub from_user: Option<Box<str>>,
     /// Where the provider looks for the number that we show.
     pub shown_in: ShownIn,
