@@ -179,7 +179,7 @@ test("too many mails are not called wrong tries, nor a busy server too many mail
   why = "too_many_requests";
   const other = open(`/voicemail#key=${KEY}`, server(answers));
   await other.click("Send a new link");
-  await other.sees("Too many requests came from your network");
+  await other.sees("This was not done, because too many requests came from your network");
 });
 
 test("a link that ends while the page is open says so when someone presses play", async () => {

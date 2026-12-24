@@ -219,6 +219,8 @@ export const UNREACHABLE = "unreachable";
 export const UNEXPECTED = "unexpected";
 /** Too many requests at once. The server has not begun with one that it refuses for this. */
 export const BUSY = "too_many_requests";
+/** The same for a change, after the last time that it was asked for. */
+export const NOT_BEGUN = "not_begun";
 
 /** How long a request waits in all for a busy server. With more, the status would count as late. */
 const PATIENCE = 2_000;
@@ -342,7 +344,10 @@ async function send<T>(
   } catch (error) {
     if (!(error instanceof ApiError) || error.code !== BUSY) throw error;
     wait = Math.max(1, error.retryAfter ?? 1) * 1000;
-    if (wait > patience) throw error;
+    if (wait > patience) {
+      if (method === "GET") throw error;
+      throw new ApiError(NOT_BEGUN, error.message, error.status, error.retryAfter);
+    }
   }
   await new Promise((resolve) => setTimeout(resolve, wait));
   return send<T>(method, path, options, patience - wait);
