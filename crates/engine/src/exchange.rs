@@ -10,7 +10,8 @@ use std::{
 };
 
 use calls::{Exchange, Input, Output};
-use tracing::{error, info};
+use link::Store;
+use tracing::{error, info, warn};
 use types::{Cause, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
 
 use crate::{
@@ -224,7 +225,11 @@ impl<R: Rules> ExchangeThread<R> {
                 Some(Input::Sound(SoundEvent::Failed { leg }))
             }
             Output::Journal(store, entry) => {
-                info!(?store, ?entry, "for the journal");
+                match store {
+                    // The log has room for this also when nobody reads it.
+                    Store::Emergency => warn!(?entry, "somebody calls for help"),
+                    Store::Calls | Store::Lines => info!(?store, ?entry, "for the journal"),
+                }
                 self.journal.add(store, entry, self.clock.now().wall);
                 None
             }
