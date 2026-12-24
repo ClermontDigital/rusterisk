@@ -9,7 +9,9 @@ mod rounds;
 
 use std::{net::SocketAddr, time::Duration};
 
-use types::{Cause, DeviceId, Gone, LegId, Random, Refusal, Rejection, Sdp, SignalEvent, limits};
+use types::{
+    Caller, Cause, DeviceId, Gone, LegId, Random, Refusal, Rejection, Sdp, SignalEvent, limits,
+};
 
 use crate::{
     Out, Path,
@@ -51,7 +53,8 @@ enum Cancel {
 #[derive(Debug)]
 pub struct Leg {
     pub id: LegId,
-    pub device: DeviceId,
+    /// Who is at the other end.
+    pub peer: Caller,
     /// Where our requests go.
     pub path: Path,
     /// Ours, and no other leg has it.
@@ -79,7 +82,7 @@ pub struct Leg {
 pub struct NewCall<'a> {
     pub id: LegId,
     pub tag: Box<str>,
-    pub device: DeviceId,
+    pub peer: Caller,
     pub path: Path,
     pub call_id: Box<str>,
     pub target: Box<str>,
@@ -96,7 +99,7 @@ impl Leg {
     pub fn received(
         id: LegId,
         tag: Box<str>,
-        device: DeviceId,
+        peer: Caller,
         path: Path,
         request: &Request,
         contact: &str,
@@ -112,7 +115,7 @@ impl Leg {
             cseq: 0,
         };
         let invite = Invite::Received(InviteReceived::new(request));
-        let mut leg = Self::new(id, tag, device, path, dialog, invite);
+        let mut leg = Self::new(id, tag, peer, path, dialog, invite);
         leg.key = Some(Key::new(request, path));
         leg.rounds.they_begin(request);
         leg
@@ -134,28 +137,30 @@ impl Leg {
         let mut draft = dialog
             .draft(&Method::Invite, &branch, FIRST, cx.office)
             .header("Contact", contact(cx.office))
-            .header("Allow", ALLOW)
-            .header("Expires", RINGS_AT_MOST.as_secs());
+            .header("Allow", ALLOW);
+        if let Caller::Device(_) = call.peer {
+            draft = draft.header("Expires", RINGS_AT_MOST.as_secs());
+        }
         if let Some(call) = call.call {
             draft = draft.header("X-PBX-Call-ID", call);
         }
         let request = draft.finish(Some(call.sdp));
         let invite = InviteSent::new(cx.now, branch, FIRST, call.path, request, cx.out);
         let invite = Invite::Sent(invite);
-        Self::new(call.id, call.tag, call.device, call.path, dialog, invite)
+        Self::new(call.id, call.tag, call.peer, call.path, dialog, invite)
     }
 
     fn new(
         id: LegId,
         tag: Box<str>,
-        device: DeviceId,
+        peer: Caller,
         path: Path,
         dialog: Dialog,
         invite: Invite,
     ) -> Self {
         Self {
             id,
-            device,
+            peer,
             path,
             tag,
             key: None,
@@ -169,6 +174,14 @@ impl Leg {
             requests: Vec::new(),
             branches: 0,
             keep_until: Duration::ZERO,
+        }
+    }
+
+    /// Which of our phones it is, if it is one that has signed in.
+    pub fn device(&self) -> Option<&DeviceId> {
+        match &self.peer {
+            Caller::Device(device) => Some(device),
+            Caller::Stranger | Caller::Trunk(_) => None,
         }
     }
 
