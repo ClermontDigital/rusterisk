@@ -281,7 +281,10 @@ impl Sip {
                 let known = &mut self.known[usize::from(which == Lane::Ordinary)];
                 for leg in known.pop_front().unwrap() {
                     let is_here = self.legs.contains_key(&leg);
-                    assert!(!is_here || legs.contains(&leg), "{leg:?} is not on the list");
+                    assert!(
+                        !is_here || legs.contains(&leg),
+                        "{leg:?} is not on the list"
+                    );
                 }
             }
             SignalOrder::Answer { leg, sdp } => {

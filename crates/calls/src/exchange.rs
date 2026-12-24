@@ -259,6 +259,11 @@ impl Exchange {
                 });
             }
             SignalEvent::Rejected { leg, id, why } => {
+                if let Some(known) = self.legs.get_mut(&leg)
+                    && known.asks == Some(id)
+                {
+                    known.asks = None;
+                }
                 self.leg(now, leg, out, |call, office| {
                     call.rejected(leg, id, why, office)
                 });

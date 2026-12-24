@@ -470,9 +470,11 @@ fn a_phone_calls_and_wants_our_offer() {
         end(B, Cause::NoCodec),
         close(B),
     ];
+    // Its last message has come, and had no answer in it.
     let mut bench = late("102");
     bench.answer(B);
     bench.ours(A, T0);
+    assert_eq!(bench.signal(SignalEvent::Confirmed { leg: A }), []);
     let out = orders(bench.rejects(A, T0, REFUSED));
     assert_eq!(out[0], withdraw(A, T0));
     assert_eq!(out[1..], over);
@@ -631,21 +633,77 @@ fn what_belongs_to_no_round_changes_nothing() {
     assert_eq!(bench.accepts(B, u(1), "fine"), []);
 }
 
+const fn urgent(leg: LegId) -> LegId {
+    let LegId { maker, n, .. } = leg;
+    let lane = Lane::Emergency;
+    LegId { maker, lane, n }
+}
+
+/// 101 talks with 102 in the lane for emergency calls, as it will be with a call to 000.
+fn emergency() -> Bench {
+    let (a, b) = (urgent(A), urgent(B));
+    let mut bench = Bench::new();
+    bench.call_from(a, Caller::Device(device("101", 1)), "102");
+    bench.ours(b, U0);
+    bench.answer(b);
+    bench.ours(a, T0);
+    bench
+}
+
+/// When a step breaks in signalling, a call for help that is connected stays, and all we hear is a
+/// no.
+#[test]
+fn a_no_does_not_end_a_call_for_help_that_is_connected() {
+    let (a, b) = (urgent(A), urgent(B));
+    let whys = [
+        REFUSED,
+        Rejection::NoReply,
+        Rejection::TooOften,
+        crossed(10),
+    ];
+    for why in whys {
+        let is_up = |bench: &Bench, out: Vec<Output>| {
+            let is_end = |out: &Output| matches!(out, Output::Signal(SignalOrder::End { .. }));
+            !out.iter().any(is_end) && bench.exchange.legs.len() == 2
+        };
+        // To what began the call.
+        let mut bench = emergency();
+        for (leg, id) in [(a, T0), (b, U0)] {
+            assert_eq!(bench.rejects(leg, id, why), []);
+        }
+        assert!(bench.is_settled());
+
+        // To what the phone wants, and what we tell the other one, before that has an answer and
+        // after it, and more than once.
+        for n in 1..4 {
+            bench.offers(a, t(n), Some("hold"));
+            let out = bench.rejects(a, t(n), why);
+            assert!(is_up(&bench, out), "{why:?}");
+        }
+        for n in 4..7 {
+            bench.offers(a, t(n), Some("go on"));
+            for ours in 0..10 {
+                bench.ours(b, u(ours));
+                let out = bench.rejects(b, u(ours), why);
+                assert!(is_up(&bench, out), "{why:?}");
+                bench.now += Duration::from_millis(10);
+                bench.handle(Input::Due);
+            }
+            bench.ours(a, t(n));
+            for _ in 0..2 {
+                let out = bench.rejects(a, t(n), why);
+                assert!(is_up(&bench, out), "{why:?}");
+            }
+        }
+        assert_eq!(orders(bench.gone(a, Gone::HungUp)).len(), 3);
+        assert!(bench.is_empty());
+    }
+}
+
 #[test]
 fn an_emergency_call_that_breaks_during_a_round() {
-    let urgent = |leg| LegId {
-        lane: Lane::Emergency,
-        ..leg
-    };
     let (a, b) = (urgent(A), urgent(B));
-    let talking = || {
-        let mut bench = Bench::new();
-        bench.call_from(a, Caller::Device(device("101", 1)), "102");
-        bench.ours(b, U0);
-        bench.answer(b);
-        bench.ours(a, T0);
-        bench
-    };
+    let talking = emergency;
     // The offer itself breaks it. The phone gets an answer, and keeps what it had.
     for place in 0..4 {
         let mut bench = talking();
@@ -655,6 +713,12 @@ fn an_emergency_call_that_breaks_during_a_round() {
         assert_eq!(bench.exchange.legs.len(), 2);
         assert_eq!(bench.offers(b, t(0), None), [reject(b, t(0), REFUSED)]);
     }
+    // The phone takes its offer back, and that breaks it. Then nobody waits for an answer.
+    let mut bench = talking();
+    bench.offers(a, t(1), None);
+    bench.exchange.fuse = Some(0);
+    let out = bench.rejects(a, t(1), Rejection::NoReply);
+    assert_eq!(out, [withdraw(a, t(1))]);
     // Something later does. Sound has both rounds open.
     let mut bench = talking();
     bench.offers(a, t(1), Some("hold"));

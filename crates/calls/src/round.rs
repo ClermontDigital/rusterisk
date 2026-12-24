@@ -227,7 +227,12 @@ impl Party {
                 }
                 _ => self.failed(&round),
             }
-        } else if id.by == Side::Them && self.words == Some(id) && self.round.is_none() {
+        } else if id.by == Side::Them
+            && self.words == Some(id)
+            && self.round.is_none()
+            // What was agreed first has nothing before it, and a no cannot take that away.
+            && self.before.is_some()
+        {
             // It did that while our answer was on its way.
             office.sound(SoundOrder::Withdraw { leg, id });
             self.unsay();
