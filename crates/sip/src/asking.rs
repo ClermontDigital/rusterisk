@@ -1,8 +1,8 @@
 //! Asks a phone again and again whether it is there, because one that has lost its power or its
 //! network cannot say so. Any reply will do, whatever its code.
 //!
-//! Some phones never reply to such a question, and would ring all the same. So only a phone that
-//! has replied before can be taken as gone.
+//! Some phones never reply to such a question, or stop doing so, and would ring all the same. So
+//! only a phone that has replied to the question before can be taken as gone.
 
 use std::{mem, net::SocketAddr, time::Duration};
 
@@ -20,17 +20,17 @@ use crate::{
 
 /// Less than `GIVE_UP`, so a question is repeated until the next one takes its place.
 const EVERY: Duration = Duration::from_secs(30);
-/// How long a phone is left alone that has never replied.
+/// How long a phone is left alone that does not reply, although it is there.
 const SELDOM: Duration = Duration::from_secs(5 * 60);
 /// How often the log says of the same phone that it is gone.
 const SAY_EVERY: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Habit {
-    /// It has not replied to any question yet, and may never do it.
+    /// It has not replied to any question yet, or not since it was silent, and may never do it.
     Unknown,
     Replies,
-    /// It has replied before, but not to the last question, and has not been heard since.
+    /// It replied before, but not to the last question, and has not been heard since.
     Silent,
 }
 
@@ -40,7 +40,7 @@ pub enum News {
     Nothing,
     /// The phone replied before, and does not any more.
     Gone,
-    /// The phone has never replied.
+    /// The phone is not known to reply at all.
     Mute,
 }
 
@@ -94,9 +94,17 @@ impl Asking {
     }
 
     /// The phone has said something else, so it is there. That does not show whether it replies to
-    /// questions. Gives whether it was silent before.
+    /// questions. If it was silent before, then it may be one that works and does not reply any
+    /// more, and silence says nothing about it until it replies again. Gives whether it was.
     pub fn heard(&mut self) -> bool {
-        self.habit != Habit::Unknown && self.replied()
+        let was_silent = self.is_silent();
+        if self.habit != Habit::Unknown {
+            self.open = None;
+        }
+        if was_silent {
+            self.habit = Habit::Unknown;
+        }
+        was_silent
     }
 
     pub fn next_due(&self) -> Duration {
@@ -201,7 +209,7 @@ impl Said {
             let address = path.remote().map(display);
             info!(
                 %device,
-                address, "a phone has never replied to OPTIONS, so it is rung while it is signed in"
+                address, "a phone does not reply to OPTIONS, so it is rung while it is signed in"
             );
         }
     }
