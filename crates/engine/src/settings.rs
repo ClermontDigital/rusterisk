@@ -257,6 +257,12 @@ impl Settings {
         (!names.is_empty()).then(|| format!("{text} {names}").into())
     }
 
+    /// No desk phone can be in one of the local networks. While the engine opens only IPv4 ports,
+    /// none calls from an IPv6 one.
+    pub fn is_shut(&self) -> bool {
+        !self.local.iter().any(|net| net.address.is_ipv4())
+    }
+
     /// The same for the local networks, once the office address is known. `route` is the address of
     /// the default route, if there is one.
     pub fn warning_at(&self, office: IpAddr, route: Option<Ipv4Addr>) -> Option<&'static str> {
@@ -311,7 +317,7 @@ fn is_public(local: &Net) -> bool {
     let mut inside = PRIVATE.iter().chain(&OTHERS_INSIDE);
     let is_inside = inside
         .any(|(address, bits)| *bits <= local.bits && net(*address, *bits).contains(local.address));
-    local.address.to_canonical().is_ipv4() && !is_inside
+    local.address.is_ipv4() && !is_inside
 }
 
 fn local_nets(value: &str) -> Result<Vec<Net>, StartError> {
@@ -322,6 +328,11 @@ fn local_nets(value: &str) -> Result<Vec<Net>, StartError> {
         if net.bits < least {
             let reason = format!("has to be networks of /{least} or smaller");
             return Err(wrong(LOCAL_NETS, reason));
+        }
+        // No phone would be in it, because its length is not the one of an IPv4 network.
+        if net.address.is_ipv6() && net.address.to_canonical().is_ipv4() {
+            let what = "has to have IPv4 networks in their usual form, such as 192.168.1.0/24";
+            return Err(wrong(LOCAL_NETS, format_args!("{what}, not {net}")));
         }
         Ok(net)
     });
@@ -532,6 +543,21 @@ mod tests {
     }
 
     #[test]
+    fn a_desk_phone_needs_an_ipv4_network() {
+        for (place, nets, expected) in [
+            ("office", "", false),
+            ("cloud", "", true),
+            ("office", "fd00::/8", true),
+            ("cloud", "fd00::/8, 2001:db8::/32", true),
+            ("office", "fd00::/8, 192.168.1.0/24", false),
+            ("cloud", "10.9.0.0/16", false),
+        ] {
+            let settings = settings(&[(PLACE, place), (LOCAL_NETS, nets)]).unwrap();
+            assert_eq!(settings.is_shut(), expected, "{place}: {nets}");
+        }
+    }
+
+    #[test]
     fn a_list_with_this_machine_in_it_is_told_only_in_a_data_centre() {
         let office = IpAddr::from([10, 1, 2, 3]);
         let route = Some(Ipv4Addr::new(10, 2, 0, 1));
@@ -560,7 +586,7 @@ mod tests {
                       100.64.0.0/10, 100.127.1.1, 127.0.0.0/8, 169.254.0.0/16";
         let outside = "203.0.113.0/24, 198.51.100.7, 172.0.0.0/8, 172.16.0.0/11, 172.32.0.0/16, \
                        192.0.0.0/8, 192.168.0.0/15, 100.64.0.0/9, 100.128.0.0/16, 126.0.0.0/8, \
-                       169.254.0.0/15, ::ffff:203.0.113.0/24";
+                       169.254.0.0/15";
         let no_ports = "2001:db8::/32, fd00::/8";
         for place in ["office", "cloud"] {
             let warning = |nets: &str| {
@@ -636,6 +662,8 @@ mod tests {
             (LOCAL_NETS, "192.168.1.0/24,"),
             (LOCAL_NETS, "0.0.0.0/0"),
             (LOCAL_NETS, "192.168.1.0/24, 128.0.0.0/7"),
+            (LOCAL_NETS, "::ffff:10.9.0.0/112"),
+            (LOCAL_NETS, "10.1.0.0/16, ::ffff:203.0.113.7"),
             (EMERGENCY_WITHOUT_SIGN_IN, "true"),
             (LOG, "loud"),
             (LOG, "sip"),
