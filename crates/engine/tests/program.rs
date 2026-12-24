@@ -101,7 +101,7 @@ fn without_a_file_it_waits_for_the_server() {
 fn it_starts_with_the_site_that_it_has_kept() {
     let site = Site::new(SITE);
     let largest = serde_json::to_vec(&link::sample::largest()).unwrap();
-    site.has_kept("sites/1/current.json", &largest);
+    site.has_kept_whole(&largest);
     let mut command = site.command();
     let start = Instant::now();
     let running = Running::start_with(command.env_remove("RUSTERISK_SITE_FILE"));
@@ -110,7 +110,9 @@ fn it_starts_with_the_site_that_it_has_kept() {
     println!("{} bytes, ready in {time:?}, {memory:?}", largest.len());
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
-    assert!(!said.contains("no site yet"), "{said}");
+    let revision = link::sample::largest().revision;
+    let expected = format!("beginning with this site revision={revision} ");
+    assert!(said.contains(&expected), "{said}");
     // Only on Linux. The limits for calls leave this much for the site and the program.
     let kilobytes = |line: &String| {
         let number = line.strip_prefix("RssAnon: ")?.strip_suffix(" kB")?;
@@ -259,19 +261,28 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
     assert_ne!(older, SITE);
     let small: link::Site = serde_json::from_str(SITE).unwrap();
     let small = serde_json::to_string(&small.for_emergency()).unwrap();
-    site.has_kept("sites/1/current.json", SITE.as_bytes());
+    site.has_kept_whole(SITE.as_bytes());
     site.has_kept("sites/1/previous.json", older.as_bytes());
     site.has_kept("emergency.json", small.as_bytes());
     let phones = r#"{"written_at":"2026-01-01T00:00:00Z","phones":[]}"#;
     site.has_kept("registrations.json", phones.as_bytes());
     let mut command = site.command();
     let command = command.env_remove("RUSTERISK_SITE_FILE");
-    for revision in [7, 7, 7, 7, 6, 0] {
+    // What is left of a site has no revision of its own.
+    let (whole, cut) = ("revision=7 extensions=2", "revision=0 extensions=2");
+    let small = "revision=0 extensions=1";
+    for (n, expected) in [whole, whole, whole, whole, cut, small, small]
+        .into_iter()
+        .enumerate()
+    {
         let running = Running::start_with(command);
         running.signal(Signal::KILL);
         let (_, said) = running.end();
-        let expected = format!("beginning with this site revision={revision} ");
-        assert!(said.contains(&expected), "not {revision}: {said}");
+        let expected = format!("beginning with this site {expected}");
+        assert!(said.contains(&expected), "{n}: {said}");
+        // The small one gets another try without it.
+        let has_no_list = said.contains("nobody knows which phones are still there");
+        assert_eq!(has_no_list, n == 6, "{n}: {said}");
     }
     // Then there is nothing left, and it still starts.
     let (is_well, said) = Running::start_with(command).stop(Signal::TERM);
@@ -281,6 +292,7 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
         "sites/1/current.aside.json",
         "sites/1/previous.aside.json",
         "emergency.aside.json",
+        "devices.aside.json",
         "registrations.aside.json",
     ] {
         assert!(site.data().join(file).exists(), "{file}");
