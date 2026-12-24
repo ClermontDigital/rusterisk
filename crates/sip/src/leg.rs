@@ -104,6 +104,9 @@ pub struct Leg {
     pub asked_at: Duration,
     /// The phone has replied to such a question of this call.
     has_replied: bool,
+    /// Since the call began, the phone has left a question without a reply for several seconds, in
+    /// the call or outside of it.
+    was_away: bool,
     /// Since the call began, the phone has begun to count its registrations from the start.
     has_begun_anew: bool,
     branches: u32,
@@ -225,6 +228,7 @@ impl Leg {
             must_ask: false,
             asked_at: Duration::ZERO,
             has_replied: false,
+            was_away: false,
             has_begun_anew: false,
             branches: 0,
             keep_until: Duration::ZERO,
@@ -552,6 +556,11 @@ impl Leg {
         }
     }
 
+    /// The phone there has not replied to the usual question for a while.
+    pub fn phone_is_late(&mut self, path: Path) {
+        self.was_away |= self.path.sender() == path.sender();
+    }
+
     pub fn came_again(&mut self, path: Path, cx: &mut Context<'_>) {
         self.path = path;
         if let Invite::Received(invite) = &self.invite {
@@ -708,11 +717,14 @@ impl Leg {
     /// Whether the phone does not know this call any more, by its reply to our question.
     ///
     /// 481 alone does not say so. Some phones reply that to every `OPTIONS` during a call, and one
-    /// that is on hold must not end because of that. The price is on purpose: a phone that was
-    /// switched off for a moment, and that names its registrations as before, keeps its dead call
-    /// until the longest time for a call is over.
+    /// that is on hold must not end because of that. Nor does it say more if the phone has a new
+    /// name for its registrations, because it may take one each time. So it also has to have been
+    /// away, as it is while it starts.
+    ///
+    /// The price is on purpose: a phone that was switched off for a moment, and that names its
+    /// registrations as before, keeps its dead call until the longest time for a call is over.
     fn is_forgotten(&self, code: u16) -> bool {
-        code == 481 && self.has_begun_anew
+        code == 481 && self.has_begun_anew && self.was_away
     }
 
     /// What it means that the phone has not replied to our question.
@@ -874,12 +886,15 @@ impl Leg {
             }
         }
         let path = self.path;
-        let mut is_silent = false;
+        let (mut is_late, mut is_silent) = (false, false);
         self.requests.retain_mut(|sent| {
             let is_over = sent.step(cx.now, path, cx.out) == Step::GiveUp;
-            is_silent |= is_over && sent.method == Method::Options;
+            let is_question = sent.method == Method::Options;
+            is_late |= is_question && sent.is_late();
+            is_silent |= is_question && is_over;
             !is_over
         });
+        self.was_away |= is_late;
         if is_silent {
             let phone = self.without_reply(outside);
             self.asked(phone, cx);

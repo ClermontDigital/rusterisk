@@ -322,10 +322,16 @@ impl Registrar {
         self.keep_only(|_, contact| contact.ends() > now)
     }
 
-    /// Asks those whose turn it is.
-    pub fn ask(&mut self, now: Duration, office: SocketAddr, out: &mut Out) {
+    /// Asks those whose turn it is. Gives those that should have replied by now, and where.
+    pub fn ask(
+        &mut self,
+        now: Duration,
+        office: SocketAddr,
+        out: &mut Out,
+    ) -> Vec<(DeviceId, Path)> {
+        let mut late = Vec::new();
         if self.next.is_none_or(|next| next > now) {
-            return;
+            return late;
         }
         for (device, contact) in &mut self.contacts {
             let (uri, path) = (&contact.uri, contact.path);
@@ -335,6 +341,10 @@ impl Registrar {
             };
             let news = asking.due(now, uri, path, office, out);
             if news == News::Nothing {
+                continue;
+            }
+            late.push((device.clone(), path));
+            if news == News::Late {
                 continue;
             }
             let said = self.said.entry(device.clone()).or_default();
@@ -349,6 +359,7 @@ impl Registrar {
             out.events.push(SignalEvent::Contact { contact, state });
         }
         self.look_ahead();
+        late
     }
 
     /// Asks this phone now, if it is signed in at the address of this path.

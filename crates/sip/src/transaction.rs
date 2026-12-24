@@ -418,6 +418,11 @@ impl RequestSent {
         Self { repeat, ..self }
     }
 
+    /// So many copies have had no reply that it is not about one that got lost.
+    pub fn is_late(&self) -> bool {
+        self.repeat.waited >= LONGEST_GAP
+    }
+
     /// Out of its turn.
     pub fn again(&self, path: Path, out: &mut Out) {
         out.packets.push((path, self.request.to_vec()));

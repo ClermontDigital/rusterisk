@@ -41,6 +41,8 @@ enum Habit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum News {
     Nothing,
+    /// The phone has not replied yet, although it has been asked several times.
+    Late,
     /// The phone replied before, and does not any more.
     Gone,
     /// The phone is not known to reply at all.
@@ -169,10 +171,14 @@ impl Asking {
         out: &mut Out,
     ) -> News {
         if now < self.next {
-            if let Some(open) = &mut self.open {
+            let is_late = self.open.as_mut().is_some_and(|open| {
                 open.step(now, path, out);
-            }
-            return News::Nothing;
+                open.is_late()
+            });
+            return match is_late {
+                true => News::Late,
+                false => News::Nothing,
+            };
         }
         let news = match (self.open.take(), self.habit) {
             (Some(_), Habit::Unknown) => {
