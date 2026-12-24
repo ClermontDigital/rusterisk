@@ -15,7 +15,6 @@ use super::{Files, parent};
 #[derive(Clone, Default)]
 pub struct MadeUp(Arc<Mutex<State>>);
 
-#[derive(Default)]
 struct State {
     /// As the program sees it.
     names: Names,
@@ -28,6 +27,23 @@ struct State {
     steps: usize,
     fails: Range<usize>,
     panics: bool,
+    /// For all files together.
+    room: usize,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            names: Names::new(),
+            kept: Names::new(),
+            changes: Vec::new(),
+            contents: Vec::new(),
+            steps: 0,
+            fails: 0..0,
+            panics: false,
+            room: usize::MAX,
+        }
+    }
 }
 
 type Names = BTreeMap<String, Node>;
@@ -103,6 +119,14 @@ impl State {
         self.changes.push(change);
     }
 
+    fn used(&self) -> usize {
+        let used = self.names.values().map(|node| match node {
+            Node::File(n) => self.contents[*n].bytes.len(),
+            Node::Folder => 0,
+        });
+        used.sum()
+    }
+
     fn has_folder(&self, path: &str) -> bool {
         path.is_empty() || matches!(self.names.get(path), Some(Node::Folder))
     }
@@ -152,6 +176,16 @@ impl MadeUp {
         let mut state = self.state();
         let now = state.steps;
         state.fails = now + steps.start..now.saturating_add(steps.end);
+    }
+
+    /// How many bytes all files have.
+    pub fn used(&self) -> usize {
+        self.state().used()
+    }
+
+    /// They get no more than this.
+    pub fn limit(&self, bytes: usize) {
+        self.state().room = bytes;
     }
 
     /// Changes a file behind the back of the engine.
@@ -237,12 +271,15 @@ impl Files for MadeUp {
 
     fn append(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
         let mut state = self.state();
-        let step = state.step();
-        // As when there is no more space.
+        let room = state.room.saturating_sub(state.used());
+        let step = state.step().and_then(|()| match bytes.len() > room {
+            true => Err(io::ErrorKind::StorageFull.into()),
+            false => Ok(()),
+        });
         let written = if step.is_ok() {
             bytes
         } else {
-            &bytes[..bytes.len() / 2]
+            &bytes[..room.min(bytes.len() / 2)]
         };
         state.content(path)?.bytes.extend(written);
         step

@@ -510,11 +510,12 @@ impl Desk {
         let seen = self.look().await?;
         let site = self.site();
         let offices = site.as_deref().map(offices);
-        let on_disk = self.disk.report().saved;
-        let is_on_disk = |site| on_disk.as_ref().is_some_and(|it| Arc::ptr_eq(it, site));
+        let disk = self.disk.report();
+        let is_on_disk = |site| disk.saved.as_ref().is_some_and(|it| Arc::ptr_eq(it, site));
         let saved = site.as_ref().is_some_and(is_on_disk);
         let no_site = site.is_none().then_some(NO_SITE);
-        let warnings = no_site.into_iter().chain(self.memory.level().warning());
+        let is_full = disk.is_full.then_some(DISK_IS_FULL);
+        let warnings = [no_site, self.memory.level().warning(), is_full];
         Some(Event::Status(Box::new(EngineStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             revision: site.map_or(0, |site| site.revision),
@@ -529,7 +530,7 @@ impl Desk {
             minutes: 0,
             overseas_minutes: 0,
             dropped: seen.dropped,
-            warnings: warnings.map(Into::into).collect(),
+            warnings: warnings.into_iter().flatten().map(Into::into).collect(),
         })))
     }
 }
@@ -555,6 +556,8 @@ fn used_mb() -> u32 {
 /// For the log and for the server.
 pub const NO_SITE: &str =
     "The engine has no site yet, so there are no phones. It waits for the server.";
+
+const DISK_IS_FULL: &str = "The disk is full, and the engine has no reserve left on it.";
 
 const NO_BROWSERS: &str = "This engine cannot take calls from browsers yet.";
 

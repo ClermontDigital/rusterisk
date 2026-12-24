@@ -543,6 +543,36 @@ fn a_new_site_that_the_engine_fails_with_at_once_is_set_aside() {
     assert_eq!(start_on("this", &files).0.failed_with(), None);
 }
 
+/// The server knows only numbers. After a restore it can give the same one to another site, and it
+/// would never send that one if it was said to be set aside.
+#[test]
+fn another_site_with_the_same_number_is_not_the_one_that_was_set_aside() {
+    let files = two_sites();
+    let (mut kept, _) = start_on("this", &files);
+    let (failed, mut other) = (numbered(3), site());
+    other.revision = 3;
+    let other = Arc::new(other);
+    assert_ne!(failed, other);
+    kept.announce(failed);
+    let (mut kept, _) = start_on("this", &files);
+    assert_eq!(kept.failed_with(), Some(3));
+
+    kept.announce(Arc::clone(&other));
+    // The one before is still in use.
+    assert_eq!(kept.failed_with(), Some(3));
+    kept.uses(at(5), Arc::clone(&other));
+    assert_eq!(kept.failed_with(), None);
+    let (kept, site) = start(&copy(&files));
+    assert_eq!((site, kept.failed_with()), (Some(other), None));
+
+    // If the engine fails with that one as well, it is set aside like any other.
+    for _ in 0..3 {
+        assert_eq!(start_on("this", &files).0.failed_with(), None);
+    }
+    let (kept, site) = start_on("this", &files);
+    assert_eq!((told(site), kept.failed_with()), (whole(2), Some(3)));
+}
+
 /// The note must not stay, or a good site is set aside after a fault of next week.
 #[test]
 fn a_disk_that_is_full_sets_no_site_aside() {

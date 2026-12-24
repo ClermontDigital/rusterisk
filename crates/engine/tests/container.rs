@@ -39,6 +39,18 @@ socket.on("close", () => {
 });
 "#;
 
+/// Fills the disk of the engine once that has its reserve, and stays.
+const FILL: &str = r#"
+const fs = require("fs");
+const wait = setInterval(() => {
+  if (!fs.existsSync("/data/reserve")) return;
+  clearInterval(wait);
+  const file = fs.openSync("/data/other", "w");
+  try { for (;;) fs.writeSync(file, Buffer.alloc(4096)); } catch (error) { console.log(error.code); }
+  setInterval(() => {}, 1000);
+}, 50);
+"#;
+
 fn docker(args: &[&str]) -> (bool, String) {
     let output = Command::new("docker").args(args).output().unwrap();
     let said = [output.stdout, output.stderr].concat();
@@ -126,9 +138,15 @@ struct Alone(String);
 impl Alone {
     /// `also` is what is different about it.
     fn start(container: &Container, also: &[&str]) -> Self {
-        let alone = Self(format!("{}-alone", container.project));
-        let how = ["run", "--detach", "--network", "none", "--name", &alone.0];
-        well(&[&how[..], also, &["rusterisk-engine"]].concat());
+        let how = [also, &["rusterisk-engine"]].concat();
+        Self::run(format!("{}-alone", container.project), &how)
+    }
+
+    /// `how` ends with the image and what to do in it.
+    fn run(name: String, how: &[&str]) -> Self {
+        let alone = Self(name);
+        let start = ["run", "--detach", "--network", "none", "--name", &alone.0];
+        well(&[&start[..], how].concat());
         alone
     }
 
@@ -164,6 +182,51 @@ impl Drop for Alone {
     fn drop(&mut self) {
         docker(&["rm", "--force", &self.0]);
     }
+}
+
+/// A small disk, which is there as long as a container uses it.
+struct SmallDisk(String);
+
+impl SmallDisk {
+    fn new(container: &Container) -> Self {
+        let disk = Self(format!("{}-small", container.project));
+        let how = format!("o=size=12m,mode=700,uid={ENGINE_USER},gid={ENGINE_USER}");
+        let kind = ["--opt", "type=tmpfs", "--opt", "device=tmpfs", "--opt", &how];
+        let create = ["volume", "create", &disk.0];
+        well(&[&create[..], &kind].concat());
+        disk
+    }
+
+    fn at(&self, path: &str) -> String {
+        format!("{}:{path}", self.0)
+    }
+}
+
+impl Drop for SmallDisk {
+    fn drop(&mut self) {
+        docker(&["volume", "rm", &self.0]);
+    }
+}
+
+/// The next start still has to know that nobody is to blame for the end of this one.
+fn a_disk_that_others_have_filled_still_takes_what_matters(container: &Container) {
+    let disk = SmallDisk::new(container);
+    let volume = disk.at("/var/lib/engine");
+    let how = ["--volume", &volume, "--env", "RUSTERISK_ADDRESS=127.0.0.1"];
+    let engine = Alone::start(container, &how);
+    engine.wait_until("ready for calls");
+    let (name, volume) = (format!("{}-other", container.project), disk.at("/data"));
+    let other = Alone::run(name, &["--volume", &volume, NODE, "node", "--eval", FILL]);
+    other.wait_until("ENOSPC");
+
+    well(&["stop", &engine.0]);
+    let (code, said) = engine.end();
+    let expected = "uses its reserve on the disk";
+    assert!(code == "0" && said.contains(expected), "{code}: {said}");
+    let record = well(&["exec", &other.0, "cat", "/data/starts.json"]);
+    assert!(record.contains("\"at_risk\":false"), "{record}");
+    let (is_there, _) = docker(&["exec", &other.0, "ls", "/data/reserve"]);
+    assert!(!is_there);
 }
 
 #[test]
@@ -242,6 +305,8 @@ fn the_container_can_do_no_more_than_it_has_to() {
     let (code, said) = Alone::start(&container, &["--volume", &volume]).end();
     let expected = "another engine uses /var/lib/engine already";
     assert!(code == "3" && said.contains(expected), "{said}");
+
+    a_disk_that_others_have_filled_still_takes_what_matters(&container);
 
     // The server gets in, and nobody else, not even root or the engine's own user. Nobody can take
     // away the socket.
