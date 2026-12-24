@@ -194,5 +194,8 @@ fn it_says_what_is_wrong_when_it_cannot_start() {
     let broken = Site::new(&SITE.replace("\"102\"", "\"101\""));
     let said = cannot_start(&mut broken.command());
     let second = "extension b60e3a5d18c7429f9e02d47f6a1c8b35";
-    assert!(said.contains(&format!("{second}: Each extension")), "{said}");
+    assert!(
+        said.contains(&format!("{second}: Each extension")),
+        "{said}"
+    );
 }
