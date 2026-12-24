@@ -7,6 +7,8 @@
 //!
 //! How much code it has is counted with the other tests, because that needs neither.
 
+// Compiled where it can run, and nowhere else.
+#![cfg(target_os = "linux")]
 // Tests have addresses of this machine, and no names.
 #![allow(
     clippy::unwrap_used,
