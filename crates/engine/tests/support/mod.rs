@@ -47,6 +47,10 @@ impl Site {
         }
     }
 
+    pub fn file(&self) -> PathBuf {
+        self.folder.path().join("site.json")
+    }
+
     /// Where the server would connect.
     pub fn socket(&self) -> PathBuf {
         self.folder.path().join("engine.sock")
@@ -56,7 +60,7 @@ impl Site {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rusterisk-engine"));
         command
             .env_clear()
-            .env("RUSTERISK_SITE_FILE", self.folder.path().join("site.json"))
+            .env("RUSTERISK_SITE_FILE", self.file())
             .env("RUSTERISK_ADDRESS", HERE.to_string())
             .env("RUSTERISK_LOCAL_NETS", "127.0.0.0/8")
             .env("RUSTERISK_TEST_PHONE_PORT", self.phone_port.to_string())
