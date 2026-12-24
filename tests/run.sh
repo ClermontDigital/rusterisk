@@ -372,8 +372,9 @@ if [ "$bad" = 0 ]; then exit 0; fi
 # Everyone can read this. See masked in calltest/results.py.
 end_of_log() {
   echo "The end of the $1's log:"
-  docker logs --tail 40 "$run-$1" 2>&1 |
-    sed -E 's/(^|[^0-9a-f])d[0-9a-f]{16}([^0-9a-f]|$)/\1(a phone)\2/g'
+  # Twice, because two of them can have only one character in between.
+  local phone='s/(^|[^0-9a-f])d[0-9a-f]{16}([^0-9a-f]|$)/\1(a phone)\2/g'
+  docker logs --tail 40 "$run-$1" 2>&1 | sed -E -e "$phone" -e "$phone"
 }
 end_of_log engine
 if [ -n "$has_server" ]; then

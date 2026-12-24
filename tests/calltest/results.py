@@ -99,6 +99,7 @@ STAND_INS = {
 }
 SUITES = {"calls": CALLS, "server": SERVER, "both": BOTH, "disks": DISKS, "faults": FAULTS,
           "hostile": HOSTILE, "stand-ins": STAND_INS}
+assert not KNOWN_FAULTS & HOSTILE.keys(), "everyone could read about a known fault of these"
 TESTS = CALLS | SERVER | BOTH | DISKS | FAULTS | HOSTILE | STAND_INS
 
 # These need something that the engine cannot do yet. They are not run, and the summary says so.
