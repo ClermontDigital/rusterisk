@@ -1,0 +1,116 @@
+//! All legs, and how to find one.
+//!
+//! Whoever works on a leg takes it out and puts it back. If something breaks in between, nothing of
+//! it is left here.
+
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
+
+use types::{DeviceId, Lane, LegId, limits};
+
+use crate::{leg::Leg, transaction::Key};
+
+#[derive(Debug, Default)]
+pub struct Legs {
+    legs: BTreeMap<LegId, Leg>,
+    timers: BTreeSet<(Duration, LegId)>,
+    tags: BTreeMap<Box<str>, LegId>,
+    invites: BTreeMap<Key, LegId>,
+    /// Those that finish by themselves, and until when.
+    ended: BTreeSet<(Duration, LegId)>,
+}
+
+impl Legs {
+    pub fn by_tag(&self, tag: &str) -> Option<&Leg> {
+        self.legs.get(self.tags.get(tag)?)
+    }
+
+    pub fn by_invite(&self, key: &Key) -> Option<LegId> {
+        self.invites.get(key).copied()
+    }
+
+    pub fn has(&self, id: LegId) -> bool {
+        self.legs.contains_key(&id)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Leg> {
+        self.legs.values()
+    }
+
+    pub fn of_device(&mut self, device: &DeviceId) -> impl Iterator<Item = &mut Leg> {
+        let legs = self.legs.values_mut();
+        legs.filter(move |leg| leg.device() == Some(device))
+    }
+
+    /// Its timer goes with it, so it cannot fire again and again.
+    pub fn take(&mut self, id: LegId) -> Option<Leg> {
+        let leg = self.legs.remove(&id)?;
+        self.tags.remove(&leg.tag);
+        if let Some(key) = &leg.key {
+            self.invites.remove(key);
+        }
+        if let Some(at) = leg.next_due() {
+            self.timers.remove(&(at, id));
+        }
+        if let Some(at) = leg.forgotten_at() {
+            self.ended.remove(&(at, id));
+        }
+        Some(leg)
+    }
+
+    /// Unless nothing has to be kept of it any more.
+    pub fn put(&mut self, now: Duration, mut leg: Leg) {
+        let id = leg.id;
+        if leg.is_over(now) || (!leg.is_open() && !leg.shrink()) {
+            return;
+        }
+        self.tags.insert(leg.tag.clone(), id);
+        if let Some(key) = leg.key {
+            self.invites.insert(key, id);
+        }
+        if let Some(at) = leg.next_due() {
+            self.timers.insert((at, id));
+        }
+        if let Some(at) = leg.forgotten_at() {
+            self.ended.insert((at, id));
+        }
+        self.legs.insert(id, leg);
+        while self.ended.len() > limits::ENDED_CALLS
+            && let Some(id) = self.gives_way()
+        {
+            self.take(id);
+        }
+    }
+
+    /// Of those that have ended, the oldest one of the phone that has the most. So the last messages
+    /// of a call never give way to another phone that calls again and again.
+    fn gives_way(&self) -> Option<LegId> {
+        let mut phones = BTreeMap::new();
+        for ended in &self.ended {
+            let (_, id) = ended;
+            let peer = &self.legs.get(id)?.peer;
+            let (count, _) = phones.entry(peer).or_insert((0_usize, Reverse(ended)));
+            *count += 1;
+        }
+        let (_, Reverse((_, id))) = phones.into_values().max()?;
+        Some(*id)
+    }
+
+    /// How many the exchange knows of.
+    pub fn count_open(&self, lane: Lane) -> usize {
+        let is_open = |leg: &&Leg| leg.is_open() && leg.id.lane == lane;
+        self.iter().filter(is_open).count()
+    }
+
+    pub fn due(&self, now: Duration) -> Vec<LegId> {
+        let due = self.timers.iter().take_while(|(at, _)| *at <= now);
+        due.map(|(_, id)| *id).collect()
+    }
+
+    pub fn next_due(&self) -> Option<Duration> {
+        self.timers.first().map(|(at, _)| *at)
+    }
+}

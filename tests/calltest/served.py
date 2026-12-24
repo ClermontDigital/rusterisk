@@ -1,0 +1,331 @@
+"""The engine with a server that brings its phones, goes, comes back and makes
+mistakes. link.py plays the server.
+"""
+
+import socket
+import struct
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from .audio import TONE_A, TONE_B
+from .link import ALIVE_EVERY, SILENT_AFTER, Server
+from .results import check, run, wait_until
+from .sip import SipPhone, ring
+from .site import Site
+from .softphone import connect, end_call, talk
+from .tests import confirm
+
+NUMBERS = {"101": 1, "102": 1, "103": 1, "104": 1, "105": 1, "107": 1, "108": 1}
+REMOVED = ["104", "107"]
+REMOVED_WITHIN = 5  # seconds
+
+LEGS = 200
+LEG_MB = 0.5
+LATEST = 0.020  # seconds
+CROWD = [str(1000 + n) for n in range(LEGS)]
+
+
+def everything():
+    site = Site()
+    for number, phones in NUMBERS.items():
+        site.add(number, phones)
+    server = Server()
+    if not run("s1", phones_from_the_server, site, server):
+        return  # the others cannot work either
+    with site.phone("101", TONE_A) as first, site.phone("102", TONE_B) as second:
+        for phone in (first, second):
+            phone.wait_registered()
+        talkers = Talkers(first, second)
+        run("s2", removed, site, server, talkers)
+        run("s3", server_vanishes, site, server, talkers)
+        run("s4", second_server, talkers)
+        run("s5", mistakes, site, talkers)
+    run("s6", crowd, site)
+
+
+class Talkers:
+    """Two phones that talk to each other while something else happens. It must not disturb them."""
+
+    def __init__(self, first, second):
+        self.first, self.second = first, second
+
+    def __enter__(self):
+        connect(self.first, self.second, "102")
+        self.started = time.monotonic()
+        return self
+
+    def __exit__(self, failed, *_):
+        if failed:
+            self.first.hangup()
+            return
+        talk(2, self.first, self.second)  # too short a call says nothing about its sound
+        talked = time.monotonic() - self.started
+        self.heard = confirm(end_call(self.first, self.second, (TONE_A, TONE_B), talked))
+
+
+def phones_from_the_server(site, server):
+    hello = server.greet()
+    check(hello["database"] is None and hello["revision"] == 0, f"it knows a site already: {hello}")
+    status = server.status()
+    check(any("no site" in warning for warning in status["warnings"]),
+          f"it does not warn that it has no site: {status}")
+    with site.sip("101") as phone:
+        got = phone.register()
+        check(not got.answered, f"101 could sign in before there was a site: {got}")
+    seconds = server.use(site.for_engine())
+    with site.sip("101", register=True) as phone, site.sip("102", register=True):
+        got = phone.invite("102")
+        check(got.answered, f"101 could not call 102: {got}")
+        status = server.status()
+    signed_in = {site.username(number) for number in ("101", "102")}
+    check(set(status["registered"]) == signed_in and status["revision"] == 1, f"{status}")
+    return f"the site was in use after {seconds * 1000:.0f} ms"
+
+
+def removed(site, server, talkers):
+    """One is talking, and the other one rings."""
+    with talkers, site.sip("103", register=True) as anna, site.sip("104", register=True) as ben, \
+         site.sip("105", register=True) as carl, \
+         site.sip("107", register=True, on_call=ring) as dora:
+        call = anna.invite("104", keep=True).call
+        check(call, "103 could not call 104")
+        with carl.dialling("107") as waiting:
+            ringing = dora.wait_incoming()
+
+            def without_them(new):
+                new["extensions"] = [e for e in new["extensions"] if e["number"] not in REMOVED]
+            started = time.monotonic()
+            server.use(site.after(without_them))
+            check(call.ended.wait(REMOVED_WITHIN), "103 still has its call with 104")
+            check(ringing.cancelled.wait(REMOVED_WITHIN), "107 goes on ringing")
+            took = time.monotonic() - started
+            got = waiting.wait(REMOVED_WITHIN)
+            check(got.status and got.status >= 400, f"105 calls 107 and hears {got}")
+        check(took < REMOVED_WITHIN, f"it took {took:.1f} s")
+        check(ben.incoming[0].call.ended.wait(1), "104 was not told that its call is over")
+        for phone, number in ((ben, "104"), (dora, "107")):
+            for got in (phone.register(), phone.invite("101")):
+                check(got.status and got.status >= 400, f"{number} is removed, and hears {got}")
+            got = anna.invite(number)
+            check(got.status == 404, f"{number} is removed, and who calls it hears {got}")
+        status = server.status()
+        gone = {site.username(number) for number in REMOVED} & set(status["registered"])
+        check(not gone, "the engine says that they are signed in")
+    return f"both were out of their calls after {took * 1000:.0f} ms. Meanwhile\n{talkers.heard}"
+
+
+def server_vanishes(site, server, talkers):
+    before = server.status()
+    with talkers, site.sip("103", register=True) as anna, site.sip("105", register=True):
+        def calls_work(when):
+            got = anna.invite("105")
+            check(got.answered, f"{when}, 103 could not call 105: {got}")
+        server.close()
+        time.sleep(1)
+        calls_work("without a server")
+        with Server.when_it_lets_us_in() as back:
+            check(back.hello["journal"] == server.hello["journal"], "it is another engine")
+            check(back.hello["revision"] == before["revision"], f"another site: {back.hello}")
+            calls_work("with a new server")
+            back.is_silent = True
+            started = time.monotonic()
+            silent = back.wait_closed(SILENT_AFTER + 2) - started
+            check(silent > SILENT_AFTER - ALIVE_EVERY - 0.5,
+                  f"the engine gave the server up after {silent:.1f} s already")
+            calls_work("with a server that has fallen silent")
+    return f"it gave up a silent server after {silent:.1f} s. Meanwhile\n{talkers.heard}"
+
+
+def second_server(talkers):
+    with talkers, Server.when_it_lets_us_in() as first:
+        for _ in range(3):
+            with Server() as second:
+                second.wait_closed(1)
+                check(not second.events, f"it has told the second one {second.events}")
+        first.status()  # and has not forgotten the first one
+        first.is_silent = True
+        started = time.monotonic()
+        with Server.when_it_lets_us_in(SILENT_AFTER + 2) as second:
+            took = time.monotonic() - started
+            first.wait_closed(1)
+            check(second.hello["journal"] == first.hello["journal"], "it is another engine")
+            second.status()
+    return f"the first one hung, and {took:.1f} s later the second one was in. Meanwhile\n" \
+           f"{talkers.heard}"
+
+
+def mistakes(site, talkers):
+    def twice(new):
+        new["extensions"].append(new["extensions"][0])
+
+    def nobody(new):
+        new["extensions"] = []
+
+    def other_database(new):
+        new["database"] = "0" * 32
+
+    def unknown_field(new):
+        new["colour"] = "red"
+
+    with talkers, Server.when_it_lets_us_in() as server:
+        before = server.status()
+        for change in (twice, nobody, other_database, unknown_field):
+            name, answer, _ = server.apply(site.after(change))
+            check(name == "Rejected" and answer["why"], f"{change.__name__}: {name} {answer}")
+        for body in (b"null", b"{}", b"\xff", b'"Dial"', b'{"Dial": {"from": "101", "to": "102"}}',
+                     b"[" * 100_000):
+            server.send_bytes(body)
+        after = server.status()
+        for what in ("revision", "registered"):
+            check(after[what] == before[what], f"{what} was {before[what]}, and is {after[what]}")
+        # A length that nobody may send. The next connection is as good as the first.
+        server.send_raw((1 << 31).to_bytes(4))
+        server.wait_closed(1)
+        with Server.when_it_lets_us_in(1) as server:
+            server.status()
+    return f"4 sites were refused, and it is still at revision {after['revision']}. Meanwhile\n" \
+           f"{talkers.heard}"
+
+
+# -- 100 calls -------------------------------------------------------------
+
+
+class Member(SipPhone):
+    """One of many phones that share one socket for their sound."""
+
+    sound_port = 0
+
+    def _sdp(self):
+        return (f"v=0\r\no=- 1 1 IN IP4 {self.ip}\r\ns=-\r\nc=IN IP4 {self.ip}\r\n"
+                f"t=0 0\r\nm=audio {self.sound_port} RTP/AVP 8\r\na=sendrecv\r\n")
+
+
+class Sound:
+    """Everyone in every call speaks. The engine has a port for each leg, so a packet says by where
+    it comes from who hears it, and in it stands who has said it, and when."""
+
+    EVERY = 0.020
+
+    def __init__(self, ip):
+        # The next port is for reports. Nobody reads them here.
+        self.sock, self.reports = self._two_ports(ip)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+        self.sock.setsockopt(socket.SOL_SOCKET, 35, 1)  # SO_TIMESTAMPNS: the kernel says when
+        self.sock.settimeout(0.2)
+        self.port = self.sock.getsockname()[1]
+        self.times, self.strays = [], 0  # seconds on the way, and packets in the wrong call
+
+    @staticmethod
+    def _two_ports(ip):
+        for port in range(30000, 31000, 2):
+            pair = [socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2)]
+            try:
+                for offset, sock in enumerate(pair):
+                    sock.bind((ip, port + offset))
+                return pair
+            except OSError:
+                for sock in pair:
+                    sock.close()
+        raise OSError("no two ports are free")
+
+    def close(self):
+        self.sock.close()
+        self.reports.close()
+
+    def lost_here(self):
+        """Packets that came and that this process was too slow to fetch."""
+        with open("/proc/net/udp") as f:
+            lines = [line.split() for line in f][1:]
+        return sum(int(line[-1]) for line in lines if line[1].endswith(f":{self.port:04X}"))
+
+    def talk(self, server, pairs, seconds):
+        """pairs has the engine's ports for the two sides of each call. Returns how many packets
+        were sent."""
+        speakers = [port for pair in pairs for port in pair]
+        partner = {a: b for pair in pairs for a, b in (pair, pair[::-1])}
+        self.is_over = False
+        ears = threading.Thread(target=self._hear, args=(partner,))
+        ears.start()
+        start = time.monotonic()
+        ticks = round(seconds / self.EVERY)
+        for tick in range(ticks):
+            for place, port in enumerate(speakers):
+                due = start + self.EVERY * (tick + place / len(speakers))
+                if (left := due - time.monotonic()) > 0.0002:
+                    time.sleep(left)
+                head = struct.pack(">BBHIIQH", 0x80, 8, tick, tick * 160, port, time.time_ns(),
+                                   port)
+                self.sock.sendto(head.ljust(172, b"\xd5"), (server, port))
+        time.sleep(0.3)
+        self.is_over = True
+        ears.join()
+        return ticks * len(speakers)
+
+    def _hear(self, partner):
+        while not self.is_over:
+            try:
+                packet, extra, _, (_, port) = self.sock.recvmsg(2048, 64)
+            except TimeoutError:
+                continue
+            said, by = struct.unpack_from(">QH", packet, 12)
+            seconds, rest = struct.unpack("=qq", extra[0][2])
+            self.times.append((seconds * 1_000_000_000 + rest - said) / 1e9)
+            self.strays += partner.get(port) != by
+
+
+def port_of(message):
+    line = next(line for line in message.body.splitlines() if line.startswith("m=audio "))
+    return int(line.split(" ")[1])
+
+
+def crowd(site):
+    """The most calls that there can be, and one more."""
+    for number in CROWD:
+        site.add(number)
+    with Server.when_it_lets_us_in() as server, ThreadPoolExecutor(20) as pool, \
+         site.sip("101", register=True) as late, site.sip("102", register=True):
+        started = time.monotonic()
+        server.use(site.after(lambda new: None))
+        before = server.status()["memory_mb"]
+        sound = Sound(late.ip)
+        Member.sound_port = sound.port
+        phones = list(pool.map(lambda n: site.sip(n, register=True, kind=Member), CROWD))
+        signed_in = time.monotonic() - started
+        try:
+            def call(caller, number, other):
+                got = caller.invite(number, keep=True)
+                check(got.answered, f"a call in the crowd: {got}")
+                return port_of(got.responses[-1]), port_of(other.incoming[0].invite)
+            started = time.monotonic()
+            pairs = list(pool.map(call, phones[::2], CROWD[1::2], phones[1::2]))
+            connected = time.monotonic() - started
+            check(server.status()["legs"] == LEGS, f"{server.status()['legs']} legs, not {LEGS}")
+            got = late.invite("102")
+            check(got.status == 503, f"one more call gets {got}, not 503")
+            sent = sound.talk(late.server, pairs, 10)
+            status, lost_here = server.status(), sound.lost_here()
+        finally:
+            list(pool.map(SipPhone.close, phones))
+            sound.close()
+        wait_until(lambda: server.status()["legs"] == 0, 5, "all legs to be gone")
+        got = late.invite("102")
+        check(got.answered, f"after all of them have hung up, 101 could not call 102: {got}")
+        after = server.status()["memory_mb"]
+    times = sorted(sound.times)
+    check(times, "nobody heard anything")
+    middle, most, worst = (times[int((len(times) - 1) * part)] for part in (0.5, 0.999, 1))
+    used = status["memory_mb"] - before
+    detail = (f"{LEGS} phones signed in within {signed_in:.1f} s, and {len(pairs)} calls began "
+              f"within {connected:.1f} s\n"
+              f"{sent} packets sent, {len(times)} heard, {lost_here} lost by the test itself\n"
+              f"{middle * 1000:.2f} ms on their way in the middle, 999 of 1000 less than "
+              f"{most * 1000:.2f} ms, the last one {worst * 1000:.2f} ms\n"
+              f"memory: {before} MB before, {status['memory_mb']} MB with all calls, {after} MB "
+              f"afterwards")
+    check(not sound.strays, f"{sound.strays} packets went to someone else\n{detail}")
+    check(len(times) + lost_here > 0.999 * sent, f"too many packets were lost\n{detail}")
+    # One in a thousand may be later. The machine of the tests is not alone on its computer.
+    check(most < LATEST, f"sound is more than {LATEST * 1000:.0f} ms late\n{detail}")
+    check(used <= LEGS * LEG_MB, f"more than {LEG_MB} MB for each leg\n{detail}")
+    return detail

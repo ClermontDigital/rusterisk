@@ -1,0 +1,243 @@
+//! Where each phone is, as in section 10 of RFC 3261. A phone has one place, and a new one replaces
+//! it.
+
+use std::{collections::BTreeMap, time::Duration};
+
+use types::{ContactId, DeviceId, Registration, limits};
+
+use crate::{
+    Path,
+    message::{Address, Bad, Name, Request, Uri, seconds},
+    transaction::GIVE_UP,
+};
+
+/// What RFC 3261 assumes when a phone does not say how long it stays.
+const USUAL_SECONDS: u32 = 3600;
+
+#[derive(Debug)]
+pub struct Contact {
+    pub id: ContactId,
+    /// Exactly as the phone sent it, because some phones need it back like that.
+    pub uri: Box<str>,
+    pub path: Path,
+    until: Duration,
+    since: Duration,
+    call_id: Box<str>,
+    cseq: u32,
+}
+
+impl Contact {
+    /// The value of `Contact` in a reply.
+    pub fn describe(&self, now: Duration) -> String {
+        let left = self.until.saturating_sub(now).as_secs();
+        format!("<{}>;expires={left}", self.uri)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    Nothing,
+    /// It is here, still or for the first time. `same_phone`: whatever it was doing, it goes on.
+    Here {
+        same_phone: bool,
+    },
+    Gone,
+}
+
+enum Wish {
+    Ask,
+    Stay { uri: Box<str>, seconds: u32 },
+    Leave(Vec<Uri>),
+    LeaveAll,
+}
+
+#[derive(Debug, Default)]
+pub struct Registrar {
+    contacts: BTreeMap<DeviceId, Contact>,
+    made: u64,
+    /// When the first of them runs out.
+    next: Option<Duration>,
+}
+
+impl Registrar {
+    pub fn find(&self, device: &DeviceId) -> Option<&Contact> {
+        self.contacts.get(device)
+    }
+
+    /// The error is the code of the reply. `device` has signed the request.
+    pub fn register(
+        &mut self,
+        now: Duration,
+        device: &DeviceId,
+        path: Path,
+        request: &Request,
+    ) -> Result<Change, u16> {
+        let to = Address::read(&request.echo.to).and_then(|to| Uri::read(to.uri));
+        let to = to.filter(Uri::is_sip).ok_or(400u16)?;
+        if to.user.as_deref() != Some(device.as_str()) {
+            return Err(403);
+        }
+        let wish = wish(request).map_err(|Bad| 400u16)?;
+        let old = self.contacts.get(device);
+        let same_phone = old.is_some_and(|old| {
+            old.call_id == request.call_id || old.path.sender() == path.sender()
+        });
+        // An older request that was overtaken by a newer one must not undo it. Later on, a lower
+        // number means that the phone was switched off and has begun to count again.
+        if old.is_some_and(|old| {
+            let is_older = old.call_id == request.call_id && request.cseq < old.cseq;
+            is_older && now < old.since.saturating_add(GIVE_UP)
+        }) {
+            return Err(500);
+        }
+        let change = match wish {
+            Wish::Ask => Change::Nothing,
+            Wish::Stay { uri, seconds } => {
+                let id = old.filter(|old| old.path == path).map(|old| old.id);
+                let id = id.unwrap_or_else(|| {
+                    self.made = self.made.saturating_add(1);
+                    ContactId(self.made)
+                });
+                let (least, most) = limits::REGISTRATION_TIME.into_inner();
+                let time = Duration::from_secs(seconds.into()).clamp(least, most);
+                let contact = Contact {
+                    id,
+                    uri,
+                    path,
+                    until: now.saturating_add(time),
+                    since: now,
+                    call_id: request.call_id.clone(),
+                    cseq: request.cseq,
+                };
+                self.contacts.insert(device.clone(), contact);
+                Change::Here { same_phone }
+            }
+            // A phone that has moved can still take back where it was before.
+            Wish::Leave(places) => {
+                let old = old.and_then(|old| Uri::read(&old.uri));
+                let is_named = old.is_some_and(|old| places.iter().any(|p| p.is_same_place(&old)));
+                if is_named {
+                    self.remove(device)
+                } else {
+                    Change::Nothing
+                }
+            }
+            Wish::LeaveAll => self.remove(device),
+        };
+        self.look_ahead();
+        Ok(change)
+    }
+
+    /// Not what came through a connection. That one does not survive a restart.
+    pub fn to_keep(&self, now: Duration) -> Vec<Registration> {
+        let to_keep = |(device, contact): (&DeviceId, &Contact)| {
+            let left = contact.until.saturating_sub(now).as_secs();
+            Some(Registration {
+                device: device.clone(),
+                contact: contact.uri.clone(),
+                address: contact.path.remote()?,
+                seconds_left: u32::try_from(left).ok()?,
+            })
+        };
+        self.contacts.iter().filter_map(to_keep).collect()
+    }
+
+    /// `None` if it makes no sense, or if we know something newer.
+    pub fn restore(&mut self, now: Duration, kept: Registration) -> Option<ContactId> {
+        let uri = Uri::read(&kept.contact)?;
+        let is_good = uri.is_sip() && !uri.has_headers && kept.address.port() != 0;
+        if !is_good || kept.seconds_left == 0 || self.contacts.contains_key(&kept.device) {
+            return None;
+        }
+        self.made = self.made.saturating_add(1);
+        let id = ContactId(self.made);
+        let (_, most) = limits::REGISTRATION_TIME.into_inner();
+        let left = Duration::from_secs(kept.seconds_left.into()).min(most);
+        let contact = Contact {
+            id,
+            uri: kept.contact,
+            path: Path::Udp {
+                socket: 0,
+                remote: kept.address,
+            },
+            until: now.saturating_add(left),
+            since: now,
+            call_id: Box::default(),
+            cseq: 0,
+        };
+        self.contacts.insert(kept.device, contact);
+        self.look_ahead();
+        Some(id)
+    }
+
+    fn remove(&mut self, device: &DeviceId) -> Change {
+        match self.contacts.remove(device) {
+            Some(_) => Change::Gone,
+            None => Change::Nothing,
+        }
+    }
+
+    /// Signs these out and gives those that were here.
+    pub fn sign_out(&mut self, devices: &[DeviceId]) -> Vec<DeviceId> {
+        self.keep_only(|device, _| !devices.contains(device))
+    }
+
+    fn keep_only(&mut self, is_kept: impl Fn(&DeviceId, &Contact) -> bool) -> Vec<DeviceId> {
+        let mut gone = Vec::new();
+        self.contacts.retain(|device, contact| {
+            let is_kept = is_kept(device, contact);
+            if !is_kept {
+                gone.push(device.clone());
+            }
+            is_kept
+        });
+        self.look_ahead();
+        gone
+    }
+
+    /// Those that did not come back in time.
+    pub fn expire(&mut self, now: Duration) -> Vec<DeviceId> {
+        if self.next.is_none_or(|next| next > now) {
+            return Vec::new();
+        }
+        self.keep_only(|_, contact| contact.until > now)
+    }
+
+    fn look_ahead(&mut self) {
+        self.next = self.contacts.values().map(|contact| contact.until).min();
+    }
+
+    pub fn next_due(&self) -> Option<Duration> {
+        self.next
+    }
+}
+
+fn wish(request: &Request) -> Result<Wish, Bad> {
+    let contacts = request.headers.list(Name::Contact)?;
+    let for_all = request.headers.expires();
+    if contacts.contains(&"*") {
+        let is_right = contacts.len() == 1 && for_all == Some(0);
+        return is_right.then_some(Wish::LeaveAll).ok_or(Bad);
+    }
+    let mut leaving = Vec::new();
+    let mut staying = None;
+    for contact in contacts {
+        let address = Address::read(contact).ok_or(Bad)?;
+        let uri = Uri::read(address.uri).filter(|uri| uri.is_sip() && !uri.has_headers);
+        let uri = uri.ok_or(Bad)?;
+        let its_own = address.param("expires").and_then(seconds);
+        match its_own.or(for_all).unwrap_or(USUAL_SECONDS) {
+            0 => leaving.push(uri),
+            seconds if staying.is_none() => {
+                let uri = address.uri.into();
+                staying = Some(Wish::Stay { uri, seconds });
+            }
+            _ => {}
+        }
+    }
+    Ok(match staying {
+        Some(stay) => stay,
+        None if leaving.is_empty() => Wish::Ask,
+        None => Wish::Leave(leaving),
+    })
+}

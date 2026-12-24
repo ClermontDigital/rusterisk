@@ -1,6 +1,6 @@
 # Architecture
 
-This is the contract between the parts of Rusterisk. If code and this page disagree, fix one of them in the same change.
+This is the contract between the parts of Rusterisk. If code and this page disagree, fix one of them in the same change. New here? The [architecture guide](architecture/README.md) explains the same design with pictures, and why it is built like this.
 
 > **The engine is being built.** This page says how Rusterisk works when it is finished. The [README](../README.md) says what works today, and the [backlog](BACKLOG.md) what comes later. Until an emergency call has been proven with a real phone line, nobody may rely on Rusterisk for one.
 
@@ -85,13 +85,15 @@ One thread owns all calls, because a transfer, a group, a limit and "an emergenc
 
 **Queues.** Between two threads there are two queues, one for emergency calls and one for all others, and a leg stays in the one it began in. Each keeps its own order and has a fixed size. The emergency queue overtakes the ordinary one, and there is no fixed order between the events of `sip` and those of `sound`. The last places of each queue are only for endings, so an ending always fits. When a queue is three quarters full, new ordinary calls get 503.
 
-**A panic ends one call.** The calls that a step concerns are taken out of the table before it runs and put back when it is done. If it fails, what it wanted to do is thrown away, and its legs are ended. A connected emergency call is the exception: it goes on as two legs with sound between them until one side hangs up. Numbers of calls are counted from the legs that exist, so they are right again at once.
+**A panic ends one call.** The calls that a step concerns are taken out of the table before it runs and put back when it is done. If it fails, what it wanted to do is thrown away, and its legs are ended. The phones hear of that at once: one that is calling gets 500, one that rings stops, and one in a call is hung up. A connected emergency call is the exception: it goes on as two legs with sound between them until one side hangs up. Numbers of calls are counted from the legs that exist, so they are right again at once.
+
+**When a whole part fails or hangs,** the engine ends and starts again. Unless it is the network thread itself, each phone hears of it first, however young its call is: one that is calling gets 500, one that rings stops, and one in a call gets a `BYE`. Only a phone whose first reply or `ACK` is still on its way in that moment hears nothing. What gets lost of that is repeated for up to a second. If the exchange hangs, there is no time for that, and it goes out once.
 
 **Memory.** Everything takes its share from a fixed budget before it exists. The engine also measures what it really uses. Above 300 MB there are no new recordings. Above 380 MB there are no new ordinary calls, and it restarts as soon as no call is up. It never ends an emergency call for that. The container ends at 512 MB.
 
 ## The link between engine and server
 
-The engine listens on `/run/engine/engine.sock` and accepts user 10001 only. While one connection lives, a second one is closed at once. The engine speaks first.
+The engine listens on `/run/engine/engine.sock` and accepts user 10001 only. While one connection lives, a second one is closed at once. The engine speaks first. The server answers with `Hello`. If anything but `Alive` comes before that, or the `Hello` has another version, the engine closes the connection and says why in its log.
 
 **Framing.** Each message is a length of 4 bytes, big endian, and then JSON. `Apply` may have 1 MB, everything else 256 KB. A length of 0 or above the limit closes the connection. Both sides send `Alive` every 2 seconds, and after 5 seconds without anything the other side counts as gone.
 
@@ -322,12 +324,13 @@ Nothing else is a number, and the phone gets 404.
 
 With voicemail, the caller can leave a message instead of getting 486 or 480.
 
-- **A call in progress can change.** Either side can put it on hold, go on or change its address with a new offer. If both do so at once, one of the two offers is made again a moment later. If an offer fails, what was agreed before stays.
+- **A call in progress can change.** Either side can put it on hold, go on or change its address with a new offer. Whoever does that agrees on it with the engine alone. The other phone is asked only if a codec that it may send is to go, or if packets need another length. If both make an offer at once, one of the two is made again a moment later.
+- **A change can fail.** One that the other phone refuses is still made for the phone that asked, if the sound of both still fits. Otherwise that phone hears 488, and what was agreed before stays.
 - **A failed transfer comes back.** If a call is transferred to a number that does not exist, is busy or does not answer, it rings the person who transferred it.
 - **A transfer may never do more** than the phone behind it, and a caller number gives nobody any right.
 - **Phones cannot forward calls** (302). Forwarding belongs to the site, where the limits hold.
 - **Lines stay apart.** A call that comes in through a trunk reaches what the site says for its number, and never another line. Calls from a trunk are accepted only from its `networks`.
-- **A removed phone** loses its registration and its calls within 5 seconds, except an emergency call.
+- **A removed phone** loses its registration and its calls within 5 seconds, except an emergency call. So does a phone with a new password, because someone else may have the old one.
 
 ## Emergency calls
 
@@ -370,7 +373,7 @@ Ports, legs and memory for 20 emergency calls are always kept free.
 The engine speaks SIP over UDP with desk phones and trunks, and over a WebSocket behind the proxy with the app. It understands `REGISTER`, `INVITE`, `ACK`, `CANCEL`, `BYE`, `OPTIONS`, `REFER`, `NOTIFY`, and `SUBSCRIBE` for the lamp that shows new messages. `Allow` and `Supported` name only what works, and a message that needs more gets 420 or 405.
 
 - **Signing in.** Every `REGISTER` and `INVITE` is challenged: Digest with MD5, because that is what desk phones know, `qop=auth`, and the realm `rusterisk`. A challenge is good for 5 minutes and for the address it was sent to, and an answer works once. An unknown device and a wrong password look alike.
-- **Nothing is remembered** of a UDP sender that has not answered a challenge. It gets one reply, never larger than its request.
+- **Nothing is remembered** of a UDP sender that has not answered a challenge. It gets one reply, at most twice as large as its request, and only if it is on a local network.
 - **Who may change a call.** Later requests must come from the same device, by its address, its connection or a new sign-in. The identifiers of a call prove nothing.
 - **Where messages go.** To the address that the phone signed in from, never to one that a message names. For trunks, `Contact` and `Route` are followed within `networks`. Names in a message are never looked up.
 - **One phone, one place.** A new registration replaces the old one. It lasts as long as the phone asks, from 1 minute to 1 hour.
@@ -386,6 +389,8 @@ Each packet is passed on when it arrives, and converted only if the two sides ha
 | G.722 | Desk phones and trunks |
 | Opus | The app |
 
+An answer names every codec that both phones can do, the one in use first, because each side may send any of them. Sound in a codec that the other phone has given up is not passed on.
+
 Keypad digits follow RFC 4733. The app encrypts its sound (DTLS-SRTP), and its certificate has to match what it said over its connection. Desk phones do not encrypt, so they belong on a local network or a VPN.
 
 **Sound goes only to an address that has been proven:**
@@ -394,7 +399,7 @@ Keypad digits follow RFC 4733. The app encrypts its sound (DTLS-SRTP), and its c
 - **Trunk:** only to its `networks`. When we call, at once. When the trunk calls, nothing before its ACK, because a forged call could aim our sound at someone. For an emergency call we also send to the address that the provider names in its answer, unless that is on a local network: the call must not stay silent because a list is incomplete.
 - **App:** the addresses that it offers are ignored. We answer only connection checks that are signed with the password of this call, and then check that address ourselves. Until it answers, it gets at most 10 packets.
 
-Sound of a desk phone is accepted only from its own addresses. The first packet of a round fixes address and port until the next one.
+Sound of a desk phone is accepted only from its own addresses. The first packet of a round fixes address and port until the next one. The place that the phone named in its SDP can still take over until a second has passed and 50 packets have come from the first one.
 
 ## Limits
 
@@ -439,9 +444,9 @@ If the office address does not exist yet when the engine starts, it tries again 
 |---|---|
 | `RUSTERISK_ADDRESS` | The office address: the one that phones know, written into messages. By default the address of the default route |
 | `RUSTERISK_LISTEN` | The address to listen on, if it is not the office address, for example behind Docker's own network |
-| `RUSTERISK_LOCAL_NETS` | The networks that desk phones can be on, separated by commas. By default all private ranges: `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` |
+| `RUSTERISK_LOCAL_NETS` | The networks that desk phones can be on, separated by commas, each `/8` or smaller. By default all private ranges: `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` |
 | `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` | `yes` or `no`. Whether phones on local networks can call emergency services when their sign-in fails. By default `yes` |
-| `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out |
+| `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out. Without it, a new engine has no phones until the server sends a site. If the file is missing or wrong, the engine does not start |
 | `RUSTERISK_LOG` | How much is logged, such as `info` or `debug` |
 
 These are for tests only, and an engine in an office has none of them:
@@ -449,8 +454,10 @@ These are for tests only, and an engine in an office has none of them:
 | Setting | Meaning |
 |---|---|
 | `RUSTERISK_TEST_RING_SECONDS` | How long an extension rings, in place of 30 seconds |
+| `RUSTERISK_TEST_MAX_CALL_SECONDS` | The longest call, in whole seconds, in place of 4 hours |
 | `RUSTERISK_TEST_SOUND_PORTS` | Other ports for sound |
 | `RUSTERISK_TEST_PHONE_PORT` | Another port for desk phones |
+| `RUSTERISK_TEST_SOCKET` | Another place for `engine.sock` |
 
 ### Settings of the site
 

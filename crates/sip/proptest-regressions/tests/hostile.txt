@@ -1,0 +1,5 @@
+# Seeds that have once made a test fail. Proptest runs them before all others.
+#
+# In the middle of a call, damage has made two values of one `Via`.
+cc ec0dadae0f506885ba594ffe07140a645fbc1af5aca4cc97fb2ce35a1271d9fb
+cc 93bfbfee95c6058c587045801d5e95110091bf6cd4d85f549c34e54a4eb6e158

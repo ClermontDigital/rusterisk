@@ -1,0 +1,826 @@
+//! A whole `Sound` gets orders, packets and time, in any order, also those that do not fit.
+//!
+//! Beside it runs a short list of what has to be true: which legs there are, which port each of
+//! them has, who is joined with whom, and where a phone can be by what it has said.
+
+#![no_main]
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    net::{IpAddr, SocketAddr},
+    sync::LazyLock,
+    time::Duration,
+};
+
+use libfuzzer_sys::{
+    arbitrary::{Result, Unstructured},
+    fuzz_target,
+};
+use sound::{Out, Settings, Sound};
+use types::{
+    Clip, Lane, LegId, Maker, Net, Now, OfferId, Repeatable, Sdp, Side, SoundEvent, SoundKind,
+    SoundOrder, Timestamp,
+    limits::{EMERGENCY_LEGS, LEGS, SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND, SOUND_PORTS},
+};
+
+use crate::common::{Speaker, Stream};
+
+#[allow(dead_code)]
+mod common;
+
+const OFFICE: &str = "192.168.1.10";
+/// Where phones sign in from.
+const PHONES: &[&str] = &["192.168.1.20", "192.168.1.30", "fd00::50"];
+/// Where packets come from, and what phones say about themselves. The last ones are elsewhere.
+const PLACES: &[&str] = &[
+    "192.168.1.20",
+    "192.168.1.30",
+    "192.168.1.40",
+    "fd00::50",
+    "203.0.113.5",
+    "0.0.0.0",
+];
+const PORTS: &[u16] = &[5004, 6000, 7000, 65_535];
+static LOCAL: LazyLock<[Net; 2]> =
+    LazyLock::new(|| ["192.168.0.0/16", "fd00::/8"].map(|net| net.parse().unwrap()));
+
+const A: LegId = leg(Lane::Ordinary, 1);
+const B: LegId = leg(Lane::Ordinary, 2);
+const E: LegId = leg(Lane::Emergency, 1);
+const F: LegId = leg(Lane::Emergency, 2);
+/// More often those that are in the first call.
+const SOME: &[LegId] = &[A, A, B, B, E, E, F, leg(Lane::Ordinary, 3)];
+
+/// Set `TRACE` to see each step of an input that was found.
+static TRACE: LazyLock<bool> = LazyLock::new(|| std::env::var_os("TRACE").is_some());
+
+/// How long the exchange can take to know of a leg.
+const NEW: Duration = Duration::from_secs(5);
+/// Reports come every 5 seconds, half of that more or less.
+const LONGEST_WAIT: Duration = Duration::from_millis(7_500);
+
+fuzz_target!(|bytes: &[u8]| {
+    let mut input = Unstructured::new(bytes);
+    let Ok(mut world) = World::new(&mut input) else {
+        return;
+    };
+    // An error says that the input has ended in the middle of a step.
+    while !input.is_empty() && world.step(&mut input).is_ok() {}
+    world.finish();
+});
+
+const fn leg(lane: Lane, n: u64) -> LegId {
+    let maker = Maker::Exchange;
+    LegId { maker, lane, n }
+}
+
+fn ip(text: &str) -> IpAddr {
+    text.parse().unwrap()
+}
+
+/// A step of offer and answer.
+#[derive(Debug, Clone, Copy)]
+enum Verb {
+    MakeOffer,
+    TakeOffer,
+    MakeAnswer,
+    TakeAnswer,
+    Withdraw,
+}
+
+/// What a phone has said about itself in one round.
+struct Round {
+    id: OfferId,
+    addresses: BTreeSet<IpAddr>,
+    numbers: BTreeSet<u8>,
+}
+
+impl Round {
+    fn new(id: OfferId) -> Self {
+        Self {
+            id,
+            addresses: BTreeSet::new(),
+            numbers: BTreeSet::new(),
+        }
+    }
+
+    /// Remembers every address and every number, whatever they are for.
+    fn learn(&mut self, description: &str) {
+        for line in description.lines().map(str::trim_ascii_end) {
+            // There can be white space right behind the `=`, which is no word.
+            if let Some(value) = line.strip_prefix("c=") {
+                let address = value.split_ascii_whitespace().nth(2);
+                let address = address.and_then(|word| word.split('/').next());
+                let address = address.and_then(|address| address.parse::<IpAddr>().ok());
+                self.addresses.extend(address.map(|it| it.to_canonical()));
+            } else if let Some(value) = line.strip_prefix("m=") {
+                let numbers = value.split_ascii_whitespace().skip(3);
+                let numbers = numbers.filter_map(|word| word.parse::<u8>().ok());
+                self.numbers.extend(numbers);
+            }
+        }
+    }
+}
+
+/// What we know of a leg from outside.
+struct Leg {
+    port: u16,
+    opened: Duration,
+    /// It has not failed. After that it has nothing but its port.
+    lives: bool,
+    signed_in_from: IpAddr,
+    joined: Option<LegId>,
+    /// The last one that the phone has named for its sound.
+    last_port: u16,
+    sends: bool,
+    hears: bool,
+
+    /// The newest round comes last. The one before it counts until the newest one is agreed, and
+    /// again if that one fails. The third one only counts if one of those is taken back.
+    rounds: Vec<Round>,
+    /// The newest one if it is still open, and who offers in it.
+    open: Option<(OfferId, Side)>,
+    /// The numbers of the next rounds, ours and theirs.
+    next: [u32; 2],
+    /// The answer in the last round. It can come again.
+    again: Option<(Verb, OfferId)>,
+    /// The last version of what we have said, and all of it.
+    said: Option<(u32, String)>,
+
+    speaker: Speaker,
+    stream: Stream,
+    /// How many packets of this phone were heard, and in which second.
+    heard: (u64, usize),
+}
+
+impl Leg {
+    /// Where it has signed in from, or a place on a local network that it has named in a round
+    /// that can count.
+    fn is_at(&self, address: IpAddr) -> bool {
+        let is_local = LOCAL.iter().any(|net| net.contains(address));
+        let mut rounds = self.last_two().iter();
+        let is_named = rounds.any(|round| round.addresses.contains(&address));
+        address == self.signed_in_from || is_local && is_named
+    }
+
+    /// What goes to the phone goes there. A place that it has only named must have sent something.
+    fn check_way(&self, came: &BTreeSet<(u16, IpAddr)>, to: SocketAddr) {
+        let is_proved = to.ip() == self.signed_in_from || came.contains(&(self.port, to.ip()));
+        assert!(
+            self.is_at(to.ip()) && is_proved,
+            "this goes elsewhere: {to}"
+        );
+        assert_ne!(to.port(), 0, "this goes nowhere: {to}");
+    }
+
+    /// Those that can count.
+    fn last_two(&self) -> &[Round] {
+        &self.rounds[self.rounds.len().saturating_sub(2)..]
+    }
+
+    /// A phone can take back an offer when our next round has begun, so it need not be the newest.
+    fn end_round(&mut self, id: OfferId) {
+        let mut newest_first = self.rounds.iter().rev();
+        let Some(n @ 0..=1) = newest_first.position(|round| round.id == id) else {
+            return;
+        };
+        if n == 0 {
+            (self.open, self.again) = (None, None);
+        }
+        self.rounds.remove(self.rounds.len() - 1 - n);
+    }
+
+    /// Before that, sound goes by what the phone has offered, and nobody else knows of it yet.
+    fn has_agreed(&self) -> bool {
+        self.rounds.len() > usize::from(self.open.is_some())
+    }
+
+    /// Our offer or answer names the port that the leg has, and says when it is another one.
+    fn check_description(&mut self, sdp: &Sdp) {
+        let lines: Vec<&str> = sdp.as_str().split_terminator("\r\n").collect();
+        assert!(lines.iter().all(|line| !line.contains(['\r', '\n'])));
+        let streams = lines.iter().filter(|line| line.starts_with("m="));
+        let ports = streams.filter_map(|line| line.split(' ').nth(1));
+        let ports: Vec<&str> = ports.filter(|port| *port != "0").collect();
+        assert_eq!(ports, [self.port.to_string()], "it has another port");
+        let version: u32 = lines[1].split(' ').nth(2).unwrap().parse().unwrap();
+        let new = (version, sdp.as_str().to_owned());
+        if let Some(last) = &self.said {
+            assert!(version > last.0 || new == *last, "it has the old version");
+        }
+        self.said = Some(new);
+    }
+}
+
+struct World {
+    sound: Sound,
+    now: Duration,
+    /// All that were opened and not closed yet.
+    legs: BTreeMap<LegId, Leg>,
+    ports: Vec<u16>,
+    /// Those that nobody has, in the order in which they will be used.
+    free: VecDeque<u16>,
+    /// To which port something came from which address, since the port was opened.
+    came: BTreeSet<(u16, IpAddr)>,
+    /// How many legs beside the usual ones there have been.
+    crowd: u64,
+}
+
+impl World {
+    fn new(input: &mut Unstructured<'_>) -> Result<Self> {
+        let is_large = input.int_in_range(0..=31u8)? == 31;
+        let ports: Vec<u16> = match is_large {
+            true => SOUND_PORTS.step_by(2).collect(),
+            false => vec![10000, 10002, 10004, 10006],
+        };
+        let settings = Settings {
+            office: ip(OFFICE),
+            local: LOCAL.to_vec(),
+            // Odd ones and those that come twice do not count.
+            ports: ports
+                .iter()
+                .rev()
+                .flat_map(|it| [*it, it + 1, *it])
+                .collect(),
+        };
+        let random = Repeatable::new(input.arbitrary()?);
+        let mut world = Self {
+            sound: Sound::new(settings, Box::new(random)),
+            now: Duration::from_secs(1),
+            legs: BTreeMap::new(),
+            free: ports.iter().copied().collect(),
+            ports,
+            came: BTreeSet::new(),
+            crowd: 0,
+        };
+        world.call(A, *input.choose(&[B, E])?, input)?;
+        Ok(world)
+    }
+
+    fn step(&mut self, input: &mut Unstructured<'_>) -> Result<()> {
+        let leg = *input.choose(SOME)?;
+        let other = *input.choose(SOME)?;
+        match input.int_in_range(0..=31u8)? {
+            0..=1 => self.wait(input)?,
+            2 => self.check(input)?,
+            3 => self.odd_order(leg, input)?,
+            4 => self.crowd(input)?,
+            5 => self.call(leg, other, input)?,
+            6 => self.close(leg),
+            7 => self.open(leg, input.choose(PHONES)?),
+            8..=9 => self.join(leg, other),
+            10..=16 => self.round(leg, other, input)?,
+            17..=18 => self.talk_for_long(leg, input)?,
+            19..=20 => self.report(leg, input)?,
+            21 => {
+                let port = input.int_in_range(9_999..=10_009)?;
+                let bytes = common::some_bytes(input, 60)?;
+                self.receive(port, place(input)?, bytes);
+            }
+            _ => self.talk(leg, input)?,
+        }
+        let next = self.sound.next_due();
+        let lives = self.legs.values().any(|leg| leg.lives);
+        assert_eq!(
+            next.is_some(),
+            lives,
+            "each leg has a timer, and nobody else"
+        );
+        assert!(next.is_none_or(|next| next <= self.now + LONGEST_WAIT));
+        Ok(())
+    }
+
+    fn act(&mut self, act: impl FnOnce(&mut Sound, Now, &mut Out)) -> Out {
+        let now = Now {
+            since_start: self.now,
+            wall: Timestamp::UNIX_EPOCH,
+        };
+        let mut out = Out::default();
+        act(&mut self.sound, now, &mut out);
+        if *TRACE {
+            let packets = out.packets.iter().map(|(port, to, _)| (port, to));
+            let packets: Vec<_> = packets.collect();
+            eprintln!("  gives {:?} {packets:?}", out.events);
+        }
+        out
+    }
+
+    // Time.
+
+    fn wait(&mut self, input: &mut Unstructured<'_>) -> Result<()> {
+        if input.int_in_range(0..=7u8)? == 7 {
+            // So late that a timestamp can begin again.
+            self.now += Duration::from_secs(600_000);
+            self.due();
+            return Ok(());
+        }
+        let millis = *input.choose(&[20, 1, 500, 1_000, 6_000, 60_000])?;
+        let end = self.now + Duration::from_millis(millis);
+        while let Some(next) = self.sound.next_due().filter(|next| *next <= end) {
+            self.now = self.now.max(next);
+            self.due();
+        }
+        self.now = self.now.max(end);
+        Ok(())
+    }
+
+    fn due(&mut self) {
+        let out = self.act(|sound, now, out| sound.due(now, out));
+        assert_eq!(out.events, []);
+        self.check_reports(&out);
+        let next = self.sound.next_due();
+        assert!(next.is_none_or(|next| next > self.now), "it would spin");
+    }
+
+    // Orders.
+
+    /// Gives one, and learns from what comes back.
+    fn order(&mut self, order: SoundOrder) -> Vec<SoundEvent> {
+        if *TRACE {
+            eprintln!("{:?} {order:?}", self.now);
+        }
+        let out = self.act(|sound, now, out| sound.order(now, order, out));
+        self.check_reports(&out);
+        for event in &out.events {
+            match event {
+                SoundEvent::Failed { leg } => self.fail(*leg),
+                SoundEvent::Ours { leg, sdp, .. } => self.living(*leg).check_description(sdp),
+                SoundEvent::NoNews { leg, .. } | SoundEvent::Unusable { leg, .. } => {
+                    assert!(self.living(*leg).lives);
+                }
+                SoundEvent::Direction { leg, sends, hears } => {
+                    let leg = self.living(*leg);
+                    (leg.sends, leg.hears) = (*sends, *hears);
+                }
+                other => panic!("nobody has asked for {other:?}"),
+            }
+        }
+        out.events
+    }
+
+    fn open(&mut self, id: LegId, address: &str) {
+        let most = match id.lane {
+            Lane::Emergency => EMERGENCY_LEGS,
+            Lane::Ordinary => LEGS,
+        };
+        let is_new = !self.legs.contains_key(&id);
+        let has_room = self.legs.keys().filter(|leg| leg.lane == id.lane).count() < most;
+        let port = match is_new && has_room {
+            true => self.free.pop_front(),
+            false => None,
+        };
+        let signed_in_from = ip(address);
+        let kind = SoundKind::Desk { signed_in_from };
+        let order = SoundOrder::Open {
+            leg: id,
+            kind,
+            wait: false,
+        };
+        let events = self.order(order);
+        let Some(port) = port else {
+            assert_eq!(events, [SoundEvent::Failed { leg: id }]);
+            return;
+        };
+        assert_eq!(events, [], "there is a port for {id:?}");
+        let new = Leg {
+            port,
+            opened: self.now,
+            lives: true,
+            signed_in_from,
+            joined: None,
+            last_port: 5004,
+            sends: true,
+            hears: true,
+            rounds: Vec::new(),
+            open: None,
+            next: [0, 0],
+            again: None,
+            said: None,
+            speaker: Speaker::new(port.into()),
+            stream: Stream::default(),
+            heard: (0, 0),
+        };
+        self.legs.insert(id, new);
+    }
+
+    fn close(&mut self, leg: LegId) {
+        assert_eq!(self.order(SoundOrder::Close { leg }), []);
+        self.forget(leg);
+    }
+
+    /// It is closed, so its port is free again.
+    fn forget(&mut self, id: LegId) {
+        self.fail(id);
+        if let Some(leg) = self.legs.remove(&id) {
+            self.free.push_back(leg.port);
+            self.came.retain(|(port, _)| *port != leg.port);
+        }
+    }
+
+    fn fail(&mut self, id: LegId) {
+        if let Some(leg) = self.legs.get_mut(&id) {
+            leg.lives = false;
+            self.part(id);
+        }
+    }
+
+    fn part(&mut self, id: LegId) {
+        let other = self.legs.get_mut(&id).and_then(|leg| leg.joined.take());
+        if let Some(other) = other.and_then(|other| self.legs.get_mut(&other)) {
+            other.joined = None;
+        }
+    }
+
+    fn living(&mut self, id: LegId) -> &mut Leg {
+        let leg = self.legs.get_mut(&id).filter(|leg| leg.lives);
+        leg.unwrap_or_else(|| panic!("{id:?} is gone"))
+    }
+
+    fn lives(&self, id: LegId) -> bool {
+        self.legs.get(&id).is_some_and(|leg| leg.lives)
+    }
+
+    fn join(&mut self, a: LegId, b: LegId) {
+        assert_eq!(self.order(SoundOrder::Join { a, b }), []);
+        let is_new = self.legs.get(&a).is_some_and(|leg| leg.joined != Some(b));
+        if a == b || !self.lives(a) || !self.lives(b) || !is_new {
+            return;
+        }
+        for (one, other) in [(a, b), (b, a)] {
+            self.part(one);
+            let leg = self.living(one);
+            leg.stream.another_speaker();
+            leg.joined = Some(other);
+        }
+    }
+
+    /// Names all legs of one lane but one. If it left out more, nobody could know in which order
+    /// their ports come back.
+    fn check(&mut self, input: &mut Unstructured<'_>) -> Result<()> {
+        let lane = *input.choose(&[Lane::Ordinary, Lane::Emergency])?;
+        let mut legs: Vec<LegId> = self.legs.keys().copied().collect();
+        legs.retain(|leg| leg.lane == lane);
+        let mut left_out = None;
+        if !legs.is_empty() && input.arbitrary()? {
+            left_out = Some(legs.remove(input.choose_index(legs.len())?));
+        }
+        if input.arbitrary()? {
+            legs.push(leg(lane, 4));
+        }
+        self.check_with(lane, legs);
+        if let Some(id) = left_out
+            && self.now - self.legs[&id].opened > NEW
+        {
+            self.forget(id);
+        }
+        Ok(())
+    }
+
+    fn check_with(&mut self, lane: Lane, legs: Vec<LegId>) {
+        let gone = legs.iter().copied().filter(|leg| !self.lives(*leg));
+        let gone: Vec<SoundEvent> = gone.map(|leg| SoundEvent::Failed { leg }).collect();
+        assert_eq!(self.order(SoundOrder::Check { lane, legs }), gone);
+    }
+
+    /// Many legs that nobody needs. They must not take the room of emergency calls. The next time
+    /// all of them go.
+    fn crowd(&mut self, input: &mut Unstructured<'_>) -> Result<()> {
+        let mut old: Vec<LegId> = self.legs.keys().copied().collect();
+        old.retain(|leg| leg.n > 1_000);
+        if !old.is_empty() {
+            for leg in old {
+                self.close(leg);
+            }
+            return Ok(());
+        }
+        for _ in 0..(*input.choose(&[3, 200])?).min(self.ports.len()) {
+            self.crowd += 1;
+            self.open(leg(Lane::Ordinary, 1_000 + self.crowd), PHONES[0]);
+        }
+        Ok(())
+    }
+
+    /// Ends the leg, because all of this comes later.
+    fn odd_order(&mut self, leg: LegId, input: &mut Unstructured<'_>) -> Result<()> {
+        let play = SoundOrder::Play {
+            leg,
+            clips: vec![Clip::Ringing],
+            repeat: input.arbitrary()?,
+        };
+        let open = SoundOrder::Open {
+            leg,
+            kind: SoundKind::App,
+            wait: true,
+        };
+        let (silence, start) = (SoundOrder::Silence { leg }, SoundOrder::Start { leg });
+        let orders = [play, SoundOrder::Apart { leg }, silence, start, open];
+        self.order(input.choose(&orders)?.clone());
+        assert!(!self.lives(leg));
+        Ok(())
+    }
+
+    /// Two phones agree, if they say the right things.
+    fn call(&mut self, a: LegId, b: LegId, input: &mut Unstructured<'_>) -> Result<()> {
+        for leg in [a, b] {
+            self.close(leg);
+            self.open(leg, input.choose(PHONES)?);
+        }
+        let [ours, theirs] = [Side::Us, Side::Them].map(|by| OfferId { by, n: 0 });
+        self.negotiate(a, Verb::TakeOffer, theirs, None, input)?;
+        self.negotiate(b, Verb::MakeOffer, ours, Some(a), input)?;
+        self.negotiate(b, Verb::TakeAnswer, ours, None, input)?;
+        self.negotiate(a, Verb::MakeAnswer, theirs, Some(b), input)?;
+        self.join(a, b);
+        Ok(())
+    }
+
+    /// The next step in the rounds of a leg. Most of the time it is one that fits.
+    fn round(&mut self, id: LegId, other: LegId, input: &mut Unstructured<'_>) -> Result<()> {
+        let Some(leg) = self.legs.get(&id) else {
+            return Ok(());
+        };
+        let [ours, theirs] = [(Side::Us, leg.next[0]), (Side::Them, leg.next[1])];
+        let [ours, theirs] = [ours, theirs].map(|(by, n)| OfferId { by, n });
+        let (mut verb, mut round) = match leg.open {
+            None => {
+                let offer = (Verb::TakeOffer, theirs);
+                // In the last one, the phone wants to hear our offer first.
+                let offers = [offer, (Verb::MakeOffer, ours), (Verb::MakeOffer, theirs)];
+                let again = leg.again.unwrap_or(offer);
+                *input.choose(&[offers[0], offers[1], offers[2], again])?
+            }
+            Some((round, by)) => {
+                let answer = match by {
+                    Side::Us => Verb::TakeAnswer,
+                    Side::Them => Verb::MakeAnswer,
+                };
+                let before = leg.rounds.iter().rev().nth(1);
+                let before = before.map_or(round, |before| before.id);
+                let (withdraw, answer) = (Verb::Withdraw, (answer, round));
+                *input.choose(&[
+                    answer,
+                    answer,
+                    answer,
+                    (withdraw, round),
+                    (withdraw, before),
+                ])?
+            }
+        };
+        if input.int_in_range(0..=15u8)? == 15 {
+            verb = *input.choose(&[
+                Verb::MakeOffer,
+                Verb::TakeOffer,
+                Verb::MakeAnswer,
+                Verb::TakeAnswer,
+                Verb::Withdraw,
+            ])?;
+            round = OfferId {
+                by: *input.choose(&[Side::Us, Side::Them])?,
+                n: *input.choose(&[0, 1, 2, u32::MAX])?,
+            };
+        }
+        let like = *input.choose(&[leg.joined, leg.joined, Some(other), None])?;
+        self.negotiate(id, verb, round, like, input)
+    }
+
+    fn negotiate(
+        &mut self,
+        leg: LegId,
+        verb: Verb,
+        id: OfferId,
+        like: Option<LegId>,
+        input: &mut Unstructured<'_>,
+    ) -> Result<()> {
+        let mut round = Round::new(id);
+        let order = match verb {
+            Verb::MakeOffer => SoundOrder::MakeOffer { leg, id, like },
+            Verb::MakeAnswer => SoundOrder::MakeAnswer { leg, id, like },
+            Verb::Withdraw => SoundOrder::Withdraw { leg, id },
+            Verb::TakeOffer => {
+                let sdp = self.description(leg, &mut round, input)?;
+                SoundOrder::TakeOffer { leg, id, sdp }
+            }
+            Verb::TakeAnswer => {
+                let sdp = self.description(leg, &mut round, input)?;
+                SoundOrder::TakeAnswer { leg, id, sdp }
+            }
+        };
+        let is_question = matches!(verb, Verb::MakeOffer | Verb::MakeAnswer) && self.lives(leg);
+        let mut events = self.order(order);
+        events.retain(|event| !matches!(event, SoundEvent::Direction { leg: l, .. } if *l == leg));
+        let is_good = match events.as_slice() {
+            [] => !is_question,
+            [SoundEvent::Ours { leg: l, id: i, .. }] => is_question && (*l, *i) == (leg, id),
+            [SoundEvent::NoNews { leg: l, id: i }] => {
+                let can_be = matches!(verb, Verb::MakeOffer) && id.by == Side::Us;
+                can_be && like.is_some() && (*l, *i) == (leg, id)
+            }
+            [SoundEvent::Unusable { leg: l, id: i, .. }] => (*l, *i) == (leg, id),
+            [SoundEvent::Failed { leg: l }] => *l == leg,
+            _ => false,
+        };
+        assert!(is_good, "{verb:?} {id:?} of {leg:?} gives {events:?}");
+        let has_failed = !matches!(events.as_slice(), [] | [SoundEvent::Ours { .. }]);
+        let Some(leg) = self.legs.get_mut(&leg) else {
+            return Ok(());
+        };
+        match verb {
+            Verb::MakeOffer | Verb::TakeOffer => {
+                let side = match verb {
+                    Verb::MakeOffer => Side::Us,
+                    _ => Side::Them,
+                };
+                leg.rounds.push(round);
+                let old = leg.rounds.len().saturating_sub(3);
+                leg.rounds.drain(..old);
+                (leg.open, leg.again) = (Some((id, side)), None);
+                leg.next[usize::from(id.by == Side::Them)] = id.n.saturating_add(1);
+            }
+            Verb::MakeAnswer | Verb::TakeAnswer => {
+                (leg.open, leg.again) = (None, Some((verb, id)));
+                if let Some(last) = leg.rounds.last_mut()
+                    && matches!(verb, Verb::TakeAnswer)
+                {
+                    *last = round;
+                }
+            }
+            Verb::Withdraw => leg.end_round(id),
+        }
+        if has_failed {
+            leg.end_round(id);
+        }
+        Ok(())
+    }
+
+    fn description(
+        &mut self,
+        id: LegId,
+        round: &mut Round,
+        input: &mut Unstructured<'_>,
+    ) -> Result<Sdp> {
+        let address = *input.choose(PLACES)?;
+        let port = *input.choose(PORTS)?;
+        let text = common::description(input, address, port)?;
+        if *TRACE {
+            eprintln!("{text}");
+        }
+        round.learn(&text);
+        if let Some(leg) = self.legs.get_mut(&id) {
+            leg.last_port = port;
+        }
+        Ok(Sdp::new(text).expect("it is not that long"))
+    }
+
+    // Packets.
+
+    fn talk(&mut self, id: LegId, input: &mut Unstructured<'_>) -> Result<()> {
+        let Some(leg) = self.legs.get_mut(&id) else {
+            return Ok(());
+        };
+        let packet = leg.speaker.any_packet(input)?;
+        let (port, from) = (leg.port, near(leg, 0, input)?);
+        self.now += Duration::from_millis(*input.choose(&[20, 0, 1])?);
+        self.receive(port, from, &packet);
+        Ok(())
+    }
+
+    fn talk_for_long(&mut self, id: LegId, input: &mut Unstructured<'_>) -> Result<()> {
+        let Some(leg) = self.legs.get(&id) else {
+            return Ok(());
+        };
+        let (port, from) = (leg.port, near(leg, 0, input)?);
+        let pause = Duration::from_millis(*input.choose(&[20, 0])?);
+        for _ in 0..*input.choose(&[10, 10, 60, 160])? {
+            self.now += pause;
+            let leg = self.legs.get_mut(&id).unwrap();
+            let packet = leg.speaker.next_packet();
+            self.receive(port, from, &packet);
+        }
+        Ok(())
+    }
+
+    fn report(&mut self, id: LegId, input: &mut Unstructured<'_>) -> Result<()> {
+        let Some(leg) = self.legs.get(&id) else {
+            return Ok(());
+        };
+        let (port, from) = (leg.port + 1, near(leg, 1, input)?);
+        let report = common::report(input, leg.port.into())?;
+        self.receive(port, from, &report);
+        Ok(())
+    }
+
+    /// If somebody hears it, it was a phone that may speak, and it is heard by whom it talks to.
+    fn receive(&mut self, port: u16, from: SocketAddr, said: &[u8]) {
+        if *TRACE {
+            eprintln!("{:?} {from} to {port}: {} bytes", self.now, said.len());
+        }
+        let mut packet = said.to_vec();
+        let out = self.act(|sound, now, out| sound.received(now, port, from, &mut packet, out));
+        let address = from.ip().to_canonical();
+        self.came.insert((port & !1, address));
+        assert_eq!(out.events, []);
+        let Some((our_port, to, heard)) = out.packets.first() else {
+            return;
+        };
+        assert_eq!(out.packets.len(), 1, "one packet became several");
+        assert!(said.len() <= SOUND_PACKET_BYTES, "this was too long");
+
+        let mut legs = self.legs.values_mut();
+        let speaker = legs.find(|leg| leg.lives && leg.port == port);
+        let speaker = speaker.expect("nobody has this port");
+        assert!(speaker.is_at(address), "a stranger talks: {from}");
+        let may_talk = speaker.sends || !speaker.has_agreed();
+        assert!(may_talk, "it says that it does not talk");
+        let second = self.now.as_secs();
+        let before = if speaker.heard.0 == second {
+            speaker.heard.1
+        } else {
+            0
+        };
+        speaker.heard = (second, before + 1);
+        assert!(before < SOUND_PACKETS_PER_SECOND, "these are too many");
+
+        let listener = speaker.joined.expect("it talks to nobody");
+        let listener = self.legs.get_mut(&listener).expect("the other one is gone");
+        let may_hear = listener.hears || !listener.has_agreed();
+        assert!(listener.lives && may_hear, "it does not hear");
+        assert_eq!(*our_port, listener.port, "it knows us by another port");
+        let mut rounds = listener.last_two().iter();
+        assert!(
+            rounds.any(|round| round.numbers.contains(&(heard[1] & 0x7f))),
+            "it cannot know what this is"
+        );
+        listener.check_way(&self.came, *to);
+        listener.stream.check(said, heard);
+    }
+
+    fn check_reports(&mut self, out: &Out) {
+        for (port, to, report) in &out.packets {
+            let mut legs = self.legs.values_mut();
+            let leg = legs.find(|leg| leg.lives && leg.port + 1 == *port);
+            let leg = leg.expect("nobody has this port");
+            leg.check_way(&self.came, *to);
+            leg.stream.check_report(report);
+        }
+    }
+
+    /// When all legs are closed, nothing is left of them.
+    fn finish(&mut self) {
+        let ids: Vec<LegId> = self.legs.keys().copied().collect();
+        if self.now.subsec_millis().is_multiple_of(2) {
+            for id in &ids {
+                self.close(*id);
+            }
+        } else {
+            // The exchange has forgotten all of them.
+            self.now += NEW + Duration::from_millis(1);
+            for lane in [Lane::Ordinary, Lane::Emergency] {
+                self.check_with(lane, Vec::new());
+            }
+            for id in &ids {
+                self.forget(*id);
+            }
+        }
+        assert_eq!(self.sound.next_due(), None, "a timer is left");
+        self.check_with(Lane::Ordinary, ids);
+        let packet = Speaker::new(1).next_packet();
+        for port in self.ports.clone() {
+            for port in [port, port + 1] {
+                self.receive(port, SocketAddr::new(ip(PHONES[0]), 5004), &packet);
+            }
+        }
+        // Each port can be used again, and there is none beside them.
+        for n in 0..=self.ports.len() {
+            let lane = if n < LEGS {
+                Lane::Ordinary
+            } else {
+                Lane::Emergency
+            };
+            self.open(leg(lane, 1_000_000 + n as u64), PHONES[0]);
+        }
+        assert!(self.free.is_empty());
+    }
+}
+
+/// Where a phone would send from, or now and then another one.
+fn near(leg: &Leg, further: u16, input: &mut Unstructured<'_>) -> Result<SocketAddr> {
+    if input.int_in_range(0..=7u8)? >= 6 {
+        return place(input);
+    }
+    let port = leg.last_port.saturating_add(further);
+    Ok(SocketAddr::new(leg.signed_in_from, port))
+}
+
+/// Anywhere at all.
+fn place(input: &mut Unstructured<'_>) -> Result<SocketAddr> {
+    let port = match input.int_in_range(0..=7u8)? {
+        7 => 0,
+        _ => *input.choose(PORTS)?,
+    };
+    let address = match (ip(input.choose(PLACES)?), input.arbitrary()?) {
+        // As a socket for both kinds of addresses gives it.
+        (IpAddr::V4(address), true) => address.to_ipv6_mapped().into(),
+        (address, _) => address,
+    };
+    Ok(SocketAddr::new(address, port))
+}

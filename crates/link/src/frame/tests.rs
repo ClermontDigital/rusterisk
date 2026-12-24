@@ -319,20 +319,30 @@ fn only_a_site_can_be_as_long_as_one() {
     assert!(matches!(found, Err(FrameError::Length(_))), "{found:?}");
 }
 
+/// Exactly as long as allowed, and then one byte more.
 #[test]
 fn what_is_too_long_is_not_sent() {
-    let event = Event::Done {
+    fn has_a_border<M: Message>(longest: usize, message: impl Fn(String) -> M) {
+        let rest = write(&message(String::new())).unwrap().len() - LENGTH;
+        let fits = "x".repeat(longest - rest);
+        let sent = write(&message(fits.clone())).unwrap();
+        assert_eq!(sent.len(), LENGTH + longest);
+        let refused = write(&message(fits + "x"));
+        let Err(FrameError::Length(length)) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(length, longest + 1);
+    }
+    has_a_border(limits::MESSAGE_BYTES, |text| Event::Done {
         request: RequestId(1),
-        failed: Some("x".repeat(limits::MESSAGE_BYTES).into()),
-    };
-    assert!(matches!(write(&event), Err(FrameError::Length(_))));
-    let mut site = small();
-    site.zone = "x".repeat(limits::APPLY_BYTES).into();
-    let order = Order::Apply {
-        site: Box::new(site),
-        allow: Allow::default(),
-    };
-    assert!(matches!(write(&order), Err(FrameError::Length(_))));
+        failed: Some(text.into()),
+    });
+    has_a_border(limits::APPLY_BYTES, |text| {
+        let mut site = Box::new(small());
+        site.zone = text.into();
+        let allow = Allow::default();
+        Order::Apply { site, allow }
+    });
 }
 
 #[test]
@@ -401,6 +411,45 @@ fn a_site_that_cannot_be_read_says_which_one_it_was() {
             "{found:?}"
         );
     }
+}
+
+/// The reason goes into logs and back over the connection.
+#[test]
+fn no_reason_quotes_a_value() {
+    const SECRET: &str = "hunter2hunter2hunter2hunter2hunt";
+    let reason = |json: String| match read_one::<Order>(&frame(json.as_bytes())) {
+        Err(Unreadable::Site { why, .. } | Unreadable::Other { why }) => why,
+        other => panic!("{other:?}"),
+    };
+    let apply = |from: &str, to: &str| {
+        assert!(SMALL.contains(from), "{from}");
+        let site = SMALL.replacen(from, to, 1);
+        let allow = serde_json::to_string(&Allow::default()).unwrap();
+        reason(format!(r#"{{"Apply":{{"site":{site},"allow":{allow}}}}}"#))
+    };
+    let secret = format!("\"{SECRET}\"");
+    // Wrong in itself, and in a place where something else belongs.
+    for from in [
+        "\"4448482b460c0d39e4aeb9cf9c69898a\"",
+        "\"c018c41c1afaf2c0b66c64f97d0ee135657b699ad260f299234cd40a5d625e0e\"",
+        "\"d3f9c2a81b7e4d605\"",
+        "\"Desk\"",
+        "\"National\"",
+        "\"203.0.113.0/24\"",
+        "null",
+        "true",
+    ] {
+        let why = apply(from, &secret);
+        assert!(!why.contains("hunter2"), "{why}");
+        assert!(why.starts_with("a value is not what"), "{why}");
+    }
+    let revision = apply("\"revision\": 7", &format!("\"revision\": {secret}"));
+    for why in [revision, reason(format!(r#"{{"Hello":{secret}}}"#))] {
+        assert!(!why.contains("hunter2"), "{why}");
+    }
+    // What helps to find the mistake is still there.
+    let why = apply("\"zone\"", "\"colour\"");
+    assert!(why.starts_with("unknown field `colour`"), "{why}");
 }
 
 /// A newer side may say more, and must still be understood well enough to say that it is newer.

@@ -1,0 +1,520 @@
+//! A whole `Sip` gets any bytes from anywhere, and any orders at any time.
+//!
+//! The input says step by step what happens. Chance alone would never hit on the tags, branches and
+//! signatures that hold a call together. So most messages begin as good ones and are then spoilt.
+
+#![no_main]
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use libfuzzer_sys::{
+    arbitrary::{self, Unstructured},
+    fuzz_target,
+};
+use link::{Device, Extension, FORMAT, Site};
+use md5::{Digest, Md5};
+use sip::{Out, Path, Settings, Sip};
+use types::{
+    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionNumber,
+    Lane, LegId, Maker, Net, Now, OfferId, REALM, Registration, Rejection, Repeatable, Sdp, Shown,
+    Side, SignalEvent, SignalOrder, SipDigest, Timestamp,
+};
+
+#[derive(Clone, Copy)]
+struct Phone {
+    id: &'static str,
+    at: &'static str,
+}
+
+const ANNA: Phone = Phone {
+    id: "d00000000000000a1",
+    at: "192.168.1.11:5060",
+};
+const BEN: Phone = Phone {
+    id: "d00000000000000b2",
+    at: "192.168.1.12:5060",
+};
+/// Someone in the office who never signs in.
+const STRANGER: &str = "192.168.1.13:5060";
+/// Of the password that both phones have.
+const DIGEST: &str = "00112233445566778899aabbccddeeff";
+const ANOTHER_DIGEST: &str = "ffeeddccbbaa99887766554433221100";
+const SDP: &str = "v=0\r\n";
+/// Longer than any phone stays registered.
+const LONG: Duration = Duration::from_secs(2 * 60 * 60);
+
+fuzz_target!(|bytes: &[u8]| {
+    let mut world = World::new();
+    let mut input = Unstructured::new(bytes);
+    // An error says that the input has ended in the middle of a step.
+    while !input.is_empty() && world.step(&mut input).is_ok() {}
+    world.finish();
+});
+
+fn at(address: &str) -> Path {
+    let remote = address.parse().unwrap();
+    Path::Udp { socket: 0, remote }
+}
+
+fn local() -> Net {
+    "192.168.0.0/16".parse().unwrap()
+}
+
+fn is_in_office(path: Path) -> bool {
+    matches!(path, Path::Udp { socket: 0, remote } if local().contains(remote.ip()))
+}
+
+/// Anywhere at all.
+fn place(input: &mut Unstructured<'_>) -> arbitrary::Result<Path> {
+    let remote = ANNA.at.parse().unwrap();
+    let places = [
+        at(ANNA.at),
+        at(BEN.at),
+        at("192.168.1.12:6000"),
+        at(STRANGER),
+        at("203.0.113.5:5060"),
+        Path::Udp { socket: 1, remote },
+        Path::App { connection: 1 },
+    ];
+    input.choose(&places).copied()
+}
+
+fn some_bytes<'a>(input: &mut Unstructured<'a>, most: usize) -> arbitrary::Result<&'a [u8]> {
+    let length = input.int_in_range(0..=most)?;
+    let left = input.len();
+    input.bytes(length.min(left))
+}
+
+/// Puts other bytes in the place of a few.
+fn spoil(message: &mut Vec<u8>, input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
+    for _ in 0..input.int_in_range(1..=3u8)? {
+        let start = input.int_in_range(0..=message.len())?;
+        let end = start + input.int_in_range(0..=8usize)?;
+        let end = end.min(message.len());
+        let bytes = some_bytes(input, 40)?;
+        drop(message.splice(start..end, bytes.iter().copied()));
+    }
+    Ok(())
+}
+
+fn site(bens_digest: &str) -> Arc<Site> {
+    let extension = |number: &str, id: &str, digest: &str| {
+        let number = ExtensionNumber::parse(number).unwrap();
+        Extension {
+            name: DisplayName::from(&number),
+            number,
+            devices: vec![Device {
+                id: DeviceId::parse(id).unwrap(),
+                kind: DeviceKind::Desk,
+                digest: SipDigest::parse(digest).unwrap(),
+                connection_key: None,
+                can_wake: false,
+                may_listen: false,
+            }],
+            mailbox: None,
+        }
+    };
+    Arc::new(Site {
+        format: FORMAT,
+        database: DatabaseId::generate(&mut Repeatable::new(1)),
+        revision: 1,
+        zone: "Australia/Brisbane".into(),
+        extensions: vec![
+            extension("101", ANNA.id, DIGEST),
+            extension("102", BEN.id, bens_digest),
+        ],
+        trunks: Vec::new(),
+        emergency: Vec::new(),
+    })
+}
+
+fn new_sip(site: Arc<Site>) -> Sip {
+    let settings = Settings {
+        office: "192.168.1.2:5060".parse().unwrap(),
+        local: vec![local()],
+        emergency_without_sign_in: false,
+    };
+    Sip::new(settings, site, Box::new(Repeatable::new(7)))
+}
+
+struct World {
+    sip: Sip,
+    site: Arc<Site>,
+    now: Duration,
+    /// All that the exchange has heard of, the newest last.
+    legs: Vec<LegId>,
+    /// Those that the phones got last. A newer one takes the place of an older one.
+    headers: BTreeMap<String, String>,
+    /// Where the last packet went, and whether it was a reply.
+    path: Path,
+    is_reply: bool,
+    /// The number of the step, so that nothing comes twice by accident.
+    n: u32,
+}
+
+impl World {
+    fn new() -> Self {
+        let site = site(DIGEST);
+        let mut world = Self {
+            sip: new_sip(site.clone()),
+            site,
+            now: Duration::from_secs(1000),
+            legs: Vec::new(),
+            headers: BTreeMap::new(),
+            path: at(BEN.at),
+            is_reply: false,
+            n: 0,
+        };
+        world.restore(vec![Registration {
+            device: DeviceId::parse(BEN.id).unwrap(),
+            contact: format!("sip:ben@{}", BEN.at).into(),
+            address: BEN.at.parse().unwrap(),
+            seconds_left: 3600,
+        }]);
+        world
+    }
+
+    fn act(&mut self, act: impl FnOnce(&mut Sip, Now, &mut Out)) -> Out {
+        let (now, mut out) = (self.moment(), Out::default());
+        act(&mut self.sip, now, &mut out);
+        let next = self.sip.next_due();
+        assert!(next.is_none_or(|next| next > self.now), "it would spin");
+        for (path, packet) in &out.packets {
+            assert!(is_in_office(*path), "a packet for {path:?}");
+            if *path != at(STRANGER) {
+                self.remember(*path, packet);
+            }
+        }
+        for event in &out.events {
+            if let SignalEvent::Called { leg, .. } = event {
+                assert!(!self.legs.contains(leg), "{leg:?} came twice");
+                self.legs.push(*leg);
+            }
+        }
+        out
+    }
+
+    fn moment(&self) -> Now {
+        Now {
+            since_start: self.now,
+            wall: Timestamp::UNIX_EPOCH,
+        }
+    }
+
+    fn remember(&mut self, path: Path, packet: &[u8]) {
+        let text = String::from_utf8_lossy(packet);
+        let mut lines = text.split("\r\n");
+        self.path = path;
+        self.is_reply = lines
+            .next()
+            .is_some_and(|line| line.starts_with("SIP/2.0 "));
+        for (name, value) in lines.map_while(|line| line.split_once(": ")) {
+            self.headers.insert(name.to_owned(), value.to_owned());
+        }
+    }
+
+    fn header(&self, name: &str) -> &str {
+        self.headers.get(name).map_or("", |value| value.as_str())
+    }
+
+    fn step(&mut self, input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
+        self.n += 1;
+        match input.int_in_range(0..=9u8)? {
+            0 => {
+                let path = place(input)?;
+                let bytes = some_bytes(input, 2000)?;
+                self.receive(path, bytes);
+            }
+            1 => {
+                let millis = *input.choose(&[10, 500, 4_000, 40_000, 4_000_000])?;
+                self.wait(Duration::from_millis(millis));
+            }
+            2 => self.look_after(input)?,
+            3..=5 => self.order(input)?,
+            _ => {
+                let (mut path, message) = self.message(input)?;
+                let mut message = message.into_bytes();
+                if input.ratio(1u8, 8u8)? {
+                    path = place(input)?;
+                }
+                if input.ratio(1u8, 2u8)? {
+                    spoil(&mut message, input)?;
+                }
+                self.receive(path, &message);
+            }
+        }
+        Ok(())
+    }
+
+    fn receive(&mut self, path: Path, bytes: &[u8]) {
+        let out = self.act(|sip, now, out| sip.received(now, path, bytes, out));
+        if !is_in_office(path) {
+            assert!(out == Out::default(), "someone outside got in");
+        }
+        if path == at(STRANGER) {
+            assert!(out.events.is_empty(), "a stranger did something");
+            assert!(out.packets.iter().all(|(to, _)| *to == path));
+            let length: usize = out.packets.iter().map(|(_, packet)| packet.len()).sum();
+            assert!(length <= 2 * bytes.len(), "a long reply to a stranger");
+        }
+    }
+
+    /// Goes from one timer to the next, as the engine does.
+    fn wait(&mut self, time: Duration) {
+        let end = self.now + time;
+        while let Some(next) = self.sip.next_due().filter(|next| *next <= end) {
+            self.now = next;
+            self.act(|sip, now, out| sip.due(now, out));
+        }
+        self.now = end;
+    }
+
+    // What the phones say.
+
+    /// A good message, and where it comes from.
+    fn message(&self, input: &mut Unstructured<'_>) -> arbitrary::Result<(Path, String)> {
+        let (path, head) = match input.int_in_range(0..=2u8)? {
+            0 => {
+                let phone = *input.choose(&[ANNA, BEN])?;
+                let (method, uri) = *input.choose(&[
+                    ("REGISTER", "sip:192.168.1.2"),
+                    ("INVITE", "sip:102@192.168.1.2"),
+                    ("INVITE", "sip:000@192.168.1.2"),
+                    ("OPTIONS", "sip:192.168.1.2"),
+                ])?;
+                (at(phone.at), self.begins(phone, method, uri))
+            }
+            1 => {
+                let method = *input.choose(&["INVITE", "ACK", "BYE", "CANCEL", "INFO"])?;
+                (self.path, self.goes_on(method))
+            }
+            _ => {
+                let status = *input.choose(&[
+                    "100 Trying",
+                    "180 Ringing",
+                    "200 OK",
+                    "302 Moved Temporarily",
+                    "481 Call Does Not Exist",
+                    "486 Busy Here",
+                    "491 Request Pending",
+                ])?;
+                (self.path, self.replies(status))
+            }
+        };
+        let body = match input.ratio(1u8, 2u8)? {
+            true => format!("Content-Type: application/sdp\r\n\r\n{SDP}"),
+            false => "Content-Length: 0\r\n\r\n".to_owned(),
+        };
+        Ok((path, head + &body))
+    }
+
+    fn begins(&self, phone: Phone, method: &str, uri: &str) -> String {
+        let (Phone { id, at }, n) = (phone, self.n);
+        let signature = self.signature(id, method, uri);
+        format!(
+            "{method} {uri} SIP/2.0\r\n\
+             Via: SIP/2.0/UDP {at};rport;branch=z9hG4bK{n}\r\n\
+             Max-Forwards: 70\r\n\
+             From: \"A phone\" <sip:{id}@192.168.1.2>;tag=phone{n}\r\n\
+             To: <sip:{id}@192.168.1.2>\r\n\
+             Call-ID: {n}@{at}\r\n\
+             CSeq: {n} {method}\r\n\
+             Contact: <sip:{id}@{at}>\r\n\
+             {signature}"
+        )
+    }
+
+    /// Nothing as long as no phone has got a challenge.
+    fn signature(&self, id: &str, method: &str, uri: &str) -> String {
+        let challenge = self.header("WWW-Authenticate").split_once("nonce=\"");
+        let nonce = challenge.and_then(|(_, rest)| rest.split_once('"'));
+        let Some((nonce, _)) = nonce else {
+            return String::new();
+        };
+        let md5 = |text: String| -> String {
+            let digest = Md5::digest(text);
+            digest.iter().map(|byte| format!("{byte:02x}")).collect()
+        };
+        let count = format!("{:08x}", self.n);
+        let what = md5(format!("{method}:{uri}"));
+        let response = md5(format!("{DIGEST}:{nonce}:{count}:c:auth:{what}"));
+        format!(
+            "Authorization: Digest username=\"{id}\", realm=\"{REALM}\", nonce=\"{nonce}\", \
+             uri=\"{uri}\", response=\"{response}\", algorithm=MD5, cnonce=\"c\", qop=auth, \
+             nc={count}\r\n"
+        )
+    }
+
+    /// A request in the call that the last packet belongs to.
+    fn goes_on(&self, method: &str) -> String {
+        // In a request of ours, the phone is the one that it was sent to.
+        let (phone, office) = match self.is_reply {
+            true => ("From", "To"),
+            false => ("To", "From"),
+        };
+        let (via, number) = match method {
+            // These are about a request that was there before.
+            "ACK" | "CANCEL" => {
+                let number = self.header("CSeq").split(' ').next();
+                let number = number.unwrap_or_default().to_owned();
+                (self.header("Via").to_owned(), number)
+            }
+            _ => {
+                let n = self.n;
+                let via = format!("SIP/2.0/UDP phone;rport;branch=z9hG4bK{n}");
+                (via, n.to_string())
+            }
+        };
+        format!(
+            "{method} sip:192.168.1.2 SIP/2.0\r\n\
+             Via: {via}\r\n\
+             From: {}\r\n\
+             To: {}\r\n\
+             Call-ID: {}\r\n\
+             CSeq: {number} {method}\r\n\
+             Contact: <sip:phone@192.168.1.12>\r\n",
+            self.header(phone),
+            self.header(office),
+            self.header("Call-ID"),
+        )
+    }
+
+    /// To the last request that a phone got. If `To` has a tag already, that is the one that counts.
+    fn replies(&self, status: &str) -> String {
+        format!(
+            "SIP/2.0 {status}\r\n\
+             Via: {}\r\n\
+             From: {}\r\n\
+             To: {};tag=phone\r\n\
+             Call-ID: {}\r\n\
+             CSeq: {}\r\n\
+             Contact: <sip:phone@192.168.1.12>\r\n",
+            self.header("Via"),
+            self.header("From"),
+            self.header("To"),
+            self.header("Call-ID"),
+            self.header("CSeq"),
+        )
+    }
+
+    // What the rest of the engine wants.
+
+    fn order(&mut self, input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
+        let sdp = Sdp::new(SDP).unwrap();
+        let what = input.int_in_range(0..=9u8)?;
+        let newest = self.legs.last().copied();
+        let Some(newest) = newest.filter(|_| what > 0) else {
+            let lane = *input.choose(&[Lane::Ordinary, Lane::Emergency])?;
+            self.call(lane, sdp);
+            return Ok(());
+        };
+        let leg = match input.ratio(3u8, 4u8)? {
+            true => newest,
+            false => *input.choose(&self.legs)?,
+        };
+        let id = OfferId {
+            by: *input.choose(&[Side::Us, Side::Them])?,
+            n: input.int_in_range(0..=3u32)?,
+        };
+        let order = match what {
+            1 => SignalOrder::Progress { leg, early: None },
+            2 => SignalOrder::Progress {
+                leg,
+                early: Some(sdp),
+            },
+            3 | 4 => SignalOrder::Answer { leg, sdp },
+            5 => SignalOrder::Offer { leg, id, sdp },
+            6 => SignalOrder::Accept { leg, id, sdp },
+            7 => SignalOrder::Reject {
+                leg,
+                id,
+                why: Rejection::NotAcceptable,
+            },
+            8 => SignalOrder::TransferResult {
+                leg,
+                result: Ok(()),
+            },
+            _ => SignalOrder::End {
+                leg,
+                why: *input.choose(&[Cause::HungUp, Cause::Busy, Cause::AnsweredElsewhere])?,
+            },
+        };
+        self.act(|sip, now, out| sip.order(now, order, out));
+        Ok(())
+    }
+
+    fn call(&mut self, lane: Lane, sdp: Sdp) {
+        let leg = LegId {
+            maker: Maker::Exchange,
+            lane,
+            n: self.n.into(),
+        };
+        self.legs.push(leg);
+        let order = SignalOrder::Call {
+            leg,
+            to: Destination::Contact {
+                device: DeviceId::parse(BEN.id).unwrap(),
+                contact: ContactId(1),
+            },
+            shown: Shown {
+                number: Some("101".into()),
+                name: None,
+            },
+            call: None,
+            sdp,
+        };
+        self.act(|sip, now, out| sip.order(now, order, out));
+    }
+
+    fn look_after(&mut self, input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
+        match input.int_in_range(0..=4u8)? {
+            0 => self.sip.busy(false),
+            1 => self.sip.busy(true),
+            2 => {
+                self.site = site(input.choose(&[DIGEST, ANOTHER_DIGEST])?);
+                let site = self.site.clone();
+                self.act(|sip, now, out| sip.site(now, site, out));
+            }
+            3 => {
+                // A restart. All calls are lost, and no phone is.
+                let mut kept = self.sip.registrations(self.moment());
+                kept.retain(|kept| kept.seconds_left > 0);
+                self.sip = new_sip(self.site.clone());
+                self.legs.clear();
+                self.restore(kept.clone());
+                assert_eq!(self.sip.registrations(self.moment()), kept);
+            }
+            _ => {
+                self.check(Lane::Ordinary);
+                self.check(Lane::Emergency);
+            }
+        }
+        Ok(())
+    }
+
+    fn restore(&mut self, kept: Vec<Registration>) {
+        self.act(|sip, now, out| sip.restore(now, kept, out));
+    }
+
+    /// Tells `Sip` which legs there should be. Gives how many of those are not there at all.
+    fn check(&mut self, lane: Lane) -> usize {
+        let legs = self.legs.iter().copied();
+        let legs: Vec<LegId> = legs.filter(|leg| leg.lane == lane).collect();
+        let order = SignalOrder::Check { lane, legs };
+        let out = self.act(|sip, now, out| sip.order(now, order, out));
+        out.events.len()
+    }
+
+    /// Ends every call. Some time later, nothing may be left of any of them.
+    fn finish(&mut self) {
+        for leg in self.legs.clone() {
+            let why = Cause::HungUp;
+            let order = SignalOrder::End { leg, why };
+            self.act(|sip, now, out| sip.order(now, order, out));
+        }
+        self.wait(LONG);
+        assert_eq!(self.sip.next_due(), None, "something stays for ever");
+        let gone = self.check(Lane::Ordinary) + self.check(Lane::Emergency);
+        assert_eq!(gone, self.legs.len(), "a leg is still there");
+    }
+}

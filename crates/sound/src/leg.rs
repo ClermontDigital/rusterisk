@@ -1,0 +1,479 @@
+//! One phone in one call: what we have agreed on with it, what comes from it and what it hears.
+
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+
+use types::{
+    LegId, Net, Now, OfferId, Random, Sdp, Side, Unusable,
+    limits::{SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND},
+};
+
+use crate::{
+    rtcp,
+    rtp::{Frame, Header, Incoming, Outgoing},
+    sdp::{self, Codec, Direction, Formats, Origin, Ours, Theirs},
+    way::Way,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Problem {
+    /// The phone said something that does not work for us.
+    Unusable(Unusable),
+    /// Our offer would tell the phone nothing that it has to know.
+    NoNews,
+    /// The exchange wants something that does not follow from what was before.
+    OutOfOrder,
+}
+
+/// One round of offer and answer: what each side has said in it.
+#[derive(Debug)]
+struct Round {
+    id: OfferId,
+    /// The other side answers. A phone can also begin a round without an offer, and then it is up
+    /// to us, so this is not always the side that began.
+    offer_by: Side,
+    ours: Option<Ours>,
+    theirs: Option<Theirs>,
+    /// The phone has answered a later offer, and nobody can use what it said. It goes by that all
+    /// the same, and no longer by this round.
+    is_left: bool,
+}
+
+impl Round {
+    fn is_agreed(&self) -> bool {
+        self.ours.is_some() && self.theirs.is_some()
+    }
+
+    fn formats(&self) -> (Option<&Formats>, Option<&Formats>) {
+        let ours = self.ours.as_ref().map(|ours| &ours.formats);
+        let theirs = self.theirs.as_ref().map(|theirs| &theirs.formats);
+        (ours, theirs)
+    }
+
+    /// What the answer says, which is what both can do.
+    fn answer(&self) -> Option<&Formats> {
+        let (ours, theirs) = self.formats();
+        match self.offer_by {
+            Side::Us => theirs,
+            Side::Them => ours,
+        }
+    }
+
+    /// A phone should use the numbers that we gave. Some use their own.
+    fn codec_of(&self, number: u8) -> Option<Codec> {
+        let (ours, theirs) = self.formats();
+        let mut formats = ours.into_iter().chain(theirs);
+        formats.find_map(|formats| formats.codec_of(number))
+    }
+}
+
+/// Where a phone wants its packets, and in which round it said so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Named {
+    round: OfferId,
+    /// Before that the phone may not know our port, so what comes there may not be its sound.
+    is_agreed: bool,
+    sound: SocketAddr,
+    reports: Option<SocketAddr>,
+}
+
+/// The port to send from, where to, and what.
+pub type Packet = (u16, SocketAddr, Vec<u8>);
+
+#[derive(Debug)]
+pub struct Leg {
+    pub id: LegId,
+    pub joined: Option<LegId>,
+    /// When the next report to this phone is due.
+    pub report_at: Duration,
+    /// A test sets it, and then no report can be made.
+    #[cfg(test)]
+    pub is_faulty: bool,
+    /// Ours. The one after it is for reports.
+    port: u16,
+    office: IpAddr,
+    signed_in_from: IpAddr,
+    /// Where else a phone may be, if it says so.
+    local: Arc<[Net]>,
+    session: u32,
+    version: u32,
+    /// The last thing that we said.
+    said: Option<Sdp>,
+    /// The lowest numbers that the next round of ours and the next one of theirs can have.
+    next: (u32, u32),
+    /// The newest one.
+    round: Option<Round>,
+    /// The one that was agreed before it. It counts until the newest one is agreed too, and again
+    /// if that one fails.
+    before: Option<Round>,
+    /// The one before that. A phone may take back an offer after the exchange has already begun the
+    /// next round, and then this one counts again and not the one between them.
+    earlier: Option<Round>,
+    named: Option<Named>,
+    /// What the phone does, as far as the exchange knows.
+    direction: Direction,
+    sound: Way,
+    reports: Way,
+    /// The second that has begun, and how many packets of sound have come in it.
+    came: (u64, usize),
+    incoming: Incoming,
+    outgoing: Outgoing,
+    /// What we are called in our reports.
+    name: u64,
+    has_reported: bool,
+}
+
+impl Leg {
+    pub fn new(
+        now: Duration,
+        id: LegId,
+        (office, port): (IpAddr, u16),
+        (signed_in_from, local): (IpAddr, Arc<[Net]>),
+        random: &mut dyn Random,
+    ) -> Self {
+        Self {
+            id,
+            joined: None,
+            report_at: now + rtcp::wait(u16::from_be_bytes(some(random))),
+            #[cfg(test)]
+            is_faulty: false,
+            port,
+            office,
+            signed_in_from: signed_in_from.to_canonical(),
+            local,
+            session: u32::from_be_bytes(some(random)),
+            version: 1,
+            said: None,
+            next: (0, 0),
+            round: None,
+            before: None,
+            earlier: None,
+            named: None,
+            direction: Direction::BOTH,
+            sound: Way::default(),
+            reports: Way::default(),
+            came: (0, 0),
+            incoming: Incoming::default(),
+            outgoing: Outgoing::new(
+                now,
+                u32::from_be_bytes(some(random)),
+                u16::from_be_bytes(some(random)),
+                u32::from_be_bytes(some(random)),
+            ),
+            name: u64::from_be_bytes(some(random)),
+            has_reported: false,
+        }
+    }
+
+    pub fn join(&mut self, other: LegId) {
+        self.joined = Some(other);
+        self.outgoing.change_speaker();
+    }
+
+    pub fn make_offer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
+        self.begin(id, Side::Us)?;
+        // A phone that wants our offer gets one in any case.
+        if id.by == Side::Us && like.is_some_and(|like| self.suits(like)) {
+            return Err(Problem::NoNews);
+        }
+        self.say(Formats::to_offer(like.and_then(Self::can)), like)
+    }
+
+    /// Whether this phone can go on as it does, whatever the other one has said since: it sends
+    /// nothing that the other one does not hear, and packets as long as that one wants.
+    fn suits(&self, other: &Self) -> bool {
+        let agreed = self.current();
+        let agreed = agreed.filter(|round| round.is_agreed() && !round.is_left);
+        let Some((ours, answer)) = agreed.and_then(|it| it.ours.as_ref().zip(it.answer())) else {
+            return false;
+        };
+        let Some(theirs) = other.wants() else {
+            return false;
+        };
+        let is_waiting = other.round.as_ref().is_some_and(|it| it.ours.is_none());
+        let fits = if is_waiting {
+            // Our answer will name no more than this phone has agreed to.
+            answer.is_in(&theirs.formats)
+        } else {
+            let known = other.takes();
+            known.is_some_and(|known| answer.is_in(known) && known.is_in(answer))
+        };
+        fits && ours.length == theirs.length
+    }
+
+    pub fn take_offer(&mut self, id: OfferId, sdp: &Sdp) -> Result<(), Problem> {
+        let round = self.begin(id, Side::Them)?;
+        round.theirs = Some(sdp::read(sdp.as_str()).map_err(Problem::Unusable)?);
+        Ok(())
+    }
+
+    /// Can come twice for one offer: for sound before the call is answered, and for the call. The
+    /// answer stays the same if the phone at the other end allows it, and so does the codec in
+    /// later rounds.
+    pub fn make_answer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
+        let round = go_on(&mut self.round, id, Side::Them)?;
+        let (_, offered) = round.formats();
+        let offered = offered.ok_or(Problem::OutOfOrder)?;
+        let before = self.before.as_ref().and_then(Round::answer);
+        let before = round.answer().or(before);
+        let formats = Formats::to_answer(offered, like.and_then(Self::takes), before)
+            .ok_or(Problem::Unusable(Unusable::NoCommonCodec))?;
+        self.say(formats, like)
+    }
+
+    /// Can come twice for one offer as well, and the last one counts.
+    pub fn take_answer(&mut self, id: OfferId, sdp: &Sdp) -> Result<(), Problem> {
+        let round = go_on(&mut self.round, id, Side::Us)?;
+        let ours = round.ours.as_ref().ok_or(Problem::OutOfOrder)?;
+        let theirs = sdp::read(sdp.as_str()).and_then(|mut theirs| {
+            theirs.formats.limit_to(&ours.formats);
+            let has_sound = theirs.formats.has_sound();
+            has_sound.then_some(theirs).ok_or(Unusable::NoCommonCodec)
+        });
+        match theirs {
+            Ok(theirs) => {
+                round.theirs = Some(theirs);
+                Ok(())
+            }
+            Err(why) => {
+                if let Some(before) = &mut self.before {
+                    before.is_left = true;
+                }
+                Err(Problem::Unusable(why))
+            }
+        }
+    }
+
+    /// This round has failed, or the phone did not get our answer. What was agreed before it counts
+    /// again.
+    pub fn withdraw(&mut self, id: OfferId) {
+        let is_this = |round: &Round| round.id == id;
+        if self.round.as_ref().is_some_and(is_this) {
+            self.round = self.before.take();
+            self.before = self.earlier.take();
+        } else if self.before.as_ref().is_some_and(is_this) {
+            self.before = self.earlier.take();
+        }
+    }
+
+    /// Belongs behind everything that changes a round.
+    pub fn follow(&mut self) {
+        let named = self.current().and_then(|round| {
+            let theirs = round.theirs.as_ref()?;
+            let is_local = |ip: &IpAddr| self.local.iter().any(|net| net.contains(*ip));
+            let address = theirs.address.filter(is_local);
+            let at = |port| SocketAddr::new(address.unwrap_or(self.signed_in_from), port);
+            Some(Named {
+                round: round.id,
+                is_agreed: round.is_agreed(),
+                sound: at(theirs.port),
+                reports: theirs.reports_port.map(at),
+            })
+        });
+        if named != self.named {
+            self.named = named;
+            self.sound.begin(named.map(|named| named.sound));
+            self.reports.begin(named.and_then(|named| named.reports));
+        }
+    }
+
+    /// What the phone does after a round, if that is something else than before.
+    pub fn turned(&mut self) -> Option<Direction> {
+        let agreed = self.current().filter(|round| round.is_agreed())?;
+        let direction = agreed.theirs.as_ref()?.direction;
+        let has_turned = direction != self.direction;
+        self.direction = direction;
+        has_turned.then_some(direction)
+    }
+
+    fn begin(&mut self, id: OfferId, offer_by: Side) -> Result<&mut Round, Problem> {
+        let next = match id.by {
+            Side::Us => &mut self.next.0,
+            Side::Them => &mut self.next.1,
+        };
+        let is_open = self.round.as_ref().is_some_and(|last| !last.is_agreed());
+        // We never begin a round without an offer.
+        let is_odd = id.by == Side::Us && offer_by == Side::Them;
+        if is_open || is_odd || id.n < *next {
+            return Err(Problem::OutOfOrder);
+        }
+        *next = id.n.saturating_add(1);
+        self.earlier = self.before.take();
+        self.before = self.round.take();
+        Ok(self.round.insert(Round {
+            id,
+            offer_by,
+            ours: None,
+            theirs: None,
+            is_left: false,
+        }))
+    }
+
+    /// The round that sound goes by. In the first one that is what has been said so far.
+    fn current(&self) -> Option<&Round> {
+        let mut rounds = self.round.iter().chain(&self.before);
+        let agreed = rounds.find(|round| round.is_agreed());
+        agreed.or(self.round.as_ref())
+    }
+
+    /// What this phone said, as far as it counts for sound.
+    fn theirs(&self) -> Option<&Theirs> {
+        self.current()?.theirs.as_ref()
+    }
+
+    /// The last thing that this phone said about itself, also in a round that is not agreed yet.
+    fn wants(&self) -> Option<&Theirs> {
+        let mut rounds = self.round.iter().chain(&self.before);
+        rounds.find_map(|round| round.theirs.as_ref())
+    }
+
+    /// What this phone can hear, if it has said so.
+    fn can(&self) -> Option<&Formats> {
+        self.wants().map(|theirs| &theirs.formats)
+    }
+
+    /// What this phone can be sent now. It may have offered more once, but after the answer only
+    /// what is in it counts (RFC 3264, 6.1). Before that it is all that it can hear.
+    fn takes(&self) -> Option<&Formats> {
+        let agreed = self.current().filter(|round| round.is_agreed());
+        agreed.and_then(Round::answer).or_else(|| self.can())
+    }
+
+    fn say(&mut self, formats: Formats, like: Option<&Self>) -> Result<Sdp, Problem> {
+        // Nothing is cut or put together here, so packets have to come as the other phone wants.
+        let length = like.and_then(Self::wants);
+        let length = length.map_or(sdp::USUAL_LENGTH, |theirs| theirs.length);
+        let ours = Ours { formats, length };
+        let round = self.round.as_mut().ok_or(Problem::OutOfOrder)?;
+        let is_answer = round.offer_by == Side::Them;
+        let offer = round.theirs.as_ref().filter(|_| is_answer);
+        let mut origin = Origin {
+            address: self.office,
+            port: self.port,
+            session: self.session,
+            version: self.version,
+        };
+        let mut text = sdp::write(&origin, &ours, offer);
+        if self.said.as_ref().is_some_and(|said| said.as_str() != text) {
+            self.version = self.version.wrapping_add(1);
+            origin.version = self.version;
+            text = sdp::write(&origin, &ours, offer);
+        }
+        round.ours = Some(ours);
+        // An offer that is full of other streams can give an answer that is too long.
+        let sdp = Sdp::new(text).ok_or(Problem::Unusable(Unusable::Malformed))?;
+        self.said = Some(sdp.clone());
+        Ok(sdp)
+    }
+
+    /// Sound comes from the address that a phone signed in from, or from the one in its SDP if that
+    /// is on a local network. Gives the usual form of the sender.
+    fn sender(&self, from: SocketAddr, packet: &[u8]) -> Option<SocketAddr> {
+        let address = from.ip().to_canonical();
+        let named = self.named.map(|named| named.sound.ip());
+        let is_known = address == self.signed_in_from || Some(address) == named;
+        let is_good = is_known && from.port() != 0 && packet.len() <= SOUND_PACKET_BYTES;
+        is_good.then(|| SocketAddr::new(address, from.port()))
+    }
+
+    /// Takes a packet from the network. `None` if nobody should hear it.
+    pub fn take(&mut self, now: Duration, from: SocketAddr, packet: &[u8]) -> Option<Frame> {
+        let from = self.sender(from, packet)?;
+        let (header, sound) = Header::read(packet)?;
+        // What others send does not use up what this phone may send.
+        if !self.sound.takes(now, from) || self.is_too_much(now) {
+            return None;
+        }
+        let codec = self.codec_of(header.number)?;
+        let is_silent = self.theirs().is_some_and(|it| !it.direction.sends);
+        if is_silent || sound.is_empty() {
+            return None;
+        }
+        let place = self.incoming.take(now, &header, codec.ticks(sound.len()))?;
+        Some(Frame {
+            place,
+            header,
+            codec,
+            sound,
+        })
+    }
+
+    fn is_too_much(&mut self, now: Duration) -> bool {
+        let (second, packets) = self.came;
+        let before = if second == now.as_secs() { packets } else { 0 };
+        self.came = (now.as_secs(), before.saturating_add(1));
+        before >= SOUND_PACKETS_PER_SECOND
+    }
+
+    /// The numbers of the other round count as well, because sound can be faster than an answer.
+    fn codec_of(&self, number: u8) -> Option<Codec> {
+        let rounds = [self.current(), self.round.as_ref(), self.before.as_ref()];
+        let mut rounds = rounds.into_iter().flatten();
+        rounds.find_map(|round| round.codec_of(number))
+    }
+
+    /// Lets this phone hear a frame that lies in `packet`.
+    pub fn send(&mut self, now: Duration, frame: &Frame, packet: &mut [u8]) -> Option<Packet> {
+        let theirs = self.theirs().filter(|it| it.direction.hears)?;
+        let number = self.takes()?.number_of(frame.codec)?;
+        // It must not miss the beginning, so this does not wait for its first packet.
+        let at_first = SocketAddr::new(self.signed_in_from, theirs.port);
+        let to = self.sound.found().unwrap_or(at_first);
+        let header = self.outgoing.pass(now, frame, number)?;
+        let packet = header.write(packet, &frame.sound)?;
+        Some((self.port, to, packet))
+    }
+
+    /// Takes a report from the network. It came to the port after ours.
+    pub fn take_report(&mut self, now: Duration, from: SocketAddr, packet: &[u8]) {
+        if let Some(from) = self.sender(from, packet)
+            && let Some(clock) = rtcp::read(packet)
+            && self.reports.takes(now, from)
+            && let Some(clock) = clock
+        {
+            self.incoming.take_clock(now, clock);
+        }
+    }
+
+    /// Tells the phone how much of its sound came and how much we sent. The last one also says
+    /// goodbye. `None` as long as there was no sound.
+    pub fn report(&mut self, now: Now, is_last: bool) -> Option<Packet> {
+        #[cfg(test)]
+        assert!(!self.is_faulty, "on purpose");
+        let theirs = self.theirs()?;
+        let sound = self.sound.found().map(|sound| sound.ip());
+        let address = sound.unwrap_or(self.signed_in_from);
+        let at_first = |port| SocketAddr::new(address, port);
+        let to = self.reports.found().or(theirs.reports_port.map(at_first))?;
+        let sent = self.outgoing.report(now.since_start);
+        let heard = self.incoming.report(now.since_start);
+        let is_useful = match is_last {
+            // Whoever has said nothing says no goodbye either.
+            true => sent.is_some() || self.has_reported,
+            false => sent.is_some() || heard.is_some(),
+        };
+        if !is_useful {
+            return None;
+        }
+        self.has_reported = true;
+        let us = (self.outgoing.source(), self.name);
+        let packet = rtcp::write(now, us, sent, heard, is_last);
+        Some((self.port + 1, to, packet))
+    }
+}
+
+/// The newest round, if it is this one and the offer in it came from this side.
+fn go_on(round: &mut Option<Round>, id: OfferId, offer_by: Side) -> Result<&mut Round, Problem> {
+    let round = round.as_mut();
+    let round = round.filter(|round| (round.id, round.offer_by) == (id, offer_by));
+    round.ok_or(Problem::OutOfOrder)
+}
+
+fn some<const N: usize>(random: &mut dyn Random) -> [u8; N] {
+    let mut bytes = [0; N];
+    random.fill(&mut bytes);
+    bytes
+}

@@ -1,0 +1,1338 @@
+use std::{
+    net::IpAddr,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use link::{Device, Extension, FORMAT};
+use types::{
+    Caller, ContactId, DatabaseId, Destination, DeviceKind, Dialled, DisplayName, ExtensionNumber,
+    Gone, Lane, Maker, OfferId, Refusal, Repeatable, Sdp, Secret, Shown, Side, SipDigest,
+    SoundKind, TrunkId, Unusable,
+};
+
+use super::*;
+
+mod faults;
+mod random;
+mod rounds;
+
+const T0: OfferId = OfferId {
+    by: Side::Them,
+    n: 0,
+};
+const U0: OfferId = OfferId { by: Side::Us, n: 0 };
+/// The leg of the first caller.
+const A: LegId = theirs(1);
+/// The first three legs that the exchange makes.
+const B: LegId = ours(1);
+const C: LegId = ours(2);
+const D: LegId = ours(3);
+
+const fn theirs(n: u64) -> LegId {
+    LegId {
+        maker: Maker::Signalling,
+        lane: Lane::Ordinary,
+        n,
+    }
+}
+
+const fn ours(n: u64) -> LegId {
+    LegId {
+        maker: Maker::Exchange,
+        lane: Lane::Ordinary,
+        n,
+    }
+}
+
+/// 101 and 102 have one phone each, 103 has three and 104 has none. 911 has one, as an extension
+/// that was made before emergency numbers were refused.
+fn site() -> Site {
+    let phones = [("101", 1), ("102", 1), ("103", 3), ("104", 0), ("911", 1)];
+    let extension = |(number, count): (&str, u8)| Extension {
+        number: ExtensionNumber::parse(number).unwrap(),
+        name: DisplayName::parse(&format!("Phone {number}")).unwrap(),
+        devices: (1..=count).map(|n| desk(&device(number, n))).collect(),
+        mailbox: None,
+    };
+    Site {
+        format: FORMAT,
+        database: DatabaseId::generate(&mut Repeatable::new(1)),
+        revision: 1,
+        zone: "Australia/Brisbane".into(),
+        extensions: phones.map(extension).into(),
+        trunks: Vec::new(),
+        emergency: Vec::new(),
+    }
+}
+
+fn desk(id: &DeviceId) -> Device {
+    Device {
+        id: id.clone(),
+        kind: DeviceKind::Desk,
+        digest: SipDigest::new(id, &Secret::parse("example").unwrap()),
+        connection_key: None,
+        can_wake: false,
+        may_listen: true,
+    }
+}
+
+/// The phone `n` of an extension, counted from 1.
+fn device(extension: &str, n: u8) -> DeviceId {
+    DeviceId::parse(&format!("d{extension:0>14}{n:02}")).unwrap()
+}
+
+/// Different for each phone, so that a test notices when two are mixed up.
+fn place(extension: &str, n: u8) -> Place {
+    let number: u64 = extension.parse().unwrap();
+    let last = u8::try_from(number % 100).unwrap();
+    Place {
+        contact: ContactId(number * 10 + u64::from(n)),
+        address: IpAddr::from([192, 168, n, last]),
+    }
+}
+
+fn to(extension: &str, n: u8) -> Destination {
+    Destination::Contact {
+        device: device(extension, n),
+        contact: place(extension, n).contact,
+    }
+}
+
+fn sdp(text: &str) -> Sdp {
+    Sdp::new(text).unwrap()
+}
+
+struct Bench {
+    exchange: Exchange,
+    now: Duration,
+}
+
+impl Bench {
+    /// Every phone has signed in.
+    fn new() -> Self {
+        let mut bench = Self::empty();
+        for (extension, count) in [("101", 1), ("102", 1), ("103", 3), ("911", 1)] {
+            for n in 1..=count {
+                bench.register(extension, n);
+            }
+        }
+        bench
+    }
+
+    fn empty() -> Self {
+        let random = Box::new(Repeatable::new(1));
+        let mut bench = Self {
+            exchange: Exchange::new(Settings::default(), Arc::new(site()), random),
+            now: Duration::from_secs(1000),
+        };
+        assert_eq!(bench.wait(0), []);
+        bench
+    }
+
+    fn register(&mut self, extension: &str, n: u8) {
+        let Place { contact, address } = place(extension, n);
+        let event = SignalEvent::Registered {
+            device: device(extension, n),
+            contact,
+            address,
+        };
+        assert_eq!(self.signal(event), []);
+    }
+
+    fn handle(&mut self, input: Input) -> Vec<Output> {
+        let now = Now {
+            since_start: self.now,
+            wall: Timestamp::UNIX_EPOCH,
+        };
+        let mut out = Vec::new();
+        self.exchange.handle(now, input, &mut out);
+        out
+    }
+
+    fn signal(&mut self, event: SignalEvent) -> Vec<Output> {
+        self.handle(Input::Signal(event))
+    }
+
+    fn sound(&mut self, event: SoundEvent) -> Vec<Output> {
+        self.handle(Input::Sound(event))
+    }
+
+    /// 101 dials.
+    fn call(&mut self, number: &str) -> Vec<Output> {
+        self.call_from(A, Caller::Device(device("101", 1)), number)
+    }
+
+    fn call_from(&mut self, leg: LegId, from: Caller, number: &str) -> Vec<Output> {
+        self.signal(SignalEvent::Called {
+            leg,
+            from,
+            address: place("101", 1).address,
+            dialled: Dialled::parse(number).unwrap(),
+            sdp: Some(sdp("offer of the caller")),
+        })
+    }
+
+    /// 101 has dialled, and all phones of that number ring.
+    fn ringing(number: &str) -> Self {
+        let mut bench = Self::new();
+        bench.call(number);
+        let legs: Vec<_> = bench.exchange.legs.keys().copied().collect();
+        for leg in legs.into_iter().filter(|leg| *leg != A) {
+            let out = bench.ours(leg, U0);
+            assert!(matches!(
+                out[..],
+                [Output::Signal(SignalOrder::Call { .. })]
+            ));
+            bench.signal(SignalEvent::Rings { leg, early: None });
+        }
+        bench
+    }
+
+    /// 101 talks with the only phone of 102.
+    fn talking() -> Self {
+        let mut bench = Self::ringing("102");
+        bench.answer(B);
+        assert_eq!(bench.ours(A, T0).len(), 2);
+        bench
+    }
+
+    fn ours(&mut self, leg: LegId, id: OfferId) -> Vec<Output> {
+        let sdp = sdp("ours");
+        self.sound(SoundEvent::Ours { leg, id, sdp })
+    }
+
+    fn answer(&mut self, leg: LegId) -> Vec<Output> {
+        let sdp = Some(sdp("their answer"));
+        self.signal(SignalEvent::Answered { leg, sdp })
+    }
+
+    fn refuse(&mut self, leg: LegId, why: Refusal) -> Vec<Output> {
+        let code = 0;
+        self.signal(SignalEvent::Refused { leg, code, why })
+    }
+
+    fn gone(&mut self, leg: LegId, why: Gone) -> Vec<Output> {
+        self.signal(SignalEvent::Gone { leg, why })
+    }
+
+    /// Does what `crates/engine` does when time passes. Leaves out the lists of legs.
+    fn wait(&mut self, seconds: u64) -> Vec<Output> {
+        let mut out = self.wait_and_check(seconds);
+        let is_check = |output: &Output| {
+            matches!(
+                output,
+                Output::Signal(SignalOrder::Check { .. }) | Output::Sound(SoundOrder::Check { .. })
+            )
+        };
+        out.retain(|output| !is_check(output));
+        out
+    }
+
+    fn wait_and_check(&mut self, seconds: u64) -> Vec<Output> {
+        self.now += Duration::from_secs(seconds);
+        let is_due = self.exchange.next_due().is_some_and(|due| due <= self.now);
+        if !is_due {
+            return Vec::new();
+        }
+        let out = self.handle(Input::Due);
+        let next = self.exchange.next_due();
+        assert!(next.is_none_or(|due| due > self.now), "due again at once");
+        out
+    }
+
+    fn is_empty(&self) -> bool {
+        let Exchange {
+            calls,
+            pairs,
+            legs,
+            timers,
+            ..
+        } = &self.exchange;
+        calls.is_empty() && pairs.is_empty() && legs.is_empty() && timers.is_empty()
+    }
+}
+
+fn open(leg: LegId, address: IpAddr) -> Output {
+    Output::Sound(SoundOrder::Open {
+        leg,
+        kind: SoundKind::Desk {
+            signed_in_from: address,
+        },
+        wait: false,
+    })
+}
+
+fn end(leg: LegId, why: Cause) -> Output {
+    Output::Signal(SignalOrder::End { leg, why })
+}
+
+fn close(leg: LegId) -> Output {
+    Output::Sound(SoundOrder::Close { leg })
+}
+
+/// The last entry about the first call: who answered, seconds of ringing and of talking, and why
+/// it ended.
+fn record(out: &[Output]) -> (Option<DeviceId>, u32, u32, Cause) {
+    let Some(Output::Journal(
+        Store::Calls,
+        Entry::Call {
+            n: 1,
+            from,
+            answered_by,
+            rang,
+            talked,
+            why,
+            ..
+        },
+    )) = out.last()
+    else {
+        panic!("{out:?}");
+    };
+    assert_eq!(*from, Caller::Device(device("101", 1)));
+    (answered_by.clone(), *rang, *talked, *why)
+}
+
+/// What is not for the journal.
+fn orders(out: Vec<Output>) -> Vec<Output> {
+    let is_order = |output: &Output| !matches!(output, Output::Journal(..));
+    out.into_iter().filter(is_order).collect()
+}
+
+/// The sequence of a call as the plan of the engine has it.
+#[test]
+fn one_call() {
+    let mut bench = Bench::new();
+
+    let out = orders(bench.call("102"));
+    let expected = [
+        open(A, place("101", 1).address),
+        Output::Sound(SoundOrder::TakeOffer {
+            leg: A,
+            id: T0,
+            sdp: sdp("offer of the caller"),
+        }),
+        open(B, place("102", 1).address),
+        Output::Sound(SoundOrder::MakeOffer {
+            leg: B,
+            id: U0,
+            like: Some(A),
+        }),
+    ];
+    assert_eq!(out, expected);
+
+    let out = bench.sound(SoundEvent::Ours {
+        leg: B,
+        id: U0,
+        sdp: sdp("our offer"),
+    });
+    let [
+        Output::Signal(SignalOrder::Call {
+            leg: B,
+            to: called,
+            shown,
+            call: Some(_),
+            sdp: offer,
+        }),
+    ] = &out[..]
+    else {
+        panic!("{out:?}");
+    };
+    assert_eq!(*called, to("102", 1));
+    let caller = Shown {
+        number: Some("101".into()),
+        name: Some("Phone 101".into()),
+    };
+    assert_eq!(*shown, caller);
+    assert_eq!(*offer, sdp("our offer"));
+
+    let rings = SignalEvent::Rings {
+        leg: B,
+        early: None,
+    };
+    let progress = Output::Signal(SignalOrder::Progress {
+        leg: A,
+        early: None,
+    });
+    assert_eq!(bench.signal(rings), [progress]);
+
+    let out = bench.signal(SignalEvent::Answered {
+        leg: B,
+        sdp: Some(sdp("their answer")),
+    });
+    let expected = [
+        Output::Sound(SoundOrder::TakeAnswer {
+            leg: B,
+            id: U0,
+            sdp: sdp("their answer"),
+        }),
+        Output::Sound(SoundOrder::MakeAnswer {
+            leg: A,
+            id: T0,
+            like: Some(B),
+        }),
+    ];
+    assert_eq!(out, expected);
+
+    let out = bench.sound(SoundEvent::Ours {
+        leg: A,
+        id: T0,
+        sdp: sdp("our answer"),
+    });
+    // The caller may speak as soon as it knows, so by then the two have to hear each other.
+    let expected = [
+        Output::Sound(SoundOrder::Join { a: A, b: B }),
+        Output::Signal(SignalOrder::Answer {
+            leg: A,
+            sdp: sdp("our answer"),
+        }),
+    ];
+    assert_eq!(out, expected);
+    assert_eq!(bench.signal(SignalEvent::Confirmed { leg: A }), []);
+
+    let gone = SignalEvent::Gone {
+        leg: A,
+        why: Gone::HungUp,
+    };
+    let out = orders(bench.signal(gone));
+    assert_eq!(out, [close(A), end(B, Cause::HungUp), close(B)]);
+    assert!(bench.is_empty());
+}
+
+#[test]
+fn all_phones_ring_and_the_first_that_answers_wins() {
+    let mut bench = Bench::new();
+    let out = orders(bench.call("103"));
+    for (leg, n) in [(B, 1), (C, 2), (D, 3)] {
+        assert!(out.contains(&open(leg, place("103", n).address)));
+    }
+    let mut ids = Vec::new();
+    for (leg, n) in [(D, 3), (B, 1), (C, 2)] {
+        let out = bench.ours(leg, U0);
+        let [
+            Output::Signal(SignalOrder::Call {
+                to: called, call, ..
+            }),
+        ] = &out[..]
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(*called, to("103", n));
+        ids.push(call.unwrap());
+    }
+    // The phones of an extension are told that it is the same call.
+    ids.dedup();
+    assert_eq!(ids.len(), 1);
+
+    // The caller hears once that it rings.
+    let rings = |leg| SignalEvent::Rings { leg, early: None };
+    assert_eq!(bench.signal(rings(B)).len(), 1);
+    assert_eq!(bench.signal(rings(C)), []);
+    assert_eq!(bench.signal(rings(B)), []);
+
+    // Until the caller can be told, the others go on.
+    assert_eq!(bench.answer(C).len(), 2);
+    let expected = [
+        end(B, Cause::AnsweredElsewhere),
+        close(B),
+        end(D, Cause::AnsweredElsewhere),
+        close(D),
+    ];
+    assert_eq!(bench.ours(A, T0)[2..], expected);
+    // One that answers at the same moment is too late, and so is one that refuses.
+    assert_eq!(bench.answer(B), []);
+    assert_eq!(bench.refuse(D, Refusal::Declined), []);
+
+    bench.now += Duration::from_secs(5);
+    let out = bench.gone(C, Gone::HungUp);
+    assert_eq!(out[..3], [end(A, Cause::HungUp), close(A), close(C)]);
+    let who = Some(device("103", 2));
+    assert_eq!(record(&out), (who, 0, 5, Cause::HungUp));
+    assert!(bench.is_empty());
+}
+
+#[test]
+fn each_call_has_an_id_of_its_own() {
+    let mut bench = Bench::new();
+    let mut ids = Vec::new();
+    for n in 1..=2 {
+        bench.call_from(theirs(n), Caller::Device(device("101", 1)), "102");
+        let out = bench.ours(ours(n), U0);
+        let [Output::Signal(SignalOrder::Call { call, .. })] = &out[..] else {
+            panic!("{out:?}");
+        };
+        ids.push(call.unwrap());
+    }
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn the_caller_gives_up() {
+    // Before anything is ready, the phones have never heard of the call.
+    let mut bench = Bench::new();
+    bench.call("103");
+    bench.ours(C, U0);
+    let out = orders(bench.gone(A, Gone::Cancelled));
+    let expected = [
+        close(A),
+        close(B),
+        end(C, Cause::HungUp),
+        close(C),
+        close(D),
+    ];
+    assert_eq!(out, expected);
+    assert!(bench.is_empty());
+
+    let mut bench = Bench::ringing("102");
+    bench.now += Duration::from_secs(7);
+    let out = bench.gone(A, Gone::Cancelled);
+    assert_eq!(out[..3], [close(A), end(B, Cause::HungUp), close(B)]);
+    assert_eq!(record(&out), (None, 7, 0, Cause::HungUp));
+    assert!(bench.is_empty());
+}
+
+#[test]
+fn nobody_answers() {
+    let mut bench = Bench::ringing("102");
+    assert_eq!(bench.wait(29), []);
+    let out = bench.wait(1);
+    let expected = [
+        end(B, Cause::NoAnswer),
+        close(B),
+        end(A, Cause::NoAnswer),
+        close(A),
+    ];
+    assert_eq!(out[..4], expected);
+    assert_eq!(record(&out), (None, 30, 0, Cause::NoAnswer));
+    assert!(bench.is_empty());
+
+    // Someone who answers in time talks for longer than it can ring.
+    let mut bench = Bench::ringing("102");
+    bench.wait(29);
+    bench.answer(B);
+    bench.ours(A, T0);
+    assert_eq!(bench.wait(60), []);
+    assert_eq!(bench.exchange.legs.len(), 2);
+}
+
+#[test]
+fn numbers_that_ring_nobody() {
+    for (number, why) in [
+        ("999999", Cause::NotFound),
+        ("10", Cause::NotFound),
+        ("1010", Cause::NotFound),
+        ("+102", Cause::NotFound),
+        ("102#", Cause::NotFound),
+        ("*97", Cause::NotFound),
+        ("0733334444", Cause::NotFound),
+        // Has no phones.
+        ("104", Cause::Offline),
+        // The caller's own number, and there is no other phone.
+        ("101", Cause::Offline),
+    ] {
+        let mut bench = Bench::new();
+        let out = bench.call(number);
+        assert!(out.contains(&end(A, why)), "{number}: {out:?}");
+        assert_eq!(record(&out), (None, 0, 0, why), "{number}");
+        let is_call = |o: &Output| matches!(o, Output::Signal(SignalOrder::Call { .. }));
+        assert!(!out.iter().any(is_call), "{number}");
+        assert!(bench.is_empty(), "{number}");
+    }
+}
+
+#[test]
+fn only_phones_that_have_signed_in_ring() {
+    let mut bench = Bench::empty();
+    let out = bench.call("103");
+    assert_eq!(record(&out).3, Cause::Offline);
+
+    bench.register("103", 2);
+    let caller = || Caller::Device(device("101", 1));
+    let out = bench.call_from(theirs(2), caller(), "103");
+    assert!(out.contains(&open(ours(1), place("103", 2).address)));
+    assert_eq!(bench.exchange.legs.len(), 2);
+    bench.gone(theirs(2), Gone::Cancelled);
+
+    // It rings where it has signed in last.
+    let (device, moved) = (device("103", 2), ContactId(9999));
+    let address = IpAddr::from([10, 0, 0, 1]);
+    bench.signal(SignalEvent::Registered {
+        device: device.clone(),
+        contact: moved,
+        address,
+    });
+    let out = bench.call_from(theirs(3), caller(), "103");
+    assert!(out.contains(&open(ours(2), address)));
+    let out = bench.ours(ours(2), U0);
+    let [Output::Signal(SignalOrder::Call { to, .. })] = &out[..] else {
+        panic!("{out:?}");
+    };
+    let expected = Destination::Contact {
+        device: device.clone(),
+        contact: moved,
+    };
+    assert_eq!(*to, expected);
+    bench.gone(theirs(3), Gone::Cancelled);
+
+    bench.signal(SignalEvent::Unregistered { device });
+    let out = bench.call_from(theirs(4), caller(), "103");
+    assert!(out.contains(&end(theirs(4), Cause::Offline)));
+}
+
+#[test]
+fn your_own_number_rings_your_other_phones() {
+    let mut bench = Bench::new();
+    bench.call_from(A, Caller::Device(device("103", 2)), "103");
+    let legs: Vec<_> = bench.exchange.legs.keys().copied().collect();
+    assert_eq!(legs, [A, B, C]);
+    let mut called = Vec::new();
+    for leg in [B, C] {
+        if let [Output::Signal(SignalOrder::Call { to, .. })] = &bench.ours(leg, U0)[..] {
+            called.push(to.clone());
+        }
+    }
+    let others = [1, 3].map(|n| to("103", n));
+    assert_eq!(called, others);
+}
+
+#[test]
+fn why_a_phone_did_not_answer() {
+    for (refusal, why) in [
+        (Refusal::Busy, Cause::Busy),
+        (Refusal::Declined, Cause::Busy),
+        (Refusal::NoCodec, Cause::NoCodec),
+        (Refusal::NotFound, Cause::Offline),
+        (Refusal::NotAllowed, Cause::Offline),
+        (Refusal::Full, Cause::Offline),
+        (Refusal::Unavailable, Cause::Offline),
+        (Refusal::NoReply, Cause::Offline),
+    ] {
+        let mut bench = Bench::ringing("102");
+        bench.now += Duration::from_secs(3);
+        let out = bench.refuse(B, refusal);
+        assert_eq!(out[..3], [close(B), end(A, why), close(A)], "{refusal:?}");
+        assert_eq!(record(&out), (None, 3, 0, why));
+        assert!(bench.is_empty());
+    }
+}
+
+#[test]
+fn a_phone_that_does_not_answer_leaves_the_others_ringing() {
+    let mut bench = Bench::ringing("103");
+    assert_eq!(bench.refuse(C, Refusal::Declined), [close(C)]);
+    assert_eq!(bench.refuse(B, Refusal::NoReply), [close(B)]);
+    // The reason that says most counts, and not the last one.
+    let out = bench.refuse(D, Refusal::NoCodec);
+    assert_eq!(record(&out).3, Cause::Busy);
+    assert!(bench.is_empty());
+
+    let mut bench = Bench::ringing("103");
+    bench.refuse(C, Refusal::Declined);
+    assert_eq!(bench.answer(D).len(), 2);
+    assert_eq!(bench.ours(A, T0).len(), 4);
+
+    // Someone could still have answered when the time was up.
+    let mut bench = Bench::ringing("103");
+    bench.refuse(C, Refusal::Busy);
+    assert_eq!(record(&bench.wait(30)).3, Cause::NoAnswer);
+}
+
+#[test]
+fn an_answer_without_sound_means_what_the_phone_said_before() {
+    let mut bench = Bench::ringing("102");
+    for early in [Some(sdp("early")), None] {
+        bench.signal(SignalEvent::Rings { leg: B, early });
+    }
+    let answered = SignalEvent::Answered { leg: B, sdp: None };
+    let take = Output::Sound(SoundOrder::TakeAnswer {
+        leg: B,
+        id: U0,
+        sdp: sdp("early"),
+    });
+    assert_eq!(bench.signal(answered.clone())[0], take);
+
+    // If it said nothing, nobody can talk to it. The others go on ringing.
+    let mut bench = Bench::ringing("103");
+    let out = bench.signal(answered);
+    assert_eq!(out, [end(B, Cause::NoCodec), close(B)]);
+    assert_eq!(bench.exchange.legs.len(), 3);
+}
+
+#[test]
+fn sound_that_does_not_work() {
+    let unusable = |leg, id| SoundEvent::Unusable {
+        leg,
+        id,
+        why: Unusable::NoCommonCodec,
+    };
+    // The offer of the caller.
+    let mut bench = Bench::ringing("102");
+    let out = bench.sound(unusable(A, T0));
+    let expected = [
+        end(A, Cause::NoCodec),
+        close(A),
+        end(B, Cause::NoCodec),
+        close(B),
+    ];
+    assert_eq!(out[..4], expected);
+    assert!(bench.is_empty());
+
+    // The answer of the phone.
+    let mut bench = Bench::ringing("102");
+    bench.answer(B);
+    let out = bench.sound(unusable(B, U0));
+    let expected = [
+        end(B, Cause::NoCodec),
+        close(B),
+        end(A, Cause::NoCodec),
+        close(A),
+    ];
+    assert_eq!(out[..4], expected);
+    assert_eq!(record(&out), (None, 0, 0, Cause::NoCodec));
+    assert!(bench.is_empty());
+
+    // One phone of several. It has never heard of the call.
+    let mut bench = Bench::new();
+    bench.call("103");
+    assert_eq!(bench.sound(unusable(C, U0)), [close(C)]);
+    assert_eq!(bench.sound(SoundEvent::Failed { leg: B }), [close(B)]);
+    let out = bench.sound(SoundEvent::Failed { leg: D });
+    assert_eq!(orders(out), [close(D), end(A, Cause::NoCodec), close(A)]);
+    assert!(bench.is_empty());
+
+    let mut bench = Bench::talking();
+    let out = orders(bench.sound(SoundEvent::Failed { leg: B }));
+    let expected = [
+        end(A, Cause::Broken),
+        close(A),
+        end(B, Cause::Broken),
+        close(B),
+    ];
+    assert_eq!(out, expected);
+    assert!(bench.is_empty());
+}
+
+#[test]
+fn a_phone_that_answers_and_hangs_up_before_the_caller_is_told() {
+    let mut bench = Bench::ringing("102");
+    bench.answer(B);
+    let out = orders(bench.gone(B, Gone::HungUp));
+    assert_eq!(out, [close(B), end(A, Cause::HungUp), close(A)]);
+    assert!(bench.is_empty());
+    assert_eq!(bench.ours(A, T0), []);
+}
+
+/// 101 calls 103, and one of its three phones has answered.
+fn one_of_three_has_answered() -> Bench {
+    let mut bench = Bench::ringing("103");
+    let expected = [
+        Output::Sound(SoundOrder::TakeAnswer {
+            leg: C,
+            id: U0,
+            sdp: sdp("their answer"),
+        }),
+        make_reply(C),
+    ];
+    assert_eq!(bench.answer(C), expected);
+    bench
+}
+
+fn make_reply(like: LegId) -> Output {
+    let (leg, id, like) = (A, T0, Some(like));
+    Output::Sound(SoundOrder::MakeAnswer { leg, id, like })
+}
+
+#[test]
+fn a_phone_with_sound_of_no_use_leaves_the_others_ringing() {
+    let unusable = SoundEvent::Unusable {
+        leg: C,
+        id: U0,
+        why: Unusable::NoCommonCodec,
+    };
+    let mut bench = one_of_three_has_answered();
+    let out = bench.sound(unusable.clone());
+    assert_eq!(out, [end(C, Cause::NoCodec), close(C)]);
+    // Sound has made this for the phone that has gone, so nobody hears it.
+    assert_eq!(bench.ours(A, T0), []);
+    let out = bench.answer(B);
+    assert_eq!(out[1..], [make_reply(B)]);
+    let out = bench.ours(A, T0);
+    let expected = [end(D, Cause::AnsweredElsewhere), close(D)];
+    assert_eq!(out[2..], expected);
+    bench.now += Duration::from_secs(5);
+    let who = Some(device("103", 1));
+    let out = bench.gone(A, Gone::HungUp);
+    assert_eq!(record(&out), (who, 0, 5, Cause::HungUp));
+
+    // The next one has answered before that was clear.
+    let mut bench = one_of_three_has_answered();
+    assert_eq!(bench.answer(D), []);
+    // Only its first answer counts.
+    let (leg, again) = (D, Some(sdp("another answer")));
+    let out = bench.signal(SignalEvent::Answered { leg, sdp: again });
+    assert_eq!(out, []);
+    let out = bench.sound(unusable.clone());
+    assert_eq!(out, [end(C, Cause::NoCodec), close(C)]);
+    let (leg, id, sdp) = (D, U0, sdp("their answer"));
+    let take_answer = Output::Sound(SoundOrder::TakeAnswer { leg, id, sdp });
+    assert_eq!(bench.ours(A, T0), [take_answer, make_reply(D)]);
+    let expected = [end(B, Cause::AnsweredElsewhere), close(B)];
+    assert_eq!(bench.ours(A, T0)[2..], expected);
+
+    // The others can still say no, and then nobody is left.
+    let mut bench = one_of_three_has_answered();
+    assert_eq!(bench.refuse(B, Refusal::NoReply), [close(B)]);
+    assert_eq!(bench.refuse(D, Refusal::NoReply), [close(D)]);
+    let out = bench.sound(unusable);
+    assert_eq!(record(&out).3, Cause::NoCodec);
+    assert!(bench.is_empty());
+}
+
+#[test]
+fn the_time_is_up_while_an_answer_is_looked_at() {
+    // Someone has answered in time.
+    let mut bench = Bench::ringing("103");
+    bench.wait(29);
+    bench.answer(C);
+    assert_eq!(bench.wait(2), []);
+    assert_eq!(bench.ours(A, T0).len(), 6);
+    assert_eq!(bench.wait(60), []);
+
+    // But not if it was of no use.
+    let mut bench = Bench::ringing("103");
+    bench.wait(29);
+    bench.answer(C);
+    bench.wait(2);
+    assert_eq!(bench.gone(C, Gone::HungUp), [close(C)]);
+    assert_eq!(record(&bench.wait(0)), (None, 31, 0, Cause::NoAnswer));
+    assert!(bench.is_empty());
+
+    // Sound never says anything about it.
+    let mut bench = one_of_three_has_answered();
+    assert_eq!(bench.wait(99), []);
+    assert_eq!(record(&bench.wait(1)), (None, 100, 0, Cause::Broken));
+    assert!(bench.is_empty());
+}
+
+#[test]
+fn no_call_is_endless() {
+    let mut bench = Bench::talking();
+    let longest = limits::LONGEST_CALL.as_secs();
+    assert_eq!(bench.wait(longest - 1), []);
+    let out = bench.wait(1);
+    let expected = [
+        end(A, Cause::TooLong),
+        close(A),
+        end(B, Cause::TooLong),
+        close(B),
+    ];
+    assert_eq!(out[..4], expected);
+    let talked = u32::try_from(longest).unwrap();
+    let who = Some(device("102", 1));
+    assert_eq!(record(&out), (who, 0, talked, Cause::TooLong));
+    assert!(bench.is_empty());
+}
+
+/// Whoever calls, whatever extensions there are, and whether anyone has signed in or not.
+#[test]
+fn emergency_numbers_come_first() {
+    let known = Caller::Device(device("101", 1));
+    let removed = Caller::Device(device("999", 9));
+    let callers = [known, removed, Caller::Stranger, Caller::Trunk(TrunkId(1))];
+    let leg = LegId {
+        lane: Lane::Emergency,
+        ..A
+    };
+    let numbers = types::EMERGENCY_NUMBERS;
+    let forms = numbers.map(|number| [number.to_owned(), format!("+61{number}")]);
+    for mut bench in [Bench::empty(), Bench::new()] {
+        for form in forms.as_flattened() {
+            for from in &callers {
+                let entry = Entry::Emergency {
+                    by: from.clone(),
+                    address: place("101", 1).address,
+                    dialled: Dialled::parse(form).unwrap(),
+                    trunk: None,
+                    connected: false,
+                };
+                let expected = [
+                    end(leg, Cause::NoTrunk),
+                    Output::Journal(Store::Emergency, entry),
+                ];
+                assert_eq!(bench.call_from(leg, from.clone(), form), expected);
+                assert!(bench.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn an_emergency_call_does_not_need_an_offer_or_a_free_leg() {
+    let mut bench = Bench::new();
+    for n in 1..=100 {
+        bench.call_from(theirs(n), Caller::Device(device("101", 1)), "102");
+    }
+    assert_eq!(bench.exchange.legs.len(), limits::LEGS);
+    let leg = LegId {
+        lane: Lane::Emergency,
+        ..theirs(101)
+    };
+    let out = bench.signal(SignalEvent::Called {
+        leg,
+        from: Caller::Stranger,
+        address: place("101", 1).address,
+        dialled: Dialled::parse("000").unwrap(),
+        sdp: None,
+    });
+    assert_eq!(out[0], end(leg, Cause::NoTrunk));
+    assert!(matches!(out[1], Output::Journal(Store::Emergency, _)));
+}
+
+#[test]
+fn only_phones_of_the_office_can_call() {
+    let removed = Caller::Device(device("999", 9));
+    for from in [removed, Caller::Stranger, Caller::Trunk(TrunkId(1))] {
+        let mut bench = Bench::new();
+        let out = bench.call_from(A, from.clone(), "102");
+        assert_eq!(orders(out), [end(A, Cause::NotAllowed)], "{from:?}");
+        assert!(bench.is_empty());
+    }
+}
+
+#[test]
+fn there_is_a_largest_number_of_legs() {
+    let mut bench = Bench::new();
+    let caller = || Caller::Device(device("101", 1));
+    for n in 1..100 {
+        bench.call_from(theirs(n), caller(), "102");
+    }
+    assert_eq!(bench.exchange.legs.len(), limits::LEGS - 2);
+    // Four would be too many, and two are not.
+    let out = bench.call_from(theirs(100), caller(), "103");
+    assert!(out.contains(&end(theirs(100), Cause::Full)));
+    assert_eq!(bench.exchange.legs.len(), limits::LEGS - 2);
+    bench.call_from(theirs(101), caller(), "102");
+    assert_eq!(bench.exchange.legs.len(), limits::LEGS);
+    let out = orders(bench.call_from(theirs(102), caller(), "102"));
+    assert_eq!(out, [end(theirs(102), Cause::Full)]);
+
+    // As soon as someone hangs up, there is room again.
+    bench.gone(theirs(1), Gone::Cancelled);
+    bench.call_from(theirs(103), caller(), "102");
+    assert_eq!(bench.exchange.legs.len(), limits::LEGS);
+}
+
+#[test]
+fn each_lane_has_its_own_room() {
+    let mut bench = Bench::new();
+    let caller = || Caller::Device(device("101", 1));
+    let urgent = |n| LegId {
+        lane: Lane::Emergency,
+        ..theirs(n)
+    };
+    let calls = u64::try_from(limits::EMERGENCY_LEGS / 2).unwrap();
+    for n in 1..=calls {
+        bench.call_from(urgent(n), caller(), "102");
+    }
+    assert_eq!(bench.exchange.legs.len(), limits::EMERGENCY_LEGS);
+    let out = bench.call_from(urgent(calls + 1), caller(), "102");
+    assert!(out.contains(&end(urgent(calls + 1), Cause::Full)));
+
+    // That takes nothing from the others.
+    for n in 101..=200 {
+        bench.call_from(theirs(n), caller(), "102");
+    }
+    let all = limits::LEGS + limits::EMERGENCY_LEGS;
+    assert_eq!(bench.exchange.legs.len(), all);
+    let out = bench.call_from(theirs(201), caller(), "102");
+    assert!(out.contains(&end(theirs(201), Cause::Full)));
+    bench.gone(urgent(1), Gone::Cancelled);
+    bench.call_from(urgent(calls + 2), caller(), "102");
+    assert_eq!(bench.exchange.legs.len(), all);
+}
+
+#[test]
+fn the_phones_that_are_kept_have_a_limit() {
+    let mut bench = Bench::empty();
+    let address = place("101", 1).address;
+    for n in 0..3000 {
+        let device = DeviceId::parse(&format!("d{n:016x}")).unwrap();
+        let contact = ContactId(n);
+        bench.signal(SignalEvent::Registered {
+            device,
+            contact,
+            address,
+        });
+    }
+    assert_eq!(bench.exchange.places.len(), 2 * limits::DEVICES);
+    // Those that are known can still move.
+    let device = DeviceId::parse("d0000000000000001").unwrap();
+    let contact = ContactId(5000);
+    bench.signal(SignalEvent::Registered {
+        device: device.clone(),
+        contact,
+        address,
+    });
+    assert_eq!(bench.exchange.places[&device].contact, contact);
+}
+
+#[test]
+fn a_new_site() {
+    let mut bench = Bench::new();
+    let mut new = site();
+    new.extensions.retain(|e| e.number.as_str() != "102");
+    new.extensions[0].name = DisplayName::parse("Front desk").unwrap();
+    // The phone of an extension that the exchange does not know yet can be faster than the site.
+    let added = device("105", 1);
+    bench.register("105", 1);
+    new.extensions.push(Extension {
+        number: ExtensionNumber::parse("105").unwrap(),
+        name: DisplayName::parse("New").unwrap(),
+        devices: vec![desk(&added)],
+        mailbox: None,
+    });
+    assert_eq!(bench.handle(Input::Site(Arc::new(new))), []);
+    assert!(!bench.exchange.places.contains_key(&device("102", 1)));
+
+    let caller = || Caller::Device(device("101", 1));
+    let out = bench.call_from(theirs(2), caller(), "102");
+    assert!(out.contains(&end(theirs(2), Cause::NotFound)));
+    bench.call_from(theirs(3), caller(), "105");
+    let out = bench.ours(ours(1), U0);
+    let [
+        Output::Signal(SignalOrder::Call {
+            to: called, shown, ..
+        }),
+    ] = &out[..]
+    else {
+        panic!("{out:?}");
+    };
+    assert_eq!(*called, to("105", 1));
+    assert_eq!(shown.name.as_deref(), Some("Front desk"));
+}
+
+/// The site without these phones, counted from 1.
+fn site_without(phones: &[(&str, u8)]) -> Input {
+    let mut site = site();
+    let removed: Vec<_> = phones.iter().map(|(e, n)| device(e, *n)).collect();
+    for extension in &mut site.extensions {
+        extension.devices.retain(|it| !removed.contains(&it.id));
+    }
+    Input::Site(Arc::new(site))
+}
+
+#[test]
+fn a_phone_that_is_removed_is_out_of_its_calls_at_once() {
+    let why = Cause::DeviceRemoved;
+    for phone in ["101", "102"] {
+        let mut bench = Bench::talking();
+        // The others go on, also those of the same extension.
+        bench.call_from(theirs(2), Caller::Device(device("103", 1)), "103");
+        bench.now += Duration::from_secs(5);
+        assert_eq!(bench.handle(site_without(&[("104", 1)])), []);
+        let out = bench.handle(site_without(&[(phone, 1)]));
+        assert_eq!(out[..4], [end(A, why), close(A), end(B, why), close(B)]);
+        assert_eq!(record(&out), (Some(device("102", 1)), 0, 5, why));
+        let left: Vec<_> = bench.exchange.legs.keys().copied().collect();
+        assert_eq!(left, [theirs(2), ours(2), ours(3)]);
+    }
+
+    // The caller of a call that rings.
+    let mut bench = Bench::ringing("102");
+    let out = bench.handle(site_without(&[("101", 1)]));
+    assert_eq!(out[..4], [end(A, why), close(A), end(B, why), close(B)]);
+    assert_eq!(record(&out), (None, 0, 0, why));
+    assert!(bench.is_empty());
+
+    // Some of several phones that ring.
+    let mut bench = Bench::ringing("103");
+    let out = bench.handle(site_without(&[("103", 1), ("103", 3)]));
+    assert_eq!(out, [end(B, why), close(B), end(D, why), close(D)]);
+    assert_eq!(bench.answer(C).len(), 2);
+    assert_eq!(bench.ours(A, T0).len(), 2);
+
+    // The one that has just answered. The others can still do so.
+    let mut bench = one_of_three_has_answered();
+    let out = bench.handle(site_without(&[("103", 2)]));
+    assert_eq!(out, [end(C, why), close(C)]);
+    bench.ours(A, T0);
+    assert_eq!(bench.answer(B).len(), 2);
+
+    // All of them.
+    let mut bench = Bench::ringing("103");
+    let mut empty = site();
+    empty.extensions[2].devices.clear();
+    let out = bench.handle(Input::Site(Arc::new(empty)));
+    assert_eq!(orders(out.clone()).len(), 8);
+    assert_eq!(record(&out).3, Cause::Offline);
+    assert!(bench.is_empty());
+}
+
+/// The site in which this phone has another password.
+fn site_with_new_password(extension: &str, n: u8) -> Input {
+    let mut site = site();
+    let id = device(extension, n);
+    let devices = site.extensions.iter_mut().flat_map(|e| &mut e.devices);
+    for device in devices.filter(|device| device.id == id) {
+        device.digest = SipDigest::new(&id, &Secret::parse("another").unwrap());
+    }
+    Input::Site(Arc::new(site))
+}
+
+/// Someone may have lost it, and whoever has it now must not go on listening.
+#[test]
+fn a_phone_with_a_new_password_is_out_of_its_calls_at_once() {
+    let why = Cause::DeviceRemoved;
+    for phone in ["101", "102"] {
+        let mut bench = Bench::talking();
+        bench.call_from(theirs(2), Caller::Device(device("103", 1)), "103");
+        assert_eq!(bench.handle(site_with_new_password("911", 1)), []);
+        let out = bench.handle(site_with_new_password(phone, 1));
+        assert_eq!(out[..4], [end(A, why), close(A), end(B, why), close(B)]);
+        assert_eq!(record(&out).3, why);
+        let left: Vec<_> = bench.exchange.legs.keys().copied().collect();
+        assert_eq!(left, [theirs(2), ours(2), ours(3)]);
+        // Signalling has signed it out. If it has signed in again since, that counts.
+        assert!(bench.exchange.places.contains_key(&device(phone, 1)));
+        // The same password again is not a new one.
+        assert_eq!(bench.handle(site_with_new_password(phone, 1)), []);
+    }
+
+    // One of several phones that ring.
+    let mut bench = Bench::ringing("103");
+    let out = bench.handle(site_with_new_password("103", 2));
+    assert_eq!(out, [end(C, why), close(C)]);
+}
+
+#[test]
+fn nobody_loses_an_emergency_call_because_the_site_changes() {
+    let [a, b] = [A, B].map(|leg| LegId {
+        lane: Lane::Emergency,
+        ..leg
+    });
+    let mut bench = Bench::new();
+    bench.call_from(a, Caller::Device(device("101", 1)), "102");
+    bench.ours(b, U0);
+    bench.answer(b);
+    bench.ours(a, T0);
+    for phone in ["101", "102"] {
+        assert_eq!(bench.handle(site_with_new_password(phone, 1)), []);
+        assert_eq!(bench.handle(site_without(&[(phone, 1)])), []);
+    }
+    assert_eq!(orders(bench.gone(a, Gone::HungUp)).len(), 3);
+    assert!(bench.is_empty());
+}
+
+#[test]
+fn an_app_has_its_own_kind_of_sound() {
+    let mut site = site();
+    site.extensions[1].devices[0].kind = DeviceKind::App;
+    let mut bench = Bench::new();
+    bench.handle(Input::Site(Arc::new(site)));
+    let app = |leg| {
+        Output::Sound(SoundOrder::Open {
+            leg,
+            kind: SoundKind::App,
+            wait: false,
+        })
+    };
+    let out = bench.call("102");
+    assert!(out.contains(&open(A, place("101", 1).address)) && out.contains(&app(B)));
+    let out = bench.call_from(theirs(2), Caller::Device(device("102", 1)), "101");
+    assert!(out.contains(&app(theirs(2))));
+    assert!(out.contains(&open(C, place("101", 1).address)));
+}
+
+#[test]
+fn before_the_program_ends_every_phone_is_told() {
+    let mut bench = Bench::talking();
+    let caller = || Caller::Device(device("101", 1));
+    // One of these phones rings, and two have not heard of the call yet.
+    bench.call_from(theirs(2), caller(), "103");
+    bench.ours(C, U0);
+    let out = bench.handle(Input::Stop);
+    let expected = [
+        end(A, Cause::HungUp),
+        close(A),
+        end(B, Cause::HungUp),
+        close(B),
+        end(theirs(2), Cause::HungUp),
+        close(theirs(2)),
+        end(C, Cause::HungUp),
+        close(C),
+        close(D),
+        close(ours(4)),
+    ];
+    let who = Some(device("102", 1));
+    assert_eq!(record(&out[..5]), (who, 0, 0, Cause::HungUp));
+    assert_eq!(orders(out), expected);
+    assert!(bench.is_empty());
+    assert_eq!(bench.handle(Input::Stop), []);
+
+    // Nobody can call any more. Phones hear that they can try again.
+    for (n, number) in [(3, "102"), (4, "555")] {
+        let out = orders(bench.call_from(theirs(n), caller(), number));
+        assert_eq!(out, [end(theirs(n), Cause::Full)]);
+    }
+    let out = bench.call_from(theirs(5), caller(), "000");
+    assert_eq!(out[0], end(theirs(5), Cause::NoTrunk));
+    assert!(matches!(out[1], Output::Journal(Store::Emergency, _)));
+    assert!(bench.is_empty());
+}
+
+#[test]
+fn what_comes_after_the_end_means_nothing() {
+    let mut bench = Bench::ringing("102");
+    bench.gone(A, Gone::Cancelled);
+    for leg in [A, B, ours(77)] {
+        let id = if leg == A { T0 } else { U0 };
+        assert_eq!(bench.ours(leg, id), []);
+        assert_eq!(bench.answer(leg), []);
+        assert_eq!(bench.refuse(leg, Refusal::Busy), []);
+        assert_eq!(bench.gone(leg, Gone::HungUp), []);
+        assert_eq!(bench.sound(SoundEvent::Failed { leg }), []);
+        assert_eq!(bench.signal(SignalEvent::Rings { leg, early: None }), []);
+        assert_eq!(bench.signal(SignalEvent::Confirmed { leg }), []);
+        assert_eq!(
+            bench.signal(SignalEvent::Offered { leg, id, sdp: None }),
+            []
+        );
+    }
+    assert_eq!(bench.handle(Input::Due), []);
+    assert!(bench.is_empty());
+}
+
+#[test]
+fn what_comes_twice_or_for_the_wrong_leg_changes_nothing() {
+    let rings = |leg| SignalEvent::Rings { leg, early: None };
+    let mut bench = Bench::talking();
+    for (leg, id) in [(A, T0), (B, U0), (A, U0), (B, T0)] {
+        assert_eq!(bench.ours(leg, id), []);
+    }
+    assert_eq!(bench.answer(B), []);
+    assert_eq!(bench.answer(A), []);
+    assert_eq!(bench.signal(rings(B)), []);
+    assert_eq!(bench.call("102"), []);
+    assert_eq!(bench.exchange.legs.len(), 2);
+
+    let mut bench = Bench::ringing("102");
+    assert_eq!(bench.ours(A, T0), [], "nobody has answered");
+    assert_eq!(bench.answer(A), []);
+    assert_eq!(bench.ours(B, U0), [], "it rings already");
+    assert_eq!(bench.exchange.legs.len(), 2);
+
+    // Sound that belongs to another round is not told to anyone.
+    let mut bench = Bench::new();
+    bench.call("102");
+    assert_eq!(bench.ours(B, T0), []);
+    assert_eq!(bench.ours(B, U0).len(), 1);
+    bench.answer(B);
+    assert_eq!(bench.ours(A, U0), []);
+    assert_eq!(bench.ours(A, T0).len(), 2);
+}
+
+#[test]
+fn what_a_phone_cannot_have_yet_does_not_disturb_its_call() {
+    let mut bench = Bench::talking();
+    let out = bench.signal(SignalEvent::Transfer {
+        leg: B,
+        to: Dialled::parse("103").unwrap(),
+        joining: None,
+    });
+    let result = Err(Cause::NotAllowed);
+    let refused = Output::Signal(SignalOrder::TransferResult { leg: B, result });
+    assert_eq!(out, [refused]);
+    assert_eq!(bench.exchange.legs.len(), 2);
+}
+
+#[test]
+fn calls_do_not_touch_each_other() {
+    let mut bench = Bench::new();
+    let caller = || Caller::Device(device("101", 1));
+    bench.call_from(theirs(1), caller(), "102");
+    bench.now += Duration::from_secs(10);
+    bench.call_from(theirs(2), caller(), "102");
+    assert_eq!(bench.exchange.legs.len(), 4);
+    let first = bench.wait(20);
+    assert_eq!(record(&first), (None, 30, 0, Cause::NoAnswer));
+    let left: Vec<_> = bench.exchange.legs.keys().copied().collect();
+    assert_eq!(left, [theirs(2), ours(2)]);
+    assert_ne!(bench.wait(10), []);
+    assert!(bench.is_empty());
+}
+
+#[test]
+fn several_calls_are_due_at_once() {
+    let mut bench = Bench::new();
+    for n in 1..=3 {
+        bench.call_from(theirs(n), Caller::Device(device("101", 1)), "102");
+    }
+    bench.wait(100);
+    assert!(bench.is_empty());
+}
+
+#[test]
+fn the_journal_has_the_beginning_and_the_end() {
+    let mut bench = Bench::new();
+    let from = || Caller::Device(device("101", 1));
+    for (place, number) in (1..).zip(["102", "104", "555"]) {
+        let out = bench.call_from(theirs(place), from(), number);
+        let began = Entry::Began {
+            n: place,
+            from: from(),
+            dialled: Dialled::parse(number).unwrap(),
+        };
+        let began = Output::Journal(Store::Calls, began);
+        assert!(out.contains(&began), "{number}: {out:?}");
+        let ends =
+            |o: &Output| matches!(o, Output::Journal(_, Entry::Call { n, .. }) if *n == place);
+        assert_eq!(out.iter().any(ends), number != "102");
+    }
+}
+
+/// Counts the lines of the log.
+struct Log(Arc<AtomicUsize>);
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn event(&self, _: &tracing::Event<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // Nobody here uses spans.
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The log has room for only so much. A phone that dials 000 again and again must not push out what
+/// else is in it.
+#[test]
+fn emergency_calls_do_not_fill_the_log() {
+    let lines = Arc::new(AtomicUsize::new(0));
+    tracing::subscriber::with_default(Log(Arc::clone(&lines)), || {
+        let mut bench = Bench::new();
+        let mut dial = |n, pause| {
+            bench.now += Duration::from_millis(pause);
+            let out = bench.call_from(theirs(n), Caller::Device(device("101", 1)), "000");
+            assert!(matches!(out[1], Output::Journal(Store::Emergency, _)));
+            (lines.load(Ordering::Relaxed), bench.exchange.unsaid)
+        };
+        assert_eq!(dial(0, 0), (1, 0));
+        for n in 1..1000 {
+            assert_eq!(dial(n, 10), (1, n));
+        }
+        assert_eq!(dial(1000, 10), (2, 0));
+    });
+}

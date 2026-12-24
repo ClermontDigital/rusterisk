@@ -1,0 +1,98 @@
+# Security
+
+> This page shows the first release as it will be. Several of these limits are not built yet, so do not let strangers reach the engine as it is now. The [README](../../README.md) says what works today.
+
+A phone system is attacked for three reasons: to make calls that someone else pays for, to listen, and to stop it from working. This page shows where strangers can reach Rusterisk and what stops them. [ARCHITECTURE.md](../ARCHITECTURE.md) has the exact rules.
+
+## The borders
+
+```mermaid
+flowchart LR
+    subgraph internet["Internet: trusts nobody"]
+        stranger["Anyone"]
+        apps["Mobile apps"]
+        provider["Phone providers"]
+    end
+    subgraph office["Office network: must sign in"]
+        desk["Desk phones"]
+    end
+    subgraph machine["The machine"]
+        proxy["proxy"]
+        server["server"]
+        engine["engine"]
+    end
+
+    stranger -->|"TCP 443"| proxy
+    apps -->|"TCP 443"| proxy
+    apps -->|"UDP 3478, encrypted sound"| engine
+    provider -->|"its own port,<br/>only from its networks"| engine
+    desk -->|"UDP 5060 and sound"| engine
+    proxy -->|"pages"| server
+    proxy -->|"ws.sock, only the proxy"| engine
+    server -->|"engine.sock, only the server"| engine
+```
+
+The office router forwards two ports to the machine, and none at all if no app is used outside.
+
+## Each door, and who stands in it
+
+| Door | Who may use it | What stops everyone else |
+|---|---|---|
+| TCP 443, pages | Accounts with a password and an authenticator code | No default account. Wrong attempts slow down further ones |
+| TCP 443, apps | Phones that were paired | A key of 256 bits, checked before any SIP is read. The connection can then sign in only as that phone |
+| UDP 3478, sound of apps | Apps that are in a call | A packet counts only if it is signed with the password of an open call |
+| UDP 5060, desk phones | Phones on local networks | Others are dropped unread. Each sign-in and each call is challenged. Passwords are random and never chosen by people |
+| The port of a trunk | That provider's networks | Others are dropped. A call from there reaches only what the site says for its number, and never another line |
+| `engine.sock` | The server | The kernel says which user is on the other end |
+| `ws.sock` | The proxy | The same |
+
+## Rules that hold everywhere
+
+**Measure first, then read, then remember.** The size of a message, its sender and the limits are checked before the parser sees it. The engine keeps nothing about a sender on UDP who has not answered a challenge. So a flood of messages costs time, and no memory.
+
+**An address has to be proven.** Sound goes only where a phone has shown that it is. Otherwise, a forged message could aim our packets at someone else.
+
+**Knowing a call is no right to change it.** The identifiers of a call are visible in many places. A request to end, hold or transfer it must come from the address or the connection of the phone that is in it, or be signed with its password. Phones behind one shared address are not told apart. There, only the random identifiers of the call protect it.
+
+**A caller number proves nothing.** Anyone can send any number. No rule gives a caller more because of it.
+
+**Text from outside stays text.** It never becomes a file name, a command, a rule or a raw line in a log. Files of messages have random names.
+
+**Secrets do not print.** Passwords and keys have types that show `(hidden)` in a log. Those that only need to be compared are stored hashed. For desk phones this has a limit: SIP needs a digest of the password that is enough to sign in, so it is as secret as the password itself.
+
+## If one part is taken over
+
+| Part | What the attacker has | What they still do not have |
+|---|---|---|
+| The proxy | The certificate, and everything that passes through: pages, passwords and session cookies while people use them, and the SIP and keys of apps. With those they can also get into the sound of app calls | The database, the voicemail folder, calls between desk phones |
+| The server | The database, the recordings, the keys for mail and pushes, and the site: they can add a phone and call as an extension, or have messages deleted | A shell on the engine, or the sound of calls. The engine still refuses what a site may not contain |
+| The engine | Calls, their sound, and recordings | Accounts, mail and push keys |
+| A desk phone's password | That phone's calls, from the local network | Other extensions, and the web pages |
+| A stolen mobile | Its extension, until the phone is removed on the web pages. That ends its calls within seconds | Other extensions, and the web pages |
+
+Every container runs without root and without extra rights, on a read-only file system and with a memory limit. The Docker socket is never mounted.
+
+## Calls that cost money
+
+- The site says which kinds of number can be called, such as local or mobile. All others are refused.
+- The first release cannot call overseas, satellite or premium numbers at all. There is no setting to turn them on.
+- A phone can have only a few calls to the outside at once, and every call has a longest time.
+- Phones cannot forward calls by themselves, and a transfer can never do more than the phone that makes it.
+
+## Emergency calls are the exception
+
+000 has to work even when something is wrong with a phone. So a phone on a **local network** may call it even if its sign-in fails. To do so, it has to answer one challenge, which proves its address. The number of such calls is limited, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off.
+
+## What this does not protect
+
+- **The sound of desk phones is not encrypted.** Whoever can listen on the office network can hear it, and whoever can forge addresses there can disturb a call or insert sound. Use a network of its own for phones, or a VPN.
+- **An administrator can get at messages,** by pairing a phone with an extension or changing its mail address. Both are in the audit record.
+- **A backup contains everything,** also what was deleted since. It is encrypted to a key that is not on the machine. Look after that key.
+
+## For those who write code
+
+- Our crates contain no `unsafe` code. Indexing, `unwrap` and overflow in release builds are caught by the compiler, by lints or by a check at run time.
+- Every parser gets random input in its tests, and is fuzzed for a day before the first release.
+- Every limit is in `crates/types/src/limits.rs`.
+- Each dependency is pinned, has a licence that suits Apache-2.0, and is checked for known faults in CI.
+- Each stage is reviewed twice, by peers and for security, and the reviewers check the fixes.
