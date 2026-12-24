@@ -25,7 +25,8 @@ mod watchdog;
 mod world;
 
 use std::{
-    io, mem,
+    io::{self, Write},
+    mem,
     net::{self, SocketAddr},
     path::PathBuf,
     process::ExitCode,
@@ -71,19 +72,35 @@ const OTHER_ENGINE: u8 = 3;
 /// For the last lines. If nobody reads them, the engine ends all the same.
 const LAST_LINES: Duration = Duration::from_secs(1);
 
+/// Waits for them when it goes, so also after a panic of the main thread.
+struct LastLines<'a>(&'a Log);
+
+impl Drop for LastLines<'_> {
+    fn drop(&mut self) {
+        self.0.finish(LAST_LINES);
+    }
+}
+
 fn main() -> ExitCode {
+    with_log(io::stdout(), run)
+}
+
+fn with_log(
+    output: impl Write + Send + 'static,
+    run: impl FnOnce(&Log) -> Result<(), EngineError>,
+) -> ExitCode {
     let log = Log::default();
-    if let Err(error) = log.write_to(io::stdout()) {
+    if let Err(error) = log.write_to(output) {
         eprintln!("rusterisk-engine: cannot start: {error}");
         return ExitCode::FAILURE;
     }
+    let _last_lines = LastLines(&log);
     let ended = run(&log);
     if let Err(error) = &ended {
         // If a site breaks several rules, each of them has its own line.
         let text = format!("rusterisk-engine: {error}");
         text.lines().for_each(|line| log.say(line));
     }
-    log.finish(LAST_LINES);
     match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(EngineError::Start(StartError::InUse(_))) => OTHER_ENGINE.into(),
