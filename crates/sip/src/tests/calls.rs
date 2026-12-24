@@ -1625,6 +1625,49 @@ fn a_phone_that_calls_again_and_again_takes_no_room_from_another() {
     assert!(!world.repeats(4.0, BEN_AT).is_empty());
 }
 
+/// All strangers together have one share of what is kept, from however many addresses they call. A
+/// line has a share of its own.
+#[test]
+fn calls_of_strangers_and_of_a_line_take_no_room_from_others() {
+    let line = |n| types::Caller::Trunk(TrunkId(n));
+    for peer in [types::Caller::Stranger, line(1)] {
+        let mut world = World::new();
+        let (bens, _) = talk_to_ben(&mut world, 1);
+        world.end(bens, Cause::HungUp);
+        world.got_one(BEN_AT, "BYE");
+        ends_a_call(&mut world, 2, line(2));
+        let most = types::limits::ENDED_CALLS;
+        for n in 0..=u64::try_from(most).unwrap() {
+            world.now += Duration::from_micros(500);
+            ends_a_call(&mut world, 10 + n, peer.clone());
+        }
+        assert_eq!(world.sip.legs.iter().count(), most);
+        assert!(world.sip.legs.has(bens));
+        assert!(world.sip.legs.has(leg(2)));
+        // Ben's phone has not answered yet, so our BYE goes out again.
+        world.wait(4.0);
+        let is_bye = |(to, got): &(Path, Got)| *to == path(BEN_AT) && got.what() == "BYE";
+        assert!(world.packets.iter().any(is_bye));
+    }
+}
+
+/// What is left of a call to someone at an address of their own.
+fn ends_a_call(world: &mut World, n: u64, peer: types::Caller) {
+    let mut out = Out::default();
+    let mut context = Context {
+        now: world.now,
+        office: OFFICE.parse().unwrap(),
+        random: &mut Repeatable::new(1),
+        out: &mut out,
+    };
+    let address = format!("192.168.{}.{}:5060", 20 + n / 200, 1 + n % 200);
+    let mut ended = call_from_a_leg(peer, path(&address), &mut context);
+    ended.id = leg(n);
+    ended.tag = n.to_string().into();
+    ended.end(Cause::HungUp, &mut context);
+    world.sip.legs.put(world.now, ended);
+}
+
 #[test]
 fn whoever_dials_for_help_again_and_again_always_gets_through() {
     let mut world = World::new();
