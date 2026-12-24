@@ -35,6 +35,18 @@ function checkOften(t: Parameters<typeof hurry>[0]): void {
   t.mock.method(globalThis, "setInterval", (act: () => void) => setInterval(act, 1));
 }
 
+/** Half a second goes by, and every timer of the pages has its turn. */
+function halfSeconds(t: Parameters<typeof hurry>[0]): () => Promise<void> {
+  const { setTimeout } = globalThis;
+  const { timers } = t.mock;
+  timers.enable({ apis: ["setTimeout", "setInterval"] });
+  return async () => {
+    pass(500);
+    timers.tick(500);
+    await new Promise((resolve) => setTimeout(resolve, 4));
+  };
+}
+
 /** A page on which all is well, and what the server says from then on. */
 async function openWell() {
   const says = { now: (): unknown => WELL, looks: 0 };
@@ -73,10 +85,7 @@ test("good news goes when it is too old, also while an answer is still due", asy
 });
 
 test("a slow server is no reason for an alarm, and one that has stopped is", async (t) => {
-  const real = globalThis.setTimeout;
-  const soon = () => new Promise((resolve) => real(resolve, 4));
-  const { timers } = t.mock;
-  timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const half = halfSeconds(t);
   let looks = 0;
   let isGone = false;
   const slow = () => {
@@ -84,12 +93,6 @@ test("a slow server is no reason for an alarm, and one that has stopped is", asy
     return isGone ? never() : new Promise((resolve) => setTimeout(() => resolve(WELL), 2_500));
   };
   const page = open("/", server({ "GET status": slow }));
-  /** Every timer of the pages has its turn, as if that much time went by. */
-  const half = async () => {
-    pass(500);
-    timers.tick(500);
-    await soon();
-  };
   for (let steps = 0; steps < 10; steps += 1) await half();
   for (let steps = 0; looks < 4 && steps < 200; steps += 1) {
     await half();
@@ -107,6 +110,46 @@ test("a slow server is no reason for an alarm, and one that has stopped is", asy
   }
   assert.ok(page.says(NONE));
   assert.ok(steps / 2 <= 22, `the alarm came after ${steps / 2} seconds`);
+});
+
+test("a refusal is an alarm as soon as the last good news is old", async (t) => {
+  const half = halfSeconds(t);
+  // However long the server asks the page to wait.
+  for (const refusal of [
+    new Refused(503, "update_on_trial", 60),
+    new Refused(503, "database_error"),
+    new Refused(429, "too_many_requests", 1),
+  ]) {
+    let answer: unknown = WELL;
+    const page = open("/", server({ "GET status": () => answer }));
+    for (let steps = 0; steps < 4; steps += 1) await half();
+    assert.ok(!page.says(ALARM) && !page.says(NONE), refusal.code);
+    answer = refusal;
+    let steps = 4;
+    while (!page.says(ALARM) && steps < 200) {
+      await half();
+      steps += 1;
+    }
+    assert.ok(page.says(NONE), refusal.code);
+    const seconds = steps / 2;
+    assert.ok(seconds >= 18 && seconds < 20, `${refusal.code}: after ${seconds} seconds`);
+  }
+});
+
+test("one lost answer is no alarm when the next look is about to begin", async (t) => {
+  const half = halfSeconds(t);
+  let looks = 0;
+  const lost = () => {
+    looks += 1;
+    return looks === 2 ? NO_ANSWER : WELL;
+  };
+  const page = open("/", server({ "GET status": lost }));
+  for (let steps = 0; steps < 4; steps += 1) await half();
+  for (let steps = 4; steps < 60; steps += 1) {
+    await half();
+    assert.ok(!page.says(ALARM) && !page.says(NONE), `after ${steps / 2} seconds`);
+  }
+  assert.ok(looks > 2);
 });
 
 test("one lost answer is an alarm only when the page knows nothing else", async (t) => {
