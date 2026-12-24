@@ -235,6 +235,7 @@ async fn someone_can_try_a_site_again_that_the_engine_has_set_aside() {
     let aside = status().await;
     assert_eq!(aside["set_aside"]["in_use"], "emergency_only");
     assert!(aside["set_aside"]["since"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(aside["set_aside"]["again_at"], Value::Null);
     assert_eq!(aside["pending_changes"], true);
 
     let again = test.admin("POST", "/api/v1/engine/try-again", Value::Null);
@@ -245,6 +246,40 @@ async fn someone_can_try_a_site_again_that_the_engine_has_set_aside() {
     let newest = &audit.await.json()["entries"][0];
     assert_eq!(newest["action"], "try_site_again");
     assert_eq!(newest["who"]["kind"], "admin-token");
+}
+
+/// It cannot say which one it has failed with.
+#[tokio::test]
+async fn the_status_says_when_the_engine_keeps_going_back() {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    let before = test.engine.site().unwrap();
+    test.create("102").await;
+    let goes_back = async || {
+        test.until_status("connected", false).await;
+        test.engine.stop();
+        test.engine.has(Some(before.clone()));
+        test.engine.start_again();
+    };
+    goes_back().await;
+    test.engine.until(|site| *site != before).await;
+    goes_back().await;
+    let status = async || {
+        test.admin("GET", "/api/v1/status", Value::Null)
+            .await
+            .json()
+    };
+    until(async || status().await["set_aside"].is_object()).await;
+    let status = status().await;
+    let aside = &status["set_aside"];
+    assert_eq!(aside["in_use"], "previous");
+    let (since, again_at) = (aside["since"].as_str(), aside["again_at"].as_str());
+    assert!(again_at.unwrap() > since.unwrap(), "{aside}");
+    let reason = status["pending"]["reason"].as_str().unwrap();
+    assert!(reason.contains("keeps going back"), "{reason}");
+    let again = test.admin("POST", "/api/v1/engine/try-again", Value::Null);
+    assert!(again.await.applied());
+    assert!(test.extension("102").is_some());
 }
 
 #[tokio::test]

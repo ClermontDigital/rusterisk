@@ -32,6 +32,8 @@ const QUICK: EngineTiming = EngineTiming {
     save_again: Duration::from_millis(300),
     ask_every: Duration::from_millis(20),
     settled_after: Duration::from_secs(60),
+    relapse_first: Duration::from_secs(60),
+    relapse_later: Duration::from_secs(60 * 60),
     journal_again: Duration::from_millis(100),
     warn_after: Duration::from_secs(60),
     warn_every: Duration::from_secs(60),
@@ -170,6 +172,15 @@ impl Setup {
         self.fake.start_again();
         until(|| async { self.engine.set_aside() }).await;
         self.until_connected(true).await;
+    }
+
+    /// The engine fails with the site that it has, cannot write down which one that was, and starts
+    /// with this one.
+    async fn goes_back_to(&self, site: Option<&link::Site>) {
+        self.until_nothing_waits().await;
+        self.fake.stop();
+        self.fake.has(site.cloned());
+        self.fake.start_again();
     }
 
     /// Long enough for the engine to be asked many times how it is.
@@ -600,6 +611,130 @@ async fn someone_can_have_a_site_tried_again() {
     assert!(again.revision > site.revision);
     assert_eq!(again.extensions, site.extensions);
     assert_eq!(setup.engine.set_aside(), None);
+}
+
+/// The disk of the engine takes nothing, so it cannot say which site it has failed with.
+#[tokio::test]
+async fn a_site_that_the_engine_comes_back_without_has_to_wait() {
+    let timing = EngineTiming {
+        relapse_first: Duration::from_millis(300),
+        relapse_later: Duration::from_secs(3),
+        ..QUICK
+    };
+    let setup = Setup::with(timing.clone(), false).await;
+    setup.fake.start_again();
+    assert!(setup.add("101").await);
+    let before = setup.fake.site().unwrap();
+    assert!(setup.add("102").await);
+    let newest = |site: &link::Site| has(site, "102");
+    // Somebody may only have restarted it.
+    setup.goes_back_to(Some(&before)).await;
+    setup.fake.until(newest).await;
+    setup.until_nothing_waits().await;
+    assert_eq!(setup.engine.set_aside(), None);
+
+    for wait in [timing.relapse_first, timing.relapse_later] {
+        let start = SystemTime::now();
+        setup.goes_back_to(Some(&before)).await;
+        let aside = until(|| async { setup.engine.set_aside() }).await;
+        assert_eq!(aside.in_use, InUse::Previous);
+        let again_at = aside.again_at.unwrap();
+        assert!(again_at >= start + wait, "{wait:?}");
+        assert!(again_at < start + wait * 8, "{wait:?}");
+        // Not even when someone looks whether there is anything new.
+        setup.engine.update();
+        setup.fake.until(newest).await;
+        assert!(SystemTime::now() >= again_at, "{wait:?}");
+    }
+    setup.until_nothing_waits().await;
+    assert_eq!(setup.engine.set_aside(), None);
+    setup.mailed(&[CHANGE_FAILS]).await;
+    let mail = setup.mails().await.remove(0).text;
+    assert!(mail.contains("keeps going back to an older"), "{mail}");
+}
+
+/// It can be what repairs it, or the removal of a stolen phone.
+#[tokio::test]
+async fn a_change_never_waits_for_a_site_that_has_to() {
+    let setup = Setup::new().await;
+    let before = setup.fake.site().unwrap();
+    assert!(setup.add("102").await);
+    let failed = async || {
+        setup.goes_back_to(Some(&before)).await;
+        setup.fake.until(|site| *site != before).await;
+        setup.goes_back_to(Some(&before)).await;
+        setup.until_reason("keeps going back to an older").await;
+        assert!(!setup.engine.apply().await, "nothing is new");
+        assert_eq!(setup.fake.site().as_ref(), Some(&before));
+    };
+    failed().await;
+    assert!(setup.add("103").await);
+    let site = setup.fake.site().unwrap();
+    assert!(has(&site, "102") && has(&site, "103"));
+
+    // The new one is counted for itself.
+    failed().await;
+    setup.db.try_site_again(&Caller::admin()).await.unwrap();
+    assert!(setup.engine.apply().await);
+    assert_eq!(setup.fake.site().unwrap().extensions, site.extensions);
+    assert_eq!(setup.engine.set_aside(), None);
+}
+
+/// Then the engine decides when to try again.
+#[tokio::test]
+async fn a_site_that_the_engine_names_is_not_tried_after_a_while() {
+    let timing = EngineTiming {
+        relapse_first: Duration::from_millis(50),
+        relapse_later: Duration::from_millis(50),
+        ..QUICK
+    };
+    let setup = Setup::with(timing, false).await;
+    setup.fake.start_again();
+    assert!(setup.add("101").await);
+    let before = setup.fake.site().unwrap();
+    assert!(setup.add("102").await);
+    setup.goes_back_to(Some(&before)).await;
+    setup.fake.until(|site| has(site, "102")).await;
+    setup.until_nothing_waits().await;
+    let asked = setup.fake.asked().len();
+    setup.sets_aside(before).await;
+    assert_eq!(setup.engine.set_aside().unwrap().again_at, None);
+    setup.wait_in_vain().await;
+    assert_eq!(setup.fake.asked().len(), asked);
+}
+
+/// It has no calls that could end, and all phones wait.
+#[tokio::test]
+async fn an_engine_without_any_site_gets_one_at_once() {
+    let setup = Setup::new().await;
+    for _ in 0..4 {
+        setup.goes_back_to(None).await;
+        setup.fake.until(|site| has(site, "101")).await;
+    }
+}
+
+/// Somebody restarts it now and then, and its disk is still broken.
+#[tokio::test]
+async fn a_site_that_has_worked_for_long_does_not_wait() {
+    let timing = EngineTiming {
+        relapse_later: Duration::from_millis(400),
+        save_again: Duration::from_millis(20),
+        ..QUICK
+    };
+    let setup = Setup::with(timing, false).await;
+    setup.fake.start_again();
+    assert!(setup.add("101").await);
+    let before = setup.fake.site().unwrap();
+    setup.fake.goes_wrong(Fault::CannotSave);
+    assert!(setup.add("102").await);
+    for _ in 0..4 {
+        setup.until_reason("cannot save them to its disk").await;
+        sleep(Duration::from_millis(500)).await;
+        setup.fake.stop();
+        setup.fake.has(Some(before.clone()));
+        setup.fake.start_again();
+        setup.fake.until(|site| has(site, "102")).await;
+    }
 }
 
 const CHANGE_FAILS: &str = "The last change to the phones does not work";

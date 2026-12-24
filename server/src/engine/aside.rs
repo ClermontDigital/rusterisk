@@ -2,12 +2,15 @@
 //!
 //! The engine then uses another one, and says which one it has set aside. It never gets that one
 //! again, or the calls that work now would end. It tries by itself whether it works after all.
+//!
+//! An engine whose disk takes nothing cannot write down which one that is. It only comes back with
+//! an older site, and this server has to notice.
 
 use std::time::SystemTime;
 
 use tokio::time::Instant;
 
-use super::Worker;
+use super::{EngineTiming, Greeting, Worker};
 
 /// What the engine uses in the place of a site that it has set aside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +35,62 @@ pub struct SetAside {
     /// When this server found out.
     pub since: SystemTime,
     pub in_use: InUse,
+    /// When the engine gets it again. `None`: the engine has set it aside itself, and tries by
+    /// itself.
+    pub again_at: Option<SystemTime>,
+}
+
+/// How often the engine has come back without a site that it had taken.
+#[derive(Default)]
+pub(super) struct Relapses {
+    /// What the engine has taken, and since when.
+    taken: Option<(u64, Instant)>,
+    revision: u64,
+    in_a_row: u32,
+    /// It does not get that revision before this.
+    until: Option<Instant>,
+}
+
+impl Relapses {
+    pub(super) fn takes(&mut self, revision: u64) {
+        // It says so again and again while it cannot save it.
+        if self.taken.is_none_or(|(known, _)| known != revision) {
+            self.taken = Some((revision, Instant::now()));
+        }
+    }
+
+    pub(super) fn comes_back(&mut self, engine: &Greeting, timing: &EngineTiming) {
+        let is_older = |taken: &mut (u64, Instant)| engine.revision < taken.0;
+        let Some((revision, since)) = self.taken.take_if(is_older) else {
+            return;
+        };
+        let has_worked = since.elapsed() >= timing.relapse_later;
+        if self.revision != revision || has_worked {
+            self.in_a_row = 0;
+        }
+        self.revision = revision;
+        // Without any site there are no calls that could end, and phones wait to be let in.
+        let is_empty = engine.database.is_none();
+        if is_empty || engine.set_aside == Some(revision) {
+            self.in_a_row = 0;
+            self.until = None;
+            return;
+        }
+        self.in_a_row = self.in_a_row.saturating_add(1);
+        let wait = match self.in_a_row {
+            // Somebody may only have restarted it.
+            1 => None,
+            2 => Some(timing.relapse_first),
+            _ => Some(timing.relapse_later),
+        };
+        self.until = wait.map(|wait| Instant::now() + wait);
+    }
+
+    /// Until when this one has to wait.
+    pub(super) fn hold(&self, revision: u64) -> Option<Instant> {
+        let until = self.until.filter(|_| self.revision == revision);
+        until.filter(|until| *until > Instant::now())
+    }
 }
 
 /// The caretaker has no mail yet about this site.
@@ -41,7 +100,12 @@ pub(super) struct Untold {
 }
 
 impl Worker {
-    pub(super) async fn is_set_aside(&mut self, revision: u64, in_use: InUse) {
+    pub(super) async fn is_set_aside(
+        &mut self,
+        revision: u64,
+        in_use: InUse,
+        until: Option<Instant>,
+    ) {
         let known = self.db.set_aside(revision, in_use).await;
         let (since, is_told) = known.unwrap_or_else(|error| {
             self.complaints.add(&format!(
@@ -49,7 +113,12 @@ impl Worker {
             ));
             (SystemTime::now(), false)
         });
-        let shown = SetAside { since, in_use };
+        let again_at = until.map(|until| SystemTime::now() + (until - Instant::now()));
+        let shown = SetAside {
+            since,
+            in_use,
+            again_at,
+        };
         self.untold = (!is_told).then_some(Untold { revision, shown });
         self.settles = None;
         self.progress

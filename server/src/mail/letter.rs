@@ -137,30 +137,37 @@ pub struct Caretaker {
 }
 
 impl Caretaker {
-    /// The call engine has failed with the newest site at every start. These phones were removed
-    /// and are signed in.
+    /// The call engine does not use the newest site. These phones were removed and are signed in.
     pub fn site_set_aside(&self, aside: SetAside, removed: &[Removed]) -> Letter {
         let since = local_minute(aside.since, &self.zone);
-        let (subject, mut text) = match aside.in_use {
+        let (subject, now) = match aside.in_use {
             InUse::Previous => (
                 "The last change to the phones does not work",
-                format!(
-                    "Rusterisk has failed with the last change at every start. Since {since} it \
-                     uses what was set before. Phones and calls work, but a phone that was \
-                     added last does not, and one that was removed last may work again.\n\n\
-                     It stays like this until someone changes something or tries it again.\n"
-                ),
+                "it uses what was set before. Phones and calls work, but a phone that was added \
+                 last does not, and one that was removed last may work again.",
             ),
             InUse::EmergencyOnly => (
                 "No phone works",
-                format!(
-                    "Rusterisk has failed with the phones and settings of this site at every \
-                     start. Since {since} no phone is signed in, and nobody can call. For \
-                     emergencies, use a mobile phone.\n\n\
-                     Rusterisk tries again by itself from time to time.\n"
-                ),
+                "no phone is signed in, and nobody can call. For emergencies, use a mobile phone.",
             ),
         };
+        let (why, next) = match (aside.again_at, aside.in_use) {
+            (Some(_), _) => (
+                "The call engine keeps going back to an older configuration. It has taken the \
+                 newest one more than once, and came back without it each time. Its disk may be \
+                 full or broken.",
+                "Rusterisk tries again by itself, at most once an hour.",
+            ),
+            (None, InUse::Previous) => (
+                "Rusterisk has failed with the last change at every start.",
+                "It stays like this until someone changes something or tries it again.",
+            ),
+            (None, InUse::EmergencyOnly) => (
+                "Rusterisk has failed with the phones and settings of this site at every start.",
+                "Rusterisk tries again by itself from time to time.",
+            ),
+        };
+        let mut text = format!("{why} Since {since} {now}\n\n{next}\n");
         if !removed.is_empty() {
             text += "\nThese phones were removed and are signed in again:\n";
         }
@@ -277,18 +284,25 @@ mod tests {
             url: Some("https://pbx.example".into()),
             zone: TimeZone::get("Australia/Melbourne").unwrap(),
         };
-        for (in_use, subject) in [
-            (
-                InUse::Previous,
-                "The last change to the phones does not work",
-            ),
-            (InUse::EmergencyOnly, "No phone works"),
+        let change_fails = "The last change to the phones does not work";
+        for (in_use, again_at, subject) in [
+            (InUse::Previous, None, change_fails),
+            (InUse::Previous, Some(since), change_fails),
+            (InUse::EmergencyOnly, None, "No phone works"),
+            (InUse::EmergencyOnly, Some(since), "No phone works"),
         ] {
-            let letter = caretaker.site_set_aside(SetAside { since, in_use }, &[]);
+            let aside = SetAside {
+                since,
+                in_use,
+                again_at,
+            };
+            let letter = caretaker.site_set_aside(aside, &[]);
             assert_eq!(letter.subject, subject);
-            assert!(letter.text.contains("Since 24 Dec 2026, 09:31 "));
+            assert!(letter.text.contains(" Since 24 Dec 2026, 09:31 "));
             assert!(letter.text.ends_with(" now: https://pbx.example\n"));
             assert!(!letter.text.contains("signed in again"));
+            let goes_back = letter.text.contains("keeps going back to an older");
+            assert_eq!(goes_back, again_at.is_some());
         }
         let without_pages = Caretaker {
             url: None,
@@ -297,6 +311,7 @@ mod tests {
         let aside = SetAside {
             since,
             in_use: InUse::Previous,
+            again_at: None,
         };
         let letter = without_pages.site_set_aside(aside, &[]);
         assert!(letter.text.ends_with("tries it again.\n"));

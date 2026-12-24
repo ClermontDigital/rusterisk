@@ -15,8 +15,8 @@ CREATE TABLE site (
 
 INSERT INTO site (one, database, revision) VALUES (1, lower(hex(randomblob(16))), 0);
 
--- The last site with which the engine has failed at every start. The engine says so again and again
--- until it has a newer one that works.
+-- The last site with which the engine has failed at every start, or without which it keeps coming
+-- back. It is there until the engine has one that works.
 CREATE TABLE set_aside (
     one      INTEGER NOT NULL PRIMARY KEY CHECK (one = 1),
     revision INTEGER NOT NULL,
