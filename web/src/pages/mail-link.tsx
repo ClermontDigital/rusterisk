@@ -18,7 +18,8 @@ import { caller, fromCaller } from "../voicemail.ts";
 
 /**
  * The key is only in the memory of this page. It leaves the address before anything is on the
- * screen, so that it is not in the history, in a picture of the screen or in a shared address.
+ * screen, so that nobody sees or shares it, and Back does not lead to it. What the browser itself
+ * wrote down when the link was opened is out of reach.
  */
 function useMailLink(): MailLink | null {
   const [link, setLink] = useState(() => readLink(location.hash));
