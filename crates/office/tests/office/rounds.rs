@@ -64,17 +64,24 @@ fn codecs(office: &Office) -> [u8; 2] {
     [0, 1].map(|phone| office.call(phone).unwrap().voice.as_ref().unwrap().codec)
 }
 
-/// Which of the two hears the other one: everything that the network has not lost, or nothing.
-fn hears(office: &mut Office) -> [bool; 2] {
+/// Checks which of the two hears the other one: everything that the network has not lost, or
+/// nothing. `false` if a storm has ended the call meanwhile.
+fn hears(office: &mut Office, weather: Weather, expected: [bool; 2]) -> bool {
     let heard = |office: &Office| [office.heard(0, 1), office.heard(1, 0)];
     let before = heard(office);
     office.run(2 * SECOND);
     let after = heard(office);
-    [0, 1].map(|phone| match after[phone] - before[phone] {
+    if !both_talk(office, 0, 1) {
+        assert_eq!(weather, Weather::Storm, "the call has ended");
+        return false;
+    }
+    let hears = [0, 1].map(|phone| match after[phone] - before[phone] {
         0 => false,
         25.. => true,
         few => panic!("phone {phone} has heard {few} packets"),
-    })
+    });
+    assert_eq!(hears, expected);
+    true
 }
 
 /// `false` if a storm was in the way. In any other weather the phones get what they want.
@@ -90,7 +97,9 @@ fn go_well(office: &mut Office, weather: Weather, steps: &[Step]) -> bool {
             return false;
         }
         assert_eq!(ways(office), *to_do, "{change:?} of phone {who}");
-        assert_eq!(hears(office), *to_hear, "{change:?} of phone {who}");
+        if !hears(office, weather, *to_hear) {
+            return false;
+        }
     }
     true
 }
@@ -154,11 +163,13 @@ fn a_late_offer_in_the_first_invite() {
         let Some(mut office) = talking(setup, is_late) else {
             return false;
         };
-        settle(&mut office, 0, 0, weather);
-        let mut is_good = both_talk(&office, 0, 1);
-        assert!(is_good || weather == Weather::Storm);
+        // Its answer is in the ACK. Before that has arrived, nobody knows where its sound goes.
+        let patience = office.patience();
+        let mut is_good = office.wait("sound for both", patience, |o| {
+            o.heard(0, 1) > 0 && o.heard(1, 0) > 0
+        });
+        is_good = is_good && hears(&mut office, weather, [true, true]);
         if is_good {
-            assert_eq!(hears(&mut office), [true, true]);
             let steps = [
                 (0, Change::Hold, [SENDS, BOTH], [false, true]),
                 (1, Change::Ask, [SENDS, BOTH], [false, true]),
@@ -187,11 +198,11 @@ fn both_want_something_at_once() {
             settle(&mut office, who, 1, weather);
         }
         let codes = [0, 1].map(|who| replies(&office, who));
-        let is_good = both_talk(&office, 0, 1) && codes == [[200], [200]];
+        let mut is_good = both_talk(&office, 0, 1) && codes == [[200], [200]];
         assert!(is_good || weather == Weather::Storm, "{codes:?}");
         if is_good {
             assert_eq!(ways(&office), [SENDS, BOTH]);
-            assert_eq!(hears(&mut office), [false, true]);
+            is_good = hears(&mut office, weather, [false, true]);
         }
         close(office);
         is_good
@@ -241,11 +252,11 @@ fn a_change_that_does_not_fit_is_refused() {
         wants(&mut office, who, Change::GoOn);
         settle(&mut office, who, 1, weather);
         let codes = replies(&office, who);
-        let is_good = both_talk(&office, 0, 1) && codes == [488];
+        let mut is_good = both_talk(&office, 0, 1) && codes == [488];
         assert!(is_good || weather == Weather::Storm, "{codes:?}");
         if is_good {
             assert_eq!(codecs(&office), [ALAW, ALAW]);
-            assert_eq!(hears(&mut office), [true, true]);
+            is_good = hears(&mut office, weather, [true, true]);
         }
         close(office);
         is_good
@@ -271,11 +282,11 @@ fn another_codec_needs_both_phones() {
             wants(&mut office, who, Change::GoOn);
             settle(&mut office, who, 1, weather);
             let codes = replies(&office, who);
-            let is_good = both_talk(&office, 0, 1) && codes == [code];
+            let mut is_good = both_talk(&office, 0, 1) && codes == [code];
             assert!(is_good || weather == Weather::Storm, "{codes:?}");
             if is_good {
                 assert_eq!(codecs(&office), [codec, codec]);
-                assert_eq!(hears(&mut office), [true, true]);
+                is_good = hears(&mut office, weather, [true, true]);
             }
             close(office);
             is_good
