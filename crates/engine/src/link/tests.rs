@@ -315,13 +315,27 @@ fn a_site_with_a_mistake_is_refused_by_this_thread_alone() {
     server.say_json(&json);
     rejected(7, "site", "a value is not what it has to be", server.hear());
 
-    // As large as it can be, and wrong from the first row to the last.
+    // As large as it can be. Nobody looks at each row of that.
     let mut large = site();
     let extension = large.extensions[0].clone();
-    large.extensions = vec![extension; 6_000];
+    large.extensions = vec![extension.clone(); 6_000];
     let order = apply(large);
     assert!(link::write(&order).unwrap().len() > types::limits::APPLY_BYTES / 2);
     server.say(&order);
+    let Some(Event::Rejected { why, .. }) = server.hear() else {
+        panic!("not refused");
+    };
+    let rules: Vec<_> = why.iter().map(|broken| &*broken.rule).collect();
+    let too_many = [
+        "There can be at most 500 extensions.",
+        "There can be at most 1000 devices.",
+    ];
+    assert_eq!(rules, too_many);
+
+    // Wrong from the first row to the last.
+    let mut wrong = site();
+    wrong.extensions = vec![extension; types::limits::EXTENSIONS];
+    server.say(&apply(wrong));
     let Some(Event::Rejected { why, .. }) = server.hear() else {
         panic!("not refused");
     };
