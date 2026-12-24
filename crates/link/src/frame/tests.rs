@@ -142,6 +142,7 @@ fn entries() -> Vec<Entry> {
         tried,
         connected: false,
         more: u32::MAX,
+        more_tried: u32::MAX,
     };
     let mut entries = vec![
         Entry::Started,
@@ -365,7 +366,8 @@ fn how_messages_look() {
                 shown: ours(),
             }),
             connected: true,
-            more: 0,
+            more: 7,
+            more_tried: 2,
         },
     };
     assert_eq!(
@@ -374,7 +376,8 @@ fn how_messages_look() {
             r#"{"Journal":{"store":"Emergency","seq":3,"at":"2026-12-23T04:26:40Z","entry":"#,
             r#"{"Emergency":{"record":"00112233445566778899aabbccddeeff","#,
             r#""by":{"Device":"d3f9c2a81b7e4d605"},"address":"192.168.1.20","dialled":"000","#,
-            r#""office":1,"tried":{"trunk":1,"shown":"+61733334444"},"connected":true,"more":0}}}}"#
+            r#""office":1,"tried":{"trunk":1,"shown":"+61733334444"},"connected":true,"#,
+            r#""more":7,"more_tried":2}}}}"#
         )
     );
     let ticket = Order::Ticket {
@@ -707,9 +710,10 @@ fn an_attempt_without_more_is_one_alone() {
         tried: None,
         connected,
         more: 0,
+        more_tried: 0,
     };
     let json = serde_json::to_string(&entry(false)).unwrap();
-    let older = json.replace(r#","more":0"#, "");
+    let older = json.replace(r#","more":0,"more_tried":0"#, "");
     assert_ne!(older, json);
     assert_eq!(serde_json::from_str::<Entry>(&older).unwrap(), entry(false));
 }
