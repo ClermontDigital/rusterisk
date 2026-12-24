@@ -47,6 +47,7 @@ def place_calls():
         group(("2g", calls.turned_down, site))
         group(("2h", calls.one_of_three, site))
         group(("2i", calls.nothing_left, site))
+        group(("2j", calls.first_words, site))
 
 
 def ran_without_fault(log):
