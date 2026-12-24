@@ -84,7 +84,7 @@ function TryLastChange({ onClose }: { onClose: () => void }) {
       setTold(true);
       throw new ApiError("not_taken", "The call engine does not use it yet.");
     }
-    site.say("The call engine uses the last change now.");
+    site.say("The call engine uses the last change now.", true);
     closeAndFocusTitle(onClose);
   });
   return (

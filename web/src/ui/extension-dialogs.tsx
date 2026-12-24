@@ -160,7 +160,7 @@ export function RenameExtension({
     const { applied } = await api.renameExtension(extension.number, name.trim());
     site.refreshStatus();
     const done = `Extension ${extension.number} is now called ${apart(name.trim())}.`;
-    site.say(applied ? done : `${done} ${WHILE_UNUSED}`);
+    site.say(applied ? done : `${done} ${WHILE_UNUSED}`, applied);
     onChanged();
     onClose();
   });
@@ -210,7 +210,7 @@ export function DeleteExtension({
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);
-    if (applied || devices.length === 0) site.say(`Extension ${number} was deleted.`);
+    if (applied || devices.length === 0) site.say(`Extension ${number} was deleted.`, applied);
     else site.watchRemoval(`the ${devices.length === 1 ? "phone" : "phones"} of ${number}`);
   });
   return (

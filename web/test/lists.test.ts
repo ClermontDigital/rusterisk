@@ -473,6 +473,25 @@ test("what was done is news only once, and goes when something is wrong", async 
   assert.ok(page.says(DONE), "what is over takes nothing away");
 });
 
+test("what points to the notices stays when they say why a change waits", async () => {
+  const reason = "The call engine is being told now.";
+  const pending = { since: "2026-01-31T09:30:00Z", reason, state: "not_applied" as const };
+  let status: Status = FINE;
+  const answers = server({
+    "GET status": () => status,
+    "PATCH extensions/101": () => {
+      status = { ...FINE, pending_changes: true, pending };
+      return { applied: false };
+    },
+  });
+  const page = open("/extensions/101", answers);
+  await page.click("Rename");
+  page.type("Name", "Front desk");
+  await page.click("Rename");
+  await page.sees("Changes are waiting");
+  assert.ok(page.says("Extension 101 is now called Front desk. If the call engine does not use"));
+});
+
 test("every right password with a wrong code is an entry of its own", async () => {
   const attempt = (id: number) => ({
     id,

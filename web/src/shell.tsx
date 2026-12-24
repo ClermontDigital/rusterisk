@@ -27,6 +27,12 @@ interface Props {
   onLeave: (why: Farewell) => void;
 }
 
+interface Message {
+  text: string;
+  page: string;
+  isInUse: boolean;
+}
+
 const PAGES = [
   { path: "/", label: "Extensions", pages: ["extensions", "extension"] },
   { path: "/activity", label: "Activity", pages: ["activity"] },
@@ -35,12 +41,12 @@ const PAGES = [
 
 export function Shell({ route, session, onAsk, onLeave }: Props) {
   const { status, answers, removals, paired, refresh, watchRemoval } = useStatus();
-  const [message, setMessage] = useState<{ text: string; page: string } | null>(null);
+  const [message, setMessage] = useState<Message | null>(null);
   const page = route.page === "extension" ? route.number : route.page;
   const account = session.account.name;
 
-  const say = useCallback((text: string) => {
-    setMessage({ text, page: location.pathname });
+  const say = useCallback((text: string, isInUse = false) => {
+    setMessage({ text, page: location.pathname, isInUse });
   }, []);
   const path = usePath();
   useEffect(() => {
@@ -53,8 +59,10 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
   useEffect(() => {
     const before = shownBefore.current.split(" ");
     shownBefore.current = shown;
-    // What is wrong now can be the opposite of what was done.
-    if (shown !== "" && shown.split(" ").some((id) => !before.includes(id))) setMessage(null);
+    if (shown === "" || shown.split(" ").every((id) => before.includes(id))) return;
+    // What is wrong now can be the opposite of that. Any other message points to the notices, or
+    // has nothing to do with them.
+    setMessage((message) => (message?.isInUse ? null : message));
   }, [shown]);
   const main = useRef<HTMLElement>(null);
   const skip = (event: MouseEvent) => {
