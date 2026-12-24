@@ -493,7 +493,7 @@ test("a change that was set aside says what works, and what happens next", () =>
   assert.deepEqual(others, [], "the reason for waiting would say it again");
   assert.equal(previous?.title, "The last change does not work");
   assert.match(previous?.text ?? "", /^Since .*9:30.* phones and calls work as before it/);
-  assert.match(previous?.text ?? "", /one that was removed last may work again/);
+  assert.match(previous?.text ?? "", /a phone that was added last does not work\./);
   assert.match(previous?.text ?? "", /until someone changes something here, or tries again/);
   assert.equal(previous?.canTryAgain, true);
 
@@ -505,12 +505,21 @@ test("a change that was set aside says what works, and what happens next", () =>
 
   const in_use = "emergency_only";
   const down: Status = { ...ASIDE, set_aside: { since: SINCE, in_use, again_at: null } };
-  const [nothing] = notices(down, true, [], NONE, "UTC");
-  assert.equal(nothing?.title, "No phone works");
-  assert.match(nothing?.text ?? "", /In an emergency, call from a mobile phone\./);
-  assert.match(nothing?.text ?? "", /The engine tries again by itself/);
-  assert.doesNotMatch(nothing?.text ?? "", /calls work/);
-  assert.equal(nothing?.canTryAgain, true);
+  const [rest] = notices(down, true, [], NONE, "UTC");
+  assert.equal(rest?.title, "The last change does not work");
+  // Desk phones may work or not, and nobody may count on either.
+  const both =
+    " the call engine uses what is left of an older one. Apps and browsers cannot sign in. Desk " +
+    "phones may work, but one that was added or changed last does not. In an emergency, use a " +
+    "mobile phone. ";
+  assert.ok(rest?.text.includes(both), rest?.text);
+  assert.match(rest?.text ?? "", /It can stay like this until someone changes something here/);
+  assert.equal(rest?.canTryAgain, true);
+  for (const notice of [previous, relapse, rest]) {
+    // The engine never lets such a phone in again.
+    assert.doesNotMatch(notice?.text ?? "", /removed/);
+    assert.doesNotMatch(JSON.stringify(notice), /[Nn]o phone|nobody can/);
+  }
 });
 
 test("changes that only the disk does not have are not said to be waiting", () => {
