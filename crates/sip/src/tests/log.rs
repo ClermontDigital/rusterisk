@@ -164,6 +164,25 @@ fn it_says_that_a_phone_is_in_another_network() {
     one_line(&lines, &["packets=4 ", "addresses=3 "]);
 }
 
+/// After a power cut that may be all of them.
+#[test]
+fn phones_that_do_not_come_back_have_one_line_in_ten_seconds() {
+    let lines = Lines::default();
+    with_log(&lines, || {
+        let mut world = World::new();
+        world.phones_say_yes = false;
+        for (id, password, at) in [(ANNA, "anna's", ANNA_AT), (BEN, "ben's", BEN_AT)] {
+            Phone::new(id, password, at).register(&mut world);
+        }
+        world.wait(332.0);
+        assert_eq!(world.events.len(), 2);
+    });
+    let lines = lines.lock().unwrap();
+    let is_about = |line: &&String| line.contains("did not sign in again in time");
+    let about: Vec<String> = lines.iter().filter(is_about).cloned().collect();
+    one_line(&about, &["unsaid=0 ", ANNA, "address=192.168.1.11:5060"]);
+}
+
 #[test]
 fn a_phone_that_works_is_not_mentioned() {
     let lines = Lines::default();
