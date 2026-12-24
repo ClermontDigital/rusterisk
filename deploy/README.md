@@ -13,6 +13,10 @@ is always a name with its digest, without a port in the name. Each waits until D
 container healthy, and then asks Docker itself whether it is. So the images of the server, `engine`,
 `phones` and `web` need a health check.
 
+Only one of the three works at a time. Each takes a lock on the folder `/etc/rusterisk` (`flock`),
+and one that finds it taken says so and ends. A script that waits for a yes holds up no other one:
+it gives the lock back for that time, and looks again after the yes at what it has read before.
+
 After `./back-server`, links in mails that were sent during the trial never work, and voicemail
 messages of the last 3 days that nobody has heard are mailed again.
 
@@ -26,8 +30,8 @@ that it is on trial, and the commands `calls`, `check-database` and `restored`.
     deploy/try.sh           every way through the three scripts
     deploy/try.sh breaks    takes each rule out once, in a copy, and expects the checks to notice
 
-`try.sh` needs bash and nothing else. It puts stand-ins for `docker`, `sync`, `ln`, `cp` and `sleep`
-in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is
+`try.sh` needs bash and nothing else. It puts stand-ins for `docker`, `flock`, `sync`, `ln`, `cp` and
+`sleep` in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is
 written. It stops each script after every line as a power cut would, lets each command fail, stops
 it by hand at every `sync`, and then goes the way that the script names. A line that begins with
 `WRONG` means that this way did not lead to a good end.
@@ -58,7 +62,8 @@ Each script is ended with KILL after every line, between that line and the next.
 `docker` commands fails once, and Ctrl-C comes while it waits for Docker. Once for each script, the
 wait of `compose up` ends with 0 at once, for a container that Docker does not call healthy
 (`deploy/real/silent/docker`). Then the run goes the way
-that the script or the guide names, at once where a person would type at once. The part `docker`
+that the script or the guide names, at once where a person would type at once. A second script is
+typed while the first one waits for Docker, and while it waits for a yes. The part `docker`
 looks at what Docker itself does at the places where the scripts count on it, and prints one line
 for each.
 
