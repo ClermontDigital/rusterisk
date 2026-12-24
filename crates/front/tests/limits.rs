@@ -37,7 +37,7 @@ const ASKED: &[u8] = b"ASKED as a client would";
 /// What the engine or the server says to that.
 const ANSWERED: &[u8] = b"ANSWERED as the other side would";
 
-/// Where a limit is one and a half times what was measured, that is the largest of four runs
+/// Where a limit is one and a half times what was measured, that is the largest of seven runs
 /// on the machines on which GitHub runs these tests, in December 2026.
 ///
 /// The program, and an image with nothing in it but the program. Measured were 4,764,672 and
@@ -56,14 +56,14 @@ const WEB_MEMORY: [usize; 3] = [612, 2_760, 10_908];
 ///
 /// It has four parts: the front's own memory, what the kernel holds for the clients, what is on
 /// the way behind the front, and what is on the way back. Measured were 22,308 and 16,212 and
-/// twice 8,550 for desk phones, which is 55,620, and 14,392 and 18,788 and 4,864 and 17,024
-/// for pages, which is 55,068. The limit is a fifth more, in whole megabytes.
+/// twice 8,550 for desk phones, which is 55,620, and 14,864 and 19,144 and 4,864 and 17,024
+/// for pages, which is 55,896. The limit is a fifth more, in whole megabytes.
 ///
 /// The front asks the kernel for half of what it is to hold, because Linux keeps about twice
 /// what it is asked for, and then somewhat more for its own bookkeeping. Of its own, a full
 /// connection takes about 48 KB and not 32: `rustls` keeps the bytes that it has read beside
 /// the piece that it has made of them.
-const NOBODY_READS: (usize, usize) = (66 * 1024, 65 * 1024);
+const NOBODY_READS: (usize, usize) = (66 * 1024, 66 * 1024);
 /// What 100,000 connections may leave behind, in kilobytes. One and a half times 116.
 const LEFT_BEHIND: usize = 174;
 /// From the start of the program until its first client is passed on. One and a half times
@@ -84,9 +84,10 @@ const ADDED: (Duration, Duration) = (Duration::from_micros(45), Duration::from_m
 const HANDSHAKE: Duration = Duration::from_micros(2_200);
 
 /// From the end of a handshake until the first words of the client are behind the front, for
-/// half of them. No number was planned for this either. Without the front's care a client
-/// that sends one piece at a time waits 40 ms here.
-const FIRST_WORDS: Duration = Duration::from_millis(20);
+/// half of them. No number was planned for this either, so this is one and a half times what
+/// was measured, 0.18 ms. Without the front's care a client that sends one piece at a time
+/// waits 40 ms here.
+const FIRST_WORDS: Duration = Duration::from_micros(267);
 
 /// The program as it is in the image.
 fn program() -> &'static Path {
