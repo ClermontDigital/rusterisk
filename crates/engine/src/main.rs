@@ -79,7 +79,9 @@ fn main() -> ExitCode {
     }
     let ended = run(&log);
     if let Err(error) = &ended {
-        log.say(format_args!("rusterisk-engine: {error}"));
+        // If a site breaks several rules, each of them has its own line.
+        let text = format!("rusterisk-engine: {error}");
+        text.lines().for_each(|line| log.say(line));
     }
     log.finish(LAST_LINES);
     match ended {

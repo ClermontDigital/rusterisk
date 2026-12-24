@@ -302,5 +302,6 @@ fn it_says_what_is_wrong_when_it_cannot_start() {
 
     let broken = Site::new(&SITE.replace("\"102\"", "\"101\""));
     let said = cannot_start(&mut broken.command());
-    assert!(said.contains("extension 101: Each extension"), "{said}");
+    let is_line = |line: &str| line.starts_with("  extension 101: Each extension");
+    assert!(said.lines().any(is_line), "{said}");
 }
