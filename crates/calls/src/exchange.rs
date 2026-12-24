@@ -8,7 +8,7 @@ use std::{
 use link::{Entry, Event, Site, Store};
 use types::{
     Cause, DeviceId, Lane, LegId, Now, OfferId, Random, Rejection, SignalEvent, SignalOrder,
-    SoundEvent, SoundOrder, Timestamp, limits,
+    SipDigest, SoundEvent, SoundOrder, Timestamp, limits,
 };
 
 use crate::{
@@ -403,12 +403,16 @@ impl Exchange {
         }
     }
 
-    /// A phone that was removed is out of its calls at once, except out of an emergency call.
+    /// A phone that was removed is out of its calls at once, except out of an emergency call. So is
+    /// one with a new password, because someone else may have the old one, or the phone.
     fn change_site(&mut self, now: Duration, site: Arc<Site>, out: &mut Vec<Output>) {
-        self.site = Arc::clone(&site);
-        let devices = site.extensions.iter().flat_map(|e| &e.devices);
-        let devices: BTreeSet<_> = devices.map(|device| &device.id).collect();
-        self.places.retain(|device, _| devices.contains(device));
+        let old = std::mem::replace(&mut self.site, Arc::clone(&site));
+        let before = digests(&old);
+        let mut devices = digests(&site);
+        // Signalling says who has to sign in again, and may know of some who have done that.
+        self.places.retain(|device, _| devices.contains_key(device));
+        devices.retain(|device, digest| before.get(device).is_none_or(|old| *old == *digest));
+        let devices: BTreeSet<_> = devices.into_keys().collect();
         let calls = self.calls.iter();
         let calls = calls.filter(|(_, call)| call.lane() == Lane::Ordinary);
         let calls: Vec<_> = calls.map(|(n, _)| *n).collect();
@@ -571,6 +575,11 @@ impl Exchange {
         }
         out.push(Output::Journal(Store::Calls, record.ended(now, why)));
     }
+}
+
+fn digests(site: &Site) -> BTreeMap<&DeviceId, &SipDigest> {
+    let devices = site.extensions.iter().flat_map(|e| &e.devices);
+    devices.map(|device| (&device.id, &device.digest)).collect()
 }
 
 #[cfg(test)]
