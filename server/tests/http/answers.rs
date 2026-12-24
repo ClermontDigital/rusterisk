@@ -291,6 +291,7 @@ fn short_of_memory(revision: u64) -> Event {
         version: "0.1.0".into(),
         revision,
         saved: true,
+        takes_apps: false,
         legs: 2,
         emergency_legs: 0,
         memory_kb: 300_000,
