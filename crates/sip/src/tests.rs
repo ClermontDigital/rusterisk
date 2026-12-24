@@ -624,3 +624,11 @@ impl tracing::Subscriber for Log {
 
     fn exit(&self, _: &tracing::span::Id) {}
 }
+
+/// Runs this with a log that counts its lines.
+fn with_log<T>(lines: &Arc<AtomicUsize>, run: impl FnOnce() -> T) -> T {
+    // While there is only one log, `tracing` asks the thread that comes to a line first whether
+    // anybody reads it. In a test without a log that is a no, and it counts for good and for all.
+    let _ = tracing::subscriber::set_global_default(Log(Arc::default()));
+    tracing::subscriber::with_default(Log(Arc::clone(lines)), run)
+}
