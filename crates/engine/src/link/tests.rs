@@ -4,9 +4,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use link::{EmergencyRoute, Entry, Office, Store};
+use link::{EmergencyRoute, Entry, LineStatus, Office, Renumbered, Store};
 use tempfile::TempDir;
-use types::{DeviceId, Lane, TrunkId};
+use types::{DeviceId, Lane, TrunkId, limits};
 
 use super::*;
 use crate::{
@@ -744,6 +744,195 @@ fn the_status_says_so_while_the_engine_knows_no_phones() {
     bench.use_site();
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
     assert!(bench.status(&mut server).warnings.is_empty());
+}
+
+/// The only desk phone has gone to the workshop, which has the number that Zoë had in the site that
+/// is still on the disk.
+#[test]
+fn the_status_says_which_numbers_have_moved() {
+    let mut newest = site();
+    newest.revision = 8;
+    let mut workshop = newest.extensions[0].clone();
+    workshop.id = types::ExtensionId::generate(&mut types::Repeatable::new(6));
+    workshop.number = newest.extensions[1].number.clone();
+    newest.extensions[0].devices.clear();
+    newest.extensions[1].number = ExtensionNumber::parse("104").unwrap();
+    newest.extensions.push(workshop);
+
+    let files = MadeUp::default();
+    let mut kept = Kept::open_somewhere(files.clone());
+    kept.uses(Duration::ZERO, sent(Arc::new(site())));
+    kept.due(Duration::from_secs(60));
+    kept.uses(Duration::from_secs(60), sent(Arc::new(newest)));
+    kept.end(Duration::from_secs(61));
+    files.damage("sites/1/current.json", |bytes| bytes.push(b' '));
+    let mut kept = Kept::open_somewhere(files.clone());
+    let site_of_disk = kept.choose();
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let clock = Clock::start();
+    let user = own_user();
+    let bench = bench_on(folder, path, user, site_of_disk, (files, kept), clock);
+    let warnings = bench.status(&mut bench.server()).warnings;
+    assert_eq!(*warnings, [format!("{RENUMBERED} 102").into()]);
+}
+
+#[test]
+fn the_status_says_which_desk_phones_are_in_no_office() {
+    let mut site = site();
+    let second = Office {
+        id: OfficeId(2),
+        networks: vec!["192.168.2.0/24".parse().unwrap()],
+        ..site.offices[0].clone()
+    };
+    site.offices.push(second);
+    site.extensions[0].devices[0].office = None;
+    let device = site.extensions[0].devices[0].id.clone();
+    let disk = disk::Report::default();
+    let warnings = |site: &Site, address: &str| {
+        let phones = [PhoneStatus {
+            address: address.parse().unwrap(),
+            ..signed_in(device.clone())
+        }];
+        let facts = Facts {
+            site: Some(site),
+            phones: &phones,
+            ..nothing(&disk)
+        };
+        facts.warnings()
+    };
+    assert_eq!(*warnings(&site, "192.168.2.7"), []);
+    let expected = [format!("{WITHOUT_OFFICE} 101").into()];
+    assert_eq!(*warnings(&site, "192.168.3.7"), expected);
+    site.offices.truncate(1);
+    assert_eq!(*warnings(&site, "192.168.3.7"), []);
+}
+
+/// There is nothing to warn of but that there is no site.
+fn nothing(disk: &disk::Report) -> Facts<'_> {
+    Facts {
+        site: None,
+        phones: &[],
+        level: Level::default(),
+        disk,
+        journal: journal::Report {
+            lost: 0,
+            is_server_wrong: false,
+            leaves_some: false,
+            is_in_memory: false,
+        },
+        settings: None,
+        now: Timestamp::UNIX_EPOCH,
+    }
+}
+
+/// Otherwise the connection would end at each question, just when somebody has to look at it.
+#[test]
+fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
+    let mut site = link::sample::largest();
+    let devices = site.extensions.iter_mut().flat_map(|it| &mut it.devices);
+    for device in devices {
+        device.kind = types::DeviceKind::Desk;
+    }
+    let anywhere: IpAddr = "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap();
+    let longest = "\u{10ffff}".repeat(1000);
+    let devices = site.extensions.iter().flat_map(|it| &it.devices);
+    let phones: Vec<_> = devices
+        .map(|device| PhoneStatus {
+            address: anywhere,
+            since: "2026-12-25T01:02:03.123456789Z".parse().unwrap(),
+            model: types::PhoneModel::of(&"m".repeat(limits::MODEL_CHARACTERS)),
+            replies: Some(false),
+            ..signed_in(device.id.clone())
+        })
+        .collect();
+    assert_eq!(phones.len(), limits::DEVICES);
+    let renumbered = site.extensions.iter().map(|it| Renumbered {
+        extension: it.id,
+        name: it.name.clone(),
+        before: it.number.clone(),
+        now: it.number.clone(),
+    });
+    let disk = disk::Report {
+        failed_with: Some(u64::MAX),
+        breaks: Some(longest.as_str().into()),
+        has_no_list: true,
+        renumbered: renumbered.collect(),
+        failed_at: vec![Timestamp::UNIX_EPOCH; 100],
+        reads_nothing: true,
+        is_full: true,
+        is_behind: true,
+        is_slow: true,
+        ..disk::Report::default()
+    };
+    let facts = Facts {
+        site: Some(&site),
+        phones: &phones,
+        level: Level::Short,
+        journal: journal::Report {
+            lost: u64::MAX,
+            is_server_wrong: true,
+            leaves_some: true,
+            is_in_memory: true,
+        },
+        settings: Some(&longest),
+        ..nothing(&disk)
+    };
+    let warnings = facts.warnings();
+    // Everything but that there is no site. The server takes 20.
+    assert_eq!(warnings.len(), 16);
+    let too_long = |it: &Box<str>| it.chars().count() > WARNING_CHARACTERS;
+    assert!(!warnings.iter().any(too_long));
+    for whole in [
+        Level::Short.warning().unwrap(),
+        DISK_IS_FULL,
+        DISK_IS_BEHIND,
+        DISK_IS_SLOW,
+        READS_NOTHING,
+        NO_LIST,
+        SERVER_IS_WRONG,
+        ONLY_IN_MEMORY,
+        LEAVES_SOME,
+    ] {
+        assert!(warnings.contains(&whole.into()), "{whole}");
+    }
+    let ten = "900000, 900001, 900002, 900003, 900004, 900005, 900006, 900007, 900008, 900009";
+    for start in [RENUMBERED, WITHOUT_OFFICE] {
+        let whole = format!("{start} {ten} and 490 more").into();
+        assert!(warnings.contains(&whole), "{warnings:?}");
+    }
+
+    let line = |n| LineStatus {
+        trunk: TrunkId(u32::MAX - n),
+        state: types::TrunkState::NoReply,
+        since: Timestamp::UNIX_EPOCH,
+        calls: u16::MAX,
+        minutes: u32::MAX,
+        seen_at: Some(anywhere),
+        unlisted: vec![anywhere; limits::STRANGE_THINGS_TOLD],
+        unknown: vec![
+            types::Dialled::parse(&"7".repeat(limits::DIALLED_CHARACTERS)).unwrap();
+            limits::STRANGE_THINGS_TOLD
+        ],
+    };
+    let lines = 0..u32::try_from(limits::TRUNKS).unwrap();
+    let status = Event::Status(Box::new(EngineStatus {
+        version: env!("CARGO_PKG_VERSION").into(),
+        revision: u64::MAX,
+        saved: false,
+        legs: u16::MAX,
+        emergency_legs: u16::MAX,
+        memory_kb: u32::MAX,
+        processor_ms: u64::MAX,
+        phones,
+        lines: lines.map(line).collect(),
+        offices: offices(&site),
+        minutes: u32::MAX,
+        overseas_minutes: u32::MAX,
+        dropped: vec![(anywhere, u32::MAX); limits::DROPPED_SENDERS_TOLD],
+        warnings,
+    }));
+    println!("{} bytes", link::write(&status).unwrap().len());
 }
 
 fn ended(n: u32) -> Entry {

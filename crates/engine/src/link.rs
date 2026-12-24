@@ -4,7 +4,7 @@
 //! only when nothing is wrong with it.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     convert::Infallible,
     fs::{self, Permissions},
     io, mem,
@@ -32,14 +32,14 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    JournalId, LegId, OfficeId, Timestamp,
+    DeviceId, ExtensionNumber, JournalId, LegId, OfficeId, Timestamp,
     limits::{ALIVE_EVERY, SILENT_AFTER},
 };
 
 use crate::{
-    complaints::Complaints,
+    complaints::{Complaints, first_names},
     disk::{self, Disk},
-    journal::{Each, Journal},
+    journal::{self, Each, Journal},
     kept::{Chosen, has_phones},
     memory::{self, Level, Memory},
     queue::{Message, Sender},
@@ -54,6 +54,9 @@ const LISTEN_EVERY: Duration = Duration::from_secs(1);
 /// How long the next connection waits for the last one to end.
 const LAST_ENDS: Duration = Duration::from_millis(200);
 const READ_BYTES: usize = 16 * 1024;
+/// So many characters of a warning are told. The server shows no more, and a message has to have
+/// room for all of them.
+const WARNING_CHARACTERS: usize = 200;
 /// The exchange and the network each say when they use a new site.
 const USERS_OF_A_SITE: usize = 2;
 
@@ -586,7 +589,17 @@ impl Desk {
         let disk = self.disk.report();
         let is_on_disk = |site| disk.saved.as_ref().is_some_and(|it| Arc::ptr_eq(it, site));
         let saved = site.as_ref().is_some_and(is_on_disk);
-        let warnings = self.warnings(site.is_some(), &disk);
+        let now = self.clock.now().wall;
+        let facts = Facts {
+            site: site.as_deref(),
+            phones: &seen.phones,
+            level: self.memory.level(),
+            disk: &disk,
+            journal: self.journal.report(now),
+            settings: self.settings.as_deref(),
+            now,
+        };
+        let warnings = facts.warnings();
         Some(Event::Status(Box::new(EngineStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             revision: site.map_or(0, |site| site.revision),
@@ -605,14 +618,26 @@ impl Desk {
             warnings,
         })))
     }
+}
 
+/// What there can be to warn of.
+struct Facts<'a> {
+    site: Option<&'a Site>,
+    phones: &'a [PhoneStatus],
+    level: Level,
+    disk: &'a disk::Report,
+    journal: journal::Report,
+    settings: Option<&'a str>,
+    now: Timestamp,
+}
+
+impl Facts<'_> {
     /// Everything that somebody should look at.
-    fn warnings(&self, has_site: bool, disk: &disk::Report) -> Vec<Box<str>> {
-        let now = self.clock.now().wall;
-        let journal = self.journal.report(now);
+    fn warnings(&self) -> Vec<Box<str>> {
+        let Self { disk, journal, .. } = self;
         let texts = [
-            (!has_site).then_some(NO_SITE),
-            self.memory.level().warning(),
+            self.site.is_none().then_some(NO_SITE),
+            self.level.warning(),
             disk.is_full.then_some(DISK_IS_FULL),
             disk.is_behind.then_some(DISK_IS_BEHIND),
             disk.is_slow.then_some(DISK_IS_SLOW),
@@ -621,20 +646,40 @@ impl Desk {
             journal.is_server_wrong.then_some(SERVER_IS_WRONG),
             journal.is_in_memory.then_some(ONLY_IN_MEMORY),
             journal.leaves_some.then_some(LEAVES_SOME),
+            self.settings,
         ];
-        let is_recent = |at: &&Timestamp| world::is_within_a_day(**at, now);
+        let is_recent = |at: &&Timestamp| world::is_within_a_day(**at, self.now);
         let failures = disk.failed_at.iter().filter(is_recent).count();
         let breaks = disk.breaks.as_ref();
+        let renumbered = disk.renumbered.iter().map(|it| &it.before);
+        let renumbered = first_names(renumbered);
+        let without_office = self.site.map(|site| without_office(site, self.phones));
+        let without_office = first_names(without_office.unwrap_or_default());
         let more = [
             (failures > 0).then(|| format!("{HAS_FAILED} {failures}")),
             disk.failed_with.map(|it| format!("{SET_ASIDE} {it}")),
             breaks.map(|it| format!("{BREAKS_A_RULE} {it}")),
             (journal.lost > 0).then(|| format!("{JOURNAL_WAS_FULL} {}", journal.lost)),
+            (!renumbered.is_empty()).then(|| format!("{RENUMBERED} {renumbered}")),
+            (!without_office.is_empty()).then(|| format!("{WITHOUT_OFFICE} {without_office}")),
         ];
-        let texts = texts.into_iter().flatten().map(Into::into);
-        let more = more.into_iter().flatten().map(Into::into);
-        texts.chain(more).chain(self.settings.clone()).collect()
+        let texts = texts.into_iter().flatten().map(shortened);
+        let more = more.iter().flatten().map(|it| shortened(it));
+        texts.chain(more).collect()
     }
+}
+
+fn shortened(text: &str) -> Box<str> {
+    text.chars().take(WARNING_CHARACTERS).collect()
+}
+
+/// Extensions with a desk phone that may be in another office than we think. Their numbers say more
+/// to a person than the IDs of the phones, and there is room for ten of them.
+fn without_office<'a>(site: &'a Site, phones: &[PhoneStatus]) -> Vec<&'a ExtensionNumber> {
+    let phones: HashSet<&DeviceId> = site.without_office(phones).into_iter().collect();
+    let extensions = site.extensions.iter();
+    let their = extensions.filter(|it| it.devices.iter().any(|phone| phones.contains(&phone.id)));
+    their.map(|it| &it.number).collect()
 }
 
 /// What a call to emergency services would find. No trunk can be called yet.
@@ -683,6 +728,13 @@ const READS_NOTHING: &str = "The engine has failed again and again while it was 
 const NO_LIST: &str = "The engine cannot read its list of phones, so none can sign in until the \
      server sends its site. At most those on a local network can call emergency services, and none \
      outside the office can.";
+
+/// The way back to an older site has given them to somebody else.
+const RENUMBERED: &str = "Until the server sends its site, somebody else than before has these \
+     numbers:";
+
+const WITHOUT_OFFICE: &str = "Nobody knows in which office these have a desk phone, so a call for \
+     help may show the wrong address:";
 
 const HAS_FAILED: &str =
     "The engine has ended without being asked to. So often in the last 24 hours:";
