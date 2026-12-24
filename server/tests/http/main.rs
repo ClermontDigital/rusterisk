@@ -15,6 +15,7 @@ mod extensions;
 mod hostile;
 mod log;
 mod pairing;
+mod requests;
 mod service;
 mod sign_in_off;
 mod signing_in;
