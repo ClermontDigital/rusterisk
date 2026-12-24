@@ -228,8 +228,9 @@ test("which phones there are is asked once, and again after a change", async (t)
   await page.click("Pair a mobile phone");
   await page.click("Show the code");
   await page.sees("scan this code");
-  assert.ok(!page.says("iPhones do not ring"));
+  const NOTICE = "The server cannot wake iPhones yet";
+  assert.ok(!page.says(NOTICE));
   const platform = "ios";
   devices.push({ username: "d2", kind: "mobile", name: "Sam's", platform, created_at: TIME });
-  await page.sees("iPhones do not ring when the app is closed");
+  await page.sees(NOTICE);
 });
