@@ -7,9 +7,10 @@ use link::{
     Device, Extension, Group, NumberFormat, Office, OutsideNumber, Prompt, ShownIn, Target, Trunk,
 };
 use types::{
-    Caller, ContactId, DatabaseId, Destination, DeviceKind, Dialled, DisplayName, ExtensionNumber,
-    FullNumber, Gone, GroupId, Lane, Maker, NumberKind, OfferId, OfficeId, RecordId, Refusal,
-    Repeatable, Sdp, Secret, Shown, Side, SipDigest, SoundKind, TrunkId, Unusable,
+    Caller, ContactId, DatabaseId, Destination, DeviceKind, Dialled, DisplayName, ExtensionId,
+    ExtensionNumber, FullNumber, Gone, GroupId, Lane, Maker, NumberKind, OfferId, OfficeId,
+    RecordId, Refusal, Repeatable, Sdp, Secret, Shown, Side, SipDigest, SoundKind, TrunkId,
+    Unusable,
 };
 
 use super::*;
@@ -17,6 +18,7 @@ use super::*;
 mod faults;
 mod random;
 mod rounds;
+mod ways;
 
 const T0: OfferId = OfferId {
     by: Side::Them,
@@ -50,19 +52,42 @@ const fn ours(n: u64) -> LegId {
 /// that was made before emergency numbers were refused.
 fn site() -> Site {
     let phones = [("101", 1), ("102", 1), ("103", 3), ("104", 0), ("911", 1)];
-    let extension = |(number, count): (&str, u8)| Extension {
-        number: ExtensionNumber::parse(number).unwrap(),
-        name: DisplayName::parse(&format!("Phone {number}")).unwrap(),
-        devices: (1..=count).map(|n| desk(&device(number, n))).collect(),
-        mailbox: None,
-        shows: None,
-        minutes_a_day: None,
-    };
     Site {
         revision: 1,
         offices: vec![office(1, "192.168.0.0/16")],
-        extensions: phones.map(extension).into(),
+        extensions: phones.map(|(number, count)| extension(number, count)).into(),
         ..Site::empty(DatabaseId::generate(&mut Repeatable::new(1)))
+    }
+}
+
+/// With so many phones.
+fn extension(number: &str, count: u8) -> Extension {
+    Extension {
+        id: id_of(number),
+        number: ExtensionNumber::parse(number).unwrap(),
+        name: DisplayName::parse(&format!("Phone {number}")).unwrap(),
+        devices: (1..=count).map(|n| desk(&device(number, n))).collect(),
+        takes_messages: false,
+        shows: None,
+        minutes_a_day: None,
+        seconds: 30,
+        then: None,
+        away: false,
+    }
+}
+
+fn id_of(extension: &str) -> ExtensionId {
+    ExtensionId::parse(&format!("{extension:0>32}")).unwrap()
+}
+
+fn group(number: &str, members: &[&str], then: Option<Target>) -> Group {
+    Group {
+        id: GroupId(1),
+        number: Some(ExtensionNumber::parse(number).unwrap()),
+        name: DisplayName::parse("Sales").unwrap(),
+        members: members.iter().map(|member| id_of(member)).collect(),
+        seconds: 10,
+        then,
     }
 }
 
@@ -86,7 +111,7 @@ fn desk(id: &DeviceId) -> Device {
         digest: Some(password(id, "example")),
         connection_key: None,
         can_wake: false,
-        may_listen: true,
+        office: None,
     }
 }
 
@@ -123,6 +148,7 @@ fn record_of(leg: LegId) -> RecordId {
 
 fn party(extension: &str, n: u8) -> link::Party {
     link::Party::Extension {
+        id: id_of(extension),
         number: ExtensionNumber::parse(extension).unwrap(),
         device: device(extension, n),
     }
@@ -313,6 +339,10 @@ impl Bench {
         } = &self.exchange;
         calls.is_empty() && pairs.is_empty() && legs.is_empty() && timers.is_empty()
     }
+}
+
+fn rings(leg: LegId) -> SignalEvent {
+    SignalEvent::Rings { leg, early: None }
 }
 
 fn open(leg: LegId, address: IpAddr) -> Output {
@@ -564,7 +594,7 @@ fn numbers_that_ring_nobody() {
         ("1010", Cause::NotFound),
         ("+102", Cause::NotFound),
         ("102#", Cause::NotFound),
-        ("*97", Cause::NotFound),
+        ("*99", Cause::NotFound),
         ("0733334444", Cause::NotFound),
         // Has no phones.
         ("104", Cause::Offline),
@@ -916,17 +946,28 @@ fn emergency_numbers_come_first() {
 #[test]
 fn the_journal_says_from_which_office_someone_has_called_for_help() {
     let mut bench = Bench::new();
-    bench.handle(Input::Site(Arc::new(site_with_a_trunk())));
+    let mut site = site_with_a_trunk();
+    // Two phones say in which office they are. One of those offices is gone.
+    site.extensions[1].devices.push(Device {
+        office: Some(OfficeId(2)),
+        ..desk(&device("102", 2))
+    });
+    site.extensions[2].devices[0].office = Some(OfficeId(9));
+    bench.handle(Input::Site(Arc::new(site)));
     let phone = |extension| Caller::Device(device(extension, 1));
     for (from, address, expected) in [
         // The network decides, whoever it is.
         (phone("101"), [192, 168, 2, 9], 2),
         (phone("102"), [192, 168, 2, 9], 2),
         (Caller::Stranger, [192, 168, 3, 9], 3),
-        // From somewhere else, the number that this person shows.
+        (Caller::Device(device("102", 2)), [192, 168, 1, 9], 1),
+        // From somewhere else, what the phone says.
+        (Caller::Device(device("102", 2)), [203, 0, 113, 9], 2),
+        // Or else the number that this person shows.
         (phone("102"), [203, 0, 113, 9], 3),
         // Nobody knows.
         (phone("101"), [203, 0, 113, 9], 1),
+        (phone("103"), [203, 0, 113, 9], 1),
         (phone("999"), [203, 0, 113, 9], 1),
         (Caller::Stranger, [203, 0, 113, 9], 1),
     ] {
@@ -978,8 +1019,9 @@ fn site_with_a_trunk() -> Site {
     site.extensions[1].shows = Some(number.clone());
     site.numbers = vec![OutsideNumber {
         number: number.clone(),
+        name: None,
         trunk: TrunkId(1),
-        target: Target::Extension(ExtensionNumber::parse("102").unwrap()),
+        target: Target::Extension(id_of("102")),
         if_unreachable: None,
     }];
     site.trunks = vec![Trunk {
@@ -1003,24 +1045,16 @@ fn site_with_a_trunk() -> Site {
     site
 }
 
-/// No call goes out or to a group yet, whatever the site says about them.
+/// No call goes out yet, whatever the site says about that.
 #[test]
 fn what_cannot_be_called_yet_is_not_found() {
     let mut site = site_with_a_trunk();
     site.allowed = vec![NumberKind::Landline, NumberKind::Mobile, NumberKind::Free];
-    site.groups = vec![Group {
-        id: GroupId(1),
-        number: Some(ExtensionNumber::parse("600").unwrap()),
-        name: DisplayName::parse("Sales").unwrap(),
-        members: vec![ExtensionNumber::parse("102").unwrap()],
-        seconds: 20,
-        then: Some(Target::Say(Prompt::Closed)),
-    }];
     let mut bench = Bench::new();
     bench.handle(Input::Site(Arc::new(site)));
     let out = bench.call("102");
     assert!(out.contains(&open(A, place("101", 1).address)), "{out:?}");
-    let numbers = ["600", "0733334444", "+61491570156", "1800160401"];
+    let numbers = ["0733334444", "+61491570156", "1800160401"];
     for (n, number) in (2..).zip(numbers) {
         let caller = Caller::Device(device("101", 1));
         let out = bench.call_from(theirs(n), caller, number);
@@ -1149,16 +1183,8 @@ fn a_new_site() {
     new.extensions.retain(|e| e.number.as_str() != "102");
     new.extensions[0].name = DisplayName::parse("Front desk").unwrap();
     // The phone of an extension that the exchange does not know yet can be faster than the site.
-    let added = device("105", 1);
     bench.register("105", 1);
-    new.extensions.push(Extension {
-        number: ExtensionNumber::parse("105").unwrap(),
-        name: DisplayName::parse("New").unwrap(),
-        devices: vec![desk(&added)],
-        mailbox: None,
-        shows: None,
-        minutes_a_day: None,
-    });
+    new.extensions.push(extension("105", 1));
     assert_eq!(bench.handle(Input::Site(Arc::new(new))), []);
     assert!(!bench.exchange.places.contains_key(&device("102", 1)));
 
@@ -1458,8 +1484,10 @@ fn calls_do_not_touch_each_other() {
     let mut bench = Bench::new();
     let caller = || Caller::Device(device("101", 1));
     bench.call_from(theirs(1), caller(), "102");
+    bench.signal(rings(ours(1)));
     bench.now += Duration::from_secs(10);
     bench.call_from(theirs(2), caller(), "102");
+    bench.signal(rings(ours(2)));
     assert_eq!(bench.exchange.legs.len(), 4);
     let first = bench.wait(20);
     assert_eq!(bench.record(&first), (None, 30, 0, Cause::NoAnswer));

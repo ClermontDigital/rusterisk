@@ -24,18 +24,18 @@ const CHECK_EVERY: Duration = Duration::from_secs(10);
 /// How often the log can say that an emergency call was not connected. The journal has each one.
 const COMPLAIN_EVERY: Duration = Duration::from_secs(10);
 
-/// What is the same for every site. Tests make both shorter.
+/// What is the same for every site. Only tests change it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    /// How long an extension rings.
-    pub ring: Duration,
+    /// How long phones ring, in place of what the site says.
+    pub ring: Option<Duration>,
     pub longest_call: Duration,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            ring: Duration::from_secs(30),
+            ring: None,
             longest_call: limits::LONGEST_CALL,
         }
     }
@@ -402,6 +402,7 @@ impl Exchange {
             // It may have been removed since it has signed in.
             Caller::Device(id) => match owner(&self.site, id) {
                 Some((extension, _)) => link::Party::Extension {
+                    id: extension.id,
                     number: extension.number.clone(),
                     device: id.clone(),
                 },
