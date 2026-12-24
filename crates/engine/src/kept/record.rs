@@ -4,7 +4,7 @@
 use std::mem;
 
 use serde::{Deserialize, Serialize};
-use types::Timestamp;
+use types::{FileSum, Timestamp};
 
 use super::Place;
 use crate::world::is_within_a_day;
@@ -18,11 +18,11 @@ const REMEMBERED: usize = 100;
 const LEFT_OUT: usize = 4;
 
 /// One site and no other. After a restore, the server can give the same revision to another one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Named {
     pub revision: u64,
     /// Of its file.
-    pub sum: Box<str>,
+    pub sum: FileSum,
 }
 
 /// What this start has to do without.
@@ -38,7 +38,7 @@ pub enum LeavesOut {
     Everything,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Trying {
     /// The server has just sent it.
     New(Named),
@@ -51,7 +51,7 @@ pub enum Trying {
 #[serde(default)]
 pub struct Record {
     /// The sum of the last site that was good.
-    pub good: Option<Box<str>>,
+    pub good: Option<FileSum>,
     /// Which start of the machine this was. `None`: nobody knows.
     pub machine: Option<Box<str>>,
     pub release: Option<Box<str>>,
@@ -75,9 +75,9 @@ pub struct Record {
     /// The last site from the server that the engine has failed with.
     pub set_aside: Option<Named>,
     /// The sum of the last site that the server has sent after that one.
-    pub came_after: Option<Box<str>>,
+    pub came_after: Option<FileSum>,
     /// The sums of the sites that no start begins with.
-    pub left_out: Vec<Box<str>>,
+    pub left_out: Vec<FileSum>,
     /// When the files go that were left out. `None`: they may still be of use.
     pub asides_go_at: Option<Timestamp>,
     /// It has already tried the whole ones again.
@@ -116,7 +116,7 @@ impl Record {
         let leaves_out = match self.trying.take() {
             Some(Trying::New(site)) => {
                 if has_failed {
-                    self.leave_out(&site.sum);
+                    self.leave_out(site.sum);
                     self.set_aside = Some(site);
                     self.came_after = None;
                 }
@@ -159,13 +159,13 @@ impl Record {
         self.trying = is_last.then_some(Trying::Again(Place::Current));
     }
 
-    pub fn is_left_out(&self, sum: &str) -> bool {
-        self.left_out.iter().any(|it| **it == *sum)
+    pub fn is_left_out(&self, sum: FileSum) -> bool {
+        self.left_out.contains(&sum)
     }
 
-    fn leave_out(&mut self, sum: &str) {
+    fn leave_out(&mut self, sum: FileSum) {
         if !self.is_left_out(sum) {
-            self.left_out.push(sum.into());
+            self.left_out.push(sum);
             let too_many = self.left_out.len().saturating_sub(LEFT_OUT);
             self.left_out.drain(..too_many);
         }
@@ -173,9 +173,9 @@ impl Record {
 
     /// The engine has failed with this one again and again.
     pub fn set_aside(&mut self, site: Named) {
-        self.leave_out(&site.sum);
+        self.leave_out(site.sum);
         // The server knows only the last one that it has sent, and not what came before it.
-        if self.set_aside.is_none() || self.came_after.as_ref() == Some(&site.sum) {
+        if self.set_aside.is_none() || self.came_after == Some(site.sum) {
             self.set_aside = Some(site);
             self.came_after = None;
         }
@@ -184,27 +184,27 @@ impl Record {
     /// This one gets another try. If it is not the last one that was set aside, there is no file of
     /// that one, for example because the engine had failed before it was saved. Then only the server
     /// can bring it, and it does so once nobody names it any more.
-    pub fn tries(&mut self, sum: Option<&str>) {
-        if self.set_aside.as_ref().map(|it| &*it.sum) != sum {
+    pub fn tries(&mut self, sum: Option<FileSum>) {
+        if self.set_aside.map(|it| it.sum) != sum {
             self.set_aside = None;
             self.came_after = None;
         }
     }
 
     /// The server has sent this one. It begins anew, also if the engine has failed with it before.
-    pub fn take(&mut self, sum: &str) {
-        self.left_out.retain(|it| **it != *sum);
-        self.came_after = self.set_aside.as_ref().map(|_| sum.into());
+    pub fn take(&mut self, sum: FileSum) {
+        self.left_out.retain(|it| *it != sum);
+        self.came_after = self.set_aside.map(|_| sum);
     }
 
     /// The engine has run for a minute with this one, which has phones.
-    pub fn trust(&mut self, sum: &str) {
+    pub fn trust(&mut self, sum: FileSum) {
         self.reads_nothing = false;
         self.has_tried = false;
         self.has_tried_small = false;
-        self.left_out.retain(|it| **it != *sum);
-        let is_last = self.set_aside.as_ref().is_none_or(|it| *it.sum == *sum);
-        if is_last || self.came_after.as_deref() == Some(sum) {
+        self.left_out.retain(|it| *it != sum);
+        let is_last = self.set_aside.is_none_or(|it| it.sum == sum);
+        if is_last || self.came_after == Some(sum) {
             self.set_aside = None;
             self.came_after = None;
             self.left_out.clear();

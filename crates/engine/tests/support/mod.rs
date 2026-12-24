@@ -20,8 +20,8 @@ use std::{
 };
 
 use rustix::process::{Pid, Signal, kill_process};
-use sha2::{Digest, Sha256};
 use tempfile::TempDir;
+use types::FileSum;
 
 pub const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
 /// Far longer than anything here takes. Reached only when a test fails.
@@ -70,8 +70,7 @@ impl Site {
     pub fn has_kept(&self, path: &str, content: &[u8]) {
         let path = self.data().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let digits = Sha256::digest(content);
-        let sum: String = digits.iter().map(|byte| format!("{byte:02x}")).collect();
+        let sum = FileSum::of(content).to_string();
         fs::write(path, [sum.as_bytes(), b"\n", content].concat()).unwrap();
     }
 
