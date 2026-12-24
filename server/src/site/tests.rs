@@ -35,8 +35,8 @@ fn device(kind: DeviceKind) -> Device {
         name: None,
         platform: None,
         connection_key: match kind {
-            DeviceKind::Desk => None,
             DeviceKind::App => Some(ConnectionKey::generate().hash()),
+            DeviceKind::Desk | DeviceKind::Browser => None,
         },
         woken_by: None,
         created_at: SystemTime::UNIX_EPOCH,
@@ -118,7 +118,7 @@ fn the_engine_gets_what_it_needs_and_no_names_of_phones() {
     for (sent, (device, can_wake, may_listen)) in reception.devices.iter().zip(expected) {
         assert_eq!(sent.id, device.username);
         assert_eq!(sent.kind, device.kind);
-        assert_eq!(sent.digest, device.digest);
+        assert_eq!(sent.digest.as_ref(), Some(&device.digest));
         assert_eq!(sent.connection_key, device.connection_key);
         assert_eq!((sent.can_wake, sent.may_listen), (can_wake, may_listen));
     }

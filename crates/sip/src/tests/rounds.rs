@@ -4,6 +4,7 @@
 use types::{OfferId, Rejection, Side, limits};
 
 use super::*;
+use crate::auth::Wish;
 
 const HOLD: &str = "v=0\r\no=x 1 2 IN IP4 192.168.1.11\r\na=sendonly\r\n";
 const HELD: &str = "v=0\r\no=y 1 2 IN IP4 192.168.1.12\r\na=recvonly\r\n";
@@ -1299,6 +1300,58 @@ fn a_device_can_call_for_help_twenty_times_a_second() {
     anna.invite(&mut world, "000");
     world.got_one(ANNA_AT, "100");
     world.event();
+}
+
+/// Whoever is removed during a call for help goes on with it, and cannot do anything else.
+#[test]
+fn a_removed_device_keeps_its_call_for_help_and_its_limits() {
+    let mut world = World::new();
+    let (caller, ok) = Caller::talks_to(&mut world, "000");
+    let mut help = Talker::who_called(caller.leg, &ok);
+    let new_site = |world: &mut World, devices: &[(&str, &str)]| {
+        world.act(|sip, now, out| sip.site(now, site(devices), out));
+        world.no_event();
+        world.nothing_went_out();
+    };
+    let holds = |world: &mut World, help: &mut Talker| {
+        let id = help.offers(world, HOLD);
+        accept(world, help.leg, id, HELD);
+        assert_eq!(world.got_one(ANNA_AT, "200").body(), HELD);
+        world.send(ANNA_AT, &help.ack(""));
+        world.no_event();
+    };
+    let asks = |world: &mut World, help: &mut Talker, code: &str| {
+        help.n += 1;
+        world.send(ANNA_AT, &help.says("OPTIONS", &format!("o{}", help.n), ""));
+        world.got_one(ANNA_AT, code);
+    };
+    world.wait(1.0);
+    new_site(&mut world, &[(BEN, "ben's")]);
+    holds(&mut world, &mut help);
+    for _ in 1..limits::REQUESTS_PER_SECOND {
+        asks(&mut world, &mut help, "200");
+    }
+    for _ in 0..1000 {
+        asks(&mut world, &mut help, "500");
+    }
+    // To come back gives it no new room, and nor does leaving again.
+    new_site(&mut world, &[(ANNA, "a new one"), (BEN, "ben's")]);
+    asks(&mut world, &mut help, "500");
+    new_site(&mut world, &[(BEN, "ben's")]);
+    asks(&mut world, &mut help, "500");
+    world.wait(1.0);
+    holds(&mut world, &mut help);
+
+    world.send(ANNA_AT, &help.bye());
+    world.got_one(ANNA_AT, "200");
+    assert_eq!(world.event(), gone(help.leg, Gone::HungUp));
+    world.wait(limits::ENDED_TIME.as_secs_f64() + 1.0);
+    world.no_leg_is_left();
+    // Now nothing is known of it any more.
+    let anna = DeviceId::parse(ANNA).unwrap();
+    for wish in [Wish::Ordinary, Wish::CallForHelp, Wish::InCallForHelp] {
+        assert!(!world.sip.auth.may_ask(world.now, &anna, wish));
+    }
 }
 
 #[test]

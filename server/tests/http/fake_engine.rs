@@ -277,6 +277,7 @@ impl Shared {
                 formats: state.formats.clone(),
                 database: state.site.as_ref().map(|site| site.database),
                 revision: state.site.as_ref().map_or(0, |site| site.revision),
+                set_aside: None,
                 journal: JournalId::parse(&"5".repeat(32)).unwrap(),
             }
         };
@@ -356,7 +357,7 @@ impl Shared {
                 return Some(None);
             }
             Order::Apply { site, allow } => (*site, allow),
-            Order::Status | Order::Seen { .. } => return Some(None),
+            Order::Status | Order::Seen { .. } | Order::Ticket { .. } => return Some(None),
         };
         let revision = site.revision;
         let (fault, problems) = {

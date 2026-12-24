@@ -235,6 +235,7 @@ impl World {
         };
         let settings = Settings {
             office: ip(OFFICE),
+            public: None,
             local: LOCAL.to_vec(),
             // Odd ones and those that come twice do not count.
             ports: ports
@@ -509,7 +510,7 @@ impl World {
         };
         let open = SoundOrder::Open {
             leg,
-            kind: SoundKind::App,
+            kind: SoundKind::App { browser_at: None },
             wait: true,
         };
         let (silence, start) = (SoundOrder::Silence { leg }, SoundOrder::Start { leg });

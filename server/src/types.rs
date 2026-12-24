@@ -122,9 +122,11 @@ pub fn kind_name(kind: DeviceKind) -> &'static str {
     match kind {
         DeviceKind::Desk => "desk",
         DeviceKind::App => "mobile",
+        DeviceKind::Browser => "browser",
     }
 }
 
+/// Nobody can call in a browser yet, so none is stored.
 pub fn kind_named(name: &str) -> Option<DeviceKind> {
     [DeviceKind::Desk, DeviceKind::App]
         .into_iter()

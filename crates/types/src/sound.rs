@@ -7,9 +7,22 @@ use crate::{Lane, LegId, Net, OfferId, Sdp};
 /// Whose sound it is decides where it may go and where it may come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SoundKind {
-    Desk { signed_in_from: IpAddr },
-    App,
-    Trunk { networks: Vec<Net>, emergency: bool },
+    Desk {
+        signed_in_from: IpAddr,
+    },
+    /// `browser_at` is where the connection of a browser is from. It is told one address of ours,
+    /// and an app all of them.
+    App {
+        browser_at: Option<IpAddr>,
+    },
+    /// `emergency` also when emergency services may be calling back. `inside`: the way to the
+    /// provider is one of our own, such as a VPN, so it is told our address there and not the public
+    /// one.
+    Trunk {
+        networks: Vec<Net>,
+        emergency: bool,
+        inside: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,4 +149,11 @@ pub enum Clip {
     NoEmergency,
     Ringing,
     Hold,
+    /// All the minutes that may be used up in a day.
+    LimitReached,
+    /// The office is closed, or the number is one that nobody may call.
+    Closed,
+    NotInUse,
+    /// The soft tone of `*99`, with which a phone finds out whether sound gets through.
+    Check,
 }

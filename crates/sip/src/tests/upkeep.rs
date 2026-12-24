@@ -689,6 +689,7 @@ fn a_fault_before_there_is_a_leg() {
     // The exchange knows a leg that it calls, so it has to hear of it.
     let order = SignalOrder::Call {
         leg: leg(1),
+        record: record(),
         to: bens_phone(contact),
         shown: Shown {
             number: None,

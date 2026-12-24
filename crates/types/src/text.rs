@@ -80,6 +80,8 @@ macro_rules! secret_type {
     };
 }
 
+pub(crate) use {read_with_parse, text_type};
+
 text_type! {
     /// The number people dial to reach someone in the office.
     ExtensionNumber
@@ -290,12 +292,56 @@ impl Serialize for KeyHash {
 
 read_with_parse!(KeyHash);
 
+text_type! {
+    /// Where a page is from, as a browser writes it in `Origin`: `https://`, a name, and a port if it
+    /// is not 443.
+    Origin
+}
+
+impl Origin {
+    pub fn parse(value: &str) -> Result<Self, Invalid> {
+        let is_label = |label: &str| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        };
+        // A browser leaves out 443, so an origin with it would never be the same as one of a page.
+        let is_port = |port: &str| {
+            !port.starts_with('0')
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|port| port != 443)
+        };
+        let is_origin = value.strip_prefix("https://").is_some_and(|rest| {
+            let (name, port) = match rest.split_once(':') {
+                Some((name, port)) => (name, Some(port)),
+                None => (rest, None),
+            };
+            name.len() <= 253 && name.split('.').all(is_label) && port.is_none_or(is_port)
+        });
+        if is_origin {
+            Ok(Self(value.into()))
+        } else {
+            Err(Invalid {
+                code: "invalid_origin",
+                message: "An origin is https:// and a name in lower case, such as \
+                          https://office.example.com. A port comes after it, unless it is 443, and \
+                          nothing else.",
+            })
+        }
+    }
+}
+
 /// Phones on a desk speak plain SIP over UDP. The app has a connection of its own and encrypts its
-/// sound.
+/// sound. So does a page in a browser, but it has no password: each of its connections is opened
+/// with a ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DeviceKind {
     Desk,
     App,
+    Browser,
 }
 
 #[cfg(test)]
@@ -421,6 +467,60 @@ mod tests {
         assert!(error.message.contains("79 bytes"));
         let number = ExtensionNumber::parse("101").unwrap();
         assert_eq!(DisplayName::from(&number).as_str(), "101");
+    }
+
+    #[test]
+    fn origins() {
+        let name = [&*"a".repeat(63); 4].join(".");
+        let longest = format!("https://{}:65535", &name[2..]);
+        for good in [
+            "https://office.example.com",
+            "https://office.example.com:8443",
+            "https://office",
+            "https://xn--bro-hoa.example",
+            "https://192.168.1.10:1",
+            &longest,
+        ] {
+            assert_eq!(Origin::parse(good).unwrap().as_str(), good);
+        }
+        let too_long = format!("https://a{}", &longest["https://".len()..]);
+        for bad in [
+            "https://",
+            "http://office.example.com",
+            "HTTPS://office.example.com",
+            "https://Office.example.com",
+            "https://office.example.com/",
+            "https://office.example.com/phone",
+            "https://office.example.com?a",
+            "https://office.example.com#a",
+            "https://office.example.com.",
+            "https://office..example.com",
+            "https://-office.example.com",
+            "https://office-.example.com",
+            "https://office_1.example.com",
+            "https://*.example.com",
+            "https://anna@office.example.com",
+            "https://office.example.com:",
+            "https://office.example.com:0",
+            "https://office.example.com:443",
+            "https://office.example.com:08443",
+            "https://office.example.com:+8443",
+            "https://office.example.com:65536",
+            "https://office.example.com:8443:1",
+            "https://[::1]",
+            "https://büro.example",
+            "office.example.com",
+            "null",
+            "*",
+            &too_long,
+        ] {
+            let error = Origin::parse(bad).unwrap_err();
+            assert_eq!(error.code, "invalid_origin", "{bad}");
+        }
+        for bad in HOSTILE {
+            assert!(Origin::parse(bad).is_err(), "{bad:?}");
+            assert!(Origin::parse(&format!("https://{bad}")).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

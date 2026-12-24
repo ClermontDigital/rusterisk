@@ -4,12 +4,13 @@
 //! left out here, and the pages say which. Otherwise a mistake in one row would also block the
 //! removal of a stolen phone.
 
-use link::{Broken, FORMAT, Site, check};
+use ::types::OfficeId;
+use link::{Broken, FORMAT, Office, Site, check};
 
 use crate::{
     db::{Device, Extension, Stored},
     push::Reach,
-    types::{DatabaseId, DeviceKind, MailboxId, SecretHash},
+    types::{DatabaseId, DeviceKind, DisplayName, MailboxId, SecretHash},
 };
 
 /// The formats of a site that this server can write, the newest first.
@@ -104,16 +105,24 @@ pub fn broken(stored: Stored) -> Vec<Broken> {
 
 fn whole_site(database: DatabaseId, extensions: Vec<Extension>, facts: &Facts) -> Site {
     Site {
-        format: FORMAT,
-        database,
-        revision: 0,
         zone: facts.zone.clone(),
+        offices: vec![only_office()],
         extensions: extensions
             .into_iter()
             .map(|extension| for_engine(extension, facts))
             .collect(),
-        trunks: Vec::new(),
-        emergency: Vec::new(),
+        ..Site::empty(database)
+    }
+}
+
+/// All phones are in one until offices can be set up. Its area code says nothing yet, because no
+/// number outside can be dialled.
+fn only_office() -> Office {
+    Office {
+        id: OfficeId(1),
+        name: DisplayName::parse("Office").expect("this is a name"),
+        networks: Vec::new(),
+        area_code: "07".into(),
     }
 }
 
@@ -123,14 +132,14 @@ fn for_engine(extension: Extension, facts: &Facts) -> link::Extension {
     let device = |device: &Device| link::Device {
         id: device.username.clone(),
         kind: device.kind,
-        digest: device.digest.clone(),
+        digest: Some(device.digest.clone()),
         connection_key: device.connection_key,
         can_wake: device
             .woken_by
             .is_some_and(|provider| facts.reach.covers(provider)),
         may_listen: match device.kind {
             DeviceKind::Desk => desk_listens,
-            DeviceKind::App => mailbox.is_some(),
+            DeviceKind::App | DeviceKind::Browser => mailbox.is_some(),
         },
     };
     let mailbox: Option<MailboxId> = mailbox.filter(|mailbox| mailbox.on).map(|m| m.id);
@@ -139,6 +148,8 @@ fn for_engine(extension: Extension, facts: &Facts) -> link::Extension {
         number: extension.number,
         name: extension.name,
         mailbox,
+        shows: None,
+        minutes_a_day: None,
     }
 }
 
@@ -185,7 +196,7 @@ fn remove(site: &mut Site, row: &str) -> bool {
             let place = extension.devices.iter().rposition(is_it);
             place.map(|place| extension.devices.remove(place)).is_some()
         }),
-        // There are no trunks yet, and a route to emergency services is never left out silently.
+        // There is nothing else yet, and a route to emergency services is never left out silently.
         _ => false,
     }
 }

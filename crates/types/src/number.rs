@@ -1,8 +1,14 @@
-//! What people dial.
+//! What people dial, and the numbers of the public network.
 
-use serde::{Deserialize, Deserializer, Serialize, de};
+use std::fmt;
 
-use crate::limits::DIALLED_CHARACTERS;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
+use crate::{
+    limits::DIALLED_CHARACTERS,
+    numbering,
+    text::{Invalid, read_with_parse, text_type},
+};
 
 /// The numbers that reach emergency services somewhere. No setting can add or remove one.
 /// `docs/ARCHITECTURE.md` has the same list.
@@ -65,6 +71,13 @@ impl<'de> Deserialize<'de> for Dialled {
     }
 }
 
+impl From<&FullNumber> for Dialled {
+    /// It has fewer digits than anybody may dial.
+    fn from(number: &FullNumber) -> Self {
+        Self(number.0.clone())
+    }
+}
+
 /// Only `Dialled::emergency` makes one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EmergencyNumber(&'static str);
@@ -81,6 +94,174 @@ impl EmergencyNumber {
             _ => "000",
         }
     }
+}
+
+text_type! {
+    /// A number of the public network in the one form that the site, the history and the API have for
+    /// it: `+`, the code of the country, and the rest, 8 to 15 digits in all. No emergency number is
+    /// that long.
+    FullNumber
+}
+
+impl FullNumber {
+    pub fn parse(value: &str) -> Result<Self, Invalid> {
+        let is_full = value.strip_prefix('+').is_some_and(|digits| {
+            (8..=15).contains(&digits.len())
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                // No country has a code like that. The 0 after +61 is only for calls inside of
+                // Australia, and with it one number would have two forms.
+                && !digits.starts_with('0')
+                && !digits.starts_with("610")
+        });
+        if is_full {
+            Ok(Self(value.into()))
+        } else {
+            Err(Invalid {
+                code: "invalid_full_number",
+                message: "A number of the public network is a + and 8 to 15 digits with the code of \
+                          the country, such as +61733334444.",
+            })
+        }
+    }
+
+    /// What our people dial. `area_code` is that of the office where the phone is, such as `07`.
+    ///
+    /// `None`: this is no number of the public network. It can be an extension, or nothing. A
+    /// number with six digits can be both.
+    pub fn read(dialled: &Dialled, area_code: &str) -> Option<Self> {
+        let number = dialled.as_str();
+        if let Some(number) = number.strip_prefix('+').or(number.strip_prefix("0011")) {
+            return Self::with_country(number);
+        }
+        match (number.as_bytes(), number.len()) {
+            ([b'0', b'1'..=b'9', ..], 10) => Self::at_home(number.strip_prefix('0')?),
+            ([b'2'..=b'9', ..], 8) => {
+                let area = area_code.strip_prefix('0').filter(|area| area.len() == 1)?;
+                Self::at_home(&format!("{area}{number}"))
+            }
+            // 1300, 1800 and 1900. Then 13 and 180 with few digits.
+            ([b'1', b'3' | b'8' | b'9', ..], 10)
+            | ([b'1', b'3', ..], 6)
+            | ([b'1', b'8', b'0', ..], 7) => Self::at_home(number),
+            _ => None,
+        }
+    }
+
+    /// What a provider sends, as the number that was called or that calls. `area_code` is that of the
+    /// office that the line belongs to. Some providers leave out the `+`, and nobody dials like that.
+    pub fn from_line(sent: &Dialled, area_code: &str) -> Option<Self> {
+        let number = sent.as_str();
+        match (number.as_bytes(), number.len()) {
+            ([b'6', b'1', b'1'..=b'9', ..], 11)
+            | ([b'6', b'1', b'1', b'3' | b'8', b'0', ..], 12) => Self::with_country(number),
+            _ => Self::read(sent, area_code),
+        }
+    }
+
+    fn at_home(number: &str) -> Option<Self> {
+        Self::parse(&format!("+61{number}")).ok()
+    }
+
+    /// People write `+61 (0)7 3333 4444`.
+    fn with_country(number: &str) -> Option<Self> {
+        match number.strip_prefix("610") {
+            Some(number) => Self::at_home(number),
+            None => Self::parse(&format!("+{number}")).ok(),
+        }
+    }
+
+    /// Looked up when somebody calls, and never when a site is checked: the table can be another one
+    /// in the next release.
+    pub fn place(&self) -> Place {
+        numbering::place(self.0.trim_start_matches('+'))
+    }
+
+    /// Whether it can stand for who is calling. In Australia, 13, 1300, 1800 and 190 numbers only
+    /// take calls, and no other number that begins with 1 belongs to an office.
+    pub fn can_be_shown(&self) -> bool {
+        !self.0.starts_with("+611")
+    }
+
+    /// As people in Australia dial it.
+    pub fn national(&self) -> String {
+        let digits = self.0.trim_start_matches('+');
+        match digits.strip_prefix("61") {
+            // Only 13, 1300, 1800 and 1900 numbers have no 0, and none of them has nine digits.
+            Some(number) if number.starts_with('1') && number.len() != 9 => number.to_owned(),
+            Some(number) => format!("0{number}"),
+            None => format!("0011{digits}"),
+        }
+    }
+}
+
+/// Where a number of the public network is, and so what a call to it costs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Place {
+    Home(NumberKind),
+    Overseas(CountryCode),
+    /// Nobody can open it.
+    Closed,
+}
+
+/// The numbers in Australia that an office can open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum NumberKind {
+    Landline,
+    Mobile,
+    /// 13 and 1300. Each call costs something, however short it is.
+    Shared,
+    /// 1800.
+    Free,
+}
+
+/// Two capital letters, such as `NZ`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CountryCode([u8; 2]);
+
+impl CountryCode {
+    /// For the table. A test reads each of them again.
+    pub(crate) const fn known(letters: [u8; 2]) -> Self {
+        Self(letters)
+    }
+
+    /// Any two letters: whether a call can go there is decided when somebody calls.
+    pub fn parse(value: &str) -> Result<Self, Invalid> {
+        match value.as_bytes() {
+            [first @ b'A'..=b'Z', second @ b'A'..=b'Z'] => Ok(Self([*first, *second])),
+            _ => Err(Invalid {
+                code: "invalid_country",
+                message: "A country is two capital letters, such as NZ.",
+            }),
+        }
+    }
+}
+
+impl fmt::Display for CountryCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [first, second] = self.0.map(char::from);
+        write!(f, "{first}{second}")
+    }
+}
+
+impl fmt::Debug for CountryCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CountryCode({self})")
+    }
+}
+
+impl Serialize for CountryCode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+read_with_parse!(CountryCode);
+
+/// What a line is told to call. `crates/sip` writes it as the line wants numbers to be written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToSend {
+    Number(FullNumber),
+    Emergency(EmergencyNumber),
 }
 
 #[cfg(test)]
@@ -256,6 +437,231 @@ mod tests {
             form.push_str(&between[4]);
             let dialled = Dialled::parse(&form).unwrap();
             prop_assert_eq!(dialled.emergency().map(EmergencyNumber::dialled), Some(number));
+        }
+    }
+
+    fn read(dialled: &str) -> Option<String> {
+        let number = FullNumber::read(&Dialled::parse(dialled).unwrap(), "07");
+        number.map(|number| number.to_string())
+    }
+
+    fn from_line(sent: &str) -> Option<String> {
+        let number = FullNumber::from_line(&Dialled::parse(sent).unwrap(), "07");
+        number.map(|number| number.to_string())
+    }
+
+    const SHARED: Place = Place::Home(NumberKind::Shared);
+    const FREE: Place = Place::Home(NumberKind::Free);
+
+    /// ID3. The second one of each row is what people in Australia dial.
+    #[test]
+    fn every_form_of_a_full_number() {
+        let new_zealand = Place::Overseas(CountryCode::parse("NZ").unwrap());
+        for (full, national, more, place) in [
+            (
+                "+61733334444",
+                "0733334444",
+                &[
+                    "+61 (0)7 3333 4444",
+                    "%2B61 7 3333 4444",
+                    "(07) 3333-4444",
+                    "0011 61 7 3333 4444",
+                    "0011 61 07 3333 4444",
+                    "3333 4444",
+                ][..],
+                Place::Home(NumberKind::Landline),
+            ),
+            (
+                "+61412345678",
+                "0412345678",
+                &["+61 0412 345 678", "0011 61 412 345 678"],
+                Place::Home(NumberKind::Mobile),
+            ),
+            ("+61131234", "131234", &["13 12 34"], SHARED),
+            ("+611300333444", "1300333444", &["1300 333 444"], SHARED),
+            ("+611800333444", "1800333444", &["1800 333 444"], FREE),
+            ("+611802333", "1802333", &["180 2333"], FREE),
+            ("+611900333444", "1900333444", &[], Place::Closed),
+            ("+61145333444", "0145333444", &[], Place::Closed),
+            (
+                "+6433334444",
+                "00116433334444",
+                &["0011 64 3 333 4444"],
+                new_zealand,
+            ),
+            ("+870773333444", "0011870773333444", &[], Place::Closed),
+        ] {
+            for form in [full, national].iter().chain(more) {
+                assert_eq!(read(form).as_deref(), Some(full), "{form}");
+                assert_eq!(from_line(form).as_deref(), Some(full), "{form}");
+            }
+            let number = FullNumber::parse(full).unwrap();
+            assert_eq!(number.national(), national);
+            assert_eq!(number.place(), place, "{full}");
+            assert_eq!(Dialled::from(&number).as_str(), full);
+        }
+    }
+
+    #[test]
+    fn a_line_can_leave_out_the_plus() {
+        for (sent, full) in [
+            ("61733334444", "+61733334444"),
+            ("61412345678", "+61412345678"),
+            ("611300333444", "+611300333444"),
+            ("611800333444", "+611800333444"),
+        ] {
+            assert_eq!(from_line(sent).as_deref(), Some(full));
+            assert_eq!(read(sent), None, "{sent}");
+        }
+        // Eight digits are always a number nearby.
+        assert_eq!(from_line("61131234").as_deref(), Some("+61761131234"));
+        assert_eq!(read("61131234").as_deref(), Some("+61761131234"));
+    }
+
+    #[test]
+    fn a_number_nearby_belongs_to_the_office() {
+        let nearby = Dialled::parse("33334444").unwrap();
+        for (area_code, full) in [
+            ("02", "+61233334444"),
+            ("03", "+61333334444"),
+            ("08", "+61833334444"),
+        ] {
+            let number = FullNumber::read(&nearby, area_code).unwrap();
+            assert_eq!(number.as_str(), full);
+            assert_eq!(FullNumber::from_line(&nearby, area_code), Some(number));
+        }
+        for bad in ["", "7", "0"] {
+            assert_eq!(FullNumber::read(&nearby, bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_full_number() {
+        for number in [
+            "101",
+            "*97",
+            "#",
+            "+",
+            "0",
+            "0011",
+            "001",
+            "131234#",
+            "13123",
+            "1312345",
+            "130033344",
+            "13003334445",
+            "123456",
+            "1234567890",
+            "11333444",
+            "3333444",
+            "333344445",
+            "073333444",
+            "07333344445",
+            "07*3334444",
+            "0033334444",
+            "6433334444",
+            "+6173333",
+            "+1234567890123456",
+            "+0733334444",
+            "0011 0 7 3333 4444",
+            "+61 0 0 7333 4444",
+            "00110000",
+        ] {
+            assert_eq!(read(number), None, "{number}");
+            assert_eq!(from_line(number), None, "{number}");
+        }
+        for number in EMERGENCY_NUMBERS {
+            for begins in ["", "+", "+61", "+610", "0011", "001161", "61"] {
+                let number = format!("{begins}{number}");
+                assert_eq!(read(&number), None, "{number}");
+                assert_eq!(from_line(&number), None, "{number}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_number_has_one_form() {
+        for good in ["+61131234", "+123456789012345", "+61733334444"] {
+            let number = FullNumber::parse(good).unwrap();
+            let json = serde_json::to_string(&number).unwrap();
+            assert_eq!(json, format!("\"{good}\""));
+            assert_eq!(serde_json::from_str::<FullNumber>(&json).unwrap(), number);
+        }
+        for bad in [
+            "",
+            "+",
+            "61733334444",
+            "0733334444",
+            "+6173333",
+            "+1234567890123456",
+            "+610733334444",
+            "+0733334444",
+            "+61 7 3333 4444",
+            "+6173333444a",
+            "++61733334444",
+            "+６１733334444",
+        ] {
+            let error = FullNumber::parse(bad).unwrap_err();
+            assert_eq!(error.code, "invalid_full_number", "{bad}");
+            assert!(serde_json::from_value::<FullNumber>(bad.into()).is_err());
+        }
+    }
+
+    #[test]
+    fn numbers_that_can_be_shown() {
+        for (number, can_be_shown) in [
+            ("+61733334444", true),
+            ("+61412345678", true),
+            ("+6433334444", true),
+            ("+61131234", false),
+            ("+611300333444", false),
+            ("+611800333444", false),
+            ("+611900333444", false),
+        ] {
+            let number = FullNumber::parse(number).unwrap();
+            assert_eq!(number.can_be_shown(), can_be_shown, "{number}");
+        }
+    }
+
+    #[test]
+    fn countries() {
+        for good in ["NZ", "AA", "ZZ"] {
+            let country = CountryCode::parse(good).unwrap();
+            assert_eq!(country.to_string(), good);
+            assert_eq!(format!("{country:?}"), format!("CountryCode({good})"));
+            let json = serde_json::to_string(&country).unwrap();
+            assert_eq!(json, format!("\"{good}\""));
+            assert_eq!(serde_json::from_str::<CountryCode>(&json).unwrap(), country);
+        }
+        for bad in ["", "N", "NZL", "nz", "N1", "N ", "É"] {
+            assert!(CountryCode::parse(bad).is_err(), "{bad}");
+            assert!(serde_json::from_value::<CountryCode>(bad.into()).is_err());
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn whatever_somebody_dials_becomes_one_form_or_nothing(
+            number in "(\\+|0011|\\+61|61|0|1[389])?[0-9*#]{0,16}",
+        ) {
+            let dialled = Dialled::parse(&number);
+            prop_assume!(dialled.is_some());
+            let dialled = dialled.unwrap();
+            for full in [
+                FullNumber::read(&dialled, "07"),
+                FullNumber::from_line(&dialled, "07"),
+            ] {
+                let Some(full) = full else { continue };
+                prop_assert_eq!(FullNumber::parse(full.as_str()), Ok(full.clone()));
+                // The two forms that a line can be sent lead back to it. Not every number of a
+                // country is as long as those that people can dial.
+                let again = FullNumber::read(&Dialled::from(&full), "07");
+                prop_assert_eq!(again.as_ref(), Some(&full));
+                if full.place() != Place::Closed {
+                    let national = Dialled::parse(&full.national()).unwrap();
+                    prop_assert_eq!(FullNumber::read(&national, "02"), Some(full));
+                }
+            }
         }
     }
 

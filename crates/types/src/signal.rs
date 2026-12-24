@@ -7,7 +7,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CallId, ContactId, DeviceId, Dialled, Lane, LegId, OfferId, Sdp, TrunkId};
+use crate::{
+    CallId, ContactId, DeviceId, Dialled, FullNumber, Lane, LegId, OfferId, RecordId, Sdp, ToSend,
+    TrunkId,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Caller {
@@ -27,11 +30,12 @@ pub enum Destination {
     },
     Trunk {
         trunk: TrunkId,
-        number: Box<str>,
+        number: ToSend,
     },
 }
 
-/// Who is calling, as the other phone shows it. `None`: hidden.
+/// Who is calling, as the other phone shows it. `None`: hidden. For a trunk, `number` is a
+/// `FullNumber`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
     pub number: Option<Box<str>>,
@@ -42,11 +46,24 @@ pub struct Shown {
 pub enum SignalEvent {
     Called {
         leg: LegId,
+        /// Signalling makes it here, for the whole call.
+        record: RecordId,
         from: Caller,
         address: IpAddr,
+        /// From a trunk, the number of ours that was called.
         dialled: Dialled,
+        /// What the trunk has named, if that is no number of the site. Then `dialled` is the main
+        /// number of the trunk.
+        unknown: Option<Dialled>,
+        /// Who is calling, as the trunk says. `None` for a phone.
+        shown: Option<Shown>,
         /// `None`: the phone wants our offer first.
         sdp: Option<Sdp>,
+    },
+    /// The first reply of any kind to our call, also one that only says that it has arrived. It
+    /// comes once, and before what that reply means. `crates/sip` does not give it yet.
+    Trying {
+        leg: LegId,
     },
     /// May come several times.
     Rings {
@@ -79,6 +96,11 @@ pub enum SignalEvent {
     },
     Unregistered {
         device: DeviceId,
+    },
+    /// What `Ask` has found out. The leg goes on in both cases.
+    Asked {
+        leg: LegId,
+        replied: bool,
     },
     /// A new round. Without `sdp`, the phone wants our offer.
     Offered {
@@ -115,8 +137,10 @@ pub enum SignalEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignalOrder {
+    /// `record` is the one of the whole call. Phones are told of it, and trunks never.
     Call {
         leg: LegId,
+        record: RecordId,
         to: Destination,
         shown: Shown,
         call: Option<CallId>,
@@ -149,6 +173,16 @@ pub enum SignalOrder {
         leg: LegId,
         id: OfferId,
         why: Rejection,
+    },
+    /// Whether this phone is still there. Gives `Asked`. `crates/sip` cannot ask yet, and says so in
+    /// the log.
+    Ask {
+        leg: LegId,
+    },
+    /// Calls to these numbers of ours come in also when memory is short, because emergency services
+    /// may be calling back. Takes the place of the list before it.
+    LetThrough {
+        numbers: Vec<FullNumber>,
     },
     /// All the legs of this lane that the exchange knows.
     Check {
@@ -224,6 +258,10 @@ pub enum Cause {
     NoTrunk,
     DeviceRemoved,
     Broken,
+    /// All the minutes that may be used up in a day.
+    LimitReached,
+    /// Its trunk was needed for a call to emergency services.
+    MadeRoom,
 }
 
 /// Where a phone is and for how long, so that it can be called after a restart.

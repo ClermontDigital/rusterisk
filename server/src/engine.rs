@@ -353,6 +353,7 @@ impl Worker {
             journal: None,
             calls_seen: 0,
             emergency_seen: 0,
+            lines_seen: 0,
         };
         if let Err(error) = wire.send(&hello) {
             return error.into();

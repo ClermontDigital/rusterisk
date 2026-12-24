@@ -125,3 +125,33 @@ Why Rusterisk is built the way it is, what each choice costs, and when to think 
 **Why:** Overseas calls are where fraud costs most. The others are useful, but each brings more states for a call to be in, and the first release has to prove the simple ones.
 
 **Cost:** Some offices have to wait. The [backlog](../BACKLOG.md) has the list.
+
+## 14. Overseas calls, closed until opened
+
+**Decided:** An administrator can open single countries. This replaces the part about overseas in number 13. A table in the program says which number is in which country, and what is not in the table is closed.
+
+**Why:** Offices call other countries, and without this they would keep a second phone system for it. Closed by default, with minutes of their own and a limit that no page can raise, one mistake costs a known amount at most.
+
+**Cost:** The table has to be made from the lists of each country, and gets old. A new range is closed until the next release. So the first table is short.
+
+**Think again if:** people often meet numbers that the table does not know.
+
+## 15. The site describes offices, not only phones
+
+**Decided:** A site has up to 10 offices, each with networks, an area code and a line of its own. The network that a phone calls from says which office it is in.
+
+**Why:** Emergency services look up the address of the number that calls them. With one list of lines for everybody, they would drive to the wrong office.
+
+**Cost:** The networks of the offices have to be entered and cannot overlap. An app on the road belongs to an office only by its number.
+
+**Think again if:** a provider can be told the address of each call.
+
+## 16. A page that calls gets a ticket and no password
+
+**Decided:** The server of another system asks for a ticket, and its page opens one connection with it.
+
+**Why:** Whatever a page holds, a script in that page can read. A ticket is worth nothing after a minute. And each new connection asks the other system again whether this person may still call.
+
+**Cost:** While the other system is down, no page can connect again. Desk phones and apps do not notice.
+
+**Think again if:** browsers let a page hold a key that it can use and not read, also for a WebSocket.
