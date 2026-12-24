@@ -273,27 +273,28 @@ const NOT_KNOWN_YET: Notice = {
 function setAside({ set_aside: aside }: Status, zone?: string): Notice[] {
   if (aside === null) return [];
   const since = shortTime(aside.since, zone);
-  const isDown = aside.in_use === "emergency_only";
+  // The server cannot tell yet whether desk phones still work then, so this is true either way.
+  const isRest = aside.in_use === "emergency_only";
   const cause =
     aside.again_at === null
       ? "The call engine has failed with the last change at every start."
       : "The call engine has taken the last change more than once, and came back without it each " +
         "time. Its disk may be full or broken, so ask whoever runs the server to look at that.";
+  // The engine tries by itself only in one of the two cases.
   const next =
-    aside.again_at !== null
-      ? `The server tries again at ${shortTime(aside.again_at, zone)}.`
-      : isDown
-        ? "The engine tries again by itself from time to time."
-        : "It stays like this until someone changes something here, or tries again.";
-  const meaning = isDown
-    ? `Since ${since} no phone is signed in, so nobody can make or take calls. In an emergency, ` +
-      "call from a mobile phone."
+    aside.again_at === null
+      ? "It can stay like this until someone changes something here, or tries again."
+      : `The server tries again at ${shortTime(aside.again_at, zone)}.`;
+  const meaning = isRest
+    ? `Since ${since} the call engine uses what is left of an older one. Apps and browsers ` +
+      "cannot sign in. Desk phones may work, but one that was added or changed last does not. " +
+      "In an emergency, use a mobile phone."
     : `Since ${since} phones and calls work as before it, so a phone that was added last does ` +
-      "not work, and one that was removed last may work again.";
+      "not work.";
   return [
     {
       id: "set-aside",
-      title: isDown ? "No phone works" : "The last change does not work",
+      title: "The last change does not work",
       text: `${meaning} ${cause} ${next}`,
       canTryAgain: true,
     },

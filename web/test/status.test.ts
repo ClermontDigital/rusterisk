@@ -82,12 +82,16 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
       `Extension 102: the phone ${removed(0)}`,
       `The phone ${removed(1)}. It is not known any more whose it was`,
       "The last change does not work",
-      "one that was removed last may work again",
+      "a phone that was added last does not work.",
     ],
   },
   emergency_only: {
     ids: ["set-aside", "warnings"],
-    says: ["No phone works", "no phone is signed in"],
+    says: [
+      "The last change does not work",
+      "Desk phones may work, but one that was added or changed last does not.",
+      "The engine has failed with a site of the server, and goes on without it. Its revision:",
+    ],
   },
   goes_back: {
     ids: ["set-aside"],
