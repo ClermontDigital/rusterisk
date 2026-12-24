@@ -280,10 +280,10 @@ fn watch(mut watchdog: Watchdog, every: Duration) -> &'static str {
     }
 }
 
-/// The last words of a front that ends by force, and its end. A thread that hangs can hold
-/// nothing that somebody else needs for this: the log has a queue, and this waits for its
-/// reader only for a moment.
-fn end_by_force(queue: &steady::Log, thread: &str) -> ! {
+/// The last words of a front that ends by force. A thread that hangs can hold nothing that
+/// somebody else needs for this: the log has a queue, and this waits for its reader only for
+/// a moment.
+fn last_words_by_force(queue: &steady::Log, thread: &str) {
     log::line(
         queue,
         format_args!(
@@ -291,6 +291,11 @@ fn end_by_force(queue: &steady::Log, thread: &str) -> ! {
         ),
     );
     queue.finish(limits::LAST_WORDS);
+}
+
+/// The end of a front of which a thread does not move on any more.
+fn end_by_force(queue: &steady::Log, thread: &str) -> ! {
+    last_words_by_force(queue, thread);
     process::exit(1)
 }
 
@@ -502,6 +507,17 @@ mod tests {
         assert!(ended.is_err());
         let out = heard.out();
         assert!(out.ends_with(" the last words\n"), "{out:?}");
+    }
+
+    /// The same for a front that ends by force: what it says about that is out before.
+    #[test]
+    fn a_front_that_ends_by_force_has_said_so_before() {
+        let heard = Heard::deaf();
+        heard.begin_slowly(Duration::from_millis(100));
+        last_words_by_force(&heard.queue, LOOKING);
+        let out = heard.out();
+        let end = "because its certificates thread does not move on\n";
+        assert!(out.ends_with(end), "{out:?}");
     }
 
     /// And when nobody reads the log, it ends all the same, a moment later.
