@@ -42,7 +42,7 @@ fn start(files: &MadeUp) -> (Kept<MadeUp>, Option<Arc<Site>>) {
 /// On the same machine, the last engine has failed, unless it was asked to end or has run for a
 /// minute.
 fn start_on(machine: &str, files: &MadeUp) -> (Kept<MadeUp>, Option<Arc<Site>>) {
-    let mut kept = Kept::open(files.clone(), Some(machine.into()));
+    let mut kept = Kept::open(files.clone(), Some(machine.into()), now(0));
     let site = kept.choose();
     (kept, site)
 }
@@ -305,7 +305,7 @@ fn a_site_that_breaks_a_rule_is_used_all_the_same() {
 #[test]
 fn the_largest_site_is_saved_and_found_again() {
     let folder = TempDir::new().unwrap();
-    let open = || Kept::open(Folder::open(folder.path()).unwrap(), None);
+    let open = || Kept::open_somewhere(Folder::open(folder.path()).unwrap());
     let largest = ::link::sample::largest();
     let mut before = largest.clone();
     before.revision -= 1;
@@ -445,7 +445,7 @@ fn only_a_failure_in_the_first_minute_counts() {
     let is_same_after = |end: &dyn Fn(&mut Kept<MadeUp>), machine: Option<&str>| {
         let files = two_sites();
         for _ in 0..10 {
-            let mut kept = Kept::open(files.clone(), machine.map(Into::into));
+            let mut kept = Kept::open(files.clone(), machine.map(Into::into), now(0));
             kept.choose();
             end(&mut kept);
         }
@@ -487,15 +487,16 @@ fn next_try(kept: &mut Kept<MadeUp>, after: u64) -> Option<Arc<Site>> {
 }
 
 /// Such as one that takes more stack than there is, which nobody can catch.
+fn fails_while_it_reads() -> MadeUp {
+    let files = two_sites();
+    for _ in 0..4 {
+        Kept::open_somewhere(files.clone());
+    }
+    files
+}
+
 #[test]
 fn if_it_fails_while_it_reads_it_reads_nothing() {
-    let fails_while_it_reads = || {
-        let files = two_sites();
-        for _ in 0..4 {
-            Kept::open(files.clone(), None);
-        }
-        files
-    };
     let files = fails_while_it_reads();
     let (mut kept, site) = start_on("this", &files);
     assert_eq!(told(site), None);
@@ -669,13 +670,15 @@ fn another_release_begins_anew() {
     assert_eq!(kept.next_due(), Some(OTHER_FORMATS_STAY));
 }
 
+/// How many files were left out and are still there.
+fn left(files: &MadeUp) -> usize {
+    let all = files.all();
+    all.iter().filter(|path| path.contains(".aside.")).count()
+}
+
 /// They hold digests of phones that may have been removed since.
 #[test]
 fn what_was_left_out_goes_a_day_after_it_was_of_use() {
-    let left = |files: &MadeUp| {
-        let all = files.all();
-        all.iter().filter(|path| path.contains(".aside.")).count()
-    };
     let files = two_sites();
     let (mut kept, _) = start_on("this", &files);
     kept.set_phones(now(5), phones(2));
@@ -701,6 +704,98 @@ fn what_was_left_out_goes_a_day_after_it_was_of_use() {
     kept.due(at(60));
     kept.due(at(3 * DAY));
     assert_eq!((left(&files), kept.next_due()), (1, None));
+
+    // The engine puts one aside by itself if only the older one works.
+    let files = fails_while_it_reads();
+    for after in [60, 600] {
+        let (mut kept, _) = start_on("this", &files);
+        next_try(&mut kept, after);
+    }
+    let (mut kept, site) = start_on("this", &files);
+    assert_eq!(told(site), whole(1));
+    kept.due(at(60));
+    kept.due(at(DAY + 59));
+    assert_eq!(left(&files), 1);
+    kept.due(at(DAY + 60));
+    assert_eq!(left(&files), 0);
+}
+
+/// Otherwise they stay for ever on an engine that starts every morning.
+#[test]
+fn a_new_start_does_not_keep_what_was_left_out_any_longer() {
+    let start_at = |files: &MadeUp, wall: Timestamp| {
+        let now = Now { wall, ..now(0) };
+        let mut kept = Kept::open(files.clone(), Some("this".into()), now);
+        kept.choose();
+        kept
+    };
+    let with_one = || {
+        let files = two_sites();
+        while start_on("this", &files).0.failed_with().is_none() {}
+        let (mut kept, _) = start_on("this", &files);
+        kept.uses(at(100), numbered(3));
+        kept.due(at(160));
+        kept.end(at(200));
+        assert_eq!(left(&files), 1);
+        files
+    };
+    let files = with_one();
+    let mut kept = start_at(&files, now(DAY).wall);
+    // Not before the site has worked with this start as well.
+    assert_eq!(kept.next_due(), Some(at(60)));
+    kept.due(at(60));
+    assert_eq!((left(&files), kept.next_due()), (1, Some(at(160))));
+    kept.due(at(160));
+    assert_eq!(left(&files), 0);
+
+    let files = with_one();
+    start_at(&files, now(9 * DAY).wall).due(at(60));
+    assert_eq!(left(&files), 0);
+
+    // The clock was wrong when that was written, or it is now. A day is the most in any case.
+    let files = with_one();
+    let mut kept = start_at(&files, Timestamp::UNIX_EPOCH - at(9 * DAY));
+    kept.due(at(60));
+    kept.due(at(DAY + 59));
+    assert_eq!(left(&files), 1);
+    kept.due(at(DAY + 60));
+    assert_eq!(left(&files), 0);
+}
+
+/// A site that the engine fails with only after an hour is never set aside.
+#[test]
+fn for_a_day_it_knows_how_often_it_has_failed() {
+    let files = two_sites();
+    let start_at = |machine: &str, seconds: u64| {
+        let now = Now {
+            since_start: at(0),
+            ..now(seconds)
+        };
+        let mut kept = Kept::open(files.clone(), Some(machine.into()), now);
+        kept.choose();
+        kept
+    };
+    let count = |kept: &Kept<MadeUp>| kept.failed_at().len();
+    let mut kept = start_at("this", 0);
+    assert_eq!(count(&kept), 0);
+    kept.due(at(3600));
+    let mut kept = start_at("this", 4000);
+    assert_eq!(count(&kept), 1);
+    // Whatever comes after that is no fault.
+    kept.end(at(5));
+    kept.uses(at(6), numbered(3));
+    assert_eq!(count(&start_at("this", 5000)), 1);
+    // The power has failed.
+    assert_eq!(count(&start_at("other", 6000)), 1);
+    let mut kept = start_at("other", DAY + 3999);
+    assert_eq!(count(&kept), 2);
+    kept.end(at(1));
+    assert_eq!(count(&start_at("other", DAY + 4000)), 1);
+
+    for _ in 0..200 {
+        start_at("other", DAY + 5000);
+    }
+    assert_eq!(count(&start_at("other", DAY + 5000)), 100);
 }
 
 /// Whatever that site does, it says nothing about those on the disk.
@@ -709,14 +804,14 @@ fn a_site_from_elsewhere_counts_for_nothing_here() {
     let files = two_sites();
     let steps = files.steps();
     for _ in 0..5 {
-        let mut kept = Kept::open_uncounted(files.clone());
+        let mut kept = Kept::open_uncounted(files.clone(), now(0));
         assert_eq!(kept.next_due(), None);
         kept.due(at(60));
         kept.end(at(61));
     }
     assert_eq!(files.steps(), steps);
     // As soon as the server has sent one, everything is as usual.
-    let mut kept = Kept::open_uncounted(files.clone());
+    let mut kept = Kept::open_uncounted(files.clone(), now(0));
     kept.announce(numbered(3));
     let (kept, site) = start_on("this", &files);
     assert_eq!((told(site), kept.failed_with()), (whole(2), Some(3)));
@@ -814,7 +909,8 @@ fn another_site_with_the_same_number_is_not_the_one_that_was_set_aside() {
     assert_eq!((told(site), kept.failed_with()), (whole(2), Some(3)));
 }
 
-/// The note must not stay, or a good site is set aside after a fault of next week.
+/// The note must not stay, or a good site is set aside after a fault of next week. This says nothing
+/// about whether there is a note when there has to be one. The test after it does.
 #[test]
 fn a_disk_that_is_full_sets_no_site_aside() {
     // Not even the note has room.

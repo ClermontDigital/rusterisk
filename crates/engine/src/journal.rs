@@ -20,7 +20,7 @@ use tokio::sync::Notify;
 use tracing::{error, warn};
 use types::{JournalId, Random, Timestamp, limits::JOURNAL_ENTRIES};
 
-use crate::disk::Disk;
+use crate::{disk::Disk, world::is_within_a_day};
 
 pub mod shelf;
 
@@ -30,8 +30,6 @@ const STORES: [Store; 3] = [Store::Emergency, Store::Lines, Store::Calls];
 const RESERVED: u64 = 1_000;
 /// So many entries of each store can be on their way, before the server says that it has them.
 const ON_THE_WAY: usize = 100;
-/// So long does the status warn after the last loss.
-const WARNS_FOR: i64 = 24 * 60 * 60;
 
 /// The same thing for each store.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,7 +252,7 @@ impl Book {
     }
 
     fn count_loss(&mut self, now: Timestamp) {
-        let before = self.lost.filter(|lost| is_recent(lost, now));
+        let before = self.recently_lost(now);
         let count = before.map_or(0, |lost| lost.count).saturating_add(1);
         if count == 1 {
             warn!("the journal is full, so its oldest entries go");
@@ -462,10 +460,14 @@ impl Book {
         remove_up_to(&mut self.stores.get_mut(store).unsaved, seq);
     }
 
+    /// `None` once the last loss is a day ago.
+    fn recently_lost(&self, now: Timestamp) -> Option<Lost> {
+        self.lost.filter(|lost| is_within_a_day(lost.last, now))
+    }
+
     fn report(&self, now: Timestamp) -> Report {
-        let lost = self.lost.filter(|lost| is_recent(lost, now));
         Report {
-            lost: lost.map_or(0, |lost| lost.count),
+            lost: self.recently_lost(now).map_or(0, |lost| lost.count),
             is_server_wrong: self.is_server_wrong,
         }
     }
@@ -485,10 +487,6 @@ fn remove_up_to(pages: &mut VecDeque<Page>, seq: u64) {
     while pages.front().is_some_and(|page| page.seq <= seq) {
         pages.pop_front();
     }
-}
-
-fn is_recent(lost: &Lost, now: Timestamp) -> bool {
-    now.duration_since(lost.last).as_secs() < WARNS_FOR
 }
 
 /// What the status says about the journal.

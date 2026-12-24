@@ -17,7 +17,7 @@ struct Bench {
 
 fn bench() -> Bench {
     let files = with_reserve();
-    let kept = Kept::open(files.clone(), None);
+    let kept = Kept::open_somewhere(files.clone());
     let (disk, thread) = disk(kept, Clock::start());
     Bench {
         files,
@@ -53,7 +53,7 @@ impl Bench {
 
 /// The revision that the next start would find.
 fn found(files: &MadeUp) -> Option<u64> {
-    let site = Kept::open(files.clone(), None).choose();
+    let site = Kept::open_somewhere(files.clone()).choose();
     site.map(|site| site.revision)
 }
 
@@ -115,7 +115,7 @@ fn a_start_waits_only_for_a_while() {
         (disk, at_start, thread)
     };
     let files = with_reserve();
-    let mut kept = Kept::open(files.clone(), None);
+    let mut kept = Kept::open_somewhere(files.clone());
     kept.uses(Duration::ZERO, numbered(1));
     kept.end(Duration::ZERO);
     for has_time in [true, false] {
@@ -187,7 +187,7 @@ fn a_panic_does_not_end_the_thread() {
 fn what_is_due_happens_without_a_question() {
     let files = with_reserve();
     let almost_a_minute = Duration::from_millis(59_500);
-    let mut kept = Kept::open(files.clone(), None);
+    let mut kept = Kept::open_somewhere(files.clone());
     kept.choose();
     let steps = files.steps();
     let (disk, thread) = disk(kept, Clock::started(almost_a_minute));
@@ -204,7 +204,7 @@ fn what_is_due_happens_without_a_question() {
 /// With which one the engine would have failed if it failed now.
 fn would_blame(files: &MadeUp) -> Option<u64> {
     let files = files.power_cut(&mut types::Repeatable::new(1));
-    Kept::open(files, None).failed_with()
+    Kept::open_somewhere(files).failed_with()
 }
 
 #[test]
@@ -244,7 +244,7 @@ fn a_site_is_announced_until_it_is_used_or_taken_back() {
 fn it_writes_down_that_the_engine_was_asked_to_end() {
     let files = MadeUp::default();
     for _ in 0..10 {
-        let mut kept = Kept::open(files.clone(), None);
+        let mut kept = Kept::open_somewhere(files.clone());
         kept.choose();
         let (disk, thread) = disk(kept, Clock::start());
         let thread = thread::spawn(|| thread.run());

@@ -343,7 +343,7 @@ fn the_server_gets_every_entry_once_also_after_a_restart() {
 #[test]
 fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
     let start = |files: &MadeUp, patience| {
-        let mut kept = Kept::open(files.clone(), None);
+        let mut kept = Kept::open_somewhere(files.clone());
         kept.uses(Duration::ZERO, Arc::new(site(3, &["101"])));
         kept.end(Duration::ZERO);
         let (disk, opening, at_start) = disk::begin(patience);
@@ -402,8 +402,10 @@ fn a_kept_site_that_breaks_many_rules_still_has_phones() {
     let folder = TempDir::new().unwrap();
     let data = folder.path().join("data");
     std::fs::create_dir(&data).unwrap();
-    let mut kept = Kept::open(Folder::open(&data).unwrap(), world::machine());
+    let files = Folder::open(&data).unwrap();
+    let mut kept = Kept::open(files, world::machine(), Clock::start().now());
     kept.uses(Duration::ZERO, Arc::new(broken));
+    kept.end(Duration::ZERO);
     drop(kept);
 
     let office = Office::open_in(folder, settings(), None, |exchange| exchange);
@@ -424,7 +426,8 @@ fn without_phones_it_tries_the_last_site_again_by_itself() {
     let data = folder.path().join("data");
     std::fs::create_dir(&data).unwrap();
     let begin = || {
-        let mut kept = Kept::open(Folder::open(&data).unwrap(), world::machine());
+        let files = Folder::open(&data).unwrap();
+        let mut kept = Kept::open(files, world::machine(), Clock::start().now());
         let site = kept.choose();
         (kept, site)
     };
@@ -461,7 +464,10 @@ fn without_phones_it_tries_the_last_site_again_by_itself() {
 #[test]
 fn a_site_of_the_server_takes_the_place_of_the_one_from_the_file() {
     let office = Office::open(Some(site(5, &["101", "102"])));
+    // Whatever that site does, it says nothing about the one that the engine has kept.
+    let record = office.folder.path().join("data/starts.json");
     let (mut server, hello) = office.server();
+    assert!(!record.exists());
     let Some(Event::Hello { revision: 5, .. }) = hello else {
         panic!("{hello:?}");
     };
@@ -490,6 +496,7 @@ fn a_site_of_the_server_takes_the_place_of_the_one_from_the_file() {
         ..Allow::default()
     };
     assert_eq!(apply(&mut server, other, allow), applied(6));
+    assert!(record.exists());
     // The phone that is not in it is out at once, and the new one gets in.
     assert_eq!(status(&mut server).0, [id_of("101")]);
     second.is_refused();

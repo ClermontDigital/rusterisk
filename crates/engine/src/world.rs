@@ -40,6 +40,11 @@ impl Clock {
     }
 }
 
+/// Whether one of these is less than a day after the other. The clock can have been set since.
+pub fn is_within_a_day(one: Timestamp, other: Timestamp) -> bool {
+    one.duration_since(other).as_secs().unsigned_abs() < 24 * 60 * 60
+}
+
 /// Which start of the machine this is. All containers on it have the same one. `None`: this system
 /// does not say.
 pub fn machine() -> Option<Box<str>> {

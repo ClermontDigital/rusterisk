@@ -325,11 +325,10 @@ fn the_container_can_do_no_more_than_it_has_to() {
         assert_eq!(said, format!("{of_the_engine} nothing"), "{other}");
     }
 
-    // The next engine finds the socket of this one, and replaces it.
+    // The next engine finds the socket of this one, and replaces it. The journal goes on.
     container.compose(&["restart"]);
     let said = container.wait(2);
     phone.sign_in();
-    let next = container.visit(SERVER_USER);
-    assert!(next.contains("Hello") && next != hello, "{next}");
+    assert_eq!(container.visit(SERVER_USER), hello);
     assert!(!said.contains("ERROR"), "{said}");
 }
