@@ -242,7 +242,7 @@ export function secondFactor({ recovery, text }: SecondFactorState): SecondFacto
  */
 export function isStillGood({ recovery }: SecondFactorState, error: unknown): boolean {
   if (!(error instanceof ApiError)) return false;
-  const later = ["too_many_attempts", "database_held", "update_on_trial"];
+  const later = ["too_many_attempts", "database_held"];
   return error.code === NOT_BEGUN || (recovery && later.includes(error.code));
 }
 
