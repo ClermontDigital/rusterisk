@@ -204,10 +204,15 @@ def wait_until(condition, timeout, what):
 _output = threading.Lock()
 
 
+def masked(text):
+    """Without the usernames of phones, because everyone can read the log of a run."""
+    return re.sub(r"\bd[0-9a-f]{16}\b", "(a phone)", text)
+
+
 def say(text):
     """In one piece, because two phases can run at the same time."""
     with _output:
-        print(f"{text}\n", end="", flush=True)
+        print(f"{masked(text)}\n", end="", flush=True)
 
 
 def run(test, function, *args):
@@ -228,17 +233,17 @@ def run(test, function, *args):
 
 
 def said_during(log, result):
-    """What the programs said while this test ran, in the order of time. Everyone can read it, so no
-    phone is named. Of lines that differ only in their numbers, only the last.
+    """What the programs said while this test ran, in the order of time. Of lines that differ only
+    in their numbers, only the last.
     """
     lines = []
     for line in log.splitlines():
         found = re.match(r"(\d{4}-\d\d-\d\dT\S+Z) ", line)
-        if not found or "::access:" in line:
+        if not found or "::door:" in line:  # a line for each request
             continue
         at = datetime.fromisoformat(found[1]).timestamp()
         if result["began"] - 1 < at < result["ended"] + 1:
-            lines.append(re.sub(r"\bd[0-9a-f]{16}\b", "(a phone)", line))
+            lines.append(masked(line))
     alike = itertools.groupby(sorted(lines), lambda line: re.sub(r"\d+", "", line))
     for _, them in alike:
         *others, last = them

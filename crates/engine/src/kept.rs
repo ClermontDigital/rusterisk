@@ -151,8 +151,8 @@ pub struct Chosen {
     breaks: Option<Box<str>>,
     /// What has to be in its file. `None`: it is there.
     unsaved: Option<Arc<[u8]>>,
-    /// The same for the list of desk phones. Only a site of the server changes that.
-    unsaved_list: Option<Arc<DeskPhones>>,
+    /// Only with a site of the server, and until `Kept` has taken it.
+    list: Option<Arc<DeskPhones>>,
     /// The small one was made of it.
     has_small: bool,
     /// The one in `current.json` says the same, but for who is away. So that one is no way back.
@@ -177,7 +177,7 @@ impl Chosen {
             renumbered: Arc::default(),
             breaks: None,
             unsaved: Some(json.into()),
-            unsaved_list: Some(Arc::new(list)),
+            list: Some(Arc::new(list)),
             has_small: false,
             keeps_previous: false,
         })
@@ -211,16 +211,6 @@ impl Chosen {
             let numbers = first_names(self.renumbered.iter().map(|it| &it.before));
             warn!(%numbers, "somebody else has these numbers now, until the server sends its site");
         }
-    }
-
-    fn save_list(&mut self, files: &impl Files) -> io::Result<()> {
-        if let Some(list) = &self.unsaved_list {
-            files::replace_json(files, LIST, &**list)?;
-            // One that was put aside is older, and must not count again.
-            files.remove(LIST_ASIDE)?;
-            self.unsaved_list = None;
-        }
-        Ok(())
     }
 }
 
@@ -261,6 +251,9 @@ pub struct Kept<F> {
     in_use: Option<Chosen>,
     /// The other threads may use it any moment.
     about: Option<Chosen>,
+    /// The desk phones of the last site that the server has sent, whichever is in use. `None`: they
+    /// are in the file.
+    unsaved_list: Option<Arc<DeskPhones>>,
     /// Where the one is that was found when nobody waited for it any more.
     late: Option<Source>,
     /// Since when, counted from the start.
@@ -329,6 +322,7 @@ impl<F: Files> Kept<F> {
             counts: false,
             in_use: None,
             about: None,
+            unsaved_list: None,
             late: None,
             since: Duration::ZERO,
             is_good: false,
@@ -433,6 +427,7 @@ impl<F: Files> Kept<F> {
     }
 
     fn set_aside(&mut self, path: &str, aside: &str) {
+        self.has_asides = true;
         self.record.asides_go_at = None;
         if let Err(error) = files::rename(&self.files, path, aside) {
             warn!(file = path, %error, "a file on the disk stays where it is");
@@ -466,10 +461,13 @@ impl<F: Files> Kept<F> {
     }
 
     /// `None`: nobody can say which phones there are.
-    fn read_list(&self, source: Source) -> Option<DeskPhones> {
+    fn read_list(&self, source: Source) -> Option<Arc<DeskPhones>> {
         // Without it, the small one is still enough for calls back from emergency services.
         if source.is_small() && self.record.reads_nothing {
             return None;
+        }
+        if self.unsaved_list.is_some() {
+            return self.unsaved_list.clone();
         }
         let read = |path| with_care(path, || files::read_json(&self.files, path, LIST_BYTES));
         let list = match read(LIST) {
@@ -477,7 +475,7 @@ impl<F: Files> Kept<F> {
             Ok(None) if !source.is_small() => read(LIST_ASIDE),
             list => list,
         };
-        list.ok().flatten()
+        list.ok().flatten().map(Arc::new)
     }
 
     /// What counts of it. Nothing else reads a site from the disk.
@@ -508,7 +506,7 @@ impl<F: Files> Kept<F> {
             };
             let list = self.read_list(source);
             let (site, renumbered, is_cut) =
-                self.what_counts(site, named.sum, source, list.as_ref());
+                self.what_counts(site, named.sum, source, list.as_deref());
             Ok(Some(Chosen {
                 site: Arc::new(site),
                 source,
@@ -518,7 +516,7 @@ impl<F: Files> Kept<F> {
                 renumbered: renumbered.into(),
                 breaks: breaks.map(Into::into),
                 unsaved: None,
-                unsaved_list: None,
+                list: None,
                 has_small: false,
                 keeps_previous: false,
             }))
@@ -544,7 +542,7 @@ impl<F: Files> Kept<F> {
             return (site, renumbered, false);
         }
         // Only what is in this place can be the newest. The list alone does not say so: if a site
-        // came after it, the engine may have failed before that one had a list.
+        // came after it, the disk may not have taken the list of that one.
         let is_current = source == Source::Place(Place::Current);
         let is_newest = is_current && self.record.newest == Some(sum);
         match site.without_removed_phones(is_newest.then_some(sum), list) {
@@ -558,10 +556,19 @@ impl<F: Files> Kept<F> {
     ///
     /// Whichever site that start uses instead, a phone that this one has removed stays out.
     pub fn announce(&mut self, mut about: Chosen) {
-        self.mark(Trying::New(about.named));
+        self.take_list(&mut about);
         // If it fails, `catch_up` says so and tries again.
-        let _ = about.save_list(&self.files);
+        let _ = self.save_list();
+        // After the list, so that a start that names this site has its list as well.
+        self.mark(Trying::New(about.named));
         self.about = Some(about);
+    }
+
+    /// The newest one takes the place of any other. A site that was announced has none any more.
+    fn take_list(&mut self, new: &mut Chosen) {
+        if new.list.is_some() {
+            self.unsaved_list = new.list.take();
+        }
     }
 
     /// Whether there may be a small site to try again. If it never had a line, there is none.
@@ -666,6 +673,7 @@ impl<F: Files> Kept<F> {
         let about = self.about.take();
         let about = about.filter(|about| Arc::ptr_eq(&about.site, &new.site));
         let mut new = about.unwrap_or(new);
+        self.take_list(&mut new);
         if new.source == Source::Server {
             self.record.take(new.named.sum);
         }
@@ -741,7 +749,7 @@ impl<F: Files> Kept<F> {
         let in_use = self.in_use.as_ref()?;
         // Without the note, the next start takes only a part of a whole site.
         let has_note = in_use.is_rest() || self.noted == Some(in_use.named.sum);
-        let is_saved = in_use.unsaved.is_none() && in_use.unsaved_list.is_none() && has_note;
+        let is_saved = in_use.unsaved.is_none() && self.unsaved_list.is_none() && has_note;
         is_saved.then_some(&in_use.site)
     }
 
@@ -842,10 +850,7 @@ impl<F: Files> Kept<F> {
     fn catch_up(&mut self, now: Duration) {
         let results = [
             self.trust(),
-            match &mut self.in_use {
-                Some(in_use) => in_use.save_list(&self.files),
-                None => Ok(()),
-            },
+            self.save_list(),
             self.save_site(),
             self.save_small(),
             {
@@ -908,6 +913,16 @@ impl<F: Files> Kept<F> {
             self.record.trust_rest(in_use.named.sum);
         } else {
             self.record.trust(in_use.named.sum);
+        }
+        Ok(())
+    }
+
+    fn save_list(&mut self) -> io::Result<()> {
+        if let Some(list) = &self.unsaved_list {
+            files::replace_json(&self.files, LIST, &**list)?;
+            // One that was put aside is older, and must not count again.
+            self.files.remove(LIST_ASIDE)?;
+            self.unsaved_list = None;
         }
         Ok(())
     }

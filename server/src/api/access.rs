@@ -3,17 +3,12 @@
 //! A route can only be added together with a rule. The guard looks the rule up again for every
 //! request and refuses a route that has none, so a route added some other way stays closed.
 
-use std::{
-    collections::HashMap,
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-    time::Instant,
-};
+use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Instant};
 
 use axum::{
     Router,
     body::Bytes,
-    extract::{ConnectInfo, FromRequest, FromRequestParts, MatchedPath, Request, State},
+    extract::{FromRequest, FromRequestParts, MatchedPath, Request, State},
     handler::Handler,
     http::{HeaderMap, Method, header::AUTHORIZATION, request::Parts},
     middleware::{Next, from_fn_with_state},
@@ -21,9 +16,13 @@ use axum::{
     routing::{MethodFilter, on},
 };
 use tokio::sync::SemaphorePermit;
-use tracing::{error, info};
+use tracing::error;
 
-use super::{AppState, cookie, error::ApiError};
+use super::{
+    AppState, cookie,
+    door::{Client, Noted},
+    error::ApiError,
+};
 use crate::{
     db::{Caller, Refusal, Session, Who},
     types::{DeviceId, SecretHash},
@@ -115,36 +114,25 @@ impl Guard {
 }
 
 async fn check(State(guard): State<Guard>, request: Request, next: Next) -> Response {
-    let started = Instant::now();
-    let method = request.method().clone();
     let path = request.extensions().get::<MatchedPath>().cloned();
-    let access = guard.rule(&method, path.as_ref());
-    let (response, is_signed) = match admit(&guard.state, access, request).await {
-        Ok((request, _room)) => {
-            let is_signed = is_signed(&request);
-            (next.run(request).await, is_signed)
-        }
-        Err(refusal) => (refusal.into_response(), false),
-    };
-    // The route as written, because the real path may hold what someone typed by mistake.
-    let route = path.as_ref().map_or("", MatchedPath::as_str);
-    if route != "/healthz" {
-        let line = if is_signed {
-            Some(None)
-        } else {
-            guard.state.strangers_logged.line(Instant::now())
-        };
-        if let Some(left_out) = line {
-            let status = response.status().as_u16();
-            let ms = started.elapsed().as_millis();
-            info!(%method, route, status, ms, left_out, "request");
-        }
+    let access = guard.rule(request.method(), path.as_ref());
+    let noted = request.extensions().get::<Noted>().cloned();
+    let noted = noted.unwrap_or_default();
+    if let Some(path) = path {
+        noted.route(path);
     }
-    response
+    match admit(&guard.state, access, request).await {
+        Ok((request, _room)) => {
+            if is_signed(&request) {
+                noted.is_signed();
+            }
+            next.run(request).await
+        }
+        Err(refusal) => refusal.into_response(),
+    }
 }
 
-/// Whether it came with a session or a token that works. Without one, anyone can send as many as
-/// they like, and the log must not grow with them.
+/// Whether it came with a session or a token that works.
 fn is_signed(request: &Request) -> bool {
     let caller = request.extensions().get::<Caller>();
     caller.is_some_and(|caller| {
@@ -162,9 +150,8 @@ async fn admit(
     access: Option<Access>,
     mut request: Request,
 ) -> Result<(Request, Option<SemaphorePermit<'_>>), ApiError> {
-    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
-    let ConnectInfo(peer) = peer.ok_or(ApiError::INTERNAL)?;
-    let address = state.trusted_proxies.client(peer.ip(), request.headers());
+    let client = request.extensions().get::<Client>();
+    let address = client.ok_or(ApiError::INTERNAL)?.address;
     let token = bearer(request.headers());
     let checks_people = matches!(
         access,
@@ -281,8 +268,8 @@ async fn identify(
     Ok(())
 }
 
-/// Waits until all of the request has arrived. Behind a proxy, nothing else keeps one client from
-/// having every connection with requests that it never finishes.
+/// Waits until all of the request has arrived. Nothing else here keeps one client from having every
+/// connection with requests that it never finishes.
 async fn receive_body(
     state: &AppState,
     address: IpAddr,
@@ -385,18 +372,21 @@ impl<S: Sync> FromRequestParts<S> for LinkHash {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::{collections::BTreeSet, time::Duration};
 
     use axum::{
         body::{Body, to_bytes},
-        http::StatusCode,
+        http::{StatusCode, header::HOST},
         routing::get,
     };
     use tower::ServiceExt;
 
     use super::*;
     use crate::{
-        api::{LINES_FOR_STRANGERS, routes, tests::state},
+        api::{
+            LINES_FOR_STRANGERS, router, routes,
+            tests::{HERE, state},
+        },
         test_log::capture,
     };
 
@@ -404,8 +394,9 @@ mod tests {
         let request = Request::builder()
             .method(method)
             .uri(path)
+            .header(HOST, "test")
             .header(AUTHORIZATION, format!("Bearer {token}"))
-            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))))
+            .extension(HERE)
             .body(Body::empty())
             .unwrap();
         let response = router.clone().oneshot(request).await.unwrap();
@@ -483,7 +474,7 @@ mod tests {
     async fn strangers_cannot_fill_the_log() {
         let (logged, _guard) = capture(tracing::Level::INFO);
         let (_dir, state) = state().await;
-        let router = routes().build(state);
+        let router = router(state, Duration::from_secs(30));
         let ask = async |path, token| status(&router, Method::GET, path, token).await.0;
         for _ in 0..200 {
             assert_eq!(ask("/api/v1/status", "guess").await, 401);

@@ -70,6 +70,7 @@ const WITHOUT: Record<string, string> = {
   RUSTERISK_URL:
     "Until then, nobody can sign in, and nothing can be changed here. A lost phone cannot be " +
     "removed either.",
+  RUSTERISK_NAME: "Until then, nobody gets to these pages.",
   RUSTERISK_WS_URL: "Until then, no mobile phone can be paired.",
   // Without it, everyone who comes through the proxy has the same address.
   RUSTERISK_TRUSTED_PROXIES: "Until then, one person's wrong password can make others wait.",

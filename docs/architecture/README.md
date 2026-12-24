@@ -42,7 +42,7 @@ flowchart LR
     browser -->|"HTTPS"| proxy
     proxy -->|"ws.sock"| engine
     front -->|"phones.sock"| engine
-    proxy -->|"HTTP"| server
+    proxy -->|"web.sock"| server
     server <-->|"engine.sock"| engine
     server -->|"mail, pushes"| outside
     engine --- sites

@@ -2,7 +2,7 @@ use std::{fs, slice, time::Duration};
 
 use ::types::DeviceId;
 use serde_json::{Value, json};
-use tokio::net::TcpStream;
+use tokio::net::UnixStream;
 
 use crate::{
     fake_engine::{self, DISK_IS_BEHIND, Fault},
@@ -54,10 +54,10 @@ async fn push_settings_do_not_keep_the_service_from_starting() {
 #[tokio::test]
 async fn shutdown_stops_listening_and_does_not_hang() {
     let mut test = TestServer::start().await;
-    let addr = test.addr();
-    let _idle = TcpStream::connect(addr).await.unwrap();
+    let _idle = test.connect().await;
     test.stop().await;
-    assert!(TcpStream::connect(addr).await.is_err());
+    let socket = &test.config.web_socket;
+    assert!(UnixStream::connect(socket).await.is_err());
 }
 
 #[tokio::test]
@@ -414,7 +414,7 @@ async fn every_refusal_has_the_same_shape() {
          Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
     );
     request.push_str(&format!("{:x}\r\n{long}\r\n0\r\n\r\n", long.len()));
-    let response = exchange(test.addr(), request.as_bytes()).await;
+    let response = exchange(test.connect().await, request.as_bytes()).await;
     assert_eq!(response.status, 413);
     assert_eq!(response.error(), "too_large");
 }
