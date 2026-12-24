@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, knowsAllEndings, onSignedOut, type SessionState } from "./api.ts";
+import { loadAgainAfter } from "./errors.ts";
 import { AlreadySignedIn } from "./pages/already-signed-in.tsx";
 import { LoadingPage, NoAnswerPage, SignInOffPage } from "./pages/no-session.tsx";
 import { SetupPage } from "./pages/setup.tsx";
 import { SignInPage } from "./pages/sign-in.tsx";
 import { parseRoute } from "./route.ts";
+import { whileSeen } from "./seen.ts";
 import { Shell } from "./shell.tsx";
 import { useWhenBack } from "./ui/hooks.ts";
 import { navigate, usePath } from "./ui/navigation.tsx";
@@ -30,7 +32,6 @@ export function Visitor() {
   const ask = useCallback(async () => {
     latest.current += 1;
     const turn = latest.current;
-    setError(null);
     try {
       const now = await api.session();
       if (turn === latest.current) setSession(now);
@@ -44,6 +45,20 @@ export function Visitor() {
   useEffect(() => {
     void ask();
   }, [ask]);
+
+  // As a list does. What the page says stays there until something else is known.
+  useEffect(() => {
+    const wait = session === null ? loadAgainAfter(error) : null;
+    if (wait === null) return;
+    return whileSeen(() => {
+      const timer = setTimeout(ask, wait);
+      return () => clearTimeout(timer);
+    });
+  }, [session, error, ask]);
+  const tryAgain = () => {
+    setError(null);
+    void ask();
+  };
 
   const leave = useCallback((why: Farewell) => {
     latest.current += 1;
@@ -92,7 +107,7 @@ export function Visitor() {
   };
 
   if (session === null) {
-    return error === null ? <LoadingPage /> : <NoAnswerPage error={error} onAgain={ask} />;
+    return error === null ? <LoadingPage /> : <NoAnswerPage error={error} onAgain={tryAgain} />;
   }
   switch (session.state) {
     case "off":
