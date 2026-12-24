@@ -21,6 +21,9 @@ CALLERS = ["130", "131", "132", "133", "134", "135"]
 # The engine tries its disk again every 10 seconds, and the server asks as often how it is.
 SAVED_WITHIN = 25
 CURRENT = "/var/lib/engine/sites/1/current.json"  # the newest site that the engine has
+STARTS = "/var/lib/engine/starts.json"  # what one start of the engine tells the next one
+NO_OTHER_SITE = ('The engine has failed with its site and has no other one, so there are no '
+                 'phones. To have them back, change something or use "Try again".')
 # After an entry could not be saved, the server takes none for a minute.
 JOURNAL_AGAIN = 60
 
@@ -46,7 +49,9 @@ def everything():
     run("d8", closed_disk, office, ledger)
     run("d9", two_names, office, ledger)
     run("d10", damaged_files, office, ledger)
-    run("d11", killed_with_its_first_site, office)
+    run("d11", killed_with_a_saved_site, office)
+    run("d12", killed_with_its_first_site, office)
+    run("d13", fails_with_its_first_site, office)
 
 
 def answers_again():
@@ -440,59 +445,99 @@ def damaged_files(office, ledger):
     return detail
 
 
-def killed_with_its_first_site(office):
-    """The engine is killed when its disk has a new site, and still the note that the engine begins
-    to use it. No site has worked for a minute, and there is no line. So there is neither a site
-    before that one, nor anything left for 000.
-    """
+def loses_everything():
+    """Both programs stop, and nothing is left on the disk of the engine."""
     for each in ("server", "engine"):
         stop(each)
     host("disk", "empty")
+
+
+def dies_with_a_new_site(gets_it, has_saved):
+    """The engine gets a site, and is killed while it begins to use that one. Its disk has the note
+    about it, and also the site if it `has_saved` it. From then on the server stands still, so that
+    it cannot help. Returns when that was.
+    """
+    host("hold", "engine", "disk", CURRENT if has_saved else STARTS)
+    try:
+        gets_it()
+        host("caught")
+        host("freeze", "server")
+        killed = time.monotonic()
+        kill("engine")
+    finally:
+        host("release")
+    there = host("disk", "sites").split()
+    check(there == (["begins", "current.json"] if has_saved else ["begins"]),
+          f"the engine was killed at another moment. Its disk has {there}")
+    start("engine")
+    answers_again()
+    return killed
+
+
+def killed_with_a_saved_site(office):
+    """The site is saved, and the note is still there. No site has worked for a minute, and there is
+    no line. So there is neither a site before this one, nor anything left for 000.
+    """
+    loses_everything()
     for each in ("engine", "server"):
         start(each)
     office.agree(AGAIN)
-    with office.sip("101", register=True) as anna, office.sip("105", register=True) as other:
+    with office.sip("101", register=True) as anna, office.sip("105", register=True):
         time.sleep(5.5)  # every 5 seconds, it writes down where the phones are
         calls_work(anna, "before that")
-        host("hold", "engine", "disk", CURRENT)
-        try:
-            check(office.add("148"), "the engine does not use 148")
-            killed = time.monotonic()
-            kill("engine")
-        finally:
-            host("release")
-        start("engine")
-        return comes_back_without_a_site(office, anna, other, killed)
+        killed = dies_with_a_new_site(
+            lambda: check(office.add("148"), "the engine does not use 148"), has_saved=True)
+        calls_work(anna, "right after the start")
+        took = time.monotonic() - killed
+        got = anna.invite("148")
+        check(got.status == 480, f"148 came with that site, and who calls it hears {got}")
+    host("thaw", "server")
+    office.agree(AGAIN)  # so it names no site that was set aside
+    return f"101 could call 105 again after {took:.1f} s, without the server"
 
 
-def comes_back_without_a_site(office, anna, other, killed):
-    """This is what the engine does today, and only this function expects it. It will change, and
-    the engine's builder has that.
+def dies_with_its_first_site(times):
+    """So many times in a row, before the site is saved. Returns when the last time was."""
+    loses_everything()
+    start("server")
+    host("freeze", "server")
+    start("engine")
+    answers_again()
+    for _ in range(times):
+        killed = dies_with_a_new_site(lambda: host("thaw", "server"), has_saved=False)
+    host("thaw", "server")
+    return killed
 
-    ARCHITECTURE.md says: "If the engine fails while it begins to use a new site, that one is set
-    aside at once", and "it goes on with the one before, or with what is left for 000". It does not
-    say yet what happens if there is neither. Today the engine has no site then and lets no phone
-    in, and the server does not send the site again. After 10 minutes the engine tries the site by
-    itself, which is too long for this test. A change ends it sooner. Either way, all phones have to
-    sign in again.
+
+def killed_with_its_first_site(office):
+    """Only the note is there. The engine names no site, so the server sends it again at once."""
+    killed = dies_with_its_first_site(1)
+    office.agree(AGAIN)
+    with office.sip("101", register=True) as anna, office.sip("105", register=True):
+        calls_work(anna, "once both have signed in again")
+    return f"101 could call 105 again after {time.monotonic() - killed:.1f} s"
+
+
+def fails_with_its_first_site(office):
+    """The fourth time in a row, it is the fault of the site as far as anybody can know. The engine
+    names it, and the server says so and does not send it again. A change ends that.
     """
+    killed = dies_with_its_first_site(4)
     says = office.until(lambda says: says["set_aside"], AGAIN,
                         "the server to say that the site was set aside")
     check(says["set_aside"]["in_use"] == "emergency_only" and
           not says["set_aside"]["again_at"], f"{says['set_aside']}")
     check(is_pending("not_applied")(says), f"{says['pending']}")
-    wait = 3
-    time.sleep(wait)
-    check(office.status()["set_aside"], "the engine has the site that was set aside")
-    refuses(anna, "101")
-    changed = time.monotonic()
-    check(office.add("149"), "the engine does not use the next change")
-    office.agree(AGAIN)
-    got = anna.invite("105")
-    check(got.status == 480, f"the engine knows where 105 is, although it had no site: {got}")
-    check(other.register().answered, "105 cannot sign in again")
-    calls_work(anna, "once 105 has signed in again")
-    now = time.monotonic()
-    return (f"nobody could call for {now - killed:.1f} s. For {wait} of them, the test has waited "
-            f"for nothing to happen\nafter the next change, 101 could call 105 within "
-            f"{now - changed:.1f} s, because 105 signed in at once")
+    office.until_warned(NO_OTHER_SITE)
+    with office.sip("101") as anna, office.sip("105") as other:
+        time.sleep(max(killed + 5 - time.monotonic(), 0))
+        check(office.status()["set_aside"], "the engine has the site that was set aside")
+        refuses(anna, "101")
+        changed = time.monotonic()
+        check(office.add("149"), "the engine does not use the next change")
+        office.agree(AGAIN)
+        check(other.register().answered, "105 cannot sign in again")
+        calls_work(anna, "with the next change")
+        now = time.monotonic()
+    return (f"nobody could call for {changed - killed:.1f} s, and nobody was sent the site again\n"
+            f"after the next change, 101 could call 105 within {now - changed:.1f} s")
