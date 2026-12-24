@@ -172,7 +172,7 @@ fn a2e_the_other_side_hears_who_hung_up() {
             else {
                 panic!("the journal has {:?}", office.journal);
             };
-            let Party::Extension { number, device } = by else {
+            let Party::Extension { number, device, .. } = by else {
                 panic!("answered by {by:?}");
             };
             let phone = office.phone(1);
