@@ -37,6 +37,9 @@ struct Round {
     offer_by: Side,
     ours: Option<Ours>,
     theirs: Option<Theirs>,
+    /// The phone has answered a later offer, and nobody can use what it said. It goes by that all
+    /// the same, and no longer by this round.
+    is_left: bool,
 }
 
 impl Round {
@@ -177,7 +180,8 @@ impl Leg {
     /// Whether this phone can go on as it does, whatever the other one has said since: it sends
     /// nothing that the other one does not hear, and packets as long as that one wants.
     fn suits(&self, other: &Self) -> bool {
-        let agreed = self.current().filter(|round| round.is_agreed());
+        let agreed = self.current();
+        let agreed = agreed.filter(|round| round.is_agreed() && !round.is_left);
         let Some((ours, answer)) = agreed.and_then(|it| it.ours.as_ref().zip(it.answer())) else {
             return false;
         };
@@ -219,13 +223,23 @@ impl Leg {
     pub fn take_answer(&mut self, id: OfferId, sdp: &Sdp) -> Result<(), Problem> {
         let round = go_on(&mut self.round, id, Side::Us)?;
         let ours = round.ours.as_ref().ok_or(Problem::OutOfOrder)?;
-        let mut theirs = sdp::read(sdp.as_str()).map_err(Problem::Unusable)?;
-        theirs.formats.limit_to(&ours.formats);
-        if !theirs.formats.has_sound() {
-            return Err(Problem::Unusable(Unusable::NoCommonCodec));
+        let theirs = sdp::read(sdp.as_str()).and_then(|mut theirs| {
+            theirs.formats.limit_to(&ours.formats);
+            let has_sound = theirs.formats.has_sound();
+            has_sound.then_some(theirs).ok_or(Unusable::NoCommonCodec)
+        });
+        match theirs {
+            Ok(theirs) => {
+                round.theirs = Some(theirs);
+                Ok(())
+            }
+            Err(why) => {
+                if let Some(before) = &mut self.before {
+                    before.is_left = true;
+                }
+                Err(Problem::Unusable(why))
+            }
         }
-        round.theirs = Some(theirs);
-        Ok(())
     }
 
     /// This round has failed, or the phone did not get our answer. What was agreed before it counts
@@ -289,6 +303,7 @@ impl Leg {
             offer_by,
             ours: None,
             theirs: None,
+            is_left: false,
         }))
     }
 

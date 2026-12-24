@@ -265,9 +265,12 @@ struct Town {
     sound: Sound,
     to_sip: Lanes<SignalOrder>,
     to_sound: Lanes<SoundOrder>,
-    /// The last thing that these phones have said was of no use, or came too late. So they do not
-    /// think what sound thinks.
+    /// The last thing that these phones have said was of no use. So they do not think what sound
+    /// thinks, until we offer them something again.
     are_wrong: BTreeSet<LegId>,
+    /// The same, because it came too late. Sound does not know that, and may think that they need
+    /// no offer.
+    are_late: BTreeSet<LegId>,
 }
 
 impl Town {
@@ -294,6 +297,7 @@ impl Town {
             to_sip: Lanes::default(),
             to_sound: Lanes::default(),
             are_wrong: BTreeSet::new(),
+            are_late: BTreeSet::new(),
         }
     }
 
@@ -467,6 +471,7 @@ impl Town {
                 };
                 let is_good = self.sound.does(order);
                 if let Some(leg) = answers {
+                    self.are_late.remove(&leg);
                     self.are_wrong.remove(&leg);
                     self.are_wrong.extend((!is_good).then_some(leg));
                 }
@@ -545,7 +550,10 @@ impl Town {
                 self.are_wrong.remove(leg);
                 let agreed = self.sip.legs[leg].agreed.as_ref();
                 let theirs = agreed.map(|(_, theirs, _)| theirs.clone());
-                assert!(wanted.get(leg).is_none_or(|wanted| *wanted == theirs));
+                if let Some(wanted) = wanted.get(leg) {
+                    assert_eq!(*wanted, theirs);
+                    self.are_late.remove(leg);
+                }
             }
         }
         self.check_rest();
@@ -567,7 +575,7 @@ impl Town {
                 let (sip, sound) = (&self.sip.legs[&leg], &self.sound.legs[&leg]);
                 assert!(sip.round.is_none(), "{sip:?}");
                 assert_eq!(sound.joined, Some(other));
-                if !self.are_wrong.contains(&leg) {
+                if !self.are_wrong.contains(&leg) && !self.are_late.contains(&leg) {
                     assert_eq!(sip.agreed, sound.agreed(), "{leg:?}");
                 }
             }
@@ -589,7 +597,7 @@ impl Town {
                 Output::Sound(SoundOrder::Withdraw { leg, .. }) => Some(*leg),
                 _ => None,
             });
-            self.are_wrong.extend(withdrawn);
+            self.are_late.extend(withdrawn);
         }
         self.check(&input, &must, &out, has_broken);
         self.compare();
