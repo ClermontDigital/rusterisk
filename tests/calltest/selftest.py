@@ -56,6 +56,8 @@ def line_cases():
     for where, server, networks, is_allowed in LINES:
         site = {"trunks": [{"server": server, "networks": networks}]}
         yield f"a line to {where}", allows(check_lines, site, PROVIDERS), is_allowed
+    line = {"server": PROVIDERS[0], "networks": ONLY_THOSE, "domain": "sip.invalid"}
+    yield "a line with a domain", allows(check_lines, {"trunks": [line]}, PROVIDERS), False
     # Both ways to an engine ask the check first. Without a stand-in, any line is too much.
     bad = Site()
     bad.for_engine = lambda: site

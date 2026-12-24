@@ -42,6 +42,7 @@ def check_lines(site, providers=PROVIDERS):
     which is a stranger to a line. No suite has a stand-in yet, and so no line.
     """
     for line in site["trunks"]:
+        check(line.get("domain") is None, "nobody looks at the domain of a line yet")
         check(line["server"] in providers,
               f"a line goes to {line['server']}, which is no stand-in of this run")
         others = set(line["networks"]) - {f"{address}/32" for address in providers}
