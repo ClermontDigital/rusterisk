@@ -1,8 +1,8 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, onFailedChange, UNREACHABLE } from "../api.ts";
+import { onFailedChange } from "../api.ts";
 import { serverNow } from "../clock.ts";
-import { waitAfter } from "../errors.ts";
+import { isBusy, isUnanswered, waitAfter } from "../errors.ts";
 import { keepLooking } from "../seen.ts";
 
 /** The server's time, again and again, for something that counts down. */
@@ -26,6 +26,16 @@ export function useWhenVisible(act: () => unknown): void {
   }, [act]);
 }
 
+/** The same, and also when they come from a window that was beside this one all the time. */
+export function useWhenBack(act: () => unknown): void {
+  useWhenVisible(act);
+  useEffect(() => {
+    const look = () => void act();
+    addEventListener("focus", look);
+    return () => removeEventListener("focus", look);
+  }, [act]);
+}
+
 export interface Loaded<T> {
   data: T | null;
   error: unknown;
@@ -36,9 +46,10 @@ export interface Loaded<T> {
 const TRY_AGAIN = 5_000;
 
 /**
- * Loads something when the page opens, and tries again by itself while the server does not answer.
- * Others change things too, so it also loads when the person comes back to this tab, and when a
- * change failed. `isLive` turns that off. `load` must stay the same function between renders.
+ * Loads something when the page opens, and tries again by itself while the server does not answer
+ * or is busy. Others change things too, so it also loads when the person comes back to this tab,
+ * and when a change failed. `isLive` turns that off. `load` must stay the same function between
+ * renders.
  */
 export function useLoad<T>(
   load: (background: boolean, signal: AbortSignal) => Promise<T>,
@@ -63,7 +74,7 @@ export function useLoad<T>(
         if (signal.aborted) return TRY_AGAIN;
         // What was there stays, because old data with an error is more use than none.
         setState((before) => ({ data: before.data, error }));
-        if (error instanceof ApiError && error.code === UNREACHABLE) return TRY_AGAIN;
+        if (isUnanswered(error) || isBusy(error)) return Math.max(TRY_AGAIN, waitAfter(error));
       }
       return null;
     });
