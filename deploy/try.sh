@@ -54,6 +54,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'the server gets less than 30 s to end' update-server 's/^docker compose stop -t 30 /docker compose stop /'
   broken 'the advice gives the server less than 30 s to end' update-server 's/restart --no-deps -t 30 server/restart --no-deps server/'
   broken 'the advice does not wait until the server has ended' update-server '/^made=yes/,$!s/^\(next=.The old server is stopped or is being stopped, its data is as it was. Type: \)docker compose restart --no-deps -t 30 server/\1docker compose start server/'
+  broken 'nobody asks Docker whether the new server is healthy' update-server '/^healthy server || false$/d'
   broken 'the wait for a healthy server has no end' update-server 's/ --wait-timeout 180//'
   broken 'nobody waits for a healthy server' update-server 's/ --wait --wait-timeout/ --wait-timeout/'
   broken 'any trial counts' back-server 's/^ours() .*/ours() { test -e "$trial"; }/'
@@ -85,6 +86,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'without yes it says that the copy has gone' back-server '/^  next=.Nothing was changed\..$/d'
   broken 'what it writes is open to others' back-server 's/ umask 077;//'
   broken 'the old server may touch a second service' back-server 's/up -d --no-deps/up -d/'
+  broken 'nobody asks Docker whether the old server is healthy' back-server '/^healthy server || false$/d'
   broken 'the wait for a healthy server has no end' back-server 's/ --wait-timeout 180//'
   broken 'nobody waits for a healthy server' back-server 's/ --wait --wait-timeout/ --wait-timeout/'
   broken 'any service' replace '/^case \$service in engine|phones/d'
@@ -129,6 +131,10 @@ if [ "${1:-}" = breaks ]; then
   broken 'a refusal names a command' replace 's/case \$BASH_COMMAND in false) echo "STOPPED at line \$LINENO\." ;; \*) \(echo "STOPPED at line \$LINENO: \$BASH_COMMAND"\) ;; esac/\1/'
   broken 'nobody looks at the image that Docker has started' replace 's/{ \[\[ "\$was" == \*" \$image" \]\] || /{ true || /'
   broken 'a good end of certificates says nothing' replace 's/ \*) echo "The new certificates runs[^;]*;;//'
+  broken 'nobody asks Docker whether the new one is healthy' replace 's/ && good && stays; }$/ \&\& stays; }/'
+  broken 'nobody looks at the time of the start' replace 's/{{.State.StartedAt}}/since/'
+  broken 'no health check counts as good for every service' replace 's/== .certificates running none .\* \]\]/== *" running none "* ]]/'
+  broken 'a call to 000 refuses a swap that cuts nothing' replace 's/case \$code in 9|10) runs ;;/case $code in 9|10) ;;/'
   broken 'nobody looks again' replace 's/ && stays; }$/; }/'
   broken 'it looks again at once' replace 's/^stays() { sleep 12; /stays() { /'
   echo "$n breaks, bash $BASH_VERSION"; exit $bad
@@ -174,14 +180,16 @@ case "$*" in
     if [ -n "${SLOW:-}" ]; then echo stopping > "$W/$s.up"; kill -TERM "$PPID"; exit 130; fi     # stopped by hand while Docker stops the old one
     echo "$image" > "$W/$s"; echo yes > "$W/$s.up"; echo "$image" >> "$W/$s.starts"
     if [ -n "${DIES:-}" ] && [[ $image == r/[fi]* ]]; then echo dies > "$W/$s.up"; fi            # healthy at first, it ends soon after, and Docker starts it again
-    ! { [[ $image == r/[dfiq]* ]] && [ -n "${SICK:-}" ]; } ;;
+    [ -n "${QUIET:-}" ] || ! { [[ $image == r/[dfiq]* ]] && [ -n "${SICK:-}" ]; } ;;
   "compose ps --status running --quiet "*) [ "$(cat "$W/$6.up")" = no ] || echo id ;;
   "compose ps --quiet server") [ "$(cat "$W/running")" = no ] || echo server ;;
   "compose ps --quiet "*) [ "$(cat "$W/$4.up")" = no ] || echo "$4" ;;
   "inspect --format "*) [ -n "${4:-}" ] || exit 1; [ -z "${MUTE_LATER:-}" ] || [ ! -s "$W/slept" ] || exit 1   # asked after the 12 s, Docker does not answer
     if [ "$4" = server ]; then up=$(cat "$W/running"); image=$(cat "$W/image"); n=0; else up=$(cat "$W/$4.up"); image=$(cat "$W/$4"); n=$(wc -l < "$W/$4.starts" | tr -d ' '); fi
     status=running; if [ "$up" = no ]; then status=exited; fi
-    health=healthy; if [[ $image == r/[dfiq]* ]] && [ -n "${SICK:-}" ]; then health=starting; fi
+    health=healthy; if { [[ $image == r/[dfiq]* ]] || [ -n "${ALL_SICK:-}" ]; } && [ -n "${SICK:-}" ]; then health=starting; fi
+    if [ "$4" = server ] && [[ $image == ${HANGS:-none}* ]]; then health=starting; fi
+    if [ "$4" = certificates ] || [ "$4" = "${BARE:-none}" ]; then health=none; fi
     f=$3; f=${f//'{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'/$health}; f=${f//'{{.State.Health.Status}}'/$health}
     f=${f//'{{.State.Status}}'/$status}; f=${f//'{{.Config.Image}}'/$image}; echo "${f//'{{.State.StartedAt}}'/T$n}" ;;   # what was asked for, in its order
 esac
@@ -213,7 +221,7 @@ chmod +x "$top/bin/docker" "$top/bin/sync" "$top/bin/ln"
 again() { unset FAIL STOP_AT CALLS; }
 fresh() {   # an old server that runs, and what an update of last month left behind
   local s; W=$(mktemp -d "$top/w.XXXXXX") || exit 1; export W; mkdir -p "$W/etc" "$W/top/server" "$W/top/copies" "$W/top/trial"
-  again; unset FULL_AT SPOILS SICK AWAY FROM_ASK AT_FIRST TWO_DISKS ENGINE_IMAGE SERVER_IMAGE SLOW NOT_MADE DIES MUTE_LATER FIXED RISES; d=$W/top/server; c=$W/top/copies; t=$W/top/trial/trial
+  again; unset FULL_AT SPOILS SICK AWAY FROM_ASK AT_FIRST TWO_DISKS ENGINE_IMAGE SERVER_IMAGE SLOW NOT_MADE DIES MUTE_LATER FIXED RISES QUIET HANGS BARE ALL_SICK; d=$W/top/server; c=$W/top/copies; t=$W/top/trial/trial
   printf 'RUSTERISK_NAME=x\nSERVER_IMAGE=%s\nENGINE_IMAGE=%s\nPHONES_IMAGE=%s\nWEB_IMAGE=%s\nCERTIFICATES_IMAGE=%s\n' "$O" "$E" "$H" "$P" "$C" > "$W/etc/.env"
   echo old-data > "$d/rusterisk.db"; : > "$d/rusterisk.db-journal"; echo id > "$d/machine"
   echo last-month > "$c/before.db"; echo older > "$c/after.db"; echo "SERVER_IMAGE=$L" > "$c/image"; touch "$c/trial"
@@ -290,6 +298,7 @@ fresh; export CALLS=9; update; want 'a call to 000 does not stop it' $? 0
 fresh; export CALLS=1; update; want 'an engine without a site does' $? 1; has 'and it names the log before the way back' "$W/out" 'is in its log, which going back throws away: docker compose logs server   Then: ./back-server'
 fresh; export CALLS=10; update; want 'the same during a call to 000' $? 1; has 'and it says' "$W/out" ./back-server
 fresh; export CALLS=11; update; want 'and so does an engine that says that it does not have the site' "$? $(state)" "1 ${NEW}trial"; has 'and it says' "$W/out" ./back-server
+fresh; export HANGS=r/n; update; want 'the wait for a new server that is not healthy ends with 0 and without a word: update-server stops' "$? $(state)" "1 ${NEW}trial"; has 'and it says what Docker says' "$W/out" 'Docker does not call the server healthy.'; unset HANGS; by_word; want 'and then what it says' "$(state)" "$OLD"
 fresh; export SLOW=1; update && want 'update, stopped by hand while Docker stops the server' went-on stopped; unset SLOW; has 'and it says so' "$W/out" 'STOPPED by hand.'; has 'and that the server may still be at it' "$W/out" 'is stopped or is being stopped'
 by_word; later; want 'then what it says, at once: the old server runs' "$(state)" "$OLD"
 fresh; export SLOW=1; update; unset SLOW; by_file; later; want 'or by the guide, at once' "$(state)" "$OLD"
@@ -331,6 +340,7 @@ for n in $(seq 3 "$(lines update-server)"); do   # the same for every power cut 
 fresh; part "$(grep -n '^mv "$copies/next.db" "$copies/before.db"' "$from/update-server" | cut -d : -f 1)" update-server "$N"; docker compose restart --no-deps -t 30 server
 back restore; want 'restore after an update that had put its copy away and never started its server' "$? $(state)" "1 $OLD"; has 'and it says so' "$W/out" 'The update never started its server, so there is nothing to put back'; want 'and not that the copy has gone' "$(grep -c 'is not there any more' "$W/out")" 0
 for x in 1 10 11; do fresh; update; export CALLS=$x; back; want "back, and calls says $x" "$? $(state)" "1 ${OLD}trial"; has 'and it says why the pages stay shut' "$W/out" 'The engine is not there or does not have its site yet'; has 'and where to look' "$W/out" 'docker compose logs server'; again; by_word; want 'then what it says' "$(state)" "$OLD"; done
+fresh; update; export HANGS=r/s; back; want 'the wait for an old server that is not healthy ends with 0 and without a word: the pages stay shut' "$? $(state)" "1 ${OLD}trial"; has 'and it says what Docker says' "$W/out" 'Docker does not call the server healthy.'; has 'and where the reason is' "$W/out" 'The old server did not come up.'; unset HANGS; by_word; want 'and then what it says' "$(state)" "$OLD"
 fresh; update; export CALLS=9; back; want 'back during a call to 000' "$? $(state)" "0 $OLD"
 fresh; update; for x in restor -h now; do back "$x"; want "back-server $x" $? 1; want 'and nothing happened' "$(state)" "${NEW}trial"; done
 fresh; update; rm "${t:?}"; export SERVER_IMAGE=$L; back restore; want 'a variable of the shell does not count' "$(state)" "${OLD}waits"
@@ -393,6 +403,13 @@ for x in '9 0' '0 9' '10 11' '11 10'; do fresh; echo no > "$W/phones.up"; export
 for x in '9 11' '10 0' '9 1' '1 10'; do fresh; echo no > "$W/phones.up"; export AT_FIRST=${x% *} CALLS=${x#* } FROM_ASK=2; swap yes phones "$I"; want "nothing of phones runs, calls says ${x% *} and after the question ${x#* }: nothing is replaced" "$? $(phones) $(grep -c 'compose up' "$W/log")" '1 r/h r/h 0'; has 'and it says so' "$W/out" 'Begin again'; done
 fresh; echo no > "$W/phones.up"; export RISES=phones; swap yes phones "$I"; want 'something of phones runs after the question, which said that nothing does: nothing is replaced' "$? $(phones) $(grep -c 'compose up' "$W/log")" '1 r/h r/h 0'; has 'and it says so' "$W/out" 'Something of phones runs now, and the question said that nothing does. Begin again, so that the question says what is so now.'
 fresh; echo no > "$W/phones.up"; export RISES=phones CALLS=9; swap yes phones "$I"; want 'the same during a call to 000' "$? $(phones) $(grep -c 'compose up' "$W/log")" '1 r/h r/h 0'; has 'and it says so' "$W/out" 'while a call to 000 is up'
+fresh; export SICK=1 QUIET=1; swap yes engine "$F"; want 'the wait for a new engine that is not healthy ends with 0 and without a word: the old one is back' "$? $(engine)" '1 r/e r/e'; has 'and it says what Docker says' "$W/out" 'Docker does not call engine healthy.'
+fresh; export SICK=1 QUIET=1 CALLS=1; swap yes engine "$F"; want 'the same when nobody knew about calls' "$? $(engine)" '1 r/e r/e'
+fresh; export SICK=1 QUIET=1; swap yes phones "$I"; want 'the same for phones' "$? $(phones)" '1 r/h r/h'; has 'and it says what Docker says' "$W/out" 'Docker does not call phones healthy.'
+fresh; export SICK=1 QUIET=1; swap yes web "$Q"; want 'the same for web' "$? $(of web)" '1 r/p r/p'
+fresh; export SICK=1 QUIET=1 ALL_SICK=1; swap yes engine "$F"; want 'and an old engine that is not healthy either does not run again' $? 1; has 'the way back is named' "$W/out" "Type now: ./replace engine $E"; want 'and the script does not say that it runs' "$(grep -c 'The old one runs again' "$W/out")" 0
+fresh; swap yes certificates "$D"; want 'certificates without a health check is taken' "$? $(of certificates)" '0 r/d r/d'
+fresh; export BARE=web; swap yes web "$Q"; want 'web without a health check is not' $? 1; has 'and it says what Docker says' "$W/out" 'Docker does not call web healthy.'
 fresh; export NOT_MADE=1; swap yes engine "$F"; want 'a new engine that cannot be made: the old one runs' "$? $(engine) $(cat "$W/engine.up")" '1 r/e r/e yes'; want 'and was never started anew' "$(wc -l < "$W/engine.starts" | tr -d ' ')" 0; has 'and it says so' "$W/out" 'The old one runs again.'
 fresh; export SLOW=1 CALLS=1; swap yes engine "$F"; want 'replace engine, stopped by hand while Docker stops the old one' $? 1; has 'the way back is named' "$W/out" "Type now: ./replace engine $E"; unset SLOW
 swap yes engine "$E"; want 'then what it says, at once, while nobody knows about calls: it ends as it does when it is typed late' "$? $(tail -1 "$W/out")" "0 Let two phones call each other. If they do not hear each other: ./replace engine $E"; has 'and it says what it did' "$W/out" 'It does not run yet. It is started once more.'; want 'and calls was not asked about an engine of which nothing runs' "$(asks)" 4
