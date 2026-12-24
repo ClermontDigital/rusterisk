@@ -76,6 +76,8 @@ class Site:
                             "devices": [device(login) for login in logins.values()]}
                            for number, logins in self.devices.items()],
             "trunks": [], "emergency": [],
+            "offices": [{"id": 1, "name": "Office", "networks": [], "area_code": "07"}],
+            "numbers": [], "allowed": [], "groups": [], "schedules": [], "origins": [],
         }
 
     def after(self, change):
