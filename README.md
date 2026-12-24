@@ -15,12 +15,12 @@ Desk phones, a mobile app, lines to the outside, voicemail by email, and web pag
 | Transfer, music, voicemail, lines to the outside, emergency calls | Designed, not built yet |
 | Server: accounts, extensions, pairing, mail, pushes | Written for an earlier design. Being moved to the new engine, and does not build until then |
 | Web pages | Work, and are tested without a server |
-| Installation, updates and backups | Written for an earlier design, whose files still name Asterisk. They cannot work with the new engine and are being replaced. Do not use them yet |
+| Installation, updates and backups | Designed, not built yet. What was written for an earlier design has been removed |
 | Mobile app and SDK | In a repository of their own, not public yet |
 
 An earlier version of Rusterisk was a management service for Asterisk. This one replaces it, and nothing of Asterisk stays in it.
 
-The engine and the server are written in Rust. Around them, the web pages are TypeScript, the proxy in front is nginx, and the installer is a shell script. The tests that place calls between softphones are Python.
+The engine and the server are written in Rust. So will be the program in front of them, which handles the encryption of what comes from the internet. The web pages are TypeScript, the database is SQLite, and the tests that place calls between softphones are Python.
 
 ## Fast, secure, lightweight, and without faults
 
@@ -28,11 +28,11 @@ These are the goals. Where a goal can be measured, a test fails when we miss it,
 
 | Goal | Measured | The tests allow |
 |---|---|---|
-| The time that sound needs through the engine, with 100 calls at once | Less than 0.05 ms for half of it, less than 1 ms for 999 of 1,000 packets | 1 ms and 5 ms |
-| 200 phones sign in, 100 calls begin | 0.2 s each at most | 2 s each |
-| Memory of the engine's own with 100 calls | 2 MB | 10 MB |
-| Size of the engine, which is all that its container has in it | 3.4 MB | 10 MB |
-| From its start until phones can call | 0.12 s | 1 s |
+| The time that sound needs through the engine, with 100 calls at once | Less than 0.05 ms for half of it, less than 1 ms for 999 of 1,000 packets | 0.2 ms and 5 ms |
+| 200 phones sign in, 100 calls begin | 0.2 s each at most | 1 s each |
+| Memory of the engine's own with 100 calls | 2 MB | 5 MB |
+| Size of the engine's image, which has nothing in it but the program | 3.4 MB | 5 MB |
+| From its start until phones can call | 0.12 s | 0.5 s |
 
 Measured in December 2026 on the machines on which GitHub runs our tests, between desk phones, with G.711 and without encryption.
 
@@ -64,7 +64,6 @@ tests/run.sh              # real calls between softphones, and what each side he
 | `crates/` | The engine |
 | `server/`, `web/` | The server and its web pages. See [web/README.md](web/README.md) |
 | `tests/` | Calls between real softphones. See [tests/README.md](tests/README.md) |
-| `proxy/`, `host/`, `rusterisk` | The installation |
 | `docs/` | How it works, and why |
 
 ## How it is made

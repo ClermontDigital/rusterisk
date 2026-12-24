@@ -56,6 +56,20 @@ jobs:
               exit 1
             fi
           done
+      # The engine is Rust from end to end, and a release has no switch that is only for tests.
+      - name: What is built into the engine
+        run: |
+          cargo tree --locked --package engine --edges normal,build --prefix none \
+            --format '{p} [{f}]' > "$RUNNER_TEMP/tree"
+          grep '^engine ' "$RUNNER_TEMP/tree"
+          if grep -E '^(cc|cmake|bindgen) ' "$RUNNER_TEMP/tree"; then
+            echo "::error::This builds or binds C"
+            exit 1
+          fi
+          if grep -E '\[(.*,)?(testing|faults)(,.*)?\]' "$RUNNER_TEMP/tree"; then
+            echo "::error::This is only for tests"
+            exit 1
+          fi
 
   lints:
     name: Engine lints
@@ -170,19 +184,15 @@ jobs:
       - run: npm run build
       - run: npm audit
 
-  command:
-    name: The command rusterisk
+  scripts:
+    name: Shell scripts
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: >-
-          shellcheck -x rusterisk host/rusterisk host/check.sh tests/command/standin
-          tests/run.sh tests/try.sh .github/encrypt.sh
-      - run: WORKERS=4 tests/command/test.py
-        if: ${{ !cancelled() }}
+      - run: shellcheck -x tests/run.sh tests/try.sh .github/encrypt.sh
 
   calls:
     name: Calls between softphones
@@ -284,6 +294,17 @@ jobs:
           # Written as a code, so that this file passes. Licences of others keep their text.
           if git grep -nIF "$(printf '\342\200\224')" -- . ':!web/public/licences'; then
             echo "::error::Use a comma, a colon or a new sentence"
+            exit 1
+          fi
+      # The design stands on its own. A few pages may name Asterisk, to say that this is none, and a
+      # list of common passwords has the word as well.
+      # server/ and web/ are left out until they have moved to the new engine.
+      - name: Nothing of Asterisk
+        run: |
+          if git grep -inI asterisk -- . ':!README.md' ':!docs/ARCHITECTURE.md' \
+            ':!docs/architecture/decisions.md' ':!.github/workflows/test.yml' \
+            ':!server' ':!web'; then
+            echo "::error::Only the pages in this list may name it"
             exit 1
           fi
       - name: No em dashes and no co-authors in commits
