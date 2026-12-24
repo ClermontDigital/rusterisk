@@ -235,6 +235,36 @@ fn roots(bytes: &[u8]) -> Result<RootCertStore, Refused> {
     Ok(roots)
 }
 
+/// Reads bytes as each kind of file that a front reads, for the program that looks for bytes
+/// which it cannot take. What has to be so whatever they are is said here.
+#[cfg(feature = "fuzz")]
+pub fn fuzz(bytes: &[u8]) {
+    use std::sync::LazyLock;
+
+    use rustls::crypto::aws_lc_rs::default_provider;
+
+    static PROVIDER: LazyLock<CryptoProvider> = LazyLock::new(default_provider);
+    // A file with a key and its chain. Less is asked of a proof, so what is good as a
+    // certificate is good as a proof.
+    let certificate = load(bytes, &PROVIDER, false);
+    let proof = load(bytes, &PROVIDER, true);
+    if let Ok(loaded) = &certificate {
+        assert!(proof.is_ok());
+        let _ = loaded.is_for("pbx.example");
+    }
+    // A file of roots.
+    let _ = roots(bytes);
+    // One certificate by itself. Where `rustls` reads it as well, both find the same key in it.
+    if let Some(read) = der::certificate(bytes) {
+        let der = CertificateDer::from(bytes);
+        if let Ok(parsed) = ParsedCertificate::try_from(&der) {
+            let key = parsed.subject_public_key_info();
+            let found: &[u8] = key.as_ref();
+            assert_eq!(found, read.key);
+        }
+    }
+}
+
 /// Why a client that checks would not take a chain, in words that stay the same from one look to
 /// the next.
 fn chain_word(error: &rustls::Error) -> &'static str {

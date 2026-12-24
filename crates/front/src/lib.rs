@@ -313,6 +313,13 @@ fn run(settings: Settings) -> Result<(), Failed> {
     ended
 }
 
+/// For the program in `fuzz/`, which looks for bytes in a file of certificates that the front
+/// cannot take. Nothing else is built with this.
+#[cfg(feature = "fuzz")]
+pub fn fuzz_certificate_file(bytes: &[u8]) {
+    certificates::fuzz(bytes);
+}
+
 /// The whole program: reads the environment, runs until it is asked to end, and says why if it
 /// ends for another reason.
 pub fn main() -> ExitCode {
