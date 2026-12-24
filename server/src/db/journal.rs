@@ -1,0 +1,206 @@
+//! What the call engine has written down, as it said it.
+
+use ::types::{JournalId, Timestamp};
+use link::{Entry, Store};
+use sqlx::{Row, SqliteConnection};
+
+use super::{
+    Db, DbError,
+    audit::{EmergencyCall, Outcome},
+};
+
+/// One entry as it came.
+#[derive(Debug, Clone)]
+pub struct JournalEntry {
+    pub store: Store,
+    pub seq: u64,
+    pub at: Timestamp,
+    /// `Err`: this server cannot read it, so it is kept as it is.
+    pub entry: Result<Entry, Box<str>>,
+}
+
+/// Up to which number everything was saved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub calls: u64,
+    pub emergency: u64,
+    pub lines: u64,
+}
+
+impl Seen {
+    fn of(&mut self, store: Store) -> &mut u64 {
+        match store {
+            Store::Calls => &mut self.calls,
+            Store::Emergency => &mut self.emergency,
+            Store::Lines => &mut self.lines,
+        }
+    }
+}
+
+fn name(store: Store) -> &'static str {
+    match store {
+        Store::Calls => "calls",
+        Store::Emergency => "emergency",
+        Store::Lines => "lines",
+    }
+}
+
+impl Db {
+    pub async fn journal_seen(&self, journal: JournalId) -> Result<Seen, DbError> {
+        let mut connection = self.pool.acquire().await?;
+        seen(&mut connection, journal).await
+    }
+
+    /// Saves all of these or none, and says for each store up to where the engine can forget.
+    ///
+    /// Numbers can be missing, and nobody waits for them. What was saved before is not saved again,
+    /// but the engine has to hear it again.
+    pub async fn save_journal(
+        &self,
+        journal: JournalId,
+        entries: &[JournalEntry],
+    ) -> Result<Vec<(Store, u64)>, DbError> {
+        let mut tx = self.begin().await?;
+        let mut seen = seen(&mut tx, journal).await?;
+        let mut stores = Vec::new();
+        for entry in entries {
+            if !stores.contains(&entry.store) {
+                stores.push(entry.store);
+            }
+            let last = seen.of(entry.store);
+            if entry.seq > *last {
+                *last = entry.seq;
+                self.save_entry(&mut tx, journal, entry).await?;
+            }
+        }
+        let mut saved = Vec::new();
+        for store in stores {
+            let last = *seen.of(store);
+            sqlx::query(
+                "INSERT INTO journal_seen (journal, store, seen, used) \
+                 VALUES (?, ?, ?, (SELECT coalesce(max(used), 0) + 1 FROM journal_seen)) \
+                 ON CONFLICT (journal, store) \
+                 DO UPDATE SET seen = excluded.seen, used = excluded.used",
+            )
+            .bind(journal.to_string())
+            .bind(name(store))
+            .bind(number(last)?)
+            .execute(&mut *tx)
+            .await?;
+            saved.push((store, last));
+        }
+        sqlx::query(
+            "DELETE FROM journal_seen WHERE used <= \
+             (SELECT used FROM journal_seen ORDER BY used DESC LIMIT 1 OFFSET ?)",
+        )
+        .bind(self.keep.journals_seen)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(saved)
+    }
+
+    async fn save_entry(
+        &self,
+        connection: &mut SqliteConnection,
+        journal: JournalId,
+        entry: &JournalEntry,
+    ) -> Result<(), DbError> {
+        let text = match &entry.entry {
+            Ok(entry) => serde_json::to_string(entry).map_err(|_| DbError::Corrupt("entry"))?,
+            Err(json) => json.to_string(),
+        };
+        let row = sqlx::query(
+            "INSERT INTO journal (store, place, journal, seq, at, entry) \
+             SELECT ?1, coalesce(max(place), 0) + 1, ?2, ?3, ?4, ?5 FROM journal WHERE store = ?1 \
+             ON CONFLICT (journal, store, seq) DO NOTHING RETURNING place",
+        )
+        .bind(name(entry.store))
+        .bind(journal.to_string())
+        .bind(number(entry.seq)?)
+        .bind(entry.at.as_millisecond())
+        .bind(text)
+        .fetch_optional(&mut *connection)
+        .await?;
+        let Some(row) = row else {
+            // It belongs to a journal that was not used for so long that nobody knows it any more.
+            return Ok(());
+        };
+        let keep = match entry.store {
+            Store::Calls | Store::Lines => self.keep.journal,
+            Store::Emergency => self.keep.journal_emergencies,
+        };
+        sqlx::query("DELETE FROM journal WHERE store = ? AND place <= ?")
+            .bind(name(entry.store))
+            .bind(row.try_get::<i64, _>("place")? - i64::from(keep))
+            .execute(&mut *connection)
+            .await?;
+        self.record_if_emergency(connection, entry).await
+    }
+
+    /// Every attempt to reach emergency services is in the audit record too.
+    async fn record_if_emergency(
+        &self,
+        connection: &mut SqliteConnection,
+        entry: &JournalEntry,
+    ) -> Result<(), DbError> {
+        let call = match &entry.entry {
+            Ok(Entry::Emergency {
+                by,
+                address,
+                dialled,
+                tried,
+                connected,
+                ..
+            }) => EmergencyCall {
+                device: match by {
+                    ::types::Caller::Device(device) => Some(device),
+                    ::types::Caller::Stranger | ::types::Caller::Trunk(_) => None,
+                },
+                address: Some(*address),
+                number: Some(dialled.as_str()),
+                outcome: match (connected, tried) {
+                    (true, _) => Outcome::Connected,
+                    (false, Some(_)) => Outcome::Tried,
+                    (false, None) => Outcome::Failed,
+                },
+            },
+            Err(_) if entry.store == Store::Emergency => EmergencyCall {
+                device: None,
+                address: None,
+                number: None,
+                outcome: Outcome::Unknown,
+            },
+            _ => return Ok(()),
+        };
+        self.record_emergency_call(connection, entry.at.into(), call)
+            .await
+    }
+}
+
+async fn seen(connection: &mut SqliteConnection, journal: JournalId) -> Result<Seen, DbError> {
+    let mut seen = Seen::default();
+    let rows = sqlx::query("SELECT store, seen FROM journal_seen WHERE journal = ?")
+        .bind(journal.to_string())
+        .fetch_all(connection)
+        .await?;
+    for row in rows {
+        let last = u64::try_from(row.try_get::<i64, _>("seen")?);
+        let last = last.map_err(|_| DbError::Corrupt("number of an entry"))?;
+        let store: &str = row.try_get("store")?;
+        for known in [Store::Calls, Store::Emergency, Store::Lines] {
+            if name(known) == store {
+                *seen.of(known) = last;
+            }
+        }
+    }
+    Ok(seen)
+}
+
+/// No engine gets to numbers that do not fit.
+fn number(seq: u64) -> Result<i64, DbError> {
+    i64::try_from(seq).map_err(|_| DbError::Corrupt("number of an entry"))
+}
+
+#[cfg(test)]
+mod tests;

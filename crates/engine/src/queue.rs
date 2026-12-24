@@ -31,10 +31,9 @@ pub trait Message {
     /// Nothing comes for this leg any more after it.
     fn is_ending(&self) -> bool;
 
-    /// A leg stays in the lane it began in. What belongs to no leg is ordinary.
-    fn lane(&self) -> Lane {
-        self.leg().map_or(Lane::Ordinary, |leg| leg.lane)
-    }
+    /// A leg stays in the lane it began in, except for an end that makes room for a call to
+    /// emergency services. What belongs to no leg says itself where it goes.
+    fn lane(&self) -> Lane;
 }
 
 /// How many reasons there are not to begin new ordinary calls. Each lane that is crowded is one, of

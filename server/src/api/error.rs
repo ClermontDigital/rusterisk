@@ -1,6 +1,10 @@
 //! Errors as callers see them. What went wrong inside goes to the log and not into the answer.
 
-use std::time::Duration;
+use std::{
+    fmt::Display,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Json,
@@ -13,9 +17,11 @@ use axum::{
     },
     response::{IntoResponse, Response},
 };
+use link::Broken;
 use serde::Serialize;
-use tracing::error;
+use tracing::{error, warn};
 
+use super::{LINES_FOR_STRANGERS, limit::LogLimit};
 use crate::{db::DbError, mail::MailTrouble, signin::passwords::HashError, types::Invalid};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +67,15 @@ impl ApiError {
         "internal",
         "Something went wrong. The server's log has the details.",
     );
+    pub const DATABASE_HELD: Self = Self {
+        retry_after: Some(Duration::from_secs(60)),
+        ..Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_held",
+            "Nothing was changed, because another program holds the server's database, for example \
+             to copy it. Try again in a minute. Phones and calls carry on.",
+        )
+    };
     pub const EXTENSION_EXISTS: Self = Self::new(
         StatusCode::CONFLICT,
         "extension_exists",
@@ -70,6 +85,16 @@ impl ApiError {
         StatusCode::CONFLICT,
         "too_many_devices",
         "This extension has as many devices as it can have. Remove one first.",
+    );
+    pub const SITE_FULL: Self = Self::new(
+        StatusCode::CONFLICT,
+        "site_full",
+        "This site has as many extensions or phones as it can have. Remove one first.",
+    );
+    pub const BREAKS_RULE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "breaks_rule",
+        "The call engine would refuse this, so nothing was changed. The server's log says why.",
     );
     pub const NO_APP_ADDRESS: Self = Self::new(
         StatusCode::CONFLICT,
@@ -248,9 +273,17 @@ impl From<Invalid> for ApiError {
 
 impl From<HashError> for ApiError {
     fn from(error: HashError) -> Self {
-        error!(%error, "a request failed");
-        Self::INTERNAL
+        failed(&error)
     }
+}
+
+/// Anyone can cause this while something is wrong with the database.
+fn failed(error: &dyn Display) -> ApiError {
+    static LOGGED: LazyLock<LogLimit> = LazyLock::new(|| LogLimit::new(LINES_FOR_STRANGERS));
+    if let Some(left_out) = LOGGED.line(Instant::now()) {
+        error!(%error, left_out, "a request failed");
+    }
+    ApiError::INTERNAL
 }
 
 impl From<DbError> for ApiError {
@@ -262,10 +295,17 @@ impl From<DbError> for ApiError {
             DbError::NotLetIn => Self::UNAUTHORIZED,
             DbError::InvalidLink => Self::INVALID_LINK,
             DbError::LinkExpired => Self::LINK_EXPIRED,
-            error => {
-                error!(%error, "a request failed");
-                Self::INTERNAL
+            // The limits are the only rules for the site as a whole that a change can break.
+            DbError::BreaksRule(broken) if &*broken.row == "site" => Self::SITE_FULL,
+            DbError::BreaksRule(Broken { row, rule }) => {
+                warn!(%row, %rule, "a change was refused, because it would break a rule");
+                Self::BREAKS_RULE
             }
+            DbError::Held => {
+                failed(&error);
+                Self::DATABASE_HELD
+            }
+            error => failed(&error),
         }
     }
 }

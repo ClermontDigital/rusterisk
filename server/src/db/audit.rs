@@ -7,8 +7,16 @@ use std::{net::IpAddr, time::SystemTime};
 
 use sqlx::{Row, SqliteConnection};
 
-use super::{Db, DbError, from_unix_seconds, unix_seconds};
-use crate::types::{AccountName, DeviceUsername, SecretHash};
+use super::{Db, DbError, from_unix_seconds, mail::insert_notice, unix_seconds};
+use crate::{
+    mail::Letter,
+    types::{AccountName, DeviceId, MailAddress, SecretHash},
+};
+
+/// In a day. Nobody mistypes a code that often, and whoever stays below needs about a hundred years
+/// to guess one.
+const GUESSES_WITH_THE_PASSWORD: u32 = 10;
+pub(super) const DAY_SECONDS: i64 = 24 * 60 * 60;
 
 /// Who is asking, and from where.
 #[derive(Debug, Clone)]
@@ -36,7 +44,7 @@ pub enum Who {
     Account(AccountName),
     /// Whoever has the token that works until there is an account.
     AdminToken,
-    Device(DeviceUsername),
+    Device(DeviceId),
     /// Someone with a pairing code, which may turn out not to be valid.
     PairingCode,
     /// Someone with the key from a link in a mail, which may turn out not to be valid.
@@ -89,7 +97,7 @@ pub(super) enum Action {
     /// Instead of the authenticator, which may be in other hands.
     UseRecoveryCode,
     SignIn,
-    /// The settings of a mailbox.
+    /// The settings.
     ChangeVoicemail,
     /// Someone opened the link in the test mail.
     ConfirmMail,
@@ -98,10 +106,8 @@ pub(super) enum Action {
     PlayVoicemail,
     MarkVoicemail,
     DeleteVoicemail,
-    /// With `*97`.
-    ListenVoicemail,
-    /// Found later, without knowing which phone it was.
-    VoicemailChangedByPhone,
+    /// The engine was given a site again with which it had failed.
+    TrySiteAgain,
 }
 
 impl Action {
@@ -130,8 +136,7 @@ impl Action {
             Self::PlayVoicemail => "play_voicemail",
             Self::MarkVoicemail => "mark_voicemail",
             Self::DeleteVoicemail => "delete_voicemail",
-            Self::ListenVoicemail => "listen_voicemail",
-            Self::VoicemailChangedByPhone => "voicemail_changed_by_phone",
+            Self::TrySiteAgain => "try_site_again",
         }
     }
 
@@ -140,11 +145,7 @@ impl Action {
     fn kind(self) -> &'static str {
         match self {
             Self::SignIn => SIGN_IN,
-            Self::PlayVoicemail
-            | Self::MarkVoicemail
-            | Self::DeleteVoicemail
-            | Self::ListenVoicemail
-            | Self::VoicemailChangedByPhone => VOICEMAIL,
+            Self::PlayVoicemail | Self::MarkVoicemail | Self::DeleteVoicemail => VOICEMAIL,
             _ => CHANGE,
         }
     }
@@ -182,6 +183,51 @@ impl Refusal {
             Self::MailLink => "voicemail_link",
         }
     }
+
+    /// Whether it takes a password or a session to get this far. A flood of what anyone can cause
+    /// must not hide these.
+    pub fn is_serious(self) -> bool {
+        matches!(self, Self::SecondFactor | Self::Confirm)
+    }
+
+    fn kind(self) -> &'static str {
+        if self.is_serious() {
+            SERIOUS_REFUSAL
+        } else {
+            REFUSAL
+        }
+    }
+}
+
+/// Someone tried to reach emergency services, as the engine says it.
+pub(super) struct EmergencyCall<'a> {
+    /// `None` if nobody was signed in there.
+    pub device: Option<&'a DeviceId>,
+    pub address: Option<IpAddr>,
+    pub number: Option<&'a str>,
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Outcome {
+    /// It goes to a line now. There can be more than one of these for one call.
+    Tried,
+    Connected,
+    /// There was no line to try.
+    Failed,
+    /// This server cannot read what the engine says about it. The journal has that.
+    Unknown,
+}
+
+impl Outcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Tried => "emergency_call_tried",
+            Self::Connected => "emergency_call",
+            Self::Failed => "emergency_call_failed",
+            Self::Unknown => "emergency_call_unread",
+        }
+    }
 }
 
 /// How many of the newest entries are kept. Each kind is counted apart: anyone can cause refusals,
@@ -190,9 +236,15 @@ impl Refusal {
 pub(super) struct Keep {
     pub changes: u32,
     pub refusals: u32,
+    pub serious_refusals: u32,
     pub emergencies: u32,
     pub sign_ins: u32,
     pub voicemail: u32,
+    /// Of the engine's journal: calls, and as many uses of lines.
+    pub journal: u32,
+    pub journal_emergencies: u32,
+    /// Of how many stores of how many engines is it known what was saved.
+    pub journals_seen: u32,
 }
 
 impl Default for Keep {
@@ -200,15 +252,20 @@ impl Default for Keep {
         Self {
             changes: 10_000,
             refusals: 1_000,
+            serious_refusals: 1_000,
             emergencies: 1_000,
             sign_ins: 1_000,
             voicemail: 10_000,
+            journal: 500_000,
+            journal_emergencies: 50_000,
+            journals_seen: 1_000,
         }
     }
 }
 
 const CHANGE: &str = "change";
 const REFUSAL: &str = "refusal";
+const SERIOUS_REFUSAL: &str = "serious-refusal";
 const EMERGENCY: &str = "emergency";
 const SIGN_IN: &str = "sign-in";
 const VOICEMAIL: &str = "voicemail";
@@ -216,6 +273,8 @@ const VOICEMAIL: &str = "voicemail";
 /// Everything but who and what is only there when it applies.
 #[derive(Default)]
 struct Entry<'a> {
+    /// `None` is now.
+    at: Option<SystemTime>,
     kind: &'static str,
     action: &'static str,
     who: (&'static str, Option<&'a str>),
@@ -251,7 +310,7 @@ impl Db {
         by: &Caller,
         action: Action,
         extension: &str,
-        device: Option<&DeviceUsername>,
+        device: Option<&DeviceId>,
     ) -> Result<(), DbError> {
         let entry = Entry {
             kind: action.kind(),
@@ -259,7 +318,24 @@ impl Db {
             who: by.who.kind_and_name(),
             address: Some(by.address),
             extension: Some(extension),
-            device: device.map(DeviceUsername::as_str),
+            device: device.map(DeviceId::as_str),
+            ..Entry::default()
+        };
+        self.write(connection, &entry).await
+    }
+
+    /// The same for something about the site as a whole.
+    pub(super) async fn record_site(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        action: Action,
+    ) -> Result<(), DbError> {
+        let entry = Entry {
+            kind: action.kind(),
+            action: action.as_str(),
+            who: by.who.kind_and_name(),
+            address: Some(by.address),
             ..Entry::default()
         };
         self.write(connection, &entry).await
@@ -308,7 +384,7 @@ impl Db {
         account: Option<&AccountName>,
     ) -> Result<(), DbError> {
         let entry = Entry {
-            kind: REFUSAL,
+            kind: refusal.kind(),
             action: refusal.as_str(),
             who: Who::Unknown.kind_and_name(),
             address: Some(address),
@@ -321,44 +397,75 @@ impl Db {
         Ok(())
     }
 
-    /// A phone called an emergency number. Asterisk says so after the fact, so check the number
-    /// and the device before they come here. The device may have been removed since.
-    pub async fn record_emergency_call(
+    /// Whether somebody has had the right password for this account and a wrong second factor many
+    /// times today, and nobody was told for a day. If so, this mail is in line afterwards.
+    pub async fn warn_of_guesses(
         &self,
-        number: &str,
-        device: Option<&DeviceUsername>,
-        connected: bool,
-    ) -> Result<(), DbError> {
+        account: &AccountName,
+        mail: Option<(&MailAddress, Letter)>,
+    ) -> Result<bool, DbError> {
+        let now = unix_seconds(SystemTime::now());
         let mut tx = self.begin().await?;
+        let is_due = sqlx::query(
+            "UPDATE accounts SET warned_at = ?1 \
+             WHERE name = ?2 AND ifnull(warned_at, 0) NOT BETWEEN ?1 - ?3 AND ?1 \
+             AND (SELECT count(*) FROM audit WHERE kind = ?4 AND action = ?5 AND account = ?2 \
+                  AND at > ?1 - ?3) >= ?6",
+        )
+        .bind(now)
+        .bind(account.as_str())
+        .bind(DAY_SECONDS)
+        .bind(SERIOUS_REFUSAL)
+        .bind(Refusal::SecondFactor.as_str())
+        .bind(GUESSES_WITH_THE_PASSWORD)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if is_due {
+            if let Some((to, letter)) = mail {
+                insert_notice(&mut tx, to, &letter).await?;
+            }
+            tx.commit().await?;
+        }
+        Ok(is_due)
+    }
+
+    /// The engine says afterwards what a phone has tried, so it may have been removed since.
+    pub(super) async fn record_emergency_call(
+        &self,
+        connection: &mut SqliteConnection,
+        at: SystemTime,
+        call: EmergencyCall<'_>,
+    ) -> Result<(), DbError> {
+        let device = call.device.map(DeviceId::as_str);
         let extension = sqlx::query(
             "SELECT number FROM extensions \
              WHERE id = (SELECT extension_id FROM devices WHERE username = ?)",
         )
-        .bind(device.map(DeviceUsername::as_str))
-        .fetch_optional(&mut *tx)
+        .bind(device)
+        .fetch_optional(&mut *connection)
         .await?;
         // Whatever is stored there must not keep the call out of the record.
         let extension = extension
             .as_ref()
             .map(|row| row.try_get("number").map(String::from_utf8_lossy))
             .transpose()?;
-        let device = device.map(DeviceUsername::as_str);
         let entry = Entry {
+            at: Some(at),
             kind: EMERGENCY,
-            action: if connected {
-                "emergency_call"
-            } else {
-                "emergency_call_failed"
+            action: call.outcome.as_str(),
+            who: match device {
+                Some(device) => ("device", Some(device)),
+                None => Who::Unknown.kind_and_name(),
             },
-            who: device.map_or(SYSTEM, |device| ("device", Some(device))),
+            address: call.address,
             extension: extension.as_deref(),
             device,
-            number: Some(number),
+            number: call.number,
             ..Entry::default()
         };
-        self.write(&mut tx, &entry).await?;
-        tx.commit().await?;
-        Ok(())
+        self.write(connection, &entry).await
     }
 
     /// Something about an extension that did not come over the network: from a phone, or without
@@ -368,9 +475,9 @@ impl Db {
         connection: &mut SqliteConnection,
         action: Action,
         extension: &str,
-        device: Option<&DeviceUsername>,
+        device: Option<&DeviceId>,
     ) -> Result<(), DbError> {
-        let device = device.map(DeviceUsername::as_str);
+        let device = device.map(DeviceId::as_str);
         let entry = Entry {
             kind: action.kind(),
             action: action.as_str(),
@@ -398,7 +505,7 @@ impl Db {
             Ok(AuditEntry {
                 id: row.try_get("id")?,
                 at: from_unix_seconds(row.try_get("at")?),
-                refused: row.try_get::<&str, _>("kind")? == REFUSAL,
+                refused: [REFUSAL, SERIOUS_REFUSAL].contains(&row.try_get("kind")?),
                 action: row.try_get("action")?,
                 who_kind: row.try_get("who_kind")?,
                 who_name: row.try_get("who_name")?,
@@ -423,7 +530,7 @@ impl Db {
                                 device, account, number) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(unix_seconds(SystemTime::now()))
+        .bind(unix_seconds(entry.at.unwrap_or_else(SystemTime::now)))
         .bind(entry.kind)
         .bind(entry.action)
         .bind(entry.who.0)
@@ -437,6 +544,7 @@ impl Db {
         .await?;
         let keep = match entry.kind {
             REFUSAL => self.keep.refusals,
+            SERIOUS_REFUSAL => self.keep.serious_refusals,
             EMERGENCY => self.keep.emergencies,
             SIGN_IN => self.keep.sign_ins,
             VOICEMAIL => self.keep.voicemail,
@@ -478,7 +586,7 @@ mod tests {
     };
     use crate::{
         db::MAX_DEVICES_PER_EXTENSION,
-        types::{DisplayName, ExtensionNumber},
+        types::{DisplayName, ExtensionNumber, new_device_id},
     };
 
     const MINUTE: Duration = Duration::from_secs(60);
@@ -509,18 +617,31 @@ mod tests {
         db.keep = Keep {
             changes: 3,
             refusals: 2,
+            serious_refusals: 3,
             emergencies: 2,
             sign_ins: 2,
             voicemail: 2,
+            ..Keep::default()
         };
         for extension in ["101", "102", "103", "104"] {
             add(&db, extension).await.unwrap();
         }
         for _ in 0..5 {
-            db.record_emergency_call("000", None, false).await.unwrap();
+            let call = EmergencyCall {
+                device: None,
+                address: None,
+                number: Some("000"),
+                outcome: Outcome::Failed,
+            };
+            let mut tx = db.begin().await.unwrap();
+            let recorded = db.record_emergency_call(&mut tx, SystemTime::now(), call);
+            recorded.await.unwrap();
+            tx.commit().await.unwrap();
         }
         let address = IpAddr::from([192, 0, 2, 9]);
-        for refusal in [Refusal::Pair, Refusal::AdminSignIn, Refusal::DeviceSignIn] {
+        let serious = [Refusal::SecondFactor, Refusal::Confirm];
+        let by_strangers = [Refusal::Pair, Refusal::AdminSignIn, Refusal::DeviceSignIn];
+        for refusal in serious.into_iter().chain(by_strangers) {
             for _ in 0..5 {
                 db.record_refusal(refusal, address, None).await.unwrap();
             }
@@ -536,6 +657,10 @@ mod tests {
         );
         let refusals = entries(&db, REFUSAL).await;
         assert_eq!(refusals, vec![("device_sign_in".to_owned(), None); 2]);
+        let refusals = entries(&db, SERIOUS_REFUSAL).await;
+        assert_eq!(refusals, vec![("confirm".to_owned(), None); 3]);
+        let (shown, _) = db.audit(None, 5).await.unwrap();
+        assert!(shown.iter().all(|entry| entry.refused), "{shown:?}");
         // And changes do not push out refusals.
         for _ in 0..5 {
             db.rename_extension(&Caller::admin(), &number("101"), &new_name())
@@ -547,60 +672,49 @@ mod tests {
         assert_eq!(entries(&db, EMERGENCY).await.len(), 2);
     }
 
+    /// Otherwise only somebody who reads the record would know that a password is in other hands.
     #[tokio::test]
-    async fn an_emergency_call_names_the_phone_and_the_number() {
+    async fn guesses_with_the_right_password_are_mailed_once_a_day() {
         let (_dir, db) = open().await;
-        let phone = add(&db, "101").await.unwrap();
-        let removed = DeviceUsername::generate();
-        for (device, connected) in [(Some(&phone), true), (Some(&removed), false), (None, false)] {
-            db.record_emergency_call("112", device, connected)
+        let names = ["alice", "bob"].map(|name| AccountName::parse(name).unwrap());
+        for name in &names {
+            sqlx::query("INSERT INTO accounts (id, name, created_at) VALUES (?1, ?1, 0)")
+                .bind(name.as_str())
+                .execute(&db.pool)
                 .await
                 .unwrap();
         }
-        let (entries, _) = db.audit(None, 3).await.unwrap();
-        let shown: Vec<_> = entries
-            .iter()
-            .map(|e| {
-                assert_eq!((e.number.as_deref(), &e.address), (Some("112"), &None));
-                assert!(!e.refused);
-                (
-                    e.action.as_str(),
-                    e.who_kind.as_str(),
-                    e.device.as_deref(),
-                    e.extension.as_deref(),
-                )
-            })
-            .collect();
-        let failed = "emergency_call_failed";
-        assert_eq!(
-            shown,
-            [
-                (failed, "system", None, None),
-                (failed, "device", Some(removed.as_str()), None),
-                (
-                    "emergency_call",
-                    "device",
-                    Some(phone.as_str()),
-                    Some("101")
-                ),
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn an_emergency_call_from_a_damaged_extension_is_recorded() {
-        let (_dir, db) = open().await;
-        let phone = add(&db, "101").await.unwrap();
-        sqlx::query("UPDATE extensions SET number = CAST(x'ff31' AS TEXT)")
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        db.record_emergency_call("000", Some(&phone), false)
-            .await
-            .unwrap();
-        let (entries, _) = db.audit(None, 1).await.unwrap();
-        assert_eq!(entries[0].number.as_deref(), Some("000"));
-        assert_eq!(entries[0].extension.as_deref(), Some("\u{fffd}1"));
+        let [alice, bob] = &names;
+        let letter = || Letter {
+            subject: "Guesses".into(),
+            text: "Text".into(),
+            recording: None,
+        };
+        let to = MailAddress::parse("sam@office.example").unwrap();
+        let address = IpAddr::from([192, 0, 2, 9]);
+        let guess = async |refusal, account| {
+            let recorded = db.record_refusal(refusal, address, Some(account));
+            recorded.await.unwrap();
+            let mail = Some((&to, letter()));
+            db.warn_of_guesses(account, mail).await.unwrap()
+        };
+        for _ in 0..20 {
+            assert!(!guess(Refusal::SignIn, alice).await, "no right password");
+        }
+        for day in 1..=2_i64 {
+            for guesses in 1..=25 {
+                let is_mailed = guess(Refusal::SecondFactor, alice).await;
+                assert_eq!(is_mailed, guesses == GUESSES_WITH_THE_PASSWORD, "{guesses}");
+            }
+            assert!(!guess(Refusal::SecondFactor, bob).await, "another account");
+            let mails = sqlx::query("SELECT id FROM mail_notices");
+            let mails = mails.fetch_all(&db.pool).await.unwrap();
+            assert_eq!(i64::try_from(mails.len()), Ok(day));
+            let a_day_goes_by = "UPDATE audit SET at = at - 86401; \
+                                 UPDATE accounts SET warned_at = warned_at - 86401";
+            let done = sqlx::raw_sql(a_day_goes_by).execute(&db.pool);
+            done.await.unwrap();
+        }
     }
 
     #[tokio::test]
@@ -614,7 +728,7 @@ mod tests {
         let code = new_code(&db, "101", MINUTE).await;
         let before = entries(&db, CHANGE).await;
         let by = Caller::admin();
-        let nobody = DeviceUsername::generate();
+        let nobody = new_device_id();
         assert!(pair(&db, &code).await.is_err());
         assert!(add(&db, "101").await.is_err());
         assert!(db.delete_extension(&by, &number("102")).await.is_err());

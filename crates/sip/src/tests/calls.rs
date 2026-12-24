@@ -536,7 +536,7 @@ fn what_a_called_phone_is_sent() {
             .starts_with(&format!("SIP/2.0/UDP {OFFICE};rport;branch=z9hG4bK"))
     );
     assert_eq!(invite.header("Max-Forwards"), "70");
-    assert_eq!(invite.header("Expires"), "45");
+    assert_eq!(invite.header("Expires"), "140");
     assert!(invite.all("Evil").is_empty());
 }
 
@@ -545,7 +545,7 @@ fn a_trunk_is_told_less_than_a_phone() {
     let phone = types::Caller::Device(DeviceId::parse(BEN).unwrap());
     let trunk = types::Caller::Trunk(TrunkId(1));
     let name = record().to_string();
-    for (peer, rings, names) in [(phone, vec!["45"], vec![&*name]), (trunk, vec![], vec![])] {
+    for (peer, rings, names) in [(phone, vec!["140"], vec![&*name]), (trunk, vec![], vec![])] {
         let party = Party {
             id: leg(1),
             record: record(),

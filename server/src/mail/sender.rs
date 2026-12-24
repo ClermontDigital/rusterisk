@@ -5,21 +5,21 @@
 use std::{error::Error, io, time::Duration};
 
 use lettre::{
-    Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
+    Address, Message,
     message::{
         Attachment, Mailbox, MultiPart, SinglePart,
         header::{ContentType, HeaderName, HeaderValue},
     },
     transport::smtp::{
         self,
-        authentication::Credentials,
-        client::{Certificate, CertificateStore, Tls, TlsParameters},
+        authentication::{Credentials, DEFAULT_MECHANISMS},
+        client::{AsyncSmtpConnection, Certificate, CertificateStore, TlsParameters},
         extension::ClientId,
     },
 };
 use rustls::CertificateError;
 use thiserror::Error;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 use super::{
     Encryption, MAIL_FROM, MailSettings, SMTP_CA_FILE, SMTP_PASSWORD_FILE, SMTP_SERVER, SMTP_USER,
@@ -32,15 +32,17 @@ use crate::{
     types::MailAddress,
 };
 
-/// For opening the connection. The rest is up to whoever sends the mail.
-const CONNECT: Duration = Duration::from_secs(20);
+/// For ending the connection in good order.
+const GOODBYE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum MailError {
     #[error("the mail server cannot be reached")]
     Unreachable,
     #[error("the mail server does not answer in time")]
-    TimedOut,
+    Silent,
+    #[error("the mail server takes no mail now (code {0})")]
+    Unwilling(u16),
     #[error("the mail server has no valid certificate: {0}")]
     Certificate(&'static str),
     #[error("the mail server does not offer TLS or a way to sign in, or both speak differently")]
@@ -49,18 +51,38 @@ pub enum MailError {
     SignIn(u16),
     #[error("the mail server refuses the mail (code {0})")]
     Refused(u16),
+    #[error("the mail server ended the connection before it took the mail")]
+    Broken,
+    /// It may have taken it all the same.
+    #[error("the mail server does not say whether it has taken the mail")]
+    TimedOut,
 }
 
 impl MailError {
     /// Whether every other mail would fail in the same way.
     pub fn is_general(self) -> bool {
-        // 421 is how a server says goodbye.
-        !matches!(self, Self::Refused(code) if code != 421)
+        match self {
+            // 421 is how a server says goodbye.
+            Self::Refused(code) => code == 421,
+            Self::Broken | Self::TimedOut => false,
+            Self::Unreachable
+            | Self::Silent
+            | Self::Unwilling(_)
+            | Self::Certificate(_)
+            | Self::Unusable
+            | Self::SignIn(_) => true,
+        }
     }
 }
 
 pub struct Sender {
-    transport: AsyncSmtpTransport<Tokio1Executor>,
+    host: String,
+    port: u16,
+    encryption: Encryption,
+    tls: TlsParameters,
+    /// What we call ourselves.
+    us: ClientId,
+    credentials: Option<Credentials>,
     from: Address,
 }
 
@@ -90,50 +112,78 @@ impl Sender {
             Some(_) => format!("{SMTP_CA_FILE} does not hold a valid certificate"),
             None => missing(SMTP_SERVER),
         })?;
-        // Without the word "dangerous" there is only a fixed port. Both of these need TLS.
-        let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&server.host)
-            .port(server.port)
-            .tls(match settings.encryption {
-                Encryption::StartTls => Tls::Required(tls),
-                Encryption::Tls => Tls::Wrapper(tls),
-            })
-            .timeout(Some(CONNECT))
-            .hello_name(client_id(url.host()));
-
         let user = setting(SMTP_USER, settings.user.as_ref());
         let password = setting(SMTP_PASSWORD_FILE, settings.password_file.as_ref());
-        let transport = match (user, password) {
-            (None, None) => transport,
+        let credentials = match (user, password) {
+            (None, None) => None,
             (Some(user), Some(file)) => {
                 let password = password_in(&read_file(&file)?)
                     .ok_or_else(|| file.problem("does not hold a password in one line"))?;
-                transport.credentials(Credentials::new(user.value.to_owned(), password))
+                Some(Credentials::new(user.value.to_owned(), password))
             }
             (Some(_), None) => return Err(missing(SMTP_PASSWORD_FILE)),
             (None, Some(_)) => return Err(missing(SMTP_USER)),
         };
         Ok(Self {
-            transport: transport.build(),
+            host: server.host.clone(),
+            port: server.port,
+            encryption: settings.encryption,
+            tls,
+            us: client_id(url.host()),
+            credentials,
             from,
         })
     }
 
+    /// `connect` is the time until the server is ready for a mail, and `within` the time for all of
+    /// it. The two are apart, because silence after that says something about this mail only.
     pub async fn send(
         &self,
         to: &MailAddress,
         letter: Letter,
+        connect: Duration,
         within: Duration,
     ) -> Result<(), MailError> {
+        let end = Instant::now() + within;
         // An address that this library does not accept is refused before it gets here.
         let to = to.expose().parse::<Address>();
         let to = to.map_err(|_| MailError::Unusable)?;
         let mail = self.write(to, letter).map_err(|_| MailError::Unusable)?;
-        // A server can take the connection and never say anything.
-        match timeout(within, self.transport.send(mail)).await {
-            Ok(Ok(_)) => Ok(()),
-            Ok(Err(error)) => Err(kind_of(&error)),
+        let mut connection = match timeout(connect.min(within), self.connect()).await {
+            Ok(Ok(connection)) => connection,
+            Ok(Err(error)) => return Err(kind_of(&error)),
+            Err(_) => return Err(MailError::Silent),
+        };
+        let bytes = mail.formatted();
+        match timeout_at(end, connection.send(mail.envelope(), &bytes)).await {
+            Ok(Ok(_)) => {
+                // It has the mail, however it says goodbye.
+                let _ = timeout(GOODBYE, connection.quit()).await;
+                Ok(())
+            }
+            Ok(Err(error)) => Err(match error.status() {
+                Some(code) => MailError::Refused(code.into()),
+                None if error.is_client() => MailError::Unusable,
+                None => MailError::Broken,
+            }),
             Err(_) => Err(MailError::TimedOut),
         }
+    }
+
+    /// A connection that is encrypted, and on which we have signed in.
+    async fn connect(&self) -> Result<AsyncSmtpConnection, smtp::Error> {
+        let server = (self.host.as_str(), self.port);
+        let at_once = (self.encryption == Encryption::Tls).then(|| self.tls.clone());
+        let mut connection =
+            AsyncSmtpConnection::connect_tokio1(server, None, &self.us, at_once, None).await?;
+        if self.encryption == Encryption::StartTls {
+            // An error if the server does not offer it.
+            connection.starttls(self.tls.clone(), &self.us).await?;
+        }
+        if let Some(credentials) = &self.credentials {
+            connection.auth(DEFAULT_MECHANISMS, credentials).await?;
+        }
+        Ok(connection)
     }
 
     fn write(&self, to: Address, letter: Letter) -> Result<Message, lettre::error::Error> {
@@ -179,12 +229,13 @@ fn client_id(host: &str) -> ClientId {
     }
 }
 
+/// What went wrong before there was any talk of a mail.
 fn kind_of(error: &smtp::Error) -> MailError {
     if let Some(code) = error.status().map(u16::from) {
         // Those that RFC 4954 gives for signing in.
         return match code {
             432 | 454 | 530 | 534 | 535 | 538 => MailError::SignIn(code),
-            _ => MailError::Refused(code),
+            _ => MailError::Unwilling(code),
         };
     }
     let mut source = error.source();
@@ -195,7 +246,7 @@ fn kind_of(error: &smtp::Error) -> MailError {
         source = cause.source();
     }
     if error.is_timeout() {
-        MailError::TimedOut
+        MailError::Silent
     } else if error.is_client() || error.is_response() {
         MailError::Unusable
     } else if error.is_tls() {
