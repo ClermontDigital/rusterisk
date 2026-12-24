@@ -55,6 +55,12 @@ enum Action {
         is_urgent: bool,
         can: Option<&'static str>,
     },
+    /// Signalling cannot take so many calls for help.
+    InVain {
+        who: Index,
+        number: Index,
+        count: u32,
+    },
     /// Someone does something with a phone in a call.
     Touch {
         leg: Index,
@@ -170,6 +176,8 @@ fn action() -> impl Strategy<Value = Action> {
         3 => call().prop_map(|(who, number, is_urgent, can)| {
             Action::Talk { who, number, is_urgent, can }
         }),
+        2 => (index(), index(), 1..50_u32)
+            .prop_map(|(who, number, count)| Action::InVain { who, number, count }),
         30 => (index(), does()).prop_map(|(leg, does)| Action::Touch { leg, does }),
         1 => index().prop_map(|leg| Action::SoundFails { leg }),
         2 => (index(), 0..1000_u64)
@@ -302,6 +310,17 @@ fn owner(phone: &DeviceId) -> ExtensionId {
     id_of(whose.unwrap().0)
 }
 
+fn anyone(who: Index) -> Caller {
+    match who.index(20) {
+        0 => Caller::Stranger,
+        1 => Caller::Trunk(TrunkId(1)),
+        n => {
+            let (extension, n) = PHONES[(n - 2) % PHONES.len()];
+            Caller::Device(device(extension, n))
+        }
+    }
+}
+
 /// Those that have to ring if so many can: each time one that replies, as long as there is any, and
 /// of whoever has the fewest so far. `phones` says of each whose it is and whether it is silent.
 fn choose(mut phones: Vec<(usize, bool, DeviceId)>, most: usize) -> BTreeSet<DeviceId> {
@@ -421,16 +440,19 @@ impl Town {
                 is_urgent,
                 can,
             } => {
-                let from = match who.index(20) {
-                    0 => Caller::Stranger,
-                    1 => Caller::Trunk(TrunkId(1)),
-                    n => {
-                        let (extension, n) = PHONES[(n - 2) % PHONES.len()];
-                        Caller::Device(device(extension, n))
-                    }
-                };
                 let number = number.get(self.dialled);
-                self.dial(from, number, is_urgent, can);
+                self.dial(anyone(who), number, is_urgent, can);
+            }
+            Action::InVain { who, number, count } => {
+                self.last_leg += 1;
+                let event = SignalEvent::InVain {
+                    record: record_of(theirs(self.last_leg)),
+                    from: anyone(who),
+                    address: place("101", 1).address,
+                    dialled: Dialled::parse(number.get(&EMERGENCY_NUMBERS)).unwrap(),
+                    count,
+                };
+                self.sip.says[index(Lane::Emergency)].push_back(event);
             }
             Action::Talk {
                 who,
@@ -781,6 +803,12 @@ impl Town {
                 assert!(self.ledger.insert(*leg, new).is_none());
                 return first
                     .unwrap_or_else(|| Must::End(self.goes_on(*leg).into_iter().collect()));
+            }
+            Input::Signal(SignalEvent::InVain { from, count, .. }) => {
+                return match from {
+                    Caller::Trunk(_) => Must::Nothing,
+                    Caller::Device(_) | Caller::Stranger => Must::WriteDown(*count),
+                };
             }
             Input::Signal(event) => match leg_of(event) {
                 Some(leg) => leg,
@@ -1315,6 +1343,16 @@ impl Town {
                 can_break = true;
                 *why == Cause::NoTrunk && office.is_some() != has_broken
             }
+            Must::WriteDown(count) => {
+                let [Output::Journal(Store::Emergency, entry)] = out else {
+                    panic!("{context}");
+                };
+                let Entry::Emergency { office, more, .. } = entry else {
+                    panic!("{context}");
+                };
+                can_break = true;
+                more + 1 == *count && office.is_some() != has_broken
+            }
             Must::Refuse(why) => {
                 can_break = true;
                 expected.insert(self.began, *why);
@@ -1545,6 +1583,8 @@ enum Must {
     /// The phone hears that it cannot have that.
     Reply,
     Emergency,
+    /// So many calls for help that nobody could take.
+    WriteDown(u32),
     Refuse(Cause),
     /// These calls end, and no other one.
     End(BTreeMap<u64, Cause>),
