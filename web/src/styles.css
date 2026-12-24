@@ -659,6 +659,12 @@ details[open] > * + * {
 .buttons > [role]:not(:empty) {
   flex-basis: 100%;
 }
+/* On a line of its own, below all the buttons that are beside it. */
+.copied {
+  order: 1;
+  flex-basis: 100%;
+  grid-column: 1 / -1;
+}
 .new {
   --cut: var(--signal);
   padding: 0 0.375rem;

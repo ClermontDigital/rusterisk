@@ -294,6 +294,26 @@ test("recovery codes can be saved as a file, and printed", async (t) => {
   await until("it is let go", () => resolveObjectURL(saved?.address ?? "") === undefined);
 });
 
+const IN_CLIPBOARD = "It is in the clipboard until something else is copied.";
+
+test("only what was copied last is said to be in the clipboard", async (t) => {
+  hurry(t);
+  const writeText = async () => {};
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  t.after(() => Reflect.deleteProperty(navigator, "clipboard"));
+
+  const page = open("/", server({ "POST extensions": () => NEW_PHONE }));
+  await addExtension(page);
+  const copied = () =>
+    [...document.querySelectorAll("dialog .secret")]
+      .filter((line) => words(line).includes(IN_CLIPBOARD))
+      .map((line) => words(line.querySelector("output")));
+  await page.click("Copy username");
+  await until("the first is there", () => String(copied()) === "d2222");
+  await page.click("Copy password");
+  await until("only the second is there", () => String(copied()) === "the only password");
+});
+
 test("copying says whether it worked", async (t) => {
   const later: (() => void)[] = [];
   const { setTimeout } = globalThis;
@@ -318,6 +338,7 @@ test("copying says whether it worked", async (t) => {
   assert.ok(said().includes("Copied"));
   for (const act of later.splice(0)) act();
   await until("it can be done again", () => page.has("Copy") && !said().includes("Copied"));
+  assert.ok(page.says(IN_CLIPBOARD), "that is still so");
 
   isAllowed = false;
   await page.click("Copy");
