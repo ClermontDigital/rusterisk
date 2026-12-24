@@ -16,7 +16,8 @@ pub const SECOND: Duration = Duration::from_secs(1);
 /// may be left of it, and it may not happen often.
 pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
     // A long run finds what is rare, see .github/workflows/storms.yml.
-    let times = std::env::var("OFFICE_TIMES").map_or(1, |times| times.parse::<u64>().unwrap());
+    let number = |name, usual| std::env::var(name).map_or(usual, |n| n.parse::<u64>().unwrap());
+    let (times, luck) = (number("OFFICE_TIMES", 1), number("OFFICE_LUCK", 0));
     for (weather, seeds, percent) in [
         (Weather::Fine, 5 * times, 100),
         (Weather::EveryThird, 40 * times, 100),
@@ -31,6 +32,7 @@ pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
             let setup = Setup {
                 weather,
                 seed,
+                luck,
                 ..Setup::default()
             };
             match catch_unwind(AssertUnwindSafe(|| test(setup))) {
