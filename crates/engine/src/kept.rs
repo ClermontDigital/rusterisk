@@ -706,7 +706,9 @@ impl<F: Files> Kept<F> {
 
     fn remove_asides(&mut self) {
         self.asides_go_at = None;
-        let removed = asides().into_iter().try_for_each(|path| self.files.remove(&path));
+        let removed = asides()
+            .into_iter()
+            .try_for_each(|path| self.files.remove(&path));
         match removed {
             Ok(()) => {
                 self.has_asides = false;

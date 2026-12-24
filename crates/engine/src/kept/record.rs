@@ -106,7 +106,11 @@ impl Record {
             }
             Some(Trying::Again(place)) => {
                 // Now the next one, at once.
-                let place = if has_failed { place.next() } else { Some(place) };
+                let place = if has_failed {
+                    place.next()
+                } else {
+                    Some(place)
+                };
                 self.trying = place.map(Trying::Again);
                 LeavesOut::Nothing
             }
