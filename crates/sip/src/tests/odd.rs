@@ -177,6 +177,18 @@ fn small_oddities() {
     is_a_call(|invite| format!("{invite}INVITE sip:103@192.168.1.2 SIP/2.0\r\n\r\n"));
 }
 
+/// Only we know that, and a second word about it would confuse whoever reads the reply.
+#[test]
+fn a_phone_cannot_say_where_we_see_it() {
+    for word in ["received=10.0.0.1;rport;", "Received=10.0.0.1;rport=1;"] {
+        let ringing = is_a_call(replaced("rport;", word));
+        let via = ringing.header("Via");
+        assert!(via.ends_with(";received=192.168.1.11;rport=5060"), "{via}");
+        assert_eq!(via.to_lowercase().matches("received").count(), 1, "{via}");
+        assert_eq!(via.matches("rport").count(), 1, "{via}");
+    }
+}
+
 #[test]
 fn a_name_in_an_older_character_set() {
     let mut world = World::new();
@@ -549,6 +561,8 @@ fn replies_with_mistakes_are_dropped() {
         ("SIP/2.0 200", "SIP/2.0 099"),
         ("SIP/2.0 200", "SIP/2.0 700"),
         ("SIP/2.0 200", "SIP/2.0 +20"),
+        ("SIP/2.0 200", "SIP/2.0 +200"),
+        ("SIP/2.0 200", "SIP/2.0 0200"),
         ("SIP/2.0 200", "SIP/2.0  200"),
         ("SIP/2.0 200", "SIP/7.0 200"),
         ("SIP/2.0 200", "sip/2.0 200"),
@@ -556,6 +570,11 @@ fn replies_with_mistakes_are_dropped() {
         (
             "Via: ",
             "Via: SIP/2.0/UDP 255.255.255.255;branch=z9hG4bK1\r\nVia: ",
+        ),
+        // It is for someone behind us, and nobody is.
+        (
+            "From: ",
+            "Via: SIP/2.0/UDP 192.0.2.198;branch=z9hG4bK1\r\nFrom: ",
         ),
         (
             "Via: ",
