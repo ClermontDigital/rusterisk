@@ -39,11 +39,11 @@ fn pair() -> Bench {
     bench
 }
 
-/// What ends the legs of the second call as they are now, and what the journal says.
+/// What ends the legs of the second call as they are now.
 fn ends_of_second(bench: &Bench, gone: Option<LegId>) -> Vec<Output> {
-    let legs = bench.exchange.legs.values().filter(|(n, _)| *n == 2);
+    let legs = bench.exchange.legs.values().filter(|known| known.call == 2);
     let mut out = Vec::new();
-    for (_, leg) in legs {
+    for Known { leg, .. } in legs {
         if leg.in_signalling && Some(leg.id) != gone {
             out.push(end(leg.id, Cause::Broken));
         }
@@ -59,7 +59,7 @@ fn ends_of_second(bench: &Bench, gone: Option<LegId>) -> Vec<Output> {
 fn a_step_that_breaks_ends_its_call_and_no_other() {
     type Act = fn(&mut Bench) -> Vec<Output>;
     let second = ours(3);
-    let steps: [(usize, Option<LegId>, Act); 9] = [
+    let steps: [(usize, Option<LegId>, Act); 11] = [
         (0, None, |bench| bench.call_from(A2, caller(), "103")),
         (1, None, |bench| bench.ours(ours(3), U0)),
         (2, None, |bench| {
@@ -74,6 +74,15 @@ fn a_step_that_breaks_ends_its_call_and_no_other() {
         }),
         (5, Some(second), |bench| bench.gone(ours(3), Gone::HungUp)),
         (3, None, |bench| bench.wait(30)),
+        // What was agreed later, and what was not.
+        (5, None, |bench| {
+            let (leg, id, sdp) = (A2, OfferId { n: 1, ..T0 }, Some(sdp("hold")));
+            bench.signal(SignalEvent::Offered { leg, id, sdp })
+        }),
+        (5, None, |bench| {
+            let (leg, id, sdp) = (ours(3), T0, None);
+            bench.signal(SignalEvent::Offered { leg, id, sdp })
+        }),
     ];
     for (before, gone, step) in steps {
         for place in 0.. {
@@ -121,6 +130,24 @@ fn a_step_that_breaks_ends_its_call_and_no_other() {
             assert_eq!(orders(bench.gone(A, Gone::HungUp)).len(), 3);
             assert!(bench.is_empty());
         }
+    }
+}
+
+#[test]
+fn a_new_site_that_breaks_a_call_ends_it() {
+    for place in 0.. {
+        let mut bench = Bench::ringing("103");
+        let mut site = site();
+        site.extensions[2].devices.truncate(1);
+        bench.exchange.fuse = Some(place);
+        let out = bench.handle(Input::Site(Arc::new(site)));
+        if bench.exchange.fuse.is_some() {
+            assert_eq!(place, 4, "both ends of the step, and two phones");
+            break;
+        }
+        assert_eq!(record(&out).3, Cause::Broken);
+        assert_eq!(orders(out).len(), 8);
+        assert!(bench.is_empty());
     }
 }
 
@@ -186,6 +213,19 @@ fn an_emergency_call_that_breaks_stays_connected_until_someone_hangs_up() {
     let mut bench = pair();
     assert_eq!(orders(bench.handle(Input::Stop)), all(Cause::HungUp));
     assert!(bench.is_empty());
+}
+
+#[test]
+fn a_new_site_does_not_end_an_emergency_call() {
+    let mut empty = site();
+    empty.extensions.clear();
+    let empty = Arc::new(empty);
+    for mut bench in [emergency(), pair()] {
+        assert_eq!(bench.handle(Input::Site(empty.clone())), []);
+        assert_eq!(bench.exchange.legs.len(), 2);
+        assert_eq!(orders(bench.gone(urgent(A), Gone::HungUp)).len(), 3);
+        assert!(bench.is_empty());
+    }
 }
 
 /// Someone hangs up, and just that breaks.
