@@ -12,6 +12,7 @@ RESULTS = f"{WORK}/results.jsonl"
 # By the name of the run that they belong to. See suite.py.
 CALLS = {
     "0": "The engine starts, runs through all of this without a fault, and stops when told",
+    "0r": "With a site to read, it is ready for calls within half a second, and small",
     "2a": "101 calls 102 with sound both ways",
     "2b": "102 calls 101 with sound both ways",
     "2c": "The check of the sound catches a one-way call through the engine",
@@ -32,7 +33,7 @@ SERVER = {
     "s4": "A second server has to wait until the first one is gone, and then takes over",
     "s5": "A site with a mistake changes nothing, and neither does nonsense",
     "s6": "100 calls at once, and no more: sound is not late, and memory stays in its limit",
-    "s7": "The program is small, and ready for calls within a second",
+    "s7": "The engine is small, and ready for calls within half a second",
 }
 FAULTS = {
     "0f": "The log says what broke and nothing else, and Docker had to start the engine once",
@@ -139,8 +140,8 @@ class Ended:
         check(self.seconds < 5, f"it took {self.seconds} s to stop")
 
 
-PROGRAM_MB = 10  # it is all that the image has in it
-READY = 1  # seconds from the start of the container until phones can call
+IMAGE_MB = 5  # everything that is in the image, which is the program. Measured: 3.4
+READY = 0.5  # seconds from the start of the container until phones can call. Measured: 0.12
 
 
 def small_and_quick():
@@ -149,7 +150,7 @@ def small_and_quick():
     megabytes = int(size) / 1_000_000
     seconds = (datetime.fromisoformat(ready) - datetime.fromisoformat(started)).total_seconds()
     detail = f"{megabytes:.1f} MB, and ready after {seconds * 1000:.0f} ms"
-    check(megabytes <= PROGRAM_MB, f"more than {PROGRAM_MB} MB\n{detail}")
+    check(megabytes <= IMAGE_MB, f"more than {IMAGE_MB} MB\n{detail}")
     check(0 <= seconds <= READY, f"not ready within {READY} s\n{detail}")
     return detail
 
