@@ -11,7 +11,7 @@ import {
   useState,
 } from "react";
 
-import { ApiError, type Confirmation, type SecondFactor } from "../api.ts";
+import { ApiError, type Confirmation, NOT_BEGUN, type SecondFactor } from "../api.ts";
 import { explain, isStillThere } from "../errors.ts";
 import type { Action, Loaded } from "./hooks.ts";
 import { WarningIcon } from "./icons.tsx";
@@ -73,6 +73,8 @@ export function errorFor(error: unknown, codes: string[]): unknown {
 }
 
 export const NAME_ERRORS = ["invalid_name", "name_too_long"];
+/** The server's rule for the name of an extension, for before anyone breaks it. */
+export const NAME_RULE = "Up to 40 letters, digits, spaces, dots, apostrophes and hyphens.";
 
 /** What a page says while it has nothing to show yet, or when what it shows may be old. */
 export function LoadState({ loaded: { data, error, reload } }: { loaded: Loaded<unknown> }) {
@@ -231,6 +233,17 @@ export const NO_CODE: SecondFactorState = { recovery: false, text: "" };
 
 export function secondFactor({ recovery, text }: SecondFactorState): SecondFactor {
   return recovery ? { recovery_code: text.trim() } : { totp: text.replace(/\s/g, "") };
+}
+
+/**
+ * Whether the same code can be sent again after this error. The six digits are good for about a
+ * minute, so only when the next try is a moment away. A recovery code does not grow old, but after
+ * any other error it may be used up.
+ */
+export function isStillGood({ recovery }: SecondFactorState, error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  const later = ["too_many_attempts", "database_held", "update_on_trial"];
+  return error.code === NOT_BEGUN || (recovery && later.includes(error.code));
 }
 
 interface SecondFactorProps {

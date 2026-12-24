@@ -3,7 +3,7 @@
 import { createContext, useContext } from "react";
 
 import type { Status } from "./api.ts";
-import type { Farewell } from "./app.tsx";
+import type { Farewell } from "./visitor.tsx";
 
 /**
  * Said when the server did not hear from the call engine that it uses a change. That can come a
@@ -19,8 +19,11 @@ export interface Site {
   status: Status | null;
   /** Asks for the status now, because something has just been changed. */
   refreshStatus: () => void;
-  /** Says that something was done, at the top of the page. */
-  say: (text: string) => void;
+  /**
+   * Says that something was done, at the top of the page. When it says that the call engine uses a
+   * change, it goes as soon as a new notice comes, because that can say the opposite.
+   */
+  say: (text: string, isInUse?: boolean) => void;
   /** Keeps telling people about a phone that was removed but may still work. */
   watchRemoval: (what: string) => void;
   leave: (why: Farewell) => void;

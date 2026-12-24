@@ -1,7 +1,7 @@
 import { type ReactNode, useRef, useState } from "react";
 
 import { ApiError, type Enrolment, type RecoveryCodes } from "../api.ts";
-import { isUnanswered } from "../errors.ts";
+import { isUnsure } from "../errors.ts";
 import { FormError, Submit, TotpField } from "./form.tsx";
 import { type Action, useAction } from "./hooks.ts";
 import { QrCode } from "./qr.tsx";
@@ -38,7 +38,7 @@ export function useLastStep(
     try {
       codes = (await send(enrolment.enrolment, code.replace(/\s/g, ""))).recovery_codes;
     } catch (error) {
-      if (isUnanswered(error)) {
+      if (isUnsure(error)) {
         unanswered.current = true;
         throw new ApiError("last_step_unanswered", "The server did not answer.");
       }
