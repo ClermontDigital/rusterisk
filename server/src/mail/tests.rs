@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     db::{Caller, Owner, VoicemailChange, Wanted},
+    engine::{InUse, Told},
     test_log::capture,
     types::DisplayName,
     voicemail::office::{Office, Sample, ago, message_id, number, recording, until},
@@ -64,8 +65,12 @@ impl Site {
     }
 
     fn run(&self) {
+        self.run_for(Receivers::Everyone);
+    }
+
+    fn run_for(&self, receivers: Receivers) {
         self.office.keep();
-        tokio::spawn(self.mailer.clone().run());
+        tokio::spawn(self.mailer.clone().run(receivers));
     }
 
     fn leave(&self, n: u32) {
@@ -329,6 +334,7 @@ async fn a_mail_that_was_cancelled_is_not_sent() {
 async fn only_one_mail_tries_a_server_that_takes_none() {
     let wait = Duration::from_secs(60);
     let mut line = Line {
+        receivers: Receivers::Everyone,
         sending: JoinSet::new(),
         busy: HashMap::new(),
         backoff: Backoff::new(wait, wait),
@@ -574,7 +580,7 @@ async fn whoever_has_heard_or_deleted_a_message_gets_no_mail() {
             .want(&by, Owner::Everyone, &message.id, wanted);
         done.await.unwrap();
     }
-    tokio::spawn(site.mailer.clone().run());
+    tokio::spawn(site.mailer.clone().run(Receivers::Everyone));
     site.wait_in_vain().await;
     assert_eq!(site.server.connections(), 0);
 }
@@ -642,6 +648,42 @@ async fn a_notice_is_tried_again() {
     site.server.is(Mood::Good);
     let mail = site.until_received(1).await.remove(0);
     assert_eq!(mail.to, [SAM]);
+}
+
+/// The data can be an older copy, with the address of somebody who has left.
+#[tokio::test]
+async fn while_the_data_waits_only_the_caretaker_gets_mail() {
+    let site = Site::new(FakeServer::start().await).await;
+    let caretaker = MailAddress::parse("casey@office.example").unwrap();
+    let letter = |subject: &str| Letter {
+        subject: subject.into(),
+        text: "Text".into(),
+        recording: None,
+    };
+    let db = &site.office.db;
+    db.set_aside(5, InUse::Previous).await.unwrap();
+    for (to, subject) in [(SAM, "For Sam"), ("casey@office.example", "For Casey")] {
+        let (to, letter) = (MailAddress::parse(to).unwrap(), letter(subject));
+        let told = db.tell_set_aside(5, Told::TheEvent, &to, &letter).await;
+        assert!(told.unwrap());
+    }
+    site.leave(1);
+    site.run_for(Receivers::Caretaker(Some(caretaker)));
+    until(|| async { (site.due().await.len() == 1).then_some(()) }).await;
+    site.until_received(1).await;
+    site.wait_in_vain().await;
+    assert_eq!(site.server.subjects(), ["For Casey"]);
+    assert_eq!(site.due().await.len(), 1, "it waits");
+    let nobody = Receivers::Caretaker(None);
+    assert!(!nobody.has(&MailAddress::parse(SAM).unwrap()));
+
+    // As after another start.
+    site.run();
+    site.until_received(3).await;
+    let mut subjects = site.server.subjects();
+    subjects.sort();
+    let message = "Voicemail for Reception (101) from 0299990000";
+    assert_eq!(subjects, ["For Casey", "For Sam", message]);
 }
 
 #[tokio::test]

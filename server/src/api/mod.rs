@@ -19,6 +19,7 @@ pub mod web;
 use std::{
     future::{Future, ready},
     net::IpAddr,
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -47,6 +48,7 @@ use crate::{
     engine::Engine,
     mail::{Caretaker, Mailer},
     push::Pusher,
+    shut::Gate,
     signin::{Checks, SignIn, site::SiteUrl},
     types::{
         AccountName, DeviceId, ExtensionNumber, MessageId, Secret, SipDigest, new_device_id,
@@ -66,6 +68,9 @@ pub const LINES_FOR_STRANGERS: usize = 60;
 pub const ONE_PLAY: Duration = Duration::from_secs(10 * 60);
 
 pub struct Service {
+    pub gate: Gate,
+    /// Where everything is that has to be kept.
+    pub data_dir: PathBuf,
     pub db: Db,
     pub engine: Engine,
     pub calls: Arc<Calls>,
@@ -113,6 +118,7 @@ pub fn router(service: Arc<Service>, longest_request: Duration) -> Router {
             longest_request,
         ))
         .layer(map_response(error::shape_errors))
+        .layer(from_fn_with_state(service.clone(), door::stay_shut))
         .layer(from_fn_with_state(service, door::pass))
         .layer(map_response(move |response| {
             ready(error::protect(response, only_https))
@@ -404,9 +410,11 @@ struct Health {
     status: &'static str,
 }
 
-/// Says that this service is up. The engine being down is not a reason to restart it.
-async fn healthz() -> Json<Health> {
-    Json(Health { status: "ok" })
+/// Says that this service is up. Neither an engine that is down nor pages that are shut are a
+/// reason to start it again.
+async fn healthz(State(state): State<AppState>) -> Json<Health> {
+    let status = state.gate.health().await;
+    Json(Health { status })
 }
 
 /// For `rusterisk-server calls`, which waits. This never does.
@@ -479,7 +487,7 @@ async fn to_the_end<T: Send + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use std::{net::Ipv4Addr, path::Path, time::SystemTime};
+    use std::{fs, net::Ipv4Addr, path::Path, time::SystemTime};
 
     use ::types::limits::SERVER_USER;
     use jiff::tz::TimeZone;
@@ -498,6 +506,7 @@ mod tests {
         fake_engine::FakeEngine,
         mail::MailTiming,
         push::{Network, PushSettings, PushTiming, Reach},
+        shut::Trial,
         site::Facts,
         test_log::capture,
         types::{
@@ -527,6 +536,7 @@ mod tests {
             },
             start_empty: false,
             caretaker: None,
+            gate: Gate::for_tests(dir, None),
         };
         let timing = EngineTiming {
             retry_first: Duration::from_millis(10),
@@ -600,9 +610,12 @@ mod tests {
             url: Some("http://localhost:8080".parse().unwrap()),
             ..Config::default()
         };
-        let mut sign_in = SignIn::start(&config, &db).await;
+        let mut sign_in = SignIn::start(&config, &db, Trial::Off).await;
         sign_in.admin_token = Some(SecretHash::of("admin"));
+        fs::create_dir_all(data_dir.join("trial")).unwrap();
         Arc::new(Service {
+            gate: Gate::for_tests(data_dir, None),
+            data_dir: data_dir.into(),
             db,
             engine,
             calls: Arc::default(),

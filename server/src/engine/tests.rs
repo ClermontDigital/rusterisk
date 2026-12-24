@@ -1,7 +1,7 @@
 //! These run in real time, because the database does. So the times are short, and a test only
 //! waits for something that comes.
 
-use std::time::Duration;
+use std::{fs, time::Duration};
 
 use jiff::tz::TimeZone;
 use sqlx::{ConnectOptions, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -49,6 +49,7 @@ struct Setup {
     dir: TempDir,
     db: Db,
     fake: FakeEngine,
+    gate: Gate,
     engine: Engine,
     wakes: mpsc::Receiver<WakeEvent>,
     task: JoinHandle<()>,
@@ -74,6 +75,7 @@ fn settings(fake: &FakeEngine, start_empty: bool) -> EngineSettings {
             url: None,
             zone: TimeZone::UTC,
         }),
+        gate: Gate::for_tests(fake.socket().parent().unwrap(), None),
     }
 }
 
@@ -90,13 +92,16 @@ impl Setup {
     async fn with(timing: EngineTiming, start_empty: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("test.db")).await.unwrap();
+        fs::create_dir(dir.path().join("trial")).unwrap();
         let fake = FakeEngine::stopped(dir.path());
         let settings = settings(&fake, start_empty);
+        let gate = settings.gate.clone();
         let (engine, wakes, task) = Engine::start(db.clone(), settings, timing);
         Self {
             dir,
             db,
             fake,
+            gate,
             engine,
             wakes,
             task,
@@ -187,6 +192,34 @@ impl Setup {
         self.fake.start_again();
         until(|| async { self.engine.set_aside() }).await;
         self.until_connected(true).await;
+    }
+
+    /// The engine comes back with a site that this database has never given. Says which number
+    /// that has.
+    async fn knows_a_newer_site(&self) -> u64 {
+        let site = self.fake.site().unwrap();
+        let with = |revision| link::Site {
+            revision,
+            ..site.clone()
+        };
+        let newest = site.revision + 1_000_000;
+        self.fake.has(Some(with(newest)));
+        self.fake.sets_its_site_aside(with(newest - 1));
+        self.until_connected(false).await;
+        self.fake.start_again();
+        newest
+    }
+
+    /// This server starts anew.
+    fn starts_anew(&mut self, waits: Option<Waits>) {
+        self.task.abort();
+        self.gate = Gate::for_tests(self.dir.path(), waits);
+        let settings = EngineSettings {
+            gate: self.gate.clone(),
+            ..settings(&self.fake, false)
+        };
+        let (engine, wakes, task) = Engine::start(self.db.clone(), settings, QUICK);
+        (self.engine, self.wakes, self.task) = (engine, wakes, task);
     }
 
     /// The engine fails with the site that it has, cannot write down which one that was, and starts
@@ -945,7 +978,7 @@ async fn a_site_that_has_worked_for_long_does_not_wait() {
 }
 
 const CHANGE_FAILS: &str = "The last change to the phones does not work";
-const NOTHING_WORKS: &str = "No phone works";
+const LITTLE_WORKS: &str = "Phones may not work";
 
 /// For that it needs no server, and gets nothing from this one.
 #[tokio::test]
@@ -956,8 +989,8 @@ async fn the_engine_tries_a_site_again_by_itself() {
     setup.sets_aside(site.for_emergency()).await;
     let aside = setup.engine.set_aside().unwrap();
     assert_eq!(aside.in_use, InUse::EmergencyOnly);
-    setup.until_reason("no phone is signed in").await;
-    setup.mailed(&[NOTHING_WORKS]).await;
+    setup.until_reason("desk phones may not work").await;
+    setup.mailed(&[LITTLE_WORKS]).await;
 
     setup.fake.has(Some(site.clone()));
     setup.until_nothing_waits().await;
@@ -965,7 +998,7 @@ async fn the_engine_tries_a_site_again_by_itself() {
     // It fails at once, so all is as it was before.
     setup.sets_aside(site.for_emergency()).await;
     assert_eq!(setup.engine.set_aside(), Some(aside));
-    setup.mailed(&[NOTHING_WORKS]).await;
+    setup.mailed(&[LITTLE_WORKS]).await;
 
     // The one before works at least.
     let before = link::Site {
@@ -975,7 +1008,7 @@ async fn the_engine_tries_a_site_again_by_itself() {
     setup.fake.has(Some(before));
     setup.until_reason("uses what was set before").await;
     assert_eq!(setup.engine.set_aside().unwrap().in_use, InUse::Previous);
-    setup.mailed(&[NOTHING_WORKS, CHANGE_FAILS]).await;
+    setup.mailed(&[LITTLE_WORKS, CHANGE_FAILS]).await;
 
     // It has started again for the next try.
     setup.fake.stop();
@@ -1101,45 +1134,83 @@ async fn one_more_mail_comes_with_the_first_removed_phone() {
     setup.mailed(&both).await;
 }
 
-/// Then the engine can know numbers that this database has never given. Somebody has to look at
-/// what has come back with it.
+/// Then the engine can know numbers that this database has never given. What was removed since is
+/// back, so somebody has to look first.
 #[tokio::test]
-async fn after_a_restore_a_new_site_has_a_new_number() {
+async fn an_older_copy_gives_the_engine_nothing_until_the_server_starts_anew() {
     let (logged, _guard) = capture(tracing::Level::WARN);
-    let setup = Setup::new().await;
+    let mut setup = Setup::new().await;
+    let phone = setup.pair("101").await;
+    assert!(setup.engine.apply().await);
     assert_eq!(setup.db.older_copy().await.unwrap(), None);
-    let site = setup.fake.site().unwrap();
-    let with = |revision| link::Site {
-        revision,
-        ..site.clone()
-    };
-    let newest = site.revision + 1_000_000;
-    setup.fake.has(Some(with(newest)));
-    setup.fake.sets_its_site_aside(with(newest - 1));
-    setup.until_connected(false).await;
-    setup.fake.start_again();
+    let asked = setup.fake.asked().len();
+    let newest = setup.knows_a_newer_site().await;
+    setup.until_reason("so it is an older copy").await;
+    let changed = timeout(Duration::from_secs(20), setup.gate.clone().until_changed());
+    changed.await.unwrap();
+    assert!(setup.db.older_copy().await.unwrap().is_some());
+    assert_eq!(setup.fake.asked().len(), asked);
+    assert!(logged.text().contains("so the data is an older copy"));
+
+    // Desk phones have to reach emergency services. Apps have to wait.
+    let before = setup.fake.site().unwrap();
+    assert!(devices(&before).contains(&&phone));
+    setup.starts_anew(Some(Waits::OlderCopy));
     let new = setup.fake.until(|site| site.revision > newest).await;
-    assert_eq!(new.extensions, site.extensions);
+    let mut wanted = before.extensions;
+    wanted[0].devices.retain(|device| device.id != phone);
+    assert_eq!(new.extensions, wanted);
+    assert_eq!(new.extensions[0].devices.len(), 1);
+    setup.until_nothing_waits().await;
+
+    // An office can have only apps.
+    let desk = new.extensions[0].devices[0].id.clone();
+    assert!(setup.remove(&desk).await);
+    assert!(devices(&setup.fake.site().unwrap()).is_empty());
+
+    // Somebody has run the command.
+    setup.sql("UPDATE site SET older_since = NULL").await;
+    setup.starts_anew(None);
+    setup.fake.until(|site| devices(site) == [&phone]).await;
+}
+
+/// The release before is back, and with it the data from before the trial. Nobody could change
+/// anything in between.
+#[tokio::test]
+async fn while_an_update_is_tried_a_newer_site_says_nothing() {
+    let setup = Setup::new().await;
+    fs::write(setup.dir.path().join("trial/trial"), "").unwrap();
+    let before = setup.fake.site().unwrap();
+    let newest = setup.knows_a_newer_site().await;
+    let new = setup.fake.until(|site| site.revision > newest).await;
+    assert_eq!(new.extensions, before.extensions);
     setup.until_nothing_waits().await;
     assert_eq!(setup.engine.set_aside(), None);
-    assert!(setup.db.older_copy().await.unwrap().is_some());
-    setup.fake.stop();
-    setup.until_connected(false).await;
-    setup.fake.start_again();
-    setup.until_connected(true).await;
-    let news = ["An older copy of the data is in use"];
-    setup.mailed(&news).await;
-    // Until somebody has looked at it, nothing more that the engine knows is news.
-    for _ in 0..3 {
-        let newer = setup.fake.site().unwrap().revision + 1_000;
-        setup.fake.stop();
-        setup.fake.has(Some(with(newer)));
-        setup.fake.start_again();
-        setup.fake.until(|site| site.revision > newer).await;
+    assert_eq!(setup.db.older_copy().await.unwrap(), None);
+}
+
+/// Nobody can say then which of the two it is, so nothing may hide it.
+#[tokio::test]
+async fn without_the_folder_a_newer_site_stays_as_it_is() {
+    let mut setup = Setup::new().await;
+    let folder = setup.dir.path().join("trial");
+    fs::remove_dir(&folder).unwrap();
+    // Nothing else is wrong with that.
+    assert!(setup.add("102").await);
+    let asked = setup.fake.asked().len();
+    let newest = setup.knows_a_newer_site().await;
+    for _ in 0..2 {
+        setup
+            .until_reason("The compose file lacks the line for it")
+            .await;
+        setup.wait_in_vain().await;
+        assert_eq!(setup.fake.asked().len(), asked);
+        assert!(!setup.db.has_given(newest).await.unwrap());
+        assert_eq!(setup.db.older_copy().await.unwrap(), None);
+        setup.starts_anew(None);
     }
-    setup.mailed(&news).await;
-    let warned = logged.text().matches("an older copy of the data").count();
-    assert_eq!(warned, 1);
+    fs::create_dir(folder).unwrap();
+    setup.until_reason("so it is an older copy").await;
 }
 
 /// Whoever has made it still waits for the answer.
