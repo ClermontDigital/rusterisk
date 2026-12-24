@@ -23,6 +23,18 @@ services:
   checked-ends:
     <<: *probe
     image: ${CHECKED_ENDS}
+  # Its check does not say healthy within any time that the test gives it.
+  never:
+    <<: *probe
+    image: ${NEVER}
+  # One that others need, and one that needs it.
+  first:
+    <<: *probe
+    image: ${PLAIN}
+  second:
+    <<: *probe
+    image: ${PLAIN}
+    depends_on: [first]
   # Its check says what the test tells it, once a second.
   turns:
     <<: *probe
@@ -32,7 +44,8 @@ services:
       interval: 1s
       timeout: 5s
       retries: 2
-      # Not 0s: Docker would take the 30 s of the image for that.
+      # Not 0s: Docker would take the 180 s of the image for that.
       start_period: 100ms
     volumes:
       - { type: bind, source: /var/lib/rusterisk-told/phones, target: /told, read_only: true }
+      - { type: bind, source: /var/lib/rusterisk-told/seen, target: /seen }
