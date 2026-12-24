@@ -408,8 +408,11 @@ test("someone whose recovery codes were lost on the way learns how to get new on
     "/account",
     server({
       "POST account/authenticator/start": () => SCAN,
+      // The server gives up in the middle of the first one, and may have done it.
       "POST account/authenticator/finish": () =>
-        replacing.changes.length === 2 ? NO_ANSWER : new Refused(403, "enrolment_ended"),
+        replacing.changes.length === 2
+          ? new Refused(503, "too_slow")
+          : new Refused(403, "enrolment_ended"),
     }),
   );
   await replacing.click("Replace authenticator");
