@@ -502,9 +502,11 @@ The owner pays for whatever is dialled, also after a break-in. An answered call 
 
 The numbers are 000, 0000 (for people used to dialling 0 for a line), 106, 110, 111, 112, 117, 118, 119, 911, 933 and 999.
 
-They are part of the program. No setting can add or remove one. `+61` in front of one of them is ignored. A trunk is sent 106 for 106, and 000 for all others, because 112 does not work from fixed lines.
+They are part of the program. No setting can add or remove one. `+61` in front of one of them is ignored, and so is a `#` behind it, because many phones send a number with that key. A trunk is sent 106 for 106, and 000 for all others, because 112 does not work from fixed lines.
 
 **Who may call them.** Every phone that is signed in. **Planned:** a phone on a local network whose sign-in fails may as well, once it has answered one challenge with anything, because that proves its address. `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` is on by default.
+
+**Never refused for its form.** `urn:service:sos` counts as 000. Of a message with several parts, such as a location, only the one about the sound is read. If nobody can read it, the phone gets our offer. It does not matter what the message requires, or whether it has one usable `Contact`. And a call that a signed-in phone has made and that cannot be carried at all is written down like every other one.
 
 No limit for ordinary calls applies, on number, time or money. **Planned:** these are the only ones, so that one phone cannot use up what is kept free for all:
 
@@ -551,7 +553,7 @@ A wrong address is better than no call, because the person at 000 asks.
 
 ## SIP
 
-The engine speaks SIP over UDP with desk phones and trunks, and over a WebSocket behind the proxy with the app. It understands `REGISTER`, `INVITE`, `ACK`, `CANCEL`, `BYE`, `OPTIONS`, `REFER`, `NOTIFY`, and `SUBSCRIBE` for the lamp that shows new messages. `Allow` and `Supported` name only what works, and a message that needs more gets 420 or 405.
+The engine speaks SIP over UDP with desk phones and trunks, and over a WebSocket behind the proxy with the app. It understands `REGISTER`, `INVITE`, `ACK`, `CANCEL`, `BYE`, `OPTIONS`, `REFER`, `NOTIFY`, and `SUBSCRIBE` for the lamp that shows new messages. `Allow` and `Supported` name only what works. A method that we do not have gets 405. A request that begins something and requires more than we can do gets 420, except a call to 000. During a call we ignore what a request requires, because the call matters more.
 
 - **Signing in.** Every `REGISTER` and `INVITE` is challenged, except on a connection that was opened with a ticket: Digest with MD5, because that is what desk phones know, `qop=auth`, and the realm `rusterisk`. A challenge is good for 5 minutes and for the address it was sent to, and an answer works once. An unknown device, a wrong password and the name of a browser look alike.
 - **Phones that are refused.** The phone hears only that it is refused, or nothing at all. The log says from which address it came and why: a wrong name or password, a signature that is not what we asked for or not for this request, a phone whose address changes on the way, a message that cannot be used, or a network where no phone may be. There is one line for each of these kinds in 10 seconds at most, and it says how many were left out. A username is written in full only if it has the form of ours, because people type the password into the wrong field.

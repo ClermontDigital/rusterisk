@@ -18,6 +18,7 @@ mod registrar;
 mod transaction;
 
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
     net::{IpAddr, SocketAddr},
     sync::Arc,
@@ -250,7 +251,10 @@ impl Sip {
             Dropped::Stranger => {
                 if let Some(unsaid) = self.strangers.add(now) {
                     let address = path.remote().map(|remote| display(remote.ip()));
-                    info!(unsaid, address, "a packet from a network where no phone may be");
+                    info!(
+                        unsaid,
+                        address, "a packet from a network where no phone may be"
+                    );
                 }
             }
         }
@@ -568,6 +572,7 @@ impl Sip {
             self.reply(500, path, request, out);
             return;
         }
+        let request = &*as_wanted(request, id.lane);
         // With this answer, a phone goes on as before.
         let instead = (request.method != Method::Bye).then(|| {
             let mut instead = Out::default();
@@ -581,6 +586,7 @@ impl Sip {
 
     fn ack(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
         if let Some(id) = self.leg_of(path, request).map(|leg| leg.id) {
+            let request = &*as_wanted(request, id.lane);
             self.step(now, id, out, |leg, cx| {
                 leg.answer_arrived(path, request, cx)
             });
@@ -621,7 +627,9 @@ impl Sip {
     ) -> Option<(DeviceId, SocketAddr)> {
         let remote = path.remote()?;
         let echo = &request.echo;
-        let draft = match self.wants_too_much(request) {
+        // A call for help is worth a try, whatever else the phone wants from it.
+        let refusal = self.wants_too_much(request).filter(|_| !is_emergency);
+        let draft = match refusal {
             Some(draft) => {
                 let required = request.headers.all(Name::Require).next();
                 let required = clean(required.unwrap_or_default(), 40);
@@ -698,13 +706,18 @@ impl Sip {
             self.step(now, id, out, |leg, cx| leg.came_again(path, cx));
             return;
         }
-        let Some(contact) = request.contact() else {
+        let dialled = request.uri.user.as_deref().and_then(Dialled::parse);
+        let is_emergency = dialled.as_ref().is_some_and(|it| it.emergency().is_some());
+        let (lane, most) = match is_emergency {
+            true => (Lane::Emergency, limits::EMERGENCY_LEGS),
+            false => (Lane::Ordinary, limits::LEGS),
+        };
+        let request = &*as_wanted(request, lane);
+        let Some(contact) = contact(request, path, lane) else {
             self.unreadable(now, path, "a mistake in its Contact");
             self.reply(400, path, request, out);
             return;
         };
-        let dialled = request.uri.user.as_deref().and_then(Dialled::parse);
-        let is_emergency = dialled.as_ref().is_some_and(|it| it.emergency().is_some());
         if self.refuses_ordinary && !is_emergency {
             self.reply(503, path, request, out);
             return;
@@ -725,10 +738,6 @@ impl Sip {
         let mut instead = Out::default();
         self.reply(500, path, request, &mut instead);
         self.begin_with(None, instead, out);
-        let (lane, most) = match is_emergency {
-            true => (Lane::Emergency, limits::EMERGENCY_LEGS),
-            false => (Lane::Ordinary, limits::LEGS),
-        };
         let is_full = self.legs.count_open(lane) >= most;
         let id = LegId {
             maker: Maker::Signalling,
@@ -736,11 +745,31 @@ impl Sip {
             n: self.next(),
         };
         let from = Caller::Device(device);
-        let (tag, peer) = (self.new_tag(), from.clone());
-        let mut leg = Leg::received(now, id, tag, peer, path, request, contact);
+        let peer = from.clone();
+        #[cfg(any(test, feature = "faults"))]
+        let faults = dialled.iter().filter(|it| it.as_str() == FAULT).count();
+        let record = RecordId::generate(&mut *self.random);
+        let called = dialled.map(|dialled| SignalEvent::Called {
+            leg: id,
+            record,
+            from,
+            address: remote.ip(),
+            dialled,
+            unknown: None,
+            shown: None,
+            sdp: request.content.sdp(),
+        });
+        // The exchange writes down each call for help, also one that has to be refused here.
+        let in_vain = called.iter().filter(|_| is_emergency);
+        let in_vain: Vec<SignalEvent> = in_vain.flat_map(|it| [it.clone(), broken(id)]).collect();
+        if let Some(begun) = &mut self.begun {
+            begun.instead.events.clone_from(&in_vain);
+        }
+        let tag = self.new_tag();
+        let mut leg = Leg::received(now, id, tag, peer, path, request, &contact);
         #[cfg(any(test, feature = "faults"))]
         {
-            leg.faults = dialled.iter().filter(|it| it.as_str() == FAULT).count();
+            leg.faults = faults;
         }
         let cx = &mut Context {
             now,
@@ -748,23 +777,16 @@ impl Sip {
             random: &mut *self.random,
             out,
         };
-        match dialled {
+        match called {
             None => leg.refuse(404, cx),
-            Some(_) if is_full => leg.refuse(503, cx),
-            Some(_) if request.content == Content::Other => leg.refuse(415, cx),
-            Some(dialled) => {
+            Some(_) if is_full => {
+                leg.refuse(503, cx);
+                cx.out.events.extend(in_vain);
+            }
+            Some(_) if matches!(request.content, Content::Other(_)) => leg.refuse(415, cx),
+            Some(called) => {
                 leg.trying(cx);
-                let record = RecordId::generate(&mut *cx.random);
-                cx.out.events.push(SignalEvent::Called {
-                    leg: id,
-                    record,
-                    from,
-                    address: remote.ip(),
-                    dialled,
-                    unknown: None,
-                    shown: None,
-                    sdp: request.content.sdp(),
-                });
+                cx.out.events.push(called);
             }
         }
         self.legs.put(now, leg);
@@ -826,6 +848,26 @@ impl Sip {
         let leg = Leg::call(call, cx);
         self.legs.put(now, leg);
     }
+}
+
+/// Nobody who calls for help is refused for what else is in the message.
+fn as_wanted(request: &Request, lane: Lane) -> Cow<'_, Request> {
+    match lane {
+        Lane::Ordinary => Cow::Borrowed(request),
+        Lane::Emergency => Cow::Owned(request.plain()),
+    }
+}
+
+/// Where the later requests of a call are addressed to. For a call for help there is always a
+/// place: the one that it comes from.
+fn contact(request: &Request, path: Path, lane: Lane) -> Option<String> {
+    let contact = match lane {
+        Lane::Ordinary => request.contact(),
+        Lane::Emergency => request.any_contact(),
+    };
+    let here = path.remote().filter(|_| lane == Lane::Emergency);
+    let here = here.map(|here| format!("sip:{here}"));
+    contact.map(str::to_owned).or(here)
 }
 
 /// Nothing is kept of it, and it is never repeated.

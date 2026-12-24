@@ -168,20 +168,52 @@ impl Headers {
     }
 
     fn content(&self, body: &[u8]) -> Content {
-        let is_sdp = |kind: &str| {
-            let kind = kind.split(';').next().unwrap_or_default();
-            let kind = kind.trim_matches(is_space);
-            kind.eq_ignore_ascii_case("application/sdp")
-        };
         if body.is_empty() {
             return Content::Nothing;
         }
-        let sdp = match self.one(Name::ContentType) {
-            Ok(Some(kind)) if is_sdp(kind) => Sdp::new(String::from_utf8_lossy(body)),
-            _ => None,
-        };
-        sdp.map_or(Content::Other, Content::Sdp)
+        let kind = self.one(Name::ContentType).ok().flatten();
+        let kind = kind.unwrap_or_default();
+        let body = String::from_utf8_lossy(body);
+        let sdp = Sdp::new(&*body).filter(|_| is_sdp(kind));
+        match sdp {
+            Some(sdp) => Content::Sdp(sdp),
+            None => Content::Other(sdp_among_parts(kind, &body)),
+        }
     }
+}
+
+/// Whether this value of `Content-Type` means a description of sound.
+fn is_sdp(kind: &str) -> bool {
+    let kind = kind.split(';').next().unwrap_or_default();
+    let kind = kind.trim_matches(is_space);
+    kind.eq_ignore_ascii_case("application/sdp")
+}
+
+/// The SDP in a body that has several parts (RFC 2046, 5.1). Some phones add to a call for help
+/// where they are, as in RFC 6442.
+fn sdp_among_parts(kind: &str, body: &str) -> Option<Sdp> {
+    let parts = split(kind, ';')?;
+    let (kind, params) = parts.split_first()?;
+    let (kind, _) = kind.split_once('/')?;
+    let params = read_params(params)?;
+    let boundary = param(&params, "boundary")?.trim_matches('"');
+    if !kind.eq_ignore_ascii_case("multipart") || boundary.is_empty() {
+        return None;
+    }
+    // The first boundary can stand at the very beginning.
+    let body = format!("\r\n{body}");
+    let between = format!("\r\n--{boundary}");
+    let mut parts = body.split(&between).skip(1);
+    parts.find_map(|part| {
+        let (head, sdp) = part.split_once("\r\n\r\n")?;
+        // The rest of the line with the boundary is no header.
+        let headers = Headers::read(head.split("\r\n").skip(1))?;
+        if !headers.all(Name::ContentType).any(is_sdp) {
+            return None;
+        }
+        let end = if sdp.ends_with("\r\n") { "" } else { "\r\n" };
+        Sdp::new(format!("{sdp}{end}"))
+    })
 }
 
 /// A part of a message that breaks a rule. A request with one gets 400.
@@ -192,14 +224,15 @@ pub struct Bad;
 pub enum Content {
     Nothing,
     Sdp(Sdp),
-    Other,
+    /// What nobody has to be able to read. If there is SDP among it, this is it.
+    Other(Option<Sdp>),
 }
 
 impl Content {
     pub fn sdp(&self) -> Option<Sdp> {
         match self {
             Self::Sdp(sdp) => Some(sdp.clone()),
-            Self::Nothing | Self::Other => None,
+            Self::Nothing | Self::Other(_) => None,
         }
     }
 }
@@ -228,6 +261,26 @@ impl Request {
             return None;
         };
         read_contact(contact)
+    }
+
+    /// The first `Contact` that can be used, whatever the others are.
+    pub fn any_contact(&self) -> Option<&str> {
+        let lines = self.headers.all(Name::Contact);
+        let mut contacts = lines.filter_map(|line| split(line, ',')).flatten();
+        contacts.find_map(read_contact)
+    }
+
+    /// The same without what is of no use for a call. Of a body with several parts, only the SDP is
+    /// left.
+    pub fn plain(&self) -> Self {
+        let content = match &self.content {
+            Content::Other(sdp) => sdp.clone().map_or(Content::Nothing, Content::Sdp),
+            content => content.clone(),
+        };
+        Self {
+            content,
+            ..self.clone()
+        }
     }
 }
 
@@ -605,14 +658,20 @@ pub enum Scheme {
     Sip,
     Sips,
     Tel,
+    /// `urn:service:sos`, the address of emergency services (RFC 5031).
+    Help,
     Other,
 }
+
+/// What people dial who want the same.
+const HELP: &str = "000";
 
 /// An address such as `sip:101@192.168.1.2:5060;transport=udp`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Uri {
     pub scheme: Scheme,
-    /// As it was sent, with its percent signs and parameters. For `tel`, all of the number.
+    /// As it was sent, with its percent signs and parameters. For `tel`, all of the number, and for
+    /// `urn:service:sos` the one that people dial.
     pub user: Option<Box<str>>,
     /// Lower case. Empty for anything but `sip` and `sips`.
     pub host: Box<str>,
@@ -635,12 +694,18 @@ impl Uri {
             "sip" => Scheme::Sip,
             "sips" => Scheme::Sips,
             "tel" => Scheme::Tel,
+            "urn" if is_for_help(rest) => Scheme::Help,
             _ => Scheme::Other,
         };
-        if matches!(scheme, Scheme::Tel | Scheme::Other) {
+        let user = match scheme {
+            Scheme::Tel => Some(rest),
+            Scheme::Help => Some(HELP),
+            _ => None,
+        };
+        if !matches!(scheme, Scheme::Sip | Scheme::Sips) {
             return Some(Self {
                 scheme,
-                user: (scheme == Scheme::Tel).then(|| rest.into()),
+                user: user.map(Into::into),
                 host: "".into(),
                 port: None,
                 has_headers: false,
@@ -679,6 +744,12 @@ impl Uri {
             && self.host == other.host
             && self.port.unwrap_or(SIP_PORT) == other.port.unwrap_or(SIP_PORT)
     }
+}
+
+/// Also for one kind of help, such as `service:sos.fire`.
+fn is_for_help(service: &str) -> bool {
+    let service = service.to_ascii_lowercase();
+    service == "service:sos" || service.starts_with("service:sos.")
 }
 
 /// There can be spaces around the colon, as RFC 3261 allows in a `Via`.

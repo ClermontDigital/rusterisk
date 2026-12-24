@@ -190,7 +190,7 @@ impl Leg {
             Invite::Received(invite) if invite.is_waiting() => 500,
             // We do not know yet what the phone answers to our offer.
             Invite::Received(invite) if invite.is_accepted() && self.rounds.is_late => 500,
-            _ if request.content == Content::Other => 415,
+            _ if matches!(request.content, Content::Other(_)) => 415,
             _ => return None,
         };
         self.rounds.their_cseq = Some(request.cseq);
