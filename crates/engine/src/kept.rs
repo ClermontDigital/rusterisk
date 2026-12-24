@@ -596,11 +596,14 @@ impl<F: Files> Kept<F> {
         if !mem::take(&mut self.can_try) {
             return None;
         }
-        // What counts of it depends on what the server has sent until now.
-        if let Some(late) = self.late.and_then(|late| self.read_site(late)) {
-            return Some(self.offer(late));
+        if let Some(late) = self.late {
+            // What counts of it depends on what the server has sent until now. If nobody can read
+            // it any more, the engine takes what a new start would take.
+            if let Some(found) = self.read_site(late).or_else(|| self.find()) {
+                return Some(self.offer(found));
+            }
+            self.late = None;
         }
-        self.late = None;
         let has_none = self.in_use.is_none();
         let is_first = self.has_small_again() && !self.record.has_tried_small;
         self.record.has_tried_small |= has_none;
@@ -640,8 +643,12 @@ impl<F: Files> Kept<F> {
         let saved = self.save_record();
         if let Err(error) = &saved {
             warn!(%error, "a new site is used without a note on the disk");
-            // Nobody writes it later, when the site is good.
-            self.record = before;
+            // The server has sent it, whatever the disk does. The rest nobody writes later, when the
+            // site is good.
+            self.record = Record {
+                newest: self.record.newest,
+                ..before
+            };
         }
         saved.is_ok()
     }

@@ -44,6 +44,7 @@ signal-hook-registry
 sip []
 socket2
 sound []
+steady []
 subtle
 syn
 thiserror
