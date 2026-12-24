@@ -29,6 +29,8 @@ const NOT_FOR_PEOPLE = [
   "invalid_country",
   "invalid_network",
   "invalid_digest",
+  "invalid_sum",
+  "invalid_model",
   "invalid_platform",
   "invalid_provider",
   "invalid_push_token",
