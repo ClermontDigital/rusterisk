@@ -232,7 +232,7 @@ test("someone can have the last change tried again, after hearing what it can do
   status = { ...FINE, journal: "failing" };
   await page.later();
   await page.sees("The page Activity may miss");
-  assert.ok(!page.says("The call engine uses the last change now."));
+  await until("the old message is gone", () => !page.says("The call engine uses the last change"));
 });
 
 test("nobody can end the calls of others without knowing of them, or a call for help", async () => {
