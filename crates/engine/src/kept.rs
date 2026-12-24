@@ -969,9 +969,10 @@ impl<F: Files> Kept<F> {
 
     fn remove_asides(&mut self) {
         self.record.asides_go_at = None;
-        let removed = asides()
-            .into_iter()
-            .try_for_each(|path| self.files.remove(&path));
+        // As long as there is no other list, this one still says which phones count.
+        let still_counts = |path: &String| path == LIST_ASIDE && !self.has_file(LIST);
+        let mut others = asides().into_iter().filter(|path| !still_counts(path));
+        let removed = others.try_for_each(|path| self.files.remove(&path));
         match removed {
             Ok(()) => {
                 self.has_asides = false;

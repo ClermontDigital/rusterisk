@@ -837,6 +837,25 @@ fn what_was_left_out_goes_a_day_after_it_was_of_use() {
     assert_eq!(left(&files), 0);
 }
 
+#[test]
+fn a_list_that_was_put_aside_stays_while_there_is_no_other() {
+    let goes = |has_another: bool| {
+        let files = two_sites();
+        files::rename(&files, LIST, LIST_ASIDE).unwrap();
+        if has_another {
+            let list = files::read(&files, LIST_ASIDE, LIST_BYTES);
+            files::replace(&files, LIST, &list.unwrap().unwrap()).unwrap();
+        }
+        let (mut kept, _) = start(&files);
+        kept.due(at(60));
+        kept.due(at(DAY + 60));
+        assert_eq!(kept.next_due(), None);
+        assert_eq!(found(&files), whole(2));
+        left(&files) == 0
+    };
+    assert_eq!([true, false].map(goes), [true, false]);
+}
+
 /// Otherwise they stay for ever on an engine that starts every morning.
 #[test]
 fn a_new_start_does_not_keep_what_was_left_out_any_longer() {
