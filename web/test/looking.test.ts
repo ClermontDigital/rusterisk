@@ -5,6 +5,7 @@ import { test } from "node:test";
 
 import type { Device, Status } from "../src/api.ts";
 import {
+  ANNA,
   FINE,
   held,
   hurry,
@@ -13,6 +14,7 @@ import {
   type Page,
   pass,
   RECEPTION,
+  Refused,
   type Server,
   server,
   sleep,
@@ -31,6 +33,18 @@ const aLittle = (milliseconds = 30) => new Promise((resolve) => setTimeout(resol
 function checkOften(t: Parameters<typeof hurry>[0]): void {
   const { setInterval } = globalThis;
   t.mock.method(globalThis, "setInterval", (act: () => void) => setInterval(act, 1));
+}
+
+/** Half a second goes by, and every timer of the pages has its turn. */
+function halfSeconds(t: Parameters<typeof hurry>[0]): () => Promise<void> {
+  const { setTimeout } = globalThis;
+  const { timers } = t.mock;
+  timers.enable({ apis: ["setTimeout", "setInterval"] });
+  return async () => {
+    pass(500);
+    timers.tick(500);
+    await new Promise((resolve) => setTimeout(resolve, 4));
+  };
 }
 
 /** A page on which all is well, and what the server says from then on. */
@@ -56,11 +70,11 @@ test("good news goes when it is too old, also while an answer is still due", asy
   says.now = never;
   pass(15_000);
   page.comeBack();
-  pass(2_000);
+  pass(2_500);
   await aLittle();
   assert.equal(says.looks, 2);
   assert.ok(!page.says(NONE), "it is not too old yet");
-  pass(1_000);
+  pass(500);
   await page.sees(ALARM);
   assert.ok(page.says("This page cannot tell whether calls work."));
   assert.ok(page.says(NONE));
@@ -68,6 +82,91 @@ test("good news goes when it is too old, also while an answer is still due", asy
   says.now = () => WELL;
   page.comeBack();
   await until("all is well again", () => !page.says(ALARM) && !page.says(NONE));
+});
+
+test("a slow server is no reason for an alarm, and one that has stopped is", async (t) => {
+  const half = halfSeconds(t);
+  let looks = 0;
+  let isGone = false;
+  const slow = () => {
+    looks += 1;
+    return isGone ? never() : new Promise((resolve) => setTimeout(() => resolve(WELL), 2_500));
+  };
+  const page = open("/", server({ "GET status": slow }));
+  for (let steps = 0; steps < 10; steps += 1) await half();
+  for (let steps = 0; looks < 4 && steps < 200; steps += 1) {
+    await half();
+    assert.ok(!page.says(ALARM) && !page.says(NONE), `after ${steps} steps`);
+  }
+  assert.equal(looks, 4);
+
+  // The answer that was asked for last is the last good one, and counts from then.
+  for (let steps = 0; steps < 6; steps += 1) await half();
+  isGone = true;
+  let steps = 6;
+  while (!page.says(ALARM) && steps < 200) {
+    await half();
+    steps += 1;
+  }
+  assert.ok(page.says(NONE));
+  assert.ok(steps / 2 <= 22, `the alarm came after ${steps / 2} seconds`);
+});
+
+test("a refusal is an alarm as soon as the last good news is old", async (t) => {
+  const half = halfSeconds(t);
+  // However long the server asks the page to wait.
+  for (const refusal of [
+    new Refused(503, "update_on_trial", 60),
+    new Refused(503, "database_error"),
+    new Refused(429, "too_many_requests", 1),
+  ]) {
+    let answer: unknown = WELL;
+    const page = open("/", server({ "GET status": () => answer }));
+    for (let steps = 0; steps < 4; steps += 1) await half();
+    assert.ok(!page.says(ALARM) && !page.says(NONE), refusal.code);
+    answer = refusal;
+    let steps = 4;
+    while (!page.says(ALARM) && steps < 200) {
+      await half();
+      steps += 1;
+    }
+    assert.ok(page.says(NONE), refusal.code);
+    const seconds = steps / 2;
+    assert.ok(seconds >= 18 && seconds < 20, `${refusal.code}: after ${seconds} seconds`);
+  }
+});
+
+test("one lost answer is no alarm when the next look is about to begin", async (t) => {
+  const half = halfSeconds(t);
+  let looks = 0;
+  // It takes a moment until it is lost, so the news is old before the next look begins.
+  const lost = () => {
+    looks += 1;
+    return looks === 2 ? new Promise((resolve) => setTimeout(resolve, 400, NO_ANSWER)) : WELL;
+  };
+  const page = open("/", server({ "GET status": lost }));
+  for (let steps = 0; steps < 4; steps += 1) await half();
+  for (let steps = 4; steps < 60; steps += 1) {
+    await half();
+    assert.ok(!page.says(ALARM) && !page.says(NONE), `after ${steps / 2} seconds`);
+  }
+  assert.ok(looks > 2);
+});
+
+test("a good answer counts after a refusal, also when the laptop sleeps after it", async (t) => {
+  checkOften(t);
+  const { page, says } = await openWell();
+  says.now = () => new Refused(503, "update_on_trial", 60);
+  page.comeBack();
+  await until("the server has refused", () => says.looks === 2);
+  says.now = () => WELL;
+  page.comeBack();
+  await until("the server has answered", () => says.looks === 3);
+  says.now = never;
+  sleep(30_000);
+  await until("the page asks when it runs again", () => says.looks === 4);
+  await aLittle();
+  assert.ok(!page.says(ALARM), "the answer is due, and not late");
 });
 
 test("one lost answer is an alarm only when the page knows nothing else", async (t) => {
@@ -88,6 +187,35 @@ test("one lost answer is an alarm only when the page knows nothing else", async 
   assert.ok(page.says(NONE));
   await aLittle();
   assert.equal(says.looks, 4, "a server in trouble is not asked all the time");
+});
+
+test("a busy server is an alarm only when what the page knows is too old", async (t) => {
+  hurry(t);
+  const { page, says } = await openWell();
+  const { looks } = says;
+  says.now = () => new Refused(429, "too_many_requests", 1);
+  pass(17_000);
+  await until("the page has asked again and again", () => says.looks > looks + 20);
+  assert.ok(!page.says(ALARM) && !page.says(NONE));
+  pass(1_000);
+  await page.sees(ALARM);
+  assert.ok(page.says(NONE));
+  says.now = () => WELL;
+  await until("all is well again", () => !page.says(ALARM) && !page.says(NONE));
+});
+
+test("the page waits for as long as a busy server asks it to", async (t) => {
+  const { setTimeout } = globalThis;
+  const waits: number[] = [];
+  t.mock.method(globalThis, "setTimeout", (act: () => void, wait = 0) => {
+    waits.push(wait);
+    return setTimeout(act, wait >= 1000 ? 1 : wait);
+  });
+  for (const route of ["GET status", "GET extensions"]) {
+    waits.length = 0;
+    open("/", server({ [route]: () => new Refused(429, "too_many_requests", 40) }));
+    await until(`${route} waits`, () => waits.includes(40_000));
+  }
 });
 
 test("what was so before a laptop slept is not shown for long after it", async (t) => {
@@ -132,6 +260,17 @@ test("a page that nobody can see asks for nothing, and asks at once when it is s
   const failing = open("/", counted(server({ "GET extensions": () => NO_ANSWER })));
   await failing.sees("The server does not answer.");
   await quiet(failing);
+
+  // It asks until it knows whether the session has really only 90 seconds left.
+  const expires_at = new Date(Date.now() + 90_000).toISOString();
+  let sessions = 0;
+  const session = () => {
+    sessions += 1;
+    return sessions === 1 ? { ...ANNA, expires_at } : NO_ANSWER;
+  };
+  const ending = open("/", counted(server({ "GET session": session })));
+  await until("it asks again and again", () => sessions > 5);
+  await quiet(ending);
 
   const code = { code: "the-code", expires_at: new Date(Date.now() + 600_000).toISOString() };
   const pairing = counted(server({ "POST extensions/101/pairing": () => code }));
@@ -191,8 +330,9 @@ test("which phones there are is asked once, and again after a change", async (t)
   await page.click("Pair a mobile phone");
   await page.click("Show the code");
   await page.sees("scan this code");
-  assert.ok(!page.says("iPhones do not ring"));
+  const NOTICE = "The server cannot wake iPhones yet";
+  assert.ok(!page.says(NOTICE));
   const platform = "ios";
   devices.push({ username: "d2", kind: "mobile", name: "Sam's", platform, created_at: TIME });
-  await page.sees("iPhones do not ring when the app is closed");
+  await page.sees(NOTICE);
 });

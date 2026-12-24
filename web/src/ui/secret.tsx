@@ -5,13 +5,20 @@ import { type ReactNode, useId, useState } from "react";
 import { Button } from "./form.tsx";
 import { WarningIcon } from "./icons.tsx";
 
+/** Takes the sentence away from the button that was used before. The clipboard holds one thing. */
+let forgetOther: () => void = () => {};
+
 /** Copies, and says so on the button itself, which is where the person is looking. */
 export function CopyButton({ text, children }: { text: string; children: string }) {
   const [state, setState] = useState<"ready" | "copied" | "failed">("ready");
+  const [isHeld, setHeld] = useState(false);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(text);
       setState("copied");
+      forgetOther();
+      forgetOther = () => setHeld(false);
+      setHeld(true);
     } catch {
       setState("failed");
     }
@@ -24,6 +31,9 @@ export function CopyButton({ text, children }: { text: string; children: string 
       <span role="status" className="hidden">
         {state === "ready" ? "" : words[state]}
       </span>
+      {isHeld && (
+        <p className="hint copied">It is in the clipboard until something else is copied.</p>
+      )}
     </>
   );
 }
