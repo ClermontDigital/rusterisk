@@ -65,15 +65,20 @@ impl Office<'_> {
     /// Lets a test break a step at any place where it does something.
     #[cfg(test)]
     pub fn burn(&mut self) {
-        match self.fuse {
-            Some(0) => {
-                *self.fuse = None;
-                // Like a panic, but nothing is printed.
-                std::panic::resume_unwind(Box::new("the fuse has burnt down"));
-            }
-            Some(left) => *left -= 1,
-            None => {}
+        burn(self.fuse);
+    }
+}
+
+#[cfg(test)]
+pub fn burn(fuse: &mut Option<u32>) {
+    match fuse {
+        Some(0) => {
+            *fuse = None;
+            // Like a panic, but nothing is printed.
+            std::panic::resume_unwind(Box::new("the fuse has burnt down"));
         }
+        Some(left) => *left -= 1,
+        None => {}
     }
 }
 

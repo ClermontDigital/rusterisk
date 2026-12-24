@@ -988,12 +988,13 @@ fn office_of_help(bench: &mut Bench, from: Caller, address: [u8; 4]) -> Option<O
         sdp: None,
     });
     let [
-        _,
+        ended,
         Output::Journal(Store::Emergency, Entry::Emergency { office, .. }),
     ] = &out[..]
     else {
         panic!("{out:?}");
     };
+    assert_eq!(*ended, end(leg, Cause::NoTrunk));
     *office
 }
 
