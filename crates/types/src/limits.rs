@@ -1,5 +1,8 @@
 //! Every limit in one place, so that nobody types a number twice. `docs/ARCHITECTURE.md` says what
 //! each of them is for.
+//!
+//! "Not measured" means that a provider, a phone, a network or an emergency service decides what is
+//! right, and that nobody has looked yet. Such a number is a guess and proves nothing.
 
 use std::{ops::RangeInclusive, time::Duration};
 
@@ -7,6 +10,7 @@ const KB: usize = 1024;
 const MB: usize = 1024 * KB;
 const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 // What a phone can send.
 
@@ -57,15 +61,20 @@ pub const EMERGENCY_LEGS: usize = 60;
 pub const EMERGENCY_CALLS: usize = 20;
 pub const LEG_BYTES: usize = 512 * KB;
 pub const ROUNDS_WAITING: usize = 20;
-/// `BYE` and `CANCEL` are not counted.
+/// Of a device, and of a leg that has none. `BYE` and `CANCEL` are not counted.
 pub const REQUESTS_PER_SECOND: usize = 20;
 pub const PHONES_PER_CALL: usize = 32;
-/// The time for ringing begins when the first phone rings, but not later than this. A push needs a
-/// while to wake an app.
+/// A group leaves this many places free for other calls, but rings `GROUP_RINGS` phones as long as
+/// there are places at all: `min(PHONES_PER_CALL, free, max(GROUP_RINGS, free - LEGS_KEPT))`.
+pub const LEGS_KEPT: usize = 40;
+pub const GROUP_RINGS: usize = 5;
+/// How long a call waits for the first phone to ring. A push needs a while to wake an app. Not
+/// measured, the phone decides.
 pub const RINGS_WITHIN: Duration = Duration::from_secs(15);
 pub const CALLS_STARTED_PER_DEVICE: usize = 4;
 pub const LONGEST_CALL: Duration = Duration::from_secs(4 * 60 * 60);
-/// After this long without sound, the engine asks the phone whether it is still there.
+/// After this long without sound, the engine asks the phone whether it is still there, and again
+/// each time that it has been quiet for as long. Not measured, the phone decides.
 pub const QUIET_BEFORE_ASKING: Duration = MINUTE;
 /// An emergency call ends by itself only when neither end could be reached for this long.
 pub const EMERGENCY_UNREACHABLE: Duration = Duration::from_secs(10 * 60);
@@ -74,31 +83,159 @@ pub const ENDED_BYTES: usize = 4 * KB;
 pub const ENDED_TIME: Duration = Duration::from_secs(32);
 pub const ENDED_CALLS: usize = 500;
 
-// Calls to emergency services.
+// Calls to emergency services. Three are counted apart in all that follows: a device at the address
+// where it is signed in, the same device at all its other addresses together, and a stranger. That
+// is an address from which nobody has signed in, or over TLS the name of a phone that was given.
+// "All strangers" are two counts as well: those on local networks, and those over TLS.
 
-/// One more ends the oldest one of that device.
+/// For a device, twice: see above.
 pub const EMERGENCY_CALLS_PER_DEVICE: usize = 2;
-/// Of someone who has not signed in. A new call replaces the old one.
-pub const STRANGER_CALLS_PER_ADDRESS: usize = 1;
+pub const CALLS_PER_STRANGER: usize = 1;
+/// Of all strangers.
 pub const STRANGER_CALLS: usize = 4;
-/// How often someone who has not signed in can end another call to free a trunk.
-pub const STRANGER_DISPLACES_EVERY: Duration = MINUTE;
+/// The same on local networks while the engine has no list of phones, so that nobody can sign in.
+pub const STRANGER_CALLS_WITHOUT_LIST: usize = EMERGENCY_CALLS;
+/// The engine asks a phone in such a call after this long without sound. Not measured, the phone
+/// decides.
+pub const EMERGENCY_QUIET_BEFORE_ASKING: Duration = Duration::from_secs(10);
+/// After this long, a question counts as one without a reply if somebody needs the place. Not
+/// measured, the phone decides.
+pub const EMERGENCY_REPLY_WITHIN: Duration = Duration::from_secs(4);
+/// How often the other end of a connected call is asked whether it is there.
+pub const EMERGENCY_ASKED_EVERY: Duration = Duration::from_secs(30);
 
-/// After this long without ringing, the lines of other offices are tried too.
+// What signalling lets through. It is a little more than there are places, so that the exchange can
+// choose who gets one.
+
+/// Legs of phones that call. For a device, twice.
+pub const EMERGENCY_LEGS_PER_DEVICE: usize = 3;
+pub const LEGS_PER_STRANGER: usize = 2;
+/// Of all strangers.
+pub const STRANGER_LEGS: usize = 6;
+/// See `STRANGER_CALLS_WITHOUT_LIST`.
+pub const STRANGER_LEGS_WITHOUT_LIST: usize = 22;
+/// New calls: for a device, twice, and for all strangers.
+pub const EMERGENCY_DIALS_PER_SECOND: usize = 20;
+pub const DIALS_PER_SECOND_OF_STRANGER: usize = 2;
+/// How often the exchange hears of calls that could not be taken, for each of those.
+pub const IN_VAIN_EVERY: Duration = Duration::from_secs(1);
+/// How often the log has a line about calls that could not be taken or read.
+pub const EMERGENCY_LOG_EVERY: Duration = MINUTE;
+/// How many addresses on local networks a line can name, all its networks together. Those are no
+/// phones, unless one has signed in from there. If there are more, they are most likely an office.
+pub const LOCAL_ADDRESSES_PER_TRUNK: usize = 16;
+
+// Which line gets such a call, and when.
+
+/// The first answer wins.
+pub const LINES_AT_ONCE: usize = 2;
+/// After this long without a reply of any kind, the next line begins as well. Not measured, a
+/// provider decides.
+pub const NEXT_LINE_WITHOUT_REPLY: Duration = Duration::from_secs(2);
+/// The same after a reply, as long as nothing rings. Not measured, a provider decides.
+pub const NEXT_LINE_WITHOUT_RINGING: Duration = Duration::from_secs(5);
+/// After this long without ringing, the lines of other offices are tried too. Not measured, a
+/// provider decides.
 pub const OTHER_OFFICES_AFTER: Duration = Duration::from_secs(10);
+/// A line that has rung for this long goes on, and the next one begins as well. Not measured, the
+/// emergency service decides.
+pub const NEXT_LINE_WHILE_RINGING: Duration = Duration::from_secs(30);
+/// These replies count as ringing, because the service can begin with a recording. Not measured, a
+/// provider decides.
+pub const RINGING_CODES: RangeInclusive<u16> = 101..=199;
+/// As long as nothing has come back, the call is sent again at least this often. So a line gets it
+/// soon after it is back.
+pub const EMERGENCY_REPEATED_EVERY: Duration = Duration::from_secs(4);
+
+// Room for such a call on a line that is full: the newest ordinary call there ends.
+
+/// How often the line is tried then, and how far apart. Not measured, a provider decides how soon a
+/// call counts as over.
+pub const ROOM_TRIES: usize = 3;
+pub const ROOM_TRIES_APART: Duration = Duration::from_millis(500);
+/// If a line refuses although it has room by our count, room is made all the same, but only once in
+/// this time for each line, and on this many lines for each call.
+pub const ROOM_GUESSED_EVERY: Duration = Duration::from_secs(10 * 60);
+pub const ROOM_GUESSES_PER_CALL: usize = 2;
+/// These replies are about the number or about our message, so room would not help. Nor would it
+/// after a `REDIRECTION`. Not measured, a provider decides.
+pub const NOT_ABOUT_ROOM: [u16; 14] = [
+    400, 401, 404, 407, 415, 420, 421, 482, 483, 484, 488, 505, 604, 606,
+];
+pub const REDIRECTION: RangeInclusive<u16> = 300..=399;
+/// How often all strangers can end an ordinary call.
+pub const STRANGER_DISPLACES_EVERY: Duration = MINUTE;
+/// Until this long after the end of such a call, ordinary calls do not get the place back.
+pub const ROOM_KEPT: Duration = Duration::from_secs(10 * 60);
+
+// The sentence that says to use another phone.
+
+/// It comes after this long without ringing, or before if no line is left. Not measured, a provider
+/// decides.
+pub const SENTENCE_AFTER: Duration = Duration::from_secs(15);
+/// If it is not ready by then, the phone gets 503.
+pub const SENTENCE_READY_WITHIN: Duration = Duration::from_millis(200);
+/// In front of the first word, because a phone needs a moment until it plays anything. Not
+/// measured, the phone decides.
+pub const SILENCE_BEFORE_SENTENCE: Duration = Duration::from_millis(500);
+/// While it is heard, all lines are tried again: how often, and how far apart.
+pub const MORE_ROUNDS: usize = 6;
+pub const MORE_ROUNDS_EVERY: Duration = Duration::from_secs(10);
+/// It ends this long after the last attempt, or after its beginning if there is no line.
+pub const SENTENCE_TIME: Duration = Duration::from_secs(2 * 60);
+
+// What is written down about such calls.
+
+/// How many entries within `RECORD_WITHIN` are written whole: of calls that no line has got, of
+/// calls that a line has got, and of all strangers.
+pub const RECORD_WHOLE: usize = 5;
+pub const RECORD_WHOLE_ON_LINE: usize = 20;
+pub const RECORD_WHOLE_OF_STRANGERS: usize = 50;
+pub const RECORD_WITHIN: Duration = Duration::from_secs(10 * 60);
+/// After those, there is one in this time, and it says how many there were in between.
+pub const RECORD_THEN_EVERY: Duration = MINUTE;
+/// After this many within `RECORD_WITHIN`, all others only count.
+pub const RECORD_MOST: usize = 60;
+/// After this many within `RECORD_DAY`, there is one in `RECORD_SELDOM`.
+pub const RECORD_A_DAY: usize = 200;
+pub const RECORD_DAY: Duration = DAY;
+pub const RECORD_SELDOM: Duration = Duration::from_secs(10 * 60);
+/// By then an entry is on the disk.
+pub const EMERGENCY_SAVED_WITHIN: Duration = Duration::from_secs(1);
+
+// Whoever dials again.
+
+/// After this many calls within `HUNG_UP_WITHIN` that a line has got, and that the caller has ended
+/// before an answer, the next one waits for `HUNG_UP_WAIT`.
+pub const HUNG_UP: usize = 6;
+/// The same for all strangers.
+pub const HUNG_UP_OF_STRANGERS: usize = 20;
+pub const HUNG_UP_WITHIN: Duration = MINUTE;
+pub const HUNG_UP_WAIT: Duration = Duration::from_secs(2);
+/// If a line has rung for `NEXT_LINE_WHILE_RINGING` without an answer and the same phone dials
+/// again within this time, another line comes first.
+pub const OTHER_LINE_WITHIN: Duration = Duration::from_secs(5 * 60);
+/// For this long after an attempt that a line has got, the service may be calling back.
+pub const CALL_BACK_WITHIN: Duration = DAY;
 
 // Calls to the outside.
 
 pub const OUTSIDE_CALLS_PER_DEVICE: usize = 2;
-/// Without a reply of any kind for this long, the next line is tried.
+/// Without a reply of any kind for this long, a line counts as given up. Not measured, a provider
+/// decides.
 pub const GIVE_UP_LINE: Duration = Duration::from_secs(4);
 /// Never for a call to emergency services, or for one that has been transferred to them.
 pub const OUTSIDE_RINGS: Duration = Duration::from_secs(2 * 60);
 /// What an answered call counts at least, however short it is. A call to a 13 number costs the same
 /// after a second.
 pub const LEAST_MINUTES: u32 = 2;
-/// A request of ours that is larger would arrive in pieces, and some networks lose those.
+/// A request of ours that is larger would arrive in pieces, and some networks lose those. A call to
+/// emergency services goes out all the same. Not measured, the network decides.
 pub const OWN_REQUEST_BYTES: usize = 1300;
+/// What a request to a line needs for its signature. One without a signature is shorter by this.
+pub const SIGNATURE_BYTES: usize = 300;
+/// The longest ordinary call to the outside in a build for trials, which can call one number.
+pub const TRIAL_CALL: Duration = Duration::from_secs(10 * 60);
 /// Of a number that is sent to a trunk. A `+` in front is not counted.
 pub const SENT_DIGITS: usize = 20;
 
@@ -146,6 +283,8 @@ pub const TRUNK_NETWORK_BITS: u8 = 8;
 pub const LOCAL_NETWORK_BITS: u8 = 8;
 /// Every call through a trunk needs a second leg for the phone.
 pub const CALLS_PER_TRUNK: u16 = 100;
+/// A line that carries fewer gets a warning.
+pub const CALLS_PER_TRUNK_WITHOUT_WARNING: u16 = 3;
 pub const OFFICES: usize = 10;
 pub const NETWORKS_PER_OFFICE: usize = 50;
 /// Of the public network.
@@ -175,6 +314,12 @@ pub const APPLY_BYTES: usize = 3 * MB;
 pub const MESSAGE_BYTES: usize = 256 * KB;
 pub const ALIVE_EVERY: Duration = Duration::from_secs(2);
 pub const SILENT_AFTER: Duration = Duration::from_secs(5);
+/// If the part of the engine that speaks with the server fails, it begins again: after the first of
+/// these times, and after a longer one each time that it fails again, up to the last.
+pub const LINK_AGAIN_AFTER: RangeInclusive<Duration> = Duration::from_secs(1)..=MINUTE;
+/// If it fails this often within `LINK_FAILURES_WITHIN` with a new site, that site is set aside.
+pub const LINK_FAILURES: usize = 3;
+pub const LINK_FAILURES_WITHIN: Duration = Duration::from_secs(10 * 60);
 /// How many broken rows the engine names when it refuses a site.
 pub const BROKEN_ROWS_TOLD: usize = 100;
 /// How many senders the status names that were dropped.
@@ -204,6 +349,11 @@ pub const PROXY_USER: u32 = 10003;
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::BTreeSet,
+        path::{Path, PathBuf},
+    };
+
     use super::*;
 
     #[test]
@@ -212,11 +362,272 @@ mod tests {
         assert_eq!(SOUND_PORTS.start() % 2, 0);
     }
 
+    /// 20 calls, each with the leg of a phone and as many lines as can be tried at once.
+    #[test]
+    fn every_call_for_help_has_its_legs() {
+        assert_eq!(EMERGENCY_LEGS, EMERGENCY_CALLS * (1 + LINES_AT_ONCE));
+    }
+
+    #[test]
+    fn signalling_lets_more_through_than_there_are_places() {
+        for (legs, calls) in [
+            (EMERGENCY_LEGS_PER_DEVICE, EMERGENCY_CALLS_PER_DEVICE),
+            (LEGS_PER_STRANGER, CALLS_PER_STRANGER),
+            (STRANGER_LEGS, STRANGER_CALLS),
+            (STRANGER_LEGS_WITHOUT_LIST, STRANGER_CALLS_WITHOUT_LIST),
+        ] {
+            assert!((1..=2).contains(&(legs - calls)), "{legs} legs, {calls} calls");
+        }
+    }
+
+    #[test]
+    fn a_call_for_help_takes_one_step_after_the_other() {
+        let steps = [
+            SENTENCE_READY_WITHIN,
+            NEXT_LINE_WITHOUT_REPLY,
+            GIVE_UP_LINE,
+            NEXT_LINE_WITHOUT_RINGING,
+            OTHER_OFFICES_AFTER,
+            SENTENCE_AFTER,
+            NEXT_LINE_WHILE_RINGING,
+        ];
+        assert!(steps.is_sorted_by(|a, b| a < b), "{steps:?}");
+        assert!(MORE_ROUNDS_EVERY * MORE_ROUNDS as u32 <= SENTENCE_TIME);
+    }
+
+    #[test]
+    fn a_day_of_dialling_stays_a_short_record() {
+        let steps = [
+            RECORD_WHOLE,
+            RECORD_WHOLE_ON_LINE,
+            RECORD_WHOLE_OF_STRANGERS,
+            RECORD_MOST,
+            RECORD_A_DAY,
+        ];
+        assert!(steps.is_sorted_by(|a, b| a < b), "{steps:?}");
+        let later = RECORD_DAY.as_secs() / RECORD_SELDOM.as_secs();
+        assert!(RECORD_A_DAY as u64 + later <= 350);
+    }
+
     #[test]
     fn ports_do_not_meet() {
         assert_eq!(TRUNK_PORTS.len(), TRUNKS);
         assert!(PHONE_PORT < *TRUNK_PORTS.start());
         assert!(TRUNK_PORTS.end() < SOUND_PORTS.start());
         assert!(!SOUND_PORTS.contains(&APP_SOUND_PORT));
+    }
+
+    // A number that is typed twice is one day changed once. So `calls`, `sip` and `sound` take
+    // theirs from here, and a test reads what they are made of.
+
+    /// What a protocol says, or what matters to nobody outside the file. Everything else belongs in
+    /// this one.
+    const OF_THEIR_OWN: [(&str, &[&str]); 3] = [
+        (
+            "calls",
+            &["CHECK_EVERY", "COMPLAIN_EVERY", "ROUND_TIME", "TRIES"],
+        ),
+        (
+            "sip",
+            &[
+                "AT_LEAST",
+                "COMPLAIN_EVERY",
+                "COUNT_STRANGERS_FOR",
+                "EVERY",
+                "GIVE_UP",
+                "LONGEST",
+                "LONGEST_CONTACT",
+                "LONGEST_GAP",
+                "MOST_ACKS",
+                "MOST_ADDRESSES",
+                "MOST_ANSWERS",
+                "MOST_ON_THE_WAY",
+                "MOST_STRANGERS",
+                "REST",
+                "RETRY_AFTER",
+                "RINGING",
+                "RINGS_AT_MOST",
+                "ROUND_TRIP",
+                "SAY_EVERY",
+                "SELDOM",
+                "SIP_PORT",
+                "SOON",
+                "USERNAME",
+                "USUAL_SECONDS",
+                "WITHIN",
+                "YOUNG",
+            ],
+        ),
+        (
+            "sound",
+            &[
+                "AWAY_FROM_TIME",
+                "CLOCK",
+                "DESCRIPTION",
+                "EVERY",
+                "GOODBYE",
+                "HEADER",
+                "KNOWN_AFTER",
+                "LATE",
+                "LENGTHS",
+                "MISSING",
+                "NUMBERS",
+                "RECEIVER_REPORT",
+                "SECONDS_BEFORE_1970",
+                "SENDER_REPORT",
+                "SURE",
+                "USUAL_LENGTH",
+            ],
+        ),
+    ];
+
+    /// Each whole number, with what stands in front of it and behind it.
+    fn numbers(code: &str) -> Vec<(&str, u64, &str)> {
+        let mut found = Vec::new();
+        let mut start = 0;
+        for word in code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            let end = start + word.len();
+            let digits = word.chars().take_while(|c| c.is_ascii_digit() || *c == '_');
+            let digits: String = digits.filter(|c| *c != '_').collect();
+            if word.starts_with(|c: char| c.is_ascii_digit()) {
+                let number = digits.parse().unwrap();
+                found.push((code[..start].trim_end(), number, code[end..].trim_start()));
+            }
+            start = end + 1;
+        }
+        found
+    }
+
+    /// Whether this number is a time, or something is compared with it, so that it is a limit.
+    fn is_limit(part: &str, (before, number, after): (&str, u64, &str)) -> bool {
+        let is_factor = after
+            .strip_prefix('*')
+            .is_some_and(|rest| !rest.trim_start().starts_with(|c: char| c.is_ascii_digit()));
+        let in_front = before.rsplit_once("Duration::from_");
+        if in_front.is_some_and(|(_, unit)| unit.ends_with('(') && !unit.contains(')')) {
+            return !is_factor;
+        }
+        // None, one, both, the largest byte, and in a protocol the codes of its replies.
+        let is_code = part == "sip" && (100..700).contains(&number);
+        if number < 2 || number == u8::MAX.into() || is_code {
+            return false;
+        }
+        if part == "calls" {
+            return !is_factor && !before.ends_with("=>");
+        }
+        let limits = ["<", ">", "<=", ">=", "min(", "max(", "take(", "truncate("];
+        let others = ["<<", ">>", "=>", "->", "::<"];
+        let ends = |list: &[&str]| list.iter().any(|end| before.ends_with(end));
+        let is_shifted = after.starts_with("<<") || after.starts_with(">>");
+        let is_compared = after.starts_with(['<', '>']) && !is_shifted && !before.ends_with("::<");
+        (ends(&limits) && !ends(&others)) || is_compared
+    }
+
+    /// The limits that this file types itself: the name, if it is a constant, and the line.
+    fn typed(part: &str, text: &str) -> Vec<(Option<String>, usize, String)> {
+        let mut found = Vec::new();
+        let mut name = None;
+        let text = text.split("\nmod tests {").next().unwrap();
+        for (line, code) in text.lines().enumerate() {
+            let what = code.trim().to_owned();
+            // Without what is in quotes, and without comments.
+            let code = code.split('"').step_by(2).collect::<Vec<_>>().join(" ");
+            let code = code.split("//").next().unwrap();
+            let code: String = code.chars().filter(char::is_ascii).collect();
+            let mut code = code.trim();
+            let item = code.trim_start_matches("pub(crate) ");
+            let item = item.trim_start_matches("pub ").strip_prefix("const ");
+            if let Some((its_name, rest)) = item.and_then(|item| item.split_once(':'))
+                && its_name.chars().all(|c| !c.is_ascii_lowercase())
+            {
+                name = Some(its_name.to_owned());
+                code = rest.split_once('=').map_or("", |(_, value)| value);
+            }
+            let is_bare = match &name {
+                Some(_) => numbers(code)
+                    .iter()
+                    .any(|number| number.1 > 1 || is_limit(part, *number)),
+                None => numbers(code).iter().any(|number| is_limit(part, *number)),
+            };
+            if is_bare {
+                found.push((name.clone(), line + 1, what));
+            }
+            if code.ends_with(';') {
+                name = None;
+            }
+        }
+        found
+    }
+
+    /// All files below this folder, without those that are only for tests.
+    fn files(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            match path.file_stem().and_then(|name| name.to_str()) {
+                Some("tests") => {}
+                _ if path.is_dir() => files(&path, found),
+                _ => found.push(path),
+            }
+        }
+    }
+
+    #[test]
+    fn nobody_types_a_limit_twice() {
+        let mut bare = Vec::new();
+        for (part, own) in OF_THEIR_OWN {
+            let folder = format!("{}/../{part}/src", env!("CARGO_MANIFEST_DIR"));
+            let (mut paths, mut known) = (Vec::new(), BTreeSet::new());
+            files(Path::new(&folder), &mut paths);
+            assert!(paths.len() > 3, "{part}: {paths:?}");
+            for path in paths {
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (name, line, code) in typed(part, &text) {
+                    match name.filter(|name| own.contains(&name.as_str())) {
+                        Some(name) => {
+                            known.insert(name);
+                        }
+                        None => bare.push(format!("{}:{line}: {code}", path.display())),
+                    }
+                }
+            }
+            let gone: Vec<_> = own.iter().filter(|name| !known.contains(**name)).collect();
+            assert!(gone.is_empty(), "{part} has none of these any more: {gone:?}");
+        }
+        assert!(bare.is_empty(), "belongs in limits.rs:\n{}", bare.join("\n"));
+    }
+
+    #[test]
+    fn a_limit_is_noticed_and_other_numbers_are_not() {
+        for (part, code) in [
+            ("calls", "let wait = Duration::from_secs(2);"),
+            ("calls", "const WAIT: Duration = Duration::from_millis(1);"),
+            ("calls", "pub(crate) const MOST: usize = 3;"),
+            ("calls", "const CODES: [u16; 2] = [\n    404,\n];"),
+            ("calls", "if lines.len() < 2 {"),
+            ("calls", "let left = free.saturating_sub(40);"),
+            ("calls", "let left = 40;"),
+            ("sip", "if now > began + Duration::from_secs(5 * 60) {"),
+            ("sip", "legs.iter().take(6)"),
+            ("sip", "let is_full = 22 <= count;"),
+            ("sound", "count.min(3)"),
+        ] {
+            assert_eq!(typed(part, code).len(), 1, "{part}: {code}");
+        }
+        for (part, code) in [
+            ("calls", "const MOST: usize = limits::LEGS;"),
+            ("calls", "const NAME: [Self; 3] = [Self::A, Self::B, Self::C];"),
+            ("calls", "Cause::Busy => 4,"),
+            ("calls", "if places.len() < 2 * limits::DEVICES {"),
+            ("calls", "if legs.len() > 1 { // more than 40"),
+            ("sip", "if response.code < 200 {"),
+            ("sip", "Duration::from_millis(10 * hundredths)"),
+            ("sip", "let mut key = [0; 64];"),
+            ("sip", "debug!(\"more than 40\");"),
+            ("sound", "report.split_first_chunk::<14>()?"),
+            ("sound", "(lost << 24) | (more >> 8)"),
+            ("sound", "lately.min(255) as u8"),
+        ] {
+            assert!(typed(part, code).is_empty(), "{part}: {code}");
+        }
     }
 }
