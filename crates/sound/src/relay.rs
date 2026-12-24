@@ -15,6 +15,7 @@ use types::{
 use crate::{
     leg::{Leg, Packet, Problem},
     rtcp,
+    sdp::Direction,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,15 +208,19 @@ impl Sound {
                 leg.withdraw(id);
             }
             leg.follow();
-            done
+            (done, leg.turned())
         });
+        let Some((done, turned)) = done else {
+            return;
+        };
         match done {
-            Some(Ok(Some(sdp))) => out.events.push(SoundEvent::Ours { leg, id, sdp }),
-            Some(Err(Problem::Unusable(why))) => {
-                out.events.push(SoundEvent::Unusable { leg, id, why });
-            }
-            Some(Err(Problem::OutOfOrder)) => self.fail(leg, "the round does not fit", out),
-            Some(Ok(None)) | None => {}
+            Ok(Some(sdp)) => out.events.push(SoundEvent::Ours { leg, id, sdp }),
+            Ok(None) => {}
+            Err(Problem::Unusable(why)) => out.events.push(SoundEvent::Unusable { leg, id, why }),
+            Err(Problem::OutOfOrder) => return self.fail(leg, "the round does not fit", out),
+        }
+        if let Some(Direction { sends, hears }) = turned {
+            out.events.push(SoundEvent::Direction { leg, sends, hears });
         }
     }
 

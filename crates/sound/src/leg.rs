@@ -14,7 +14,7 @@ use types::{
 use crate::{
     rtcp,
     rtp::{Frame, Header, Incoming, Outgoing},
-    sdp::{self, Codec, Formats, Origin, Ours, Theirs},
+    sdp::{self, Codec, Direction, Formats, Origin, Ours, Theirs},
     way::Way,
 };
 
@@ -97,6 +97,8 @@ pub struct Leg {
     /// if that one fails.
     before: Option<Round>,
     named: Option<Named>,
+    /// What the phone does, as far as the exchange knows.
+    direction: Direction,
     sound: Way,
     reports: Way,
     /// The second that has begun, and how many packets of sound have come in it.
@@ -130,6 +132,7 @@ impl Leg {
             round: None,
             before: None,
             named: None,
+            direction: Direction::BOTH,
             sound: Way::default(),
             reports: Way::default(),
             came: (0, 0),
@@ -214,6 +217,15 @@ impl Leg {
             self.sound.begin(named.map(|named| named.sound));
             self.reports.begin(named.and_then(|named| named.reports));
         }
+    }
+
+    /// What the phone does after a round, if that is something else than before.
+    pub fn turned(&mut self) -> Option<Direction> {
+        let agreed = self.current().filter(|round| round.is_agreed())?;
+        let direction = agreed.theirs.as_ref()?.direction;
+        let has_turned = direction != self.direction;
+        self.direction = direction;
+        has_turned.then_some(direction)
     }
 
     fn begin(&mut self, id: OfferId, by: Side) -> Result<&mut Round, Problem> {
