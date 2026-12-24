@@ -738,6 +738,27 @@ fn a_phone_that_signs_something_is_not_gone() {
     }
 }
 
+/// Also one that was not signed in when it was asked.
+#[test]
+fn a_phone_that_signs_in_again_is_not_gone() {
+    let (mut world, mut ben, leg) = (new_world(), Phone::ben(), leg(1));
+    let contact = ben.register(&mut world);
+    ben_answers(&mut world, leg, contact);
+    let (to, leaves) = (format!("<sip:{BEN}@a>"), "Contact: *\r\nExpires: 0\r\n");
+    ben.signed(&mut world, "REGISTER", "sip:192.168.1.2", &to, leaves);
+    world.got_one(BEN_AT, "200");
+    world.event();
+    world.order(SignalOrder::Ask { leg });
+    let question = world.got_one(BEN_AT, "OPTIONS");
+    world.send(BEN_AT, &question.reply("200 OK", "", ""));
+    assert_eq!(world.event(), asked(leg, Presence::Replied));
+    world.order(SignalOrder::Ask { leg });
+    world.wait(10.0);
+    world.packets.clear();
+    renews(&mut world, &mut ben);
+    assert_eq!(without_a_reply(&mut world, leg), (Presence::Mute, 22.0));
+}
+
 /// Signs Ben's phone in after it was switched off and on again.
 fn starts_again(world: &mut World) {
     let mut ben = Phone::ben();
