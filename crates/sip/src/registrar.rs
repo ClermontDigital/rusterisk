@@ -11,7 +11,7 @@ use types::{
 
 use crate::{
     Out, Path,
-    asking::{Asking, News, Said, device_of_tag},
+    asking::{Asking, News, Outside, Said, device_of_tag},
     dialog::tag_of_branch,
     message::{Address, Bad, Name, Request, Response, Uri, WRONG_CONTACT, read_place, seconds},
     transaction::GIVE_UP,
@@ -351,20 +351,62 @@ impl Registrar {
         self.look_ahead();
     }
 
+    /// Asks this phone now, if it is signed in at the address of this path.
+    pub fn ask_now(
+        &mut self,
+        now: Duration,
+        device: &DeviceId,
+        path: Path,
+        office: SocketAddr,
+        out: &mut Out,
+    ) {
+        let contact = self.contacts.get_mut(device);
+        let contact = contact.filter(|it| it.path.sender() == path.sender());
+        if let Some(contact) = contact
+            && let Some(asking) = &mut contact.asking
+        {
+            asking.at_once(now, &contact.uri, contact.path, office, out);
+            self.look_ahead();
+        }
+    }
+
+    /// What this phone has said since then, if it is at the address of this path. A phone that has
+    /// lost its power is signed out after a while. Then it still counts that it was silent before.
+    pub fn outside(&self, device: &DeviceId, path: Path, since: Duration) -> Outside {
+        let contact = self.contacts.get(device);
+        let contact = contact.filter(|it| it.path.sender() == path.sender());
+        if let Some(contact) = contact {
+            let asking = contact.asking.as_ref();
+            return asking.map_or(Outside::Unknown, |asking| asking.outside(since));
+        }
+        let said = self.said.get(device);
+        match said.is_some_and(|said| said.is_silent_at(path)) {
+            true => Outside::Silent,
+            false => Outside::Unknown,
+        }
+    }
+
     /// Whether this is the reply of a phone that we have asked.
-    pub fn replied(&mut self, path: Path, response: &Response, out: &mut Out) -> bool {
+    pub fn replied(
+        &mut self,
+        now: Duration,
+        path: Path,
+        response: &Response,
+        out: &mut Out,
+    ) -> bool {
         let device = tag_of_branch(&response.branch).and_then(device_of_tag);
         let contact = device.as_ref().and_then(|device| self.contacts.get(device));
         let asking = contact.and_then(|contact| contact.asking.as_ref());
         if !asking.is_some_and(|asking| asking.is_reply(response)) {
             return false;
         }
-        device.is_some_and(|device| self.is_there(&device, path, Asking::replied, out))
+        let replied = |asking: &mut Asking| asking.replied(now);
+        device.is_some_and(|device| self.is_there(&device, path, replied, out))
     }
 
     /// The phone has signed something.
-    pub fn heard(&mut self, device: &DeviceId, path: Path, out: &mut Out) {
-        self.is_there(device, path, Asking::heard, out);
+    pub fn heard(&mut self, now: Duration, device: &DeviceId, path: Path, out: &mut Out) {
+        self.is_there(device, path, |asking| asking.heard(now), out);
     }
 
     /// Only if that came from the place that we know. Gives whether it did.
@@ -372,7 +414,7 @@ impl Registrar {
         &mut self,
         device: &DeviceId,
         path: Path,
-        how: fn(&mut Asking) -> bool,
+        how: impl FnOnce(&mut Asking) -> bool,
         out: &mut Out,
     ) -> bool {
         let contact = self.contacts.get_mut(device);
