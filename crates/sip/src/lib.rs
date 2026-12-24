@@ -26,7 +26,7 @@ use std::{
 };
 
 use link::{PhoneStatus, Site};
-use tracing::{debug, error, field::display, info};
+use tracing::{debug, error, field::display, info, warn};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
     Presence, Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent,
@@ -148,6 +148,7 @@ pub struct Sip {
     cannot_register: Complaints,
     ran_out: Complaints,
     cannot_read: Complaints,
+    cannot_help: Complaints,
     strangers: Strangers,
     breaks: Complaints,
     refuses_ordinary: bool,
@@ -168,6 +169,7 @@ impl Sip {
             cannot_register: Complaints::default(),
             ran_out: Complaints::default(),
             cannot_read: Complaints::default(),
+            cannot_help: Complaints::every(limits::EMERGENCY_LOG_EVERY),
             strangers: Strangers::default(),
             breaks: Complaints::default(),
             refuses_ordinary: false,
@@ -230,7 +232,7 @@ impl Sip {
             Ok(message) => message,
             Err(why) => {
                 debug!(?path, ?why, "dropped a packet");
-                self.turned_away(now, path, why);
+                self.turned_away(now, path, why, bytes);
                 return;
             }
         };
@@ -241,21 +243,23 @@ impl Sip {
             }
             Ok(Parsed::Response(response)) => self.response(now, path, &response, out),
             Ok(Parsed::Refused { code, echo, why }) => {
-                self.unreadable(now, path, why);
+                self.cannot_read(now, path, why, bytes);
                 let draft = echo.reply(code, &self.auth.tag(&echo));
                 reply_to_stranger(path.for_replies(&echo), &echo, draft, out);
             }
-            Err(why) => self.unreadable(now, path, why.0),
+            Err(why) => self.cannot_read(now, path, why.0, bytes),
         }
     }
 
     // A phone that is refused shows only that it does not work. The log says why.
 
-    fn turned_away(&mut self, now: Duration, path: Path, why: Dropped) {
+    fn turned_away(&mut self, now: Duration, path: Path, why: Dropped, bytes: &[u8]) {
         match why {
             Dropped::Nothing => {}
-            Dropped::TooLong => self.unreadable(now, path, "it is too long"),
-            Dropped::TooManyHeaders => self.unreadable(now, path, "it has too many headers"),
+            Dropped::TooLong => self.cannot_read(now, path, "it is too long", bytes),
+            Dropped::TooManyHeaders => {
+                self.cannot_read(now, path, "it has too many headers", bytes);
+            }
             Dropped::Stranger => {
                 let address = path.remote().map(|remote| remote.ip().to_canonical());
                 let said = address.and_then(|it| Some((it, self.strangers.add(now, it)?)));
@@ -268,6 +272,20 @@ impl Sip {
                     );
                 }
             }
+        }
+    }
+
+    /// A call for help among these has no entry anywhere, because nobody knows who has sent it. So
+    /// it has a line of its own.
+    fn cannot_read(&mut self, now: Duration, path: Path, why: &str, bytes: &[u8]) {
+        if !message::seems_for_help(bytes) {
+            self.unreadable(now, path, why);
+        } else if let Some(unsaid) = self.cannot_help.add(now) {
+            let address = path.remote().map(|remote| display(remote.ip()));
+            warn!(
+                unsaid,
+                address, "a call to emergency services cannot be read, so nobody is called: {why}"
+            );
         }
     }
 
@@ -566,8 +584,8 @@ impl Sip {
             error!(?leg, "the exchange does not know this leg");
             self.step_or(None, now, leg, out, |leg, cx| leg.end(Cause::Broken, cx));
         }
-        // One that is still finishing its messages has been reported already. And the end of one that
-        // never began can have overtaken this.
+        // One that is still finishing its messages has been reported already. And the end of one
+        // that never began can have overtaken this.
         let is_missing = |leg: &LegId| !self.legs.has(*leg) && !self.ended_early.contains(leg);
         for leg in theirs.into_iter().filter(is_missing) {
             error!(?leg, "the exchange has a leg that is not here");

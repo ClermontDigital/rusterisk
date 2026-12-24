@@ -98,6 +98,80 @@ fn it_says_why_a_phone_is_refused() {
     }
 }
 
+/// Anna's phone calls this number, with something else in place of a part of its message.
+fn broken_call(number: &str, from: &str, to: &str) -> String {
+    let uri = format!("sip:{number}@192.168.1.2");
+    let invite = Phone::anna().request("INVITE", &uri, &format!("<{uri}>"), "");
+    assert!(invite.contains(from), "{from:?}");
+    invite.replacen(from, to, 1)
+}
+
+#[test]
+fn a_call_for_help_that_cannot_be_read_has_a_line_of_its_own() {
+    let too_long = "x".repeat(types::limits::SIP_BYTES_UDP);
+    let too_long = format!("\r\nX: {too_long}\r\n\r\n");
+    let too_many = "X: y\r\n".repeat(types::limits::SIP_HEADERS) + "Via: ";
+    let uri = "sip:000@192.168.1.2 ";
+    for (from, to, why) in [
+        ("Call-ID: ", "Call-ID: a ", "a mistake in its Call-ID"),
+        ("Via: ", "Via ", "a line of it is not a header"),
+        ("\r\nVia", "\nVia", "ends in an unusual way"),
+        ("\r\n\r\n", "", "its headers do not end"),
+        ("\r\n\r\n", too_long.as_str(), "it is too long"),
+        ("Via: ", too_many.as_str(), "too many headers"),
+        ("INVITE", "\r\n\r\nINVITE", "a mistake in its Call-ID"),
+        ("SIP/2.0", "SIP/3.0", "it is not SIP/2.0"),
+        ("INVITE ", "INVITE  ", "a mistake in its first line"),
+        (uri, "<sip:000@192.168.1.2> ", "address in its first line"),
+        (uri, "sip:+61000@a;b=\"c\" ", "address in its first line"),
+        (uri, "tel:000 ", "a mistake in its Call-ID"),
+        (uri, "urn:service:sos ", "a mistake in its Call-ID"),
+    ] {
+        let mut world = World::new();
+        let call = broken_call("000", from, to);
+        // This is wrong as well, for those that have no mistake yet.
+        let call = match why.ends_with("Call-ID") {
+            true => call.replace("Call-ID: 1@", "Call-ID: a 1@"),
+            false => call,
+        };
+        let lines = said(&mut world, ANNA_AT, &call);
+        one_line(&lines, &["call to emergency services cannot be read", why]);
+        one_line(&lines, &["unsaid=0 ", "address=192.168.1.11 "]);
+        world.no_event();
+    }
+    for (from, to) in [
+        ("000", "102"),
+        ("000", "0000"),
+        ("000@192.168.1.2 ", "a@000 "),
+        ("INVITE ", "OPTIONS "),
+        ("INVITE ", "a INVITE "),
+    ] {
+        let call = broken_call("000", from, to).replace("CSeq: ", "CSeq: a ");
+        let lines = said(&mut World::new(), ANNA_AT, &call);
+        one_line(&lines, &["a message that cannot be used"]);
+    }
+}
+
+#[test]
+fn other_messages_do_not_hide_a_call_for_help_that_cannot_be_read() {
+    let call = |number| broken_call(number, "Call-ID: ", "Call-ID: a ");
+    let mut world = World::new();
+    for n in 0..1000 {
+        let lines = said(&mut world, BEN_AT, &call("102"));
+        assert_eq!(lines.len(), usize::from(n == 0));
+    }
+    let lines = said(&mut world, ANNA_AT, &call("000"));
+    one_line(&lines, &["emergency services", "address=192.168.1.11 "]);
+    // It can have a line every minute.
+    for _ in 0..3 {
+        world.wait(19.9);
+        assert_eq!(said(&mut world, ANNA_AT, &call("000")), [""; 0]);
+    }
+    world.wait(0.3);
+    let lines = said(&mut world, ANNA_AT, &call("000"));
+    one_line(&lines, &["emergency services", "unsaid=3 "]);
+}
+
 #[test]
 fn it_says_which_name_or_password_is_wrong() {
     for (id, why) in [
