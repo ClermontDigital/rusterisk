@@ -112,6 +112,97 @@ fn a_round_that_fails_leaves_what_was_agreed() {
     }
 }
 
+/// The exchange can have begun the next round before it hears that a phone has taken back its offer.
+#[test]
+fn an_offer_that_is_taken_back_during_the_next_round() {
+    let withdraw = |bench: &mut Bench, id| {
+        assert_eq!(bench.order(SoundOrder::Withdraw { leg: A, id }), []);
+    };
+    // A moves to another port and gets our answer. Then we begin a round.
+    let begun = || {
+        let mut bench = Bench::new([10000, 10002]);
+        bench.call("8", "8");
+        bench.hear_each_other(5004, 6000);
+        let offer = sdp(A_IP, 7000, "8");
+        assert_eq!(bench.order(take_offer(A, their(1), &offer)), []);
+        bench.ours(A, their(1), Some(B));
+        bench.hear_each_other(7000, 6000);
+        bench.ours(A, our(1), Some(B));
+        bench.hear_each_other(7000, 6000);
+        bench
+    };
+
+    // Then A refuses our offer.
+    let mut bench = begun();
+    withdraw(&mut bench, their(1));
+    bench.hear_each_other(5004, 6000);
+    withdraw(&mut bench, our(1));
+    bench.hear_each_other(5004, 6000);
+
+    // Our offer was of no use before A had it.
+    let mut bench = begun();
+    withdraw(&mut bench, our(1));
+    bench.hear_each_other(7000, 6000);
+    withdraw(&mut bench, their(1));
+    bench.hear_each_other(5004, 6000);
+
+    // The same once more changes nothing, and neither does a round that there never was.
+    for is_open in [true, false] {
+        let mut bench = begun();
+        withdraw(&mut bench, their(1));
+        if !is_open {
+            withdraw(&mut bench, our(1));
+            withdraw(&mut bench, our(1));
+        }
+        withdraw(&mut bench, their(1));
+        withdraw(&mut bench, their(9));
+        bench.hear_each_other(5004, 6000);
+    }
+
+    // Or A agrees to our offer, whether it has taken back its own or not. That one stays, and
+    // nothing older comes back when others fail.
+    for is_taken_back in [true, false] {
+        let mut bench = begun();
+        if is_taken_back {
+            withdraw(&mut bench, their(1));
+        }
+        let answer = sdp(A_IP, 7002, "8");
+        assert_eq!(bench.order(take_answer(A, our(1), &answer)), []);
+        for n in 2..5 {
+            bench.hear_each_other(7002, 6000);
+            bench.ours(A, our(n), Some(B));
+            bench.hear_each_other(7002, 6000);
+            withdraw(&mut bench, our(n));
+        }
+        bench.hear_each_other(7002, 6000);
+    }
+
+    // A has not taken anything back, so what it has offered stays.
+    let mut bench = begun();
+    withdraw(&mut bench, THEIRS);
+    bench.hear_each_other(7000, 6000);
+    withdraw(&mut bench, our(1));
+    for n in 2..5 {
+        bench.hear_each_other(7000, 6000);
+        bench.ours(A, our(n), Some(B));
+        bench.hear_each_other(7000, 6000);
+        withdraw(&mut bench, our(n));
+    }
+    bench.hear_each_other(7000, 6000);
+
+    // If A was on hold in between, it is not any more.
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8", "8");
+    let hold = sdp(A_IP, 5004, "8") + "a=sendonly\r\n";
+    bench.order(take_offer(A, their(1), &hold));
+    bench.ours(A, their(1), Some(B));
+    bench.ours(A, our(1), Some(B));
+    let (leg, id) = (A, their(1));
+    let events = bench.order(SoundOrder::Withdraw { leg, id });
+    assert_eq!(events, [direction(A, true, true)]);
+    bench.hear_each_other(5004, 6000);
+}
+
 #[test]
 fn a_first_round_that_fails_leaves_nothing() {
     let mut bench = Bench::new([10000, 10002]);
