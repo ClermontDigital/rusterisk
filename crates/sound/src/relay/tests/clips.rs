@@ -38,7 +38,7 @@ fn whole(clip: Clip) -> Vec<u8> {
 }
 
 /// All the sound in these packets, which have to follow each other without a gap.
-fn in_a_row(heard: &[Heard]) -> Vec<u8> {
+pub(super) fn in_a_row(heard: &[Heard]) -> Vec<u8> {
     for pair in heard.windows(2) {
         let (old, new) = (&pair[0], &pair[1]);
         let expected = Heard {
