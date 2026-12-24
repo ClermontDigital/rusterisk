@@ -32,7 +32,7 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    DeviceId, ExtensionNumber, JournalId, Lane, LegId, OfficeId, Timestamp,
+    DeviceId, DeviceKind, ExtensionNumber, JournalId, Lane, LegId, OfficeId, Timestamp,
     limits::{ALIVE_EVERY, SILENT_AFTER},
 };
 
@@ -59,7 +59,7 @@ const READ_BYTES: usize = 16 * 1024;
 const TAKES_APPS: bool = false;
 /// So many characters of a warning are told. The server shows no more, and a message has to have
 /// room for all of them.
-const WARNING_CHARACTERS: usize = 200;
+pub const WARNING_CHARACTERS: usize = 200;
 /// The exchange and the network each say when they use a new site.
 const USERS_OF_A_SITE: usize = 2;
 
@@ -104,7 +104,9 @@ pub struct Link {
     /// The one in use. `None`: there is none yet.
     pub site: Option<Arc<Site>>,
     /// What is wrong with the settings.
-    pub settings: Option<Box<str>>,
+    pub settings: Vec<Box<str>>,
+    /// No network is local. This only happens in a data centre.
+    pub is_shut: bool,
 }
 
 pub struct LinkThread {
@@ -124,6 +126,7 @@ impl LinkThread {
             user,
             site,
             settings,
+            is_shut,
         } = self.link;
         let door = Door {
             path,
@@ -136,6 +139,7 @@ impl LinkThread {
                 not_used: Mutex::default(),
                 site: Mutex::new(site),
                 settings,
+                is_shut,
                 to_exchange: self.to_exchange,
                 memory: self.memory,
                 disk: self.disk,
@@ -281,7 +285,8 @@ struct Desk {
     not_used: Mutex<Complaints>,
     site: Mutex<Option<Arc<Site>>>,
     /// What is wrong with them.
-    settings: Option<Box<str>>,
+    settings: Vec<Box<str>>,
+    is_shut: bool,
     to_exchange: Sender<Task>,
     memory: Memory,
     disk: Disk,
@@ -553,7 +558,12 @@ impl Desk {
                 return false;
             }
         }
+        let before = no_way_in(self.is_shut, self.site().as_deref());
         *self.site.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(site));
+        let now = no_way_in(self.is_shut, Some(site.as_ref()));
+        if let Some(warning) = now.filter(|_| before.is_none()) {
+            warn!("{warning}");
+        }
         true
     }
 
@@ -603,7 +613,8 @@ impl Desk {
             level: self.memory.level(),
             disk: &disk,
             journal: self.journal.report(now),
-            settings: self.settings.as_deref(),
+            settings: &self.settings,
+            is_shut: self.is_shut,
             now,
         };
         let warnings = facts.warnings();
@@ -635,7 +646,8 @@ struct Facts<'a> {
     level: Level,
     disk: &'a disk::Report,
     journal: journal::Report,
-    settings: Option<&'a str>,
+    settings: &'a [Box<str>],
+    is_shut: bool,
     now: Timestamp,
 }
 
@@ -645,6 +657,7 @@ impl Facts<'_> {
         let Self { disk, journal, .. } = self;
         let texts = [
             self.site.is_none().then(|| no_site(disk)),
+            no_way_in(self.is_shut, self.site),
             self.level.warning(),
             disk.is_full.then_some(DISK_IS_FULL),
             disk.is_behind.then_some(DISK_IS_BEHIND),
@@ -654,7 +667,6 @@ impl Facts<'_> {
             journal.is_server_wrong.then_some(SERVER_IS_WRONG),
             journal.is_in_memory.then_some(ONLY_IN_MEMORY),
             journal.leaves_some.then_some(LEAVES_SOME),
-            self.settings,
         ];
         let is_recent = |at: &&Timestamp| world::is_within_a_day(**at, self.now);
         let failures = disk.failed_at.iter().filter(is_recent).count();
@@ -673,7 +685,8 @@ impl Facts<'_> {
         ];
         let texts = texts.into_iter().flatten().map(shortened);
         let more = more.iter().flatten().map(|it| shortened(it));
-        texts.chain(more).collect()
+        let settings = self.settings.iter().map(|it| shortened(it));
+        texts.chain(settings).chain(more).collect()
     }
 }
 
@@ -720,6 +733,17 @@ pub fn no_site(disk: &disk::Report) -> &'static str {
         None => NO_SITE,
     }
 }
+
+/// For the log and for the server. `is_shut` is what it is in `Link`.
+pub fn no_way_in(is_shut: bool, site: Option<&Site>) -> Option<&'static str> {
+    let extensions = site.into_iter().flat_map(|site| &site.extensions);
+    let mut devices = extensions.flat_map(|it| &it.devices);
+    let has_desk_phone = devices.any(|it| it.kind == DeviceKind::Desk);
+    (is_shut && has_desk_phone).then_some(NO_WAY_IN)
+}
+
+const NO_WAY_IN: &str = "No desk phone can connect, and none can call 000: RUSTERISK_PLACE is \
+     cloud, and RUSTERISK_LOCAL_NETS names no network.";
 
 const NO_SITE: &str =
     "The engine has no site yet, so there are no phones. It waits for the server.";
