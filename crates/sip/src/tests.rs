@@ -226,7 +226,10 @@ impl World {
             SignalEvent::Rings { leg, .. }
             | SignalEvent::Answered { leg, .. }
             | SignalEvent::Refused { leg, code: 1.., .. } => {
-                assert!(self.tried.contains(&leg), "a reply before {leg:?} was heard");
+                assert!(
+                    self.tried.contains(&leg),
+                    "a reply before {leg:?} was heard"
+                );
             }
             _ => {}
         }

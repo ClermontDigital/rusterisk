@@ -146,12 +146,7 @@ impl Party {
 
 impl Leg {
     /// Nothing is sent before `trying` or `refuse`.
-    pub fn received(
-        now: Duration,
-        party: Party,
-        request: &Request,
-        contact: &str,
-    ) -> Self {
+    pub fn received(now: Duration, party: Party, request: &Request, contact: &str) -> Self {
         let dialog = Dialog {
             call_id: request.call_id.clone(),
             ours: format!("{};tag={}", request.echo.to, party.tag).into(),
