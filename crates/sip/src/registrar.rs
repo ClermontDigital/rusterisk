@@ -50,7 +50,11 @@ impl Contact {
     /// stays for the time that it wanted.
     fn ends(&self) -> Duration {
         let replies = self.asking.as_ref().is_some_and(Asking::replies);
-        let until = if replies { self.wanted_until } else { self.until };
+        let until = if replies {
+            self.wanted_until
+        } else {
+            self.until
+        };
         until.saturating_add(GIVE_UP)
     }
 
