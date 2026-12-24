@@ -84,5 +84,8 @@ fn site(json: &[u8]) {
         assert!(!why.is_empty(), "refused without a reason");
         let told = Event::rejected(site.revision, why);
         write(&told).expect("a refusal fits into a message");
+        return;
     }
+    let (small, _) = site.for_emergency().with_desk_phones(&site.desk_phones());
+    assert_eq!(check(&small), Ok(()));
 }
