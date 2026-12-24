@@ -416,8 +416,9 @@ fn r7_both_hang_up_a_moment_apart() {
             office.run(n * Duration::from_micros(250));
             office.hang_up(1 - first);
             both_are_free(&mut office, SECOND);
-            lost_something += count.map_or(0, |count| count.get());
+            // Some of it is still under way.
             close(office);
+            lost_something += count.map_or(0, |count| count.get());
         }
     }
     // Each time, the first phone says it and gets an answer, and so does either the other phone or
