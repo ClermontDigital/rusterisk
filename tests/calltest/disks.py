@@ -99,7 +99,7 @@ def held_database(office, ledger, talkers):
 
 def site_set_aside(office, ledger, in_use_since):
     """The engine fails with a site again and again, and begins with the one before it. Whoever was
-    removed can call again then, and the server says who. The next change ends that.
+    removed stays out, and all other desk phones work. The next change ends that.
     """
     time.sleep(max(in_use_since + GOOD_AFTER + 2 - time.monotonic(), 0))
     check(office.remove("104"), "the engine still uses 104")
@@ -111,11 +111,16 @@ def site_set_aside(office, ledger, in_use_since):
         start("engine")
         answers_again()
         kills += 1
-    with let_in_again(office, "104") as removed, office.sip("105", register=True), \
+    with office.sip("104") as removed, office.sip("105", register=True), \
          office.sip("103", register=True) as other:
-        says = office.status()
-        check(says["set_aside"]["in_use"] == "previous" and not says["set_aside"]["again_at"],
-              f"{says['set_aside']}")
+        refuses(removed, "104")
+        calls_work(other, "with the site before")
+        says = office.until(lambda says: says["engine_status"], 12, "it to say how the engine is")
+        check(says["removed_phones"] == [], f"removed, and signed in: {says['removed_phones']}")
+        # A known fault in the words of the server: what is left of the site before has more than
+        # the calls to emergency services. This changes once the server can tell the two apart.
+        check(says["set_aside"]["in_use"] == "emergency_only" and
+              not says["set_aside"]["again_at"], f"{says['set_aside']}")
         check(says["pending"]["state"] == "not_applied", f"{says['pending']}")
         check(not says["engine_trouble"], f"{says['engine_trouble']}")
         check(office.add("109"), "the engine does not use the next change")
