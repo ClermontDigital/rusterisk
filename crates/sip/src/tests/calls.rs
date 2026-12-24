@@ -253,9 +253,36 @@ fn a_phone_hangs_up_and_its_ack_was_lost() {
     world.send(ANNA_AT, &caller.within("BYE", &ok, ""));
     world.got_one(ANNA_AT, "200");
     assert_eq!(world.event(), gone(caller.leg, Gone::HungUp));
-    world.wait(60.0);
-    world.nothing_went_out();
+    // It has hung up already, so there is no BYE at the end.
+    assert_eq!(world.repeats(60.0, ANNA_AT), each(&OFTEN, "200"));
+    world.no_event();
     world.no_leg_is_left();
+}
+
+#[test]
+fn a_phone_that_has_hung_up_still_gets_its_answer() {
+    // Also when we wanted to hang up as well, and waited for the ACK.
+    for ends in [false, true] {
+        let mut world = World::new();
+        let caller = Caller::calls(&mut world, "102");
+        answer(&mut world, caller.leg);
+        let ok = world.got_one(ANNA_AT, "200");
+        if ends {
+            world.end(caller.leg, Cause::HungUp);
+        }
+        world.send(ANNA_AT, &caller.within("BYE", &ok, ""));
+        world.got_one(ANNA_AT, "200");
+        if !ends {
+            assert_eq!(world.event(), gone(caller.leg, Gone::HungUp));
+        }
+        world.wait(0.5);
+        assert_eq!(world.got_one(ANNA_AT, "200"), ok);
+        world.send(ANNA_AT, &caller.within("ACK", &ok, ""));
+        world.wait(60.0);
+        world.nothing_went_out();
+        world.no_event();
+        world.no_leg_is_left();
+    }
 }
 
 #[test]

@@ -793,8 +793,94 @@ fn a_hundred_rounds_of_ours_leave_nothing() {
             assert_eq!(world.event(), accepted(phone.leg, ours(n), HELD));
             sizes.push(size(&world));
         }
-        // Some numbers have a digit more by now.
-        assert!(sizes[99] < sizes[1] + 100, "{sizes:?}");
+        // The last 16 of our ACKs are kept. Some numbers in them have a digit more by now.
+        assert!(sizes[99] < sizes[15] + 100, "{sizes:?}");
+        // After 32 seconds, the phone does not repeat its answer any more.
+        world.wait(32.0);
+        let invite = phone.is_offered(&mut world, 100, HOLD);
+        phone.replies(&mut world, &invite, "200 OK", HELD);
+        assert!(size(&world) < sizes[0] + 100, "{sizes:?}");
+    }
+}
+
+#[test]
+fn an_ack_that_was_lost_some_rounds_ago() {
+    for (mut world, phone) in both() {
+        let mut rounds = Vec::new();
+        for n in 0..4 {
+            let invite = phone.is_offered(&mut world, n, HOLD);
+            phone.replies(&mut world, &invite, "200 OK", HELD);
+            rounds.push((invite, world.got_one(phone.at, "ACK")));
+            assert_eq!(world.event(), accepted(phone.leg, ours(n), HELD));
+            world.wait(7.9);
+        }
+        for (invite, ack) in &rounds {
+            phone.replies(&mut world, invite, "200 OK", HELD);
+            assert_eq!(world.got_one(phone.at, "ACK"), *ack);
+        }
+        world.no_event();
+    }
+}
+
+#[test]
+fn the_time_of_an_offer_begins_with_the_order() {
+    for (mut world, mut phone) in both() {
+        let (leg, at) = (phone.leg, phone.at);
+        let first = phone.is_offered(&mut world, 1, HOLD);
+        phone.replies(&mut world, &first, "100 Trying", "");
+        offer(&mut world, leg, 2, HOLD);
+        offer(&mut world, leg, 3, HOLD);
+        world.wait(20.0);
+        offer(&mut world, leg, 4, OFFER);
+        world.wait(10.0);
+        phone.replies(&mut world, &first, "200 OK", HELD);
+        assert_eq!(world.event(), accepted(leg, ours(1), HELD));
+        let second = world.got_all(at, &["ACK", "INVITE"]).remove(1);
+        assert_eq!(world.repeats(3.0, at), each(&SELDOM[..2], "INVITE"));
+        phone.replies(&mut world, &second, "200 OK", HELD);
+        // The time of the third one is over before its turn, and the fourth has 19 seconds left.
+        let why = Rejection::NoReply;
+        world.events(&[
+            accepted(leg, ours(2), HELD),
+            rejected(leg, ours(3), why),
+        ]);
+        let fourth = world.got_all(at, &["ACK", "INVITE"]).remove(1);
+        assert_eq!(fourth.body(), OFFER);
+        assert_eq!(world.repeats(18.9, at), each(&SELDOM[..5], "INVITE"));
+        world.no_event();
+        world.wait(0.1);
+        assert_eq!(world.event(), rejected(leg, ours(4), why));
+        phone.still_talks(&mut world);
+    }
+}
+
+#[test]
+fn an_offer_whose_turn_comes_late_has_four_seconds() {
+    for rings in [false, true] {
+        for (mut world, mut phone) in both() {
+            let (leg, at) = (phone.leg, phone.at);
+            let first = phone.is_offered(&mut world, 1, HOLD);
+            phone.replies(&mut world, &first, "100 Trying", "");
+            offer(&mut world, leg, 2, OFFER);
+            world.wait(31.0);
+            phone.replies(&mut world, &first, "200 OK", HELD);
+            assert_eq!(world.event(), accepted(leg, ours(1), HELD));
+            let second = world.got_all(at, &["ACK", "INVITE"]).remove(1);
+            if rings {
+                phone.replies(&mut world, &second, "100 Trying", "");
+            }
+            let repeats: &[f64] = if rings { &[] } else { &SELDOM[..3] };
+            assert_eq!(world.repeats(3.9, at), each(repeats, "INVITE"));
+            world.no_event();
+            world.wait(0.1);
+            let why = Rejection::NoReply;
+            assert_eq!(world.event(), rejected(leg, ours(2), why));
+            if rings {
+                let cancel = world.got_one(at, "CANCEL");
+                phone.replies(&mut world, &cancel, "200 OK", "");
+            }
+            phone.still_talks(&mut world);
+        }
     }
 }
 
@@ -1045,11 +1131,31 @@ fn a_phone_hangs_up_during_a_round() {
         world.nothing_went_out();
         world.no_leg_is_left();
     }
-    for (mut world, mut phone) in both() {
-        let id = phone.offers(&mut world, "");
-        accept(&mut world, phone.leg, id, OFFER);
-        world.got_one(phone.at, "200");
-        phone.leaves(&mut world);
+    // It needs our yes to come to an end with its INVITE, and has hung up already. So there is no BYE.
+    for body in [HOLD, ""] {
+        for is_lost in [false, true] {
+            for (mut world, mut phone) in both() {
+                let (leg, at) = (phone.leg, phone.at);
+                let id = phone.offers(&mut world, body);
+                accept(&mut world, leg, id, OFFER);
+                let ok = world.got_one(at, "200");
+                let ack = phone.ack(if body.is_empty() { HELD } else { "" });
+                world.send(at, &phone.bye());
+                world.got_one(at, "200");
+                assert_eq!(world.event(), gone(leg, Gone::HungUp));
+                if is_lost {
+                    assert_eq!(world.repeats(60.0, at), each(&OFTEN, "200"));
+                } else {
+                    world.wait(0.5);
+                    assert_eq!(world.got_one(at, "200"), ok);
+                    world.send(at, &ack);
+                    world.wait(60.0);
+                    world.nothing_went_out();
+                }
+                world.no_event();
+                world.no_leg_is_left();
+            }
+        }
     }
 }
 
@@ -1206,6 +1312,13 @@ fn a_leg_with_everything_that_can_wait_keeps_to_its_budget() {
         let ok = invite.reply("200 OK", &n.to_string(), ANSWER);
         let ok = ok.replacen("Contact", &format!("{}Contact", long_routes()), 1);
         world.send(BEN_AT, &ok);
+    }
+    world.packets.clear();
+    for n in 100..120 {
+        offer(&mut world, leg, n, HOLD);
+        let invite = world.got_one(BEN_AT, "INVITE");
+        world.send(BEN_AT, &invite.reply("200 OK", "", HELD));
+        world.got_one(BEN_AT, "ACK");
     }
     let long = "x".repeat(limits::SDP_BYTES);
     for n in 0..=limits::ROUNDS_WAITING {
