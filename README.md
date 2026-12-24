@@ -35,8 +35,8 @@ These are the goals. Where a goal can be measured, a test fails when we miss it,
 | Work for one processor with 100 calls | 7 to 22 %, measured 21 times in ten runs | 50 % |
 | Size of the engine's image, which has nothing in it but the program | 3.9 MB | 5 MB |
 | From its start until phones can call | 0.06 to 0.15 s | 0.5 s |
-| The time that a message needs through the program in front, with TLS | 0.01 to 0.04 ms for half of them, depending on the machine. That is 0.6 to 2.1 times what the same machine needs for it without TLS and without the program | 0.1 ms, and 3.1 times |
-| Memory of its own that the program in front takes with 450 desk phones connected, and the size of its image | 9.7 MB and 4.8 MB | 14.6 MB and 6 MB |
+| The time that a message needs through the program in front, with TLS | 0.01 to 0.04 ms for half of them, depending on the machine. That is 1.0 to 2.3 times what the same machine needs for it without TLS and without the program | 0.1 ms, and 3.4 times |
+| Memory of its own that the program in front takes with 450 desk phones connected, and the size of its image | 9.6 MB and 4.8 MB | 11.5 MB and 6 MB |
 
 Measured in December 2026 on the machines on which GitHub runs our tests, between desk phones, with G.711 and without encryption.
 
