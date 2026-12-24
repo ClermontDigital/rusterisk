@@ -275,20 +275,19 @@ fn size(backend: &UnixStream, numbers: &Numbers) {
     let _ = sockopt::set_socket_recv_buffer_size(backend, numbers.kernel_out);
 }
 
-async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
-    let front = Arc::clone(&visit.front);
-    // What a phone or a browser sends is small, and waits for nothing.
-    let _ = tcp.set_nodelay(true);
-    notice_who_has_gone(&tcp, front.numbers.user_timeout);
-
-    // The time counts from the moment at which the connection came.
-    let until = tokio::time::Instant::from_std(visit.began) + limits::HANDSHAKE;
+/// The handshake of a client, by the name that it asks for and within its time. Gives the
+/// client and what it was answered, or how the connection has ended.
+pub async fn greet(
+    front: &Front,
+    tcp: TcpStream,
+    until: tokio::time::Instant,
+) -> Result<(Client, Answer), End> {
     let hello = LazyConfigAcceptor::new(Acceptor::default(), Counted::new(tcp));
     let start = match timeout_at(until, hello).await {
-        Err(_) => return End::TooSlow,
+        Err(_) => return Err(End::TooSlow),
         // Nothing of ours was shown yet, so nothing of ours was refused. An alert that comes
         // before a first message is no first message, and `rustls` says so.
-        Ok(Err(error)) => return end_of(&error).0,
+        Ok(Err(error)) => return Err(end_of(&error).0),
         Ok(Ok(start)) => start,
     };
     // By the name that the client asks for, before anything is sent to it.
@@ -299,20 +298,35 @@ async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
     });
     let mut client = match (answer, timeout_at(until, rest).await) {
         // The client was told so, and has seen no certificate.
-        (Answer::WrongName, _) => return End::WrongName,
-        (Answer::NoCertificate, _) => return End::Fault,
-        (_, Err(_)) => return End::TooSlow,
+        (Answer::WrongName, _) => return Err(End::WrongName),
+        (Answer::NoCertificate, _) => return Err(End::Fault),
+        (_, Err(_)) => return Err(End::TooSlow),
         (_, Ok(Err(error))) => {
             let (end, refusal) = end_of(&error);
             if let Some(refusal) = refusal {
                 front.refused(refusal);
             }
-            return end;
+            return Err(end);
         }
         (_, Ok(Ok(client))) => client,
     };
     client.get_mut().0.left = None;
     confirm_at_once(&client.get_ref().0.tcp);
+    Ok((client, answer))
+}
+
+async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
+    let front = Arc::clone(&visit.front);
+    // What a phone or a browser sends is small, and waits for nothing.
+    let _ = tcp.set_nodelay(true);
+    notice_who_has_gone(&tcp, front.numbers.user_timeout);
+
+    // The time counts from the moment at which the connection came.
+    let until = tokio::time::Instant::from_std(visit.began) + limits::HANDSHAKE;
+    let (mut client, answer) = match greet(&front, tcp, until).await {
+        Ok(greeted) => greeted,
+        Err(end) => return end,
+    };
     let tls = match client.get_ref().1.protocol_version() {
         Some(ProtocolVersion::TLSv1_2) => preface::Tls::V1_2,
         Some(ProtocolVersion::TLSv1_3) => preface::Tls::V1_3,

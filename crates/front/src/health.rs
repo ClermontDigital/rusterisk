@@ -80,6 +80,18 @@ impl ServerCertVerifier for Whatever {
     }
 }
 
+/// How the question is asked: with every certificate taken.
+pub fn config() -> Result<ClientConfig, rustls::Error> {
+    let provider = Arc::new(default_provider());
+    let whatever = Arc::new(Whatever(Arc::clone(&provider)));
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(whatever)
+        .with_no_client_auth();
+    Ok(config)
+}
+
 fn not(why: impl Display) -> String {
     format!("the front does not finish a handshake: {why}")
 }
@@ -99,14 +111,7 @@ pub fn check(settings: &Settings) -> Result<(), String> {
     let timed = tcp.set_read_timeout(time);
     timed.and(tcp.set_write_timeout(time)).map_err(not)?;
 
-    let provider = Arc::new(default_provider());
-    let whatever = Arc::new(Whatever(Arc::clone(&provider)));
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(not)?
-        .dangerous()
-        .with_custom_certificate_verifier(whatever)
-        .with_no_client_auth();
+    let config = config().map_err(not)?;
     let name = ServerName::try_from(settings.name.clone()).map_err(not)?;
     let client = ClientConnection::new(Arc::new(config), name);
     let mut client = client.map_err(not)?;
