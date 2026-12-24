@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
-use link::{Entry, Party, Store};
+use link::{Entry, Group, Party, Site, Store, Target};
 use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Way, Weather, phone::Change};
-use types::Cause;
+use types::{Cause, DisplayName, GroupId};
 
 use crate::common::{
     SECOND, both_talk, check_sound, close, connect, has_ended, in_all_weathers, is, open, open_with,
@@ -338,10 +338,10 @@ fn a2g_the_answer_comes_as_the_time_runs_out() {
     assert!(results.iter().all(is_one), "{results:?}");
 }
 
-/// It has signed in and is gone since then.
+/// It has signed in and is gone since then. Nobody hears it ring, so SIP gives up first.
 #[test]
 fn a2g_a_phone_that_says_nothing() {
-    refused(TakesCalls::Silent, "102", 480, 30 * SECOND);
+    refused(TakesCalls::Silent, "102", 480, 32 * SECOND);
 }
 
 /// After a while nobody waits for it any more. When it is back, it is found without signing in.
@@ -407,6 +407,78 @@ fn a2g_emergency_calls_of_odd_phones() {
             is_good
         });
     }
+}
+
+/// The engine has lost its site. It still has what calls for help need, and the list of desk phones.
+#[test]
+fn a2g_with_the_list_of_desk_phones_nobody_outside_can_be_called_but_help() {
+    fn small(site: Site) -> Site {
+        let (site, renumbered) = site.for_emergency().with_desk_phones(&site.desk_phones());
+        assert_eq!(renumbered, []);
+        site
+    }
+    let mut office = open(Setup {
+        change: small,
+        ..Setup::default()
+    });
+    for (number, code) in [("000", 503), ("0733334444", 404), ("001164211234567", 404)] {
+        office.dial(0, number);
+        office.wait("the call to end", SECOND, |o| has_ended(o, 0));
+        assert!(is(&office, 0, State::Ended(End::Refused(code))), "{number}");
+    }
+    let stores = office.journal.iter().map(|(store, _)| store);
+    let written = stores.filter(|store| **store == Store::Emergency).count();
+    assert_eq!(written, 1);
+    assert!(connect(&mut office, 0, "102", 1));
+    close(office);
+}
+
+/// From a colleague who does not want it to a group where nobody answers, and on to the last one.
+#[test]
+fn a2k_a_call_that_nobody_takes_goes_on() {
+    fn with_a_way(mut site: Site) -> Site {
+        site.extensions[1].then = Some(Target::Group(GroupId(1)));
+        site.groups.push(Group {
+            id: GroupId(1),
+            number: None,
+            name: DisplayName::parse("Office").unwrap(),
+            members: vec![site.extensions[2].id],
+            seconds: 20,
+            then: Some(Target::Extension(site.extensions[3].id)),
+        });
+        site
+    }
+    in_all_weathers(|setup| {
+        let weather = setup.weather;
+        let mut office = open(Setup {
+            extensions: vec![("101", 1), ("102", 1), ("103", 1), ("104", 1)],
+            change: with_a_way,
+            ..setup
+        });
+        let patience = office.patience();
+        office.phones[1].habits.takes_calls = TakesCalls::Never(486);
+        office.dial(0, "102");
+        // A phone that nobody can hear is given up after 32 seconds.
+        let limit = 32 * SECOND + 4 * patience;
+        office.wait("the last one to ring, or the call to fail", limit, |o| {
+            is(o, 3, State::Ringing) || has_ended(o, 0)
+        });
+        assert!(!is(&office, 2, State::Ringing) || office.is_storm());
+        if !is(&office, 3, State::Ringing) {
+            close(office);
+            return false;
+        }
+        office.answer(3);
+        office.wait("both to talk, or the call to fail", patience, |o| {
+            both_talk(o, 0, 3) || has_ended(o, 0) || has_ended(o, 3)
+        });
+        let is_good = both_talk(&office, 0, 3);
+        if is_good {
+            check_sound(&mut office, 0, 3, weather);
+        }
+        close(office);
+        is_good
+    });
 }
 
 #[test]

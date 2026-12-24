@@ -65,6 +65,8 @@ pub struct Setup {
     pub ring: Duration,
     /// How many legs can have sound at the same time.
     pub sound_legs: u16,
+    /// Whatever a test wants otherwise in the site.
+    pub change: fn(Site) -> Site,
 }
 
 impl Default for Setup {
@@ -75,6 +77,7 @@ impl Default for Setup {
             seed: 1,
             ring: Duration::from_secs(30),
             sound_legs: 20,
+            change: |site| site,
         }
     }
 }
@@ -188,6 +191,7 @@ impl Setup {
             offices: vec![place],
             ..Site::empty(database)
         };
+        let site = (self.change)(site);
         link::check(&site).expect("a site that follows the rules");
         let site = Arc::new(site);
         let local: Vec<Net> = vec!["192.168.0.0/16".parse().expect("a network")];
