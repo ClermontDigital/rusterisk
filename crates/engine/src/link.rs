@@ -730,8 +730,7 @@ const READS_NOTHING: &str = "The engine has failed again and again while it was 
      so it reads as little as it can.";
 
 const NO_LIST: &str = "The engine cannot read its list of phones, so none can sign in until the \
-     server sends its site. At most those on a local network can call emergency services, and none \
-     outside the office can.";
+     server sends its site. Do not count on any of them for a call to emergency services.";
 
 /// The way back to an older site has given them to somebody else.
 const RENUMBERED: &str = "Until the server sends its site, somebody else than before has these \
