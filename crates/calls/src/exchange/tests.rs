@@ -9,6 +9,7 @@ use types::{
 
 use super::*;
 
+mod faults;
 mod random;
 
 const T0: OfferId = OfferId {
@@ -116,10 +117,12 @@ impl Bench {
 
     fn empty() -> Self {
         let random = Box::new(Repeatable::new(1));
-        Self {
+        let mut bench = Self {
             exchange: Exchange::new(Settings::default(), Arc::new(site()), random),
             now: Duration::from_secs(1000),
-        }
+        };
+        assert_eq!(bench.wait(0), []);
+        bench
     }
 
     fn register(&mut self, extension: &str, n: u8) {
@@ -208,8 +211,20 @@ impl Bench {
         self.signal(SignalEvent::Gone { leg, why })
     }
 
-    /// Does what `crates/engine` does when time passes.
+    /// Does what `crates/engine` does when time passes. Leaves out the lists of legs.
     fn wait(&mut self, seconds: u64) -> Vec<Output> {
+        let mut out = self.wait_and_check(seconds);
+        let is_check = |output: &Output| {
+            matches!(
+                output,
+                Output::Signal(SignalOrder::Check { .. }) | Output::Sound(SoundOrder::Check { .. })
+            )
+        };
+        out.retain(|output| !is_check(output));
+        out
+    }
+
+    fn wait_and_check(&mut self, seconds: u64) -> Vec<Output> {
         self.now += Duration::from_secs(seconds);
         let is_due = self.exchange.next_due().is_some_and(|due| due <= self.now);
         if is_due {
@@ -222,11 +237,12 @@ impl Bench {
     fn is_empty(&self) -> bool {
         let Exchange {
             calls,
+            pairs,
             legs,
             timers,
             ..
         } = &self.exchange;
-        calls.is_empty() && legs.is_empty() && timers.is_empty()
+        calls.is_empty() && pairs.is_empty() && legs.is_empty() && timers.is_empty()
     }
 }
 
@@ -481,7 +497,6 @@ fn nobody_answers() {
     assert_eq!(out[..4], expected);
     assert_eq!(record(&out), (None, 30, 0, Cause::NoAnswer));
     assert!(bench.is_empty());
-    assert_eq!(bench.exchange.next_due(), None);
 
     // Someone who answers in time talks for longer than it can ring.
     let mut bench = Bench::ringing("102");
@@ -812,6 +827,35 @@ fn there_is_a_largest_number_of_legs() {
     bench.gone(theirs(1), Gone::Cancelled);
     bench.call_from(theirs(103), caller(), "102");
     assert_eq!(bench.exchange.legs.len(), limits::LEGS);
+}
+
+#[test]
+fn each_lane_has_its_own_room() {
+    let mut bench = Bench::new();
+    let caller = || Caller::Device(device("101", 1));
+    let urgent = |n| LegId {
+        lane: Lane::Emergency,
+        ..theirs(n)
+    };
+    let calls = u64::try_from(limits::EMERGENCY_LEGS / 2).unwrap();
+    for n in 1..=calls {
+        bench.call_from(urgent(n), caller(), "102");
+    }
+    assert_eq!(bench.exchange.legs.len(), limits::EMERGENCY_LEGS);
+    let out = bench.call_from(urgent(calls + 1), caller(), "102");
+    assert!(out.contains(&end(urgent(calls + 1), Cause::Full)));
+
+    // That takes nothing from the others.
+    for n in 101..=200 {
+        bench.call_from(theirs(n), caller(), "102");
+    }
+    let all = limits::LEGS + limits::EMERGENCY_LEGS;
+    assert_eq!(bench.exchange.legs.len(), all);
+    let out = bench.call_from(theirs(201), caller(), "102");
+    assert!(out.contains(&end(theirs(201), Cause::Full)));
+    bench.gone(urgent(1), Gone::Cancelled);
+    bench.call_from(urgent(calls + 2), caller(), "102");
+    assert_eq!(bench.exchange.legs.len(), all);
 }
 
 #[test]

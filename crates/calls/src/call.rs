@@ -1,19 +1,21 @@
 //! One call, from the first message to the last.
-//!
-//! Every step takes the call and gives it back, unless it is over.
 
 use std::{collections::VecDeque, iter, net::IpAddr, time::Duration};
 
-use link::Entry;
 use types::{
-    CallId, Caller, Cause, ContactId, Destination, DeviceId, Dialled, ExtensionNumber, Gone, LegId,
-    OfferId, Refusal, Sdp, Shown, Side, SignalOrder, SoundOrder,
+    CallId, Caller, Cause, ContactId, Destination, DeviceId, DeviceKind, Dialled, ExtensionNumber,
+    Gone, Lane, LegId, OfferId, Refusal, Sdp, Shown, Side, SignalOrder, SoundOrder,
 };
 
 use crate::{
     leg::{Leg, Office},
     plan::{OrdinaryPlan, Step},
+    record::Record,
 };
+
+/// What every step gives back. `Err`: the call is over, and why. Then the exchange ends all its legs
+/// and writes it down.
+pub type Outcome = Result<(), Cause>;
 
 /// The offer in the first message of a phone that calls us.
 const THEIRS: OfferId = OfferId {
@@ -35,12 +37,8 @@ pub struct Arrival {
 
 #[derive(Debug)]
 pub struct Call {
-    /// Its number in the journal.
-    pub n: u64,
-    from: Caller,
-    dialled: Dialled,
+    pub record: Record,
     shown: Shown,
-    began: Duration,
     caller: Leg,
     /// What is still to come if nobody answers.
     steps: VecDeque<Step>,
@@ -67,55 +65,40 @@ struct Phone {
 #[derive(Debug)]
 struct Answered {
     leg: Leg,
-    device: DeviceId,
-    at: Duration,
     /// Whether the caller's phone has been told, and the two are joined.
     is_joined: bool,
 }
 
 impl Call {
-    pub fn begin(
-        n: u64,
-        arrival: Arrival,
-        plan: OrdinaryPlan,
-        office: &mut Office,
-    ) -> Option<Self> {
-        let Arrival {
-            leg,
-            from,
-            address,
-            dialled,
-            sdp,
-        } = arrival;
-        office.journal(Entry::Began {
-            n,
-            from: from.clone(),
-            dialled: dialled.clone(),
-        });
-        let call = Self {
-            n,
-            from,
-            dialled,
+    pub fn new(record: Record, caller: Leg, plan: OrdinaryPlan) -> Self {
+        Self {
+            until: Duration::ZERO,
+            record,
             shown: plan.shown,
-            began: office.now,
-            caller: Leg::of_caller(leg, plan.kind, address, office),
+            caller,
             steps: plan.steps,
             ringing: Vec::new(),
             unanswered: Cause::Offline,
             hears_ringing: false,
             answered: None,
-            until: office.now,
-        };
-        let Some(sdp) = sdp else {
-            // The phone wants an offer from us, and we cannot make one for it yet.
-            return call.finish(Cause::NoCodec, office);
-        };
+        }
+    }
+
+    pub fn begin(
+        &mut self,
+        (kind, address): (DeviceKind, IpAddr),
+        sdp: Option<Sdp>,
+        office: &mut Office,
+    ) -> Outcome {
+        self.caller.open(kind, address, office);
+        // Without that, the phone wants an offer from us, and we cannot make one for it yet.
+        let sdp = sdp.ok_or(Cause::NoCodec)?;
         office.sound(SoundOrder::TakeOffer {
-            leg,
+            leg: self.caller.id,
             id: THEIRS,
             sdp,
         });
-        call.next(office)
+        self.next(office)
     }
 
     pub fn legs(&self) -> impl Iterator<Item = &Leg> {
@@ -124,23 +107,42 @@ impl Call {
             .chain(self.answered.iter().map(|answered| &answered.leg))
     }
 
+    /// All its legs are in the same one.
+    pub fn lane(&self) -> Lane {
+        self.caller.id.lane
+    }
+
+    /// Two phones talk, and there is no other one.
+    pub fn is_joined(&self) -> bool {
+        self.answered.as_ref().is_some_and(|it| it.is_joined)
+    }
+
     /// Takes the next step of the plan. Without one, the call is over.
-    fn next(mut self, office: &mut Office) -> Option<Self> {
+    fn next(&mut self, office: &mut Office) -> Outcome {
         while let Some(step) = self.steps.pop_front() {
             let begun = match step {
                 Step::Ring { extension } => self.ring(&extension, office),
+                #[cfg(any(test, feature = "faults"))]
+                Step::Break => panic!("the fault that someone has dialled"),
+                #[cfg(any(test, feature = "faults"))]
+                Step::BreakSound => {
+                    let (leg, clips) = (self.caller.id, Vec::new());
+                    let repeat = false;
+                    office.sound(SoundOrder::Play { leg, clips, repeat });
+                    self.until = office.now.saturating_add(office.settings.ring);
+                    Ok(())
+                }
             };
             match begun {
-                Ok(()) => return Some(self),
+                Ok(()) => return Ok(()),
                 Err(why) => self.unanswered = why,
             }
         }
-        let why = self.unanswered;
-        self.finish(why, office)
+        Err(self.unanswered)
     }
 
     fn ring(&mut self, extension: &ExtensionNumber, office: &mut Office) -> Result<(), Cause> {
-        let (site, places, from) = (office.site, office.places, &self.from);
+        let (site, places, from) = (office.site, office.places, &self.record.from);
         let mut extensions = site.extensions.iter();
         let extension = extensions
             .find(|known| known.number == *extension)
@@ -160,7 +162,8 @@ impl Call {
         }
         let call = CallId::generate(office.random);
         for (device, place) in phones {
-            let leg = Leg::of_called(self.caller.id.lane, device.kind, place.address, office);
+            let mut leg = Leg::of_called(self.lane(), office);
+            leg.open(device.kind, place.address, office);
             office.sound(SoundOrder::MakeOffer {
                 leg: leg.id,
                 id: OURS,
@@ -179,7 +182,7 @@ impl Call {
         Ok(())
     }
 
-    pub fn ours(mut self, leg: LegId, id: OfferId, sdp: Sdp, office: &mut Office) -> Option<Self> {
+    pub fn ours(&mut self, leg: LegId, id: OfferId, sdp: Sdp, office: &mut Office) -> Outcome {
         if leg == self.caller.id {
             if let Some(answered) = &mut self.answered
                 && !answered.is_joined
@@ -208,10 +211,10 @@ impl Call {
                 sdp,
             });
         }
-        Some(self)
+        Ok(())
     }
 
-    pub fn rings(mut self, leg: LegId, early: Option<Sdp>, office: &mut Office) -> Option<Self> {
+    pub fn rings(&mut self, leg: LegId, early: Option<Sdp>, office: &mut Office) -> Outcome {
         let mut ringing = self.ringing.iter_mut();
         if let Some(phone) = ringing.find(|phone| phone.leg.id == leg) {
             phone.early = early.or(phone.early.take());
@@ -223,19 +226,19 @@ impl Call {
                 });
             }
         }
-        Some(self)
+        Ok(())
     }
 
     /// The first one wins.
-    pub fn answered(mut self, leg: LegId, sdp: Option<Sdp>, office: &mut Office) -> Option<Self> {
+    pub fn answered(&mut self, leg: LegId, sdp: Option<Sdp>, office: &mut Office) -> Outcome {
         let mut ringing = self.ringing.iter();
         let Some(place) = ringing.position(|phone| phone.leg.id == leg) else {
-            return Some(self);
+            return Ok(());
         };
         let phone = self.ringing.remove(place);
         let Some(sdp) = sdp.or(phone.early) else {
             // It has never said where its sound goes, so nobody can talk to it.
-            phone.leg.end(Cause::NoCodec, office);
+            office.end(phone.leg, Cause::NoCodec);
             return self.one_less(Cause::NoCodec, office);
         };
         office.sound(SoundOrder::TakeAnswer { leg, id: OURS, sdp });
@@ -247,15 +250,14 @@ impl Call {
         self.stop_ringing(Cause::AnsweredElsewhere, office);
         self.answered = Some(Answered {
             leg: phone.leg,
-            device: phone.device,
-            at: office.now,
             is_joined: false,
         });
+        self.record.answered = Some((phone.device, office.now));
         self.until = office.now.saturating_add(office.settings.longest_call);
-        Some(self)
+        Ok(())
     }
 
-    pub fn refused(mut self, leg: LegId, why: Refusal, office: &mut Office) -> Option<Self> {
+    pub fn refused(&mut self, leg: LegId, why: Refusal, office: &mut Office) -> Outcome {
         self.not_in_signalling(leg);
         let why = match why {
             Refusal::Busy | Refusal::Declined => Cause::Busy,
@@ -269,13 +271,9 @@ impl Call {
         self.lost(leg, why, office)
     }
 
-    pub fn gone(mut self, leg: LegId, why: Gone, office: &mut Office) -> Option<Self> {
+    pub fn gone(&mut self, leg: LegId, why: Gone, office: &mut Office) -> Outcome {
         self.not_in_signalling(leg);
-        let why = match why {
-            Gone::HungUp | Gone::Cancelled => Cause::HungUp,
-            Gone::Lost | Gone::Broken => Cause::Broken,
-        };
-        self.lost(leg, why, office)
+        self.lost(leg, cause_of(why), office)
     }
 
     fn not_in_signalling(&mut self, leg: LegId) {
@@ -288,29 +286,27 @@ impl Call {
     }
 
     /// This leg cannot go on. A phone that only rings leaves the others ringing.
-    pub fn lost(mut self, leg: LegId, why: Cause, office: &mut Office) -> Option<Self> {
+    pub fn lost(&mut self, leg: LegId, why: Cause, office: &mut Office) -> Outcome {
         let mut ringing = self.ringing.iter();
-        let Some(place) = ringing.position(|phone| phone.leg.id == leg) else {
-            return self.finish(why, office);
-        };
-        self.ringing.remove(place).leg.end(why, office);
+        let place = ringing.position(|phone| phone.leg.id == leg).ok_or(why)?;
+        office.end(self.ringing.remove(place).leg, why);
         self.one_less(why, office)
     }
 
-    fn one_less(mut self, why: Cause, office: &mut Office) -> Option<Self> {
+    fn one_less(&mut self, why: Cause, office: &mut Office) -> Outcome {
         if says(why) > says(self.unanswered) {
             self.unanswered = why;
         }
         if self.ringing.is_empty() {
             self.next(office)
         } else {
-            Some(self)
+            Ok(())
         }
     }
 
-    pub fn due(mut self, office: &mut Office) -> Option<Self> {
+    pub fn due(&mut self, office: &mut Office) -> Outcome {
         if self.answered.is_some() {
-            return self.finish(Cause::TooLong, office);
+            return Err(Cause::TooLong);
         }
         self.stop_ringing(Cause::NoAnswer, office);
         self.unanswered = Cause::NoAnswer;
@@ -319,33 +315,15 @@ impl Call {
 
     fn stop_ringing(&mut self, why: Cause, office: &mut Office) {
         for phone in self.ringing.drain(..) {
-            phone.leg.end(why, office);
+            office.end(phone.leg, why);
         }
     }
+}
 
-    /// Ends every leg.
-    pub fn finish(mut self, why: Cause, office: &mut Office) -> Option<Self> {
-        self.caller.end(why, office);
-        for phone in self.ringing.drain(..) {
-            phone.leg.end(why, office);
-        }
-        let (answered_by, rang_until) = match self.answered {
-            Some(answered) => {
-                answered.leg.end(why, office);
-                (Some(answered.device), answered.at)
-            }
-            None => (None, office.now),
-        };
-        office.journal(Entry::Call {
-            n: self.n,
-            from: self.from,
-            dialled: self.dialled,
-            answered_by,
-            rang: seconds(self.began, rang_until),
-            talked: seconds(rang_until, office.now),
-            why,
-        });
-        None
+pub fn cause_of(gone: Gone) -> Cause {
+    match gone {
+        Gone::HungUp | Gone::Cancelled => Cause::HungUp,
+        Gone::Lost | Gone::Broken => Cause::Broken,
     }
 }
 
@@ -357,8 +335,4 @@ fn says(why: Cause) -> u8 {
         Cause::Broken => 1,
         _ => 0,
     }
-}
-
-fn seconds(from: Duration, to: Duration) -> u32 {
-    u32::try_from(to.saturating_sub(from).as_secs()).unwrap_or(u32::MAX)
 }

@@ -609,6 +609,16 @@ impl Town {
     /// Follows one order, and refuses those that the others could not carry out.
     fn follow(&mut self, output: &Output, must: &Must) {
         match output {
+            Output::Signal(SignalOrder::Check { lane, legs }) => {
+                let known = self.ledger.iter().filter(|(_, leg)| leg.in_signalling);
+                let known = known.map(|(id, _)| id).filter(|leg| leg.lane == *lane);
+                assert!(legs.iter().eq(known));
+            }
+            Output::Sound(SoundOrder::Check { lane, legs }) => {
+                let known = self.ledger.iter().filter(|(_, leg)| leg.in_sound);
+                let known = known.map(|(id, _)| id).filter(|leg| leg.lane == *lane);
+                assert!(legs.iter().eq(known));
+            }
             Output::Signal(order) => self.follow_signal(order),
             Output::Sound(order) => self.follow_sound(order, must),
             Output::Journal(Store::Calls, Entry::Began { n, .. }) => {
@@ -793,7 +803,7 @@ impl Town {
         for (n, call) in calls {
             for leg in call.legs() {
                 assert!(seen.insert(leg.id), "{:?} is in two calls", leg.id);
-                assert_eq!(legs.get(&leg.id), Some(n));
+                assert_eq!(legs[&leg.id], (*n, leg.clone()));
                 let known = &self.ledger[&leg.id];
                 assert_eq!(known.in_signalling, leg.in_signalling);
                 assert!(known.in_sound);
@@ -806,7 +816,9 @@ impl Town {
         let expected: BTreeSet<_> = calls.iter().map(|(n, call)| (call.until, *n)).collect();
         assert_eq!(*timers, expected);
         let first = self.callers().map(|caller| self.ledger[&caller].until);
-        assert_eq!(self.bench.exchange.next_due(), first.min());
+        let check = (!self.has_stopped).then_some(self.bench.exchange.next_check);
+        let first = first.chain(check).min();
+        assert_eq!(self.bench.exchange.next_due(), first);
         assert!(self.journal.iter().eq(calls.keys()));
 
         for (id, leg) in &self.ledger {
@@ -816,7 +828,7 @@ impl Town {
             }
             if let Some(caller) = leg.caller {
                 assert!(self.is_alive(caller), "{id:?} rings for nobody");
-                assert_eq!(legs[id], legs[&caller]);
+                assert_eq!(legs[id].0, legs[&caller].0);
                 assert!(!leg.rings || self.ledger[&caller].rings);
                 continue;
             }
@@ -832,7 +844,6 @@ impl Town {
     /// Nothing is left, neither here nor there.
     fn check_empty(&self) {
         assert!(self.bench.is_empty());
-        assert_eq!(self.bench.exchange.next_due(), None);
         assert!(self.sip.is_empty(), "{:?}", self.sip);
         assert!(self.sound.is_empty(), "{:?}", self.sound);
         assert!(self.journal.is_empty());

@@ -1,20 +1,25 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
     time::Duration,
 };
 
 use link::{Entry, Event, Site, Store};
 use types::{
-    Cause, DeviceId, LegId, Now, Random, Rejection, SignalEvent, SignalOrder, SoundEvent,
+    Cause, DeviceId, Lane, LegId, Now, Random, Rejection, SignalEvent, SignalOrder, SoundEvent,
     SoundOrder, Timestamp, limits,
 };
 
 use crate::{
-    call::{Arrival, Call},
-    leg::{Office, Place},
+    call::{Arrival, Call, Outcome, cause_of},
+    leg::{Leg, Office, Place},
     plan::{EmergencyPlan, OrdinaryPlan, Plan, plan},
+    record::Record,
 };
+
+/// How often signalling and sound are told which legs there are.
+const CHECK_EVERY: Duration = Duration::from_secs(10);
 
 /// What is the same for every site. Tests make both shorter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +64,7 @@ pub enum Output {
 }
 
 /// Every call is in `calls`, except while it takes a step. Then it is taken out with its timer, and
-/// put back when the step is finished.
+/// put back when the step is finished. A step that breaks ends its call and no other.
 pub struct Exchange {
     settings: Settings,
     site: Arc<Site>,
@@ -67,15 +72,22 @@ pub struct Exchange {
     /// The phones that have signed in.
     places: BTreeMap<DeviceId, Place>,
     calls: BTreeMap<u64, Call>,
-    /// Every leg that exists, and its call. While that takes a step, its legs stay here, so that
-    /// they can be ended if the call is lost.
-    legs: BTreeMap<LegId, u64>,
+    /// Emergency calls that have broken while two phones talked. Those stay connected until one of
+    /// them hangs up, and nothing else can be done with them.
+    pairs: BTreeMap<u64, Record>,
+    /// Every leg that exists, with the number of its call. While that takes a step, its legs stay
+    /// here as they were, so that they can be ended if the call breaks. How many there are is
+    /// always counted here.
+    legs: BTreeMap<LegId, (u64, Leg)>,
     /// One for each call: when, and which.
     timers: BTreeSet<(Duration, u64)>,
+    next_check: Duration,
     has_stopped: bool,
     /// Numbers are not used again.
     last_call: u64,
     last_leg: u64,
+    #[cfg(test)]
+    fuse: Option<u32>,
 }
 
 impl Exchange {
@@ -86,11 +98,15 @@ impl Exchange {
             random,
             places: BTreeMap::new(),
             calls: BTreeMap::new(),
+            pairs: BTreeMap::new(),
             legs: BTreeMap::new(),
             timers: BTreeSet::new(),
+            next_check: CHECK_EVERY,
             has_stopped: false,
             last_call: 0,
             last_leg: 0,
+            #[cfg(test)]
+            fuse: None,
         }
     }
 
@@ -109,18 +125,44 @@ impl Exchange {
 
     /// When to call `handle` with `Due`, counted from the start.
     pub fn next_due(&self) -> Option<Duration> {
-        self.timers.first().map(|(until, _)| *until)
+        let timer = self.timers.first().map(|(until, _)| *until);
+        let check = (!self.has_stopped).then_some(self.next_check);
+        timer.into_iter().chain(check).min()
     }
 
-    /// A timer is off the list before it runs, so it cannot run again and again.
+    /// Each timer runs once, also if its call wants to be woken again at once.
     fn due(&mut self, now: Duration, out: &mut Vec<Output>) {
-        while let Some(&(until, n)) = self.timers.first()
-            && until <= now
-        {
-            self.timers.pop_first();
+        let timers = self.timers.iter().take_while(|(until, _)| *until <= now);
+        let due: Vec<_> = timers.map(|(_, n)| *n).collect();
+        for n in due {
             if let Some(call) = self.take_out(n) {
-                self.step(now, n, out, |office| call.due(office));
+                self.step(now, call, out, Call::due);
             }
+        }
+        if !self.has_stopped && self.next_check <= now {
+            self.next_check = now.saturating_add(CHECK_EVERY);
+            self.check(out);
+        }
+    }
+
+    /// A message can get lost when a queue is full or when something breaks. So the others are told
+    /// now and then which legs there are. They end those that are not on the list, and say so if
+    /// they lack one that is.
+    fn check(&self, out: &mut Vec<Output>) {
+        for lane in [Lane::Emergency, Lane::Ordinary] {
+            let legs = |is_there: fn(&Leg) -> bool| {
+                let legs = self.legs.values().map(|(_, leg)| leg);
+                let legs = legs.filter(|leg| leg.id.lane == lane && is_there(leg));
+                legs.map(|leg| leg.id).collect()
+            };
+            out.push(Output::Signal(SignalOrder::Check {
+                lane,
+                legs: legs(|leg| leg.in_signalling),
+            }));
+            out.push(Output::Sound(SoundOrder::Check {
+                lane,
+                legs: legs(|leg| leg.in_sound),
+            }));
         }
     }
 
@@ -129,8 +171,11 @@ impl Exchange {
         let calls: Vec<_> = self.calls.keys().copied().collect();
         for n in calls {
             if let Some(call) = self.take_out(n) {
-                self.step(now, n, out, |office| call.finish(Cause::HungUp, office));
+                self.step(now, call, out, |_, _| Err(Cause::HungUp));
             }
+        }
+        while let Some((_, record)) = self.pairs.pop_first() {
+            self.end(now, &record, Cause::HungUp, out);
         }
     }
 
@@ -161,10 +206,13 @@ impl Exchange {
                 });
             }
             SignalEvent::Refused { leg, why, .. } => {
+                self.not_in_signalling(leg);
                 self.leg(now, leg, out, |call, office| call.refused(leg, why, office));
             }
             SignalEvent::Gone { leg, why } => {
+                self.not_in_signalling(leg);
                 self.leg(now, leg, out, |call, office| call.gone(leg, why, office));
+                self.end_pair(now, leg, cause_of(why), out);
             }
             SignalEvent::Registered {
                 device,
@@ -210,6 +258,7 @@ impl Exchange {
                 self.leg(now, leg, out, |call, office| {
                     call.lost(leg, Cause::Broken, office)
                 });
+                self.end_pair(now, leg, Cause::Broken, out);
             }
             // For later stages.
             SoundEvent::Direction { .. }
@@ -229,12 +278,12 @@ impl Exchange {
         }
         match plan(&self.site, &arrival.from, &arrival.dialled) {
             Plan::Emergency(plan) => self.emergency(arrival, &plan, out),
-            _ if self.has_stopped => self.refuse(arrival, Cause::Full, out),
-            Plan::Ordinary(plan) if self.legs.len() < limits::LEGS => {
+            _ if self.has_stopped => self.refuse(now, arrival, Cause::Full, out),
+            Plan::Ordinary(plan) if self.room(leg.lane) > 0 => {
                 self.begin(now, arrival, plan, out);
             }
-            Plan::Ordinary(_) => self.refuse(arrival, Cause::Full, out),
-            Plan::Refuse(why) => self.refuse(arrival, why, out),
+            Plan::Ordinary(_) => self.refuse(now, arrival, Cause::Full, out),
+            Plan::Refuse(why) => self.refuse(now, arrival, why, out),
         }
     }
 
@@ -261,25 +310,11 @@ impl Exchange {
     }
 
     /// Without ever having a leg here.
-    fn refuse(&mut self, arrival: Arrival, why: Cause, out: &mut Vec<Output>) {
-        let n = self.new_call();
+    fn refuse(&mut self, now: Duration, arrival: Arrival, why: Cause, out: &mut Vec<Output>) {
         let leg = arrival.leg;
         out.push(Output::Signal(SignalOrder::End { leg, why }));
-        let began = Entry::Began {
-            n,
-            from: arrival.from.clone(),
-            dialled: arrival.dialled.clone(),
-        };
-        let call = Entry::Call {
-            n,
-            from: arrival.from,
-            dialled: arrival.dialled,
-            answered_by: None,
-            rang: 0,
-            talked: 0,
-            why,
-        };
-        for entry in [began, call] {
+        let record = Record::new(self.new_call(), arrival.from, arrival.dialled, now);
+        for entry in [record.began(), record.ended(now, why)] {
             out.push(Output::Journal(Store::Calls, entry));
         }
     }
@@ -291,9 +326,22 @@ impl Exchange {
         plan: OrdinaryPlan,
         out: &mut Vec<Output>,
     ) {
-        let n = self.new_call();
-        self.legs.insert(arrival.leg, n);
-        self.step(now, n, out, |office| Call::begin(n, arrival, plan, office));
+        let Arrival {
+            leg,
+            from,
+            address,
+            dialled,
+            sdp,
+        } = arrival;
+        let record = Record::new(self.new_call(), from, dialled, now);
+        out.push(Output::Journal(Store::Calls, record.began()));
+        let caller = Leg::of_caller(leg);
+        self.legs.insert(leg, (record.n, caller.clone()));
+        let sound = (plan.kind, address);
+        let call = Call::new(record, caller, plan);
+        self.step(now, call, out, |call, office| {
+            call.begin(sound, sdp, office)
+        });
     }
 
     fn new_call(&mut self) -> u64 {
@@ -318,6 +366,21 @@ impl Exchange {
         self.site = site;
     }
 
+    /// How many more legs this lane can have.
+    fn room(&self, lane: Lane) -> usize {
+        let most = match lane {
+            Lane::Emergency => limits::EMERGENCY_LEGS,
+            Lane::Ordinary => limits::LEGS,
+        };
+        most.saturating_sub(self.legs.keys().filter(|leg| leg.lane == lane).count())
+    }
+
+    fn not_in_signalling(&mut self, leg: LegId) {
+        if let Some((_, leg)) = self.legs.get_mut(&leg) {
+            leg.in_signalling = false;
+        }
+    }
+
     /// Gives an event to the call that this leg belongs to. After `End` or `Gone` there is none:
     /// what still comes was on its way and means nothing any more.
     fn leg(
@@ -325,13 +388,11 @@ impl Exchange {
         now: Duration,
         leg: LegId,
         out: &mut Vec<Output>,
-        event: impl FnOnce(Call, &mut Office) -> Option<Call>,
+        event: impl FnOnce(&mut Call, &mut Office) -> Outcome,
     ) {
-        let Some(&n) = self.legs.get(&leg) else {
-            return;
-        };
-        if let Some(call) = self.take_out(n) {
-            self.step(now, n, out, |office| event(call, office));
+        let n = self.legs.get(&leg).map(|(n, _)| *n);
+        if let Some(call) = n.and_then(|n| self.take_out(n)) {
+            self.step(now, call, out, event);
         }
     }
 
@@ -341,33 +402,91 @@ impl Exchange {
         Some(call)
     }
 
-    /// Runs one step of a call that is not in the table. What it wants to have done counts only
-    /// when it has come to its end.
+    /// Lets a call that is not in the table take a step. What it wants to have done counts only when
+    /// the step has come to its end.
     fn step(
         &mut self,
         now: Duration,
-        n: u64,
+        mut call: Call,
         out: &mut Vec<Output>,
-        run: impl FnOnce(&mut Office) -> Option<Call>,
+        run: impl FnOnce(&mut Call, &mut Office) -> Outcome,
     ) {
+        let n = call.record.n;
+        let was_joined = call.is_joined();
+        let room = self.room(call.lane());
         let mut done = Vec::new();
-        let call = run(&mut Office {
+        let mut office = Office {
             now,
             settings: &self.settings,
             site: &self.site,
             places: &self.places,
             random: &mut *self.random,
-            room: limits::LEGS.saturating_sub(self.legs.len()),
+            room,
             last_leg: &mut self.last_leg,
             out: &mut done,
-        });
-        self.legs.retain(|_, owner| *owner != n);
-        if let Some(call) = call {
-            self.legs.extend(call.legs().map(|leg| (leg.id, n)));
-            self.timers.insert((call.until, n));
-            self.calls.insert(n, call);
-        }
+            #[cfg(test)]
+            fuse: &mut self.fuse,
+        };
+        let work = || {
+            #[cfg(test)]
+            office.burn();
+            let outcome = run(&mut call, &mut office);
+            #[cfg(test)]
+            office.burn();
+            outcome
+        };
+        let Ok(outcome) = catch_unwind(AssertUnwindSafe(work)) else {
+            // Of the call, only its record is still good: a step hardly touches it.
+            return self.broken(now, call.record, was_joined, out);
+        };
+        self.legs.retain(|_, (owner, _)| *owner != n);
         out.append(&mut done);
+        match outcome {
+            Ok(()) => {
+                let legs = call.legs().map(|leg| (leg.id, (n, leg.clone())));
+                self.legs.extend(legs);
+                self.timers.insert((call.until, n));
+                self.calls.insert(n, call);
+            }
+            Err(why) => {
+                for leg in call.legs() {
+                    leg.clone().end(why, out);
+                }
+                let entry = call.record.ended(now, why);
+                out.push(Output::Journal(Store::Calls, entry));
+            }
+        }
+    }
+
+    /// A step has panicked, and its call is lost. The legs are still known as they were before it.
+    fn broken(&mut self, now: Duration, record: Record, was_joined: bool, out: &mut Vec<Output>) {
+        let n = record.n;
+        let mut legs = self.legs.values().filter(|(owner, _)| *owner == n);
+        let is_emergency = |leg: &Leg| leg.id.lane == Lane::Emergency && leg.in_signalling;
+        if was_joined && legs.all(|(_, leg)| is_emergency(leg)) {
+            tracing::error!(call = n, "a fault: two phones stay connected without their call");
+            self.pairs.insert(n, record);
+        } else {
+            tracing::error!(call = n, "a fault: the call ends");
+            self.end(now, &record, Cause::Broken, out);
+        }
+    }
+
+    /// Two phones that have outlived their call are over as soon as one of them is.
+    fn end_pair(&mut self, now: Duration, leg: LegId, why: Cause, out: &mut Vec<Output>) {
+        let n = self.legs.get(&leg).map(|(n, _)| *n);
+        if let Some(record) = n.and_then(|n| self.pairs.remove(&n)) {
+            self.end(now, &record, why, out);
+        }
+    }
+
+    /// Ends all the legs of a call that is not in any table.
+    fn end(&mut self, now: Duration, record: &Record, why: Cause, out: &mut Vec<Output>) {
+        let legs = self.legs.extract_if(.., |_, (owner, _)| *owner == record.n);
+        for (_, (_, leg)) in legs {
+            leg.end(why, out);
+        }
+        out.push(Output::Journal(Store::Calls, record.ended(now, why)));
     }
 }
 
