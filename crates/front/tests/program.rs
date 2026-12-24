@@ -9,6 +9,7 @@ use std::{
     fs::File,
     io::{Read, Write},
     net::{Ipv4Addr, TcpStream},
+    path::Path,
     process::Command,
     sync::Arc,
     thread,
@@ -28,8 +29,8 @@ use rustls::{
 };
 
 use crate::support::{
-    Behind, Client, LONG, NAME, PAGES, PHONES_NAME, PROOF, Running, Site, Tried, address,
-    all_ended, ended_by_itself, is_closed, left_out, local, long_hello,
+    Behind, Client, LONG, NAME, PAGES, PHONES_NAME, PROOF, Running, Site, Tried, UNDER_TEST,
+    address, all_ended, ended_by_itself, is_closed, left_out, local, long_hello,
     made::{self, Authority},
     many_files, much, now, pour, poured, tcp, until,
 };
@@ -46,6 +47,19 @@ fn refused() -> rustls::Error {
 /// The version of TLS and the word in the line about a connection.
 fn line(ended: &support::Ended) -> (&str, &str) {
     (ended.tls.as_str(), ended.word.as_str())
+}
+
+/// These tests run twice: with the program that is built beside them, and with the one that the
+/// image holds, which a job names. If nobody took that name up, both times would be the first.
+#[test]
+fn the_program_that_is_named_is_the_one_that_these_tests_start() {
+    let site = Site::new("phones");
+    let command = site.command();
+    let started = Path::new(command.get_program());
+    match std::env::var_os(UNDER_TEST) {
+        Some(named) => assert_eq!(started, Path::new(&named)),
+        None => assert!(started.ends_with("rusterisk-front"), "{started:?}"),
+    }
 }
 
 #[test]

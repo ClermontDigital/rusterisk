@@ -38,6 +38,10 @@ use tempfile::TempDir;
 
 use self::made::{Authority, Made};
 
+/// Names the program that these tests start, in place of the one that Cargo has built beside
+/// them. The job that has built the image names the program as it is in there, because that
+/// one is built for another C library and with other settings.
+pub const UNDER_TEST: &str = "RUSTERISK_FRONT_UNDER_TEST";
 /// Far longer than anything here takes. Reached only when a test fails.
 pub const LONG: Duration = Duration::from_secs(10);
 /// The name of the site, which is the name of its pages.
@@ -208,7 +212,10 @@ impl Site {
     }
 
     pub fn command(&self) -> Command {
-        self.command_of(Path::new(env!("CARGO_BIN_EXE_rusterisk-front")))
+        match std::env::var_os(UNDER_TEST) {
+            Some(named) => self.command_of(Path::new(&named)),
+            None => self.command_of(Path::new(env!("CARGO_BIN_EXE_rusterisk-front"))),
+        }
     }
 
     /// Asks the front that listens there whether it is well, as Docker asks in its container.
