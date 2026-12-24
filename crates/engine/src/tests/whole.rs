@@ -9,7 +9,7 @@ use std::net::UdpSocket as Socket;
 
 use ::link::{Allow, EngineStatus, Entry, Event, Order, Store};
 use tempfile::TempDir;
-use types::{DeviceId, Secret, SipDigest};
+use types::{DatabaseId, DeviceId, Secret, SipDigest};
 
 use self::phone::{Dialog, Phone, id_of, password_of};
 use super::*;
@@ -63,6 +63,7 @@ fn settings() -> Settings {
         socket: "/nowhere/engine.sock".into(),
         data: "/nowhere".into(),
         calls: calls::Settings::default(),
+        for_tests: Vec::new(),
     }
 }
 
@@ -193,6 +194,13 @@ fn ask(server: &mut Server) -> EngineStatus {
     *status
 }
 
+/// Among other things.
+fn warns(server: &mut Server, start: &str) {
+    let warnings = ask(server).warnings;
+    let is_there = warnings.iter().any(|it| it.starts_with(start));
+    assert!(is_there, "{warnings:?}");
+}
+
 /// A call that both have answered, as the caller knows it.
 fn connect(caller: &mut Phone, other: &mut Phone) -> Dialog {
     let mut call = caller.call(&other.number);
@@ -222,8 +230,12 @@ fn an_office_without_a_file_works_as_soon_as_the_server_has_sent_a_site() {
     let [mut first, mut second] = ["101", "102"].map(|number| Phone::new(number, office.phones));
     first.is_refused();
 
-    let new = site(1, &["101", "102"]);
-    assert_eq!(apply(&mut server, new, Allow::default()), applied(1));
+    // Everyone begins with a site without phones.
+    for (revision, numbers) in [(1, &[][..]), (2, &["101", "102"])] {
+        let new = site(revision, numbers);
+        let answer = apply(&mut server, new, Allow::default());
+        assert_eq!(answer, applied(revision));
+    }
     first.sign_in();
     second.sign_in();
     let both = ["101", "102"].map(id_of).to_vec();
@@ -368,18 +380,41 @@ fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
         matches!(hello, Some(Event::Hello { revision: 0, .. })),
         "{hello:?}"
     );
-    // There is no site, and the status says why.
+    // There is no site, and the status says why. The journal is only in memory now.
     let begin = Instant::now();
-    while status(&mut server).1 != 2 {
+    while status(&mut server).1 != 3 {
         assert!(begin.elapsed() < LONG, "{:?}", ask(&mut server).warnings);
         thread::sleep(Duration::from_millis(10));
     }
+    // A server that has lost its phones as well does not know that this is not its engine.
+    let refuses = |server: &mut Server, start: &str| {
+        let allow = Allow {
+            remove_all_phones: true,
+            ..Allow::default()
+        };
+        let empty = Site {
+            database: DatabaseId::generate(&mut Repeatable::new(6)),
+            ..site(9, &[])
+        };
+        let Some(Event::Rejected { why, .. }) = apply(server, empty, allow) else {
+            panic!("it takes a site without phones");
+        };
+        assert!(why[0].rule.starts_with(start), "{why:?}");
+    };
+    refuses(&mut server, "The engine does not know yet");
     drop((server, hangs));
     let begin = Instant::now();
-    while !matches!(office.server().1, Some(Event::Hello { revision: 3, .. })) {
+    let mut server = loop {
+        let (server, hello) = office.server();
+        if matches!(hello, Some(Event::Hello { revision: 3, .. })) {
+            break server;
+        }
         assert!(begin.elapsed() < LONG, "it stays without phones");
         thread::sleep(Duration::from_millis(100));
-    }
+    };
+    refuses(&mut server, "This is the site of another database");
+    // It stays there, also once the disk is well.
+    warns(&mut server, "The engine could not read its journal");
     Phone::new("101", office.phones).sign_in();
     office.close();
 
@@ -388,6 +423,33 @@ fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
     let begin = Instant::now();
     office.close();
     assert!(begin.elapsed() < LONG, "{:?}", begin.elapsed());
+}
+
+#[test]
+fn it_says_when_the_server_cannot_get_everything_that_is_on_the_disk() {
+    let office = Office::open(None);
+    // Once the server can connect, the journal has begun.
+    drop(office.server());
+    let folder = office.close();
+    let names = folder.path().join("data").join("journal-id");
+    assert!(names.exists());
+    std::fs::write(names, "?").unwrap();
+    let office = Office::open_in(folder, settings(), None, |exchange| exchange);
+    warns(&mut office.server().0, "On the disk of the engine");
+    office.close();
+}
+
+#[test]
+fn it_says_when_a_setting_for_tests_was_left_behind() {
+    let settings = Settings {
+        for_tests: vec!["RUSTERISK_TEST_RING_SECONDS"],
+        ..settings()
+    };
+    let office = Office::open_with(settings, None, |exchange| exchange);
+    let mut server = office.server().0;
+    warns(&mut server, "Settings are used that are only for tests");
+    drop(server);
+    office.close();
 }
 
 /// It was kept by a release with other rules. Every part has to live with that.
@@ -436,7 +498,7 @@ fn without_phones_it_tries_the_last_site_again_by_itself() {
     let (mut kept, _) = begin();
     kept.uses(Duration::ZERO, Arc::new(site(3, &["101"])));
     drop(kept);
-    while begin().1.is_some() {}
+    assert!((0..20).any(|_| begin().1.is_none()), "it always has a site");
 
     let settings = settings();
     let ten_minutes = Duration::from_secs(10 * 60);

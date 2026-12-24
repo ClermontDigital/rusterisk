@@ -150,7 +150,7 @@ fn whatever_is_on_the_disk_there_is_a_journal() {
         add(&book, 1);
         shelf.catch_up(&book, Duration::ZERO);
         assert_eq!(shelf.next_due(), None);
-        let (_, pages) = read_store(&files, Store::Emergency);
+        let (_, pages, _) = read_store(&files, Store::Emergency);
         let last = open(&book).stores.emergency.last;
         assert_eq!(pages.last().unwrap().seq, last);
     }
@@ -184,15 +184,57 @@ fn what_was_on_the_disk_stays_there() {
     assert!(steps > 20, "{steps}");
 }
 
+/// The disk is full. What the reserve gives is for a new site and for whoever calls for help, and
+/// everything else waits in memory, also when there is room for it.
 #[test]
-fn a_full_disk_has_room_for_the_journal_in_the_reserve() {
+fn nobody_else_gets_what_is_left_of_the_reserve() {
     let (files, _) = full();
-    Reserve::default().due(&files, Duration::ZERO);
+    let mut reserve = Reserve::default();
+    reserve.due(&files, Duration::ZERO);
     let (mut shelf, book) = start(&files, 2);
+    let waiting = || {
+        let book = open(&book);
+        STORES.map(|store| book.stores.get(store).unsaved.len())
+    };
     files.limit(files.used());
     add(&book, 100);
     shelf.catch_up(&book, Duration::ZERO);
-    assert_eq!(shelf.next_due(), None);
-    let unseen = &open(&book).stores.calls.unseen;
-    assert_eq!(*unseen, read_store(&files, CALLS).1);
+    assert!(!reserve::is_there(&files));
+    // With the news of the start.
+    assert_eq!(waiting(), [0, 101, 101]);
+    add(&book, 1);
+    shelf.catch_up(&book, Duration::ZERO);
+    assert_eq!((waiting(), shelf.next_due()), ([0, 102, 102], None));
+
+    // The next start knows only that there is no room for a new one.
+    let (mut shelf, book) = start(&files, 3);
+    shelf.reserve_is_gone();
+    add(&book, 1);
+    shelf.catch_up(&book, Duration::ZERO);
+    let waits = |store| !open(&book).stores.get(store).unsaved.is_empty();
+    assert_eq!(STORES.map(waits), [false, true, true]);
+    files.limit(usize::MAX);
+    reserve.due(&files, Duration::from_secs(60));
+    shelf.catch_up(&book, Duration::from_secs(60));
+    assert_eq!(STORES.map(waits), [false; 3]);
+}
+
+/// Such as a folder that belongs to somebody else after a restore by hand.
+#[test]
+fn a_store_that_cannot_be_written_holds_up_no_other() {
+    for broken in STORES {
+        let files = MadeUp::default();
+        files.create(folder(broken)).unwrap();
+        let (mut shelf, book) = start(&files, 1);
+        let waits = |store| !open(&book).stores.get(store).unsaved.is_empty();
+        add(&book, 10);
+        shelf.catch_up(&book, Duration::ZERO);
+        assert_eq!(shelf.next_due(), Some(TRY_AGAIN));
+        assert_eq!(STORES.map(waits), STORES.map(|store| store == broken));
+        // Nor does whoever calls for help wait until it is tried again.
+        add(&book, 1);
+        shelf.catch_up(&book, Duration::from_secs(1));
+        let is_well = broken != Store::Emergency;
+        assert_eq!(STORES.map(waits), [!is_well, true, true]);
+    }
 }
