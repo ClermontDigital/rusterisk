@@ -52,9 +52,9 @@ services:
       core: 0
     logging:
       driver: json-file
-      # The engine never waits until somebody has read its log, also while Docker is stopped. When
-      # there is no room, lines get lost, and the log says how many.
-      options: { mode: non-blocking, max-size: 10m, max-file: "3" }
+      # Not with "mode: non-blocking", in which Docker drops lines without a word. The engine never
+      # waits for its log anyway, and says where lines are missing and how many.
+      options: { max-size: 10m, max-file: "3" }
     restart: on-failure
 
   # Pages, API, database, pushes and mail. Its port is not published: people get to the pages
@@ -85,7 +85,7 @@ services:
     volumes:
       # Everything that has to be kept. Nobody else has it.
       - server:/data
-      # The engine's. Whoever starts first, it keeps the owner that the engine gives it.
+      # The engine's. Nothing out of the server's image gets into it.
       - type: volume
         source: run
         target: /run/engine
@@ -118,5 +118,12 @@ networks:
 
 volumes:
   engine:
+  # In memory, so that the server can connect whatever is wrong with the disk. Otherwise a disk that
+  # hangs would hold up the engine as well.
   run:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=64k,mode=755,uid=10002,gid=10002
   server:
