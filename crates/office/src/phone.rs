@@ -29,11 +29,13 @@ const ON_THE_WAY: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone)]
 pub struct Habits {
     pub takes_calls: TakesCalls,
-    /// Says 100 as soon as a call is there, as most phones do. After that nobody sends the INVITE
-    /// again (RFC 3261, 17.1.1.2), so a 180 that gets lost does not come again either.
+    /// Says 100 as soon as a call is there, as most phones do. If its 180 gets lost, that comes
+    /// again only when the INVITE does (RFC 3261, 17.2.1).
     pub says_trying: bool,
     /// Says 180 when it rings. Some phones say nothing until they are answered.
     pub says_it_rings: bool,
+    /// So long after the INVITE. Some phones need a while before they ring.
+    pub rings_after: Duration,
     /// Rings for as long as `Expires` in the INVITE says, and then refuses it with 487 (RFC 3261,
     /// 13.3.1). Other phones do not look at that.
     pub keeps_to_expires: bool,
@@ -63,6 +65,7 @@ impl Default for Habits {
             takes_calls: TakesCalls::WhenTold,
             says_trying: false,
             says_it_rings: true,
+            rings_after: Duration::ZERO,
             keeps_to_expires: false,
             keeps_challenge: false,
             forgets_at_once: false,
@@ -224,6 +227,8 @@ pub struct Call {
     /// Hang up as soon as it is allowed.
     must_end: bool,
     answer_at: Option<Duration>,
+    /// When it says that it rings.
+    rings_at: Option<Duration>,
     rings_until: Option<Duration>,
     /// What this phone wants next, and when it may ask for it.
     wish: Option<(Change, Duration)>,
@@ -443,6 +448,7 @@ impl Phone {
             invite: invite.clone(),
             must_end: false,
             answer_at: None,
+            rings_at: None,
             rings_until: None,
             wish: None,
             open: None,
@@ -638,10 +644,11 @@ impl Phone {
             .filter_map(|c| Some(c.voice.as_ref()?.next_due()));
         let answers = self.calls.iter().filter_map(|c| c.answer_at);
         let ringing = self.calls.iter().filter(|c| c.state == State::Ringing);
+        let loud = ringing.clone().filter_map(|c| c.rings_at);
         let quiet = ringing.filter_map(|c| c.rings_until);
         let free = (0..self.calls.len()).filter(|call| self.is_free(*call));
         let wishes = free.filter_map(|call| Some(self.calls.get(call)?.wish?.1));
-        let calls = voices.chain(answers).chain(quiet).chain(wishes);
+        let calls = voices.chain(answers).chain(loud).chain(quiet).chain(wishes);
         let left = self.calls.iter().filter_map(|c| Some(c.has_left?.1));
         let all = sent
             .chain(got)
@@ -682,7 +689,10 @@ impl Phone {
             let port = it.sound_port + u16::from(is_report);
             self.out.push((port, to, packet));
         }
-        if it.answer_at.is_some_and(|at| at <= now) {
+        if it.state == State::Ringing && it.rings_at.take_if(|at| *at <= now).is_some() {
+            let reply = self.reply_to_invite(call, 180, "Ringing");
+            self.reply(&reply, 180, call);
+        } else if it.answer_at.is_some_and(|at| at <= now) {
             self.answer(now, call);
         } else if it.state == State::Ringing && it.rings_until.is_some_and(|at| at <= now) {
             let (code, reason) = match self.habits.keeps_to_expires {
@@ -847,6 +857,7 @@ impl Phone {
             invite: message.clone(),
             must_end: false,
             answer_at: None,
+            rings_at: None,
             rings_until: None,
             wish: None,
             open: None,
@@ -894,11 +905,10 @@ impl Phone {
         };
         if let Some(it) = self.calls.get_mut(call) {
             it.rings_until = rings_for.map(|time| now.saturating_add(time));
+            let rings_at = now + self.habits.rings_after;
+            it.rings_at = self.habits.says_it_rings.then_some(rings_at);
         }
-        if self.habits.says_it_rings {
-            let reply = self.reply_to_invite(call, 180, "Ringing");
-            self.reply(&reply, 180, call);
-        }
+        self.call_due(now, call);
         Ok(())
     }
 

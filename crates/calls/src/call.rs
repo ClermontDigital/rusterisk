@@ -211,7 +211,10 @@ impl Call {
     fn ring_extension(&mut self, id: ExtensionId, office: &mut Office) -> Outcome {
         let extension = extension(office.site, id).ok_or(Cause::NotFound)?;
         self.next = extension.then.clone().map(Step::To);
-        if extension.away {
+        // Whoever dials their own number wants their other phones to ring. Whoever only comes to it
+        // because nobody else has answered does not.
+        let is_dialled = self.steps.saturating_add(1) == limits::TARGET_STEPS;
+        if extension.away || (!is_dialled && self.is_own(extension)) {
             return Err(Cause::NoAnswer);
         }
         self.ring(&[extension], extension.seconds, office)
@@ -227,13 +230,18 @@ impl Call {
         let members = group.members.iter().filter(|id| seen.insert(**id));
         let members = members.filter_map(|id| extension(site, *id));
         // None of the caller's own phones rings, because nobody there can take the call.
-        let is_own = |member: &Extension| member.devices.iter().any(|it| self.is_caller(&it.id));
-        let others = members.filter(|member| !member.away && !is_own(member));
+        let others = members.filter(|member| !member.away && !self.is_own(member));
         let others: Vec<_> = others.collect();
         if others.is_empty() {
             return Err(Cause::NoAnswer);
         }
         self.ring(&others, group.seconds, office)
+    }
+
+    /// Whether this is the extension of whoever calls.
+    fn is_own(&self, extension: &Extension) -> bool {
+        let mut devices = extension.devices.iter();
+        devices.any(|device| self.is_caller(&device.id))
     }
 
     fn is_caller(&self, device: &DeviceId) -> bool {

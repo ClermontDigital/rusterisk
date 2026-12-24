@@ -16,7 +16,8 @@ use crate::{
 
 /// How long a reply takes at most when nothing is lost (T1).
 const ROUND_TRIP: Duration = Duration::from_millis(500);
-/// The longest wait before a message is sent again (T2). A call to a phone has no such limit.
+/// The longest wait before a message is sent again (T2). Until its first reply, a call to a phone
+/// has no such limit.
 const LONGEST_GAP: Duration = Duration::from_secs(4);
 /// 64 times T1. Nobody waits longer than this.
 pub const GIVE_UP: Duration = Duration::from_secs(32);
@@ -69,6 +70,11 @@ impl Repeat {
         self.gap = self.gap.saturating_mul(2).min(self.longest_gap).min(left);
         self.next = now.saturating_add(self.gap);
         Step::Again
+    }
+
+    /// Whether the next step gives up.
+    fn is_through(&self) -> bool {
+        self.waited.saturating_add(self.gap) >= self.give_up
     }
 }
 
@@ -262,6 +268,12 @@ pub struct InviteSent {
 enum Sent {
     /// Nothing has come back yet.
     Calling(Repeat),
+    /// A phone that we call has said only 100. If its 180 gets lost, that comes again only when the
+    /// request does (17.2.1).
+    ///
+    /// By 17.1.1.2 we should not repeat the request any more. We do it on purpose, because the
+    /// phone cannot tell that from the case that its 100 was lost.
+    Trying(Repeat),
     /// Something has come back, and the answer is still missing.
     Ringing,
     Done,
@@ -311,8 +323,27 @@ impl InviteSent {
         self.state == Sent::Done
     }
 
+    /// A phone that we call has said that it has the request, and nothing more. It gets it again 1,
+    /// 3, 7 and 11 seconds after that. Later than that, the exchange does not wait for it to ring.
+    ///
+    /// An offer during a call does not go out again. It has a time of its own.
+    pub fn trying(&mut self, now: Duration) {
+        if self.until.is_some() {
+            self.rings();
+        } else if self.is_calling() {
+            let gap = ROUND_TRIP.saturating_mul(2);
+            self.state = Sent::Trying(Repeat {
+                next: now.saturating_add(gap),
+                gap,
+                give_up: limits::RINGS_WITHIN,
+                ..Repeat::new(now, LONGEST_GAP)
+            });
+        }
+    }
+
+    /// From now on the request does not go out again.
     pub fn rings(&mut self) {
-        if self.is_calling() {
+        if !self.is_done() {
             self.state = Sent::Ringing;
             self.request = Box::default();
         }
@@ -325,7 +356,7 @@ impl InviteSent {
 
     pub fn step(&mut self, now: Duration, path: Path, out: &mut Out) -> Step {
         let step = match &mut self.state {
-            Sent::Calling(repeat) => repeat.step(now),
+            Sent::Calling(repeat) | Sent::Trying(repeat) => repeat.step(now),
             Sent::Ringing if self.until.is_some_and(|until| until <= now) => Step::GiveUp,
             Sent::Ringing | Sent::Done => Step::Wait,
         };
@@ -334,12 +365,16 @@ impl InviteSent {
             Step::Again => out.packets.push((path, self.request.to_vec())),
             Step::GiveUp => self.finish(),
         }
+        // That was the last one. The phone may still ring for as long as the exchange lets it.
+        if matches!(&self.state, Sent::Trying(repeat) if repeat.is_through()) {
+            self.rings();
+        }
         step
     }
 
     pub fn next_due(&self) -> Option<Duration> {
         match &self.state {
-            Sent::Calling(repeat) => Some(repeat.next),
+            Sent::Calling(repeat) | Sent::Trying(repeat) => Some(repeat.next),
             Sent::Ringing => self.until,
             Sent::Done => None,
         }
@@ -473,6 +508,21 @@ mod tests {
         assert_eq!(repeat.step(hour), Step::Again);
         assert_eq!(repeat.step(hour), Step::Wait);
         assert_eq!(repeat.next, hour + Duration::from_secs(1));
+    }
+
+    #[test]
+    fn an_offer_does_not_go_out_again_after_a_100_and_ends_in_time() {
+        let (now, mut out) = (Duration::ZERO, Out::default());
+        let remote = "192.168.1.12:5060".parse().unwrap();
+        let path = Path::Udp { socket: 0, remote };
+        let invite = InviteSent::new(now, "b".into(), 1, path, b"INVITE".to_vec(), &mut out);
+        let mut offer = invite.after(now, GIVE_UP);
+        offer.trying(now);
+        // Now it can be taken back.
+        assert!(!offer.is_calling());
+        assert_eq!(offer.next_due(), Some(AT_LEAST));
+        assert_eq!(offer.step(AT_LEAST, path, &mut out), Step::GiveUp);
+        assert_eq!(out.packets.len(), 1);
     }
 
     #[test]
