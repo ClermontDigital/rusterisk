@@ -492,7 +492,7 @@ jobs:
         run: |
           .github/random-tests.sh > /dev/null
           names=$PWD/.github/random-tests.sh
-          mkdir -p "$RUNNER_TEMP/some/src/tests" "$RUNNER_TEMP/some/tests/all"
+          mkdir -p "$RUNNER_TEMP/some/src/tests" "$RUNNER_TEMP/some/src/bin" "$RUNNER_TEMP/some/tests/all"
           cd "$RUNNER_TEMP/some"
           cat > src/tests/good.rs <<END
           proptest! {
@@ -504,37 +504,48 @@ jobs:
               #[ignore]
               fn two(
               ) {}
-              #[test] fn three(a in 0..3) {}
+              #[test] fn three(a in 0..3) { } // not like fn four(a)
           }
           #[test]
           fn four() {}
           END
           [ "$("$names" src/tests/good.rs | tr '\n' ' ')" = "::one ::two ::three " ]
+          # refuses <why> <file> [what is in it]
           refuses() {
-            if "$names" "$@"; then
-              echo "::error::It takes $1"
+            [ $# = 2 ] || echo "$3" > "$2"
+            if "$names" "$2" 2> why || ! grep "$1" why; then
+              echo "::error::It takes this, or refuses it for another reason:"
+              cat "$2" why
               exit 1
             fi
           }
-          block() { printf 'proptest! {\n%s\n}\n' "$1"; }
-          for other in "proptest!(|(a in 0..3)| {});" "TestRunner::default()" "proptest! {}" \
-            "$(block "")" "$(block "#[test] fn one() {} #[test] fn two() {}")" \
-            "$(block $'#[test] fn one() {}\n#[test] fn Two() {}')"; do
-            echo "$other" > src/tests/other.rs
-            refuses src/tests/other.rs
+          block() { printf 'proptest! {\n    %s\n}\n' "$@"; }
+          other=src/tests/other.rs
+          for form in "proptest!(|(a in 0..3)| {});" "TestRunner::default()" "proptest! {}" \
+            "#[property_test] fn one(a: u8) {}"; do
+            refuses "knows only" $other "$form"
           done
+          refuses "no test in this block" $other "$(block "")"
+          refuses "a name that nobody can read" $other "$(block $'#[test] fn one() {}\n    #[test] fn Two() {}')"
+          refuses "a second test" $other "$(block "#[test] fn one() {} #[test] fn two() {}")"
+          refuses "a second test" $other "$(block $'#[test]\n    #[test] fn one() {}')"
+          # Its first test ends like the block.
+          refuses "further in" $other $'proptest! {\n#[test]\nfn one() {\n}\n#[test]\nfn two() {\n}\n}'
           # Whatever stands here is in no module.
-          for root in src/lib.rs src/main.rs tests/whole.rs tests/all/main.rs; do
-            block "#[test] fn one() {}" > "$root"
-            refuses "$root"
+          for root in src/lib.rs src/main.rs src/bin/one.rs tests/whole.rs tests/all/main.rs; do
+            refuses "put this into a module" $root "$(block "#[test] fn one() {}")"
           done
           # An empty list would let all of them run where everyone can read along.
           git init --quiet
           if "$names"; then exit 1; fi
-          echo "fn main() {}" > src/tests/other.rs
-          rm -r src/*.rs src/tests/good.rs tests
+          echo "fn main() {}" > $other
+          rm -r src/*.rs src/bin src/tests/good.rs tests
           git add .
           if "$names"; then exit 1; fi
+          for form in "proptest! {}" "TestRunner::default()" "#[property_test]"; do
+            echo "$form" > $other
+            "$names" 2>&1 | grep "knows only"
+          done
 
   # The scripts that replace a container on a machine that is in use. See deploy/README.md.
   host:
