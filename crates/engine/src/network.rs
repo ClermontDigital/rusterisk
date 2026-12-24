@@ -176,6 +176,7 @@ impl<S: Signalling> NetworkThread<S> {
                 () = &mut stop, if end.is_none() => {
                     // If there is no room for it, the exchange hangs and cannot end calls anyway.
                     let _ = self.to_exchange.send(Input::Stop);
+                    info!("stopping");
                     end = Some(self.clock.now().since_start.saturating_add(self.goodbye));
                 }
                 () = self.rung.notified() => {}

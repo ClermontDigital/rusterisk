@@ -35,7 +35,7 @@ use types::{
 
 use crate::{
     complaints::Complaints,
-    memory::{self, Memory},
+    memory::{self, Level, Memory},
     queue::{Message, Sender},
     watchdog::{self, Pulse},
     world::Clock,
@@ -123,15 +123,25 @@ impl LinkThread {
             tokio::select! {
                 _ = end => {}
                 never = door.serve() => match never {},
-                never = beat(pulse) => match never {},
+                never = beat(pulse, &door.desk.memory) => match never {},
             }
         });
     }
 }
 
-async fn beat(pulse: &Pulse) -> Infallible {
+/// Also says how much memory there is. The main thread, which looks at that, must not wait for
+/// whoever reads the log.
+async fn beat(pulse: &Pulse, memory: &Memory) -> Infallible {
+    let mut told = Level::default();
     loop {
         pulse.beat();
+        if let Some(level) = memory.news(&mut told) {
+            let used_mb = used_mb();
+            match level.warning() {
+                Some(warning) => warn!(used_mb, "{warning}"),
+                None => info!(used_mb, "the engine uses less memory again"),
+            }
+        }
         time::sleep(watchdog::wait(None)).await;
     }
 }
@@ -381,6 +391,8 @@ impl Desk {
         let site = Arc::new(site);
         let (use_it, mut in_use) = mpsc::channel(USERS_OF_A_SITE);
         self.ask(Task::Site(Arc::clone(&site), use_it));
+        // Without a deadline, here and in `status`. A thread that hangs ends the engine, and a "no"
+        // would be wrong if the others used the site a moment later.
         for _ in 0..USERS_OF_A_SITE {
             if in_use.recv().await.is_none() {
                 let why = "The engine has too much to do to take it now. Send it again.";
@@ -403,14 +415,13 @@ impl Desk {
         let has_route = site.as_ref().is_some_and(|site| !site.emergency.is_empty());
         let no_site = site.is_none().then_some(NO_SITE);
         let warnings = no_site.into_iter().chain(self.memory.level().warning());
-        let memory = memory::used().unwrap_or_default() / (1024 * 1024);
         Some(Event::Status(Box::new(EngineStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             revision: site.map_or(0, |site| site.revision),
             saved: false,
             legs: seen.legs.try_into().unwrap_or(u16::MAX),
             emergency_legs: seen.emergency_legs.try_into().unwrap_or(u16::MAX),
-            memory_mb: memory.try_into().unwrap_or(u32::MAX),
+            memory_mb: used_mb(),
             registered: seen.registered,
             emergency: if has_route {
                 // No trunk can be called yet.
@@ -422,6 +433,12 @@ impl Desk {
             warnings: warnings.map(Into::into).collect(),
         })))
     }
+}
+
+/// 0 if the system does not say it.
+fn used_mb() -> u32 {
+    let used = memory::used().unwrap_or_default() / (1024 * 1024);
+    used.try_into().unwrap_or(u32::MAX)
 }
 
 /// For the log and for the server.
