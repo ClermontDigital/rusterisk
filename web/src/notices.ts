@@ -357,7 +357,8 @@ export function whoIsCalling(status: Status | null): string {
       ? "1 phone is in a call to emergency services now"
       : `${urgent} phones are in calls to emergency services now`;
   if (others === 0) return `${forHelp}.`;
-  return `${forHelp}, and ${others === 1 ? "1 other is in a call" : `${others} others are in calls`}.`;
+  const andOthers = others === 1 ? "1 other is in a call" : `${others} others are in calls`;
+  return `${forHelp}, and ${andOthers}.`;
 }
 
 const KEEPS_TRYING = "The server keeps trying.";
