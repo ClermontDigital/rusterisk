@@ -281,38 +281,43 @@ def finds_nobody(phone):
 
 def closed_disk(office, ledger):
     """The disk of the engine takes nothing any more."""
+    check(office.add("139"), "the engine does not use 139")
+    office.agree(SAVED_WITHIN)
     with Callers(office, CALLERS) as callers, office.sip("105", register=True) as other:
         host("disk", "closed")
-        check(office.add("138"), "the engine does not use 138")
-        check(office.remove("109"), "the engine still uses 109")
-        office.until(is_pending("not_saved"), 1, "the server to say that it is not saved")
-        office.until_warned("cannot write to its disk")
-        callers.call(20)
-        ledger.add(callers)
-        ledger.balance()
-        # It comes back with the site from before, and gets the new one again, but not for ever.
-        for kills in range(1, 5):
-            kill("engine")
-            start("engine")
-            answers_again()
-            says = office.until(lambda says: says["set_aside"] or (
-                is_pending("not_saved")(says) and says["engine"] == "connected"), AGAIN,
-                "the server to say which site is in use")
-            if says["set_aside"]:
-                break
-        check(says["set_aside"] and says["set_aside"]["again_at"],
-              f"after {kills} failures, the engine gets the site again: {says}")
-        with let_in_again(office, "109") as removed:
-            check(office.api("POST", "/engine/try-again")["applied"], "the engine did not take it")
-            refuses(removed, "109")
-        # The journal of this run has a name of its own, because it cannot reserve any numbers.
-        callers.call(20)
-        finds_nobody(other)
-        ledger.add(callers)
-        ledger.balance()
-        stop("server")
-        callers.call(20)
-        host("disk", "open")
+        try:
+            check(office.add("138"), "the engine does not use 138")
+            check(office.remove("139"), "the engine still uses 139")
+            office.until(is_pending("not_saved"), 1, "the server to say that it is not saved")
+            office.until_warned("cannot write to its disk")
+            callers.call(20)
+            ledger.add(callers)
+            ledger.balance()
+            # It comes back with the site from before, and gets the new one again, but not for ever.
+            for kills in range(1, 5):
+                kill("engine")
+                start("engine")
+                answers_again()
+                says = office.until(lambda says: says["set_aside"] or (
+                    is_pending("not_saved")(says) and says["engine"] == "connected"), AGAIN,
+                    "the server to say which site is in use")
+                if says["set_aside"]:
+                    break
+            check(says["set_aside"] and says["set_aside"]["again_at"],
+                  f"after {kills} failures, the engine gets the site again: {says}")
+            with let_in_again(office, "139") as removed:
+                check(office.api("POST", "/engine/try-again")["applied"],
+                      "the engine did not take it")
+                refuses(removed, "139")
+            # The journal of this run has a name of its own, because it cannot reserve any numbers.
+            callers.call(20)
+            finds_nobody(other)
+            ledger.add(callers)
+            ledger.balance()
+            stop("server")
+            callers.call(20)
+        finally:
+            host("disk", "open")
         time.sleep(11)
         callers.call(20)
         start("server")
@@ -324,8 +329,8 @@ def closed_disk(office, ledger):
         kill("engine")
         start("engine")
         answers_again()
-        with office.sip("109") as removed, office.sip("138") as added:
-            refuses(removed, "109")
+        with office.sip("139") as removed, office.sip("138") as added:
+            refuses(removed, "139")
             check(added.register().answered, "the disk does not have the last site")
         start("server")
         office.agree(AGAIN)
