@@ -807,9 +807,11 @@ if [ "$part" = back-server ]; then
       continue
     fi
     said_same
+    # Before the guide is followed: after the last lines its restart starts a server whose pages
+    # are open by right.
+    want "a stop after line $n: no server has started with open pages" "$(grep -c open "$seen/starts")" 0
     by_file
     want "a stop after line $n, then by the guide" "$(state)" "$OLD"
-    want 'and no server has started with open pages' "$(grep -c open "$seen/starts")" 0
   done
   said_same
 
@@ -1254,6 +1256,8 @@ if [ "$part" = docker ]; then
   set -- "$(anew second "$before")"
   probe restart -t 30 first > /dev/null 2>&1
   echo "Docker: \"compose restart --no-deps\" for a service that another one needs: the other one is $1. Without --no-deps: $(anew second "$before")."
+  want 'a restart leaves alone the services that need the one that is restarted' \
+    "$1, $(anew second "$before")" 'not touched, not touched'
   probe rm -sf first second > /dev/null 2>&1
 
   section 'After compose stop, and after a restart of the daemon'
@@ -1319,6 +1323,9 @@ fi
 
 if [ "$part" = update-server ] || [ "$part" = back-server ]; then
   want 'no other service was touched' "$(started engine)" "$other"
+fi
+if [ "$part" = docker ] && [ $bad != 0 ]; then
+  echo 'If only what Docker did has changed, look first at the versions in the last line.'
 fi
 echo "$ok checks right, $([ $bad = 0 ] && echo none || echo some) wrong, with Docker $(docker version \
   --format '{{.Server.Version}}'), Compose $(docker compose version --short) and bash $BASH_VERSION, after $SECONDS s"
