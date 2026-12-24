@@ -232,6 +232,8 @@ fn open_all(bench: &mut Bench, lane: Lane, legs: Range<u64>) -> u64 {
 fn sixty_legs_of_emergency_calls_have_a_port_of_their_own() {
     let (ordinary, emergency) = (Lane::Ordinary, Lane::Emergency);
     for (ports, before, expected) in [
+        // More than there can be, so that each limit has to hold by itself.
+        (600, 0, 200),
         (260, 0, 200),
         (70, 0, 10),
         (70, 5, 10),
