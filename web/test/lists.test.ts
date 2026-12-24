@@ -14,6 +14,7 @@ import {
   NO_ANSWER,
   open,
   type Page,
+  pass,
   RECEPTION,
   Refused,
   type Server,
@@ -631,72 +632,89 @@ test("signing in does not seem to do nothing when the server goes away", async (
   await page.sees("Reception");
 });
 
-/** The server cannot do it now, and has nothing against what was typed. */
-const PUT_OFF = [
-  new Refused(429, "too_many_requests"),
-  new Refused(429, "too_many_attempts"),
-  new Refused(503, "database_held"),
-];
 const CODE = "Code from your authenticator";
+const RECOVERY = "Recovery code";
+const CODES = { [CODE]: "123456", [RECOVERY]: "first-code" };
+/** What the server refuses for a while, and the codes that can be sent again after it. */
+const PUT_OFF: [Refused, string[]][] = [
+  [new Refused(429, "too_many_requests", 1), [CODE, RECOVERY]],
+  [new Refused(429, "too_many_attempts", 40), [RECOVERY]],
+  [new Refused(503, "database_held", 60), [RECOVERY]],
+  // It may have been done, and the code is used up then.
+  [new Refused(503, "too_slow"), []],
+];
 
-test("a sign-in that the server puts off leaves everything that was typed", async (t) => {
+test("when a sign-in is put off, a code stays only while it is still good", async (t) => {
   hurry(t);
-  for (const refusal of PUT_OFF) {
-    let isIn = false;
-    let isPutOff = true;
-    const page = open(
-      "/",
-      server({
-        "GET session": () => (isIn ? ANNA : { state: "signed_out" }),
-        "POST session": ({ totp }) => {
-          if (isPutOff) return refusal;
-          isIn = totp === "123456";
-          return undefined;
-        },
-      }),
-    );
-    await page.sees("I cannot sign in");
-    page.type("Name", "anna");
-    page.type("Password", "correct horse battery");
-    page.type(CODE, "123456");
-    await page.click("Sign in");
-    await until(`${refusal.code} is explained`, () => document.querySelector("form .error"));
-    isPutOff = false;
-    await page.click("Sign in");
-    await page.sees("Reception");
+  for (const [refusal, good] of PUT_OFF) {
+    for (const [field, code] of Object.entries(CODES)) {
+      const when = `${field} after ${refusal.code}`;
+      let isIn = false;
+      let isPutOff = true;
+      const page = open(
+        "/",
+        server({
+          "GET session": () => (isIn ? ANNA : { state: "signed_out" }),
+          "POST session": ({ totp, recovery_code }) => {
+            if (isPutOff) return refusal;
+            isIn = (totp ?? recovery_code) === code;
+            return undefined;
+          },
+        }),
+      );
+      await page.sees("I cannot sign in");
+      page.type("Name", "anna");
+      page.type("Password", "correct horse battery");
+      if (field === RECOVERY) await page.click("Use a recovery code instead");
+      page.type(field, code);
+      await page.click("Sign in");
+      await until(`${when} is explained`, () => document.querySelector("form .error"));
+      assert.equal(page.field(field).value, good.includes(field) ? code : "", when);
+      assert.equal(page.field("Name").value, "anna", when);
+      assert.equal(page.field("Password").value, "correct horse battery", when);
+      isPutOff = false;
+      pass(60_000);
+      if (!good.includes(field)) page.type(field, code);
+      await page.click("Sign in");
+      await page.sees("Reception");
+    }
   }
 });
 
-test("what the server puts off signs nobody out, and leaves a dialog as it is", async (t) => {
+test("what is put off signs nobody out, and a dialog keeps a code while it is good", async (t) => {
   hurry(t);
   const invitation = { setup_code: "the-setup-code", expires_at: "2026-02-01T09:30:00Z" };
-  for (const refusal of PUT_OFF) {
-    let isPutOff = true;
-    let asked = 0;
-    const codes = new Set<unknown>();
-    const page = open(
-      "/account",
-      server({
-        "GET session": () => {
-          asked += 1;
-          return asked > 1 && isPutOff ? refusal : ANNA;
-        },
-        "POST accounts": ({ confirm }) => {
-          codes.add((confirm as { totp?: string }).totp);
-          return isPutOff ? refusal : invitation;
-        },
-      }),
-    );
-    await page.click("Invite another person");
-    await page.confirm();
-    await page.click("Make a setup code");
-    await until(`${refusal.code} is explained`, () => page.dialog()?.querySelector(".error"));
-    page.comeBack();
-    await until("the page has asked who is signed in", () => asked > 1);
-    isPutOff = false;
-    await page.click("Make a setup code");
-    await page.sees("the-setup-code");
-    assert.deepEqual([...codes], ["123456"]);
+  for (const [refusal, good] of PUT_OFF) {
+    for (const [field, code] of Object.entries(CODES)) {
+      const when = `${field} after ${refusal.code}`;
+      let isPutOff = true;
+      let asked = 0;
+      const page = open(
+        "/account",
+        server({
+          "GET session": () => {
+            asked += 1;
+            return asked > 1 && isPutOff ? refusal : ANNA;
+          },
+          "POST accounts": () => (isPutOff ? refusal : invitation),
+        }),
+      );
+      await page.click("Invite another person");
+      await page.confirm();
+      if (field === RECOVERY) await page.click("Use a recovery code instead");
+      page.type(field, code);
+      await page.click("Make a setup code");
+      await until(`${when} is explained`, () => page.dialog()?.querySelector(".error"));
+      assert.equal(page.field(field).value, good.includes(field) ? code : "", when);
+      assert.equal(page.field("Your password").value, "correct horse battery", when);
+      page.comeBack();
+      await until("the page has asked who is signed in", () => asked > 1);
+      isPutOff = false;
+      pass(60_000);
+      if (!good.includes(field)) page.type(field, code);
+      await page.click("Make a setup code");
+      await page.sees("the-setup-code");
+    }
   }
 });
 

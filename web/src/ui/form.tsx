@@ -11,7 +11,7 @@ import {
   useState,
 } from "react";
 
-import { ApiError, type Confirmation, type SecondFactor } from "../api.ts";
+import { ApiError, type Confirmation, NOT_BEGUN, type SecondFactor } from "../api.ts";
 import { explain, isStillThere } from "../errors.ts";
 import type { Action, Loaded } from "./hooks.ts";
 import { WarningIcon } from "./icons.tsx";
@@ -233,6 +233,17 @@ export const NO_CODE: SecondFactorState = { recovery: false, text: "" };
 
 export function secondFactor({ recovery, text }: SecondFactorState): SecondFactor {
   return recovery ? { recovery_code: text.trim() } : { totp: text.replace(/\s/g, "") };
+}
+
+/**
+ * Whether the same code can be sent again after this error. The six digits are good for about a
+ * minute, so only when the next try is a moment away. A recovery code does not grow old, but after
+ * any other error it may be used up.
+ */
+export function isStillGood({ recovery }: SecondFactorState, error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  const later = ["too_many_attempts", "database_held"];
+  return error.code === NOT_BEGUN || (recovery && later.includes(error.code));
 }
 
 interface SecondFactorProps {

@@ -1,10 +1,10 @@
 import { useState } from "react";
 
 import { api } from "../api.ts";
-import { isPutOff } from "../errors.ts";
 import {
   Field,
   FormError,
+  isStillGood,
   NO_CODE,
   PasswordField,
   SecondFactorField,
@@ -53,12 +53,12 @@ export function SignInPage({ farewell, onDone }: Props) {
   const [password, setPassword] = useState("");
   const [code, setCode] = useState(NO_CODE);
   const action = useAction(async () => {
-    // The code is used up, unless the server has only put it off.
+    // Each code works once.
     setCode({ ...code, text: "" });
     try {
       await api.signIn(name.trim().toLowerCase(), { password, ...secondFactor(code) });
     } catch (error) {
-      if (isPutOff(error)) setCode(code);
+      if (isStillGood(code, error)) setCode(code);
       throw error;
     }
     await onDone();
