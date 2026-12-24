@@ -1496,6 +1496,45 @@ fn a_list_that_was_not_saved_is_saved_later() {
     assert_eq!(found(&files), whole(3));
 }
 
+#[test]
+fn a_site_is_saved_when_the_next_start_takes_all_of_it() {
+    let (files, mut kept) = two_with_another_phone();
+    let before = files.steps();
+    kept.uses(at(300), new_site(3));
+    let steps = files.steps() - before;
+    let mut had_only_a_part = 0;
+    for step in 0..=steps {
+        let (files, mut kept) = two_with_another_phone();
+        files.fail(step..usize::MAX);
+        kept.uses(at(300), new_site(3));
+        let is_saved = kept.saved().is_some();
+        assert_eq!(is_saved, step == steps);
+        files.fail(0..0);
+        let next = found(&copy(&files));
+        assert!(!is_saved || next == whole(3));
+        had_only_a_part += usize::from(next == cut(3));
+        kept.due(at(310));
+        assert!(kept.saved().is_some());
+        assert_eq!(found(&files), whole(3));
+    }
+    // The site and the list were there, and the note was not.
+    assert!(had_only_a_part > 0);
+
+    // The disk has heard of another one, and nobody has taken that.
+    kept.announce(new_site(4));
+    kept.take_back(at(301));
+    assert!(kept.saved().is_none());
+    assert_eq!(found(&files), cut(3));
+    kept.uses(at(302), new_site(5));
+    assert!(kept.saved().is_some());
+
+    // The note says the same as before, whatever else is new in it.
+    files.fail(0..usize::MAX);
+    kept.due(at(362));
+    assert!(kept.is_behind() && kept.saved().is_some());
+    assert_eq!(found(&files), whole(5));
+}
+
 /// Two minutes are enough for a whole site to be a good one.
 #[test]
 fn what_is_left_of_a_site_changes_nothing_on_the_disk() {
