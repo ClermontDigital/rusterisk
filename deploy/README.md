@@ -41,14 +41,17 @@ authors expect of `docker`.
 `/var/lib/rusterisk`, takes port 80, removes containers and restarts Docker. So it refuses
 everywhere but on a runner of GitHub, where it runs with every change.
 
-There the three scripts run as they are, as root, with the real `docker`. Only the images are
-stand-ins, which the run builds from `deploy/real/`: a small program that keeps a text file where
-the server has its database, and that answers `calls` and `check-database` as the run tells it.
-They come from a registry of the run's own, because the scripts take only a name with its digest.
+There the three scripts run as they are, as root, with the real `docker`. The images are stand-ins,
+and so is the compose file: three services without a network, each with the health check of the
+server's image, and none of them waits for another. The run builds the images from `deploy/real/`:
+a small program that keeps a text file where the server has its database, and that answers `calls`
+and `check-database` as the run tells it. They come from a registry of the run's own, because the
+scripts take only a name with its digest.
 
 Each script is ended after every line as by a power cut, each of its `docker` commands fails once,
 and Ctrl-C comes while it waits for Docker. Then the run goes the way that the script or the guide
 names. The part `docker` looks at what Docker itself does at the places where the scripts count on
 it, and prints one line for each.
 
-This does not show that the real server and the real engine do what the stand-ins do.
+This does not show that the real server and the real engine do what the stand-ins do, or that the
+compose file of an installation does what this one does.
