@@ -1,3 +1,6 @@
+# NOT USABLE YET. This was written for an earlier version that used Asterisk, and
+# is being replaced. Rusterisk has its own engine now, see compose.yaml.
+#
 # Production setup. See "Containers" and "Running on a real network" in
 # docs/ARCHITECTURE.md for how the parts fit together.
 #
