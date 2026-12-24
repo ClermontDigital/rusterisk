@@ -1131,7 +1131,10 @@ fn a_disk_that_does_not_answer_ends_nothing_and_the_front_says_so() {
     let site = Site::new("phones");
     let behind = Behind::new(&site);
     let mut front = Running::start(&site);
-    assert!(front.said().contains(" reads its certificates, and"));
+    let said = front.said();
+    assert!(said.contains(" reads its certificates, and"), "{said}");
+    // The tests put its folders and its port elsewhere, and it says that this is so.
+    assert!(said.contains(" runs with a setting that is only for tests"));
     site.problem_is("the end of the certificate", |problem| {
         problem.ends.is_some()
     });
