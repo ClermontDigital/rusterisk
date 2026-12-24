@@ -93,6 +93,9 @@ impl SignIn {
             checks: None,
             data_dir: config.data_dir.clone(),
         };
+        if let Err(problem) = db.forget_pairing_codes().await {
+            error!(%problem, "pairing codes from before this start still work");
+        }
         if let Err(problem) = sign_in.prepare(config, db).await {
             error!(
                 "nobody can sign in to the web GUI until this is repaired and the server started \
