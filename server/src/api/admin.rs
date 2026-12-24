@@ -17,6 +17,7 @@ use crate::{
         DeviceId, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
         SecretHash, kind_name,
     },
+    warnings::free_percent,
 };
 
 #[derive(Serialize)]
@@ -42,6 +43,7 @@ pub struct StatusView {
     push: PushView,
     mail: &'static str,
     voicemail: VoicemailView,
+    disk: DiskView,
     ignored_settings: Vec<&'static str>,
     /// What the engine was not told, because it is not right.
     problems: Vec<ProblemView>,
@@ -57,6 +59,8 @@ struct TroubleView {
 #[derive(Serialize)]
 struct EngineView {
     version: String,
+    /// Whether apps can connect to it.
+    takes_apps: bool,
     /// Legs of ordinary calls, and legs of calls to emergency services. Each leg is in only one of
     /// the two numbers, so there are as many as both together.
     legs: u16,
@@ -121,6 +125,13 @@ struct VoicemailView {
     limit: u64,
 }
 
+/// The one with the data of the server.
+#[derive(Serialize)]
+struct DiskView {
+    /// Null if nobody can say.
+    free_percent: Option<u8>,
+}
+
 #[derive(Serialize)]
 struct PendingView {
     since: String,
@@ -133,6 +144,7 @@ impl From<&EngineStatus> for EngineView {
         let dropped = status.dropped.iter();
         Self {
             version: status.version.to_string(),
+            takes_apps: status.takes_apps,
             legs: status.legs,
             emergency_legs: status.emergency_legs,
             memory_kb: status.memory_kb,
@@ -240,6 +252,9 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
             state: voicemail.state.as_str(),
             bytes: voicemail.bytes,
             limit: state.voicemail.rules().space,
+        },
+        disk: DiskView {
+            free_percent: free_percent(&state.data_dir).await,
         },
         ignored_settings: state.ignored_settings.clone(),
         problems: problems.collect(),
