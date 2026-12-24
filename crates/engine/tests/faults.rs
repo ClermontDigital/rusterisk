@@ -42,5 +42,8 @@ fn a_thread_that_stalls_ends_the_program_soon() {
     phone(&site, "101").call("*993");
     let (is_well, said) = running.end();
     assert!(!is_well, "{said}");
-    assert!(said.contains("the exchange thread did not move on"), "{said}");
+    assert!(
+        said.contains("the exchange thread did not move on"),
+        "{said}"
+    );
 }
