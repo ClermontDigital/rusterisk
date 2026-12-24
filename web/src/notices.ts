@@ -1,7 +1,16 @@
 // What every page has to say about the state of the phone system.
 
-import type { Extension, Platform, ServiceState, Status } from "./api.ts";
-import { isUnderstood, NOT_REACHED, NOT_SAVED, REFUSED, usesAllChanges } from "./engine.ts";
+import type { Extension, Platform, Problem, ServiceState, Status } from "./api.ts";
+import {
+  isAboutAside,
+  isUnderstood,
+  NOT_REACHED,
+  NOT_SAVED,
+  REFUSED,
+  smallProblem,
+  triesAgain,
+  usesAllChanges,
+} from "./engine.ts";
 import type { Removal } from "./removals.ts";
 import { shortTime } from "./time.ts";
 
@@ -97,7 +106,7 @@ export function notices(
   const serious: Notice[] = [];
   if (known !== null) {
     serious.push(...otherOffice(known), ...stillSignedIn(known));
-    serious.push(...unreachable(known), ...setAside(known, zone));
+    serious.push(...unreachable(known), ...setAside(known, zone), ...warnings(known));
   }
   serious.push(...waiting(known, removals, zone));
   if (!answers) {
@@ -207,7 +216,7 @@ function setAside({ set_aside: aside }: Status, zone?: string): Notice[] {
   if (aside === null) return [];
   const since = shortTime(aside.since, zone);
   const isDown = aside.in_use === "emergency_only";
-  const why =
+  const cause =
     aside.again_at === null
       ? "The call engine has failed with the last change at every start."
       : "The call engine has taken the last change more than once, and came back without it each " +
@@ -227,15 +236,35 @@ function setAside({ set_aside: aside }: Status, zone?: string): Notice[] {
     {
       id: "set-aside",
       title: isDown ? "No phone works" : "The last change does not work",
-      text: [
-        meaning,
-        why,
-        next,
-        ...(isDown ? [] : ["If it fails again when you try, calls that are going on end."]),
-      ].join(" "),
+      text: `${meaning} ${cause} ${next}`,
       canTryAgain: true,
     },
   ];
+}
+
+/** The engine knows best what it means, so these are its own words. */
+function warnings({ engine_status: said }: Status): Notice[] {
+  if (said === null || said.warnings.length === 0) return [];
+  return [
+    {
+      id: "warnings",
+      title: "The call engine warns",
+      text: "Ask whoever runs the server to look at the log of the call engine.",
+      items: said.warnings,
+    },
+  ];
+}
+
+/** Why changes wait and what comes next, as far as no other notice says it. */
+function why(status: Status): string {
+  const reason = status.pending?.reason ?? "";
+  if (isAboutAside(reason)) return "The notice about the last change says why, and what is next.";
+  const isSaid = status.engine === "unreachable" && [REFUSED, NOT_REACHED].includes(reason);
+  const next = triesAgain(status)
+    ? "The server keeps trying."
+    : "The server does not try this again before something is changed. Ask whoever runs it to " +
+      "look at its log, and to check that the server and the call engine are of the same release.";
+  return isSaid || reason === NOT_SAVED ? next : `${reason} ${next}`.trim();
 }
 
 function waiting(status: Status | null, removals: Removal[], zone?: string): Notice[] {
@@ -249,14 +278,15 @@ function waiting(status: Status | null, removals: Removal[], zone?: string): Not
         id: "removals",
         title: "A removed phone may still work",
         text:
-          `The call engine could not be told yet about removing ${what}. Until it knows, anyone ` +
-          `who has a removed phone may still be able to use it.${others} The server keeps ` +
-          "trying, and this notice goes away when it is done.",
+          `The call engine has not taken the removal of ${what} yet. Until it has, anyone who ` +
+          `has a removed phone may still be able to use it.${others} ` +
+          `${status === null ? "" : `${why(status)} `}This notice goes away when it is done.`,
       },
     ];
   }
+  if (!status?.pending_changes) return [];
   // The notice about a change that was set aside has said all of this.
-  if (!status?.pending_changes || status.set_aside !== null) return [];
+  if (status.set_aside !== null && isAboutAside(reason)) return [];
   if (reason === NOT_SAVED) {
     return [
       {
@@ -269,16 +299,13 @@ function waiting(status: Status | null, removals: Removal[], zone?: string): Not
       },
     ];
   }
-  // The notice about the engine has said these already.
-  const isSaid = status.engine === "unreachable" && [REFUSED, NOT_REACHED].includes(reason);
-  const why = reason === "" || isSaid ? "" : ` ${reason}`;
   return [
     {
       id: "pending",
       title: since === null ? "Changes are waiting" : `Changes are waiting since ${since}`,
       text:
-        `They are saved, but do not work yet.${why} The server keeps trying. ` +
-        "Until then, a phone that was removed may still be able to sign in.",
+        "They are saved, but do not work yet, so a phone that was removed may still be able to " +
+        `sign in. ${why(status)}`,
     },
   ];
 }
@@ -289,24 +316,53 @@ const MOST_ITEMS = 10;
 function problems({ problems: all }: Status): Notice[] {
   const [first] = all;
   if (first === undefined) return [];
-  const items = all.slice(0, MOST_ITEMS).map(({ row, rule }) => `${rowName(row)}: ${rule}`);
+  const items = all.slice(0, MOST_ITEMS).map(whatIsWrong);
   if (all.length > MOST_ITEMS) {
     items.push(`${all.length - MOST_ITEMS} more, which are in the server's log`);
   }
+  const name = all.length === 1 ? rowName(first.row) : null;
+  const leftOut = all.filter((one) => smallProblem(one) === null);
+  if (leftOut.length === 0) {
+    return [
+      {
+        id: "problems",
+        title:
+          name === null
+            ? "Some extensions or phones do not work as they should"
+            : `${name} does not work as it should`,
+        text:
+          "What is named here can still make calls. Ask whoever runs the server to look at the " +
+          "server's log.",
+        items,
+      },
+    ];
+  }
+  const canAddPhone = leftOut.every(({ row }) => row.startsWith("device "));
   return [
     {
       id: "problems",
-      title:
-        all.length === 1
-          ? `${rowName(first.row)} does not work as it should`
-          : "Some extensions or phones do not work as they should",
+      title: name === null ? "Some extensions or phones do not work" : `${name} does not work`,
       text:
-        "The call engine cannot use this as it is stored. It holds nothing else up. Remove what is " +
-        "named here and add it again. If that does not help, ask whoever runs the server to look " +
-        "at its log.",
+        "The call engine does not have what is named here. It is still stored, with its " +
+        "messages, passwords and paired phones. Do not delete it to add it again, because that " +
+        "would lose all of this and may not help. Ask whoever runs the server to look at its " +
+        "log, and to check that the server and the call engine are of the same release." +
+        (canAddPhone ? " Until then, another phone can be added to the same extension." : ""),
       items,
     },
   ];
+}
+
+/** What it means for the people there comes first. The rule is for whoever runs the server. */
+function whatIsWrong(problem: Problem): string {
+  const { row, rule } = problem;
+  const meaning = smallProblem(problem);
+  if (meaning !== null) return `${rowName(row)}: ${meaning}`;
+  if (row.startsWith("extension ")) {
+    return `${rowName(row)}: None of its phones can make or take calls. ${rule}`;
+  }
+  if (row.startsWith("device ")) return `${rowName(row)}: It cannot make or take calls. ${rule}`;
+  return `${rowName(row)}: ${rule}`;
 }
 
 const ROWS: Record<string, string> = { device: "The phone", trunk: "The phone line" };

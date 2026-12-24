@@ -362,7 +362,7 @@ test("a number that did not change hands is not said to have", async () => {
   status = { ...FINE, pending_changes: true };
   await page.click("Delete all this and change the name");
   await page.sees("A removed phone may still work");
-  assert.ok(page.says("removing the mobile phone of 101"));
+  assert.ok(page.says("the removal of the mobile phone of 101"));
   assert.ok(!page.says("is now for Ben"));
 });
 
