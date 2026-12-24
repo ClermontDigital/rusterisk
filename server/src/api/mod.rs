@@ -25,7 +25,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{FromRequest, Request, rejection::JsonRejection},
+    extract::{FromRequest, Request, State, rejection::JsonRejection},
     http::{Method, StatusCode},
     middleware::{from_fn_with_state, map_response},
 };
@@ -42,6 +42,7 @@ use self::{
     web::WebFiles,
 };
 use crate::{
+    calls::{self, Answer},
     db::{Db, NewDevice, Refusal},
     engine::Engine,
     mail::{Caretaker, Mailer},
@@ -120,10 +121,11 @@ pub fn router(service: Arc<Service>, longest_request: Duration) -> Router {
 
 fn routes() -> Routes {
     use Access::{
-        Admin, AdminIfAllowed, Anyone, Confirmed, Device, MailLink, PairingCode, SetupCode,
+        Admin, AdminIfAllowed, Anyone, Confirmed, Device, MailLink, Own, PairingCode, SetupCode,
     };
     Routes::default()
         .add(Anyone, Method::GET, "/healthz", healthz)
+        .add(Own, Method::GET, "/calls", calls)
         .add(Admin, Method::GET, "/api/v1/status", admin::status)
         .add(
             Admin,
@@ -405,6 +407,11 @@ struct Health {
 /// Says that this service is up. The engine being down is not a reason to restart it.
 async fn healthz() -> Json<Health> {
     Json(Health { status: "ok" })
+}
+
+/// For `rusterisk-server calls`, which waits. This never does.
+async fn calls(State(state): State<AppState>) -> Json<Answer> {
+    Json(calls::look(&state.engine, &state.db).await)
 }
 
 /// What a new phone needs to sign in. The password exists only here and in the answer.

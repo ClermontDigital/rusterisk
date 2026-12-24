@@ -34,7 +34,7 @@ use super::{
 pub struct Client {
     /// Good for limits, for the record and to show it. It proves nobody.
     pub address: IpAddr,
-    /// It is the health check, which gets nothing else.
+    /// It is a command of this program, which gets only what is made for it.
     pub is_own: bool,
 }
 
@@ -125,7 +125,8 @@ fn refusal(host: &OwnHost, client: Client, request: &Request) -> Option<ApiError
     };
     if client.is_own {
         // Whatever the name of the site is, and also if it has none.
-        let is_for_it = request.method() == Method::GET && uri.path() == "/healthz";
+        let is_for_it =
+            request.method() == Method::GET && ["/healthz", "/calls"].contains(&uri.path());
         return (!is_for_it).then_some(ApiError::NO_RULE);
     }
     (!host.is(asked)).then_some(ApiError::OTHER_HOST)
@@ -273,6 +274,8 @@ mod tests {
         for host in [own_host("pbx.example", false), own_host("", false)] {
             let ask = |path: &str| Request::builder().uri(path).header(HOST, "other");
             assert_eq!(status_for(own, &host, ask("/healthz")), 200);
+            assert_eq!(status_for(own, &host, ask("/calls")), 200);
+            assert_eq!(status_for(own, &host, ask("/calls").method("POST")), 403);
             assert_eq!(status_for(own, &host, ask("/")), 403);
             assert_eq!(status_for(FRONT, &host, ask("/healthz")), 421);
             // It speaks HTTP as everybody has to.

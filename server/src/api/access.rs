@@ -35,6 +35,8 @@ const BACKGROUND: &str = "x-rusterisk-background";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     Anyone,
+    /// A command of this program. For everybody else there is no such route.
+    Own,
     /// Anyone, a few times a minute. The handler checks the code.
     PairingCode,
     /// The same, with a setup code.
@@ -154,7 +156,7 @@ async fn admit(
     mut request: Request,
 ) -> Result<(Request, Held<'_>), ApiError> {
     let client = request.extensions().get::<Client>();
-    let address = client.ok_or(ApiError::INTERNAL)?.address;
+    let Client { address, is_own } = *client.ok_or(ApiError::INTERNAL)?;
     let token = bearer(request.headers());
     let checks_people = matches!(
         access,
@@ -172,7 +174,8 @@ async fn admit(
     let counted = state.at_once.one_more(address);
     let counted = counted.ok_or(ApiError::TOO_MANY_AT_ONCE)?;
     let room = match access {
-        Access::Anyone => return Ok((request, (counted, None))),
+        Access::Own if !is_own => return Err(ApiError::NOT_FOUND),
+        Access::Own | Access::Anyone => return Ok((request, (counted, None))),
         Access::PairingCode => Some(&state.pairings),
         // They wait for a place where it matters, which is when a password is hashed.
         Access::SetupCode | Access::SignIn => None,
@@ -212,7 +215,7 @@ async fn identify(
             checked.map_err(ApiError::too_many_attempts)?;
             Who::PairingCode
         }
-        (Access::Anyone | Access::SetupCode | Access::SignIn, _) => Who::Unknown,
+        (Access::Anyone | Access::Own | Access::SetupCode | Access::SignIn, _) => Who::Unknown,
         (Access::Admin | Access::AdminIfAllowed | Access::Confirmed, Some(presented)) => {
             let right = &state.sign_in.admin_token;
             let is_right = right.as_ref().is_some_and(|right| presented.matches(right));
@@ -459,6 +462,7 @@ mod tests {
             .map(|((method, path), access)| {
                 let who = match access {
                     Access::Anyone => "anyone",
+                    Access::Own => "the server's own command",
                     Access::PairingCode => "anyone holding a code, rate limited",
                     Access::SetupCode => "anyone holding the setup code, rate limited",
                     Access::SignIn => "anyone, rate limited",
@@ -510,6 +514,7 @@ mod tests {
             let wrong = match access {
                 // These have no token to be wrong. For links, see `voicemail`.
                 Access::Anyone
+                | Access::Own
                 | Access::PairingCode
                 | Access::SetupCode
                 | Access::SignIn
