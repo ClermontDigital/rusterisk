@@ -9,6 +9,10 @@
 //! feed. Whoever reads it has to know from the kernel that it comes from the front. An address in
 //! it is good for limits, for records and to show it. It is never a local one, chooses no office,
 //! and proves nobody.
+//!
+//! [`problem`] is the other thing that a front says: the file about its certificate.
+
+pub mod problem;
 
 use std::{
     error::Error,
