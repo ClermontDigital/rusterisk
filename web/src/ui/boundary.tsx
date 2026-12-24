@@ -1,6 +1,6 @@
 import { Component, type ReactNode } from "react";
 
-import { CANNOT_TELL } from "../notices.ts";
+import { CANNOT_TELL } from "../emergency.ts";
 import { Button } from "./form.tsx";
 import { FrontPage } from "./front-page.tsx";
 import { PageTitle } from "./navigation.tsx";
