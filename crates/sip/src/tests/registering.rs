@@ -350,6 +350,37 @@ fn a_phone_registers_for_itself_only() {
     }
 }
 
+/// It is kept, and it stands twice in every question to the phone.
+#[test]
+fn a_contact_has_512_bytes_at_most() {
+    for (length, count) in [(512, 0), (513, 1)] {
+        let start = format!("sip:{BEN}@{BEN_AT};x=");
+        let rest = "y".repeat(length - start.len());
+        let contact = format!("Contact: \"Ben\" <{start}{rest}>;expires=300\r\n");
+        let is_long = count == 1;
+        let lines = Lines::default();
+        let said = || {
+            let lines = std::mem::take(&mut *lines.lock().unwrap());
+            let why = "its Contact is longer than 512 bytes";
+            lines.iter().filter(|line| line.contains(why)).count()
+        };
+
+        let mut world = World::new();
+        with_log(&lines, || {
+            let reply = register(&mut world, &mut Phone::ben(), &contact);
+            assert_eq!(reply.what(), if is_long { "400" } else { "200" });
+        });
+        assert_eq!((said(), world.events.len()), (count, 1 - count));
+
+        let mut world = World::new();
+        let more = format!("{contact}{}", with_body(OFFER));
+        let invite = Phone::ben().request("INVITE", "sip:101@192.168.1.2", "<sip:a@b>", &more);
+        with_log(&lines, || world.send(BEN_AT, &invite));
+        world.got_one(BEN_AT, if is_long { "400" } else { "401" });
+        assert_eq!(said(), count);
+    }
+}
+
 #[test]
 fn a_phone_that_was_switched_off_counts_again() {
     let mut world = World::new();

@@ -9,7 +9,7 @@ use crate::{
     Out, Path,
     asking::{Asking, News, Said, device_of_tag},
     dialog::tag_of_branch,
-    message::{Address, Bad, Name, Request, Response, Uri, seconds},
+    message::{Address, Bad, Name, Request, Response, Uri, WRONG_CONTACT, read_place, seconds},
     transaction::GIVE_UP,
 };
 
@@ -107,7 +107,7 @@ impl Registrar {
         self.contacts.get(device)
     }
 
-    /// The error is the code of the reply. `device` has signed the request.
+    /// The error is the code of the reply, and why. `device` has signed the request.
     pub fn register(
         &mut self,
         now: Duration,
@@ -115,13 +115,14 @@ impl Registrar {
         path: Path,
         request: &Request,
         random: &mut dyn Random,
-    ) -> Result<Change, u16> {
+    ) -> Result<Change, (u16, &'static str)> {
         let to = Address::read(&request.echo.to).and_then(|to| Uri::read(to.uri));
-        let to = to.filter(Uri::is_sip).ok_or(400u16)?;
+        let to = to.filter(Uri::is_sip);
+        let to = to.ok_or((400u16, "a mistake in its To"))?;
         if to.user.as_deref() != Some(device.as_str()) {
-            return Err(403);
+            return Err((403, "its To has another name"));
         }
-        let wish = wish(request).map_err(|Bad| 400u16)?;
+        let wish = wish(request).map_err(|why| (400u16, why))?;
         let old = self.contacts.get(device);
         let same_phone = old.is_some_and(|old| {
             old.call_id == request.call_id || old.path.sender() == path.sender()
@@ -134,7 +135,7 @@ impl Registrar {
             let is_older = old.call_id == request.call_id && request.cseq < old.cseq;
             is_older && now < old.since.saturating_add(GIVE_UP)
         }) {
-            return Err(500);
+            return Err((500, "a newer request was faster"));
         }
         let change = match wish {
             Wish::Ask => Change::Nothing,
@@ -217,9 +218,9 @@ impl Registrar {
         kept: Registration,
         random: &mut dyn Random,
     ) -> Option<ContactId> {
-        let uri = Uri::read(&kept.contact)?;
-        let is_good = uri.is_sip() && !uri.has_headers && kept.address.port() != 0;
-        if !is_good || kept.seconds_left == 0 || self.contacts.contains_key(&kept.device) {
+        read_place(&kept.contact).ok()?;
+        let is_good = kept.address.port() != 0 && kept.seconds_left != 0;
+        if !is_good || self.contacts.contains_key(&kept.device) {
             return None;
         }
         self.made = self.made.saturating_add(1);
@@ -359,19 +360,20 @@ impl Registrar {
     }
 }
 
-fn wish(request: &Request) -> Result<Wish, Bad> {
-    let contacts = request.headers.list(Name::Contact)?;
+/// The error says what is wrong.
+fn wish(request: &Request) -> Result<Wish, &'static str> {
+    let contacts = request.headers.list(Name::Contact);
+    let contacts = contacts.map_err(|Bad| WRONG_CONTACT)?;
     let for_all = request.headers.expires();
     if contacts.contains(&"*") {
         let is_right = contacts.len() == 1 && for_all == Some(0);
-        return is_right.then_some(Wish::LeaveAll).ok_or(Bad);
+        return is_right.then_some(Wish::LeaveAll).ok_or(WRONG_CONTACT);
     }
     let mut leaving = Vec::new();
     let mut staying = None;
     for contact in contacts {
-        let address = Address::read(contact).ok_or(Bad)?;
-        let uri = Uri::read(address.uri).filter(|uri| uri.is_sip() && !uri.has_headers);
-        let uri = uri.ok_or(Bad)?;
+        let address = Address::read(contact).ok_or(WRONG_CONTACT)?;
+        let uri = read_place(address.uri)?;
         let its_own = address.param("expires").and_then(seconds);
         match its_own.or(for_all).unwrap_or(USUAL_SECONDS) {
             0 => leaving.push(uri),
