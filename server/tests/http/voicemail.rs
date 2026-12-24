@@ -257,7 +257,12 @@ async fn the_engine_learns_of_every_setting() {
     for (change, mailbox, desk, app) in [
         (json!({"on": false}), None, true, true),
         (json!({"on": true}), before.mailbox, true, true),
-        (json!({"desk_listening": false}), before.mailbox, false, true),
+        (
+            json!({"desk_listening": false}),
+            before.mailbox,
+            false,
+            true,
+        ),
     ] {
         let changed = test.admin("PATCH", path, change).await;
         assert!(changed.applied());
