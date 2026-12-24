@@ -128,6 +128,8 @@ fn open_two(address: Ipv4Addr) -> [UdpSocket; 2] {
 }
 
 impl Phone {
+    /// It can dial anything, so the site of that engine must not have a line. `calls::phone` looks
+    /// at that first.
     pub fn new(number: &str, engine: SocketAddr) -> Self {
         let [sound, reports] = open_two(HERE);
         Self {
