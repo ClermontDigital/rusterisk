@@ -345,7 +345,8 @@ impl Db {
         let mut tx = self.begin().await?;
         let still_in = match (&by.who, &by.session) {
             (Who::Account(_), Some(session)) => {
-                accounts::live_session(&mut *tx, session).await?.is_some()
+                let session = session.to_hex();
+                accounts::live_session(&mut *tx, &session).await?.is_some()
             }
             (Who::Account(_), None) => false,
             (Who::AdminToken, _) => !accounts::any_account(&mut *tx).await?,
@@ -469,11 +470,12 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         let result = sqlx::query(
-            "INSERT INTO pairing_codes (code_hash, extension_id, expires_at) \
-             SELECT ?, id, ? FROM extensions WHERE number = ?",
+            "INSERT INTO pairing_codes (code_hash, extension_id, expires_at, session) \
+             SELECT ?, id, ?, ? FROM extensions WHERE number = ?",
         )
         .bind(code.to_hex())
         .bind(unix_seconds(expires_at))
+        .bind(by.session.as_ref().map(SecretHash::to_hex))
         .bind(number.as_str())
         .execute(&mut *tx)
         .await?;
@@ -516,25 +518,15 @@ impl Db {
     ) -> Result<(ExtensionNumber, DisplayName), DbError> {
         // Anyone can ask for this, and only one change can go on at a time. So a code has to be
         // good before it holds up anybody.
-        sqlx::query("SELECT 1 FROM pairing_codes WHERE code_hash = ? AND expires_at > ?")
-            .bind(code.to_hex())
-            .bind(unix_seconds(SystemTime::now()))
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(DbError::NotFound)?;
+        extension_to_pair(&mut *self.pool.acquire().await?, code).await?;
         let mut change = self.begin_site_change(by).await?;
         let tx = &mut change.tx;
-        // Finding the code and using it up is one statement, so only one request can have it.
-        let row = sqlx::query(
-            "DELETE FROM pairing_codes WHERE code_hash = ? AND expires_at > ? \
-             RETURNING extension_id",
-        )
-        .bind(code.to_hex())
-        .bind(unix_seconds(SystemTime::now()))
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(DbError::NotFound)?;
-        let id: &str = row.try_get("extension_id")?;
+        let id = extension_to_pair(tx, code).await?;
+        let id = id.as_str();
+        sqlx::query("DELETE FROM pairing_codes WHERE code_hash = ?")
+            .bind(code.to_hex())
+            .execute(&mut **tx)
+            .await?;
         let extension = sqlx::query("SELECT number, name FROM extensions WHERE id = ?")
             .bind(id)
             .fetch_one(&mut **tx)
@@ -602,6 +594,30 @@ fn options(path: &Path) -> SqliteConnectOptions {
 
 /// Rebuilding a table means deleting the old one. With foreign keys on, that would delete every
 /// row that refers to it, and they cannot be turned off once a migration has begun.
+/// The ID of the extension that this pairing code is for, as long as it is good. It ends with what
+/// let in the person who made it.
+async fn extension_to_pair(
+    connection: &mut SqliteConnection,
+    code: &SecretHash,
+) -> Result<String, DbError> {
+    let row = sqlx::query(
+        "SELECT extension_id, session FROM pairing_codes WHERE code_hash = ? AND expires_at > ?",
+    )
+    .bind(code.to_hex())
+    .bind(unix_seconds(SystemTime::now()))
+    .fetch_optional(&mut *connection)
+    .await?
+    .ok_or(DbError::NotFound)?;
+    let still_in = match row.try_get("session")? {
+        Some(session) => accounts::live_session(connection, session).await?.is_some(),
+        None => !accounts::any_account(connection).await?,
+    };
+    if !still_in {
+        return Err(DbError::NotFound);
+    }
+    Ok(row.try_get("extension_id")?)
+}
+
 async fn migrate(path: &Path, migrations: &Migrator) -> Result<(), DbError> {
     let mut connection = options(path).foreign_keys(false).connect().await?;
     migrations.run(&mut connection).await?;
