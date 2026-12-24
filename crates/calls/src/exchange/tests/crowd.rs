@@ -4,6 +4,8 @@ use super::*;
 
 const AT_HOME: [u8; 4] = [192, 168, 1, 1];
 const SOMEWHERE: [u8; 4] = [203, 0, 113, 9];
+/// How many calls of a phone are written one by one.
+const WHOLE: u64 = limits::RECORD_WHOLE_OF_DEVICE as u64;
 
 fn phone(extension: &str) -> Caller {
     Caller::Device(device(extension, 1))
@@ -48,6 +50,19 @@ fn whole(n: u64) -> [(RecordId, u32); 1] {
     [(record_of(theirs(n)), 0)]
 }
 
+/// So many calls from home at once, from number `first` on, that the last two are not written yet.
+/// Gives what waits.
+fn use_up(bench: &mut Bench, first: u64, from: &Caller) -> [(RecordId, u32); 1] {
+    for n in first..first + WHOLE {
+        assert_eq!(dial(bench, n, from, AT_HOME), whole(n));
+    }
+    let last = first + WHOLE + 1;
+    for n in [last - 1, last] {
+        assert_eq!(dial(bench, n, from, AT_HOME), []);
+    }
+    [(record_of(theirs(last)), 1)]
+}
+
 #[test]
 fn whoever_dials_again_and_again_hides_nobody() {
     let stranger = Caller::Stranger;
@@ -71,7 +86,7 @@ fn whoever_dials_again_and_again_hides_nobody() {
             written.extend(entries(&bench.wait(0)));
         }
         assert_eq!(written[..5], [1, 2, 3, 4, 5].map(|n| whole(n)[0]));
-        assert!(written.len() < 100, "{}", written.len());
+        assert!(written.len() < 150, "{}", written.len());
 
         // The very last one waits, and not for ever.
         for _ in 0..2 {
@@ -94,28 +109,23 @@ fn whoever_dials_again_and_again_hides_nobody() {
 fn what_waits_is_written_when_the_program_ends() {
     let mut bench = Bench::new();
     let phone = phone("101");
-    for n in 1..=5 {
-        assert_eq!(dial(&mut bench, n, &phone, AT_HOME), whole(n));
-    }
-    for n in 6..=10 {
-        assert_eq!(dial(&mut bench, n, &phone, AT_HOME), []);
-    }
+    let waits = use_up(&mut bench, 1, &phone);
     let out = bench.handle(Input::Stop);
-    assert_eq!(entries(&out), [(record_of(theirs(10)), 4)]);
+    assert_eq!(entries(&out), waits);
     assert_eq!((out.len(), bench.exchange.next_due()), (1, None));
 
     // There can be calls until the very end, and each has its time or the next stop.
-    assert_eq!(dial(&mut bench, 11, &phone, AT_HOME), []);
+    assert_eq!(dial(&mut bench, 101, &phone, AT_HOME), []);
     let out = bench.wait(limits::RECORD_THEN_EVERY.as_secs());
-    assert_eq!(entries(&out), whole(11));
-    assert_eq!(dial(&mut bench, 12, &phone, AT_HOME), []);
-    assert_eq!(entries(&bench.handle(Input::Stop)), whole(12));
+    assert_eq!(entries(&out), whole(101));
+    assert_eq!(dial(&mut bench, 102, &phone, AT_HOME), []);
+    assert_eq!(entries(&bench.handle(Input::Stop)), whole(102));
     assert_eq!(bench.exchange.next_due(), None);
 }
 
 #[test]
 fn after_a_restart_the_counts_go_on() {
-    let entries = (1..=5).map(|n| {
+    let entries = (1..=WHOLE).map(|n| {
         let entry = Entry::Emergency {
             record: record_of(theirs(100 + n)),
             by: phone("101"),
@@ -139,11 +149,9 @@ fn after_a_restart_the_counts_go_on() {
 #[test]
 fn what_waits_of_a_phone_is_written_when_it_is_removed() {
     let mut bench = Bench::new();
-    for n in 1..=7 {
-        dial(&mut bench, n, &phone("102"), AT_HOME);
-    }
+    let waits = use_up(&mut bench, 1, &phone("102"));
     let out = bench.handle(site_without(&[("102", 1)]));
-    assert_eq!(entries(&out), [(record_of(theirs(7)), 1)]);
+    assert_eq!(entries(&out), waits);
     assert_eq!(out.len(), 1);
 }
 
@@ -153,15 +161,13 @@ fn a_record_that_breaks_costs_no_call_and_no_entry_of_it() {
     type Act = fn(&mut Bench) -> Vec<Output>;
     let phone = phone("101");
     let mut bench = Bench::talking();
-    for n in 1..=6 {
-        dial(&mut bench, n, &phone, AT_HOME);
-    }
+    use_up(&mut bench, 1, &phone);
     bench.exchange.breaks_the_count = true;
-    assert_eq!(dial(&mut bench, 7, &phone, AT_HOME), whole(7));
+    assert_eq!(dial(&mut bench, 101, &phone, AT_HOME), whole(101));
     assert_eq!(bench.exchange.caught(), 1);
     // It has begun anew.
     assert_eq!(bench.exchange.crowd.next_due(), None);
-    assert_eq!(dial(&mut bench, 8, &phone, AT_HOME), whole(8));
+    assert_eq!(dial(&mut bench, 102, &phone, AT_HOME), whole(102));
 
     // Whatever else breaks it, the two talk on.
     let steps: [(u64, Act); 3] = [
@@ -170,8 +176,8 @@ fn a_record_that_breaks_costs_no_call_and_no_entry_of_it() {
         (4, |bench| bench.handle(site_without(&[("911", 1)]))),
     ];
     for (caught, step) in steps {
-        for n in 1..=6 {
-            dial(&mut bench, 10 * caught + n, &phone, AT_HOME);
+        for n in 0..=WHOLE {
+            dial(&mut bench, 1000 * caught + n, &phone, AT_HOME);
         }
         bench.exchange.breaks_the_count = true;
         assert_eq!(step(&mut bench), []);
