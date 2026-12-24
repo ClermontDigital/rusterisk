@@ -127,19 +127,19 @@ async fn run(config: Config) -> Result<(), Box<dyn Error>> {
     for problem in &config.ignored {
         error!(
             "{problem}. This setting counts as not set until it is corrected and the server \
-             started again. Phones and calls carry on"
+             started again. This does not stop phones or calls"
         );
     }
     if config.name.is_none() {
         error!(
             "there is no valid RUSTERISK_NAME, so nobody gets to the web pages and no app to this \
-             server. Phones and calls carry on"
+             server. This does not stop phones or calls"
         );
     }
     if let Some(reason) = config.shuts_browsers_out() {
         error!(
             "nobody gets to the web pages at the address in RUSTERISK_URL, because {reason}. \
-             Phones and calls carry on"
+             This does not stop phones or calls"
         );
     }
     if config.ws_url.is_none() {

@@ -236,8 +236,8 @@ impl Caretaker {
                 "An update is still on trial",
                 format!(
                     "An update of the server is being tried since {}. Until that is over, nobody \
-                     can change anything on the web pages or in the app. Phones and calls carry \
-                     on.\n\n\
+                     can change anything on the web pages or in the app. This does not stop phones \
+                     or calls.\n\n\
                      Somebody on the machine has to end it: keep the new release if it works, or \
                      go back to the one before. The way back goes on {}, because the copy of the \
                      data that it needs is deleted then.\n\n",
@@ -250,7 +250,7 @@ impl Caretaker {
                 format!(
                     "{NO_FOLDER}\n\n\
                      Until it is there, nobody can change anything on the web pages or in the app. \
-                     Phones and calls carry on.\n\n"
+                     This does not stop phones or calls.\n\n"
                 ),
             ),
             Warning::Waits(waits) => (
@@ -263,8 +263,8 @@ impl Caretaker {
                 format!(
                     "{}\n\n\
                      Until then nobody can change anything, and nobody can call with the app or in \
-                     a browser. All other mails wait as well. Desk phones carry on, also those \
-                     that were removed after the copy was made.\n\n{}",
+                     a browser. All other mails wait as well. This does not stop desk phones, also \
+                     not those that were removed after the copy was made.\n\n{}",
                     waits.text(),
                     match waits {
                         Waits::NoMachine => "",
@@ -280,8 +280,8 @@ impl Caretaker {
                 "The disk with the server's data is nearly full",
                 format!(
                     "Only {free} % of the disk with the server's data is free. When it is full, \
-                     nobody can change anything, and calls are not recorded. Phones and calls \
-                     carry on.\n\n\
+                     nobody can change anything, and calls are not recorded. This does not stop \
+                     phones or calls.\n\n\
                      Make some room on it, or make it larger.\n\n"
                 ),
             ),
@@ -301,8 +301,8 @@ impl Caretaker {
             "Somebody on the machine has run the command \"rusterisk-server restored\" on {now}. \
              That is right after an older copy of the data was put back, or on a new machine.\n\n\
              All apps and sessions have ended, and no account has a password any more. Whoever ran \
-             it has a code that sets up one account. Then the apps have to be paired again. Desk \
-             phones carry on.\n\n\
+             it has a code that sets up one account. Then the apps have to be paired again. This \
+             does not stop desk phones.\n\n\
              If you did not expect this, find out who it was.\n"
         );
         if let Some(url) = &self.url {

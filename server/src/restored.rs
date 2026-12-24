@@ -100,8 +100,8 @@ async fn take_out(
     let mail = which(&mut ask, question, recipients.collect()).ok_or(RestoredError::NotSure)?;
     let question = format!(
         "This removes {} desk phones and {} addresses for good, and all {apps} apps. Every session, \
-         link and code ends. No account has a password or an authenticator after that. Calls carry \
-         on.\nType yes to go on: ",
+         link and code ends. No account has a password or an authenticator after that. This does \
+         not stop calls.\nType yes to go on: ",
         phones.len(),
         mail.len(),
     );
