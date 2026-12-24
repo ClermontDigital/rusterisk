@@ -206,7 +206,7 @@ def transfer_comes_back(site, target):
 # -- who may call, and what ------------------------------------------------
 
 
-def rings_nobody(site, bystander, attempts):
+def rings_nobody(site, bystander, attempts, caller="121", called="105"):
     """Make attempts that must fail, then one that must work.
 
     The last call shows that the bystander could have been rung, so silence
@@ -215,17 +215,18 @@ def rings_nobody(site, bystander, attempts):
     bystander.wait_registered()
     since = bystander.mark()
     detail = attempts(site)
-    with site.sip("121") as phone:
-        good = phone.invite("105")
-    check(good.answered, f"a valid call to 105 should work, got: {good}")
+    with site.sip(caller) as phone:
+        good = phone.invite(called)
+    check(good.answered, f"a valid call to {called} should work, got: {good}")
     rung = {e["id"] for e in bystander.seen(
         "CALL_INCOMING", "CALL_REMOTE_SDP", "CALL_ESTABLISHED", since=since) if "id" in e}
-    check(len(rung) == 1, f"105 was called {len(rung)} times, only the valid call should ring")
-    return f"{detail}\n105 rang only for the valid call"
+    check(len(rung) == 1,
+          f"{called} was called {len(rung)} times, only the valid call should ring")
+    return f"{detail}\n{called} rang only for the valid call"
 
 
-def strangers(site):
-    known = site.username("121")
+def strangers(site, number="121", called="105"):
+    known = site.username(number)
     callers = {
         "anonymous": ("anonymous", None),
         "an extension number": ("101", None),
@@ -236,7 +237,7 @@ def strangers(site):
 
     def attempt(who):
         with SipPhone(engine(), *callers[who]) as phone:
-            return phone.invite("105")
+            return phone.invite(called)
     return all_get(callers, attempt, lambda a: a.refused)
 
 
@@ -273,13 +274,13 @@ def all_get(cases, attempt, wanted):
     return "\n".join(f"{status}: {'  '.join(c)}" for status, c in groups.items())
 
 
-def wrong_passwords(site):
-    with site.sip("121") as phone:
+def wrong_passwords(site, number="121"):
+    with site.sip(number) as phone:
         right = phone.register()
         check(right.answered, f"the right password should register, got: {right}")
         phone.register(expires=0)
 
-    users = {"known": site.username("121"), "unknown": random_device()}
+    users = {"known": site.username(number), "unknown": random_device()}
     for method in ("register", "invite"):
         seen = {}
         for who, username in users.items():

@@ -16,7 +16,7 @@ from .audio import TONE_A, TONE_B, measure
 from .results import check, wait_until
 from .sip import EchoPhone, SipPhone, reject, ring
 from .softphone import connect, end_call, talk
-from .tests import AT_ONCE, RING_SECONDS, TALK_SECONDS, confirm
+from .tests import AT_ONCE, RING_SECONDS, TALK_SECONDS, confirm, rings_nobody, strangers
 
 # Extension to its number of phones. Tests run at the same time, so each has its own.
 NUMBERS = {
@@ -26,6 +26,7 @@ NUMBERS = {
     "141": 1, "142": 3,
     "151": 1, "152": 1, "153": 1,
     "161": 1, "162": 1,
+    "171": 1, "172": 1, "173": 1,
 }
 UNKNOWN = "199"
 
@@ -197,6 +198,13 @@ def nothing_left(site):
             check(unknown.status == 404, f"round {n + 1}: {UNKNOWN} got {unknown}")
             time.sleep(0.2)  # A phone can begin 20 things a second, and a round has three calls.
     return f"{3 * rounds} calls, with ports for {legs_with_sound()} legs"
+
+
+def needs_a_password(site):
+    """5."""
+    with site.phone("173", TONE_B) as bystander:
+        return rings_nobody(site, bystander, lambda site: strangers(site, "172", "173"),
+                            "172", "173")
 
 
 class Speaker(SipPhone):
