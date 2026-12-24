@@ -379,7 +379,11 @@ async fn reset_account_explains_what_is_wrong() {
     };
     assert!(explain(&test, "alice").await.contains("setup-code"));
     let mut alice = Person::first(&test, "alice").await;
-    assert!(explain(&test, "Bob").await.contains("The accounts are: alice"));
+    assert!(
+        explain(&test, "Bob")
+            .await
+            .contains("The accounts are: alice")
+    );
     assert!(alice.browser.is_in(&test).await);
     assert!(!run(&test, &["reset-account"]).await.status.success());
     // An empty database would later look as if someone had removed all phones.
