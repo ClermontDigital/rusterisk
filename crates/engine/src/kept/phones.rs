@@ -190,7 +190,11 @@ mod tests {
         let contact = "sip:other@192.168.1.1".into();
         let other = Registration { contact, ..moved };
         assert!(is_written(at(80, 80), vec![other.clone()], false));
-        assert!(is_written(at(85, 85), vec![other.clone(), phone(2, 60)], false));
+        assert!(is_written(
+            at(85, 85),
+            vec![other.clone(), phone(2, 60)],
+            false
+        ));
         assert!(is_written(at(90, 90), vec![other.clone()], false));
         // Somebody has set the clock, one way or the other.
         assert!(is_written(at(95, 5000), vec![other.clone()], false));
