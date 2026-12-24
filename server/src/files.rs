@@ -99,11 +99,6 @@ pub fn save_secret(path: &Path, secret: &str) -> io::Result<()> {
     write_atomic(path, &format!("{secret}\n"), 0o600)
 }
 
-/// Reads a 256-bit secret, or makes one the first time.
-pub fn load_or_create_secret(path: &Path) -> io::Result<String> {
-    load_or_create(path, is_secret, new_secret)
-}
-
 /// Reads one line of secret text, or makes it the first time.
 pub fn load_or_create(
     path: &Path,
@@ -118,7 +113,8 @@ pub fn load_or_create(
     Ok(secret)
 }
 
-fn load(path: &Path, is_valid: impl Fn(&str) -> bool) -> io::Result<Option<String>> {
+/// `None` if there is no such file.
+pub fn load(path: &Path, is_valid: impl Fn(&str) -> bool) -> io::Result<Option<String>> {
     let text = match read_regular(path, MAX_SECRET) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         text => String::from_utf8(text?).unwrap_or_default(),
@@ -145,6 +141,10 @@ pub fn remove(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn load_or_create_secret(path: &Path) -> io::Result<String> {
+        load_or_create(path, is_secret, new_secret)
+    }
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o7777

@@ -8,7 +8,7 @@ use std::{
 };
 
 use link::{Entry, Store};
-use rusterisk_server::http::listener::WebUsers;
+use rusterisk_server::{http::listener::WebUsers, signin::reset::reset_account};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -268,6 +268,10 @@ fn command(test: &TestServer, url: &str, arguments: &[&str]) -> Command {
         .env("RUSTERISK_WEB_SOCKET", &test.config.web_socket)
         .env("RUSTERISK_NAME", "test")
         .env("RUSTERISK_URL", url);
+    if let ["reset-account", ..] = arguments {
+        // Otherwise it refuses, because the machine with the tests has no folder /trial.
+        command.env("RUSTERISK_DEV_LISTEN", "127.0.0.1:0");
+    }
     command
 }
 
@@ -417,6 +421,28 @@ async fn reset_account_explains_what_is_wrong() {
     std::fs::remove_file(&database).unwrap();
     assert!(explain(&test, "alice").await.contains("no database"));
     assert!(!database.exists());
+}
+
+/// Whoever goes back to the release before brings the old password back as well.
+#[tokio::test]
+async fn reset_account_changes_nothing_while_an_update_is_being_tried() {
+    let test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    let trial = test.path("trial/trial");
+    fs::write(&trial, "").unwrap();
+    let refused = reset_account(&test.config, "alice", |_| true).await;
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("an update is being tried"), "{refused}");
+    // On a machine of an office, where nobody knows whether one is.
+    let mut command = command(&test, SITE, &["reset-account", "alice"]);
+    command.env_remove("RUSTERISK_DEV_LISTEN");
+    let refused = spawn_blocking(move || command.output().unwrap());
+    let refused = refused.await.unwrap();
+    assert!(!refused.status.success());
+    let refused = String::from_utf8(refused.stderr).unwrap();
+    assert!(refused.contains("no folder /trial"), "{refused}");
+    fs::remove_file(&trial).unwrap();
+    assert!(alice.browser.is_in(&test).await);
 }
 
 /// Only someone at the server gets back in, and only by saying so. Otherwise, whoever can damage an
