@@ -73,9 +73,7 @@ FAULTS = {
 }
 # Faults of the engine or the server that are known and not repaired yet. These tests fail because of
 # them. Once one passes, the run fails until its line is gone from here.
-KNOWN_FAULTS = {
-    "b12",  # the server waits longer after each change that fails, however soon one follows another
-}
+KNOWN_FAULTS = set()
 HOSTILE = {
     "0h": "The engine starts, runs through all of this without a fault, and stops when told",
     "h1": "Our own message for each case of RFC 4475 gets the right reply or none",
