@@ -21,6 +21,42 @@ pub enum Problem {
     OutOfOrder,
 }
 
+/// One round of offer and answer: what each side has said in it.
+#[derive(Debug)]
+struct Round {
+    id: OfferId,
+    ours: Option<Ours>,
+    theirs: Option<Theirs>,
+}
+
+impl Round {
+    fn is_agreed(&self) -> bool {
+        self.ours.is_some() && self.theirs.is_some()
+    }
+
+    fn formats(&self) -> (Option<&Formats>, Option<&Formats>) {
+        let ours = self.ours.as_ref().map(|ours| &ours.formats);
+        let theirs = self.theirs.as_ref().map(|theirs| &theirs.formats);
+        (ours, theirs)
+    }
+
+    /// What the answer says, which is what both can do.
+    fn answer(&self) -> Option<&Formats> {
+        let (ours, theirs) = self.formats();
+        match self.id.by {
+            Side::Us => theirs,
+            Side::Them => ours,
+        }
+    }
+
+    /// A phone should use the numbers that we gave. Some use their own.
+    fn codec_of(&self, number: u8) -> Option<Codec> {
+        let (ours, theirs) = self.formats();
+        let mut formats = ours.into_iter().chain(theirs);
+        formats.find_map(|formats| formats.codec_of(number))
+    }
+}
+
 /// The port to send from, where to, and what.
 pub type Packet = (u16, SocketAddr, Vec<u8>);
 
@@ -36,12 +72,18 @@ pub struct Leg {
     signed_in_from: IpAddr,
     session: u32,
     version: u32,
-    round: Option<OfferId>,
-    ours: Option<Ours>,
-    theirs: Option<Theirs>,
-    /// The port where its first sound really came from. A router can change what the phone said.
-    /// It counts until the phone names another one, so that nobody else at its address can take
-    /// the sound away later.
+    /// The last thing that we said.
+    said: Option<Sdp>,
+    /// The newest one.
+    round: Option<Round>,
+    /// The one that was agreed before it. It counts until the newest one is agreed too, and again
+    /// if that one fails.
+    before: Option<Round>,
+    /// The round that sound follows, and the port that the phone named in it.
+    followed: Option<(OfferId, u16)>,
+    /// The port where the first sound of this round really came from. A router can change what the
+    /// phone said. It counts until the next round, so that nobody else at its address can take the
+    /// sound away.
     sound_from: Option<u16>,
     /// The same for its reports.
     reports_from: Option<u16>,
@@ -69,9 +111,10 @@ impl Leg {
             signed_in_from: signed_in_from.to_canonical(),
             session: u32::from_be_bytes(some(random)),
             version: 1,
+            said: None,
             round: None,
-            ours: None,
-            theirs: None,
+            before: None,
+            followed: None,
             sound_from: None,
             reports_from: None,
             incoming: Incoming::default(),
@@ -93,102 +136,121 @@ impl Leg {
 
     pub fn make_offer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
         self.begin(id, Side::Us)?;
-        let formats = Formats::to_offer(like.and_then(Self::can));
-        self.say(formats, like, false)
+        self.say(Formats::to_offer(like.and_then(Self::can)), like)
     }
 
     pub fn take_offer(&mut self, id: OfferId, sdp: &Sdp) -> Result<(), Problem> {
-        self.begin(id, Side::Them)?;
-        let theirs = sdp::read(sdp.as_str()).map_err(Problem::Unusable)?;
-        self.agree(theirs);
+        let round = self.begin(id, Side::Them)?;
+        round.theirs = Some(sdp::read(sdp.as_str()).map_err(Problem::Unusable)?);
         Ok(())
     }
 
     /// Can come twice for one offer: for sound before the call is answered, and for the call. The
-    /// answer stays the same if the phone at the other end allows it.
+    /// answer stays the same if the phone at the other end allows it, and so does the codec in
+    /// later rounds.
     pub fn make_answer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
-        self.go_on(id, Side::Them)?;
-        let offered = self.can().ok_or(Problem::OutOfOrder)?;
-        let before = self.ours.as_ref().map(|ours| &ours.formats);
+        let round = go_on(&mut self.round, id, Side::Them)?;
+        let (_, offered) = round.formats();
+        let offered = offered.ok_or(Problem::OutOfOrder)?;
+        let before = self.before.as_ref().and_then(Round::answer);
+        let before = round.answer().or(before);
         let formats = Formats::to_answer(offered, like.and_then(Self::can), before)
             .ok_or(Problem::Unusable(Unusable::NoCommonCodec))?;
-        self.say(formats, like, true)
+        self.say(formats, like)
     }
 
     /// Can come twice for one offer as well, and the last one counts.
     pub fn take_answer(&mut self, id: OfferId, sdp: &Sdp) -> Result<(), Problem> {
-        self.go_on(id, Side::Us)?;
-        let ours = self.ours.as_ref().ok_or(Problem::OutOfOrder)?;
+        let round = go_on(&mut self.round, id, Side::Us)?;
+        let ours = round.ours.as_ref().ok_or(Problem::OutOfOrder)?;
         let mut theirs = sdp::read(sdp.as_str()).map_err(Problem::Unusable)?;
         theirs.formats.limit_to(&ours.formats);
         if !theirs.formats.has_sound() {
             return Err(Problem::Unusable(Unusable::NoCommonCodec));
         }
-        self.agree(theirs);
+        round.theirs = Some(theirs);
         Ok(())
     }
 
-    fn begin(&mut self, id: OfferId, by: Side) -> Result<(), Problem> {
-        // Another round cannot follow yet.
-        if id.by != by || self.round.is_some_and(|round| round != id) {
+    /// This round has failed. What was agreed before it counts again.
+    pub fn withdraw(&mut self, id: OfferId) {
+        if self.round.as_ref().is_some_and(|round| round.id == id) {
+            self.round = self.before.take();
+        }
+    }
+
+    /// Belongs behind everything that changes a round. The next packet shows again where the phone
+    /// is, also when it names the same port as before, because a router may have changed it.
+    pub fn follow(&mut self) {
+        let agreed = self.current().filter(|round| round.is_agreed());
+        let agreed = agreed.and_then(|round| Some((round.id, round.theirs.as_ref()?.port)));
+        if agreed != self.followed {
+            self.followed = agreed;
+            self.sound_from = None;
+            self.reports_from = None;
+        }
+    }
+
+    fn begin(&mut self, id: OfferId, by: Side) -> Result<&mut Round, Problem> {
+        let last = self.round.as_ref();
+        if id.by != by || last.is_some_and(|last| !last.is_agreed() || last.id == id) {
             return Err(Problem::OutOfOrder);
         }
-        self.round = Some(id);
-        Ok(())
+        self.before = self.round.take();
+        Ok(self.round.insert(Round {
+            id,
+            ours: None,
+            theirs: None,
+        }))
     }
 
-    fn go_on(&self, id: OfferId, by: Side) -> Result<(), Problem> {
-        let is_open = id.by == by && self.round == Some(id);
-        is_open.then_some(()).ok_or(Problem::OutOfOrder)
+    /// The round that sound goes by. In the first one that is what has been said so far.
+    fn current(&self) -> Option<&Round> {
+        let mut rounds = self.round.iter().chain(&self.before);
+        let agreed = rounds.find(|round| round.is_agreed());
+        agreed.or(self.round.as_ref())
+    }
+
+    /// What this phone said, as far as it counts for sound.
+    fn theirs(&self) -> Option<&Theirs> {
+        self.current()?.theirs.as_ref()
+    }
+
+    /// The last thing that this phone said about itself, also in a round that is not agreed yet.
+    fn wants(&self) -> Option<&Theirs> {
+        let mut rounds = self.round.iter().chain(&self.before);
+        rounds.find_map(|round| round.theirs.as_ref())
     }
 
     /// What this phone can hear, if it has said so.
     fn can(&self) -> Option<&Formats> {
-        self.theirs.as_ref().map(|theirs| &theirs.formats)
+        self.wants().map(|theirs| &theirs.formats)
     }
 
-    fn agree(&mut self, theirs: Theirs) {
-        let port = self.theirs.as_ref().map(|theirs| theirs.port);
-        if port.is_none_or(|port| port != theirs.port) {
-            self.forget_ports();
-        }
-        self.theirs = Some(theirs);
-    }
-
-    /// The next packet shows again where the phone is.
-    fn forget_ports(&mut self) {
-        self.sound_from = None;
-        self.reports_from = None;
-    }
-
-    fn say(
-        &mut self,
-        formats: Formats,
-        like: Option<&Self>,
-        is_answer: bool,
-    ) -> Result<Sdp, Problem> {
+    fn say(&mut self, formats: Formats, like: Option<&Self>) -> Result<Sdp, Problem> {
         // Nothing is cut or put together here, so packets have to come as the other phone wants.
-        let length = like.and_then(|like| like.theirs.as_ref());
+        let length = like.and_then(Self::wants);
         let length = length.map_or(sdp::USUAL_LENGTH, |theirs| theirs.length);
         let ours = Ours { formats, length };
-        // Until now the phone did not know our port, so what came there was not its sound.
-        if self.ours.is_none() {
-            self.forget_ports();
-        }
-        if self.ours.as_ref().is_some_and(|before| *before != ours) {
-            self.version = self.version.wrapping_add(1);
-        }
-        let origin = Origin {
+        let round = self.round.as_mut().ok_or(Problem::OutOfOrder)?;
+        let offer = round.theirs.as_ref().filter(|_| round.id.by == Side::Them);
+        let mut origin = Origin {
             address: self.office,
             port: self.port,
             session: self.session,
             version: self.version,
         };
-        let offer = self.theirs.as_ref().filter(|_| is_answer);
-        let text = sdp::write(&origin, &ours, offer);
-        self.ours = Some(ours);
+        let mut text = sdp::write(&origin, &ours, offer);
+        if self.said.as_ref().is_some_and(|said| said.as_str() != text) {
+            self.version = self.version.wrapping_add(1);
+            origin.version = self.version;
+            text = sdp::write(&origin, &ours, offer);
+        }
+        round.ours = Some(ours);
         // An offer that is full of other streams can give an answer that is too long.
-        Sdp::new(text).ok_or(Problem::Unusable(Unusable::Malformed))
+        let sdp = Sdp::new(text).ok_or(Problem::Unusable(Unusable::Malformed))?;
+        self.said = Some(sdp.clone());
+        Ok(sdp)
     }
 
     /// Sound goes to the address that a phone signed in from and comes from there, whatever its SDP
@@ -209,7 +271,7 @@ impl Leg {
             return None;
         }
         let codec = self.codec_of(header.number)?;
-        let is_silent = self.theirs.as_ref().is_some_and(|it| !it.direction.sends);
+        let is_silent = self.theirs().is_some_and(|it| !it.direction.sends);
         if is_silent || sound.is_empty() {
             return None;
         }
@@ -222,16 +284,16 @@ impl Leg {
         })
     }
 
-    /// A phone should use the numbers that we gave. Some use their own.
+    /// The numbers of the other round count as well, because sound can be faster than an answer.
     fn codec_of(&self, number: u8) -> Option<Codec> {
-        let ours = self.ours.as_ref().map(|ours| &ours.formats);
-        let mut formats = ours.into_iter().chain(self.can());
-        formats.find_map(|formats| formats.codec_of(number))
+        let rounds = [self.current(), self.round.as_ref(), self.before.as_ref()];
+        let mut rounds = rounds.into_iter().flatten();
+        rounds.find_map(|round| round.codec_of(number))
     }
 
     /// Lets this phone hear a frame that lies in `packet`.
     pub fn send(&mut self, now: Duration, frame: &Frame, packet: &mut [u8]) -> Option<Packet> {
-        let theirs = self.theirs.as_ref().filter(|it| it.direction.hears)?;
+        let theirs = self.theirs().filter(|it| it.direction.hears)?;
         let number = theirs.formats.number_of(frame.codec)?;
         let port = self.sound_from.unwrap_or(theirs.port);
         let header = self.outgoing.pass(now, frame, number)?;
@@ -253,7 +315,7 @@ impl Leg {
     /// Tells the phone how much of its sound came and how much we sent. The last one also says
     /// goodbye. `None` as long as there was no sound.
     pub fn report(&mut self, now: Now, is_last: bool) -> Option<Packet> {
-        let theirs = self.theirs.as_ref()?;
+        let theirs = self.theirs()?;
         let port = self.reports_from.or(theirs.reports_port)?;
         let sent = self.outgoing.report(now.since_start);
         let heard = self.incoming.report(now.since_start);
@@ -274,6 +336,12 @@ impl Leg {
     fn address(&self, port: u16) -> SocketAddr {
         SocketAddr::new(self.signed_in_from, port)
     }
+}
+
+/// The newest round, if it is this one.
+fn go_on(round: &mut Option<Round>, id: OfferId, by: Side) -> Result<&mut Round, Problem> {
+    let round = round.as_mut().filter(|round| round.id == id);
+    round.filter(|_| id.by == by).ok_or(Problem::OutOfOrder)
 }
 
 fn some<const N: usize>(random: &mut dyn Random) -> [u8; N] {

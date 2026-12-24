@@ -6,11 +6,8 @@ use types::{Clip, Lane, Maker, OfferId, Repeatable, Side, Timestamp, Unusable, l
 use super::*;
 
 const OFFICE: &str = "192.168.1.10";
-const THEIRS: OfferId = OfferId {
-    by: Side::Them,
-    n: 0,
-};
-const OURS: OfferId = OfferId { by: Side::Us, n: 0 };
+const THEIRS: OfferId = their(0);
+const OURS: OfferId = our(0);
 
 const A_IP: &str = "192.168.1.20";
 const B_IP: &str = "192.168.1.30";
@@ -23,6 +20,18 @@ const C_AT: &str = "192.168.1.40:6000";
 const A: LegId = leg(Maker::Signalling, 1);
 const B: LegId = leg(Maker::Exchange, 1);
 const C: LegId = leg(Maker::Exchange, 2);
+
+/// A round that the phone began.
+const fn their(n: u32) -> OfferId {
+    let by = Side::Them;
+    OfferId { by, n }
+}
+
+/// A round that we began.
+const fn our(n: u32) -> OfferId {
+    let by = Side::Us;
+    OfferId { by, n }
+}
 
 const fn leg(maker: Maker, n: u64) -> LegId {
     let lane = Lane::Ordinary;
@@ -38,6 +47,8 @@ struct Bench {
     sound: Sound,
     now: Duration,
     out: Out,
+    /// The last number that `hear_each_other` used.
+    spoken: u16,
 }
 
 impl Bench {
@@ -51,6 +62,7 @@ impl Bench {
             sound: Sound::new(settings, Box::new(Repeatable::new(1))),
             now: Duration::from_secs(1),
             out: Out::default(),
+            spoken: 1000,
         }
     }
 
@@ -71,33 +83,41 @@ impl Bench {
         assert_eq!(self.order(open(leg, address)), []);
     }
 
+    // What belongs to the first round of a leg.
+
     fn take_offer(&mut self, leg: LegId, sdp: &str) {
-        let (id, sdp) = (THEIRS, Sdp::new(sdp).unwrap());
-        assert_eq!(self.order(SoundOrder::TakeOffer { leg, id, sdp }), []);
+        assert_eq!(self.order(take_offer(leg, THEIRS, sdp)), []);
     }
 
     fn take_answer(&mut self, leg: LegId, sdp: &str) {
-        let (id, sdp) = (OURS, Sdp::new(sdp).unwrap());
-        assert_eq!(self.order(SoundOrder::TakeAnswer { leg, id, sdp }), []);
+        assert_eq!(self.order(take_answer(leg, OURS, sdp)), []);
     }
 
     fn make_offer(&mut self, leg: LegId, like: LegId) -> String {
-        let (id, like) = (OURS, Some(like));
-        self.ours(leg, id, SoundOrder::MakeOffer { leg, id, like })
+        self.ours(leg, OURS, Some(like))
     }
 
     fn make_answer(&mut self, leg: LegId, like: LegId) -> String {
-        let (id, like) = (THEIRS, Some(like));
-        self.ours(leg, id, SoundOrder::MakeAnswer { leg, id, like })
+        self.ours(leg, THEIRS, Some(like))
     }
 
-    fn ours(&mut self, leg: LegId, id: OfferId, order: SoundOrder) -> String {
-        match self.order(order).as_slice() {
+    /// Our offer or our answer, whichever this round needs.
+    fn ours(&mut self, leg: LegId, id: OfferId, like: Option<LegId>) -> String {
+        match self.order(make(leg, id, like)).as_slice() {
             [SoundEvent::Ours { leg: l, id: i, sdp }] if (*l, *i) == (leg, id) => {
                 sdp.as_str().to_owned()
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Whether A and B hear each other, and at which ports.
+    fn hear_each_other(&mut self, a: u16, b: u16) {
+        let (a, b) = (format!("{A_IP}:{a}"), format!("{B_IP}:{b}"));
+        self.spoken += 1;
+        let packet = rtp(8, self.spoken, 0, 1, b"1");
+        assert_eq!(self.heard(10000, &a, &packet).to, b);
+        assert_eq!(self.heard(10002, &b, &packet).to, a);
     }
 
     fn join(&mut self, a: LegId, b: LegId) {
@@ -181,6 +201,28 @@ fn open(leg: LegId, address: &str) -> SoundOrder {
     }
 }
 
+fn take_offer(leg: LegId, id: OfferId, sdp: &str) -> SoundOrder {
+    let sdp = Sdp::new(sdp).unwrap();
+    SoundOrder::TakeOffer { leg, id, sdp }
+}
+
+fn take_answer(leg: LegId, id: OfferId, sdp: &str) -> SoundOrder {
+    let sdp = Sdp::new(sdp).unwrap();
+    SoundOrder::TakeAnswer { leg, id, sdp }
+}
+
+/// Wants our offer or our answer, whichever this round needs.
+fn make(leg: LegId, id: OfferId, like: Option<LegId>) -> SoundOrder {
+    match id.by {
+        Side::Us => SoundOrder::MakeOffer { leg, id, like },
+        Side::Them => SoundOrder::MakeAnswer { leg, id, like },
+    }
+}
+
+fn unusable(leg: LegId, id: OfferId, why: Unusable) -> [SoundEvent; 1] {
+    [SoundEvent::Unusable { leg, id, why }]
+}
+
 /// More lines can follow. They belong to the stream of sound.
 fn sdp(address: &str, port: u16, formats: &str) -> String {
     format!(
@@ -201,6 +243,12 @@ fn rtp(number: u8, sequence: u16, timestamp: u32, source: u32, sound: &[u8]) -> 
 fn line<'a>(text: &'a str, start: &str) -> &'a str {
     let mut lines = text.lines();
     lines.find(|line| line.starts_with(start)).unwrap()
+}
+
+/// The session and which version of it this is.
+fn version(sdp: &str) -> (String, u32) {
+    let words: Vec<&str> = line(sdp, "o=").split(' ').collect();
+    (words[1].to_owned(), words[2].parse().unwrap())
 }
 
 #[test]
@@ -468,10 +516,6 @@ fn an_answer_that_is_asked_for_twice() {
     // And one that cannot. This is a new version.
     let other = bench.make_answer(A, d);
     assert_eq!(line(&other, "m="), "m=audio 10000 RTP/AVP 8");
-    let version = |text: &str| {
-        let words: Vec<&str> = line(text, "o=").split(' ').collect();
-        (words[1].to_owned(), words[2].parse::<u32>().unwrap())
-    };
     let (session, before) = version(&early);
     assert_eq!(version(&other), (session, before + 1));
 }
@@ -498,38 +542,198 @@ fn a_second_answer_counts() {
 }
 
 #[test]
+fn a_new_round_counts_when_both_have_agreed() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8 0", "8 0");
+    let numbers = |bench: &mut Bench, a: &str, b: &str| {
+        let mut heard = Vec::new();
+        for number in [8, 0] {
+            for (port, from) in [(10000, a), (10002, b)] {
+                bench.spoken += 1;
+                let out = bench.packet(port, from, &rtp(number, bench.spoken, 0, 1, b"1"));
+                heard.extend(out.iter().map(|(_, to, it)| (to.to_string(), it[1] & 0x7f)));
+            }
+        }
+        heard
+    };
+    let to = |to: &str, number| (to.to_owned(), number);
+    let before = [to(B_AT, 8), to(A_AT, 8), to(B_AT, 0), to(A_AT, 0)];
+    assert_eq!(numbers(&mut bench, A_AT, B_AT), before);
+
+    // A wants something else. Until it has our answer, all goes on as before.
+    let offer = sdp(A_IP, 5006, "0");
+    assert_eq!(bench.order(take_offer(A, their(1), &offer)), []);
+    assert_eq!(numbers(&mut bench, A_AT, B_AT), before);
+    let answer = bench.ours(A, their(1), Some(B));
+    assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 0");
+    let a_at = "192.168.1.20:5006";
+    let after = [to(B_AT, 8), to(B_AT, 0), to(a_at, 0)];
+    assert_eq!(numbers(&mut bench, a_at, B_AT), after);
+
+    // The same from our side.
+    let offer = bench.ours(B, our(1), Some(A));
+    assert_eq!(line(&offer, "m="), "m=audio 10002 RTP/AVP 0");
+    assert_eq!(numbers(&mut bench, a_at, B_AT), after);
+    let answer = sdp(B_IP, 6002, "0");
+    assert_eq!(bench.order(take_answer(B, our(1), &answer)), []);
+    let b_at = "192.168.1.30:6002";
+    assert_eq!(numbers(&mut bench, a_at, b_at), [to(b_at, 0), to(a_at, 0)]);
+}
+
+#[test]
+fn a_round_that_fails_leaves_what_was_agreed() {
+    let malformed = |leg, id| unusable(leg, id, Unusable::Malformed);
+    let no_codec = |leg, id| unusable(leg, id, Unusable::NoCommonCodec);
+    let withdraw = |leg, id| SoundOrder::Withdraw { leg, id };
+    let good = sdp(A_IP, 7000, "8");
+    for how in 0..8 {
+        let mut bench = Bench::new([10000, 10002]);
+        bench.call("8", "8 0");
+        bench.hear_each_other(5004, 6000);
+        // Twice, because the second time what was agreed has already come back once.
+        for n in [1, 2] {
+            let (theirs, ours) = (their(n), our(n));
+            match how {
+                0 => {
+                    assert_eq!(bench.order(take_offer(A, theirs, &good)), []);
+                    assert_eq!(bench.order(withdraw(A, theirs)), []);
+                }
+                // They took back their offer when our answer was already on its way.
+                1 => {
+                    assert_eq!(bench.order(take_offer(A, theirs, &good)), []);
+                    bench.ours(A, theirs, Some(B));
+                    assert_eq!(bench.order(withdraw(A, theirs)), []);
+                }
+                2 => {
+                    bench.ours(A, ours, Some(B));
+                    assert_eq!(bench.order(withdraw(A, ours)), []);
+                }
+                3 => {
+                    let events = bench.order(take_offer(A, theirs, "hello"));
+                    assert_eq!(events, malformed(A, theirs));
+                }
+                // B cannot do that.
+                4 => {
+                    let offer = sdp(A_IP, 7000, "0");
+                    assert_eq!(bench.order(take_offer(A, theirs, &offer)), []);
+                    let events = bench.order(make(A, theirs, Some(B)));
+                    assert_eq!(events, no_codec(A, theirs));
+                }
+                5 => {
+                    bench.ours(A, ours, Some(B));
+                    let events = bench.order(take_answer(A, ours, "hello"));
+                    assert_eq!(events, malformed(A, ours));
+                }
+                6 => {
+                    bench.ours(A, ours, Some(B));
+                    let events = bench.order(take_answer(A, ours, &sdp(A_IP, 7000, "18")));
+                    assert_eq!(events, no_codec(A, ours));
+                }
+                // There was never such a round.
+                _ => assert_eq!(bench.order(withdraw(A, theirs)), []),
+            }
+            bench.hear_each_other(5004, 6000);
+        }
+        // The next round is as good as any.
+        assert_eq!(bench.order(take_offer(A, their(3), &good)), [], "{how}");
+        bench.ours(A, their(3), Some(B));
+        bench.hear_each_other(7000, 6000);
+    }
+}
+
+#[test]
+fn a_first_round_that_fails_leaves_nothing() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8", "8");
+    bench.order(SoundOrder::Withdraw { leg: B, id: OURS });
+    let packet = rtp(8, 1, 0, 1, b"1");
+    assert_eq!(bench.packet(10000, A_AT, &packet), []);
+    assert_eq!(bench.packet(10002, B_AT, &packet), []);
+    // It can begin again.
+    bench.ours(B, our(1), Some(A));
+    let answer = sdp(B_IP, 6002, "8");
+    assert_eq!(bench.order(take_answer(B, our(1), &answer)), []);
+    bench.hear_each_other(5004, 6002);
+}
+
+/// The phone may use new numbers as soon as it has our offer. Its answer can come after that.
+#[test]
+fn sound_can_be_faster_than_the_answer() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("0", "0");
+    bench.order(take_offer(A, their(1), &sdp(A_IP, 5004, "0 8")));
+    bench.ours(A, their(1), Some(B));
+    // B has never been asked for the second one before.
+    let offer = bench.ours(B, our(1), Some(A));
+    assert_eq!(line(&offer, "m="), "m=audio 10002 RTP/AVP 0 8");
+    assert_eq!(bench.heard(10002, B_AT, &rtp(8, 1, 0, 1, b"1")).number, 8);
+}
+
+#[test]
+fn what_we_say_has_a_new_version_when_it_changes() {
+    let mut bench = Bench::new([10000, 10002]);
+    let (_, first) = bench.call("8 0", "8 0");
+    let mut n = 0;
+    let mut answer = |bench: &mut Bench, more: &str| {
+        n += 1;
+        let offer = sdp(A_IP, 5004, "8 0") + more;
+        assert_eq!(bench.order(take_offer(A, their(n), &offer)), []);
+        bench.ours(A, their(n), Some(B))
+    };
+    // Phones ask from time to time whether we are still here.
+    assert_eq!(answer(&mut bench, ""), first);
+    // On hold and back. The codecs stay the same.
+    let hold = answer(&mut bench, "a=sendonly\r\n");
+    assert_eq!(line(&hold, "a=recvonly"), "a=recvonly");
+    let back = answer(&mut bench, "");
+    let (session, one) = version(&first);
+    assert_eq!(version(&hold), (session.clone(), one + 1));
+    assert_eq!(version(&back), (session.clone(), one + 2));
+    // Our own offer counts as well, also if nothing comes of it.
+    let offer = bench.ours(A, our(0), Some(B));
+    assert_eq!(version(&offer), (session.clone(), one + 3));
+    bench.order(SoundOrder::Withdraw { leg: A, id: our(0) });
+    assert_eq!(version(&answer(&mut bench, "")), (session, one + 4));
+}
+
+#[test]
+fn the_codec_stays_in_later_rounds() {
+    let mut bench = Bench::new([10000, 10002]);
+    let (_, answer) = bench.call("0 8", "8 0");
+    assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 8");
+    // By the order of the offer it would be the other one.
+    bench.order(take_offer(A, their(1), &sdp(A_IP, 5004, "0 8")));
+    let answer = bench.ours(A, their(1), None);
+    assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 8");
+    // Also what the phone has chosen itself.
+    bench.ours(A, our(0), None);
+    bench.order(take_answer(A, our(0), &sdp(A_IP, 5004, "0")));
+    bench.order(take_offer(A, their(2), &sdp(A_IP, 5004, "8 0")));
+    let answer = bench.ours(A, their(2), None);
+    assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 0");
+}
+
+#[test]
 fn phones_that_do_not_fit() {
     let mut bench = Bench::new([10000, 10002, 10004]);
-    let refused = |leg, id, why| [SoundEvent::Unusable { leg, id, why }];
     let no_codec = Unusable::NoCommonCodec;
     bench.open(A, A_IP);
-    for (text, expected) in [
-        ("hello".to_owned(), refused(A, THEIRS, Unusable::Malformed)),
-        (sdp(A_IP, 5004, "18"), refused(A, THEIRS, no_codec)),
-    ] {
-        let (leg, id, sdp) = (A, THEIRS, Sdp::new(text).unwrap());
-        let events = bench.order(SoundOrder::TakeOffer { leg, id, sdp });
-        assert_eq!(events, expected);
-    }
+    let events = bench.order(take_offer(A, THEIRS, "hello"));
+    assert_eq!(events, unusable(A, THEIRS, Unusable::Malformed));
+    let events = bench.order(take_offer(A, THEIRS, &sdp(A_IP, 5004, "18")));
+    assert_eq!(events, unusable(A, THEIRS, no_codec));
     bench.take_offer(A, &sdp(A_IP, 5004, "0"));
 
     bench.open(B, B_IP);
     bench.make_offer(B, A);
-    let answer = Sdp::new(sdp(B_IP, 6000, "8 101")).unwrap();
-    let (leg, id, sdp_of_b) = (B, OURS, answer);
-    let events = bench.order(SoundOrder::TakeAnswer {
-        leg,
-        id,
-        sdp: sdp_of_b,
-    });
-    assert_eq!(events, refused(B, OURS, no_codec));
+    let events = bench.order(take_answer(B, OURS, &sdp(B_IP, 6000, "8 101")));
+    assert_eq!(events, unusable(B, OURS, no_codec));
 
     // Two that have both called us, and that have nothing in common.
     bench.open(C, C_IP);
     bench.take_offer(C, &sdp(C_IP, 6000, "8"));
-    let (leg, id, like) = (C, THEIRS, Some(A));
-    let events = bench.order(SoundOrder::MakeAnswer { leg, id, like });
-    assert_eq!(events, refused(C, THEIRS, no_codec));
+    let events = bench.order(make(C, THEIRS, Some(A)));
+    assert_eq!(events, unusable(C, THEIRS, no_codec));
     // Nobody has failed. All three are there until they are closed.
     assert_eq!(bench.sound.legs.len(), 3);
 }
@@ -543,10 +747,8 @@ fn an_answer_that_would_be_too_long() {
         text += "m=a 1 b\n";
     }
     bench.take_offer(A, &text);
-    let (leg, id, like) = (A, THEIRS, None);
-    let why = Unusable::Malformed;
-    let events = bench.order(SoundOrder::MakeAnswer { leg, id, like });
-    assert_eq!(events, [SoundEvent::Unusable { leg, id, why }]);
+    let events = bench.order(make(A, THEIRS, None));
+    assert_eq!(events, unusable(A, THEIRS, Unusable::Malformed));
 }
 
 fn numbered(lane: Lane, n: u64) -> LegId {
@@ -602,27 +804,13 @@ fn legs_for_emergencies_are_kept_free() {
 
 #[test]
 fn orders_that_cannot_be_done_end_the_leg() {
-    let sdp = || Sdp::new(self::sdp(A_IP, 5004, "8")).unwrap();
-    let take_offer = |id| SoundOrder::TakeOffer {
-        leg: A,
-        id,
-        sdp: sdp(),
-    };
-    let take_answer = |id| SoundOrder::TakeAnswer {
-        leg: A,
-        id,
-        sdp: sdp(),
-    };
-    let make_offer = |id| SoundOrder::MakeOffer {
-        leg: A,
-        id,
-        like: None,
-    };
-    let make_answer = |id| SoundOrder::MakeAnswer {
-        leg: A,
-        id,
-        like: None,
-    };
+    let sdp = sdp(A_IP, 5004, "8");
+    let take_offer = |id| take_offer(A, id, &sdp);
+    let take_answer = |id| take_answer(A, id, &sdp);
+    let (leg, like) = (A, None);
+    let make_offer = |id| SoundOrder::MakeOffer { leg, id, like };
+    let make_answer = |id| SoundOrder::MakeAnswer { leg, id, like };
+    let withdraw = |id| SoundOrder::Withdraw { leg, id };
     let later = |id| OfferId { n: 1, ..id };
     let play = SoundOrder::Play {
         leg: A,
@@ -643,15 +831,26 @@ fn orders_that_cannot_be_done_end_the_leg() {
             vec![take_offer(THEIRS), make_answer(THEIRS)],
             take_answer(THEIRS),
         ),
-        // Rounds after the first one.
+        // A round while another one is open.
+        (vec![take_offer(THEIRS)], take_offer(THEIRS)),
         (vec![take_offer(THEIRS)], take_offer(later(THEIRS))),
         (vec![take_offer(THEIRS)], make_answer(later(THEIRS))),
         (vec![take_offer(THEIRS)], make_offer(OURS)),
         (vec![make_offer(OURS)], make_offer(later(OURS))),
         (vec![make_offer(OURS)], take_answer(later(OURS))),
         (vec![make_offer(OURS)], take_offer(THEIRS)),
+        // One that is over.
+        (vec![make_offer(OURS), take_answer(OURS)], make_offer(OURS)),
+        (
+            vec![take_offer(THEIRS), make_answer(THEIRS)],
+            take_offer(THEIRS),
+        ),
+        (
+            vec![take_offer(THEIRS), withdraw(THEIRS)],
+            make_answer(THEIRS),
+        ),
+        (vec![make_offer(OURS), withdraw(OURS)], take_answer(OURS)),
         // What comes in later stages.
-        (vec![], SoundOrder::Withdraw { leg: A, id: OURS }),
         (vec![], play),
         (vec![], SoundOrder::Silence { leg: A }),
         (vec![], SoundOrder::Apart { leg: A }),
@@ -724,6 +923,7 @@ fn orders_for_nobody() {
     for order in [
         SoundOrder::MakeOffer { leg, id, like },
         SoundOrder::TakeOffer { leg, id, sdp },
+        SoundOrder::Withdraw { leg, id },
         SoundOrder::Join { a: A, b: B },
         SoundOrder::Close { leg },
         SoundOrder::Start { leg },
@@ -826,9 +1026,10 @@ fn reports() {
 
 #[test]
 fn a_leg_is_small() {
-    // With the lines of refused streams, which are hardly longer than the offer.
-    let most = size_of::<Leg>() + 2 * SDP_BYTES;
-    assert!(most < types::limits::LEG_BYTES / 10, "{most}");
+    // Two rounds with the lines of refused streams, which are hardly longer than the offer, and
+    // what we said last.
+    let most = size_of::<Leg>() + 5 * SDP_BYTES;
+    assert!(most < types::limits::LEG_BYTES / 5, "{most}");
 }
 
 #[derive(Debug, Clone)]
@@ -840,11 +1041,11 @@ enum Step {
 
 fn any_order() -> impl Strategy<Value = SoundOrder> {
     let leg = prop::sample::select(vec![A, B, C]);
-    let id = prop::sample::select(vec![THEIRS, OURS, OfferId { n: 1, ..THEIRS }]);
+    let id = prop::sample::select(vec![THEIRS, OURS, their(1), our(1)]);
     let formats = prop::sample::select(vec!["8", "0 8 101", "0", "101 8 0", "18"]);
     let more = vec!["", "a=sendonly\r\n", "m=video 1 RTP/AVP 9\r\n", "m="];
     let more = prop::sample::select(more);
-    (0..16u8, leg.clone(), leg, id, formats, more).prop_map(
+    (0..18u8, leg.clone(), leg, id, formats, more).prop_map(
         |(kind, leg, other, id, formats, more)| {
             let like = Some(other).filter(|_| kind % 2 == 0);
             let sdp = Sdp::new(self::sdp(A_IP, 5004, formats) + more).unwrap();
@@ -855,6 +1056,7 @@ fn any_order() -> impl Strategy<Value = SoundOrder> {
                 7..10 => SoundOrder::TakeOffer { leg, id, sdp },
                 10..12 => SoundOrder::TakeAnswer { leg, id, sdp },
                 12..15 => SoundOrder::Join { a: leg, b: other },
+                15..17 => SoundOrder::Withdraw { leg, id },
                 _ => SoundOrder::Close { leg },
             }
         },
@@ -932,5 +1134,110 @@ proptest! {
             bench.close(leg);
         }
         prop_assert!(bench.is_empty());
+    }
+}
+
+/// What happens next in the rounds of a leg.
+#[derive(Debug, Clone, Copy)]
+enum Turn {
+    /// The phone offers something, or answers our offer. It names this port.
+    Good(u16),
+    /// The same, but we have no codec in common.
+    Bad,
+    /// We offer something, or answer the phone.
+    Ours,
+    Withdraw,
+}
+
+/// What a leg should be like.
+struct Model {
+    leg: LegId,
+    address: &'static str,
+    agreed: u16,
+    /// With the port that the phone has named, if it has.
+    open: Option<(OfferId, Option<u16>)>,
+    rounds: u32,
+}
+
+impl Model {
+    fn turn(&mut self, bench: &mut Bench, other: LegId, turn: Turn) {
+        let text = match turn {
+            Turn::Good(port) => sdp(self.address, port, "8"),
+            _ => sdp(self.address, 7000, "18"),
+        };
+        let named = match turn {
+            Turn::Good(port) => Some(port),
+            _ => None,
+        };
+        let is_theirs = matches!(turn, Turn::Good(_) | Turn::Bad);
+        let id = self.open.map_or_else(
+            || {
+                self.rounds += 1;
+                let by = if is_theirs { Side::Them } else { Side::Us };
+                OfferId { by, n: self.rounds }
+            },
+            |(id, _)| id,
+        );
+        let order = match (turn, id.by) {
+            (Turn::Withdraw, _) => SoundOrder::Withdraw { leg: self.leg, id },
+            // Only one of the two can be next in a round.
+            (Turn::Ours, _) if self.open.is_none() => make(self.leg, id, Some(other)),
+            (_, Side::Them) if self.open.is_some() => make(self.leg, id, Some(other)),
+            (Turn::Ours, _) => return,
+            (_, Side::Them) => take_offer(self.leg, id, &text),
+            (_, Side::Us) => take_answer(self.leg, id, &text),
+        };
+        let events = bench.order(order.clone());
+        match order {
+            SoundOrder::Withdraw { .. } => {
+                assert_eq!(events, []);
+                self.open = None;
+            }
+            SoundOrder::MakeOffer { .. } => {
+                assert!(matches!(events[..], [SoundEvent::Ours { .. }]));
+                self.open = Some((id, None));
+            }
+            SoundOrder::MakeAnswer { .. } => {
+                assert!(matches!(events[..], [SoundEvent::Ours { .. }]));
+                self.agreed = self.open.take().unwrap().1.unwrap();
+            }
+            _ if named.is_none() => {
+                assert_eq!(events, unusable(self.leg, id, Unusable::NoCommonCodec));
+                self.open = None;
+            }
+            SoundOrder::TakeOffer { .. } => {
+                assert_eq!(events, []);
+                self.open = Some((id, named));
+            }
+            _ => {
+                assert_eq!(events, []);
+                self.agreed = named.unwrap();
+                self.open = None;
+            }
+        }
+    }
+}
+
+proptest! {
+    /// Sound goes on in every moment, and always by what was agreed last.
+    #[test]
+    fn rounds_that_succeed_and_fail(turns in prop::collection::vec((any::<bool>(), prop_oneof![
+        3 => prop::sample::select(vec![7000, 7002, 7004]).prop_map(Turn::Good),
+        1 => Just(Turn::Bad),
+        3 => Just(Turn::Ours),
+        1 => Just(Turn::Withdraw),
+    ]), 1..60)) {
+        let mut bench = Bench::new([10000, 10002]);
+        bench.call("8", "8");
+        let model = |leg, address, agreed| Model { leg, address, agreed, open: None, rounds: 0 };
+        let (mut a, mut b) = (model(A, A_IP, 5004), model(B, B_IP, 6000));
+        for (is_a, turn) in turns {
+            if is_a {
+                a.turn(&mut bench, B, turn);
+            } else {
+                b.turn(&mut bench, A, turn);
+            }
+            bench.hear_each_other(a.agreed, b.agreed);
+        }
     }
 }

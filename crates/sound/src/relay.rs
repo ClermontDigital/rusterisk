@@ -99,17 +99,29 @@ impl Sound {
                 wait: false,
             } => self.open(now, leg, signed_in_from, out),
             SoundOrder::MakeOffer { leg, id, like } => {
-                self.speak(leg, id, like, out, Leg::make_offer);
+                self.round(leg, id, like, out, |leg, like| {
+                    leg.make_offer(id, like).map(Some)
+                });
             }
             SoundOrder::MakeAnswer { leg, id, like } => {
-                self.speak(leg, id, like, out, Leg::make_answer);
+                self.round(leg, id, like, out, |leg, like| {
+                    leg.make_answer(id, like).map(Some)
+                });
             }
             SoundOrder::TakeOffer { leg, id, sdp } => {
-                self.listen(leg, id, &sdp, out, Leg::take_offer);
+                self.round(leg, id, None, out, |leg, _| {
+                    leg.take_offer(id, &sdp).map(|()| None)
+                });
             }
             SoundOrder::TakeAnswer { leg, id, sdp } => {
-                self.listen(leg, id, &sdp, out, Leg::take_answer);
+                self.round(leg, id, None, out, |leg, _| {
+                    leg.take_answer(id, &sdp).map(|()| None)
+                });
             }
+            SoundOrder::Withdraw { leg, id } => self.round(leg, id, None, out, |leg, _| {
+                leg.withdraw(id);
+                Ok(None)
+            }),
             SoundOrder::Join { a, b } => self.join(a, b),
             SoundOrder::Close { leg } => {
                 self.step(leg, None, out, |leg, _, out| {
@@ -119,8 +131,7 @@ impl Sound {
                 self.ports.give_back(leg);
             }
             SoundOrder::Open { leg, .. } => self.fail(leg, "only desk phones work yet", out),
-            SoundOrder::Withdraw { leg, .. }
-            | SoundOrder::Play { leg, .. }
+            SoundOrder::Play { leg, .. }
             | SoundOrder::Silence { leg }
             | SoundOrder::Apart { leg }
             | SoundOrder::Start { leg } => {
@@ -176,44 +187,31 @@ impl Sound {
         self.legs.insert(id, Box::new(leg));
     }
 
-    /// Makes an offer or an answer.
-    fn speak(
+    /// Does one step of offer and answer, which may give something to say. If it fails, the round
+    /// is over, and what was agreed before it stays.
+    fn round(
         &mut self,
         leg: LegId,
         id: OfferId,
         like: Option<LegId>,
         out: &mut Out,
-        make: impl FnOnce(&mut Leg, OfferId, Option<&Leg>) -> Result<Sdp, Problem>,
+        work: impl FnOnce(&mut Leg, Option<&Leg>) -> Result<Option<Sdp>, Problem>,
     ) {
-        let made = self.step(leg, like, out, |leg, like, _| {
-            make(leg, id, like.as_deref())
+        let done = self.step(leg, like, out, |leg, like, _| {
+            let done = work(leg, like.as_deref());
+            if done.is_err() {
+                leg.withdraw(id);
+            }
+            leg.follow();
+            done
         });
-        match made {
-            Some(Ok(sdp)) => out.events.push(SoundEvent::Ours { leg, id, sdp }),
-            Some(Err(problem)) => self.refuse(leg, id, problem, out),
-            None => {}
-        }
-    }
-
-    /// Takes an offer or an answer.
-    fn listen(
-        &mut self,
-        leg: LegId,
-        id: OfferId,
-        sdp: &Sdp,
-        out: &mut Out,
-        take: impl FnOnce(&mut Leg, OfferId, &Sdp) -> Result<(), Problem>,
-    ) {
-        let taken = self.step(leg, None, out, |leg, _, _| take(leg, id, sdp));
-        if let Some(Err(problem)) = taken {
-            self.refuse(leg, id, problem, out);
-        }
-    }
-
-    fn refuse(&mut self, leg: LegId, id: OfferId, problem: Problem, out: &mut Out) {
-        match problem {
-            Problem::Unusable(why) => out.events.push(SoundEvent::Unusable { leg, id, why }),
-            Problem::OutOfOrder => self.fail(leg, "the round does not fit", out),
+        match done {
+            Some(Ok(Some(sdp))) => out.events.push(SoundEvent::Ours { leg, id, sdp }),
+            Some(Err(Problem::Unusable(why))) => {
+                out.events.push(SoundEvent::Unusable { leg, id, why });
+            }
+            Some(Err(Problem::OutOfOrder)) => self.fail(leg, "the round does not fit", out),
+            Some(Ok(None)) | None => {}
         }
     }
 
