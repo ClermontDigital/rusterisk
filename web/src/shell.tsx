@@ -76,7 +76,8 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
       </a>
       {/* It can come while the page is open, and a screen reader has to say it then. */}
       <div role="alert">
-        <EmergencyWarning status={status} />
+        {/* The last good news is worth nothing once the server has stopped answering. */}
+        <EmergencyWarning status={answers ? status : null} />
       </div>
       <header className="masthead">
         <div className="inside">
@@ -114,6 +115,9 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
           )}
         </div>
         <Page key={page} route={route} />
+        {status?.engine_status && (
+          <footer className="hint">Call engine {status.engine_status.version}</footer>
+        )}
       </main>
       <SessionEnd expiresAt={session.expires_at} onAsk={onAsk} onSignOut={signOut.submit} />
     </SiteContext>
