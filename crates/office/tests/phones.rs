@@ -10,7 +10,7 @@ use office::{
     End, State, TakesCalls, Weather,
     message::Message,
     network::{Network, Packet},
-    phone::{Call, Change, Direction, Login, Phone, Port, TakesChanges},
+    phone::{Call, Change, Direction, Login, Phone, TakesChanges},
     talk,
 };
 
@@ -91,13 +91,7 @@ impl Line {
 
     fn send(&mut self) {
         for (phone, last) in self.phones.iter_mut().zip(&mut self.sound) {
-            let sound = phone.sound_address();
             for (port, to, mut bytes) in std::mem::take(&mut phone.out) {
-                let port = match port {
-                    Port::Sip => phone.address.port(),
-                    Port::Sound => sound.port(),
-                    Port::Reports => sound.port() + 1,
-                };
                 let from = SocketAddr::new(phone.address.ip(), port);
                 let mut packet = Packet { from, to, bytes };
                 if port == 5060 {
@@ -109,7 +103,7 @@ impl Line {
                     packet.bytes = bytes;
                     let what = Message::read(&packet.bytes).map_or_else(|e| e, |m| m.summary());
                     self.trace.push(format!("{:?} {from} {what}", self.now));
-                } else if port == sound.port() {
+                } else if port % 2 == 0 {
                     *last = Some(packet.clone());
                 }
                 for delay in self.network.carry(&packet) {
@@ -137,7 +131,7 @@ impl Line {
                 match packet.to.port() {
                     5060 => phone.received(self.now, packet.from, &packet.bytes),
                     port if phone.listens_on(port) => {
-                        phone.heard(self.now, packet.from, port % 2 == 1, &packet.bytes);
+                        phone.heard(self.now, packet.from, port, &packet.bytes);
                     }
                     _ => {
                         let Packet { from, to, .. } = packet;
@@ -695,7 +689,7 @@ fn where_a_phone_listens() {
     let lost = "where nobody is";
     for who in [0, 1] {
         let mut line = talking(Weather::Fine, 1);
-        let old = line.phones[who].sound_port;
+        let old = line.call(who).sound_port;
         line.send_sound_to(who, old + 1000);
         assert!(line.complaints().contains(lost), "before anyone wanted it");
         line.astray.clear();
@@ -707,7 +701,7 @@ fn where_a_phone_listens() {
         assert!(line.call(who).later_offers.is_empty());
         line.run(SECOND / 2);
         assert_eq!(line.call(who).later_offers, [200]);
-        assert_eq!(line.phones[who].sound_port, old + 1000);
+        assert_eq!(line.call(who).sound_port, old + 1000);
         line.send_sound_to(who, old);
         assert_eq!(line.complaints(), "");
         line.run(SECOND);
@@ -739,7 +733,7 @@ fn where_a_phone_listens() {
         assert!(line.complaints().contains(lost), "without a reply");
     }
     let mut line = talking(Weather::Fine, 1);
-    let new = line.phones[0].sound_port + 1000;
+    let new = line.call(0).sound_port + 1000;
     line.wants(0, Change::Move);
     line.wants(1, Change::Hold);
     line.run(SECOND / 10);
@@ -752,7 +746,7 @@ fn where_a_phone_listens() {
 #[test]
 fn a_phone_that_holds_the_call_does_not_listen() {
     let mut line = talking(Weather::Fine, 1);
-    let port = line.phones[0].sound_port;
+    let port = line.call(0).sound_port;
     line.wants(0, Change::Hold);
     line.run(SECOND / 2);
     line.send_sound_to(0, port);
@@ -791,7 +785,7 @@ fn a_phone_that_holds_the_call_does_not_listen() {
     assert!(line.complaints().contains("does not listen"));
     // Whoever has agreed to a pause knows that it has begun when the ACK is here.
     let mut line = talking(Weather::Fine, 1);
-    let port = line.phones[1].sound_port;
+    let port = line.call(1).sound_port;
     line.wants(0, Change::Pause);
     line.run(SECOND / 2);
     line.send_sound_to(1, port);
@@ -813,6 +807,49 @@ fn sound_from_somewhere_else() {
         let is_it = complaints.contains("but it was to go to");
         assert_eq!(is_it, !is_right, "{complaints}");
     }
+}
+
+/// Sound can be faster than the 200, but it has to come from where the 200 says.
+#[test]
+fn sound_before_the_answer() {
+    for (last, port, kind, wanted) in [
+        (2, 20002, talk::ALAW, ""),
+        (3, 20002, talk::ALAW, "early sound from"),
+        (2, 20004, talk::ALAW, "early sound came from"),
+        (2, 20002, talk::ULAW, "early sound came from"),
+    ] {
+        let mut line = line(Weather::Fine, 1);
+        line.phones[1].habits.takes_calls = TakesCalls::After(SECOND);
+        line.dial();
+        line.run(SECOND / 2);
+        assert_eq!(line.call(0).state, State::Ringing);
+        let to = SocketAddr::new(line.phones[0].address.ip(), line.call(0).sound_port);
+        line.arrives(Packet {
+            from: SocketAddr::from(([192, 168, 1, last], port)),
+            to,
+            bytes: vec![0x80, kind],
+        });
+        line.run(3 * SECOND);
+        assert!(line.is_up());
+        let complaints = line.complaints();
+        assert_eq!(complaints.is_empty(), wanted.is_empty(), "{complaints}");
+        assert!(complaints.contains(wanted), "{complaints}");
+    }
+}
+
+/// Its answer names both codecs, and then either of them is right.
+#[test]
+fn an_answer_with_several_codecs() {
+    let mut line = line(Weather::Fine, 1);
+    line.phones[1].habits.takes_calls = TakesCalls::After(SECOND);
+    line.phones[1].habits.answers_all = true;
+    line.dial();
+    line.run(3 * SECOND);
+    let codec = |who| line.call(who).voice.as_ref().unwrap().codec;
+    assert_eq!([codec(0), codec(1)], [talk::ALAW, talk::ULAW]);
+    assert_eq!(line.hears(), [true, true]);
+    line.hang_up(0);
+    line.close(1);
 }
 
 /// 14.1.

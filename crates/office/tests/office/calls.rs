@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use link::Entry;
-use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Weather};
+use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Weather, phone::Change};
 use types::Cause;
 
 use crate::common::{
@@ -536,6 +536,147 @@ fn no_common_codec() {
         office.dial(0, "102");
         office.wait("the call to end", patience, |o| has_ended(o, 0));
         let is_good = is(&office, 0, State::Ended(End::Refused(488)));
+        close(office);
+        is_good
+    });
+}
+
+/// The second phone answers with every codec that both have, and may send any of them (RFC 3264, 6.1
+/// and 7). So the first one has to be told of all of them.
+///
+/// A known fault: our answer names only the first codec, and the first phone may ignore the others.
+/// Whoever repairs that takes `should_panic` away.
+#[test]
+#[should_panic(expected = "codec 0, agreed was 8")]
+fn an_answer_with_several_codecs() {
+    let mut office = open_with(Setup::default(), |office| {
+        office.phones[1].habits.answers_all = true;
+    });
+    assert!(connect(&mut office, 0, "102", 1));
+    office.run(SECOND);
+    assert!(office.wrong().is_empty(), "{:?}", office.wrong());
+    check_sound(&mut office, 0, 1, Weather::Fine);
+    close(office);
+}
+
+/// RFC 4733. The system on the other side takes orders by them, such as "press 1 for the sales team".
+#[test]
+fn keys_that_someone_presses() {
+    in_all_weathers(|setup| {
+        let mut office = open(setup);
+        let patience = office.patience();
+        let is_good = connect(&mut office, 0, "102", 1)
+            && office.wait("sound for both", patience, |o| {
+                o.heard(0, 1) > 0 && o.heard(1, 0) > 0
+            });
+        if !is_good {
+            close(office);
+            return false;
+        }
+        let pressed: [&[u8]; 2] = [&[1, 5, 5, 11], &[0, 10]];
+        for (who, keys) in pressed.iter().enumerate() {
+            for key in *keys {
+                office.do_with(who, |phone, _| phone.press(0, *key));
+            }
+        }
+        office.run(3 * SECOND);
+        let heard = [(0, 1), (1, 0)].map(|(speaker, listener): (u16, usize)| {
+            let ear = &office.call(listener).unwrap().ear;
+            let mut keys = ear.heard[&speaker].keys.clone();
+            // A storm mixes them, but each one says when it was pressed.
+            keys.sort_by_key(|(_, at)| *at);
+            keys.iter().map(|(key, _)| *key).collect::<Vec<_>>()
+        });
+        // A storm can lose all seven packets of a key, but it cannot make another one of it.
+        for (heard, pressed) in heard.iter().zip(pressed) {
+            let mut pressed = pressed.iter();
+            let is_part = heard.iter().all(|key| pressed.any(|it| it == key));
+            assert!(is_part, "{heard:?}");
+        }
+        let is_all = heard == pressed.map(<[u8]>::to_vec);
+        assert!(is_all || office.is_storm(), "{heard:?}");
+        close(office);
+        true
+    });
+}
+
+/// Someone is on the phone, gets another call, holds the first one, and goes back and forth.
+#[test]
+fn two_calls_on_one_phone() {
+    // The calls of the first phone in the middle, and who is on the other side.
+    const CALLS: [(usize, usize); 2] = [(0, 1), (1, 2)];
+    let heard = |office: &Office, listener: usize, call: usize, speaker: usize| {
+        let ear = &office.phone(listener).calls[call].ear;
+        let heard = ear.heard.get(&(speaker as u16));
+        heard.map_or(0, |heard| heard.packets)
+    };
+    let hear = |office: &Office| {
+        CALLS.map(|(call, other)| [heard(office, 0, call, other), heard(office, other, 0, 0)])
+    };
+    let is_up = |office: &Office| {
+        let is_up = |phone: usize, call: usize| {
+            office.phone(phone).calls.get(call).map(|it| it.state) == Some(State::Talking)
+        };
+        is_up(0, 0) && is_up(0, 1) && is_up(1, 0) && is_up(2, 0)
+    };
+    in_all_weathers(|setup| {
+        let mut office = open(Setup {
+            extensions: vec![("101", 1), ("102", 1), ("103", 1)],
+            ..setup
+        });
+        let patience = office.patience();
+        let mut is_good = connect(&mut office, 0, "102", 1);
+        for (call, change) in [
+            (0, Change::Hold),
+            (1, Change::Hold),
+            (0, Change::GoOn),
+            (0, Change::Hold),
+            (1, Change::GoOn),
+        ] {
+            if !is_good {
+                break;
+            }
+            let count = office.phone(0).calls[call].later_offers.len();
+            office.do_with(0, |phone, now| phone.offer_again(now, call, change));
+            is_good = office.wait("a yes", patience + 10 * SECOND, |o| {
+                let offers = &o.phone(0).calls[call].later_offers;
+                offers.len() > count && offers.last() == Some(&200)
+            });
+            // The other call comes in only now.
+            if is_good && office.phone(0).calls.len() == 1 {
+                is_good = connect(&mut office, 2, "101", 0);
+            }
+            if !is_good {
+                break;
+            }
+            office.run(2 * SECOND);
+            let before = hear(&office);
+            office.run(2 * SECOND);
+            is_good = is_up(&office);
+            if is_good {
+                let hears = [0, 1].map(|call| office.phone(0).calls[call].terms.way.hears);
+                assert!(hears != [true, true], "both at once");
+                let after = hear(&office);
+                // On hold, the first phone does not listen, and the other one hears it all the same.
+                for call in [0, 1] {
+                    let heard = [0, 1].map(|who| after[call][who] - before[call][who]);
+                    let expected = [hears[call], true];
+                    assert_eq!(heard.map(|heard| heard > 0), expected, "{call}: {heard:?}");
+                    assert!(heard[1] > 20, "{call}: {heard:?}");
+                }
+            }
+        }
+        if is_good {
+            // One of them ends, and the other one goes on.
+            office.do_with(0, |phone, now| phone.hang_up(now, 0));
+            is_good = office.wait("one phone to be free", patience, |o| has_ended(o, 1));
+            office.run(2 * SECOND);
+            is_good = is_good && both_talk(&office, 0, 2);
+        }
+        assert!(is_good || office.is_storm());
+        for call in 0..office.phone(0).calls.len() {
+            office.do_with(0, |phone, now| phone.hang_up(now, call));
+        }
         close(office);
         is_good
     });

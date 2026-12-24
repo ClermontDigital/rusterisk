@@ -37,6 +37,9 @@ pub struct Habits {
     /// Calls without an offer, and says what it can do only in the ACK (RFC 3261, 13.2.1).
     pub offers_late: bool,
     pub codecs: Vec<u8>,
+    /// Names every codec that both have in its answer, and not only one. Then it sends the last of
+    /// them, because all of them are agreed (RFC 3264, 6.1 and 7).
+    pub answers_all: bool,
     /// What stands behind its address in `Contact`.
     pub contact: String,
 }
@@ -51,6 +54,7 @@ impl Default for Habits {
             takes_changes: TakesChanges::Always,
             offers_late: false,
             codecs: vec![ALAW, ULAW],
+            answers_all: false,
             contact: String::new(),
         }
     }
@@ -184,6 +188,14 @@ pub struct Call {
     both_know_the_end: Option<Duration>,
     pub ear: Ear,
     pub voice: Option<Voice>,
+    /// Where its sound comes from, and where the phone listens to it.
+    pub sound_port: u16,
+    /// Where it listens as well: in the new place as long as nobody has agreed to it, and then for
+    /// a moment in the old one.
+    moves_to: Option<u16>,
+    has_left: Option<(u16, Duration)>,
+    /// Sound that came before the answer: from where, and as what.
+    came_early: Vec<(SocketAddr, u8)>,
     id: String,
     /// `From` and `To` of our own requests.
     here: String,
@@ -277,12 +289,6 @@ struct Challenge {
     count: u32,
 }
 
-pub enum Port {
-    Sip,
-    Sound,
-    Reports,
-}
-
 pub struct Phone {
     pub user: String,
     pub password: String,
@@ -291,12 +297,6 @@ pub struct Phone {
     pub address: SocketAddr,
     /// What it believes and writes. Different behind NAT.
     says: SocketAddr,
-    /// Where its sound comes from, and where it listens.
-    pub sound_port: u16,
-    /// Where it listens as well: in the new place as long as nobody has agreed to it, and then for
-    /// a moment in the old one.
-    moves_to: Option<u16>,
-    has_left: Option<(u16, Duration)>,
     office: SocketAddr,
     pub habits: Habits,
     random: Repeatable,
@@ -311,7 +311,8 @@ pub struct Phone {
     /// Requests that got no reply in time. One that comes too late means nothing.
     given_up: Vec<String>,
     got: Vec<Got>,
-    pub out: Vec<(Port, SocketAddr, Vec<u8>)>,
+    /// The port that it leaves from, where it goes, and what it is.
+    pub out: Vec<(u16, SocketAddr, Vec<u8>)>,
     pub complaints: Vec<String>,
     /// Descriptions whose number went up by more than one. RFC 3264, 8 wants exactly one. The
     /// office also counts an offer that has never left it, because the phone made one first. A
@@ -339,9 +340,6 @@ impl Phone {
             who,
             address,
             says: address,
-            sound_port: 20000 + 2 * who,
-            moves_to: None,
-            has_left: None,
             office,
             habits: Habits::default(),
             random,
@@ -393,9 +391,10 @@ impl Phone {
             .headers
             .push(("Contact".into(), format!("<{}>", self.contact())));
         let mut terms = Terms::default();
+        let sound_port = self.free_port();
         if !self.habits.offers_late {
             let codecs = &self.habits.codecs;
-            invite.body = talk::describe(self.says.ip(), self.sound_port, codecs, 1);
+            invite.body = talk::describe(self.says.ip(), sound_port, codecs, 1);
             (terms.ours, terms.number) = (invite.body.clone(), 1);
         }
         self.calls.push(Call {
@@ -411,6 +410,10 @@ impl Phone {
             both_know_the_end: None,
             ear: Ear::default(),
             voice: None,
+            sound_port,
+            moves_to: None,
+            has_left: None,
+            came_early: Vec::new(),
             id,
             here,
             there,
@@ -492,6 +495,13 @@ impl Phone {
         self.go_on(now, call);
     }
 
+    /// See `Voice::press`.
+    pub fn press(&mut self, call: usize, key: u8) {
+        if let Some(voice) = self.calls.get_mut(call).and_then(|it| it.voice.as_mut()) {
+            voice.press(key);
+        }
+    }
+
     /// The next request of this call, without sending it.
     pub fn request_in_call(&mut self, method: &str, call: usize) -> Option<Message> {
         let it = self.calls.get_mut(call)?;
@@ -539,20 +549,31 @@ impl Phone {
         }
     }
 
-    pub fn heard(&mut self, now: Duration, from: SocketAddr, is_report: bool, packet: &[u8]) {
+    /// `port` is where it came to. Sound comes to an even one, and reports to the one above it.
+    pub fn heard(&mut self, now: Duration, from: SocketAddr, port: u16, packet: &[u8]) {
+        let is_report = port % 2 == 1;
+        let office = self.office.ip();
         let grace = |call: &Call| {
             let both_know = call.both_know_the_end;
             both_know.is_none_or(|at| now <= at + ON_THE_WAY)
         };
         // Sound can be faster than the message that explains it (RFC 3264, 5.1).
         let is_early = |call: &Call| call.is_outgoing && call.voice.is_none();
-        let open = |call: &&mut Call| (call.voice.is_some() || is_early(call)) && grace(call);
+        let open = |call: &&mut Call| {
+            call.listens_on(port) && (call.voice.is_some() || is_early(call)) && grace(call)
+        };
         let result = match self.calls.iter_mut().rev().find(open) {
             None => Err("sound without a call".into()),
-            Some(call) if is_early(call) => Ok(()),
+            // The answer has to fit to it, see `take_answer`.
+            Some(call) if is_early(call) && from.ip() == office => {
+                if let (false, Some(kind)) = (is_report, packet.get(1)) {
+                    call.came_early.push((from, kind & 0x7f));
+                }
+                Ok(())
+            }
+            Some(call) if is_early(call) => Err(format!("early sound from {from}")),
             Some(call) => {
-                let port = from.port() - u16::from(is_report);
-                let place = SocketAddr::new(from.ip(), port);
+                let place = SocketAddr::new(from.ip(), from.port() - u16::from(is_report));
                 let hears = call.terms.hears.iter().chain(&call.terms.early);
                 let hears = hears.filter(|it| it.from == place && now <= it.until);
                 let hears: Vec<_> = hears.collect();
@@ -566,7 +587,10 @@ impl Phone {
                 } else if let Some(agreed) = codecs.first() {
                     let kind = packet.get(1).map(|kind| kind & 0x7f);
                     let codec = codecs.iter().find(|codec| Some(**codec) == kind);
-                    call.ear.packet(now, *codec.unwrap_or(agreed), packet)
+                    match kind {
+                        Some(talk::KEYS) => call.ear.key(packet),
+                        _ => call.ear.packet(now, *codec.unwrap_or(agreed), packet),
+                    }
                 } else {
                     Err("sound for a phone that does not listen".into())
                 }
@@ -598,7 +622,7 @@ impl Phone {
         let free = (0..self.calls.len()).filter(|call| self.is_free(*call));
         let wishes = free.filter_map(|call| Some(self.calls.get(call)?.wish?.1));
         let calls = voices.chain(answers).chain(quiet).chain(wishes);
-        let left = self.has_left.map(|(_, until)| until);
+        let left = self.calls.iter().filter_map(|c| Some(c.has_left?.1));
         let all = sent
             .chain(got)
             .chain(calls)
@@ -611,9 +635,6 @@ impl Phone {
         if self.renew_at.is_some_and(|at| at <= now) {
             self.renew_at = None;
             self.register(now);
-        }
-        if self.has_left.is_some_and(|(_, until)| until <= now) {
-            self.has_left = None;
         }
         for call in 0..self.calls.len() {
             self.call_due(now, call);
@@ -631,6 +652,7 @@ impl Phone {
         let Some(it) = self.calls.get_mut(call) else {
             return;
         };
+        it.has_left.take_if(|(_, until)| *until <= now);
         // Also a phone that sends no sound goes on counting, and sends its reports.
         if let Some(voice) = &mut it.voice
             && let Some((packet, is_report)) = voice.due(now)
@@ -638,11 +660,7 @@ impl Phone {
         {
             let mut to = voice.to;
             to.set_port(to.port() + u16::from(is_report));
-            let port = if is_report {
-                Port::Reports
-            } else {
-                Port::Sound
-            };
+            let port = it.sound_port + u16::from(is_report);
             self.out.push((port, to, packet));
         }
         if it.answer_at.is_some_and(|at| at <= now) {
@@ -672,7 +690,7 @@ impl Phone {
             };
             sent.next = Some(now + sent.wait);
             self.out
-                .push((Port::Sip, self.office, sent.message.write()));
+                .push((self.address.port(), self.office, sent.message.write()));
         }
     }
 
@@ -738,7 +756,7 @@ impl Phone {
             got.wait = (got.wait * 2).min(T2);
             got.next = Some(now + got.wait);
             let reply = got.reply.clone().unwrap_or_default();
-            self.out.push((Port::Sip, self.office, reply));
+            self.out.push((self.address.port(), self.office, reply));
         }
     }
 
@@ -770,6 +788,7 @@ impl Phone {
         let from = message.need("From");
         let here = format!("{};tag={}", message.need("To"), self.word());
         let number = 1 + self.number() % 5000;
+        let sound_port = self.free_port();
         self.calls.push(Call {
             is_outgoing: false,
             state: State::Ringing,
@@ -786,6 +805,10 @@ impl Phone {
             both_know_the_end: None,
             ear: Ear::default(),
             voice: None,
+            sound_port,
+            moves_to: None,
+            has_left: None,
+            came_early: Vec::new(),
             id: id.into(),
             here,
             there: from.into(),
@@ -962,7 +985,7 @@ impl Phone {
         let bytes = reply.write();
         let is_silent = code == 0;
         if !is_silent {
-            self.out.push((Port::Sip, self.office, bytes.clone()));
+            self.out.push((self.address.port(), self.office, bytes.clone()));
         }
         self.got.push(Got {
             branch: message.branch().unwrap_or_default().into(),
@@ -1126,7 +1149,7 @@ impl Phone {
             return false;
         };
         if let Some(reply) = got.reply.clone() {
-            self.out.push((Port::Sip, self.office, reply));
+            self.out.push((self.address.port(), self.office, reply));
         }
         true
     }
@@ -1152,7 +1175,7 @@ impl Phone {
             set(&mut reply, "To", to);
         }
         let bytes = reply.write();
-        self.out.push((Port::Sip, self.office, bytes.clone()));
+        self.out.push((self.address.port(), self.office, bytes.clone()));
         self.got.push(Got {
             branch: message.branch().unwrap_or_default().into(),
             method: message.method().into(),
@@ -1181,7 +1204,7 @@ impl Phone {
 
     fn reply(&mut self, reply: &Message, code: u16, call: usize) {
         let bytes = reply.write();
-        self.out.push((Port::Sip, self.office, bytes.clone()));
+        self.out.push((self.address.port(), self.office, bytes.clone()));
         let mut invites = self
             .got
             .iter_mut()
@@ -1275,7 +1298,7 @@ impl Phone {
     }
 
     fn send(&mut self, now: Duration, message: Message, call: Option<usize>) {
-        self.out.push((Port::Sip, self.office, message.write()));
+        self.out.push((self.address.port(), self.office, message.write()));
         self.sent.push(Sent {
             message,
             call,
@@ -1375,7 +1398,7 @@ impl Phone {
         } else {
             // A repeated one. Only an INVITE has to say that it is here.
             if let Some(ack) = sent.ack.clone() {
-                self.out.push((Port::Sip, self.office, ack));
+                self.out.push((self.address.port(), self.office, ack));
             }
             return Ok(());
         }
@@ -1509,7 +1532,7 @@ impl Phone {
                     _ => String::new(),
                 };
                 let ack = self.ack_for_answer(call, answer);
-                self.out.push((Port::Sip, office, ack.clone()));
+                self.out.push((self.address.port(), office, ack.clone()));
                 if let Some(sent) = self.sent.get_mut(place) {
                     sent.ack = Some(ack);
                 }
@@ -1575,13 +1598,15 @@ impl Phone {
             };
             let number = message.cseq().map_or(0, |(number, _)| number);
             let ack = self.ack_for(call, number, None, answer);
-            self.out.push((Port::Sip, self.office, ack.clone()));
+            self.out.push((self.address.port(), self.office, ack.clone()));
             if let Some(sent) = self.sent.get_mut(place) {
                 sent.ack = Some(ack);
             }
-            if let Some(port) = self.moves_to.take() {
-                self.has_left = Some((self.sound_port, now + ON_THE_WAY));
-                self.sound_port = port;
+            if let Some(it) = self.calls.get_mut(call)
+                && let Some(port) = it.moves_to.take()
+            {
+                it.has_left = Some((it.sound_port, now + ON_THE_WAY));
+                it.sound_port = port;
             }
             self.settle(now, call);
             self.later_offer_got(call, code);
@@ -1620,8 +1645,8 @@ impl Phone {
 
     /// Our INVITE during a call has come to nothing. What was agreed before still counts.
     fn is_over(&mut self, call: usize) {
-        self.moves_to = None;
         if let Some(it) = self.calls.get_mut(call) {
+            it.moves_to = None;
             it.open = None;
             it.terms.early = None;
         }
@@ -1650,7 +1675,7 @@ impl Phone {
             .with("To", message.need("To"))
             .with("CSeq", format!("{number} ACK"))
             .write();
-        self.out.push((Port::Sip, self.office, ack.clone()));
+        self.out.push((self.address.port(), self.office, ack.clone()));
         sent.ack = Some(ack);
     }
 
@@ -1748,7 +1773,11 @@ impl Phone {
             Change::Hold => offer.way = Direction::SENDS,
             Change::Pause => offer.way = Direction::NEITHER,
             Change::GoOn => offer.way = Direction::BOTH,
-            Change::Move => self.moves_to = Some(self.sound_port + 1000),
+            Change::Move => {
+                if let Some(it) = self.calls.get_mut(call) {
+                    it.moves_to = Some(it.sound_port + 1000);
+                }
+            }
             Change::Ask => offer.codecs.clear(),
         }
         if change != Change::Ask {
@@ -1769,13 +1798,14 @@ impl Phone {
     /// What this phone says about its sound. It has the next number if it is anything new
     /// (RFC 3264, 8).
     fn describe(&mut self, call: usize, codecs: &[u8], way: Direction) -> String {
-        let (host, port) = (self.says.ip(), self.moves_to.unwrap_or(self.sound_port));
+        let host = self.says.ip();
+        let Some(it) = self.calls.get_mut(call) else {
+            return String::new();
+        };
+        let port = it.moves_to.unwrap_or(it.sound_port);
         let write = |number| {
             let all = talk::describe(host, port, codecs, number);
             all.replace(Direction::BOTH.line(), way.line())
-        };
-        let Some(it) = self.calls.get_mut(call) else {
-            return String::new();
         };
         let terms = &mut it.terms;
         if terms.ours != write(terms.number) {
@@ -1832,12 +1862,23 @@ impl Phone {
         }
         it.terms.wants = offer.way;
         let codec = wanted.codecs.first().copied().unwrap_or_default();
-        self.talk(now, call, &wanted, codec, way.mirrored());
-        Ok(())
+        let is_other = |(from, kind): &(SocketAddr, u8)| {
+            *from != wanted.to || !wanted.codecs.contains(kind)
+        };
+        let early = std::mem::take(&mut it.came_early);
+        let early = early.into_iter().find(is_other);
+        // The other side may send any codec that its answer names.
+        self.talk(now, call, &wanted, (codec, &wanted.codecs), way.mirrored());
+        match early {
+            Some((from, kind)) => Err(format!(
+                "early sound came from {from} with codec {kind}, but the answer says {wanted:?}"
+            )),
+            None => Ok(()),
+        }
     }
 
-    /// Does what the other side has offered. Gives our answer, which has one codec. `None`: there
-    /// is none that both have.
+    /// Does what the other side has offered. Gives our answer. `None`: there is no codec that both
+    /// have.
     fn agree(
         &mut self,
         now: Duration,
@@ -1845,17 +1886,29 @@ impl Phone {
         wanted: &Wanted,
         their_way: Direction,
     ) -> Option<String> {
-        let mut codecs = self.habits.codecs.iter().copied();
-        let codec = codecs.find(|codec| wanted.codecs.contains(codec))?;
+        let codecs = self.habits.codecs.iter().copied();
+        let mut codecs: Vec<u8> = codecs.filter(|codec| wanted.codecs.contains(codec)).collect();
+        if !self.habits.answers_all {
+            codecs.truncate(1);
+        }
+        let codec = codecs.last().copied()?;
         let terms = &mut self.calls.get_mut(call)?.terms;
         terms.they_want = their_way;
         let way = terms.wants.and(their_way.mirrored());
-        let answer = self.describe(call, &[codec], way);
-        self.talk(now, call, wanted, codec, way);
+        let answer = self.describe(call, &codecs, way);
+        self.talk(now, call, wanted, (codec, &codecs), way);
         Some(answer)
     }
 
-    fn talk(&mut self, now: Duration, call: usize, wanted: &Wanted, codec: u8, way: Direction) {
+    /// From now on it sends this codec, and hears these.
+    fn talk(
+        &mut self,
+        now: Duration,
+        call: usize,
+        wanted: &Wanted,
+        (codec, hears): (u8, &[u8]),
+        way: Direction,
+    ) {
         if self.has_ended(call) {
             return;
         }
@@ -1867,7 +1920,7 @@ impl Phone {
         it.terms.way = way;
         it.terms.hears.push(Hears {
             from: wanted.to,
-            codecs: vec![codec],
+            codecs: hears.to_vec(),
             is_on: way.hears,
             until: Duration::MAX,
         });
@@ -1893,10 +1946,16 @@ impl Phone {
 
     /// Whether this phone waits for sound there, or for reports at the port above.
     pub fn listens_on(&self, port: u16) -> bool {
-        let left = self.has_left.map(|(port, _)| port);
-        let mut others = self.moves_to.into_iter().chain(left);
-        let port = port & !1;
-        port == self.sound_port || others.any(|other| other == port)
+        self.calls.iter().any(|call| call.listens_on(port))
+    }
+
+    /// Each call that is still going on has its own.
+    fn free_port(&self) -> u16 {
+        let is_up = |call: &&Call| !matches!(call.state, State::Ended(_));
+        let used = self.calls.iter().filter(is_up).map(|call| call.sound_port);
+        let used: Vec<u16> = used.collect();
+        let mut ports = (0..100).map(|n| 20000 + 2 * self.who + 200 * n);
+        ports.find(|port| !used.contains(port)).expect("not that many calls")
     }
 
     /// The other side is gone. It is told so all the same, in case it is not.
@@ -1976,12 +2035,17 @@ impl Phone {
         u64::from_le_bytes(bytes)
     }
 
-    pub fn sound_address(&self) -> SocketAddr {
-        SocketAddr::new(self.address.ip(), self.sound_port)
-    }
-
     pub fn believed(&self) -> IpAddr {
         self.says.ip()
+    }
+}
+
+impl Call {
+    fn listens_on(&self, port: u16) -> bool {
+        let left = self.has_left.map(|(port, _)| port);
+        let mut others = self.moves_to.into_iter().chain(left);
+        let port = port & !1;
+        port == self.sound_port || others.any(|other| other == port)
     }
 }
 

@@ -19,7 +19,7 @@ use types::{
 use crate::{
     message::Message,
     network::{Network, Packet, Weather},
-    phone::{Call, Login, Phone, Port, State},
+    phone::{Call, Login, Phone, State},
     referee::Referee,
 };
 
@@ -300,6 +300,10 @@ impl Office {
         }
     }
 
+    pub fn is_storm(&self) -> bool {
+        self.network.weather() == Weather::Storm
+    }
+
     pub fn weather(&mut self, weather: Weather) {
         self.say(format_args!("the weather is {weather:?}"));
         self.network.change(weather);
@@ -420,7 +424,8 @@ impl Office {
         }
         if !out.events.is_empty() {
             let count = out.events.len();
-            self.astray.push(format!("{count} ports are not free again"));
+            self.astray
+                .push(format!("{count} ports are not free again"));
         }
     }
 
@@ -549,10 +554,7 @@ impl Office {
         if port == it.address.port() {
             self.do_with(phone, |it, now| it.received(now, from, &packet.bytes));
         } else if it.listens_on(port) {
-            let is_report = port % 2 == 1;
-            self.do_with(phone, |it, now| {
-                it.heard(now, from, is_report, &packet.bytes)
-            });
+            self.do_with(phone, |it, now| it.heard(now, from, port, &packet.bytes));
         } else {
             self.lost_its_way(&packet);
         }
@@ -672,14 +674,9 @@ impl Office {
         let Some(it) = self.phones.get_mut(phone) else {
             return;
         };
-        let (address, sound) = (it.address, it.sound_address());
+        let host = it.address.ip();
         for (port, to, bytes) in std::mem::take(&mut it.out) {
-            let from = match port {
-                Port::Sip => address,
-                Port::Sound => sound,
-                Port::Reports => SocketAddr::new(sound.ip(), sound.port() + 1),
-            };
-            self.send(from, to, bytes);
+            self.send(SocketAddr::new(host, port), to, bytes);
         }
     }
 

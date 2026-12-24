@@ -6,7 +6,9 @@ use link::{Entry, Store};
 use office::{End, Office, Phone, Setup, State, Weather};
 use types::{Caller, Random, Repeatable};
 
-use crate::common::{SECOND, both_talk, close, connect, has_ended, in_all_weathers, is, open};
+use crate::common::{
+    SECOND, both_talk, check_sound, close, connect, has_ended, in_all_weathers, is, open,
+};
 
 const SIP: u16 = 5060;
 /// In place of a code, when nothing came at all.
@@ -253,6 +255,29 @@ fn nobody_else_is_heard_in_a_call() {
     // The phones complain about sound that is not from the other one, and `close` looks at that.
     assert!(both_talk(&office, 0, 1));
     assert!(office.came_back(stranger()).is_empty());
+    close(office);
+}
+
+/// A phone was in a call a moment ago, and its last sound arrives while the next one rings, from
+/// another port than the one that counts now. Nobody hears that, and it does not turn the sound of
+/// the new call away from the phone.
+#[test]
+fn a_stray_packet_before_the_answer() {
+    let mut office = open(Setup::default());
+    office.dial(0, "102");
+    office.wait("the phone to ring", SECOND, |o| is(o, 1, State::Ringing));
+    let mut sound = vec![0x80, 8, 0, 1, 0, 0, 0, 1, 1, 2, 3, 4];
+    sound.extend([0x55; 160]);
+    for phone in [0, 1] {
+        let host = office.phone(phone).address.ip();
+        for port in (10000..10008).step_by(2) {
+            office.send_as((host, 40000).into(), port, sound.clone());
+        }
+    }
+    office.run(SECOND / 10);
+    office.answer(1);
+    office.wait("both to talk", SECOND, |o| both_talk(o, 0, 1));
+    check_sound(&mut office, 0, 1, Weather::Fine);
     close(office);
 }
 
