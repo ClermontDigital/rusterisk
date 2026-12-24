@@ -213,7 +213,7 @@ async fn the_front_leaves_room_for_the_health_check() {
     tokio::spawn(serve(Both { front, own }, app, limits, forever));
 
     let mut waiting = Vec::new();
-    for _ in 0..256 {
+    for _ in 0..264 {
         let mut stream = place.ask().await;
         // The next request has begun already.
         stream.write_all(b"G").await.unwrap();
@@ -222,7 +222,7 @@ async fn the_front_leaves_room_for_the_health_check() {
     sleep(Duration::from_millis(1)).await;
     assert_eq!(logged.text(), "");
     drop(waiting);
-    for _ in 0..256 {
+    for _ in 0..264 {
         let mut stream = UnixStream::connect(&place.path).await.unwrap();
         let _ = stream.write_all(REQUEST.as_bytes()).await;
         assert_eq!(stream.read(&mut [0]).await.unwrap_or_default(), 0);
