@@ -8,7 +8,8 @@ use std::{
 use link::{Entry, Event, Site, Store};
 use types::{
     Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, Lane, LegId, Now, OfferId, Random,
-    Rejection, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp, limits,
+    RecordId, Rejection, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp,
+    limits,
 };
 
 use crate::{
@@ -388,7 +389,7 @@ impl Exchange {
             self.breaks_an_office = true;
         }
         let mut from = party(&arrival, None);
-        let plan = self.ask(|site| {
+        let plan = self.ask(arrival.record, "where it goes", |site| {
             from = party(&arrival, Some(site));
             plan(site, ordinary)
         });
@@ -400,9 +401,14 @@ impl Exchange {
         }
     }
 
-    /// Asks the site about a call. `None`: that broke. Then only this call has to do without the
-    /// answer.
-    fn ask<T>(&mut self, question: impl FnOnce(&Site) -> T) -> Option<T> {
+    /// Asks the site `what` about a call. `None`: that broke. Then only this call has to do without
+    /// the answer.
+    fn ask<T>(
+        &mut self,
+        record: RecordId,
+        what: &str,
+        question: impl FnOnce(&Site) -> T,
+    ) -> Option<T> {
         let ask = || {
             #[cfg(test)]
             crate::leg::burn(&mut self.fuse);
@@ -413,7 +419,7 @@ impl Exchange {
         };
         let answer = catch_unwind(AssertUnwindSafe(ask)).ok();
         if answer.is_none() {
-            tracing::error!("a fault: the site gives no answer about a call");
+            tracing::error!(%record, what, "a fault: the site gives no answer about a call");
         }
         answer
     }
@@ -459,7 +465,7 @@ impl Exchange {
         #[cfg(any(test, feature = "faults"))]
         let breaks = std::mem::take(&mut self.breaks_an_office);
         // If this breaks, nobody knows the office, and the call goes on all the same.
-        let office = self.ask(|site| {
+        let office = self.ask(attempt.record, "from which office", |site| {
             #[cfg(any(test, feature = "faults"))]
             assert!(!breaks, "the fault that someone has dialled");
             office(site, &attempt.by, attempt.address)
