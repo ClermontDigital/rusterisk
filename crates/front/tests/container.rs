@@ -46,9 +46,8 @@ fn an_image_holds_the_program_and_nothing_else() {
             let top = name.split('/').next().unwrap();
             [".dockerenv", "dev", "etc", "proc", "sys"].contains(&top)
         };
-        let (theirs, ours): (Vec<_>, Vec<_>) = entries
-            .iter()
-            .partition(|entry| of_docker(&entry.name));
+        let (theirs, ours): (Vec<_>, Vec<_>) =
+            entries.iter().partition(|entry| of_docker(&entry.name));
         assert!(theirs.iter().all(|entry| entry.bytes == 0), "{theirs:?}");
         // The program, and the folder for the one file that it writes, which is its own.
         let mut ours: Vec<_> = ours
@@ -67,7 +66,10 @@ fn an_image_holds_the_program_and_nothing_else() {
         assert_eq!(how, format!("{user}:{user} [\"/rusterisk-front\"]"));
         let format = "{{json .Config.Env}}";
         let told = well(&["image", "inspect", "--format", format, &image]);
-        assert!(told.contains(&format!("\"RUSTERISK_FRONT={role}\"")), "{told}");
+        assert!(
+            told.contains(&format!("\"RUSTERISK_FRONT={role}\"")),
+            "{told}"
+        );
     }
 }
 
@@ -215,6 +217,9 @@ fn it_runs_without_rights_and_passes_clients_on() {
         let ended = well(&["inspect", "--format", format, &container.name]);
         assert_eq!(ended, "0 false");
         let said = container.said();
-        assert!(said.contains("ends, and so do the connections that were open: 1"), "{said}");
+        assert!(
+            said.contains("ends, and so do the connections that were open: 1"),
+            "{said}"
+        );
     }
 }
