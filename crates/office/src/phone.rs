@@ -311,6 +311,11 @@ pub struct Phone {
     got: Vec<Got>,
     pub out: Vec<(Port, SocketAddr, Vec<u8>)>,
     pub complaints: Vec<String>,
+    /// Descriptions whose number went up by more than one. RFC 3264, 8 wants exactly one. The
+    /// office also counts an offer that has never left it, because the phone made one first. A
+    /// number that goes up too far does no harm, but one that comes twice is taken for the old
+    /// description. So this is no complaint of the phone, and the test says whether it may be.
+    pub jumps: Vec<String>,
 }
 
 pub struct Login {
@@ -346,6 +351,7 @@ impl Phone {
             got: Vec::new(),
             out: Vec::new(),
             complaints: Vec::new(),
+            jumps: Vec::new(),
         }
     }
 
@@ -1751,7 +1757,9 @@ impl Phone {
             return Err(format!("our sound is to go to {}", wanted.to));
         }
         let last = std::mem::replace(&mut it.terms.theirs, sdp.to_owned());
-        check_number(&last, sdp, missed)?;
+        if let Some(jump) = check_number(&last, sdp, missed)? {
+            self.jumps.push(format!("{}: {jump}", self.user));
+        }
         Ok((wanted, way))
     }
 
@@ -1945,11 +1953,12 @@ fn is_later(invite: &Message) -> bool {
     tag(invite.need("To")).is_some()
 }
 
-/// A description has the same origin as the one before it, and the next number if anything in it is
-/// new (RFC 3264, 8). `missed` of them may have been lost in between.
-fn check_number(last: &str, sdp: &str, missed: u64) -> Result<(), String> {
+/// A description has the same origin as the one before it, and a higher number if anything in it is
+/// new (RFC 3264, 8). `missed` of them may have been lost in between. Says if the number is not
+/// the next one.
+fn check_number(last: &str, sdp: &str, missed: u64) -> Result<Option<String>, String> {
     if last.is_empty() || last == sdp {
-        return Ok(());
+        return Ok(None);
     }
     let parts = |sdp: &str| {
         let origin = sdp.split("\r\n").find(|line| line.starts_with("o="));
@@ -1966,15 +1975,14 @@ fn check_number(last: &str, sdp: &str, missed: u64) -> Result<(), String> {
     if origin != old_origin {
         return Err(format!("the origin {old_origin:?} became {origin:?}"));
     }
-    if !(was + 1..=was + 1 + missed).contains(&is) {
-        return Err(format!(
-            "a new description, and its number went from {was} to {is}"
-        ));
+    let went = format!("a new description, and its number went from {was} to {is}");
+    if is <= was {
+        return Err(went);
     }
     if old == new && missed == 0 {
         return Err(format!("the number {is} for what was said before"));
     }
-    Ok(())
+    Ok((is > was + 1 + missed).then_some(went))
 }
 
 fn hash(text: &str) -> String {
