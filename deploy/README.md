@@ -47,7 +47,8 @@ the server has its database, and that answers `calls` and `check-database` as th
 They come from a registry of the run's own, because the scripts take only a name with its digest.
 
 Each script is ended after every line as by a power cut, each of its `docker` commands fails once,
-and then the run goes the way that the script or the guide names. The part `docker` looks at what
-Docker itself does at the places where the scripts count on it, and prints one line for each.
+and Ctrl-C comes while it waits for Docker. Then the run goes the way that the script or the guide
+names. The part `docker` looks at what Docker itself does at the places where the scripts count on
+it, and prints one line for each.
 
 This does not show that the real server and the real engine do what the stand-ins do.
