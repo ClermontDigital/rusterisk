@@ -45,6 +45,7 @@ export function ExtensionPage({ number }: { number: string }) {
     showOnce((close) => (
       <NewPhoneDialog
         title={`Set up a desk phone for ${number}`}
+        number={number}
         phone={phone}
         onClose={() => {
           close();

@@ -4,7 +4,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ANNA, FINE, held, NO_ANSWER, open, type Page, Refused, server, until } from "./page.ts";
+import {
+  ANNA,
+  FINE,
+  held,
+  NO_ANSWER,
+  open,
+  type Page,
+  Refused,
+  server,
+  until,
+  words,
+} from "./page.ts";
 
 const NEW_PHONE = {
   number: "102",
@@ -84,8 +95,51 @@ test("a desk phone's password waits as well", async () => {
   assert.ok(page.says("the only password"));
   // This comes first, because the rest may be below the edge of a small screen.
   const text = page.dialog()?.textContent ?? "";
-  const warning = text.indexOf("This phone cannot sign in for now");
-  assert.ok(warning > 0 && warning < text.indexOf("Username"));
+  const about = text.indexOf("call engine");
+  assert.ok(about > 0 && about < text.indexOf("Username"));
+});
+
+test("a new desk phone is ready only when the call engine takes it", async () => {
+  const left = { row: "extension 101", rule: "Left out: its number is not valid." };
+  const shown = { row: "device d2222", rule: "Shown without its name, which is not valid." };
+  const pending = { since: "2026-01-31T09:30:00Z", reason: "The database could not be read." };
+  const waiting = { ...FINE, pending_changes: true, pending };
+  const READY = "The call engine is ready for this phone.";
+  const NOT_YET = "This phone cannot sign in yet";
+  const UNKNOWN = "This page does not know yet whether the phone can sign in.";
+  const never = () => new Promise(() => {});
+  const cases: [string, boolean, () => unknown, string][] = [
+    ["all is well", true, () => FINE, READY],
+    ["only its name is not right", true, () => ({ ...FINE, problems: [shown] }), READY],
+    ["the server has done it later", false, () => FINE, READY],
+    // The change is in use, but without this extension.
+    ["it was left out", true, () => ({ ...FINE, problems: [left] }), NOT_YET],
+    ["it waits", false, () => waiting, NOT_YET],
+    ["it waits, and nobody knows more", false, never, NOT_YET],
+    ["nobody knows", true, never, UNKNOWN],
+    ["the server does not answer", true, () => NO_ANSWER, UNKNOWN],
+  ];
+  for (const [when, applied, status, says] of cases) {
+    const added = { device: NEW_PHONE.device, applied };
+    let isAdded = false;
+    const page = open(
+      "/extensions/101",
+      server({
+        "GET status": () => (isAdded ? status() : FINE),
+        "POST extensions/101/devices": () => {
+          isAdded = true;
+          return added;
+        },
+      }),
+    );
+    await page.click("Add a desk phone");
+    await page.sees("the only password");
+    const said = () => words(page.dialog());
+    await until(when, () => said().includes(says));
+    for (const other of [READY, NOT_YET, UNKNOWN].filter((text) => text !== says)) {
+      assert.ok(!said().includes(other), `${when}: ${other}`);
+    }
+  }
 });
 
 test("an invitation waits", async () => {

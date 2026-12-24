@@ -38,8 +38,8 @@ interface Said {
 }
 
 const NOT_YET =
-  "This is saved, but the call engine does not know yet. The notices at the top of the page say " +
-  "why, and it counts once that is over.";
+  "This is saved, but the call engine does not use it yet. The notices at the top of the page " +
+  "say why.";
 
 interface Props {
   extension: Extension;

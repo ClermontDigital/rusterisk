@@ -72,7 +72,7 @@ test("a phone that was paired since the page was opened is not taken for the new
   await page.sees("Anna's iPhone now rings when someone calls 101");
 });
 
-test("a phone that the call engine does not know about does not ring yet", async (t) => {
+test("a phone that the call engine does not use does not ring yet", async (t) => {
   t.after(() => mock.restoreAll());
   await nextLook();
   const cases: Partial<Status>[] = [

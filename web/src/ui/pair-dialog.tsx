@@ -8,14 +8,14 @@ import {
   type Pairing,
   type ServiceState,
 } from "../api.ts";
-import { usesAllChanges } from "../engine.ts";
+import { takesPhone } from "../engine.ts";
 import { wakes } from "../notices.ts";
 import { pairingAddress } from "../route.ts";
 import { useSite } from "../site.ts";
 import { clockTime, timeLeft } from "../time.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { Button, FormError } from "./form.tsx";
-import { useAction, useServerNow } from "./hooks.ts";
+import { LOOK_AGAIN, useAction, useServerNow } from "./hooks.ts";
 import { useLostFocus } from "./navigation.tsx";
 import { QrCode } from "./qr.tsx";
 import { CopyButton } from "./secret.tsx";
@@ -26,9 +26,6 @@ interface Props {
   onClose: () => void;
 }
 
-/** Someone is holding the phone and looking at this. */
-const LOOK_AGAIN = 2_500;
-
 interface Offer extends Pairing {
   /** The phones that were there before the code was shown. */
   known: ReadonlySet<string>;
@@ -36,7 +33,7 @@ interface Offer extends Pairing {
 
 interface Paired {
   device: Device;
-  /** Whether the call engine knows about the phone. Without that, calls do not reach it. */
+  /** Whether the call engine takes the phone. Without that, calls do not reach it. */
   rings: boolean;
   /** Whether it also rings when the app is closed. */
   wakes: ServiceState;
@@ -180,8 +177,7 @@ function WhenItRings({ number, paired }: { number: string; paired: Paired }) {
     return (
       <p>
         {name} belongs to {number} now, but <strong>it does not ring yet</strong>, because the call
-        engine does not know about it. The notices at the top of the page say why, and the phone
-        rings once that is over.
+        engine does not use it. The notices at the top of the page say why.
       </p>
     );
   }
@@ -231,9 +227,7 @@ function Code({ number, offer, onPaired, onAgain }: CodeProps) {
         );
         if (device) {
           const status = await api.status(true, signal);
-          const rows = [`device ${device.username}`, `extension ${number}`];
-          const isLeftOut = status.problems.some(({ row }) => rows.includes(row));
-          const rings = usesAllChanges(status) && !isLeftOut;
+          const rings = takesPhone(status, number, device.username);
           const paired = { device, rings, wakes: wakes(device.platform, status) };
           if (!signal.aborted) found(paired);
           return;

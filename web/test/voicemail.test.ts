@@ -174,12 +174,12 @@ test("voicemail is switched off only after a question, and on again at once", as
   assert.deepEqual(box.sent, [{ on: false }, { on: true }]);
 });
 
-test("a change that the call engine does not know yet is not called done", async () => {
+test("a change that the call engine does not use yet is not called done", async () => {
   const { box, answers } = mailbox({});
   box.applied = false;
   const page = openPage(answers);
   await page.click("Switch off listening on desk phones");
-  await page.sees("This is saved, but the call engine does not know yet.");
+  await page.sees("This is saved, but the call engine does not use it yet.");
   assert.ok(!page.says("Desk phones cannot play messages any more."));
 });
 
@@ -357,7 +357,7 @@ test("a number that did not change hands is not said to have", async () => {
   await page.click("Delete all this and change the name");
   await page.sees("see whether it was done before you try again");
   assert.ok(!page.says("is still for"));
-  // The call engine does not know yet, so the phone of the person before may still work.
+  // The call engine does not have it yet, so the phone of the person before may still work.
   answer = { applied: false };
   status = { ...FINE, pending_changes: true };
   await page.click("Delete all this and change the name");

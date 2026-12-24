@@ -1,15 +1,16 @@
 // Adding, renaming and deleting an extension. Used from the list and from the extension's page.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-import { api, type Extension, type NewPhone } from "../api.ts";
+import { ApiError, api, type Extension, type NewPhone } from "../api.ts";
+import { takesPhone } from "../engine.ts";
 import { ifUnanswered } from "../errors.ts";
 import { apart, suggestNumber } from "../extensions.ts";
 import { useSite } from "../site.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { Button, errorFor, Field, FormError, NAME_ERRORS, Submit } from "./form.tsx";
-import { useAction, useWarnBeforeLeaving } from "./hooks.ts";
-import { WarningIcon } from "./icons.tsx";
+import { LOOK_AGAIN, useAction, useWarnBeforeLeaving } from "./hooks.ts";
+import { DoneIcon, WarningIcon } from "./icons.tsx";
 import { closeAndFocusTitle } from "./navigation.tsx";
 import { useShowOnce } from "./once.tsx";
 import { SecretLine, ShownOnce } from "./secret.tsx";
@@ -32,6 +33,7 @@ export function AddExtension({ all, onChanged, onClose }: Props & { all: Extensi
     showOnce((close) => (
       <NewPhoneDialog
         title={`Set up the phone for ${phone.number}`}
+        number={phone.number}
         phone={phone}
         onClose={() => {
           close();
@@ -83,25 +85,21 @@ export function AddExtension({ all, onChanged, onClose }: Props & { all: Extensi
 
 interface NewPhoneProps {
   title: string;
+  number: string;
   phone: NewPhone;
   onClose: () => void;
 }
 
 /** The only time that anyone sees this password. The server keeps nothing it could show again. */
-export function NewPhoneDialog({ title, phone, onClose }: NewPhoneProps) {
+export function NewPhoneDialog({ title, number, phone, onClose }: NewPhoneProps) {
   const { device: login, applied } = phone;
+  const isTaken = useIsTaken(number, login.username) ?? (applied ? null : false);
   useWarnBeforeLeaving(true);
   return (
     <Dialog title={title}>
-      {!applied && (
-        <p className="error">
-          <WarningIcon />
-          <span>
-            This phone cannot sign in for now, because the call engine could not be told about it
-            yet. The notices at the top of the page say why, and the phone works once that is over.
-          </span>
-        </p>
-      )}
+      <div role="status">
+        <WhetherTaken isTaken={isTaken} />
+      </div>
       <p>Enter these in the settings of the desk phone.</p>
       <ShownOnce>
         The password is shown once. If you lose it, remove this phone and add another.
@@ -121,6 +119,57 @@ export function NewPhoneDialog({ title, phone, onClose }: NewPhoneProps) {
       </div>
     </Dialog>
   );
+}
+
+/** The change can be in use and this phone be left out of it, so `applied` is not enough. */
+function WhetherTaken({ isTaken }: { isTaken: boolean | null }) {
+  if (isTaken === null) {
+    return <p className="hint">This page does not know yet whether the phone can sign in.</p>;
+  }
+  if (isTaken) {
+    return (
+      <p className="done">
+        <DoneIcon />
+        <span>The call engine is ready for this phone.</span>
+      </p>
+    );
+  }
+  return (
+    <p className="error">
+      <WarningIcon />
+      <span>
+        This phone cannot sign in yet, because the call engine does not use it. The notices at the
+        top of the page say why.
+      </span>
+    </p>
+  );
+}
+
+/** Whether the phone can sign in, for as long as the page asks. Null while nobody knows. */
+function useIsTaken(number: string, username: string): boolean | null {
+  const [isTaken, setTaken] = useState<boolean | null>(null);
+  useEffect(() => {
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = async () => {
+      let now: boolean | null = null;
+      let isSignedOut = false;
+      try {
+        now = takesPhone(await api.status(true, abort.signal), number, username);
+      } catch (error) {
+        isSignedOut = error instanceof ApiError && error.status === 401;
+      }
+      if (abort.signal.aborted) return;
+      setTaken(now);
+      if (!isSignedOut) timer = setTimeout(look, LOOK_AGAIN);
+    };
+    void look();
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, [number, username]);
+  return isTaken;
 }
 
 export function RenameExtension({
