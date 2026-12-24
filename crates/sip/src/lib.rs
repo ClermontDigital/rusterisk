@@ -24,7 +24,7 @@ use types::{
 };
 
 use crate::{
-    auth::Auth,
+    auth::{Auth, NotSignedIn},
     dialog::{Context, Leg, NewCall, tag_of_branch},
     gate::Gate,
     legs::Legs,
@@ -297,12 +297,13 @@ impl Sip {
         }
     }
 
-    /// `None` if the phone got a reply already.
+    /// `None` if the phone got a reply already, or gets none.
     fn sign_in(
         &mut self,
         now: Duration,
         path: Path,
         request: &Request,
+        is_emergency: bool,
         out: &mut Out,
     ) -> Option<(DeviceId, SocketAddr)> {
         let remote = path.remote()?;
@@ -313,10 +314,12 @@ impl Sip {
                 let draft = echo.reply(420, &self.auth.tag(echo));
                 draft.header("Unsupported", required.join(", "))
             }
-            Ok(_) => match self.auth.check(now, remote.ip(), request) {
+            Ok(_) => match self.auth.check(now, remote.ip(), request, is_emergency) {
                 Ok(device) => return Some((device, remote)),
+                Err(NotSignedIn::TooOften) => return None,
                 Err(why) => {
-                    let challenge = self.auth.challenge(now, remote.ip(), why);
+                    let is_stale = why == NotSignedIn::Stale;
+                    let challenge = self.auth.challenge(now, remote.ip(), is_stale);
                     let draft = echo.reply(401, &self.auth.tag(echo));
                     draft.header("WWW-Authenticate", challenge)
                 }
@@ -332,7 +335,7 @@ impl Sip {
             out.packets.push((path, reply.to_vec()));
             return;
         }
-        let Some((device, remote)) = self.sign_in(now, path, request, out) else {
+        let Some((device, remote)) = self.sign_in(now, path, request, false, out) else {
             return;
         };
         let change = self.registrar.register(now, &device, path, request);
@@ -372,14 +375,14 @@ impl Sip {
             self.reply(400, path, request, out);
             return;
         };
-        let Some((device, remote)) = self.sign_in(now, path, request, out) else {
+        let dialled = request.uri.user.as_deref().and_then(Dialled::parse);
+        let is_emergency = dialled.as_ref().is_some_and(|it| it.emergency().is_some());
+        let Some((device, remote)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
-        let dialled = request.uri.user.as_deref().and_then(Dialled::parse);
-        let emergency = dialled.as_ref().and_then(Dialled::emergency);
-        let (lane, most) = match emergency {
-            Some(_) => (Lane::Emergency, limits::EMERGENCY_LEGS),
-            None => (Lane::Ordinary, limits::LEGS),
+        let (lane, most) = match is_emergency {
+            true => (Lane::Emergency, limits::EMERGENCY_LEGS),
+            false => (Lane::Ordinary, limits::LEGS),
         };
         let is_full = self.legs.count_open(lane) >= most;
         let id = LegId {

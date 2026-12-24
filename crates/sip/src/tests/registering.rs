@@ -389,6 +389,106 @@ fn a_removed_phone_is_signed_out() {
     assert_eq!(world.event(), unregistered(ANNA));
 }
 
+/// A signed request with this password, and what came back.
+fn try_password(world: &mut World, phone: &mut Phone, password: &'static str) -> Vec<Got> {
+    phone.password = password;
+    let contact = format!("Contact: <sip:{}@{}>\r\n", phone.id, phone.at);
+    phone.signed(world, "REGISTER", SERVER, &to(phone.id), &contact);
+    world.got(&phone.at)
+}
+
+#[test]
+fn whoever_guesses_gets_one_answer_in_five_seconds() {
+    // It makes no difference whether the device exists.
+    for id in [BEN, "d00000000000000ff"] {
+        let mut world = World::new();
+        let mut guesser = Phone::new(id, "wrong", BEN_AT);
+        let answers = |world: &mut World, guesser: &mut Phone, times: usize| {
+            let tries = (0..times).map(|_| try_password(world, guesser, "wrong"));
+            tries.filter(|got| got.iter().any(|got| got.what() == "401")).count()
+        };
+        assert_eq!(answers(&mut world, &mut guesser, 30), 10);
+        for _ in 0..20 {
+            world.wait(4.9);
+            assert_eq!(answers(&mut world, &mut guesser, 30), 0);
+            world.wait(0.1);
+            assert_eq!(answers(&mut world, &mut guesser, 30), 1);
+        }
+        // Not even the right password gets through any sooner.
+        world.wait(4.9);
+        assert_eq!(try_password(&mut world, &mut guesser, "ben's"), []);
+        world.no_event();
+        // Someone else is not held up, and nor is another device at the same address.
+        Phone::new(BEN, "ben's", "192.168.1.66:5060").register(&mut world);
+        Phone::new(ANNA, "anna's", BEN_AT).register(&mut world);
+        // A minute later everything is as it was.
+        world.wait(60.0);
+        assert_eq!(answers(&mut world, &mut guesser, 30), 10);
+        world.no_event();
+    }
+}
+
+#[test]
+fn a_phone_that_gets_the_right_password_can_go_on() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    for _ in 0..3 {
+        for _ in 0..9 {
+            let [refused] = &try_password(&mut world, &mut ben, "wrong")[..] else {
+                panic!("not one");
+            };
+            assert_eq!(refused.what(), "401");
+        }
+        let [ok] = &try_password(&mut world, &mut ben, "ben's")[..] else {
+            panic!("not one");
+        };
+        assert_eq!(ok.what(), "200");
+        world.event();
+    }
+}
+
+#[test]
+fn a_challenge_that_was_made_up_says_nothing_about_the_password() {
+    let mut world = World::new();
+    let mut guesser = Phone::new(BEN, "wrong", BEN_AT);
+    let made_up = format!("3e8.1.{}", "0".repeat(32));
+    let reply = |world: &mut World, guesser: &mut Phone, password: &'static str| {
+        guesser.nonce.clone_from(&made_up);
+        let [got] = &try_password(world, guesser, password)[..] else {
+            panic!("not one");
+        };
+        let challenge = got.header("WWW-Authenticate");
+        challenge.replace(challenge.split('"').nth(3).unwrap(), "")
+    };
+    let wrong = reply(&mut world, &mut guesser, "wrong");
+    assert!(wrong.ends_with("stale=true"));
+    assert_eq!(reply(&mut world, &mut guesser, "ben's"), wrong);
+    // The sender may be made up as well, so none of this is held against that address.
+    for _ in 0..50 {
+        reply(&mut world, &mut guesser, "wrong");
+    }
+    Phone::ben().register(&mut world);
+}
+
+#[test]
+fn an_emergency_call_is_not_held_up() {
+    let mut world = World::new();
+    let mut anna = Phone::anna();
+    for _ in 0..20 {
+        try_password(&mut world, &mut anna, "wrong");
+    }
+    anna.password = "anna's";
+    anna.invite(&mut world, "102");
+    world.nothing_went_out();
+    world.no_event();
+    anna.invite(&mut world, "000");
+    world.got_one(ANNA_AT, "100");
+    let SignalEvent::Called { leg, .. } = world.event() else {
+        panic!("no call");
+    };
+    assert_eq!(leg.lane, Lane::Emergency);
+}
+
 #[test]
 fn a_call_without_a_password() {
     let mut world = World::new();
