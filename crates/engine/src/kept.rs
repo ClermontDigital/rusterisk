@@ -281,8 +281,8 @@ impl<F: Files> Kept<F> {
         let mut kept = Self::open_uncounted(files, now);
         kept.counts = true;
         if matches!(kept.record.trying, Some(Trying::New(_))) {
-            let has_other = Place::ALL.iter().any(|place| kept.has_file(&place.path()));
-            let current = kept.sum_of_current();
+            let [current, previous, small] = Place::ALL.map(|place| kept.sum_of(place));
+            let has_other = current.or(previous).or(small).is_some();
             kept.record.look_at_mark(current, has_other);
         }
         kept.leaves_out = kept.record.begin(machine, RELEASE, now.wall);
@@ -298,9 +298,10 @@ impl<F: Files> Kept<F> {
         kept
     }
 
-    /// Only of its bytes. What they mean can be what the engine fails with.
-    fn sum_of_current(&self) -> Option<FileSum> {
-        let path = Place::Current.path();
+    /// Only of its bytes. What they mean can be what the engine fails with. `None`: there is no file
+    /// that can be read.
+    fn sum_of(&self, place: Place) -> Option<FileSum> {
+        let path = place.path();
         let json = with_care(&path, || files::read(&self.files, &path, SITE_BYTES));
         json.ok().flatten().map(|json| FileSum::of(&json))
     }

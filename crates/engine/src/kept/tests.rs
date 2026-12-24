@@ -1126,6 +1126,26 @@ fn with_the_small_site_a_new_one_is_still_set_aside_at_once() {
     assert_eq!((told(site), kept.failed_with()), (only_small(2), Some(3)));
 }
 
+/// No start could begin with it.
+#[test]
+fn a_file_that_cannot_be_read_does_not_count_as_another_site() {
+    let all = [CURRENT, PREVIOUS, EMERGENCY];
+    for (path, is_damaged) in all.iter().flat_map(|path| [(path, false), (path, true)]) {
+        let files = two_sites();
+        for other in all.iter().filter(|other| *other != path) {
+            files.remove(other).unwrap();
+        }
+        if is_damaged {
+            break_file(&files, path);
+        }
+        start_on("this", &files).0.announce(new_site(3));
+        let (kept, _) = start_on("this", &files);
+        let expected = if is_damaged { (None, 1) } else { (Some(3), 0) };
+        let found = (kept.failed_with(), kept.record.failures);
+        assert_eq!(found, expected, "{path}, {is_damaged}");
+    }
+}
+
 #[test]
 fn a_site_that_is_sent_a_second_time_and_saved_is_not_left_out() {
     let (files, _, new) = with_a_third();
