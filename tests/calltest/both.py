@@ -335,9 +335,13 @@ def held_database(office):
 
 
 def stuck_database(office):
-    """A change does not come to its end, as with a disk that hangs, and nobody else can use the
-    database. Then the server ends and Docker starts it again. Calls do not need it.
+    """A change does not come to its end, and nobody else can use the database. Then the server ends
+    and Docker starts it again. Calls do not need it.
+
+    The test holds a thread of the server for this. With a real disk that hangs, Linux may not be
+    able to end the process, and then Docker cannot start it again.
     """
+    before = restarts("server")
     with office.sip("101", register=True) as anna, office.sip("105", register=True):
         other = sqlite3.connect(DATABASE, isolation_level=None)
         other.execute("BEGIN IMMEDIATE")
@@ -350,15 +354,17 @@ def stuck_database(office):
         other.execute("ROLLBACK")
         other.close()
         change.join()
-        while restarts("server") == 0:
+        calls_work(anna, "while the server is stuck")
+        check(restarts("server") == before, "the server has ended before anybody could call")
+        while restarts("server") == before:
             took = time.monotonic() - started
             check(took < STUCK + NOTICED_WITHIN + ENDS_WITHIN + 5,
                   f"it goes on after {took:.0f} s, and nobody can change anything")
             time.sleep(1)
         took = time.monotonic() - started
-        calls_work(anna, "while the server was stuck")
+        check(took > STUCK - 1, f"it has waited only {took:.0f} s for the change")
         office.agree(AGAIN)
-        check(restarts("server") == 1, "Docker had to start it more than once")
+        check(restarts("server") == before + 1, "Docker had to start it more than once")
         if "146" in office.listed():
             office.remove("146")
         check(office.add("147") and office.remove("147"), "the engine does not get a change")
