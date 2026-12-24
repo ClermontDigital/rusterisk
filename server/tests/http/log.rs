@@ -121,6 +121,20 @@ async fn a_bad_setting_is_reported_and_stops_nothing() {
     assert_eq!(deleted.status, 200);
 }
 
+/// Each of the two is valid, so nothing else would say why no browser gets an answer.
+#[tokio::test]
+async fn an_address_that_does_not_fit_the_name_is_reported() {
+    for (url, is_reported) in [("https://pbx.example", true), ("https://test", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let program = Program::start(dir.path(), &[("RUSTERISK_URL", url)]).await;
+        let text = program.text();
+        let mut lines = text.lines();
+        let line = lines.find(|line| line.contains("the address in RUSTERISK_URL"));
+        assert_eq!(line.is_some(), is_reported, "{text}");
+        assert!(line.is_none_or(|line| line.contains("ERROR")), "{text}");
+    }
+}
+
 /// The two that change nothing about calls are no reason to stop either.
 #[tokio::test]
 async fn a_bad_log_level_or_waiting_time_is_reported_too() {

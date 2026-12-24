@@ -105,6 +105,12 @@ async fn run(config: Config) -> Result<(), Box<dyn Error>> {
              server. Phones and calls carry on"
         );
     }
+    if let Some(reason) = config.shuts_browsers_out() {
+        error!(
+            "nobody gets to the web pages at the address in RUSTERISK_URL, because {reason}. \
+             Phones and calls carry on"
+        );
+    }
     if config.ws_url.is_none() {
         warn!("there is no valid RUSTERISK_WS_URL, so no mobile phone can be paired");
     }

@@ -181,6 +181,19 @@ impl Config {
         Ok(config)
     }
 
+    /// Why a browser that opens the address of the pages gets no answer, although this address and
+    /// the name of the site are both valid.
+    pub fn shuts_browsers_out(&self) -> Option<&'static str> {
+        let (url, name) = (self.url.as_ref()?, self.name.as_ref()?);
+        if url.host() != name.to_string() {
+            Some("its name is not the one in RUSTERISK_NAME")
+        } else if url.has_port() && self.listen.is_none() {
+            Some("it has a port")
+        } else {
+            None
+        }
+    }
+
     fn read_voicemail(&mut self, get: impl Fn(&'static str) -> Option<String>) {
         if let Some(value) = get("RUSTERISK_ADMINS_PLAY_VOICEMAIL") {
             let allowed = yes_or_no("RUSTERISK_ADMINS_PLAY_VOICEMAIL", &value);
@@ -457,6 +470,39 @@ mod tests {
     }
 
     #[test]
+    fn the_address_of_the_pages_has_to_fit_the_name() {
+        let is_open = |url: &str, name: &str, listen: &str| {
+            let config = Config::from_lookup(|asked| match asked {
+                "RUSTERISK_URL" => Some(url.to_owned()),
+                "RUSTERISK_NAME" => Some(name.to_owned()),
+                "RUSTERISK_DEV_LISTEN" => Some(listen.to_owned()),
+                _ => None,
+            });
+            config.unwrap().shuts_browsers_out().is_none()
+        };
+        let here = "127.0.0.1:8080";
+        for (url, name, listen) in [
+            ("https://pbx.example", "pbx.example", ""),
+            ("https://PBX.example:443", "Pbx.example", ""),
+            ("http://localhost:5173", "localhost", here),
+            // Whoever has not set one of them hears that in other words.
+            ("", "pbx.example", ""),
+            ("https://pbx.example", "", ""),
+        ] {
+            assert!(is_open(url, name, listen), "{url} {name}");
+        }
+        for (url, name, listen) in [
+            ("https://pbx.example", "localhost", ""),
+            ("https://www.pbx.example", "pbx.example", ""),
+            ("https://192.0.2.1", "pbx.example", ""),
+            ("https://pbx.example:8443", "pbx.example", ""),
+            ("http://127.0.0.1:8080", "localhost", here),
+        ] {
+            assert!(!is_open(url, name, listen), "{url} {name}");
+        }
+    }
+
+    #[test]
     fn tcp_is_only_for_this_machine() {
         for address in ["127.0.0.1:8080", "[::1]:8080"] {
             let config = with("RUSTERISK_DEV_LISTEN", address).unwrap();
@@ -470,7 +516,9 @@ mod tests {
             "localhost:8080",
             "127.0.0.1",
         ] {
-            let error = with("RUSTERISK_DEV_LISTEN", address).unwrap_err().to_string();
+            let error = with("RUSTERISK_DEV_LISTEN", address)
+                .unwrap_err()
+                .to_string();
             assert!(error.starts_with("RUSTERISK_DEV_LISTEN: must"), "{error}");
         }
     }
