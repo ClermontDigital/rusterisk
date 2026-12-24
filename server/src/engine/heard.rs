@@ -186,6 +186,7 @@ mod tests {
             version: text(),
             revision: 1,
             saved: true,
+            takes_apps: false,
             legs: 0,
             emergency_legs: 0,
             memory_kb: 0,
