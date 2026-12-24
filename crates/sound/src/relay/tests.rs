@@ -108,7 +108,10 @@ impl Bench {
 
     /// Our offer or our answer, whichever this round needs.
     fn ours(&mut self, leg: LegId, id: OfferId, like: Option<LegId>) -> String {
-        match self.order(make(leg, id, like)).as_slice() {
+        let mut events = self.order(make(leg, id, like));
+        // Tests about what the phone does look at that themselves.
+        events.retain(|event| !matches!(event, SoundEvent::Direction { .. }));
+        match events.as_slice() {
             [SoundEvent::Ours { leg: l, id: i, sdp }] if (*l, *i) == (leg, id) => {
                 sdp.as_str().to_owned()
             }
@@ -154,8 +157,10 @@ impl Bench {
         Heard {
             port: *port,
             to: to.to_string(),
+            marker: packet[1] & 0x80 != 0,
             number: packet[1] & 0x7f,
             sequence: u16::from_be_bytes([packet[2], packet[3]]),
+            timestamp: u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]),
             source: packet[8..12].to_vec(),
             sound: packet[12..].to_vec(),
         }
@@ -192,8 +197,10 @@ impl Bench {
 struct Heard {
     port: u16,
     to: String,
+    marker: bool,
     number: u8,
     sequence: u16,
+    timestamp: u32,
     source: Vec<u8>,
     sound: Vec<u8>,
 }
@@ -223,6 +230,10 @@ fn make(leg: LegId, id: OfferId, like: Option<LegId>) -> SoundOrder {
         Side::Us => SoundOrder::MakeOffer { leg, id, like },
         Side::Them => SoundOrder::MakeAnswer { leg, id, like },
     }
+}
+
+fn direction(leg: LegId, sends: bool, hears: bool) -> SoundEvent {
+    SoundEvent::Direction { leg, sends, hears }
 }
 
 fn unusable(leg: LegId, id: OfferId, why: Unusable) -> [SoundEvent; 1] {
@@ -521,7 +532,11 @@ fn a_phone_that_does_not_hear_or_does_not_send() {
         // B is not asked to do the same.
         assert_eq!(line(&bench.make_offer(B, A), "a=send"), "a=sendrecv");
         bench.take_answer(B, &sdp(B_IP, 6000, "8"));
-        bench.make_answer(A, B);
+        // Nobody has to hear of what is usual.
+        let events = bench.order(make(A, THEIRS, Some(B)));
+        let expected = (!sends || !hears).then(|| self::direction(A, sends, hears));
+        assert!(matches!(events[0], SoundEvent::Ours { .. }));
+        assert_eq!(events[1..], Vec::from_iter(expected));
         bench.join(A, B);
         let packet = rtp(8, 1, 0, 1, b"1");
         let from_a = bench.packet(10000, A_AT, &packet).len();
@@ -532,6 +547,85 @@ fn a_phone_that_does_not_hear_or_does_not_send() {
             "{direction}"
         );
     }
+}
+
+#[test]
+fn on_hold_and_back() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8", "8");
+    let hold = sdp(A_IP, 5004, "8") + "a=sendonly\r\n";
+    let back = sdp(A_IP, 5004, "8");
+    let hears = |bench: &mut Bench| {
+        bench.now += PACKET;
+        bench.spoken += 1;
+        let packet = rtp(8, bench.spoken, 0, 1, b"1");
+        !bench.packet(10002, B_AT, &packet).is_empty()
+    };
+    // Many times, in rounds of the phone and in our own.
+    for n in 1..=500 {
+        let events = bench.order(take_offer(A, their(n), &hold));
+        assert_eq!((events, hears(&mut bench)), (vec![], true));
+        let events = bench.order(make(A, their(n), Some(B)));
+        assert!(matches!(events[0], SoundEvent::Ours { .. }));
+        assert_eq!(events[1..], [direction(A, true, false)]);
+        assert!(!hears(&mut bench));
+
+        bench.ours(A, our(n), Some(B));
+        let events = bench.order(take_answer(A, our(n), &back));
+        assert_eq!(events, [direction(A, true, true)]);
+        bench.hear_each_other(5004, 6000);
+    }
+    // One that fails says nothing, and one that is taken back says how it is again.
+    let failed = bench.order(take_offer(A, their(501), "a=inactive"));
+    assert_eq!(failed, unusable(A, their(501), Unusable::Malformed));
+    bench.order(take_offer(A, their(502), &hold));
+    assert_eq!(bench.order(make(A, their(502), Some(B))).len(), 2);
+    let (leg, id) = (A, their(502));
+    let events = bench.order(SoundOrder::Withdraw { leg, id });
+    assert_eq!(events, [direction(A, true, true)]);
+    // The same again is nothing new.
+    bench.order(take_offer(A, their(503), &back));
+    assert_eq!(bench.order(make(A, their(503), Some(B))).len(), 1);
+}
+
+/// RFC 4733: one key gives many packets with the timestamp of its beginning. How long it has been
+/// pressed is in them, and the last one comes three times, because a lost end would be a long tone.
+#[test]
+fn digits_pass_as_they_are() {
+    let mut bench = Bench::new([10000, 10002]);
+    let meaning = |number| format!("a=rtpmap:{number} telephone-event/8000\r\n");
+    bench.open(A, A_IP);
+    bench.take_offer(A, &(sdp(A_IP, 5004, "8 96") + &meaning(96)));
+    bench.open(B, B_IP);
+    bench.make_offer(B, A);
+    bench.take_answer(B, &(sdp(B_IP, 6000, "8 97") + &meaning(97)));
+    bench.make_answer(A, B);
+    bench.join(A, B);
+
+    let before = bench.heard(10000, A_AT, &rtp(8, 100, 1600, 1, &[0xd5; 160]));
+    let mut pass = |marker, number, sequence, timestamp, sound: &[u8]| {
+        bench.now += PACKET;
+        let packet = rtp(number | marker, sequence, timestamp, 1, sound);
+        let heard = bench.heard(10000, A_AT, &packet);
+        assert_eq!(heard.sound, sound);
+        assert_eq!(heard.marker, marker != 0);
+        assert_eq!(heard.source, before.source);
+        let sequence = heard.sequence.wrapping_sub(before.sequence);
+        let timestamp = heard.timestamp.wrapping_sub(before.timestamp);
+        (heard.number, sequence, timestamp)
+    };
+    // The key 5: its number, then whether this is the end and how loud, then how long.
+    let key = |end: u8, long: u8| [5, end | 10, long, 0];
+    assert_eq!(pass(0x80, 96, 101, 1760, &key(0, 1)), (97, 1, 160));
+    assert_eq!(pass(0, 96, 102, 1760, &key(0, 2)), (97, 2, 160));
+    // One is lost, and stays a gap.
+    assert_eq!(pass(0, 96, 104, 1760, &key(0, 4)), (97, 4, 160));
+    for sequence in [105, 106, 107] {
+        let end = pass(0, 96, sequence, 1760, &key(0x80, 5));
+        assert_eq!(end, (97, sequence - 100, 160));
+    }
+    // The sound goes on behind it.
+    assert_eq!(pass(0, 8, 108, 3040, &[0xd5; 160]), (8, 8, 1440));
 }
 
 #[test]
