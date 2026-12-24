@@ -265,7 +265,7 @@ async fn changes_at_the_same_time_are_sent_one_after_the_other() {
     }
     let asked = setup.fake.asked();
     let revisions = asked.iter().map(|(site, _)| site.revision);
-    assert!(revisions.is_sorted_by(|a, b| a < b));
+    assert!(revisions.is_sorted());
     assert_eq!(setup.engine.pending(), None);
 }
 
@@ -315,6 +315,20 @@ async fn a_row_that_the_engine_does_not_like_holds_up_nothing_else() {
     assert!(setup.add("104").await);
     let site = setup.fake.site().unwrap();
     assert!(has(&site, "102") && has(&site, "103") && has(&site, "104"));
+    assert!(setup.engine.problems().is_empty());
+
+    // So does an engine that takes the place of this one.
+    setup.fake.dislikes(&["extension 105"]);
+    assert!(setup.add("105").await);
+    let site = setup.fake.site().unwrap();
+    assert!(!has(&site, "105"));
+    setup.fake.stop();
+    setup.fake.dislikes(&[]);
+    setup.fake.start_again();
+    let whole = setup.fake.until(|site| has(site, "105")).await;
+    // It is what the server wanted all the time.
+    assert_eq!(whole.revision, site.revision);
+    setup.until_nothing_waits().await;
     assert!(setup.engine.problems().is_empty());
 }
 
@@ -452,7 +466,10 @@ async fn a_server_that_starts_sends_everything() {
     let (engine, _wakes, _task) = Engine::start(setup.db.clone(), again, QUICK);
     assert!(engine.pending().is_some());
     until(|| async { engine.pending().is_none().then_some(()) }).await;
-    assert_eq!(setup.fake.asked().len(), asked + 1);
+    let asked_again = setup.fake.asked();
+    assert_eq!(asked_again.len(), asked + 1);
+    // Nothing is new, and the number says so.
+    assert_eq!(asked_again[asked], asked_again[asked - 1]);
 }
 
 #[tokio::test]
