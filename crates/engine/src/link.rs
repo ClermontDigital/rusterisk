@@ -301,7 +301,10 @@ impl Desk {
         match order {
             Ok(Order::Hello { protocol, .. }) => {
                 if protocol != PROTOCOL {
-                    warn!(protocol, "the server speaks another version of these messages");
+                    warn!(
+                        protocol,
+                        "the server speaks another version of these messages"
+                    );
                 }
                 None
             }
@@ -394,9 +397,14 @@ fn rule(rule: impl Into<Box<str>>) -> Broken {
 }
 
 fn refuse(revision: u64, broken: Vec<Broken>) -> Event {
-    let first = broken.first().map(|Broken { row, rule }| format!("{row}: {rule}"));
+    let first = broken
+        .first()
+        .map(|Broken { row, rule }| format!("{row}: {rule}"));
     let rules = broken.len();
-    warn!(revision, rules, first, "refused a site. The one before stays in use");
+    warn!(
+        revision,
+        rules, first, "refused a site. The one before stays in use"
+    );
     Event::rejected(revision, broken)
 }
 

@@ -66,7 +66,10 @@ fn without_a_file_it_waits_for_the_server() {
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
     assert!(said.contains("WARN"), "{said}");
-    assert!(said.contains("no site yet, so there are no phones"), "{said}");
+    assert!(
+        said.contains("no site yet, so there are no phones"),
+        "{said}"
+    );
 }
 
 /// Whoever runs this test has another number than the server.
@@ -99,7 +102,11 @@ fn a_socket_that_cannot_be_opened_ends_nothing() {
     std::thread::sleep(Duration::from_millis(1500));
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
-    assert_eq!(said.matches("the server cannot connect").count(), 1, "{said}");
+    assert_eq!(
+        said.matches("the server cannot connect").count(),
+        1,
+        "{said}"
+    );
 }
 
 #[test]

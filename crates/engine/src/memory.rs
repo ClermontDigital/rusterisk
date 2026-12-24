@@ -9,7 +9,9 @@ pub fn used() -> Option<usize> {
 }
 
 fn anonymous(status: &str) -> Option<usize> {
-    let line = status.lines().find_map(|line| line.strip_prefix("RssAnon:"))?;
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"))?;
     let kilobytes: usize = line.trim().strip_suffix(" kB")?.parse().ok()?;
     kilobytes.checked_mul(1024)
 }
@@ -20,9 +22,16 @@ mod tests {
 
     #[test]
     fn reads_what_the_kernel_says() {
-        let status = "Name:\trusterisk\nVmRSS:\t    5000 kB\nRssAnon:\t     152 kB\nRssFile:\t 9 kB\n";
+        let status =
+            "Name:\trusterisk\nVmRSS:\t    5000 kB\nRssAnon:\t     152 kB\nRssFile:\t 9 kB\n";
         assert_eq!(anonymous(status), Some(152 * 1024));
-        for other in ["", "RssAnon:", "RssAnon: 152", "RssAnon: x kB", "VmRSS: 1 kB"] {
+        for other in [
+            "",
+            "RssAnon:",
+            "RssAnon: 152",
+            "RssAnon: x kB",
+            "VmRSS: 1 kB",
+        ] {
             assert_eq!(anonymous(other), None, "{other}");
         }
     }
