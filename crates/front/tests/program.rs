@@ -1118,16 +1118,23 @@ fn the_log_has_only_so_many_lines_about_strangers_and_counts_the_others() {
     assert!(!said.contains("no TLS"), "{said}");
 }
 
-/// The thread that looks at the certificates is made to wait without end: where it writes its
-/// file under another name, there is a pipe that nobody reads.
+/// The thread that looks at the certificates is made to wait, as a disk that does not answer
+/// makes it wait: where it writes its file under another name, there is a pipe that nobody
+/// reads. The front goes on with what it shows, and says what is so.
 #[test]
-fn a_thread_that_does_not_move_on_ends_the_front_and_it_says_so() {
+fn a_disk_that_does_not_answer_ends_nothing_and_the_front_says_so() {
     let site = Site::new("phones");
     let behind = Behind::new(&site);
-    let front = Running::start(&site);
+    let mut front = Running::start(&site);
+    assert!(front.said().contains(" reads its certificates, and"));
     site.problem_is("the end of the certificate", |problem| {
         problem.ends.is_some()
     });
+    let mut old = Client::of(&site).connect(front.at);
+    old.send(ASKED);
+    let mut engine = behind.next();
+    assert_eq!(engine.receive(ASKED.len()), ASKED);
+
     let pipe = site.problem_file("problem.new");
     let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
     assert!(made.success());
@@ -1135,22 +1142,42 @@ fn a_thread_that_does_not_move_on_ends_the_front_and_it_says_so() {
     let now = now();
     let other = site.authority.issue(PHONES_NAME, now - 3600, now + 7200);
     site.put("current.pem", &other.file());
-    let hangs = Instant::now();
 
-    // Connections do not wait for that thread. One that comes meanwhile is served.
+    // Twice as long as a thread that ends the front may stand still. The connection that was
+    // there still passes bytes on both ways, and a new one is served.
+    thread::sleep(Duration::from_secs(10));
+    old.send(ASKED);
+    assert_eq!(engine.receive(ASKED.len()), ASKED);
+    engine.send(ANSWERED);
+    assert_eq!(old.receive(ANSWERED.len()), ANSWERED);
+    let mut late = Client::of(&site).connect(front.at);
+    late.send(ASKED);
+    let mut second = behind.next();
+    assert_eq!(second.receive(ASKED.len()), ASKED);
+    // The log has said once that the thread stands still.
+    let stands = " stands still, as it does at a disk";
+    let goes_on = " certificates goes on";
+    let said = front.said();
+    assert_eq!(said.matches(stands).count(), 1, "{said}");
+    assert!(!said.contains(goes_on), "{said}");
+
+    // Somebody reads the pipe at last. The thread goes on, and the log says that once as well.
+    let reader = thread::spawn(move || {
+        let mut written = String::new();
+        let mut pipe = File::open(pipe).unwrap();
+        pipe.read_to_string(&mut written).unwrap();
+        written
+    });
+    front.wait_for(goes_on);
+    let written = reader.join().unwrap();
+    assert!(written.contains("ends 1 "), "{written}");
     thread::sleep(Duration::from_secs(2));
-    let mut phone = Client::of(&site).connect(front.at);
-    phone.send(ASKED);
-    assert_eq!(behind.next().receive(ASKED.len()), ASKED);
-
-    // After five looks at a thread that stands still, the front ends, and not well.
-    let (well, said) = front.end_within(Duration::from_secs(30));
-    let took = hangs.elapsed().as_secs_f64();
-    assert!(!well, "{said}");
-    let last = said.lines().last().unwrap();
-    let words = "rusterisk-front: ends by force, because its certificates thread does not move on";
-    assert!(last.ends_with(words), "{said}");
-    assert!((3.5..12.0).contains(&took), "after {took} seconds\n{said}");
+    assert!(front.all_ended().is_empty(), "{:?}", front.all_ended());
+    let (well, said) = front.stop();
+    assert!(well, "{said}");
+    assert_eq!(said.matches(stands).count(), 1, "{said}");
+    assert_eq!(said.matches(goes_on).count(), 1, "{said}");
+    assert!(!said.contains("ends by force"), "{said}");
 }
 
 #[test]

@@ -70,6 +70,13 @@ use crate::{
 /// The names of the two threads that somebody looks after.
 const LOOKING: &str = "certificates";
 const PASSING: &str = "connections";
+/// What the log says of the thread that looks at the certificates, when it has not moved on
+/// for as many looks as a thread is given, and when it moves on again.
+const STANDS: &str = "the look at the certificates stands still, as it does at a disk that does \
+                      not answer. What is shown stays, and the front goes on";
+const GOES_ON: &str = "the look at the certificates goes on";
+// With none, the first look would call a thread one that hangs.
+const _: () = assert!(limits::LOOKS > 0);
 
 /// What all connections of a front share.
 struct Front {
@@ -219,7 +226,6 @@ impl Watcher {
         if let Some(line) = self.writer.write(front.problem.text()) {
             front.log.say(line);
         }
-        front.log.look();
     }
 }
 
@@ -288,12 +294,25 @@ async fn accept(front: Arc<Front>, listener: TcpListener) {
     }
 }
 
-/// Looks after the threads until one of them does not move on any more, and gives its name.
-fn watch(mut watchdog: Watchdog, every: Duration) -> &'static str {
+/// Looks after the threads until one that ends the front does not move on any more, and gives
+/// its name. Of one that waits for a disk the log says once that it stands still, and once that
+/// it goes on.
+fn watch(
+    mut ends: Watchdog,
+    mut says: Watchdog,
+    every: Duration,
+    queue: &steady::Log,
+) -> &'static str {
+    let mut stands = false;
     loop {
         thread::sleep(every);
-        if let Some(thread) = watchdog.look() {
+        if let Some(thread) = ends.look() {
             return thread;
+        }
+        let still = says.look().is_some();
+        if still != stands {
+            stands = still;
+            log::line(queue, if still { STANDS } else { GOES_ON });
         }
     }
 }
@@ -357,14 +376,21 @@ fn run(settings: Settings, queue: &steady::Log) -> Result<(), Failed> {
         other_name: settings.other_name,
         provider,
     };
-    // Once before the port opens, so that the first client is shown what there is.
+    // Once before the port opens, so that the first client is shown what there is. If the disk
+    // does not answer, the front waits here, and this line says where.
+    let reads = "reads its certificates, and opens its port when it has";
+    front.log.say(reads);
     watcher.look();
 
-    // From here on somebody looks whether the two threads of the front move on: the one that
-    // looks at the certificates, and this one, which takes clients and passes bytes on. One
-    // that hangs does not come back, so the front ends and is started anew.
-    let mut watchdog = Watchdog::new(limits::LOOKS);
-    let (looking, passing) = (watchdog.watch(LOOKING), watchdog.watch(PASSING));
+    // From here on somebody looks whether the two threads of the front move on. This one takes
+    // clients and passes bytes on. If it hangs it does not come back, so the front ends and is
+    // started anew. The other one looks at the certificates, and waits for a disk. A disk that
+    // does not answer ends nothing: the next front would wait for the same disk before it opens
+    // its port, and every connection would be over. So of that thread the log only says that
+    // it stands still, and what is shown stays.
+    let mut ends = Watchdog::new(limits::LOOKS);
+    let mut says = Watchdog::new(limits::LOOKS);
+    let (passing, looking) = (ends.watch(PASSING), says.watch(LOOKING));
     let looks = move || {
         rounds(&looking, limits::LOOK, || watcher.look());
     };
@@ -372,7 +398,8 @@ fn run(settings: Settings, queue: &steady::Log) -> Result<(), Failed> {
     builder.spawn(looks).map_err(StartError::System)?;
     let last_words = queue.clone();
     let watches = move || {
-        end_by_force(&last_words, watch(watchdog, limits::WATCH));
+        let hangs = watch(ends, says, limits::WATCH, &last_words);
+        end_by_force(&last_words, hangs);
     };
     let builder = thread::Builder::new().name("watchdog".to_owned());
     builder.spawn(watches).map_err(StartError::System)?;
@@ -394,6 +421,8 @@ fn run(settings: Settings, queue: &steady::Log) -> Result<(), Failed> {
         loop {
             // Once in each round, also when there is nothing to do.
             passing.beat();
+            // So that a count of lines that were left out does not wait for the next connection.
+            front.log.look();
             let ends = poll_fn(|cx| {
                 if asked.poll_recv(cx).is_ready() || interrupted.poll_recv(cx).is_ready() {
                     return Poll::Ready(Ok(()));
@@ -481,12 +510,26 @@ mod tests {
     use super::*;
     use crate::log::heard::Heard;
 
-    /// Two threads are looked after. One of them stands still, and it is the one that is named,
-    /// after as many looks as a thread may stand still.
+    /// One for each of the two threads that are looked after.
+    fn watchdogs() -> (Watchdog, Watchdog) {
+        let one = || Watchdog::new(limits::LOOKS);
+        (one(), one())
+    }
+
+    /// What a front has said, without the time at which it said it.
+    fn lines(said: &str) -> Vec<&str> {
+        let texts = said.lines().map(|line| line.split_once(' ').unwrap().1);
+        texts.collect()
+    }
+
+    /// Two threads are looked after. The one that passes bytes on stands still, and it is
+    /// named after as many looks as a thread may stand still. Of the other one, which moves,
+    /// nothing is said.
     #[test]
     fn a_thread_that_stands_still_is_named_and_one_that_moves_is_not() {
-        let mut watchdog = Watchdog::new(limits::LOOKS);
-        let (stands, moves) = (watchdog.watch(LOOKING), watchdog.watch(PASSING));
+        let heard = Heard::reading();
+        let (mut ends, mut says) = watchdogs();
+        let (stands, moves) = (ends.watch(PASSING), says.watch(LOOKING));
         stands.beat();
         moves.beat();
         let over = Arc::new(AtomicBool::new(false));
@@ -499,13 +542,45 @@ mod tests {
         });
         let every = Duration::from_millis(50);
         let began = Instant::now();
-        let named = watch(watchdog, every);
+        let named = watch(ends, says, every, &heard.queue);
         let took = began.elapsed();
         over.store(true, Ordering::Relaxed);
         moving.join().unwrap();
-        assert_eq!(named, LOOKING);
+        assert_eq!(named, PASSING);
         // The first look sees that it has moved, and so many more see that it has not.
         assert!(took >= every * (limits::LOOKS + 1), "{took:?}");
+        assert_eq!(heard.said(), "");
+    }
+
+    /// The thread that looks at the certificates may stand still for as long as a disk takes.
+    /// The log says once that it does, and once that it goes on, and the front does not end
+    /// for it.
+    #[test]
+    fn of_a_thread_that_waits_for_a_disk_the_log_only_says_so() {
+        let heard = Heard::reading();
+        let (mut ends, mut says) = watchdogs();
+        let (passing, looking) = (ends.watch(PASSING), says.watch(LOOKING));
+        let every = Duration::from_millis(50);
+        let queue = heard.queue.clone();
+        let watching = thread::spawn(move || watch(ends, says, every, &queue));
+        // For three times as many looks as a thread may stand still, each time.
+        let long = every * (3 * limits::LOOKS);
+        let goes_on = |looks_at_certificates: bool| {
+            let began = Instant::now();
+            while began.elapsed() < long {
+                passing.beat();
+                if looks_at_certificates {
+                    looking.beat();
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        goes_on(false);
+        goes_on(true);
+        goes_on(false);
+        // Now the other thread stands still as well, and that is the end.
+        assert_eq!(watching.join().unwrap(), PASSING);
+        assert_eq!(lines(&heard.said()), [STANDS, GOES_ON, STANDS]);
     }
 
     fn ends_by_a_fault(queue: &steady::Log) {
@@ -532,9 +607,9 @@ mod tests {
     fn a_front_that_ends_by_force_has_said_so_before() {
         let heard = Heard::deaf();
         heard.begin_slowly(Duration::from_millis(100));
-        last_words_by_force(&heard.queue, LOOKING);
+        last_words_by_force(&heard.queue, PASSING);
         let out = heard.out();
-        let end = "because its certificates thread does not move on\n";
+        let end = "because its connections thread does not move on\n";
         assert!(out.ends_with(end), "{out:?}");
     }
 
