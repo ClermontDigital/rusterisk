@@ -89,22 +89,32 @@ class Ledger:
         that may have been lost with it.
         """
         for number, at in callers.refused.items():
+            if number in self.lost:
+                continue
             is_safe = all(not (asked < at < back) for asked, back in killed)
             (self.refused if is_safe else self.lost)[number] = at
 
-    def balance(self, within=10):
-        """Waits until every call is there, and says how many there are. None may be there twice."""
+    def balance(self, within=10, missing=0):
+        """Waits until every call is there but this many, and says how many there are. None may be
+        there twice.
+        """
         deadline = time.monotonic() + within
-        while missing := self.refused.keys() - (found := self._found())[0]:
+        while len(gone := self.refused.keys() - (found := self._found())[0]) > missing:
             if time.monotonic() > deadline:
-                for number in missing:
-                    self.lost[number] = self.refused.pop(number)  # once is enough
-                raise Failed(f"{len(missing)} calls have not come within {within} s, such as "
-                             f"{sorted(missing)[:3]}")
+                self._forget(gone)
+                raise Failed(f"{len(gone)} calls have not come within {within} s, such as "
+                             f"{sorted(gone)[:3]}")
             time.sleep(0.2)
+        self._forget(gone)
+        check(len(gone) == missing, f"{len(gone)} calls are missing, and not {missing}")
         numbers, twice, journals = found
         check(not twice, f"these are in the database more than once: {twice}")
         return f"{len(numbers)} calls are saved, each once. The journal had {len(journals)} names"
+
+    def _forget(self, numbers):
+        """To blame one test for them is enough."""
+        for number in numbers:
+            self.lost[number] = self.refused.pop(number)
 
     def _found(self):
         """The numbers of the calls that have begun and ended, the entries that are there twice,

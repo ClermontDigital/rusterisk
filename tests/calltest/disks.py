@@ -44,6 +44,7 @@ def everything():
     run("d7", slow_disk, office)
     run("d8", closed_disk, office, ledger)
     run("d9", two_names, office, ledger)
+    run("d10", damaged_files, office, ledger)
 
 
 def answers_again():
@@ -333,3 +334,69 @@ def two_names(office, ledger):
             host("disk", "open")
         took = office.agree(SAVED_WITHIN)
     return f"with the disk back, they agreed after {took:.1f} s\n{detail}"
+
+
+def damaged_files(office, ledger):
+    """Files on the disk of the engine are damaged or gone. It begins with what is left, and the
+    server brings the rest.
+    """
+    check(office.add("137"), "the engine does not use 137")
+    office.agree(SAVED_WITHIN)
+    lost = []
+    with office.sip("101") as anna, office.sip("102", register=True) as ben, \
+         Callers(office, CALLERS) as callers:
+        callers.pause()
+
+        def begins_with(*damage):
+            """The engine alone, after that has happened to its disk."""
+            stop("server")
+            stop("engine")
+            host("disk", *damage)
+            start("engine")
+            answers_again()
+
+        def hears(number, status):
+            got = anna.invite(number)
+            check(got.status == status, f"after {number} was called: {got}")
+
+        # Where the phones are, and how often the engine has failed.
+        begins_with("damage", "registrations.json", "starts.json")
+        hears("102", 480)
+        check(ben.register().answered, "102 cannot sign in again")
+        hears("102", 200)
+        begins_with("damage", "sites/*/current.json")
+        hears("137", 404)  # the site before does not have it
+        start("server")
+        office.agree(AGAIN)
+        hears("137", 480)
+        begins_with("damage", "sites/*/*.json")
+        refuses(ben, "102")
+        start("server")
+        office.agree(AGAIN)
+        hears("137", 480)
+
+        # Of these, one entry is damaged, and the others come.
+        stop("server")
+        callers.call(20)
+        begins_with("damage-entry")
+        callers.call(20)
+        start("server")
+        office.agree(AGAIN)
+        ledger.add(callers)
+        ledger.balance(missing=1)
+
+        # Nobody knows any more which of these the server has. So they stay where they are.
+        for damage in (("damage", "journal-id"), ("empty",)):
+            stop("server")
+            began = time.monotonic()
+            callers.call(20)
+            lost.append((began, time.monotonic()))
+            begins_with(*damage)
+            callers.call(20)
+            start("server")
+            office.agree(AGAIN)
+            if damage != ("empty",):
+                office.until_warned("entries of the journal that the server does not have")
+            ledger.add(callers, lost)
+            detail = ledger.balance()
+    return detail
