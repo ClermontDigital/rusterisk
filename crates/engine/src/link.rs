@@ -34,7 +34,7 @@ use types::{
 
 use crate::{
     complaints::Complaints,
-    memory,
+    memory::{self, Memory},
     queue::{Message, Sender},
     watchdog::{self, Pulse},
     world::Clock,
@@ -86,6 +86,7 @@ pub struct LinkThread {
     pub link: Link,
     pub clock: Clock,
     pub to_exchange: Sender<Task>,
+    pub memory: Memory,
 }
 
 impl LinkThread {
@@ -105,6 +106,7 @@ impl LinkThread {
                 journal,
                 site: Mutex::new(site),
                 to_exchange: self.to_exchange,
+                memory: self.memory,
             }),
         };
         runtime.block_on(async {
@@ -215,6 +217,7 @@ struct Desk {
     journal: JournalId,
     site: Mutex<Option<Arc<Site>>>,
     to_exchange: Sender<Task>,
+    memory: Memory,
 }
 
 /// While it exists, the exchange knows that the server is here. A panic drops it as well.
@@ -352,10 +355,8 @@ impl Desk {
         let seen = seen.await.ok()?;
         let site = self.site();
         let has_route = site.as_ref().is_some_and(|site| !site.emergency.is_empty());
-        let mut warnings = Vec::new();
-        if site.is_none() {
-            warnings.push(NO_SITE.into());
-        }
+        let no_site = site.is_none().then_some(NO_SITE);
+        let warnings = no_site.into_iter().chain(self.memory.level().warning());
         let memory = memory::used().unwrap_or_default() / (1024 * 1024);
         Some(Event::Status(Box::new(EngineStatus {
             version: env!("CARGO_PKG_VERSION").into(),
@@ -373,7 +374,7 @@ impl Desk {
             },
             // Nobody counts them yet.
             dropped: Vec::new(),
-            warnings,
+            warnings: warnings.map(Into::into).collect(),
         })))
     }
 }

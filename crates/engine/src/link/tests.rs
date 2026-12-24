@@ -10,6 +10,7 @@ use types::{Lane, TrunkId};
 
 use super::*;
 use crate::{
+    memory::Meter,
     queue::{Crowd, Receiver, queue},
     test_support::{LONG, Server, own_user, site},
 };
@@ -20,6 +21,7 @@ struct Bench {
     path: PathBuf,
     journal: JournalId,
     tasks: Receiver<Task>,
+    memory: Memory,
     end: Option<oneshot::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -33,6 +35,7 @@ fn bench(user: u32, site: Option<Site>) -> Bench {
 fn bench_at(folder: TempDir, path: PathBuf, user: u32, site: Option<Site>) -> Bench {
     let (to_exchange, tasks) = queue(&Crowd::default(), || {});
     let journal = JournalId::generate(&mut types::Repeatable::new(5));
+    let memory = Memory::default();
     let link = LinkThread {
         link: Link {
             path: path.clone(),
@@ -42,6 +45,7 @@ fn bench_at(folder: TempDir, path: PathBuf, user: u32, site: Option<Site>) -> Be
         },
         clock: Clock::start(),
         to_exchange,
+        memory: memory.clone(),
     };
     let (end, ended) = oneshot::channel();
     let thread = thread::spawn(move || {
@@ -53,6 +57,7 @@ fn bench_at(folder: TempDir, path: PathBuf, user: u32, site: Option<Site>) -> Be
         path,
         journal,
         tasks,
+        memory,
         end: Some(end),
         thread: Some(thread),
     }
@@ -398,6 +403,7 @@ fn the_status_says_how_things_are() {
             panic!("not a status");
         };
         assert!(status.memory_mb < 1000);
+        assert!(status.memory_mb > 0 || !cfg!(target_os = "linux"));
         assert_eq!(
             *status,
             EngineStatus {
@@ -414,6 +420,28 @@ fn the_status_says_how_things_are() {
             }
         );
     }
+}
+
+#[test]
+fn the_status_warns_of_a_lack_of_memory() {
+    let bench = bench(own_user(), Some(site()));
+    let mut server = bench.server();
+    let meter = Meter {
+        memory: bench.memory.clone(),
+        crowd: Crowd::default(),
+        clock: Clock::start(),
+        used: || Some(400 * 1024 * 1024),
+    };
+    meter.look();
+    server.say(&Order::Status);
+    let Task::Look(say) = bench.task() else {
+        panic!("not a question");
+    };
+    say.send(Seen::default()).unwrap();
+    let Some(Event::Status(status)) = server.hear() else {
+        panic!("not a status");
+    };
+    assert_eq!(*status.warnings, [memory::Level::Short.warning().unwrap().into()]);
 }
 
 #[test]

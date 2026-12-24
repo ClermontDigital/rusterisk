@@ -29,6 +29,7 @@ use std::{
 use crate::{
     exchange::{ExchangeThread, Rules, bell},
     link::{Link, LinkThread, NO_SITE},
+    memory::{Memory, Meter, Used},
     network::{GOODBYE, NetworkThread, Signalling},
     queue::{Crowd, queue},
     settings::{Mark, Settings, StartError, mark},
@@ -148,6 +149,7 @@ struct Engine<R, S, B> {
     socket: UdpSocket,
     ports: Ports,
     link: Link,
+    used: Used,
 }
 
 /// What the engine works with until the server has brought a site.
@@ -218,6 +220,7 @@ impl Engine<Exchange, Sip, Sound> {
                 journal: JournalId::generate(&mut random()?),
                 site: in_use,
             },
+            used: memory::used,
         })
     }
 }
@@ -242,7 +245,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
         let ring_network = Arc::clone(&network_rung);
         let waker = self.ports.waker();
 
-        let crowd = Crowd::default();
+        let (crowd, memory) = (Crowd::default(), Memory::default());
         let (to_exchange, from_network) = queue(&crowd, move || bell.ring());
         let (sound_to_exchange, from_sound) = queue(&crowd, move || bell_for_sound.ring());
         let (link_to_exchange, from_link) = queue(&crowd, move || bell_for_link.ring());
@@ -264,6 +267,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             from_link,
             to_network,
             to_sound,
+            memory: memory.clone(),
         };
         let sound = SoundThread {
             bridge: self.bridge,
@@ -279,7 +283,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             rung: network_rung,
             orders: network_orders,
             to_exchange,
-            crowd,
+            crowd: crowd.clone(),
             goodbye,
             state: network::State::default(),
         };
@@ -287,13 +291,19 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             link: self.link,
             clock: self.clock,
             to_exchange: link_to_exchange,
+            memory: memory.clone(),
+        };
+        let meter = Meter {
+            memory,
+            crowd,
+            clock: self.clock,
+            used: self.used,
         };
         let link_runtime = new_runtime()?;
-        let mut threads = Threads::new(stop);
+        let mut threads = Threads::new(stop, meter);
         threads.start("exchange", move |pulse| {
             let _keep_link: oneshot::Sender<()> = keep_link;
-            exchange.run(pulse);
-            Ok(())
+            exchange.run(pulse)
         })?;
         threads.start("link", move |pulse| {
             link.run(&link_runtime, end_link, pulse);
@@ -310,6 +320,18 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
     }
 }
 
+/// Looks after the threads and the memory. Ends when a thread hangs, and gives its name.
+async fn look_after(watchdog: &mut Watchdog, meter: &Meter, every: Duration) -> &'static str {
+    loop {
+        // Counted from the last look, so that after a pause there are not several at once.
+        time::sleep(every).await;
+        meter.look();
+        if let Some(thread) = watchdog.look() {
+            return thread;
+        }
+    }
+}
+
 /// The threads that work. When one of them ends, the others end as well, because each of them
 /// notices when the queue that it reads is over.
 struct Threads {
@@ -319,6 +341,7 @@ struct Threads {
     end: mpsc::Sender<()>,
     ended: mpsc::Receiver<()>,
     watchdog: Watchdog,
+    meter: Meter,
 }
 
 struct SaysWhenItEnds(mpsc::Sender<()>);
@@ -330,7 +353,7 @@ impl Drop for SaysWhenItEnds {
 }
 
 impl Threads {
-    fn new(stop: oneshot::Sender<()>) -> Self {
+    fn new(stop: oneshot::Sender<()>, meter: Meter) -> Self {
         let (end, ended) = mpsc::channel(8);
         Self {
             all: Vec::new(),
@@ -338,6 +361,7 @@ impl Threads {
             end,
             ended,
             watchdog: Watchdog::default(),
+            meter,
         }
     }
 
@@ -370,6 +394,7 @@ impl Threads {
             end,
             mut ended,
             mut watchdog,
+            meter,
         } = self;
         drop(end);
         let hung = tokio::select! {
@@ -379,7 +404,7 @@ impl Threads {
             }
             // The others follow.
             _ = ended.recv() => None,
-            thread = watchdog.wait_for_hang(patience.look_every) => {
+            thread = look_after(&mut watchdog, &meter, patience.look_every) => {
                 error!(thread, "a thread does not move on, so the engine has to start again");
                 Some(thread)
             }
