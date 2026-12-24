@@ -1,21 +1,15 @@
 import { type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
 
-import {
-  ApiError,
-  api,
-  type Device,
-  type Extension,
-  type Pairing,
-  type ServiceState,
-} from "../api.ts";
+import { ApiError, api, type Device, type Extension, type Pairing } from "../api.ts";
 import { takesPhone } from "../engine.ts";
 import { wakes } from "../notices.ts";
 import { pairingAddress } from "../route.ts";
 import { useSite } from "../site.ts";
+import { LOOK_AGAIN, useStatusNow } from "../status.ts";
 import { clockTime, timeLeft } from "../time.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { Button, FormError } from "./form.tsx";
-import { LOOK_AGAIN, useAction, useServerNow } from "./hooks.ts";
+import { useAction, useServerNow } from "./hooks.ts";
 import { useLostFocus } from "./navigation.tsx";
 import { QrCode } from "./qr.tsx";
 import { CopyButton } from "./secret.tsx";
@@ -29,14 +23,6 @@ interface Props {
 interface Offer extends Pairing {
   /** The phones that were there before the code was shown. */
   known: ReadonlySet<string>;
-}
-
-interface Paired {
-  device: Device;
-  /** Whether the call engine takes the phone. Without that, calls do not reach it. */
-  rings: boolean;
-  /** Whether it also rings when the app is closed. */
-  wakes: ServiceState;
 }
 
 async function phonesOf(number: string, background: boolean, signal?: AbortSignal) {
@@ -55,7 +41,7 @@ function abandon(number: string, unused: RefObject<string | null>): void {
 export function PairDialog({ extension: { number }, onPaired, onClose }: Props) {
   const site = useSite();
   const [offer, setOffer] = useState<Offer | null>(null);
-  const [paired, setPaired] = useState<Paired | null>(null);
+  const [paired, setPaired] = useState<Device | null>(null);
   const unused = useRef<string | null>(null);
   const isOpen = useRef(false);
 
@@ -104,7 +90,9 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
   if (paired !== null) {
     return (
       <Dialog key="paired" title="The phone is paired" onClose={onClose}>
-        <WhenItRings number={number} paired={paired} />
+        <div role="status">
+          <WhenItRings number={number} device={paired} />
+        </div>
         <div className="buttons">
           <Button look="main" onClick={onClose}>
             Close
@@ -141,9 +129,9 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
             key={offer.code}
             number={number}
             offer={offer}
-            onPaired={(paired) => {
+            onPaired={(device) => {
               unused.current = null;
-              setPaired(paired);
+              setPaired(device);
               onPaired();
               site.refreshStatus();
             }}
@@ -171,9 +159,18 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
   );
 }
 
-function WhenItRings({ number, paired }: { number: string; paired: Paired }) {
-  const name = <strong dir="auto">{paired.device.name}</strong>;
-  if (!paired.rings) {
+/** The call engine can take the phone a moment after it was paired, so this goes on looking. */
+function WhenItRings({ number, device }: { number: string; device: Device }) {
+  const status = useStatusNow();
+  const name = <strong dir="auto">{device.name}</strong>;
+  if (status === null) {
+    return (
+      <p>
+        {name} belongs to {number} now. This page does not know yet whether it rings.
+      </p>
+    );
+  }
+  if (!takesPhone(status, number, device.username)) {
     return (
       <p>
         {name} belongs to {number} now, but <strong>it does not ring yet</strong>, because the call
@@ -181,7 +178,8 @@ function WhenItRings({ number, paired }: { number: string; paired: Paired }) {
       </p>
     );
   }
-  if (paired.wakes === "ready") {
+  const state = wakes(device.platform, status);
+  if (state === "ready") {
     return (
       <p>
         {name} now rings when someone calls {number}.
@@ -193,7 +191,7 @@ function WhenItRings({ number, paired }: { number: string; paired: Paired }) {
       <p>
         When someone calls {number}, {name} rings while the app is open.{" "}
         <strong>
-          It {paired.wakes === "failing" ? "may not" : "does not"} ring when the app is closed.
+          It {state === "failing" ? "may not" : "does not"} ring when the app is closed.
         </strong>
       </p>
       <p>The notice at the top of the page says what to do about that.</p>
@@ -204,7 +202,7 @@ function WhenItRings({ number, paired }: { number: string; paired: Paired }) {
 interface CodeProps {
   number: string;
   offer: Offer;
-  onPaired: (paired: Paired) => void;
+  onPaired: (device: Device) => void;
   onAgain: () => void;
 }
 
@@ -226,10 +224,7 @@ function Code({ number, offer, onPaired, onAgain }: CodeProps) {
           ({ kind, username }) => kind === "mobile" && !offer.known.has(username),
         );
         if (device) {
-          const status = await api.status(true, signal);
-          const rings = takesPhone(status, number, device.username);
-          const paired = { device, rings, wakes: wakes(device.platform, status) };
-          if (!signal.aborted) found(paired);
+          if (!signal.aborted) found(device);
           return;
         }
       } catch {

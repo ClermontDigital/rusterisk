@@ -1,15 +1,16 @@
 // Adding, renaming and deleting an extension. Used from the list and from the extension's page.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
-import { ApiError, api, type Extension, type NewPhone } from "../api.ts";
+import { api, type Extension, type NewPhone } from "../api.ts";
 import { takesPhone } from "../engine.ts";
 import { ifUnanswered } from "../errors.ts";
 import { apart, suggestNumber } from "../extensions.ts";
-import { useSite } from "../site.ts";
+import { useSite, WHILE_UNUSED } from "../site.ts";
+import { useStatusNow } from "../status.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { Button, errorFor, Field, FormError, NAME_ERRORS, Submit } from "./form.tsx";
-import { LOOK_AGAIN, useAction, useWarnBeforeLeaving } from "./hooks.ts";
+import { useAction, useWarnBeforeLeaving } from "./hooks.ts";
 import { DoneIcon, WarningIcon } from "./icons.tsx";
 import { closeAndFocusTitle } from "./navigation.tsx";
 import { useShowOnce } from "./once.tsx";
@@ -92,13 +93,13 @@ interface NewPhoneProps {
 
 /** The only time that anyone sees this password. The server keeps nothing it could show again. */
 export function NewPhoneDialog({ title, number, phone, onClose }: NewPhoneProps) {
-  const { device: login, applied } = phone;
-  const isTaken = useIsTaken(number, login.username) ?? (applied ? null : false);
+  const { device: login } = phone;
+  const status = useStatusNow();
   useWarnBeforeLeaving(true);
   return (
     <Dialog title={title}>
       <div role="status">
-        <WhetherTaken isTaken={isTaken} />
+        <WhetherTaken isTaken={status && takesPhone(status, number, login.username)} />
       </div>
       <p>Enter these in the settings of the desk phone.</p>
       <ShownOnce>
@@ -121,7 +122,10 @@ export function NewPhoneDialog({ title, number, phone, onClose }: NewPhoneProps)
   );
 }
 
-/** The change can be in use and this phone be left out of it, so `applied` is not enough. */
+/**
+ * What the server said when the phone was added is not enough. The change can be in use without
+ * this phone, and it can come into use a moment later. Null while nobody knows.
+ */
 function WhetherTaken({ isTaken }: { isTaken: boolean | null }) {
   if (isTaken === null) {
     return <p className="hint">This page does not know yet whether the phone can sign in.</p>;
@@ -145,33 +149,6 @@ function WhetherTaken({ isTaken }: { isTaken: boolean | null }) {
   );
 }
 
-/** Whether the phone can sign in, for as long as the page asks. Null while nobody knows. */
-function useIsTaken(number: string, username: string): boolean | null {
-  const [isTaken, setTaken] = useState<boolean | null>(null);
-  useEffect(() => {
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const look = async () => {
-      let now: boolean | null = null;
-      let isSignedOut = false;
-      try {
-        now = takesPhone(await api.status(true, abort.signal), number, username);
-      } catch (error) {
-        isSignedOut = error instanceof ApiError && error.status === 401;
-      }
-      if (abort.signal.aborted) return;
-      setTaken(now);
-      if (!isSignedOut) timer = setTimeout(look, LOOK_AGAIN);
-    };
-    void look();
-    return () => {
-      clearTimeout(timer);
-      abort.abort();
-    };
-  }, [number, username]);
-  return isTaken;
-}
-
 export function RenameExtension({
   extension,
   onChanged,
@@ -180,9 +157,10 @@ export function RenameExtension({
   const site = useSite();
   const [name, setName] = useState(extension.name);
   const action = useAction(async () => {
-    await api.renameExtension(extension.number, name.trim());
+    const { applied } = await api.renameExtension(extension.number, name.trim());
     site.refreshStatus();
-    site.say(`Extension ${extension.number} is now called ${apart(name.trim())}.`);
+    const done = `Extension ${extension.number} is now called ${apart(name.trim())}.`;
+    site.say(applied ? done : `${done} ${WHILE_UNUSED}`);
     onChanged();
     onClose();
   });

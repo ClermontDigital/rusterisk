@@ -102,8 +102,11 @@ test("a desk phone's password waits as well", async () => {
 test("a new desk phone is ready only when the call engine takes it", async () => {
   const left = { row: "extension 101", rule: "Left out: its number is not valid." };
   const shown = { row: "device d2222", rule: "Shown without its name, which is not valid." };
-  const pending = { since: "2026-01-31T09:30:00Z", reason: "The database could not be read." };
-  const waiting = { ...FINE, pending_changes: true, pending };
+  const since = "2026-01-31T09:30:00Z";
+  const change = { ...FINE, pending_changes: true };
+  const waiting = { ...change, pending: { since, reason: "No.", state: "not_applied" } };
+  const unsaved = { ...change, pending: { since, reason: "No.", state: "not_saved" } };
+  const gone = { ...FINE, engine: "unreachable" };
   const READY = "The call engine is ready for this phone.";
   const NOT_YET = "This phone cannot sign in yet";
   const UNKNOWN = "This page does not know yet whether the phone can sign in.";
@@ -111,11 +114,18 @@ test("a new desk phone is ready only when the call engine takes it", async () =>
   const cases: [string, boolean, () => unknown, string][] = [
     ["all is well", true, () => FINE, READY],
     ["only its name is not right", true, () => ({ ...FINE, problems: [shown] }), READY],
+    // The answer came before the engine had taken it, and then it did.
     ["the server has done it later", false, () => FINE, READY],
+    ["only the disk does not have it", false, () => unsaved, READY],
+    ["there is an older copy", true, () => ({ ...FINE, older_copy: { since } }), READY],
     // The change is in use, but without this extension.
     ["it was left out", true, () => ({ ...FINE, problems: [left] }), NOT_YET],
     ["it waits", false, () => waiting, NOT_YET],
-    ["it waits, and nobody knows more", false, never, NOT_YET],
+    // The engine refused it, and nothing waits.
+    ["it was refused", false, () => ({ ...FINE, problems: [left] }), NOT_YET],
+    // It can be in use by now.
+    ["it was slow, and nobody knows more", false, never, UNKNOWN],
+    ["the engine is gone, maybe for a moment", true, () => gone, UNKNOWN],
     ["nobody knows", true, never, UNKNOWN],
     ["the server does not answer", true, () => NO_ANSWER, UNKNOWN],
   ];

@@ -5,6 +5,13 @@ import { createContext, useContext } from "react";
 import type { Status } from "./api.ts";
 import type { Farewell } from "./app.tsx";
 
+/**
+ * Said when the server did not hear from the call engine that it uses a change. That can come a
+ * moment later, so nobody may be told that it does not work. If it does not come, a notice says it.
+ */
+export const WHILE_UNUSED =
+  "If the call engine does not use this, the notices at the top of the page say why.";
+
 export interface Site {
   /** Who is signed in. */
   account: string;
