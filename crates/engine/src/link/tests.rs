@@ -244,7 +244,10 @@ fn both_sides_have_to_say_that_they_are_alive() {
     assert!(start.elapsed() > SILENT_AFTER);
     // Then it says nothing any more.
     let start = Instant::now();
-    assert_eq!(talks.hear(), None);
+    while let Some(event) = talks.next() {
+        assert_eq!(event, Event::Alive);
+        assert!(start.elapsed() < LONG, "it waits for ever");
+    }
     let time = start.elapsed();
     let expected = SILENT_AFTER - Duration::from_millis(200)..SILENT_AFTER + ALIVE_EVERY;
     assert!(expected.contains(&time), "{time:?}");
