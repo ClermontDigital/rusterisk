@@ -151,7 +151,16 @@ mod tests {
         let said = check(&config, "copy").await.unwrap();
         assert!(said.starts_with("copy is good."), "{said}");
         let whole = dir.path().join("copy").display().to_string();
-        for name in ["", ".", "..", "../copy", "./copy", "copy/", &whole, db::FILE] {
+        for name in [
+            "",
+            ".",
+            "..",
+            "../copy",
+            "./copy",
+            "copy/",
+            &whole,
+            db::FILE,
+        ] {
             let refused = check(&config, name).await;
             assert!(matches!(refused, Err(CheckError::NotACopy(_))), "{name}");
         }
@@ -162,10 +171,16 @@ mod tests {
         fs::write(dir.path().join("empty"), "").unwrap();
         for name in ["link", "empty"] {
             let refused = check(&config, name).await;
-            assert!(matches!(refused, Err(CheckError::SomethingElse(_))), "{name}");
+            assert!(
+                matches!(refused, Err(CheckError::SomethingElse(_))),
+                "{name}"
+            );
         }
         fs::write(dir.path().join("text"), "this is something else entirely").unwrap();
-        assert!(matches!(check(&config, "text").await, Err(CheckError::Db(_))));
+        assert!(matches!(
+            check(&config, "text").await,
+            Err(CheckError::Db(_))
+        ));
     }
 
     /// Where nobody would look until they needed it.
@@ -183,7 +198,10 @@ mod tests {
         let place = u64::try_from((page - 1) * size).unwrap();
         copy.write_all_at(&nothing, place).unwrap();
         let refused = check(&config, "copy").await;
-        assert!(matches!(refused, Err(CheckError::Damaged(_))), "{refused:?}");
+        assert!(
+            matches!(refused, Err(CheckError::Damaged(_))),
+            "{refused:?}"
+        );
     }
 
     #[tokio::test]

@@ -374,7 +374,10 @@ async fn one_client_has_64_requests_at_the_same_time() {
     }
     for (path, status) in [("/api/v1/status", 401), ("/api/v1/session", 200)] {
         let refused = ask(here, path).await;
-        assert_eq!((refused.status, refused.error()), (429, "too_many_requests".into()));
+        assert_eq!(
+            (refused.status, refused.error()),
+            (429, "too_many_requests".into())
+        );
         assert!(refused.head.contains("retry-after: 1"), "{refused:?}");
         assert_eq!(ask(there, path).await.status, status);
     }

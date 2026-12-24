@@ -8,9 +8,7 @@ use std::{
 };
 
 use preface::{Preface, Tls};
-use rusterisk_server::{
-    check::check_database, config::Config, server::Server, signin::reset,
-};
+use rusterisk_server::{check::check_database, config::Config, server::Server, signin::reset};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
