@@ -171,7 +171,7 @@ fn healthcheck(config: &Config) -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// Ends with 0, 9, 10 or 1. See `calls::Answer::code`.
+/// Ends with 0, 9, 10, 11 or 1. See `calls::Answer::code`.
 fn say_calls(config: &Config) -> Result<ExitCode, Box<dyn Error>> {
     let runtime = Builder::new_current_thread().enable_all().build()?;
     let ask = async || match own::get(config, "/calls").await? {

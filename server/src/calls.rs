@@ -188,14 +188,16 @@ fn still_counts((mut answer, then): (Answer, Instant)) -> Option<Answer> {
 }
 
 impl Answer {
-    /// The number that the command ends with. The scripts of an update know these four.
+    /// The number that the command ends with. The scripts of an update know these five. After `wait`,
+    /// a 0 and an 11 are never from an old answer. That no call is up is only known for now.
     pub fn code(&self) -> u8 {
         let is_emergency = self.legs.as_ref().map(|legs| legs.emergency > 0);
         match (self.has_site, is_emergency) {
             (true, Some(false)) => 0,
             (true, Some(true)) => 9,
             (false, Some(true)) => 10,
-            (_, None) | (false, Some(false)) => 1,
+            (false, Some(false)) => 11,
+            (_, None) => 1,
         }
     }
 
@@ -333,7 +335,7 @@ mod tests {
         // The call began while this was waiting.
         let (code, took) = ends(|now| (None, now > 20.0, u16::from(now > 19.0))).await;
         assert!(code == 9 && (20.0..22.0).contains(&took), "{code} {took}");
-        for (emergency, wanted) in [(0, 1), (1, 10)] {
+        for (emergency, wanted) in [(0, 11), (1, 10)] {
             let (code, took) = ends(|_| (None, false, emergency)).await;
             assert!(
                 code == wanted && (30.0..32.0).contains(&took),
@@ -374,26 +376,32 @@ mod tests {
     /// What it has said last counts only if there was a call to emergency services.
     #[tokio::test(start_paused = true)]
     async fn an_engine_that_does_not_say_how_it_is_keeps_nobody_waiting() {
-        for (emergency, wanted) in [(1, 9), (0, 1)] {
-            let mut mute = Engine::new(|now| (None, now > 0.5, emergency));
+        for (has_site, emergency, wanted, seconds) in [
+            (true, 1, 9, 4),
+            (true, 0, 1, 4),
+            (false, 1, 10, 33),
+            (false, 0, 1, 33),
+        ] {
+            let mut mute = Engine::new(|now| (None, has_site && now > 0.5, emergency));
             mute.is_mute = true;
             let start = Instant::now();
             let answer = wait(async || Ok(mute.ask())).await.unwrap();
-            let took = start.elapsed().as_secs_f64();
             assert_eq!(answer.code(), wanted);
-            assert!((4.0..5.0).contains(&took), "{took}");
+            assert_eq!(start.elapsed().as_secs(), seconds);
             let text = answer.say(SystemTime::now(), &TimeZone::UTC);
             let nobody_knows = text.contains("Nobody knows whether calls are up.");
-            assert_eq!(nobody_knows, wanted == 1, "{text}");
-            let is_old = text.contains("There was no newer answer just now. This is from 4 ");
-            assert_eq!(is_old, wanted == 9, "{text}");
+            assert_eq!(nobody_knows, emergency == 0, "{text}");
+            let old = format!("There was no newer answer just now. This is from {seconds} ");
+            assert_eq!(text.contains(&old), emergency == 1, "{text}");
         }
-        let nothing = wait(async || {
-            let mut answer = Engine::new(|_| (None, true, 0)).ask();
-            answer.legs = None;
-            Ok(answer)
-        });
-        assert_eq!(nothing.await.unwrap().code(), 1);
+        for has_site in [true, false] {
+            let nothing = wait(async || {
+                let mut answer = Engine::new(|_| (None, has_site, 0)).ask();
+                answer.legs = None;
+                Ok(answer)
+            });
+            assert_eq!(nothing.await.unwrap().code(), 1);
+        }
     }
 
     /// What the command ends with, and after how many seconds, if the questions with these numbers
@@ -427,7 +435,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_server_that_is_slow_is_asked_again() {
         let late = io::ErrorKind::TimedOut;
-        for (has_site, emergency, wanted) in [(true, 0, 0), (true, 1, 9), (false, 1, 10)] {
+        for (has_site, emergency, wanted) in
+            [(true, 0, 0), (true, 1, 9), (false, 1, 10), (false, 0, 11)]
+        {
             let state = (None, has_site, emergency);
             for last_late in 1..=3 {
                 let (code, _) = with_errors(state, late, |number| number <= last_late).await;
@@ -442,6 +452,18 @@ mod tests {
             let (code, took) = with_errors(quiet, late, |number| number >= first_late).await;
             assert_eq!(code, wanted, "{first_late}");
             assert!(code.is_some() || (30.0..35.0).contains(&took), "{took}");
+        }
+        // The 31st question ends the wait for the site. The two after it are about calls.
+        for (first_late, wanted) in [
+            (1, None),
+            (20, None),
+            (31, None),
+            (33, None),
+            (34, Some(11)),
+        ] {
+            let other_site = (None, false, 0);
+            let (code, _) = with_errors(other_site, late, |number| number >= first_late).await;
+            assert_eq!(code, wanted, "{first_late}");
         }
     }
 
@@ -509,9 +531,20 @@ mod tests {
         let last = "LAST CALL TO 000: 5 days ago, on 20 Dec 2026, 14:03.";
         assert_eq!(say(&answer).lines().last(), Some(last));
 
-        answer.away_ms = Some(35_200);
         answer.has_site = false;
+        answer.legs = Some(Legs {
+            age_ms: 0,
+            ordinary: 0,
+            emergency: 0,
+        });
+        assert_eq!(answer.code(), 11);
+        let other_site = "The call engine does not have the site of this server.\n\
+                          No ordinary call is up.\nLAST CALL TO 000: ";
+        assert!(say(&answer).starts_with(other_site), "{}", say(&answer));
+
+        answer.away_ms = Some(35_200);
         answer.legs = None;
+        assert_eq!(answer.code(), 1);
         answer.last_emergency = LastEmergency::Unknown;
         let text = say(&answer);
         for wanted in [
