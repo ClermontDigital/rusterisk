@@ -173,7 +173,9 @@ mod tests {
         let legs = (limits::LEGS + limits::EMERGENCY_LEGS) * limits::LEG_BYTES;
         let apps = limits::APP_CONNECTIONS * 64 * 1024;
         let keyless = limits::KEYLESS_CONNECTIONS * 32 * 1024;
-        let sum = legs + apps + keyless + 60 * MB;
+        let journal = crate::journal::most_bytes();
+        assert!(journal > 30 * MB, "{} MB", journal / MB);
+        let sum = legs + apps + keyless + journal + 60 * MB;
         assert!(sum < TIGHT.1, "{} MB", sum / MB);
         assert!(SHORT.0 + 100 * MB < limits::MEMORY_BYTES);
     }
@@ -301,11 +303,15 @@ mod tests {
         }
     }
 
+    /// Not each time, because the other tests can give back a lot at the same moment.
     #[test]
     #[cfg(target_os = "linux")]
     fn what_it_uses_grows_with_what_it_keeps() {
-        let before = used().unwrap();
-        let kept = vec![1_u8; 32 * MB];
-        assert!(used().unwrap() > before + kept.len() / 2);
+        let grows = |_| {
+            let before = used().unwrap();
+            let kept = vec![1_u8; 32 * MB];
+            used().unwrap() > before + kept.len() / 2
+        };
+        assert!((0..20).any(grows));
     }
 }

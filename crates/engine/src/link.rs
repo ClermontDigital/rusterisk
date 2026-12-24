@@ -4,7 +4,7 @@
 //! only when nothing is wrong with it.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     convert::Infallible,
     fs::{self, Permissions},
     io, mem,
@@ -32,14 +32,15 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    JournalId, Lane, LegId, OfficeId, Timestamp,
+    DeviceId, ExtensionNumber, JournalId, Lane, LegId, OfficeId, Timestamp,
     limits::{ALIVE_EVERY, SILENT_AFTER},
 };
 
 use crate::{
-    complaints::Complaints,
+    complaints::{Complaints, first_names},
     disk::{self, Disk},
-    journal::{Each, Journal},
+    journal::{self, Each, Journal},
+    kept::{Chosen, has_phones},
     memory::{self, Level, Memory},
     queue::{Message, Sender},
     watchdog::{self, Pulse},
@@ -53,6 +54,9 @@ const LISTEN_EVERY: Duration = Duration::from_secs(1);
 /// How long the next connection waits for the last one to end.
 const LAST_ENDS: Duration = Duration::from_millis(200);
 const READ_BYTES: usize = 16 * 1024;
+/// So many characters of a warning are told. The server shows no more, and a message has to have
+/// room for all of them.
+const WARNING_CHARACTERS: usize = 200;
 /// The exchange and the network each say when they use a new site.
 const USERS_OF_A_SITE: usize = 2;
 
@@ -126,6 +130,7 @@ impl LinkThread {
                 journal: self.journal,
                 clock: self.clock,
                 turned_away: Mutex::default(),
+                not_used: Mutex::default(),
                 site: Mutex::new(site),
                 settings,
                 to_exchange: self.to_exchange,
@@ -269,6 +274,8 @@ struct Desk {
     clock: Clock,
     /// Servers that cannot work with this engine. They may try again for hours.
     turned_away: Mutex<Complaints>,
+    /// What the server has said and the engine does not use. It may say so again and again as well.
+    not_used: Mutex<Complaints>,
     site: Mutex<Option<Arc<Site>>>,
     /// What is wrong with them.
     settings: Option<Box<str>>,
@@ -324,11 +331,29 @@ impl Desk {
             info!(%why, "the server is gone");
             return;
         }
-        let turned_away = self.turned_away.lock();
-        let mut turned_away = turned_away.unwrap_or_else(PoisonError::into_inner);
-        if let Some(unsaid) = turned_away.add(self.clock.now().since_start) {
+        if let Some(unsaid) = self.count(&self.turned_away) {
             warn!(unsaid, %why, "closed the connection of a server");
         }
+    }
+
+    /// One more of these. If it is time to say it, gives how many were not said.
+    fn count(&self, complaints: &Mutex<Complaints>) -> Option<u64> {
+        let mut complaints = complaints.lock().unwrap_or_else(PoisonError::into_inner);
+        complaints.add(self.clock.now().since_start)
+    }
+
+    fn refuse(&self, revision: u64, broken: Vec<Broken>) -> Event {
+        let first = broken
+            .first()
+            .map(|Broken { row, rule }| format!("{row}: {rule}"));
+        let rules = broken.len();
+        if let Some(unsaid) = self.count(&self.not_used) {
+            warn!(
+                unsaid,
+                revision, rules, first, "refused a site. The one before stays in use"
+            );
+        }
+        Event::rejected(revision, broken)
     }
 
     async fn converse(self: &Arc<Self>, mut stream: UnixStream) -> Result<Infallible, Over> {
@@ -465,10 +490,12 @@ impl Desk {
                 request,
                 failed: Some(NO_BROWSERS.into()),
             }),
-            Err(Unreadable::Site { revision, why }) => Some(refuse(revision, vec![rule(why)])),
+            Err(Unreadable::Site { revision, why }) => Some(self.refuse(revision, vec![rule(why)])),
             // A newer server can want things that this engine does not know.
             Err(Unreadable::Other { why }) => {
-                warn!(%why, "the server said something that cannot be read");
+                if let Some(unsaid) = self.count(&self.not_used) {
+                    warn!(unsaid, %why, "the server said something that cannot be read");
+                }
                 None
             }
             Err(Unreadable::Entry { .. }) => None,
@@ -487,26 +514,29 @@ impl Desk {
         };
         let broken = link::check(&site).map_or_else(|broken| broken, |()| accidents());
         if !broken.is_empty() {
-            return refuse(revision, broken);
+            return self.refuse(revision, broken);
         }
-        let site = Arc::new(site);
-        self.disk.announce(Arc::clone(&site)).await;
-        if !self.hand_over(&site).await {
+        let Some(site) = Chosen::new(Arc::new(site)) else {
+            return self.refuse(revision, vec![rule(IS_A_REST)]);
+        };
+        self.disk.announce(site.clone()).await;
+        if !self.hand_over(site.site()).await {
             self.disk.take_back();
             let why = "The engine has too much to do to take it now. Send it again.";
-            return refuse(revision, vec![rule(why)]);
+            return self.refuse(revision, vec![rule(why)]);
         }
         info!(revision, "using a new site");
         let saved = self.disk.uses(site).await;
         Event::Applied { revision, saved }
     }
 
-    /// If the engine has begun without a site only because its disk is slow, nobody can say yet what
-    /// would be an accident. One without phones can wait for that, because it helps nobody.
+    /// If the engine is without a site only because its disk is slow, or because it reads nothing,
+    /// nobody can say what would be an accident. One without phones can wait, because it helps
+    /// nobody.
     fn is_too_early(&self, site: &Site, allow: Allow) -> bool {
         let disk = self.disk.report();
-        let may_have_one = self.site().is_none() && (!disk.has_read || disk.can_try);
-        may_have_one && !has_phones(site) && !allow.other_database
+        let is_unknown = !disk.has_read || disk.can_try || disk.reads_nothing;
+        self.site().is_none() && is_unknown && !has_phones(site) && !allow.other_database
     }
 
     /// Whether all threads use it now.
@@ -540,7 +570,7 @@ impl Desk {
             let Some(site) = self.disk.try_again().await else {
                 continue;
             };
-            if self.hand_over(&site).await {
+            if self.hand_over(site.site()).await {
                 self.disk.uses(site).await;
             } else {
                 self.disk.take_back();
@@ -563,7 +593,17 @@ impl Desk {
         let disk = self.disk.report();
         let is_on_disk = |site| disk.saved.as_ref().is_some_and(|it| Arc::ptr_eq(it, site));
         let saved = site.as_ref().is_some_and(is_on_disk);
-        let warnings = self.warnings(site.is_some(), &disk);
+        let now = self.clock.now().wall;
+        let facts = Facts {
+            site: site.as_deref(),
+            phones: &seen.phones,
+            level: self.memory.level(),
+            disk: &disk,
+            journal: self.journal.report(now),
+            settings: self.settings.as_deref(),
+            now,
+        };
+        let warnings = facts.warnings();
         Some(Event::Status(Box::new(EngineStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             revision: site.map_or(0, |site| site.revision),
@@ -582,35 +622,68 @@ impl Desk {
             warnings,
         })))
     }
+}
 
+/// What there can be to warn of.
+struct Facts<'a> {
+    site: Option<&'a Site>,
+    phones: &'a [PhoneStatus],
+    level: Level,
+    disk: &'a disk::Report,
+    journal: journal::Report,
+    settings: Option<&'a str>,
+    now: Timestamp,
+}
+
+impl Facts<'_> {
     /// Everything that somebody should look at.
-    fn warnings(&self, has_site: bool, disk: &disk::Report) -> Vec<Box<str>> {
-        let now = self.clock.now().wall;
-        let journal = self.journal.report(now);
+    fn warnings(&self) -> Vec<Box<str>> {
+        let Self { disk, journal, .. } = self;
         let texts = [
-            (!has_site).then_some(NO_SITE),
-            self.memory.level().warning(),
+            self.site.is_none().then_some(NO_SITE),
+            self.level.warning(),
             disk.is_full.then_some(DISK_IS_FULL),
             disk.is_behind.then_some(DISK_IS_BEHIND),
             disk.is_slow.then_some(DISK_IS_SLOW),
             disk.reads_nothing.then_some(READS_NOTHING),
+            disk.has_no_list.then_some(NO_LIST),
             journal.is_server_wrong.then_some(SERVER_IS_WRONG),
             journal.is_in_memory.then_some(ONLY_IN_MEMORY),
             journal.leaves_some.then_some(LEAVES_SOME),
+            self.settings,
         ];
-        let is_recent = |at: &&Timestamp| world::is_within_a_day(**at, now);
+        let is_recent = |at: &&Timestamp| world::is_within_a_day(**at, self.now);
         let failures = disk.failed_at.iter().filter(is_recent).count();
         let breaks = disk.breaks.as_ref();
+        let renumbered = disk.renumbered.iter().map(|it| &it.before);
+        let renumbered = first_names(renumbered);
+        let without_office = self.site.map(|site| without_office(site, self.phones));
+        let without_office = first_names(without_office.unwrap_or_default());
         let more = [
             (failures > 0).then(|| format!("{HAS_FAILED} {failures}")),
             disk.failed_with.map(|it| format!("{SET_ASIDE} {it}")),
             breaks.map(|it| format!("{BREAKS_A_RULE} {it}")),
             (journal.lost > 0).then(|| format!("{JOURNAL_WAS_FULL} {}", journal.lost)),
+            (!renumbered.is_empty()).then(|| format!("{RENUMBERED} {renumbered}")),
+            (!without_office.is_empty()).then(|| format!("{WITHOUT_OFFICE} {without_office}")),
         ];
-        let texts = texts.into_iter().flatten().map(Into::into);
-        let more = more.into_iter().flatten().map(Into::into);
-        texts.chain(more).chain(self.settings.clone()).collect()
+        let texts = texts.into_iter().flatten().map(shortened);
+        let more = more.iter().flatten().map(|it| shortened(it));
+        texts.chain(more).collect()
     }
+}
+
+fn shortened(text: &str) -> Box<str> {
+    text.chars().take(WARNING_CHARACTERS).collect()
+}
+
+/// Extensions with a desk phone that may be in another office than we think. Their numbers say more
+/// to a person than the IDs of the phones, and there is room for ten of them.
+fn without_office<'a>(site: &'a Site, phones: &[PhoneStatus]) -> Vec<&'a ExtensionNumber> {
+    let phones: HashSet<&DeviceId> = site.without_office(phones).into_iter().collect();
+    let extensions = site.extensions.iter();
+    let their = extensions.filter(|it| it.devices.iter().any(|phone| phones.contains(&phone.id)));
+    their.map(|it| &it.number).collect()
 }
 
 /// What a call to emergency services would find. No trunk can be called yet.
@@ -643,6 +716,8 @@ pub const NO_SITE: &str =
 const TOO_EARLY: &str = "The engine does not know yet which site is on its disk, so it takes none \
      without phones. Send it again.";
 
+const IS_A_REST: &str = "A site with the revision 0 is only what was left of another one.";
+
 const DISK_IS_FULL: &str = "The disk is full, and the engine has no reserve left on it.";
 
 pub const DISK_IS_SLOW: &str =
@@ -653,6 +728,16 @@ const DISK_IS_BEHIND: &str = "The engine cannot write to its disk, and tries aga
 
 const READS_NOTHING: &str = "The engine has failed again and again while it was reading its disk, \
      so it reads as little as it can.";
+
+const NO_LIST: &str = "The engine cannot read its list of phones, so none can sign in until the \
+     server sends its site. Do not count on any of them for a call to emergency services.";
+
+/// The way back to an older site has given them to somebody else.
+const RENUMBERED: &str = "Until the server sends its site, somebody else than before has these \
+     numbers:";
+
+const WITHOUT_OFFICE: &str = "Nobody knows in which office these have a desk phone, so a call for \
+     help may show the wrong address:";
 
 const HAS_FAILED: &str =
     "The engine has ended without being asked to. So often in the last 24 hours:";
@@ -692,22 +777,6 @@ fn rule(rule: impl Into<Box<str>>) -> Broken {
         row: "site".into(),
         rule: rule.into(),
     }
-}
-
-fn refuse(revision: u64, broken: Vec<Broken>) -> Event {
-    let first = broken
-        .first()
-        .map(|Broken { row, rule }| format!("{row}: {rule}"));
-    let rules = broken.len();
-    warn!(
-        revision,
-        rules, first, "refused a site. The one before stays in use"
-    );
-    Event::rejected(revision, broken)
-}
-
-fn has_phones(site: &Site) -> bool {
-    site.extensions.iter().any(|it| !it.devices.is_empty())
 }
 
 /// What follows every rule and is still a mistake most of the time, unless the server says that it
