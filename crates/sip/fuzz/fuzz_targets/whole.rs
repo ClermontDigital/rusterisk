@@ -5,7 +5,12 @@
 
 #![no_main]
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    sync::Arc,
+    time::Duration,
+};
 
 use libfuzzer_sys::{
     arbitrary::{self, Unstructured},
@@ -24,15 +29,30 @@ use types::{
 struct Phone {
     id: &'static str,
     at: &'static str,
+    /// What it can write into `Via` about itself. Without `rport`, replies go to the port in there,
+    /// unless a router has changed the address.
+    vias: [&'static str; 4],
 }
 
 const ANNA: Phone = Phone {
     id: "d00000000000000a1",
     at: "192.168.1.11:5060",
+    vias: [
+        "192.168.1.11:5060;rport",
+        "192.168.1.11",
+        "192.168.1.11:5062",
+        "10.11.12.7:5062",
+    ],
 };
 const BEN: Phone = Phone {
     id: "d00000000000000b2",
     at: "192.168.1.12:5060",
+    vias: [
+        "192.168.1.12:5060;rport",
+        "192.168.1.12",
+        "192.168.1.12:5062",
+        "10.11.12.8:5062",
+    ],
 };
 /// Someone in the office who never signs in.
 const STRANGER: &str = "192.168.1.13:5060";
@@ -40,6 +60,9 @@ const STRANGER: &str = "192.168.1.13:5060";
 const DIGEST: &str = "00112233445566778899aabbccddeeff";
 const ANOTHER_DIGEST: &str = "ffeeddccbbaa99887766554433221100";
 const SDP: &str = "v=0\r\n";
+/// Has the sound among other things, as some phones send it in a call for help.
+const PARTS: &str = "--x\r\nContent-Type: application/sdp\r\n\r\nv=0\r\n\r\n--x\r\n\
+                     Content-Type: application/pidf+xml\r\n\r\n<a/>\r\n--x--\r\n";
 /// Longer than any phone stays registered.
 const LONG: Duration = Duration::from_secs(2 * 60 * 60);
 
@@ -71,6 +94,13 @@ fn is_same_machine(a: Path, b: Path) -> bool {
     match (a, b) {
         (Path::Udp { remote: a, .. }, Path::Udp { remote: b, .. }) => a.ip() == b.ip(),
         _ => a == b,
+    }
+}
+
+fn ip(path: Path) -> Option<IpAddr> {
+    match path {
+        Path::Udp { remote, .. } => Some(remote.ip()),
+        Path::App { .. } => None,
     }
 }
 
@@ -162,6 +192,10 @@ struct World {
     legs: Vec<LegId>,
     /// Those that the phones got last. A newer one takes the place of an older one.
     headers: BTreeMap<String, String>,
+    /// Where phones have shown that they are, by signing something.
+    known: BTreeSet<IpAddr>,
+    /// Where the request comes from that is looked at now.
+    from: Option<IpAddr>,
     /// Where the last packet went, and whether it was a reply.
     path: Path,
     is_reply: bool,
@@ -180,6 +214,8 @@ impl World {
             now: Duration::from_secs(1000),
             legs: Vec::new(),
             headers: BTreeMap::new(),
+            known: BTreeSet::new(),
+            from: None,
             path: at(BEN.at),
             is_reply: false,
             phones_say_yes: true,
@@ -196,12 +232,19 @@ impl World {
 
     fn act(&mut self, act: impl FnOnce(&mut Sip, Now, &mut Out)) -> Out {
         let (now, mut out) = (self.moment(), Out::default());
+        let from = self.from.take();
         act(&mut self.sip, now, &mut out);
         let next = self.sip.next_due();
         assert!(next.is_none_or(|next| next > self.now), "it would spin");
         let mut replies = Vec::new();
         for (path, packet) in &out.packets {
             assert!(is_in_office(*path), "a packet for {path:?}");
+            let to = ip(*path);
+            let is_known = to.is_some_and(|to| self.known.contains(&to));
+            assert!(is_known || to == from, "nobody at {path:?} has said anything");
+            // Only the replies to a request with a signature name the call.
+            let is_signed = String::from_utf8_lossy(packet).contains("\r\nX-Rusterisk-Call: ");
+            self.known.extend(to.filter(|_| is_signed));
             if let Some(reply) = yes(packet).filter(|_| self.phones_say_yes) {
                 replies.push((*path, reply));
                 continue;
@@ -211,9 +254,15 @@ impl World {
             }
         }
         for event in &out.events {
-            if let SignalEvent::Called { leg, .. } = event {
-                assert!(!self.legs.contains(leg), "{leg:?} came twice");
-                self.legs.push(*leg);
+            match event {
+                SignalEvent::Called { leg, .. } => {
+                    assert!(!self.legs.contains(leg), "{leg:?} came twice");
+                    self.legs.push(*leg);
+                }
+                SignalEvent::Registered { address, .. } => {
+                    self.known.insert(*address);
+                }
+                _ => {}
             }
         }
         for (path, reply) in replies {
@@ -254,7 +303,7 @@ impl World {
                 self.receive(path, bytes);
             }
             1 => {
-                let millis = *input.choose(&[10, 500, 4_000, 40_000, 4_000_000])?;
+                let millis = *input.choose(&[10, 500, 4_000, 40_000, 400_000])?;
                 self.wait(Duration::from_millis(millis));
             }
             2 => self.look_after(input)?,
@@ -275,6 +324,7 @@ impl World {
     }
 
     fn receive(&mut self, path: Path, bytes: &[u8]) {
+        self.from = ip(path);
         let out = self.act(|sip, now, out| sip.received(now, path, bytes, out));
         if !is_in_office(path) {
             assert!(out == Out::default(), "someone outside got in");
@@ -309,9 +359,14 @@ impl World {
                     ("REGISTER", "sip:192.168.1.2"),
                     ("INVITE", "sip:102@192.168.1.2"),
                     ("INVITE", "sip:000@192.168.1.2"),
+                    ("INVITE", "sip:000#@192.168.1.2?x=y"),
+                    ("INVITE", "urn:service:sos"),
                     ("OPTIONS", "sip:192.168.1.2"),
                 ])?;
-                (at(phone.at), self.begins(phone, method, uri))
+                let via = *input.choose(&phone.vias)?;
+                let contacts = *input.choose(&[1, 1, 1, 0, 2])?;
+                let head = self.begins(phone, method, uri, via, contacts);
+                (at(phone.at), head)
             }
             1 => {
                 let method = *input.choose(&["INVITE", "ACK", "BYE", "CANCEL", "INFO"])?;
@@ -330,26 +385,27 @@ impl World {
                 (self.path, self.replies(status))
             }
         };
-        let body = match input.ratio(1u8, 2u8)? {
-            true => format!("Content-Type: application/sdp\r\n\r\n{SDP}"),
-            false => "Content-Length: 0\r\n\r\n".to_owned(),
+        let body = match input.int_in_range(0..=4u8)? {
+            0 | 1 => format!("Content-Type: application/sdp\r\n\r\n{SDP}"),
+            2 => format!("Content-Type: multipart/mixed;boundary=x\r\n\r\n{PARTS}"),
+            _ => "Content-Length: 0\r\n\r\n".to_owned(),
         };
         Ok((path, head + &body))
     }
 
-    fn begins(&self, phone: Phone, method: &str, uri: &str) -> String {
-        let (Phone { id, at }, n) = (phone, self.n);
+    fn begins(&self, phone: Phone, method: &str, uri: &str, via: &str, contacts: usize) -> String {
+        let (Phone { id, at, .. }, n) = (phone, self.n);
         let signature = self.signature(id, method, uri);
+        let contacts = format!("Contact: <sip:{id}@{at}>\r\n").repeat(contacts);
         format!(
             "{method} {uri} SIP/2.0\r\n\
-             Via: SIP/2.0/UDP {at};rport;branch=z9hG4bK{n}\r\n\
+             Via: SIP/2.0/UDP {via};branch=z9hG4bK{n}\r\n\
              Max-Forwards: 70\r\n\
              From: \"A phone\" <sip:{id}@192.168.1.2>;tag=phone{n}\r\n\
              To: <sip:{id}@192.168.1.2>\r\n\
              Call-ID: {n}@{at}\r\n\
              CSeq: {n} {method}\r\n\
-             Contact: <sip:{id}@{at}>\r\n\
-             {signature}"
+             {contacts}{signature}"
         )
     }
 
@@ -512,6 +568,7 @@ impl World {
                 let kept = self.sip.registrations(self.moment());
                 self.sip = new_sip(self.site.clone());
                 self.legs.clear();
+                self.known.clear();
                 self.restore(kept.clone());
                 assert_eq!(self.sip.registrations(self.moment()), kept);
             }
@@ -543,6 +600,8 @@ impl World {
             let order = SignalOrder::End { leg, why };
             self.act(|sip, now, out| sip.order(now, order, out));
         }
+        // Those that reply would only stay longer, and take most of the time that a run has.
+        self.phones_say_yes = false;
         self.wait(LONG);
         assert_eq!(self.sip.next_due(), None, "something stays for ever");
         let gone = self.check(Lane::Ordinary) + self.check(Lane::Emergency);
