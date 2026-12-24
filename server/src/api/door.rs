@@ -100,7 +100,7 @@ pub async fn stay_shut(State(state): State<AppState>, request: Request, next: Ne
         Shut::Trial(_) => ApiError::UPDATE_ON_TRIAL,
         Shut::Data(_) => ApiError::DATA_WAITS,
     };
-    let text = state.gate.text(shut);
+    let text = state.gate.notice(shut);
     if is_page {
         error.as_page(&text)
     } else {
@@ -217,12 +217,13 @@ mod tests {
         },
     };
     use http_body_util::{BodyExt, channel::Channel};
+    use serde_json::Value;
     use tower::ServiceExt;
     use tracing::Level;
 
     use super::*;
     use crate::{
-        api::{router, tests::state},
+        api::{error::FIRST_WORDS, router, tests::state},
         shut::{Gate, Waits},
         test_log::capture,
     };
@@ -467,6 +468,68 @@ mod tests {
             let is_open = ask(false, "GET", "/api/v1/session").await.status() == 200;
             assert_eq!(is_open, code == "update_on_trial");
         }
+    }
+
+    /// What somebody reads at the pages, which is what the API says as well.
+    async fn said(state: &AppState) -> String {
+        let router = router(state.clone(), Duration::from_secs(20));
+        let get = async |path: &str| {
+            let request = Request::builder().uri(path).header(HOST, "test");
+            let request = request.extension(FRONT).body(Body::empty()).unwrap();
+            let answer = router.clone().oneshot(request).await.unwrap();
+            let body = answer.into_body().collect().await.unwrap().to_bytes();
+            String::from_utf8(body.to_vec()).unwrap()
+        };
+        let answer: Value = serde_json::from_str(&get("/api/v1/session").await).unwrap();
+        let text = answer["error"]["message"].as_str().unwrap();
+        assert_eq!(get("/").await, format!("{FIRST_WORDS}\n\n{text}\n"));
+        text.to_owned()
+    }
+
+    #[tokio::test]
+    async fn the_shut_pages_say_whom_to_ask() {
+        let (dir, mut state) = state().await;
+        let mut wait = |waits| {
+            Arc::get_mut(&mut state).unwrap().gate = Gate::for_tests(dir.path(), waits);
+            state.clone()
+        };
+        let ask = "These pages are shut until somebody has done something on the server itself. \
+                   Ask whoever runs the server. Its log says what. Until then nobody can change \
+                   anything here";
+        for waits in [Waits::NoMachine, Waits::OtherMachine, Waits::OlderCopy] {
+            assert_eq!(
+                said(&wait(Some(waits))).await,
+                format!(
+                    "{ask}, and nobody can call with the app or in a browser. This does not stop \
+                     desk phones."
+                )
+            );
+        }
+        let state = wait(None);
+        let trial = dir.path().join("trial");
+        fs::write(trial.join("trial"), "").unwrap();
+        let text = said(&state).await;
+        assert!(
+            text.starts_with("An update is being tried since "),
+            "{text}"
+        );
+        let rest = "Nobody can change anything here until that is over. This does not stop phones \
+                    or calls.";
+        assert!(text.ends_with(rest), "{text}");
+        fs::remove_dir_all(trial).unwrap();
+        let text = said(&state).await;
+        assert_eq!(text, format!("{ask}. This does not stop phones or calls."));
+    }
+
+    /// Whoever opens a page reads them first, whoever made it.
+    #[test]
+    fn the_first_words_are_those_of_the_pages() {
+        let page = include_str!("../../../web/index.html");
+        let (_, words) = page.split_once("<p class=\"inside\">").unwrap();
+        let (words, _) = words.split_once("</p>").unwrap();
+        let words = words.replace("<strong>", "").replace("</strong>", "");
+        let words: Vec<_> = words.split_whitespace().collect();
+        assert_eq!(words.join(" "), FIRST_WORDS);
     }
 
     #[test]

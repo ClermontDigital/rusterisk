@@ -7,7 +7,10 @@ use std::{
 };
 
 use axum::routing::get;
-use rustix::net::sockopt::socket_send_buffer_size;
+use rustix::{
+    net::sockopt::socket_send_buffer_size,
+    process::{Resource, Rlimit, getrlimit, setrlimit},
+};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -214,6 +217,7 @@ struct Office {
 
 impl Office {
     fn with(limits: HttpLimits) -> Self {
+        allow_open_files();
         let (front_place, front) = open();
         let (own_place, own) = open_for(|own| WebUsers { front: 65_533, own });
         let app = Router::new()
@@ -236,6 +240,17 @@ impl Office {
         let request = REQUEST.replace("GET /", "GET /slow") + "G";
         stream.write_all(request.as_bytes()).await.unwrap();
         stream
+    }
+}
+
+/// Both ends of each connection are here, and other tests run at the same time. Many systems allow
+/// a program 1,024 open files, and some only 256, unless it asks.
+fn allow_open_files() {
+    const NEEDED: u64 = 4096;
+    let Rlimit { current, maximum } = getrlimit(Resource::Nofile);
+    if current.is_some_and(|current| current < NEEDED) {
+        let current = Some(maximum.map_or(NEEDED, |maximum| maximum.min(NEEDED)));
+        setrlimit(Resource::Nofile, Rlimit { current, maximum }).unwrap();
     }
 }
 
@@ -287,6 +302,15 @@ async fn a_connection_of_the_front_gets_the_place_of_one_that_ends_after_it_came
     }
     assert!(start.elapsed() < AT_ONCE, "{:?}", start.elapsed());
     assert_eq!(logged.text(), "");
+
+    // By now each of them had to wait, and each has a place like any other.
+    assert!(is_closed(&mut office.front.ask().await).await);
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert_eq!(lines(&logged), 1, "{}", logged.text());
+    let _own = answered(&office.own, 8).await;
+    let log = logged.text();
+    let full = "every place for a connection is taken";
+    assert!(log.contains(full), "{log}");
 }
 
 /// Whatever the front does, and however many of its clients have gone again.
@@ -324,7 +348,7 @@ async fn the_front_leaves_room_for_the_health_check() {
     assert_eq!(lines(&logged), 1, "{}", logged.text());
 
     // All the places come back, also those for waiting.
-    drop(own);
+    drop((new, own));
     sleep(Duration::from_secs(20)).await;
     let start = Instant::now();
     let open = answered(&office.front, 264).await;
