@@ -15,9 +15,9 @@ container healthy, so the image of every service that they replace needs a healt
 **They are not for use yet,** and each says so in its second line. That line stays until both of
 these are done:
 
-- The server has the commands that they call, and looks for the file that says that it is on
-  trial. "Installation, updates and backups" in [the contract](../docs/ARCHITECTURE.md) says what
-  each command has to do.
+- The server looks for the file that says that it is on trial, and has the command `restored`.
+  It has `calls` and `check-database`. "Installation, updates and backups" in
+  [the contract](../docs/ARCHITECTURE.md) says what the scripts need of each.
 - They have run with the real server and the real engine.
 
 ## Trying them
