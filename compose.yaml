@@ -34,17 +34,24 @@ services:
       # Where the server connects. The volume belongs to the engine, as in its image. Whoever else
       # mounts it gets it read only, which is enough to connect.
       - run:/run/engine
+      # What the engine needs at its next start. Nobody else has it.
+      - engine:/var/lib/engine
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 512m
     memswap_limit: 512m
     pids_limit: 64
+    # A core dump would hold passwords, keys and the sound of calls.
+    ulimits:
+      core: 0
     logging:
       driver: json-file
-      # When Docker does not keep up, lines get lost. Otherwise calls would have to wait for it.
+      # The engine never waits until somebody has read its log, also while Docker is stopped. When
+      # there is no room, lines get lost, and the log says how many.
       options: { mode: non-blocking, max-size: 10m, max-file: "3" }
     restart: on-failure
 
 volumes:
+  engine:
   run:

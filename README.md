@@ -15,12 +15,12 @@ Desk phones, a mobile app, lines to the outside, voicemail by email, and web pag
 | Transfer, music, voicemail, lines to the outside, emergency calls | Designed, not built yet |
 | Server: accounts, extensions, pairing, mail, pushes | Written for an earlier design. Being moved to the new engine, and does not build until then |
 | Web pages | Work, and are tested without a server |
-| Installation, updates and backups | Designed, not built yet. What was written for an earlier design has been removed |
+| Installation, updates and backups | Being designed anew, not built yet. What was written for an earlier design has been removed |
 | Mobile app and SDK | In a repository of their own, not public yet |
 
-An earlier version of Rusterisk was a management service for Asterisk. This one replaces it, and nothing of Asterisk stays in it.
+An earlier version of Rusterisk was a management service for Asterisk. This one replaces it. The engine has nothing of it. The server and the web pages still have code and words from then, until they have moved to the engine.
 
-The engine and the server are written in Rust. So will be the program in front of them, which handles the encryption of what comes from the internet. The web pages are TypeScript, the database is SQLite, and the tests that place calls between softphones are Python.
+The engine and the server are written in Rust. So will be the program in front of them, which encrypts the web pages and the connections of phones outside the office. The web pages are TypeScript, the database is SQLite, and the tests that place calls between softphones are Python.
 
 ## Fast, secure, lightweight, and without faults
 
@@ -37,7 +37,7 @@ These are the goals. Where a goal can be measured, a test fails when we miss it,
 
 Measured in December 2026 on the machines on which GitHub runs our tests, between desk phones, with G.711 and without encryption.
 
-**Secure:** strangers get no answer and take no memory, no container runs as root, and our own code has no `unsafe` in it. Programs send random messages to every parser on each change. [More about security](docs/architecture/security.md).
+**Secure:** strangers from outside the office network get no answer, no stranger takes memory, no container runs as root, and our own code has no `unsafe` in it. Programs send random messages to every parser on each change. [More about security](docs/architecture/security.md).
 
 **Without faults** is a goal that nobody can promise. So the engine is built to survive its own: tests break it on purpose while people talk, and one fault ends one call and no other. [What proves which rule](tests/README.md#what-proves-which-rule).
 
@@ -95,7 +95,7 @@ Read more:
 
 Rusterisk is licensed under the [Apache License 2.0](LICENSE).
 
-The web pages contain React and uqr under the MIT licence, and the Atkinson Hyperlegible fonts under the SIL Open Font License. The server's list of common passwords comes from SecLists, under the MIT licence. The texts for the fonts and the list are in [web/public/licences](web/public/licences). Those for React and uqr are added there when the pages are built.
+The web pages contain React and uqr under the MIT licence, and the Atkinson Hyperlegible fonts under the SIL Open Font License. The server's list of common passwords comes from SecLists, under the MIT licence. The texts for the fonts and the list are in [web/public/licences](web/public/licences). Those for React and uqr go into the pages when they are built.
 
 ## Affiliation
 

@@ -4,26 +4,43 @@ use std::{
     time::{Duration, Instant},
 };
 
-use link::{EmergencyRoute, Office, Store};
+use link::{EmergencyRoute, Entry, Office, Store};
 use tempfile::TempDir;
 use types::{DeviceId, Lane, TrunkId};
 
 use super::*;
 use crate::{
+    disk::disk,
+    files::made_up::MadeUp,
+    kept::Kept,
     memory::Meter,
     queue::{Crowd, Receiver, queue},
-    test_support::{LONG, Server, own_user, signed_in, site},
+    test_support::{self, LONG, Server, own_user, signed_in, site},
 };
 
 /// The thread, and the test in place of the exchange and the network.
 struct Bench {
-    _folder: TempDir,
-    path: PathBuf,
-    journal: JournalId,
+    // Without these two, the threads end. So they go first.
+    _end: oneshot::Sender<()>,
+    journal: Journal,
+    /// This one and that of the disk.
+    _threads: Threads,
     tasks: Receiver<Task>,
     memory: Memory,
-    end: Option<oneshot::Sender<()>>,
-    thread: Option<thread::JoinHandle<()>>,
+    files: MadeUp,
+    path: PathBuf,
+    _folder: TempDir,
+}
+
+struct Threads(Vec<thread::JoinHandle<()>>);
+
+impl Drop for Threads {
+    fn drop(&mut self) {
+        for thread in self.0.drain(..) {
+            let thread = thread.join();
+            assert!(thread::panicking() || thread.is_ok());
+        }
+    }
 }
 
 fn bench(user: u32, site: Option<Site>) -> Bench {
@@ -33,41 +50,50 @@ fn bench(user: u32, site: Option<Site>) -> Bench {
 }
 
 fn bench_at(folder: TempDir, path: PathBuf, user: u32, site: Option<Site>) -> Bench {
+    let files = MadeUp::default();
+    let kept = Kept::open_somewhere(files.clone());
+    let site = site.map(Arc::new);
+    bench_on(folder, path, user, site, (files, kept), Clock::start())
+}
+
+fn bench_on(
+    folder: TempDir,
+    path: PathBuf,
+    user: u32,
+    site: Option<Arc<Site>>,
+    (files, kept): (MadeUp, Kept<MadeUp>),
+    clock: Clock,
+) -> Bench {
     let (to_exchange, tasks) = queue(&Crowd::default(), || {});
-    let journal = JournalId::generate(&mut types::Repeatable::new(5));
     let memory = Memory::default();
+    let (disk, disk_thread) = disk(kept, clock);
+    let journal = test_support::journal(&disk);
     let link = LinkThread {
         link: Link {
             path: path.clone(),
             user,
-            journal,
-            site: site.map(Arc::new),
+            site,
         },
-        clock: Clock::start(),
+        clock,
         to_exchange,
         memory: memory.clone(),
+        disk,
+        journal: journal.clone(),
     };
     let (end, ended) = oneshot::channel();
-    let thread = thread::spawn(move || {
+    let link_thread = thread::spawn(move || {
         let runtime = crate::new_runtime().unwrap();
         link.run(&runtime, ended, &Pulse::default());
     });
     Bench {
-        _folder: folder,
-        path,
+        _end: end,
         journal,
+        _threads: Threads(vec![link_thread, thread::spawn(|| disk_thread.run())]),
         tasks,
         memory,
-        end: Some(end),
-        thread: Some(thread),
-    }
-}
-
-impl Drop for Bench {
-    fn drop(&mut self) {
-        self.end = None;
-        let thread = self.thread.take().unwrap().join();
-        assert!(thread::panicking() || thread.is_ok());
+        files,
+        path,
+        _folder: folder,
     }
 }
 
@@ -90,6 +116,18 @@ impl Bench {
         server.greet();
         assert!(matches!(self.task(), Task::ServerHere(true)));
         server
+    }
+
+    fn status(&self, server: &mut Server) -> EngineStatus {
+        server.say(&Order::Status);
+        let Task::Look(say) = self.task() else {
+            panic!("not a question");
+        };
+        say.send(Seen::default()).unwrap();
+        let Some(Event::Status(status)) = server.hear() else {
+            panic!("not a status");
+        };
+        *status
     }
 
     /// The exchange and the network both use what the server has sent.
@@ -129,7 +167,7 @@ fn the_engine_greets_first_and_says_what_it_uses() {
         database: Some(old.database),
         revision: 7,
         set_aside: None,
-        journal: bench.journal,
+        journal: bench.journal.id(),
     };
     let mut server = Server::connect(&bench.path);
     assert_eq!(server.hear().as_ref(), Some(&hello));
@@ -188,12 +226,7 @@ fn a_second_connection_is_closed_while_the_first_one_lives() {
     for _ in 0..3 {
         assert_eq!(Server::connect(&bench.path).hear(), None);
     }
-    first.say(&Order::Status);
-    let Task::Look(say) = bench.task() else {
-        panic!("not a question");
-    };
-    say.send(Seen::default()).unwrap();
-    assert!(matches!(first.hear(), Some(Event::Status(_))));
+    bench.status(&mut first);
 }
 
 /// A server that starts again must not be taken for a second one.
@@ -267,10 +300,49 @@ fn a_site_is_applied_once_all_threads_use_it() {
     };
     assert_eq!(*found, new);
     use_it.try_send(()).unwrap();
-    server.hears_nothing();
+    server.entries();
     use_it.try_send(()).unwrap();
-    let (revision, saved) = (8, false);
+    let (revision, saved) = (8, true);
     assert_eq!(server.hear(), Some(Event::Applied { revision, saved }));
+    assert!(bench.status(&mut server).saved);
+}
+
+/// The phones that are in it work, and those that are not are out. Only the next start would not
+/// know of it.
+#[test]
+fn a_site_that_cannot_be_saved_is_used_all_the_same() {
+    let bench = bench(own_user(), Some(site()));
+    let files = bench.files.clone();
+    let mut server = bench.server();
+    assert!(!bench.status(&mut server).saved);
+    let mut apply_next = |revision, saved| {
+        server.say(&apply(Site { revision, ..site() }));
+        assert_eq!(bench.use_site().revision, revision);
+        let mut heard = Vec::new();
+        while !matches!(heard.last(), Some(Event::Applied { .. })) {
+            heard.push(server.next().unwrap());
+        }
+        assert_eq!(heard.pop(), Some(Event::Applied { revision, saved }));
+        let status = bench.status(&mut server);
+        assert_eq!((status.revision, status.saved), (revision, saved));
+        heard.len()
+    };
+    apply_next(8, true);
+    // A full one says so at once.
+    files.fail(0..usize::MAX);
+    apply_next(9, false);
+    files.fail(0..0);
+    apply_next(10, true);
+    // One that hangs does not say anything. The server hears in the meantime that we are here.
+    let hangs = files.hang();
+    let alive = (11..15).map(|revision| apply_next(revision, false));
+    assert!(alive.sum::<usize>() >= 2);
+    drop(hangs);
+    let start = Instant::now();
+    while !bench.status(&mut server).saved {
+        assert!(start.elapsed() < LONG, "it is never saved");
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]
@@ -541,18 +613,210 @@ fn the_status_warns_of_a_lack_of_memory() {
         used: || Some(400 * 1024 * 1024),
     };
     meter.look();
-    server.say(&Order::Status);
-    let Task::Look(say) = bench.task() else {
-        panic!("not a question");
-    };
-    say.send(Seen::default()).unwrap();
-    let Some(Event::Status(status)) = server.hear() else {
-        panic!("not a status");
-    };
     assert_eq!(
-        *status.warnings,
+        *bench.status(&mut server).warnings,
         [memory::Level::Short.warning().unwrap().into()]
     );
+}
+
+#[test]
+fn the_status_says_that_the_disk_is_full() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let files = MadeUp::default();
+    files.limit(1024 * 1024);
+    let kept = Kept::open_somewhere(files.clone());
+    let clock = Clock::start();
+    let site = Some(Arc::new(site()));
+    let bench = bench_on(folder, path, own_user(), site, (files, kept), clock);
+    let mut server = bench.server();
+    let start = Instant::now();
+    while *bench.status(&mut server).warnings != [DISK_IS_FULL.into()] {
+        assert!(start.elapsed() < LONG, "it does not say so");
+    }
+}
+
+#[test]
+fn the_status_says_that_the_kept_site_breaks_a_rule() {
+    let files = MadeUp::default();
+    let mut kept = Kept::open_somewhere(files.clone());
+    let mut broken = site();
+    broken.emergency[0].trunk = TrunkId(9);
+    kept.uses(Duration::ZERO, Arc::new(broken));
+    kept.end(Duration::ZERO);
+    let mut kept = Kept::open_somewhere(files.clone());
+    let site = kept.choose();
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let clock = Clock::start();
+    let bench = bench_on(folder, path, own_user(), site, (files, kept), clock);
+    let warnings = bench.status(&mut bench.server()).warnings;
+    let expected = format!("{BREAKS_A_RULE} emergency route 1: ");
+    assert!(warnings.len() == 1 && warnings[0].starts_with(&expected));
+}
+
+#[test]
+fn the_status_says_what_the_disk_does_not_take() {
+    let files = MadeUp::default();
+    let mut kept = Kept::open_somewhere(files.clone());
+    files.fail(0..usize::MAX);
+    let site = Arc::new(site());
+    kept.uses(Duration::ZERO, Arc::clone(&site));
+    let (folder, clock) = (TempDir::new().unwrap(), Clock::start());
+    let path = folder.path().join("engine.sock");
+    let bench = bench_on(folder, path, own_user(), Some(site), (files, kept), clock);
+    let status = bench.status(&mut bench.server());
+    assert!(!status.saved);
+    assert_eq!(*status.warnings, [DISK_IS_BEHIND.into()]);
+}
+
+#[test]
+fn the_status_says_how_the_last_starts_have_ended() {
+    let clock = Clock::start();
+    let open = |files: &MadeUp| Kept::open(files.clone(), None, clock.now());
+    let warnings = |files: MadeUp| {
+        let mut kept = open(&files);
+        let site = kept.choose();
+        let folder = TempDir::new().unwrap();
+        let path = folder.path().join("engine.sock");
+        let bench = bench_on(folder, path, own_user(), site, (files, kept), clock);
+        bench.status(&mut bench.server()).warnings
+    };
+    let files = MadeUp::default();
+    let mut kept = open(&files);
+    kept.uses(Duration::ZERO, Arc::new(site()));
+    kept.due(Duration::from_secs(60));
+    let revision = 8;
+    kept.announce(Arc::new(Site { revision, ..site() }));
+    let (failed, aside) = (format!("{HAS_FAILED} 1"), format!("{SET_ASIDE} 8"));
+    assert_eq!(*warnings(files), [failed.into(), aside.into()]);
+
+    let files = MadeUp::default();
+    for _ in 0..4 {
+        open(&files);
+    }
+    let failed = format!("{HAS_FAILED} 4");
+    let expected = [NO_SITE.into(), READS_NOTHING.into(), failed.into()];
+    assert_eq!(*warnings(files), expected);
+}
+
+fn ended(n: u32) -> Entry {
+    Entry::Ended {
+        record: test_support::record(),
+        rang: n,
+        talked: 0,
+        why: types::Cause::HungUp,
+    }
+}
+
+impl Bench {
+    fn add(&self, n: u32) {
+        let now = types::Timestamp::UNIX_EPOCH;
+        self.journal.add(Store::Calls, ended(n), now);
+    }
+
+    /// A server that says what it has of the journal.
+    fn server_with(&self, calls: u64, lines: u64) -> Server {
+        let mut server = Server::connect(&self.path);
+        let Some(Event::Hello { journal, .. }) = server.hear() else {
+            panic!("no greeting");
+        };
+        let seen = Each {
+            calls,
+            emergency: 0,
+            lines,
+        };
+        server.greet_with(Some(journal), &seen);
+        server
+    }
+
+    /// The first one of this engine, which has the news of its start.
+    fn first_server(&self) -> Server {
+        let mut server = self.server_with(0, 0);
+        for store in [Store::Lines, Store::Calls] {
+            let seq = 1;
+            assert_eq!(server.entry(), Some((store, seq, Entry::Started)));
+            server.say(&Order::Seen { store, seq });
+        }
+        server
+    }
+}
+
+/// It may confirm an entry before the engine has done anything else after sending it.
+#[test]
+fn a_server_can_be_as_quick_as_it_wants() {
+    let bench = bench(own_user(), None);
+    let mut server = bench.first_server();
+    let journal = bench.journal.clone();
+    let makes = thread::spawn(move || {
+        for n in 0..2_000 {
+            let now = types::Timestamp::UNIX_EPOCH;
+            journal.add(Store::Calls, ended(n), now);
+        }
+    });
+    let store = Store::Calls;
+    for n in 0..2_000 {
+        let seq = u64::from(n) + 2;
+        assert_eq!(server.entry(), Some((store, seq, ended(n))));
+        server.say(&Order::Seen { store, seq });
+    }
+    makes.join().unwrap();
+    // Nothing is left, and nobody has thought that the server is wrong.
+    drop(server);
+    assert_eq!(bench.server_with(2_001, 1).entries(), []);
+    let report = bench.journal.report(types::Timestamp::UNIX_EPOCH);
+    assert!(!report.is_server_wrong && report.lost == 0);
+}
+
+/// The server cannot use half an entry, but it can have got all of it before the engine knows.
+#[test]
+fn an_entry_on_a_connection_that_breaks_comes_again_unless_the_server_has_it() {
+    let bench = bench(own_user(), None);
+    let id = bench.journal.id();
+    let mut server = bench.first_server();
+    bench.add(0);
+    server.read(20);
+    drop(server);
+    let store = Store::Calls;
+    assert_eq!(bench.server_with(1, 1).entry(), Some((store, 2, ended(0))));
+    // This one has saved it, and the engine never heard so.
+    assert_eq!(bench.server_with(2, 1).entries(), []);
+    assert_eq!(bench.journal.id(), id);
+    bench.add(1);
+    assert_eq!(bench.server_with(2, 1).entry(), Some((store, 3, ended(1))));
+}
+
+/// The site has nothing to do with it: a phone that was stolen still has to be removed.
+#[test]
+fn a_server_that_has_too_much_gets_no_entries_and_everything_else() {
+    let bench = bench(own_user(), Some(site()));
+    let mut server = bench.server_with(u64::MAX, 0);
+    assert_eq!(server.entries(), []);
+    let old = site();
+    server.say(&apply(Site { revision: 8, ..old }));
+    while !matches!(bench.task(), Task::ServerHere(true)) {}
+    bench.use_site();
+    assert!(matches!(server.hear(), Some(Event::Applied { .. })));
+    assert_eq!(
+        *bench.status(&mut server).warnings,
+        [SERVER_IS_WRONG.into()]
+    );
+    drop(server);
+    let mut server = bench.first_server();
+    while !matches!(bench.task(), Task::ServerHere(true)) {}
+    assert!(bench.status(&mut server).warnings.is_empty());
+}
+
+#[test]
+fn the_status_says_how_much_of_the_journal_is_lost() {
+    let bench = bench(own_user(), Some(site()));
+    let now = Clock::start().now().wall;
+    for n in 0..10_002 {
+        bench.journal.add(Store::Calls, ended(n), now);
+    }
+    let expected = format!("{JOURNAL_WAS_FULL} 3");
+    let warnings = bench.status(&mut bench.server()).warnings;
+    assert_eq!(*warnings, [expected.into()]);
 }
 
 #[test]
@@ -568,13 +832,8 @@ fn what_it_does_not_know_is_passed_over() {
     }
     let (store, seq) = (Store::Calls, 9);
     server.say(&Order::Seen { store, seq });
-    server.say(&Order::Status);
-    // The first that anyone hears of all this is the last one.
-    let Task::Look(say) = bench.task() else {
-        panic!("not a question");
-    };
-    say.send(Seen::default()).unwrap();
-    assert!(matches!(server.hear(), Some(Event::Status(_))));
+    // The first that anyone hears of all this is this question.
+    bench.status(&mut server);
 }
 
 /// The server must not wait for an answer that never comes.
@@ -685,4 +944,117 @@ fn what_the_server_wants_belongs_to_no_leg() {
     let task = Task::ServerHere(true);
     assert_eq!((task.leg(), task.lane()), (None, Lane::Ordinary));
     assert!(!task.is_ending());
+}
+
+/// If the engine fails with it, the next start has to know with which one.
+#[test]
+fn a_new_site_is_written_down_before_anyone_uses_it() {
+    let bench = bench(own_user(), Some(site()));
+    let would_blame = || {
+        let files = bench.files.power_cut(&mut types::Repeatable::new(1));
+        Kept::open_somewhere(files).failed_with()
+    };
+    let mut server = bench.server();
+    for (revision, is_taken) in [(8, true), (9, false)] {
+        server.say(&apply(Site { revision, ..site() }));
+        let Task::Site(_, use_it) = bench.task() else {
+            panic!("not a site");
+        };
+        assert_eq!(would_blame(), Some(revision));
+        for _ in 0..USERS_OF_A_SITE {
+            let _ = is_taken.then(|| use_it.try_send(()).unwrap());
+        }
+        drop(use_it);
+        let heard = server.hear();
+        assert_eq!(matches!(heard, Some(Event::Applied { .. })), is_taken);
+        let start = Instant::now();
+        while would_blame().is_some() {
+            assert!(start.elapsed() < LONG, "the note stays");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// The server decides by what the engine uses, so it has to hear of each change.
+#[test]
+fn without_phones_it_tries_the_last_site_again_when_nobody_calls() {
+    let files = MadeUp::default();
+    let mut kept = Kept::open_somewhere(files.clone());
+    kept.uses(Duration::ZERO, Arc::new(site()));
+    let begin = || {
+        let mut kept = Kept::open_somewhere(files.clone());
+        let site = kept.choose();
+        (kept, site)
+    };
+    let (kept, small) = loop {
+        let (kept, site) = begin();
+        if site.as_ref().unwrap().revision == 0 {
+            break (kept, site);
+        }
+    };
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let clock = Clock::started(Duration::from_secs(10 * 60));
+    let bench = bench_on(folder, path, own_user(), small, (files, kept), clock);
+    let hello = |server: &mut Server| {
+        let Some(Event::Hello {
+            revision,
+            set_aside,
+            ..
+        }) = server.hear()
+        else {
+            panic!("no greeting");
+        };
+        (revision, set_aside)
+    };
+    let mut server = Server::connect(&bench.path);
+    assert_eq!(hello(&mut server), (0, Some(7)));
+
+    for (legs, emergency_legs) in [(1, 0), (0, 1), (0, 0)] {
+        let Task::Look(say) = bench.task() else {
+            panic!("it does not ask whether anyone calls");
+        };
+        let seen = Seen {
+            legs,
+            emergency_legs,
+            ..Seen::default()
+        };
+        say.send(seen).unwrap();
+        server.say(&Order::Alive);
+    }
+    assert_eq!(bench.use_site().revision, 7);
+    // Nothing of it has been said on this connection, so it is over, and not because the server
+    // was silent.
+    let start = Instant::now();
+    assert_eq!(server.hear(), None);
+    assert!(start.elapsed() < SILENT_AFTER);
+    let mut server = Server::connect(&bench.path);
+    assert_eq!(hello(&mut server), (7, Some(7)));
+}
+
+/// It is in use then, whether anyone hears of it or not.
+#[test]
+fn a_site_is_applied_to_the_end_although_the_server_has_gone() {
+    let bench = bench(own_user(), Some(site()));
+    let mut server = bench.server();
+    let revision = 8;
+    server.say(&apply(Site { revision, ..site() }));
+    let Task::Site(_, use_it) = bench.task() else {
+        panic!("not a site");
+    };
+    drop(server);
+    // Until the engine has noticed.
+    assert!(matches!(bench.task(), Task::ServerHere(false)));
+    for _ in 0..USERS_OF_A_SITE {
+        use_it.try_send(()).unwrap();
+    }
+    let start = Instant::now();
+    loop {
+        let mut server = Server::connect(&bench.path);
+        let Some(Event::Hello { revision: 8, .. }) = server.hear() else {
+            assert!(start.elapsed() < LONG, "it has forgotten what is in use");
+            continue;
+        };
+        break;
+    }
 }
