@@ -4,11 +4,11 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use types::{
-    DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, OfficeId,
+    DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, FileSum, OfficeId,
     SipDigest, limits,
 };
 
-use crate::{Device, Extension, OutsideNumber, Prompt, Site, Spending, Target};
+use crate::{Device, Extension, Office, OutsideNumber, Prompt, Site, Spending, Target};
 
 /// How long an extension of the small site rings.
 const SECONDS: u8 = 30;
@@ -18,8 +18,8 @@ const SECONDS: u8 = 30;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeskPhones {
-    /// The SHA-256 of the file with that site. Nothing else says whether a site is this one.
-    site: Box<str>,
+    /// Of the file with that site. Nothing else says whether a site is this one.
+    site: FileSum,
     /// For people who read the file. No program can ask for these two: after a restore of the
     /// database, the older of two sites can have the higher revision.
     database: DatabaseId,
@@ -39,9 +39,13 @@ struct DeskPhone {
 }
 
 impl DeskPhones {
-    /// `sum` is the SHA-256 of the file with this site. The site has to come from the server: one
-    /// from the disk would bring back phones that were removed since then.
-    pub fn of(site: &Site, sum: &str) -> Self {
+    /// `sum` is the one of the file with this site. The site has to come from the server: one from
+    /// the disk would bring back phones that were removed since then. `None` if its revision is 0,
+    /// because then it is only what was left of another one.
+    pub fn of(site: &Site, sum: FileSum) -> Option<Self> {
+        if site.revision == 0 {
+            return None;
+        }
         let phones = site.extensions.iter().flat_map(|extension| {
             let phones = extension.devices.iter();
             phones.filter_map(|phone| {
@@ -57,12 +61,20 @@ impl DeskPhones {
                 })
             })
         });
-        Self {
-            site: sum.into(),
+        Some(Self {
+            site: sum,
             database: site.database,
             revision: site.revision,
             phones: phones.collect(),
-        }
+        })
+    }
+}
+
+impl DeskPhone {
+    /// The office that it names, if it is one of these.
+    fn office_in(&self, offices: &[Office]) -> Option<OfficeId> {
+        let mut offices = offices.iter().map(|office| office.id);
+        offices.find(|office| Some(*office) == self.office)
     }
 }
 
@@ -141,51 +153,63 @@ impl Site {
         small
     }
 
-    /// The site of `for_emergency` with these phones, so that they can call emergency services and
+    /// What `for_emergency` leaves, with these phones, so that they can call emergency services and
     /// be rung when those call back. The phones are of the newest site and this one can be older,
     /// so what they say counts. It follows the rules whatever they say.
     ///
     /// Also gives who got another number for that. Nobody can ring those here, because they have no
     /// phone.
-    pub fn with_desk_phones(mut self, newest: &DeskPhones) -> (Self, Vec<Renumbered>) {
+    pub fn with_desk_phones(&self, newest: &DeskPhones) -> (Self, Vec<Renumbered>) {
+        let mut small = self.for_emergency();
         let mut known = HashSet::new();
         for phone in newest.phones.iter().take(limits::DEVICES) {
             if !known.insert(&phone.id) {
                 continue;
             }
-            if let Some(extension) = self.give(phone) {
+            if let Some(extension) = small.give(phone) {
                 extension.number = phone.number.clone();
                 extension.name = phone.name.clone();
             }
         }
-        let renumbered = self.free_numbers();
-        (self, renumbered)
+        let renumbered = small.free_numbers();
+        (small, renumbered)
     }
 
     /// What counts of a whole site from the disk. Each of them has to go through here before anyone
     /// uses it, because it can be older than the removal of a phone, or than a new password.
     ///
-    /// `sum` is the SHA-256 of its file. `newest`: `None` if there is no list or nobody can read
-    /// it, and then no phone counts. Which of the two is older does not matter: what is in only one
-    /// of them was removed, or waits for the server.
+    /// `sum` is the one of its file. `None` if this cannot be the newest site, whatever the list
+    /// says. `newest`: `None` if there is no list or nobody can read it, and then no phone counts.
+    /// Which of the two is older does not matter: what is in only one of them was removed, or waits
+    /// for the server.
     ///
-    /// A desk phone that belongs to another extension by now goes there, and that one can call
-    /// nobody outside but emergency services.
-    pub fn without_removed_phones(mut self, sum: &str, newest: Option<&DeskPhones>) -> KeptSite {
-        if newest.is_some_and(|newest| *newest.site == *sum) {
+    /// A desk phone is in the office that the list says. If it belongs to another extension by now,
+    /// it goes there, and that one can call nobody outside but emergency services.
+    pub fn without_removed_phones(
+        mut self,
+        sum: Option<FileSum>,
+        newest: Option<&DeskPhones>,
+    ) -> KeptSite {
+        if sum.is_some() && sum == newest.map(|newest| newest.site) {
             return KeptSite::Newest(self);
         }
         let phones = newest.map(|newest| &*newest.phones).unwrap_or_default();
         let phones: HashMap<_, _> = phones.iter().map(|phone| (&phone.id, phone)).collect();
         let mut moved = Vec::new();
         for extension in &mut self.extensions {
-            extension.devices.retain(|device| {
+            extension.devices.retain_mut(|device| {
                 let phone = phones.get(&device.id).filter(|phone| {
                     device.kind == DeviceKind::Desk && device.digest.as_ref() == Some(&phone.digest)
                 });
-                let has_moved = phone.filter(|phone| phone.extension != extension.id);
-                moved.extend(has_moved);
-                phone.is_some() && has_moved.is_none()
+                let Some(phone) = phone else {
+                    return false;
+                };
+                device.office = phone.office_in(&self.offices);
+                let is_here = phone.extension == extension.id;
+                if !is_here {
+                    moved.push(*phone);
+                }
+                is_here
             });
         }
         // The number, the line and the minutes of the person before are not for them.
@@ -209,8 +233,7 @@ impl Site {
             let extension = only_rings(phone.extension, number, name);
             self.extensions.push(extension);
         }
-        let mut offices = self.offices.iter().map(|office| office.id);
-        let office = offices.find(|office| Some(*office) == phone.office);
+        let office = phone.office_in(&self.offices);
         let extension = self.extensions.iter_mut().find(|it| is_it(it))?;
         if extension.devices.len() >= limits::DEVICES_PER_EXTENSION {
             return None;

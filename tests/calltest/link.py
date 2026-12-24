@@ -156,9 +156,18 @@ class Server:
                 with self._changed:
                     self.events.append((time.monotonic(), name, says))
                     self._changed.notify_all()
+                if name == "Journal" and not self.is_silent:
+                    self._has_saved(says)
         with self._changed:
             self.closed_at = time.monotonic()
             self._changed.notify_all()
+
+    def _has_saved(self, entry):
+        """Otherwise the engine would keep it."""
+        try:
+            self.send({"Seen": {"store": entry["store"], "seq": entry["seq"]}})
+        except Closed:
+            pass  # the next read says so
 
     @staticmethod
     def _next(stream):

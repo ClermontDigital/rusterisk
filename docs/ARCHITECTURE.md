@@ -238,9 +238,10 @@ The server saves an entry and its number in one database transaction and then co
 | Has another one | The desk phones that are in both with the same digest. No app and no browser |
 | Is missing or cannot be read | No phone at all, also no desk phone. The log and the status say so |
 
-- **Only the SHA-256 decides.** Revisions are never compared, because after a restore of the database the older of two sites can have the higher one, or both the same. So it does not matter which of the two files is newer.
-- **Only a site from the server writes the list,** never one from the disk or from a file. The list is written first and then the site. `saved` in `Applied` is true only when both are there. If the list cannot be written, the site is used all the same, and the page says that the removal of a phone, an app or a browser is not safe yet: it could come back after a power cut.
+- **Only the SHA-256 decides.** Revisions are never compared, because after a restore of the database the older of two sites can have the higher one, or both the same. So it does not matter which of the two files is newer. The site before the current one, and one that was set aside, are never used whole.
+- **Only a site from the server writes the list,** never one from the disk or from a file. What is left of a site has revision 0, and nothing with that makes a list. The list is written first and then the site. `saved` in `Applied` is true only when both are there. If the list cannot be written, the site is used all the same, and the page says that the removal of a phone, an app or a browser is not safe yet: it could come back after a power cut.
 - **A desk phone that belongs to somebody else by now** goes to its new extension. Until the server has sent its site, all phones of that one can call colleagues and emergency services, and nobody else outside. For this, its limit is 0 minutes a day.
+- **A desk phone is in the office that the list says,** if the site has that office. Otherwise it names none, because the one in the older site would be wrong.
 - **A site that was cut is not that revision any more.** `Hello` and `Status` say 0 until the server has sent its site, or it would send nothing and the apps would stay out. What was cut is never written to the disk.
 - **The list refuses fields that it does not know,** on purpose. So whoever adds one later has to know: after going back to an older engine, no phone counts until the server has sent its site.
 
