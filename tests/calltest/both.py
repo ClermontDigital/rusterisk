@@ -5,17 +5,19 @@ served.py has the same engine with link.py in the place of the server, which can
 real one never says.
 """
 
+import http.client
+import json
 import os
 import shutil
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 
 from .audio import TONE_A, TONE_B
 from .host import host, kill, start, stop
 from .link import Server
-from .office import Changes, Office, is_well
+from .office import NAME, Changes, Office, is_well
 from .results import Failed, check, run, wait_until
 from .served import REMOVED_WITHIN, Talkers
 from .sip import ring
@@ -23,7 +25,7 @@ from .site import engine, sip_answers
 from .softphone import local_address_towards
 
 DATABASE = "/data/rusterisk.db"
-KEPT = f"{DATABASE}.kept"
+KEPT, RIGHT = f"{DATABASE}.kept", f"{DATABASE}.right"
 # What the engine says in every one of these tests, because run.sh sets them.
 FOR_TESTS = ("Settings are used that are only for tests, and an office must not have them: "
              "RUSTERISK_TEST_SOUND_PORTS, RUSTERISK_TEST_RING_SECONDS")
@@ -45,9 +47,9 @@ def everything():
         talkers = Talkers(first, second)
         run("b3", phones_go, office, talkers)
         run("b4", server_goes, office, talkers)
-        run("b6", older_database, office, talkers)
-        run("b7", other_database, office, talkers)
-    run("b8", start_empty, office)
+        attempt("b6", older_database, office, talkers)
+        attempt("b7", other_database, office, talkers)
+    attempt("b8", start_empty, office)
     run("b9", held_database, office)
     # Now one site has worked for a minute. So the engine has that one, whatever it is doing when it
     # is killed. d11 has the case that it has none. And b9 must not come after a site that was set
@@ -57,6 +59,28 @@ def everything():
     run("b11", engine_hangs, office)
     run("b12", several_changes, office)
     run("b13", fails_with_a_change, office)
+
+
+def attempt(test, function, office, *others):
+    """These put another database in the place of the right one. If one of them stops half way, the
+    next ones get the right one back, and a server whose pages are not shut.
+    """
+    devices = dict(office.devices)
+    with closing(sqlite3.connect(DATABASE)) as right, closing(sqlite3.connect(RIGHT)) as copy:
+        right.backup(copy)
+    if run(test, function, office, *others):
+        return
+    with suppress(Failed, OSError, sqlite3.Error):
+        office.devices = devices
+        stop("server")
+        shutil.copyfile(RIGHT, DATABASE)
+        with closing(sqlite3.connect(DATABASE, isolation_level=None)) as right:
+            # Higher than what the engine can know by now, or this would be an older copy as well.
+            right.execute("UPDATE site SET revision = revision + 1000000, content = NULL")
+        host("server", "RUSTERISK_START_EMPTY=yes")  # the engine may have another one by now
+        office.agree(AGAIN)
+        host("server")
+        office.agree(AGAIN)
 
 
 def is_pending(state):
@@ -183,8 +207,7 @@ def server_goes(office, talkers):
                 kill("server")
             start("server")
             took.append(office.agree(AGAIN))
-            changes += somebody.check(anna, least=0)  # the first time is short for a slow machine
-        check(changes, "the server was not killed during a change")
+            changes += somebody.check(anna, least=int(wait > 0.1))
         calls_work(anna, "after all that")
     return (f"they agreed again after {', '.join(f'{t:.1f}' for t in took)} s, with {changes} "
             f"changes\nmeanwhile, the server has said {sorted(office.troubles) or 'nothing'}\n"
@@ -234,8 +257,27 @@ def put_back(path):
     start("server")
 
 
+def health(office):
+    """What the server says to anybody. Nothing while it starts anew."""
+    connection = http.client.HTTPConnection(office.front, 8080, timeout=office.patience)
+    try:
+        connection.request("GET", "/healthz", headers={"Host": NAME})
+        return json.loads(connection.getresponse().read())["status"]
+    except (OSError, http.client.HTTPException):
+        return None
+    finally:
+        connection.close()
+
+
+def can_sign_in(office, number):
+    with office.sip(number) as phone:
+        return phone.register().answered
+
+
 def older_database(office, talkers):
-    """What was removed since then is back. The two agree on that, and somebody has to know."""
+    """What was removed since then is back. So nobody can change anything until somebody has looked
+    at it, and the desk phones can call meanwhile.
+    """
     with talkers:
         stop("server")
         shutil.copyfile(DATABASE, KEPT)
@@ -244,13 +286,23 @@ def older_database(office, talkers):
         check(office.remove("108"), "the engine still uses 108")
         check(not office.status()["older_copy"], "this is no older copy")
         put_back(KEPT)
-        took = office.agree(AGAIN)
-        check(office.status()["older_copy"], "the server does not say that this is an older copy")
+        started = time.monotonic()
+        wait_until(lambda: health(office) == "waits", AGAIN, "the server to notice the older copy")
+        took = time.monotonic() - started
+        wait_until(lambda: can_sign_in(office, "108"), AGAIN, "the engine to use 108 again")
         with office.sip("108", register=True) as phone, office.sip("105", register=True):
             calls_work(phone, "with the older database")
+            refused = office.api("DELETE", "/extensions/108", status=503)
+            check(refused["error"]["code"] == "data_waits", f"it says {refused}")
+            check(restarts("server") == 1, "Docker had to start it more than once for that")
+            host("restored")
+            wait_until(lambda: health(office) == "ok", AGAIN, "the server to wait no longer")
+            office.agree(AGAIN)
+            check(restarts("server") == 2, "Docker had to start it more than once after restored")
+            calls_work(phone, "after restored")
             check(office.remove("108"), "the engine still uses 108")
             refuses(phone, "108")
-    return f"they agreed after {took:.1f} s. Meanwhile\n{talkers.heard}"
+    return f"it was noticed after {took:.1f} s. Meanwhile\n{talkers.heard}"
 
 
 def lose_database():

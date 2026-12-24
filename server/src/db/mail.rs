@@ -10,7 +10,7 @@ use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 use super::{
     Db, DbError,
     audit::DAY_SECONDS,
-    text, unix_seconds,
+    from_unix_seconds, text, unix_seconds,
     voicemail::{
         JOINED, MESSAGE, MailOptions, Message, MessagePlace, NewLink, PLACE, address_from,
         message_from, name_from, options_from, place_from,
@@ -27,16 +27,8 @@ const TOO_OLD: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 /// How many notices can wait. Every extension can lose its address once.
 const NOTICES: i64 = 500;
 
-/// How many mails a day can come from what the engine says. The last one is only for an older copy
-/// of the data, because that is not tried again later.
-const MAILS_ABOUT_THE_ENGINE: i64 = 6;
-
-/// What the engine has said.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum News {
-    SetAside,
-    OlderCopy,
-}
+/// How many mails a day can come from what the engine says.
+const MAILS_ABOUT_THE_ENGINE: i64 = 5;
 
 /// How often a mail is tried.
 #[derive(Debug, Clone, Copy)]
@@ -89,6 +81,28 @@ const DUE: &str = "tries < ?2 AND timeouts < ?3 AND (coalesce(next_try_at, 0) <=
     OR next_try_at > ?1 + ?4)";
 
 impl Db {
+    /// What this word was mailed about last to whoever looks after the site, and when.
+    pub async fn warned(&self, word: &str) -> Result<Option<(i64, SystemTime)>, DbError> {
+        let row = sqlx::query("SELECT about, at FROM warned WHERE word = ?").bind(word);
+        let Some(row) = row.fetch_optional(&self.pool).await? else {
+            return Ok(None);
+        };
+        Ok(Some((
+            row.try_get("about")?,
+            from_unix_seconds(row.try_get("at")?),
+        )))
+    }
+
+    pub async fn set_warned(&self, word: &str, about: i64, at: SystemTime) -> Result<(), DbError> {
+        sqlx::query("REPLACE INTO warned (word, about, at) VALUES (?, ?, ?)")
+            .bind(word)
+            .bind(about)
+            .bind(unix_seconds(at))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// The mails that may be sent now. Those that were tried the least come first, so that none
     /// holds up the others, and then the oldest message.
     pub async fn due_mails(
@@ -328,7 +342,6 @@ pub(super) async fn insert_notice(
 /// were enough today, or if another mail would have to go for it.
 pub(super) async fn insert_engine_notice(
     connection: &mut SqliteConnection,
-    news: News,
     to: &MailAddress,
     letter: &Letter,
 ) -> Result<bool, DbError> {
@@ -338,16 +351,12 @@ pub(super) async fn insert_engine_notice(
         .bind(DAY_SECONDS)
         .execute(&mut *connection)
         .await?;
-    let most = match news {
-        News::SetAside => MAILS_ABOUT_THE_ENGINE - 1,
-        News::OlderCopy => MAILS_ABOUT_THE_ENGINE,
-    };
     let counted = sqlx::query(
         "INSERT INTO engine_mails (at) SELECT ? \
          WHERE (SELECT count(*) FROM engine_mails) < ? AND (SELECT count(*) FROM mail_notices) < ?",
     )
     .bind(now)
-    .bind(most)
+    .bind(MAILS_ABOUT_THE_ENGINE)
     .bind(NOTICES)
     .execute(&mut *connection)
     .await?;

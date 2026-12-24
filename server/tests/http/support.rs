@@ -13,7 +13,7 @@ use rusterisk_server::{
     config::{Config, Timing},
     engine::EngineTiming,
     http::listener::WebUsers,
-    server::Server,
+    server::{Ended, Server},
     voicemail::{VoicemailRules, VoicemailTiming},
 };
 use serde_json::{Value, json};
@@ -58,12 +58,17 @@ impl TestServer {
     /// The same, but the engine was never started.
     pub async fn without_engine(change: impl FnOnce(&mut Config)) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("voicemail")).unwrap();
+        for folder in ["voicemail", "trial", "machine"] {
+            fs::create_dir(dir.path().join(folder)).unwrap();
+        }
+        fs::write(dir.path().join("machine/machine"), "one\n").unwrap();
         let engine = FakeEngine::stopped(dir.path());
         let mut config = Config {
             data_dir: dir.path().join("data"),
             engine_socket: engine.socket().into(),
             web_socket: dir.path().join("web.sock"),
+            trial_dir: dir.path().join("trial"),
+            machine_dir: dir.path().join("machine"),
             // The kernel sees that the tests and the server are the same user.
             web_users: WebUsers {
                 front: fs::metadata(dir.path()).unwrap().uid(),
@@ -114,6 +119,13 @@ impl TestServer {
 
     pub async fn start_again(&mut self) {
         self.server = Some(Server::start(self.config.clone()).await.unwrap());
+    }
+
+    /// Waits until it has to start anew.
+    pub async fn ended(&mut self) -> Ended {
+        let server = self.server.as_mut().expect("a running server");
+        let ended = timeout(PATIENCE, server.failed()).await;
+        ended.expect("it ends by itself")
     }
 
     /// A connection of a client on this machine, as the front passes it on.

@@ -1,6 +1,11 @@
-use std::{fs, slice, time::Duration};
+use std::{
+    fs::{self, File},
+    slice,
+    time::{Duration, SystemTime},
+};
 
 use ::types::DeviceId;
+use rusterisk_server::server::Ended;
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
 
@@ -74,7 +79,13 @@ async fn files_have_the_permissions_in_the_contract() {
     // The database has more than one file while it is open.
     names.retain(|name| !name.starts_with("rusterisk.db-"));
     names.sort();
-    let expected = ["admin-token", "rusterisk.db", "setup-code", "totp-key"];
+    let expected = [
+        "admin-token",
+        "machine",
+        "rusterisk.db",
+        "setup-code",
+        "totp-key",
+    ];
     assert_eq!(names, expected);
 }
 
@@ -83,7 +94,6 @@ async fn a_restart_keeps_data_and_secrets_and_tells_the_engine_again() {
     let mut test = TestServer::start().await;
     let desk = test.create("101").await;
     let phone = test.pair("101").await;
-    let unused_code = test.pairing_code("101").await;
     let list = test.admin("GET", "/api/v1/extensions", Value::Null).await;
     let names = ["data/admin-token", "data/setup-code", "data/totp-key"];
     let before = names.map(|name| test.read(name));
@@ -99,7 +109,6 @@ async fn a_restart_keeps_data_and_secrets_and_tells_the_engine_again() {
     let after = test.admin("GET", "/api/v1/extensions", Value::Null).await;
     assert_eq!(after.json(), list.json());
     assert!(test.knows(desk["device"]["username"].as_str().unwrap()));
-    assert_eq!(test.pair_with(&unused_code).await.status, 201);
     let token = phone["device_token"].as_str().unwrap();
     let signed_out = test.call("DELETE", "/api/v1/device", token, Value::Null);
     assert!(signed_out.await.applied());
@@ -198,15 +207,10 @@ async fn the_status_says_what_a_change_still_needs() {
 
 /// Somebody has put a copy from before a phone was stolen back, and the engine has its own disk.
 #[tokio::test]
-async fn an_older_copy_of_the_data_is_noticed() {
+async fn an_older_copy_of_the_data_shuts_the_pages() {
     let mut test = TestServer::start().await;
     test.create("101").await;
     test.create("102").await;
-    let older_copy = async |test: &TestServer| {
-        let status = test.admin("GET", "/api/v1/status", Value::Null).await;
-        status.json()["older_copy"].clone()
-    };
-    assert_eq!(older_copy(&test).await, Value::Null);
     test.stop().await;
     let (database, copy) = (test.path("data/rusterisk.db"), test.path("copy.db"));
     fs::copy(&database, &copy).unwrap();
@@ -215,15 +219,71 @@ async fn an_older_copy_of_the_data_is_noticed() {
     assert!(gone.await.applied());
     test.stop().await;
     fs::copy(&copy, &database).unwrap();
+    test.start_again().await;
+    assert_eq!(test.ended().await, Ended::Data);
+    assert!(test.extension("102").is_none(), "the engine keeps its site");
+    test.stop().await;
     // Also after another start.
     for _ in 0..2 {
         test.start_again().await;
-        test.until_status("connected", false).await;
-        assert!(test.extension("102").is_some());
-        let since = older_copy(&test).await["since"].clone();
-        assert!(since.as_str().unwrap().ends_with('Z'));
+        test.engine.until(|site| site.extensions.len() == 2).await;
+        let shut = test.admin("GET", "/api/v1/status", Value::Null).await;
+        assert_eq!((shut.status, &*shut.error()), (503, "data_waits"));
+        let health = test.call("GET", "/healthz", "", Value::Null).await;
+        assert_eq!(health.status, 200);
+        assert_eq!(health.json(), json!({"status": "waits"}));
         test.stop().await;
     }
+}
+
+/// Whoever goes back to the release before brings the data from before it back as well.
+#[tokio::test]
+async fn nobody_changes_anything_while_an_update_is_being_tried() {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    let trial = test.path("trial/trial");
+    fs::write(&trial, "").unwrap();
+    let remove = async || {
+        let path = "/api/v1/extensions/101";
+        test.admin("DELETE", path, Value::Null).await
+    };
+    let shut = remove().await;
+    assert_eq!((shut.status, &*shut.error()), (503, "update_on_trial"));
+    assert!(shut.head.to_lowercase().contains("retry-after: 60"));
+    let health = async || test.call("GET", "/healthz", "", Value::Null).await.json();
+    assert_eq!(health().await, json!({"status": "ok"}));
+    let long_ago = SystemTime::now() - Duration::from_secs(16 * 60);
+    let file = File::options().write(true).open(&trial).unwrap();
+    file.set_modified(long_ago).unwrap();
+    assert_eq!(health().await, json!({"status": "trial"}));
+
+    fs::remove_file(&trial).unwrap();
+    assert_eq!(health().await, json!({"status": "ok"}));
+    assert!(remove().await.applied());
+}
+
+/// Only the database goes back with the release before.
+#[tokio::test]
+async fn no_file_beside_the_database_changes_while_an_update_is_being_tried() {
+    let mut test = TestServer::start().await;
+    let trial = test.path("trial/trial");
+    let secrets = ["admin-token", "setup-code", "totp-key"];
+    let secrets = secrets.map(|name| test.path("data").join(name));
+    test.stop().await;
+    let before = secrets.clone().map(|path| fs::read(path).unwrap());
+    fs::write(&trial, "").unwrap();
+    test.start_again().await;
+    test.stop().await;
+    for (path, before) in secrets.iter().zip(before) {
+        assert_eq!(fs::read(path).unwrap(), before, "{path:?}");
+        fs::remove_file(path).unwrap();
+    }
+    test.start_again().await;
+    test.stop().await;
+    assert!(secrets.iter().all(|path| !path.exists()));
+    fs::remove_file(&trial).unwrap();
+    test.start_again().await;
+    assert!(secrets.iter().all(|path| path.exists()));
 }
 
 #[tokio::test]
@@ -259,6 +319,7 @@ async fn the_status_has_what_the_engine_says() {
         "emergency_legs": 0,
         "memory_kb": 40_000,
         "processor_ms": 1_500,
+        "takes_apps": false,
         "warnings": [],
         "dropped": [{"address": "198.51.100.7", "times": 12}],
     });

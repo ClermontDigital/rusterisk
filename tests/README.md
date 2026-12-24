@@ -82,7 +82,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | Hostile | Every case of RFC 4475 gets the right reply or none, nonsense as fast as it goes disturbs no call, and no bytes stop a parser | `h1`, `h2`. office: `every_case_of_rfc_4475_while_two_phones_talk`. The jobs "Five minutes" |
 | Together | The engine and the server find each other again by themselves, whichever of them was stopped, killed or away. Calls go on meanwhile, unless the engine is killed | `b1`, `b4`, `b5`, `b11`, `b12` |
 | Together | What the server says about a change is true: whether it is in use, whether it is on the disk of the engine, and what is wrong | `b2`, `b3`, `b5`, `b7`, `d7`, `d8` |
-| Together | The phones of another database do not take the place of those that the engine has, unless somebody has said so. An older copy does, and the server says so | `b6`, `b7`, `b8` |
+| Together | The phones of another database do not take the place of those that the engine has, unless somebody has said so. An older copy does, but nobody can change anything until `restored` has run in the container of the server | `b6`, `b7`, `b8` |
 | Together | When the engine goes back to an older site, a removed phone stays out (`d3`). If its disk took nothing of the change, the phone works again, and the server names it (`d8`, `b13`). It does not send the same site for ever | `d3`, `d8`, `b13` |
 | Together | An engine that is killed while it begins to use a site, and has no other one, does not give that site up. If it was saved, phones can call again as soon as the engine is back. If not, the server sends it again at once. The fourth time in a row, the engine begins without a site, and no phone can sign in. The server says so and does not send that site again, and the next change ends it | `d11`, `d12`, `d13`. engine: `a_site_that_was_saved_begins_again_although_its_mark_is_still_there`, `the_first_site_is_not_given_up_after_one_failure`, `a_saved_site_that_fails_each_time_goes_after_the_fourth` |
 | Together | A database that another program holds does not end the server. One that is stuck does, and Docker starts it again | `b9`, `b10` |
@@ -98,7 +98,7 @@ those of containers, which are gone after the run.
 and it stops before the engine starts if there is one. A site may have a line only to a
 stand-in for the provider that belongs to the same run (`check_lines` in
 [`site.py`](calltest/site.py)). No suite has one yet, and the real server knows no lines. The
-self-test shows that this check catches all others.
+self-test shows that this check catches all others, and that a way out would be noticed.
 
 **The front does not exist yet,** and the server lets in nobody else. So
 `calltest/front.py` stands in for it, as a user of its own, beside each server. It takes
@@ -129,12 +129,14 @@ someone starts them on GitHub:
 - `fuzz.yml` throws bytes at each parser for an hour. On every change it is five
   minutes. What it finds is encrypted, because it can be a hole that is still
   open. The same goes for whatever else tries things at random or on purpose, when it
-  fails on GitHub: `run.sh --hostile`, `crates/office` and the random tests of
-  `crates/calls`. See [`quietly.sh`](../.github/quietly.sh). To try a target
-  yourself, with cargo-fuzz and a nightly Rust:
+  fails on GitHub: `run.sh --hostile`, `crates/office`, and each test in `proptest!`,
+  which [`random-tests.sh`](../.github/random-tests.sh) finds by itself. See
+  [`quietly.sh`](../.github/quietly.sh). To try a target yourself, with cargo-fuzz and a
+  nightly Rust:
   `cargo fuzz run --fuzz-dir crates/sip/fuzz whole -- -len_control=0 -max_len=9000`
 - `storms.yml` runs `crates/office` with 20 times as many storms. For one test:
-  `OFFICE_TIMES=20 cargo test --package office <name>`
+  `OFFICE_TIMES=20 cargo test --package office <name>`. On GitHub each run has other
+  storms. To repeat one, take the `OFFICE_LUCK` that it says at the beginning.
 
 ## Adding a test
 
