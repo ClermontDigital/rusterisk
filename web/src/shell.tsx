@@ -14,11 +14,12 @@ import type { Route } from "./route.ts";
 import { SessionEnd } from "./session-end.tsx";
 import { type Site, SiteContext } from "./site.ts";
 import { useStatus } from "./status.ts";
+import { EmergencyWarning } from "./ui/emergency.tsx";
 import { FormError } from "./ui/form.tsx";
 import { useAction } from "./ui/hooks.ts";
 import { DoneIcon } from "./ui/icons.tsx";
 import { Link, usePath } from "./ui/navigation.tsx";
-import { EmergencyWarning, Notices } from "./ui/notices.tsx";
+import { Notices } from "./ui/notices.tsx";
 
 interface Props {
   route: Route;

@@ -1,32 +1,13 @@
 import { useState } from "react";
 
-import { ApiError, api, type Status } from "../api.ts";
-import { emergencyWarning, NOT_FROM_DESKS, type Notice, whoIsCalling } from "../notices.ts";
+import { ApiError, api } from "../api.ts";
+import { type Notice, whoIsCalling } from "../notices.ts";
 import { useSite } from "../site.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { FormError, Submit, TryAgain } from "./form.tsx";
 import { useAction } from "./hooks.ts";
 import { WarningIcon } from "./icons.tsx";
 import { closeAndFocusTitle, useLostFocus } from "./navigation.tsx";
-
-interface EmergencyProps {
-  status: Status | null;
-  /** The person may not be in the office, and could take "these phones" for their own. */
-  isElsewhere?: boolean;
-}
-
-/** Above everything else, on every page, for as long as it is so. */
-export function EmergencyWarning({ status, isElsewhere = false }: EmergencyProps) {
-  const warning = isElsewhere ? NOT_FROM_DESKS : emergencyWarning(status);
-  if (warning === null) return null;
-  return (
-    <aside className="no-line" aria-label="Emergency calls">
-      <p className="inside">
-        <strong>{warning}</strong> In an emergency, call from a mobile phone.
-      </p>
-    </aside>
-  );
-}
 
 /**
  * What is wrong now. A screen reader says what is new in it, and does not begin again with all the

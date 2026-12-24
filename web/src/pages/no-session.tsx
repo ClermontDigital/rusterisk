@@ -1,11 +1,11 @@
 // What people see when the server cannot say who they are, or cannot let anyone in.
 
+import { CANNOT_TELL } from "../emergency.ts";
 import { explain, isUnanswered } from "../errors.ts";
-import { CANNOT_TELL } from "../notices.ts";
+import { EmergencyWarning } from "../ui/emergency.tsx";
 import { Button } from "../ui/form.tsx";
 import { FrontPage } from "../ui/front-page.tsx";
 import { PageTitle } from "../ui/navigation.tsx";
-import { EmergencyWarning } from "../ui/notices.tsx";
 
 export function LoadingPage() {
   return (
