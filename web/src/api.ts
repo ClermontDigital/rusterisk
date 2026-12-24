@@ -251,7 +251,7 @@ export function knowsAllEndings(): boolean {
   return underWay === 0 && lost.length === 0;
 }
 
-/** With these the server says no although their status is 5xx. The last two shut all its doors. */
+/** The server says no with these, although the status is 5xx. With the last two it is shut. */
 const CLEAR = ["sign_in_off", "mail_failed", "database_held", "update_on_trial", "data_waits"];
 
 /** Whether the server itself said no. After any other error, a change may have been made. */
