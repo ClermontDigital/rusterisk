@@ -27,7 +27,8 @@ use link::Site;
 use tracing::{debug, error, info};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
-    Random, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent, SignalOrder, limits,
+    Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent, SignalOrder,
+    limits,
 };
 
 use crate::{
@@ -87,6 +88,9 @@ impl Path {
 pub struct Settings {
     /// The address that phones know. It is written into messages.
     pub office: SocketAddr,
+    /// Where we are reached from outside, if that is another address. For trunks, which do not work
+    /// yet.
+    pub public: Option<IpAddr>,
     /// Where desk phones may be.
     pub local: Vec<Net>,
     pub emergency_without_sign_in: bool,
@@ -97,7 +101,7 @@ pub struct Settings {
 pub struct Out {
     pub packets: Vec<(Path, Vec<u8>)>,
     pub events: Vec<SignalEvent>,
-    /// Connections of apps to close.
+    /// Connections of apps to close, once `packets` are on their way.
     pub close: Vec<u64>,
 }
 
@@ -145,6 +149,11 @@ impl Sip {
             settings,
             random,
         }
+    }
+
+    /// Our address outside is another one now.
+    pub fn public(&mut self, address: Option<IpAddr>) {
+        self.settings.public = address;
     }
 
     /// Has to be called after a panic in any of the functions that take `out`, and only then: with
@@ -216,6 +225,7 @@ impl Sip {
         match order {
             SignalOrder::Call {
                 leg,
+                record: _,
                 to,
                 shown,
                 call,
@@ -258,19 +268,28 @@ impl Sip {
                 error!(?leg, "an order that cannot be carried out yet");
                 self.step_or(None, now, leg, out, |leg, cx| leg.fail(cx));
             }
+            // The call is good all the same, so nothing ends.
+            SignalOrder::Ask { leg } => error!(?leg, "a phone cannot be asked yet"),
+            // No call comes from a trunk yet.
+            SignalOrder::LetThrough { .. } => {}
             SignalOrder::Check { lane, legs } => self.compare(now, lane, &legs, out),
         }
     }
 
-    /// Phones that are not in the new site any more, or that have a new password, are signed out and
-    /// lose their calls, except those for help.
+    /// Phones that are not in the new site any more, that have a new password, or that are of another
+    /// kind now, are signed out and lose their calls, except those for help. If they came through a
+    /// connection, it is closed.
     ///
     /// The exchange also ends those calls, but only the ones that it has heard of by then.
     pub fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
         self.begin(out);
         let devices = self.auth.set_site(&site);
-        let gone = self.registrar.sign_out(&devices);
-        out.events.extend(gone.into_iter().map(unregistered));
+        for (device, path) in self.registrar.sign_out(&devices) {
+            if let Path::App { connection } = path {
+                out.close.push(connection);
+            }
+            out.events.push(unregistered(device));
+        }
         let loses = |leg: &&Leg| {
             let is_ordinary = leg.is_open() && leg.id.lane == Lane::Ordinary;
             is_ordinary && leg.device().is_some_and(|device| devices.contains(device))
@@ -279,6 +298,14 @@ impl Sip {
         for leg in lost {
             self.step_or(None, now.since_start, leg, out, |leg, cx| leg.sign_out(cx));
         }
+        self.forget_removed();
+    }
+
+    /// A device that is in no site any more can go on with a call for help, and has to keep to the
+    /// limits like any other. That ends with its last leg.
+    fn forget_removed(&mut self) {
+        let has_leg = |device: &_| self.legs.iter().any(|leg| leg.device() == Some(device));
+        self.auth.forget_removed(has_leg);
     }
 
     /// While this is on, new ordinary calls get 503 before anything is kept of them.
@@ -316,7 +343,7 @@ impl Sip {
         self.begin(out);
         for kept in kept {
             let (device, address) = (kept.device.clone(), kept.address.ip());
-            let is_ours = self.auth.knows(&device) && self.gate.is_local(address);
+            let is_ours = self.auth.is_phone(&device) && self.gate.is_local(address);
             let contact = match is_ours {
                 true => self.registrar.restore(now.since_start, kept),
                 false => None,
@@ -339,9 +366,11 @@ impl Sip {
         for leg in self.legs.due(now) {
             self.step(now, leg, out, |leg, cx| leg.due(cx));
         }
-        let gone = self.registrar.expire(now);
-        out.events.extend(gone.into_iter().map(unregistered));
+        for (device, _) in self.registrar.expire(now) {
+            out.events.push(unregistered(device));
+        }
         self.replies.forget(now);
+        self.forget_removed();
     }
 
     /// When to call `due`, counted from the start.
@@ -662,11 +691,15 @@ impl Sip {
             Some(_) if request.content == Content::Other => leg.refuse(415, cx),
             Some(dialled) => {
                 leg.trying(cx);
-                out.events.push(SignalEvent::Called {
+                let record = RecordId::generate(&mut *cx.random);
+                cx.out.events.push(SignalEvent::Called {
                     leg: id,
+                    record,
                     from,
                     address: remote.ip(),
                     dialled,
+                    unknown: None,
+                    shown: None,
                     sdp: request.content.sdp(),
                 });
             }

@@ -16,7 +16,7 @@ use md5::{Digest, Md5};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use tracing::info;
-use types::{DeviceId, REALM, Random, limits};
+use types::{DeviceId, DeviceKind, REALM, Random, SipDigest, limits};
 
 use crate::{
     complaints::Complaints,
@@ -31,20 +31,31 @@ pub struct Auth {
     key: [u8; 64],
     /// How many challenges there have been. Tells which of two is older.
     made: u64,
+    /// Every one of the site, also those that have no password.
     devices: BTreeMap<DeviceId, Device>,
-    /// Stands in for a device that does not exist, so that both take the same way.
+    /// Those that are not in the site any more and still have a call for help, or the last messages
+    /// of another call.
+    removed: BTreeMap<DeviceId, Asks>,
+    /// Stands in for a device that does not exist or has no password, so that all take the same way.
     nobody: String,
     brake: Brake,
     wrong_passwords: Complaints,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct Device {
-    digest: Box<str>,
+    kind: DeviceKind,
+    /// `None` for a browser. Nothing can be signed in its name, whatever it is signed with.
+    digest: Option<SipDigest>,
     used: Used,
-    asked: Asked,
-    called_for_help: Asked,
-    asked_in_calls_for_help: Asked,
+    asks: Asks,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Asks {
+    ordinary: Asked,
+    calls_for_help: Asked,
+    in_calls_for_help: Asked,
 }
 
 /// What a device can ask for. Each has a count of its own, so that nothing else can use up the room
@@ -77,6 +88,7 @@ impl Auth {
             key,
             made: 0,
             devices: BTreeMap::new(),
+            removed: BTreeMap::new(),
             nobody: hex(&nobody),
             brake: Brake::default(),
             wrong_passwords: Complaints::default(),
@@ -85,23 +97,24 @@ impl Auth {
         auth
     }
 
-    /// Gives the devices that cannot go on: those that are gone, or have a new password.
+    /// Gives the devices that cannot go on: those that are gone, have a new password, or are of
+    /// another kind now.
     ///
     /// Nothing changes before the new table is ready. If something broke on the way, no phone could
     /// sign in any more.
     pub fn set_site(&mut self, site: &Site) -> Vec<DeviceId> {
         let mut devices = BTreeMap::new();
         for device in site.extensions.iter().flat_map(|e| &e.devices) {
-            let digest = device.digest.expose();
             let known = self.devices.get(&device.id);
-            let known = known.filter(|known| *known.digest == *digest);
-            let device_now = known.cloned().unwrap_or_else(|| Device {
-                digest: digest.into(),
-                used: Used::default(),
-                asked: Asked::default(),
-                called_for_help: Asked::default(),
-                asked_in_calls_for_help: Asked::default(),
-            });
+            let asks = known.map(|known| &known.asks);
+            let asks = asks.or_else(|| self.removed.get(&device.id));
+            let same = known.filter(|known| known.digest == device.digest);
+            let device_now = Device {
+                kind: device.kind,
+                digest: device.digest.clone(),
+                used: same.map(|same| same.used.clone()).unwrap_or_default(),
+                asks: asks.cloned().unwrap_or_default(),
+            };
             devices.insert(device.id.clone(), device_now);
         }
         #[cfg(test)]
@@ -109,13 +122,26 @@ impl Auth {
         let mut old = std::mem::replace(&mut self.devices, devices);
         old.retain(|id, before| {
             let now = self.devices.get(id);
-            now.is_none_or(|now| now.digest != before.digest)
+            now.is_none_or(|now| now.kind != before.kind || now.digest != before.digest)
         });
+        self.removed.retain(|id, _| !self.devices.contains_key(id));
+        for (id, before) in &old {
+            if !self.devices.contains_key(id) {
+                self.removed.insert(id.clone(), before.asks.clone());
+            }
+        }
         old.into_keys().collect()
     }
 
-    pub fn knows(&self, device: &DeviceId) -> bool {
-        self.devices.contains_key(device)
+    /// Forgets those that were removed, except the ones that still have a leg.
+    pub fn forget_removed(&mut self, has_leg: impl Fn(&DeviceId) -> bool) {
+        self.removed.retain(|id, _| has_leg(id));
+    }
+
+    /// Whether this device is in the site and signs in with a password.
+    pub fn is_phone(&self, device: &DeviceId) -> bool {
+        let device = self.devices.get(device);
+        device.is_some_and(|device| device.digest.is_some())
     }
 
     /// The value of `WWW-Authenticate`.
@@ -147,9 +173,12 @@ impl Auth {
             return Err(TooOften);
         }
         let device = self.devices.get_mut(&pair.0);
+        // One without a password is treated like one that does not exist.
+        let device = device.filter(|device| device.digest.is_some());
         let exists = device.is_some();
-        let digest = device.as_ref().map(|device| &*device.digest);
-        let expected = signed.expected(digest.unwrap_or(&self.nobody), request.method.as_str());
+        let digest = device.as_ref().and_then(|device| device.digest.as_ref());
+        let digest = digest.map_or(&*self.nobody, SipDigest::expose);
+        let expected = signed.expected(digest, request.method.as_str());
         let is_right = bool::from(expected.as_bytes().ct_eq(signed.response.as_bytes()));
         let Some(device) = device.filter(|_| is_right) else {
             if exists && let Some(unsaid) = self.wrong_passwords.add(now) {
@@ -171,14 +200,14 @@ impl Auth {
 
     /// Whether this device may begin something now, or has to wait because it has begun too much.
     pub fn may_ask(&mut self, now: Duration, device: &DeviceId, wish: Wish) -> bool {
-        let Some(device) = self.devices.get_mut(device) else {
-            // It was removed, and the last of its calls are about to end.
-            return true;
+        let known = self.devices.get_mut(device).map(|device| &mut device.asks);
+        let Some(asks) = known.or_else(|| self.removed.get_mut(device)) else {
+            return false;
         };
         let asked = match wish {
-            Wish::Ordinary => &mut device.asked,
-            Wish::CallForHelp => &mut device.called_for_help,
-            Wish::InCallForHelp => &mut device.asked_in_calls_for_help,
+            Wish::Ordinary => &mut asks.ordinary,
+            Wish::CallForHelp => &mut asks.calls_for_help,
+            Wish::InCallForHelp => &mut asks.in_calls_for_help,
         };
         asked.take(now)
     }

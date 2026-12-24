@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use link::Entry;
+use link::{Entry, Party};
 use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Weather, phone::Change};
 use types::Cause;
 
@@ -162,20 +162,19 @@ fn a2e_the_other_side_hears_who_hung_up() {
             assert_eq!(end, State::Ended(End::HungUpThere));
             // Nothing is held longer than the messages need.
             office.wait("legs and sound to be free", patience, Office::is_free);
-            let Some((
-                _,
-                Entry::Call {
-                    answered_by,
-                    talked,
-                    why,
-                    ..
-                },
-            )) = office.journal.last()
+            let [
+                (_, Entry::Began { .. }),
+                (_, Entry::Answered { by, .. }),
+                (_, Entry::Ended { talked, why, .. }),
+            ] = &office.journal[..]
             else {
-                panic!("the journal ends with {:?}", office.journal.last());
+                panic!("the journal has {:?}", office.journal);
             };
-            let answered_by = answered_by.as_ref().map(|device| device.as_str());
-            assert_eq!(answered_by, Some(office.phone(1).user.as_str()));
+            let Party::Extension { number, device } = by else {
+                panic!("answered by {by:?}");
+            };
+            let phone = office.phone(1);
+            assert_eq!((number.as_str(), device.as_str()), ("102", &*phone.user));
             assert_eq!(*why, Cause::HungUp);
             let extra = patience.as_secs() as u32;
             assert!((3..=3 + extra).contains(talked), "talked for {talked} s");

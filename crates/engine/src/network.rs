@@ -354,7 +354,7 @@ impl<S: Signalling> NetworkThread<S> {
             self.tell_of_phones();
             return None;
         }
-        let event = self.send_event(event).err()?;
+        let event = self.send_event(event)?;
         let leg = event.leg().filter(|_| !event.is_ending())?;
         // The exchange has never heard of a call that got lost itself. For an end there is room.
         if !matches!(event, SignalEvent::Called { .. }) {
@@ -366,7 +366,7 @@ impl<S: Signalling> NetworkThread<S> {
 
     fn tell_of_phones(&mut self) {
         while let Some((device, event)) = self.state.phones.pop_first() {
-            if let Err(event) = self.send_event(event) {
+            if let Some(event) = self.send_event(event) {
                 self.state.phones.insert(device, event);
                 return;
             }
@@ -374,16 +374,16 @@ impl<S: Signalling> NetworkThread<S> {
     }
 
     /// Gives it back if there is no room for it.
-    fn send_event(&mut self, event: SignalEvent) -> Result<(), SignalEvent> {
+    fn send_event(&mut self, event: SignalEvent) -> Option<SignalEvent> {
         match self.to_exchange.send(Input::Signal(event)) {
             Err(Full(Input::Signal(event))) => {
                 let now = self.clock.now().since_start;
                 if let Some(unsaid) = self.state.troubles.queue.add(now) {
                     error!(unsaid, "the queue to the exchange has no room for an event");
                 }
-                Err(event)
+                Some(event)
             }
-            _ => Ok(()),
+            _ => None,
         }
     }
 }
@@ -414,7 +414,7 @@ mod tests {
     use super::*;
     use crate::{
         queue::queue,
-        test_support::{Diary, HERE, LANES, LONG, hear, leg, phone},
+        test_support::{Diary, HERE, LANES, LONG, hear, leg, phone, record},
     };
 
     #[derive(Debug, PartialEq, Eq)]
@@ -716,9 +716,12 @@ mod tests {
             assert_eq!(bench.told.take(), [Told::Order(5)]);
             bench.says(SignalEvent::Called {
                 leg: called,
+                record: record(),
                 from: Caller::Stranger,
                 address: HERE.into(),
                 dialled: Dialled::parse("000").unwrap(),
+                unknown: None,
+                shown: None,
                 sdp: None,
             });
             assert_eq!(bench.told.take(), [Told::Order(6)]);

@@ -3,11 +3,13 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use link::{Device, Extension, FORMAT};
+use link::{
+    Device, Extension, Group, NumberFormat, Office, OutsideNumber, Prompt, ShownIn, Target, Trunk,
+};
 use types::{
     Caller, ContactId, DatabaseId, Destination, DeviceKind, Dialled, DisplayName, ExtensionNumber,
-    Gone, Lane, Maker, OfferId, Refusal, Repeatable, Sdp, Secret, Shown, Side, SipDigest,
-    SoundKind, TrunkId, Unusable,
+    FullNumber, Gone, GroupId, Lane, Maker, NumberKind, OfferId, OfficeId, RecordId, Refusal,
+    Repeatable, Sdp, Secret, Shown, Side, SipDigest, SoundKind, TrunkId, Unusable,
 };
 
 use super::*;
@@ -53,23 +55,35 @@ fn site() -> Site {
         name: DisplayName::parse(&format!("Phone {number}")).unwrap(),
         devices: (1..=count).map(|n| desk(&device(number, n))).collect(),
         mailbox: None,
+        shows: None,
+        minutes_a_day: None,
     };
     Site {
-        format: FORMAT,
-        database: DatabaseId::generate(&mut Repeatable::new(1)),
         revision: 1,
-        zone: "Australia/Brisbane".into(),
+        offices: vec![office(1, "192.168.0.0/16")],
         extensions: phones.map(extension).into(),
-        trunks: Vec::new(),
-        emergency: Vec::new(),
+        ..Site::empty(DatabaseId::generate(&mut Repeatable::new(1)))
     }
+}
+
+fn office(id: u32, network: &str) -> Office {
+    Office {
+        id: OfficeId(id),
+        name: DisplayName::parse("Office").unwrap(),
+        networks: vec![network.parse().unwrap()],
+        area_code: "07".into(),
+    }
+}
+
+fn password(id: &DeviceId, password: &str) -> SipDigest {
+    SipDigest::new(id, &Secret::parse(password).unwrap())
 }
 
 fn desk(id: &DeviceId) -> Device {
     Device {
         id: id.clone(),
         kind: DeviceKind::Desk,
-        digest: SipDigest::new(id, &Secret::parse("example").unwrap()),
+        digest: Some(password(id, "example")),
         connection_key: None,
         can_wake: false,
         may_listen: true,
@@ -102,9 +116,23 @@ fn sdp(text: &str) -> Sdp {
     Sdp::new(text).unwrap()
 }
 
+/// The name of a call, by the leg of its caller.
+fn record_of(leg: LegId) -> RecordId {
+    RecordId::parse(&format!("{:032x}", leg.n)).unwrap()
+}
+
+fn party(extension: &str, n: u8) -> link::Party {
+    link::Party::Extension {
+        number: ExtensionNumber::parse(extension).unwrap(),
+        device: device(extension, n),
+    }
+}
+
 struct Bench {
     exchange: Exchange,
     now: Duration,
+    /// What the journal says about who has answered which call.
+    answered: BTreeMap<RecordId, link::Party>,
 }
 
 impl Bench {
@@ -124,6 +152,7 @@ impl Bench {
         let mut bench = Self {
             exchange: Exchange::new(Settings::default(), Arc::new(site()), random),
             now: Duration::from_secs(1000),
+            answered: BTreeMap::new(),
         };
         assert_eq!(bench.wait(0), []);
         bench
@@ -139,6 +168,7 @@ impl Bench {
         assert_eq!(self.signal(event), []);
     }
 
+    /// Keeps apart who has answered.
     fn handle(&mut self, input: Input) -> Vec<Output> {
         let now = Now {
             since_start: self.now,
@@ -146,7 +176,37 @@ impl Bench {
         };
         let mut out = Vec::new();
         self.exchange.handle(now, input, &mut out);
+        let is_answer = |output: &mut Output| {
+            matches!(
+                output,
+                Output::Journal(Store::Calls, Entry::Answered { .. })
+            )
+        };
+        for output in out.extract_if(.., is_answer) {
+            if let Output::Journal(_, Entry::Answered { record, by, .. }) = output {
+                assert_eq!(self.answered.insert(record, by), None);
+            }
+        }
         out
+    }
+
+    /// The end of the first call, which has to be the last thing: who had answered, seconds of
+    /// ringing and of talking, and why it ended.
+    #[track_caller]
+    fn record(&self, out: &[Output]) -> (Option<link::Party>, u32, u32, Cause) {
+        let first = record_of(A);
+        match out.last() {
+            Some(Output::Journal(
+                Store::Calls,
+                Entry::Ended {
+                    record,
+                    rang,
+                    talked,
+                    why,
+                },
+            )) if *record == first => (self.answered.get(&first).cloned(), *rang, *talked, *why),
+            _ => panic!("{out:?}"),
+        }
     }
 
     fn signal(&mut self, event: SignalEvent) -> Vec<Output> {
@@ -165,9 +225,12 @@ impl Bench {
     fn call_from(&mut self, leg: LegId, from: Caller, number: &str) -> Vec<Output> {
         self.signal(SignalEvent::Called {
             leg,
+            record: record_of(leg),
             from,
             address: place("101", 1).address,
             dialled: Dialled::parse(number).unwrap(),
+            unknown: None,
+            shown: None,
             sdp: Some(sdp("offer of the caller")),
         })
     }
@@ -270,28 +333,6 @@ fn close(leg: LegId) -> Output {
     Output::Sound(SoundOrder::Close { leg })
 }
 
-/// The last entry about the first call: who answered, seconds of ringing and of talking, and why
-/// it ended.
-fn record(out: &[Output]) -> (Option<DeviceId>, u32, u32, Cause) {
-    let Some(Output::Journal(
-        Store::Calls,
-        Entry::Call {
-            n: 1,
-            from,
-            answered_by,
-            rang,
-            talked,
-            why,
-            ..
-        },
-    )) = out.last()
-    else {
-        panic!("{out:?}");
-    };
-    assert_eq!(*from, Caller::Device(device("101", 1)));
-    (answered_by.clone(), *rang, *talked, *why)
-}
-
 /// What is not for the journal.
 fn orders(out: Vec<Output>) -> Vec<Output> {
     let is_order = |output: &Output| !matches!(output, Output::Journal(..));
@@ -328,6 +369,7 @@ fn one_call() {
     let [
         Output::Signal(SignalOrder::Call {
             leg: B,
+            record,
             to: called,
             shown,
             call: Some(_),
@@ -337,7 +379,7 @@ fn one_call() {
     else {
         panic!("{out:?}");
     };
-    assert_eq!(*called, to("102", 1));
+    assert_eq!((*record, called), (record_of(A), &to("102", 1)));
     let caller = Shown {
         number: Some("101".into()),
         name: Some("Phone 101".into()),
@@ -445,8 +487,8 @@ fn all_phones_ring_and_the_first_that_answers_wins() {
     bench.now += Duration::from_secs(5);
     let out = bench.gone(C, Gone::HungUp);
     assert_eq!(out[..3], [end(A, Cause::HungUp), close(A), close(C)]);
-    let who = Some(device("103", 2));
-    assert_eq!(record(&out), (who, 0, 5, Cause::HungUp));
+    let who = Some(party("103", 2));
+    assert_eq!(bench.record(&out), (who, 0, 5, Cause::HungUp));
     assert!(bench.is_empty());
 }
 
@@ -486,7 +528,7 @@ fn the_caller_gives_up() {
     bench.now += Duration::from_secs(7);
     let out = bench.gone(A, Gone::Cancelled);
     assert_eq!(out[..3], [close(A), end(B, Cause::HungUp), close(B)]);
-    assert_eq!(record(&out), (None, 7, 0, Cause::HungUp));
+    assert_eq!(bench.record(&out), (None, 7, 0, Cause::HungUp));
     assert!(bench.is_empty());
 }
 
@@ -502,7 +544,7 @@ fn nobody_answers() {
         close(A),
     ];
     assert_eq!(out[..4], expected);
-    assert_eq!(record(&out), (None, 30, 0, Cause::NoAnswer));
+    assert_eq!(bench.record(&out), (None, 30, 0, Cause::NoAnswer));
     assert!(bench.is_empty());
 
     // Someone who answers in time talks for longer than it can ring.
@@ -532,7 +574,7 @@ fn numbers_that_ring_nobody() {
         let mut bench = Bench::new();
         let out = bench.call(number);
         assert!(out.contains(&end(A, why)), "{number}: {out:?}");
-        assert_eq!(record(&out), (None, 0, 0, why), "{number}");
+        assert_eq!(bench.record(&out), (None, 0, 0, why), "{number}");
         let is_call = |o: &Output| matches!(o, Output::Signal(SignalOrder::Call { .. }));
         assert!(!out.iter().any(is_call), "{number}");
         assert!(bench.is_empty(), "{number}");
@@ -543,7 +585,7 @@ fn numbers_that_ring_nobody() {
 fn only_phones_that_have_signed_in_ring() {
     let mut bench = Bench::empty();
     let out = bench.call("103");
-    assert_eq!(record(&out).3, Cause::Offline);
+    assert_eq!(bench.record(&out).3, Cause::Offline);
 
     bench.register("103", 2);
     let caller = || Caller::Device(device("101", 1));
@@ -610,7 +652,7 @@ fn why_a_phone_did_not_answer() {
         bench.now += Duration::from_secs(3);
         let out = bench.refuse(B, refusal);
         assert_eq!(out[..3], [close(B), end(A, why), close(A)], "{refusal:?}");
-        assert_eq!(record(&out), (None, 3, 0, why));
+        assert_eq!(bench.record(&out), (None, 3, 0, why));
         assert!(bench.is_empty());
     }
 }
@@ -622,7 +664,7 @@ fn a_phone_that_does_not_answer_leaves_the_others_ringing() {
     assert_eq!(bench.refuse(B, Refusal::NoReply), [close(B)]);
     // The reason that says most counts, and not the last one.
     let out = bench.refuse(D, Refusal::NoCodec);
-    assert_eq!(record(&out).3, Cause::Busy);
+    assert_eq!(bench.record(&out).3, Cause::Busy);
     assert!(bench.is_empty());
 
     let mut bench = Bench::ringing("103");
@@ -633,7 +675,8 @@ fn a_phone_that_does_not_answer_leaves_the_others_ringing() {
     // Someone could still have answered when the time was up.
     let mut bench = Bench::ringing("103");
     bench.refuse(C, Refusal::Busy);
-    assert_eq!(record(&bench.wait(30)).3, Cause::NoAnswer);
+    let out = bench.wait(30);
+    assert_eq!(bench.record(&out).3, Cause::NoAnswer);
 }
 
 #[test]
@@ -687,7 +730,7 @@ fn sound_that_does_not_work() {
         close(A),
     ];
     assert_eq!(out[..4], expected);
-    assert_eq!(record(&out), (None, 0, 0, Cause::NoCodec));
+    assert_eq!(bench.record(&out), (None, 0, 0, Cause::NoCodec));
     assert!(bench.is_empty());
 
     // One phone of several. It has never heard of the call.
@@ -759,9 +802,9 @@ fn a_phone_with_sound_of_no_use_leaves_the_others_ringing() {
     let expected = [end(D, Cause::AnsweredElsewhere), close(D)];
     assert_eq!(out[2..], expected);
     bench.now += Duration::from_secs(5);
-    let who = Some(device("103", 1));
+    let who = Some(party("103", 1));
     let out = bench.gone(A, Gone::HungUp);
-    assert_eq!(record(&out), (who, 0, 5, Cause::HungUp));
+    assert_eq!(bench.record(&out), (who, 0, 5, Cause::HungUp));
 
     // The next one has answered before that was clear.
     let mut bench = one_of_three_has_answered();
@@ -783,7 +826,7 @@ fn a_phone_with_sound_of_no_use_leaves_the_others_ringing() {
     assert_eq!(bench.refuse(B, Refusal::NoReply), [close(B)]);
     assert_eq!(bench.refuse(D, Refusal::NoReply), [close(D)]);
     let out = bench.sound(unusable);
-    assert_eq!(record(&out).3, Cause::NoCodec);
+    assert_eq!(bench.record(&out).3, Cause::NoCodec);
     assert!(bench.is_empty());
 }
 
@@ -803,13 +846,15 @@ fn the_time_is_up_while_an_answer_is_looked_at() {
     bench.answer(C);
     bench.wait(2);
     assert_eq!(bench.gone(C, Gone::HungUp), [close(C)]);
-    assert_eq!(record(&bench.wait(0)), (None, 31, 0, Cause::NoAnswer));
+    let out = bench.wait(0);
+    assert_eq!(bench.record(&out), (None, 31, 0, Cause::NoAnswer));
     assert!(bench.is_empty());
 
     // Sound never says anything about it.
     let mut bench = one_of_three_has_answered();
     assert_eq!(bench.wait(99), []);
-    assert_eq!(record(&bench.wait(1)), (None, 100, 0, Cause::Broken));
+    let out = bench.wait(1);
+    assert_eq!(bench.record(&out), (None, 100, 0, Cause::Broken));
     assert!(bench.is_empty());
 }
 
@@ -827,8 +872,8 @@ fn no_call_is_endless() {
     ];
     assert_eq!(out[..4], expected);
     let talked = u32::try_from(longest).unwrap();
-    let who = Some(device("102", 1));
-    assert_eq!(record(&out), (who, 0, talked, Cause::TooLong));
+    let who = Some(party("102", 1));
+    assert_eq!(bench.record(&out), (who, 0, talked, Cause::TooLong));
     assert!(bench.is_empty());
 }
 
@@ -848,10 +893,12 @@ fn emergency_numbers_come_first() {
         for form in forms.as_flattened() {
             for from in &callers {
                 let entry = Entry::Emergency {
+                    record: record_of(leg),
                     by: from.clone(),
                     address: place("101", 1).address,
                     dialled: Dialled::parse(form).unwrap(),
-                    trunk: None,
+                    office: Some(OfficeId(1)),
+                    tried: None,
                     connected: false,
                 };
                 let expected = [
@@ -862,6 +909,123 @@ fn emergency_numbers_come_first() {
                 assert!(bench.is_empty());
             }
         }
+    }
+}
+
+/// Whoever comes to help has to know where that is.
+#[test]
+fn the_journal_says_from_which_office_someone_has_called_for_help() {
+    let mut bench = Bench::new();
+    bench.handle(Input::Site(Arc::new(site_with_a_trunk())));
+    let phone = |extension| Caller::Device(device(extension, 1));
+    for (from, address, expected) in [
+        // The network decides, whoever it is.
+        (phone("101"), [192, 168, 2, 9], 2),
+        (phone("102"), [192, 168, 2, 9], 2),
+        (Caller::Stranger, [192, 168, 3, 9], 3),
+        // From somewhere else, the number that this person shows.
+        (phone("102"), [203, 0, 113, 9], 3),
+        // Nobody knows.
+        (phone("101"), [203, 0, 113, 9], 1),
+        (phone("999"), [203, 0, 113, 9], 1),
+        (Caller::Stranger, [203, 0, 113, 9], 1),
+    ] {
+        let leg = LegId {
+            lane: Lane::Emergency,
+            ..A
+        };
+        let out = bench.signal(SignalEvent::Called {
+            leg,
+            record: record_of(leg),
+            from: from.clone(),
+            address: address.into(),
+            dialled: Dialled::parse("000").unwrap(),
+            unknown: None,
+            shown: None,
+            sdp: None,
+        });
+        let [
+            _,
+            Output::Journal(Store::Emergency, Entry::Emergency { office, .. }),
+        ] = &out[..]
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(*office, Some(OfficeId(expected)), "{from:?} {address:?}");
+    }
+
+    // The engine has no site yet.
+    let empty = Site::empty(DatabaseId::generate(&mut Repeatable::new(1)));
+    bench.handle(Input::Site(Arc::new(empty)));
+    let leg = LegId {
+        lane: Lane::Emergency,
+        ..A
+    };
+    let out = bench.call_from(leg, Caller::Stranger, "000");
+    assert!(matches!(
+        &out[..],
+        [_, Output::Journal(_, Entry::Emergency { office: None, .. })]
+    ));
+}
+
+/// Three offices. 102 shows the number of the only trunk, which belongs to the third one.
+fn site_with_a_trunk() -> Site {
+    let number = FullNumber::parse("+61733334444").unwrap();
+    let mut site = site();
+    site.offices = (1..=3)
+        .map(|n| office(n, &format!("192.168.{n}.0/24")))
+        .collect();
+    site.extensions[1].shows = Some(number.clone());
+    site.numbers = vec![OutsideNumber {
+        number: number.clone(),
+        trunk: TrunkId(1),
+        target: Target::Extension(ExtensionNumber::parse("102").unwrap()),
+        if_unreachable: None,
+    }];
+    site.trunks = vec![Trunk {
+        id: TrunkId(1),
+        name: DisplayName::parse("Main line").unwrap(),
+        office: OfficeId(3),
+        server: "sip.example.com".into(),
+        port: None,
+        networks: vec!["203.0.113.0/24".parse().unwrap()],
+        our_port: 5062,
+        inside: false,
+        sign_in: None,
+        domain: None,
+        from_user: None,
+        shown_in: ShownIn::From,
+        main_number: number,
+        sends: NumberFormat::National,
+        calls: 4,
+        minutes_a_day: 1000,
+    }];
+    site
+}
+
+/// No call goes out or to a group yet, whatever the site says about them.
+#[test]
+fn what_cannot_be_called_yet_is_not_found() {
+    let mut site = site_with_a_trunk();
+    site.allowed = vec![NumberKind::Landline, NumberKind::Mobile, NumberKind::Free];
+    site.groups = vec![Group {
+        id: GroupId(1),
+        number: Some(ExtensionNumber::parse("600").unwrap()),
+        name: DisplayName::parse("Sales").unwrap(),
+        members: vec![ExtensionNumber::parse("102").unwrap()],
+        seconds: 20,
+        then: Some(Target::Say(Prompt::Closed)),
+    }];
+    let mut bench = Bench::new();
+    bench.handle(Input::Site(Arc::new(site)));
+    let out = bench.call("102");
+    assert!(out.contains(&open(A, place("101", 1).address)), "{out:?}");
+    let numbers = ["600", "0733334444", "+61491570156", "1800160401"];
+    for (n, number) in (2..).zip(numbers) {
+        let caller = Caller::Device(device("101", 1));
+        let out = bench.call_from(theirs(n), caller, number);
+        let expected = end(theirs(n), Cause::NotFound);
+        assert!(out.contains(&expected), "{number}: {out:?}");
     }
 }
 
@@ -878,9 +1042,12 @@ fn an_emergency_call_does_not_need_an_offer_or_a_free_leg() {
     };
     let out = bench.signal(SignalEvent::Called {
         leg,
+        record: record_of(leg),
         from: Caller::Stranger,
         address: place("101", 1).address,
         dialled: Dialled::parse("000").unwrap(),
+        unknown: None,
+        shown: None,
         sdp: None,
     });
     assert_eq!(out[0], end(leg, Cause::NoTrunk));
@@ -989,6 +1156,8 @@ fn a_new_site() {
         name: DisplayName::parse("New").unwrap(),
         devices: vec![desk(&added)],
         mailbox: None,
+        shows: None,
+        minutes_a_day: None,
     });
     assert_eq!(bench.handle(Input::Site(Arc::new(new))), []);
     assert!(!bench.exchange.places.contains_key(&device("102", 1)));
@@ -1031,7 +1200,7 @@ fn a_phone_that_is_removed_is_out_of_its_calls_at_once() {
         assert_eq!(bench.handle(site_without(&[("104", 1)])), []);
         let out = bench.handle(site_without(&[(phone, 1)]));
         assert_eq!(out[..4], [end(A, why), close(A), end(B, why), close(B)]);
-        assert_eq!(record(&out), (Some(device("102", 1)), 0, 5, why));
+        assert_eq!(bench.record(&out), (Some(party("102", 1)), 0, 5, why));
         let left: Vec<_> = bench.exchange.legs.keys().copied().collect();
         assert_eq!(left, [theirs(2), ours(2), ours(3)]);
     }
@@ -1040,7 +1209,7 @@ fn a_phone_that_is_removed_is_out_of_its_calls_at_once() {
     let mut bench = Bench::ringing("102");
     let out = bench.handle(site_without(&[("101", 1)]));
     assert_eq!(out[..4], [end(A, why), close(A), end(B, why), close(B)]);
-    assert_eq!(record(&out), (None, 0, 0, why));
+    assert_eq!(bench.record(&out), (None, 0, 0, why));
     assert!(bench.is_empty());
 
     // Some of several phones that ring.
@@ -1063,7 +1232,7 @@ fn a_phone_that_is_removed_is_out_of_its_calls_at_once() {
     empty.extensions[2].devices.clear();
     let out = bench.handle(Input::Site(Arc::new(empty)));
     assert_eq!(orders(out.clone()).len(), 8);
-    assert_eq!(record(&out).3, Cause::Offline);
+    assert_eq!(bench.record(&out).3, Cause::Offline);
     assert!(bench.is_empty());
 }
 
@@ -1073,7 +1242,7 @@ fn site_with_new_password(extension: &str, n: u8) -> Input {
     let id = device(extension, n);
     let devices = site.extensions.iter_mut().flat_map(|e| &mut e.devices);
     for device in devices.filter(|device| device.id == id) {
-        device.digest = SipDigest::new(&id, &Secret::parse("another").unwrap());
+        device.digest = Some(password(&id, "another"));
     }
     Input::Site(Arc::new(site))
 }
@@ -1088,7 +1257,7 @@ fn a_phone_with_a_new_password_is_out_of_its_calls_at_once() {
         assert_eq!(bench.handle(site_with_new_password("911", 1)), []);
         let out = bench.handle(site_with_new_password(phone, 1));
         assert_eq!(out[..4], [end(A, why), close(A), end(B, why), close(B)]);
-        assert_eq!(record(&out).3, why);
+        assert_eq!(bench.record(&out).3, why);
         let left: Vec<_> = bench.exchange.legs.keys().copied().collect();
         assert_eq!(left, [theirs(2), ours(2), ours(3)]);
         // Signalling has signed it out. If it has signed in again since, that counts.
@@ -1131,7 +1300,7 @@ fn an_app_has_its_own_kind_of_sound() {
     let app = |leg| {
         Output::Sound(SoundOrder::Open {
             leg,
-            kind: SoundKind::App,
+            kind: SoundKind::App { browser_at: None },
             wait: false,
         })
     };
@@ -1140,6 +1309,46 @@ fn an_app_has_its_own_kind_of_sound() {
     let out = bench.call_from(theirs(2), Caller::Device(device("102", 1)), "101");
     assert!(out.contains(&app(theirs(2))));
     assert!(out.contains(&open(C, place("101", 1).address)));
+}
+
+/// It is told one address only, so sound has to know where the browser is.
+#[test]
+fn a_browser_has_the_sound_of_an_app_and_an_address() {
+    let mut site = site();
+    let browser = &mut site.extensions[1].devices[0];
+    browser.kind = DeviceKind::Browser;
+    browser.digest = None;
+    let mut bench = Bench::new();
+    bench.handle(Input::Site(Arc::new(site)));
+    let expected = |leg| {
+        Output::Sound(SoundOrder::Open {
+            leg,
+            kind: SoundKind::App {
+                browser_at: Some(place("102", 1).address),
+            },
+            wait: false,
+        })
+    };
+    let out = bench.call("102");
+    assert!(out.contains(&expected(B)), "{out:?}");
+}
+
+#[test]
+fn a_phone_that_becomes_another_kind_is_out_of_its_calls_at_once() {
+    let mut site = site();
+    let phone = &mut site.extensions[1].devices[0];
+    phone.kind = DeviceKind::App;
+    let mut bench = Bench::talking();
+    let out = bench.handle(Input::Site(Arc::new(site.clone())));
+    assert_eq!(bench.record(&out).3, Cause::DeviceRemoved);
+    // And one that needs no password any more.
+    let phone = &mut site.extensions[1].devices[0];
+    phone.kind = DeviceKind::Browser;
+    phone.digest = None;
+    bench.call_from(theirs(2), Caller::Device(device("101", 1)), "102");
+    bench.ours(C, U0);
+    let out = bench.handle(Input::Site(Arc::new(site)));
+    assert!(out.contains(&end(C, Cause::DeviceRemoved)), "{out:?}");
 }
 
 #[test]
@@ -1162,8 +1371,8 @@ fn before_the_program_ends_every_phone_is_told() {
         close(D),
         close(ours(4)),
     ];
-    let who = Some(device("102", 1));
-    assert_eq!(record(&out[..5]), (who, 0, 0, Cause::HungUp));
+    let who = Some(party("102", 1));
+    assert_eq!(bench.record(&out[..5]), (who, 0, 0, Cause::HungUp));
     assert_eq!(orders(out), expected);
     assert!(bench.is_empty());
     assert_eq!(bench.handle(Input::Stop), []);
@@ -1253,7 +1462,7 @@ fn calls_do_not_touch_each_other() {
     bench.call_from(theirs(2), caller(), "102");
     assert_eq!(bench.exchange.legs.len(), 4);
     let first = bench.wait(20);
-    assert_eq!(record(&first), (None, 30, 0, Cause::NoAnswer));
+    assert_eq!(bench.record(&first), (None, 30, 0, Cause::NoAnswer));
     let left: Vec<_> = bench.exchange.legs.keys().copied().collect();
     assert_eq!(left, [theirs(2), ours(2)]);
     assert_ne!(bench.wait(10), []);
@@ -1275,18 +1484,86 @@ fn the_journal_has_the_beginning_and_the_end() {
     let mut bench = Bench::new();
     let from = || Caller::Device(device("101", 1));
     for (place, number) in (1..).zip(["102", "104", "555"]) {
-        let out = bench.call_from(theirs(place), from(), number);
+        let leg = theirs(place);
+        let out = bench.call_from(leg, from(), number);
         let began = Entry::Began {
-            n: place,
-            from: from(),
+            record: record_of(leg),
+            from: party("101", 1),
             dialled: Dialled::parse(number).unwrap(),
         };
         let began = Output::Journal(Store::Calls, began);
         assert!(out.contains(&began), "{number}: {out:?}");
-        let ends =
-            |o: &Output| matches!(o, Output::Journal(_, Entry::Call { n, .. }) if *n == place);
+        let ends = |output: &Output| {
+            matches!(output, Output::Journal(_, Entry::Ended { record, .. })
+                if *record == record_of(leg))
+        };
         assert_eq!(out.iter().any(ends), number != "102");
     }
+    bench.ours(B, U0);
+    bench.answer(B);
+    assert_eq!(bench.answered, BTreeMap::new());
+    bench.ours(theirs(1), T0);
+    let answered = BTreeMap::from([(record_of(theirs(1)), party("102", 1))]);
+    assert_eq!(bench.answered, answered);
+}
+
+#[test]
+fn the_journal_says_who_has_called() {
+    let removed = device("999", 9);
+    let (trunk, stranger) = (TrunkId(1), link::Party::Stranger);
+    let shown = |number: Option<&str>| {
+        let number = number.map(Into::into);
+        Some(Shown { number, name: None })
+    };
+    let line = |number: Option<&str>| link::Party::Line {
+        trunk,
+        number: number.map(|number| Dialled::parse(number).unwrap()),
+    };
+    for (from, shown, party) in [
+        (Caller::Device(device("101", 1)), None, party("101", 1)),
+        (Caller::Device(removed), None, stranger.clone()),
+        (Caller::Stranger, None, stranger),
+        (
+            Caller::Trunk(trunk),
+            shown(Some("+61733334444")),
+            line(Some("+61733334444")),
+        ),
+        (Caller::Trunk(trunk), shown(None), line(None)),
+        (Caller::Trunk(trunk), shown(Some("Anna")), line(None)),
+    ] {
+        let dialled = Dialled::parse("555").unwrap();
+        let out = Bench::new().signal(SignalEvent::Called {
+            leg: A,
+            record: record_of(A),
+            from,
+            address: place("101", 1).address,
+            dialled: dialled.clone(),
+            unknown: None,
+            shown,
+            sdp: None,
+        });
+        let began = Entry::Began {
+            record: record_of(A),
+            from: party,
+            dialled,
+        };
+        assert_eq!(out[1], Output::Journal(Store::Calls, began));
+    }
+}
+
+#[test]
+fn news_for_later_stages_disturbs_no_call() {
+    let mut bench = Bench::talking();
+    for event in [
+        SignalEvent::Trying { leg: B },
+        SignalEvent::Asked {
+            leg: B,
+            replied: false,
+        },
+    ] {
+        assert_eq!(bench.signal(event), []);
+    }
+    assert_eq!(bench.exchange.legs.len(), 2);
 }
 
 /// Counts the lines of the log.
@@ -1316,12 +1593,20 @@ impl tracing::Subscriber for Log {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+/// Runs this with a log that counts its lines.
+fn with_log<T>(lines: &Arc<AtomicUsize>, run: impl FnOnce() -> T) -> T {
+    // While there is only one log, `tracing` asks the thread that comes to a line first whether
+    // anybody reads it. In a test without a log that is a no, and it counts for good and for all.
+    let _ = tracing::subscriber::set_global_default(Log(Arc::default()));
+    tracing::subscriber::with_default(Log(Arc::clone(lines)), run)
+}
+
 /// The log has room for only so much. A phone that dials 000 again and again must not push out what
 /// else is in it.
 #[test]
 fn emergency_calls_do_not_fill_the_log() {
     let lines = Arc::new(AtomicUsize::new(0));
-    tracing::subscriber::with_default(Log(Arc::clone(&lines)), || {
+    with_log(&lines, || {
         let mut bench = Bench::new();
         let mut dial = |n, pause| {
             bench.now += Duration::from_millis(pause);

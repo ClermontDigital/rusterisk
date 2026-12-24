@@ -472,7 +472,7 @@ mod tests {
         let spaces = " ".repeat(limits::APPLY_BYTES - EXAMPLE.len());
         assert_eq!(read(&format!("{EXAMPLE}{spaces}")), Ok(site));
         let error = read(&format!("{EXAMPLE}{spaces} ")).unwrap_err();
-        assert!(error.contains("longer than 1048576 bytes"), "{error}");
+        assert!(error.contains("longer than 2097152 bytes"), "{error}");
     }
 
     #[test]

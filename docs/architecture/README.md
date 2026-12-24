@@ -58,7 +58,7 @@ Each runs in a container of its own. The engine uses the network of the machine 
 
 ## What the server tells the engine
 
-The server cannot make the engine ring a phone, run something or read a file. It sends **the site**: one document with every extension, phone, line and emergency route. The engine checks it, saves it to its own disk and uses it from then on.
+The server cannot make the engine ring a phone, run something or read a file. It sends **the site**: one document with every office, extension, phone, line, number and emergency route, and with what may be called. The engine checks it, saves it to its own disk and uses it from then on.
 
 So the engine always knows the whole office, and never depends on having received every change in the right order. It is also why calls go on without the server.
 
@@ -78,11 +78,14 @@ So the engine always knows the whole office, and never depends on having receive
 | Word | Meaning |
 |---|---|
 | Extension | A number in the office, such as 101. It belongs to a person or a place, and can have several phones |
-| Device | One phone: a desk phone, or the app on one mobile |
+| Device | One phone: a desk phone, the app on one mobile, or a page in a browser |
+| Office | A place with phones, such as a branch. It has a line of its own, whose number has the address of that place |
 | Trunk | A line to the outside, from a phone provider |
 | Leg | One phone in one call. Two people talking are two legs |
 | Site | Everything the engine has to know about the office |
-| Journal | What the engine writes down for the server: calls, emergency calls, changes of trunks |
+| Journal | What the engine writes down for the server: calls, uses of lines, emergency calls, changes of trunks |
+| Connection | The access of another system to our API |
+| Ticket | What a page in a browser needs to become a phone, once |
 | SIP | The language that phones use to start and end calls |
 | SDP | The part of a SIP message that says how and where to send sound |
 | RTP | The packets that carry the sound |

@@ -24,7 +24,7 @@ Rusterisk is not ready for production. An office also needs these:
 - A buffer for uneven sound from mobile networks, if desk phones cannot cope with it by themselves.
 - Lamps that show who is on the phone, and picking up a colleague's call.
 - Ringing in turn, parking, queues, conferences and fax.
-- Calls to overseas, with limits that hold against fraud.
+- More countries in the table of prefixes. Each needs the list of whoever hands out its numbers. The United Kingdom is missing because its regulator does not let programs fetch that list, so a person has to.
 
 ## Production setup
 
@@ -65,7 +65,8 @@ Rusterisk is not ready for production. An office also needs these:
 - Show accounts that are damaged, and let someone remove them. Today only the log tells of them while another account works.
 - Mark accounts that were reset and wait to be set up again. The API lists them like any other.
 - Show the address that desk phones have to use, beside their username and password.
-- Let scripts use the API once there is an account, with tokens that belong to an account, can be limited, and can be taken back.
+- Let scripts of an administrator use the API once there is an account. For another system there will be connections, see [ARCHITECTURE.md](ARCHITECTURE.md).
+- Tell another system of events with a signed request, so that it does not have to ask.
 - Add accounts that can look but not change anything.
 - Test the pages in Firefox and Safari on every change, and with a screen reader before the first release.
 - Translate the pages.

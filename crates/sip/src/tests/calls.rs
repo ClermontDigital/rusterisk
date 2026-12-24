@@ -1,4 +1,4 @@
-use types::{Refusal, TrunkId};
+use types::{Dialled, FullNumber, Refusal, ToSend, TrunkId};
 
 use super::*;
 use crate::leg::{Context, Leg, NewCall};
@@ -15,9 +15,12 @@ fn a_whole_call() {
     assert!(!trying.header("To").contains("tag="));
     let SignalEvent::Called {
         leg: a,
+        record: _,
         from,
         address,
         dialled,
+        unknown: None,
+        shown: None,
         sdp: offer,
     } = world.event()
     else {
@@ -372,6 +375,8 @@ fn every_cause_has_a_reply_before_the_answer() {
         (Cause::NoTrunk, "503"),
         (Cause::DeviceRemoved, "403"),
         (Cause::Broken, "500"),
+        (Cause::LimitReached, "503"),
+        (Cause::MadeRoom, "503"),
     ] {
         let mut world = World::new();
         let caller = Caller::calls(&mut world, "102");
@@ -462,6 +467,7 @@ fn what_a_called_phone_is_sent() {
     let id = types::CallId::generate(&mut Repeatable::new(3));
     world.order(SignalOrder::Call {
         leg: leg(1),
+        record: record(),
         to: bens_phone(contact),
         shown: Shown {
             number: Some("#1 1\r\nEvil: yes".into()),
@@ -530,6 +536,7 @@ fn a_hidden_caller() {
     let contact = Phone::ben().register(&mut world);
     world.order(SignalOrder::Call {
         leg: leg(1),
+        record: record(),
         to: bens_phone(contact),
         shown: Shown {
             number: None,
@@ -542,6 +549,37 @@ fn a_hidden_caller() {
     let from = "\"Anonymous\" <sip:anonymous@anonymous.invalid>;tag=";
     assert!(invite.header("From").starts_with(from));
     assert!(invite.all("X-PBX-Call-ID").is_empty());
+}
+
+#[test]
+fn orders_for_later_stages_harm_no_call() {
+    let mut world = World::new();
+    let number = FullNumber::parse("+61733334444").unwrap();
+    let help = Dialled::parse("000").unwrap().emergency().unwrap();
+    for number in [ToSend::Number(number.clone()), ToSend::Emergency(help)] {
+        let trunk = TrunkId(1);
+        world.order(SignalOrder::Call {
+            leg: leg(1),
+            record: record(),
+            to: Destination::Trunk { trunk, number },
+            shown: Shown {
+                number: None,
+                name: None,
+            },
+            call: None,
+            sdp: sdp(OFFER),
+        });
+        let (leg, code, why) = (leg(1), 0, Refusal::Unavailable);
+        assert_eq!(world.event(), SignalEvent::Refused { leg, code, why });
+        world.no_leg_is_left();
+    }
+    let numbers = vec![number];
+    world.order(SignalOrder::LetThrough { numbers });
+    let (leg, _) = talk_to_ben(&mut world, 1);
+    world.order(SignalOrder::Ask { leg });
+    world.nothing_went_out();
+    world.no_event();
+    assert_eq!(world.sip.open(), [leg]);
 }
 
 #[test]

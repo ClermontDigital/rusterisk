@@ -18,7 +18,7 @@ use types::{
 use super::*;
 use crate::{
     exchange::STALL,
-    test_support::{HERE, LONG, free_ports, hear, leg, own_user, phone},
+    test_support::{HERE, LONG, free_ports, hear, leg, own_user, phone, record},
 };
 
 /// Who fails when a message comes by.
@@ -74,9 +74,12 @@ impl Signalling for StandIn {
             // The exchange has a number for this.
             Fault::ExchangeHangs => SignalEvent::Called {
                 leg,
+                record: record(),
                 from: Caller::Stranger,
                 address: HERE.into(),
                 dialled: Dialled::parse(STALL).unwrap(),
+                unknown: None,
+                shown: None,
                 sdp: None,
             },
             _ => SignalEvent::Gone { leg, why },

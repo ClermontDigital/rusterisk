@@ -671,9 +671,12 @@ fn late(number: &str) -> Bench {
     let mut bench = Bench::new();
     let out = orders(bench.signal(SignalEvent::Called {
         leg: A,
+        record: record_of(A),
         from: Caller::Device(device("101", 1)),
         address: place("101", 1).address,
         dialled: Dialled::parse(number).unwrap(),
+        unknown: None,
+        shown: None,
         sdp: None,
     }));
     assert_eq!(out[0], open(A, place("101", 1).address));
@@ -839,7 +842,8 @@ fn a_round_without_an_answer_comes_to_an_end() {
     let mut bench = late("102");
     bench.answer(B);
     bench.ours(A, T0);
-    assert_eq!(record(&bench.wait(100)).3, Cause::NoCodec);
+    let out = bench.wait(100);
+    assert_eq!(bench.record(&out).3, Cause::NoCodec);
     assert!(bench.is_empty());
 }
 
