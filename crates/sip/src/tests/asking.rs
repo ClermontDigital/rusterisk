@@ -1,5 +1,7 @@
 //! Whether a phone is still there: every 30 seconds, and when the exchange asks during a call.
 
+use std::collections::BTreeSet;
+
 use types::{ContactState, OfferId, Refusal, Registration, Side};
 
 use super::*;
@@ -36,14 +38,50 @@ fn state(contact: ContactId, state: ContactState) -> SignalEvent {
     SignalEvent::Contact { contact, state }
 }
 
-/// Ben's phone has signed in, and does not reply any more.
+/// Ben's phone replies to the next question.
+#[track_caller]
+fn replies(world: &mut World) {
+    let (_, question) = next_question(world);
+    world.send(BEN_AT, &question.reply("200 OK", "ben", ""));
+}
+
+/// Ben's phone replies to one more question, and then not any more.
+#[track_caller]
+fn becomes_silent(world: &mut World, contact: ContactId) {
+    replies(world);
+    let (after, _) = next_question(world);
+    assert_eq!(after, 30.0);
+    assert_eq!(world.repeats(30.0, BEN_AT), until_the_next());
+    assert_eq!(world.event(), state(contact, ContactState::Failed));
+}
+
 fn silent_ben(world: &mut World) -> (Phone, ContactId) {
     let mut ben = Phone::ben();
     let contact = ben.register(world);
-    next_question(world);
-    assert_eq!(world.repeats(30.0, BEN_AT), until_the_next());
-    assert_eq!(world.event(), state(contact, ContactState::Failed));
+    becomes_silent(world, contact);
     (ben, contact)
+}
+
+/// Signs in again, also when the last challenge is too old by now.
+#[track_caller]
+fn renews(world: &mut World, ben: &mut Phone) -> ContactId {
+    ben.nonce.clear();
+    ben.register(world)
+}
+
+/// As after a restart of the engine. The phone does not notice that.
+fn restore_ben(world: &mut World) -> ContactId {
+    let ben = Registration {
+        device: DeviceId::parse(BEN).unwrap(),
+        contact: format!("sip:{BEN}@{BEN_AT}").into(),
+        address: BEN_AT.parse().unwrap(),
+        seconds_left: 300,
+    };
+    world.act(|sip, now, out| sip.restore(now, vec![ben], out));
+    let SignalEvent::Registered { contact, .. } = world.event() else {
+        panic!("not here");
+    };
+    contact
 }
 
 #[track_caller]
@@ -133,6 +171,72 @@ fn a_phone_that_does_not_reply_is_not_rung() {
     world.no_event();
 }
 
+/// Some phones know nothing of `OPTIONS`. Nobody may miss a call because of that.
+#[test]
+fn a_phone_that_never_replies_is_rung_all_the_same() {
+    for is_restored in [false, true] {
+        let lines = Lines::default();
+        with_log(&lines, || {
+            let (mut world, mut ben) = (new_world(), Phone::ben());
+            let contact = match is_restored {
+                true => restore_ben(&mut world),
+                false => ben.register(&mut world),
+            };
+            let mut questions = BTreeSet::new();
+            for _ in 0..10 {
+                world.wait(60.0);
+                let got = world.got(BEN_AT);
+                questions.extend(got.iter().map(|got| got.header("CSeq").to_owned()));
+                assert_eq!(renews(&mut world, &mut ben), contact);
+            }
+            // It is asked less often than the others.
+            assert_eq!(questions.len(), 2, "{questions:?}");
+            world.no_event();
+            call(&mut world, leg(1), contact);
+            world.got_one(BEN_AT, "INVITE");
+        });
+        let lines = lines.lock().unwrap();
+        let about: Vec<&String> = lines.iter().filter(|line| line.contains(BEN)).collect();
+        assert_eq!(about.len(), 1, "{about:?}");
+        assert!(about[0].contains("never replied to OPTIONS"), "{about:?}");
+    }
+}
+
+/// One lost packet, or several, do not take a phone out of service.
+#[test]
+fn a_question_is_repeated_until_the_next_one() {
+    let mut world = new_world();
+    let contact = Phone::ben().register(&mut world);
+    replies(&mut world);
+    for lost in [1, 5, 9] {
+        let (_, question) = next_question(&mut world);
+        // The first one and all but the last of its copies.
+        world.wait(OFTEN[lost - 1]);
+        assert_eq!(world.got(BEN_AT).len(), lost);
+        world.send(BEN_AT, &question.reply("200 OK", "ben", ""));
+    }
+    world.no_event();
+    call(&mut world, leg(1), contact);
+    world.got_one(BEN_AT, "INVITE");
+    world.no_event();
+}
+
+/// It may be another phone, which knows nothing of `OPTIONS`.
+#[test]
+fn a_phone_in_another_place_has_not_replied_yet() {
+    let mut world = new_world();
+    let contact = Phone::ben().register(&mut world);
+    replies(&mut world);
+    let moved = "192.168.1.99:5060";
+    let new = Phone::new(BEN, "ben's", moved).register(&mut world);
+    assert_ne!(new, contact);
+    world.wait(200.0);
+    assert!(!world.got(moved).is_empty());
+    world.no_event();
+    call(&mut world, leg(1), new);
+    world.got_one(moved, "INVITE");
+}
+
 /// Emergency services call back.
 #[test]
 fn a_call_for_help_rings_a_silent_phone_all_the_same() {
@@ -147,7 +251,6 @@ fn a_call_for_help_rings_a_silent_phone_all_the_same() {
     world.no_event();
 }
 
-/// Some phones may know nothing of `OPTIONS`.
 #[test]
 fn whatever_a_phone_signs_says_that_it_is_there() {
     let mut world = new_world();
@@ -226,7 +329,8 @@ fn a_phone_that_signs_in_elsewhere_is_there() {
 fn a_call_goes_on_while_a_phone_does_not_reply() {
     let mut world = new_world();
     let (leg, _) = talk_to_ben(&mut world, 1);
-    world.wait(100.0);
+    replies(&mut world);
+    world.wait(65.0);
     world.packets.clear();
     assert!(matches!(world.event(), SignalEvent::Contact { .. }));
     assert_eq!(world.sip.open(), [leg]);
@@ -235,20 +339,14 @@ fn a_call_goes_on_while_a_phone_does_not_reply() {
 #[test]
 fn after_a_restart_phones_are_asked_at_once() {
     let mut world = new_world();
-    let ben = Registration {
-        device: DeviceId::parse(BEN).unwrap(),
-        contact: format!("sip:{BEN}@{BEN_AT}").into(),
-        address: BEN_AT.parse().unwrap(),
-        seconds_left: 300,
-    };
-    world.act(|sip, now, out| sip.restore(now, vec![ben], out));
-    let SignalEvent::Registered { contact, .. } = world.event() else {
-        panic!("not here");
-    };
+    restore_ben(&mut world);
     let (after, _) = next_question(&mut world);
     assert!(after < 30.0, "{after}");
-    world.wait(30.0);
-    assert_eq!(world.event(), state(contact, ContactState::Failed));
+
+    let mut world = new_world();
+    let contact = restore_ben(&mut world);
+    becomes_silent(&mut world, contact);
+    is_not_rung(&mut world, 1, contact);
 }
 
 #[test]
@@ -265,24 +363,56 @@ fn phones_are_not_asked_all_at_once() {
     assert!(is_even, "{in_each_second:?}");
 }
 
+/// Whoever looks for a bad cable wants to know how often, and not every single time.
 #[test]
-fn the_log_says_once_that_a_phone_is_gone_or_back() {
+fn the_log_says_once_an_hour_that_a_phone_is_gone_and_back() {
+    let lines = Lines::default();
+    let said = || std::mem::take(&mut *lines.lock().unwrap());
+    let is_about = |said: &[String], parts: &[&str]| {
+        assert_eq!(said.len(), parts.len(), "{said:?}");
+        for (line, part) in said.iter().zip(parts) {
+            assert!(line.contains(part), "no {part:?} in {line}");
+            assert!(line.contains(&format!("device={BEN} address=192.168.1.12:5060")));
+        }
+    };
+    with_log(&lines, || {
+        let mut world = new_world();
+        let mut ben = Phone::ben();
+        let contact = ben.register(&mut world);
+        // An outage every 90 seconds, for an hour.
+        for n in 0..=40 {
+            becomes_silent(&mut world, contact);
+            replies(&mut world);
+            assert_eq!(world.event(), state(contact, ContactState::Alive));
+            assert_eq!(renews(&mut world, &mut ben), contact);
+            match n {
+                0 => is_about(&said(), &["unsaid=0 ", "is there again"]),
+                40 => is_about(&said(), &["unsaid=39 ", "is there again"]),
+                _ => is_about(&said(), &[]),
+            }
+        }
+    });
+}
+
+/// Also when it was away for so long that it has to sign in, and then goes again.
+#[test]
+fn the_log_remembers_a_phone_that_was_signed_out() {
     let lines = Lines::default();
     with_log(&lines, || {
         let mut world = new_world();
-        let expect = |count: usize| assert_eq!(lines.lock().unwrap().len(), count);
-        silent_ben(&mut world);
-        expect(1);
-        world.wait(60.0);
-        expect(1);
-        let question = world.got(BEN_AT).pop().unwrap();
-        for _ in 0..3 {
-            world.send(BEN_AT, &question.reply("200 OK", "ben", ""));
-            expect(2);
-        }
-        world.wait(65.0);
-        expect(3);
+        let (mut ben, _) = silent_ben(&mut world);
+        world.wait(300.0);
+        let device = DeviceId::parse(BEN).unwrap();
+        assert_eq!(world.event(), SignalEvent::Unregistered { device });
+        world.packets.clear();
+        assert_eq!(lines.lock().unwrap().len(), 1);
+        let contact = renews(&mut world, &mut ben);
+        assert_eq!(lines.lock().unwrap().len(), 2);
+        becomes_silent(&mut world, contact);
+        replies(&mut world);
+        assert_eq!(world.event(), state(contact, ContactState::Alive));
     });
+    assert_eq!(lines.lock().unwrap().len(), 2);
 }
 
 // During a call.

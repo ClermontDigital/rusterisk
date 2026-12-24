@@ -3,12 +3,11 @@
 
 use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use tracing::{field::display, info};
 use types::{ContactId, ContactState, DeviceId, Random, Registration, SignalEvent, limits};
 
 use crate::{
     Out, Path,
-    asking::{Asking, device_of_tag},
+    asking::{Asking, News, Said, device_of_tag},
     dialog::tag_of_branch,
     message::{Address, Bad, Name, Request, Response, Uri, seconds},
     transaction::GIVE_UP,
@@ -72,6 +71,8 @@ enum Wish {
 #[derive(Debug, Default)]
 pub struct Registrar {
     contacts: BTreeMap<DeviceId, Contact>,
+    /// Only of devices that the site has.
+    said: BTreeMap<DeviceId, Said>,
     made: u64,
     /// When something has to be done about the first of them.
     next: Option<Duration>,
@@ -120,19 +121,20 @@ impl Registrar {
                 });
                 let (least, most) = limits::REGISTRATION_TIME.into_inner();
                 let time = Duration::from_secs(seconds.into()).clamp(least, most);
-                // Whoever has been asked before keeps its turn.
-                let asking = self.contacts.remove(device).and_then(|old| old.asking);
+                // Whoever has been asked before keeps its turn. At another address it may be another
+                // phone, which may not reply to questions.
+                let old = self.contacts.remove(device);
+                let old = old.filter(|old| old.path.sender() == path.sender());
                 let asking = match path {
                     Path::App { .. } => None,
                     Path::Udp { .. } => {
                         let new = || Asking::later(device, now, random);
-                        let mut asking = asking.unwrap_or_else(new);
-                        if asking.heard() {
-                            is_back(device, path);
-                        }
-                        Some(asking)
+                        Some(old.and_then(|old| old.asking).unwrap_or_else(new))
                     }
                 };
+                if let Some(said) = self.said.get_mut(device) {
+                    said.back(device, path);
+                }
                 let contact = Contact {
                     id,
                     uri,
@@ -219,6 +221,7 @@ impl Registrar {
 
     /// Signs these out and gives those that were here, and where.
     pub fn sign_out(&mut self, devices: &[DeviceId]) -> Vec<(DeviceId, Path)> {
+        self.said.retain(|device, _| !devices.contains(device));
         self.keep_only(|device, _| !devices.contains(device))
     }
 
@@ -257,12 +260,18 @@ impl Registrar {
             let Some(asking) = asking.filter(|asking| asking.next_due() <= now) else {
                 continue;
             };
-            if asking.due(now, uri, path, office, out) {
-                let address = path.remote().map(display);
-                info!(%device, address, "a phone does not reply, and is not rung until it does");
-                let (contact, state) = (contact.id, ContactState::Failed);
-                out.events.push(SignalEvent::Contact { contact, state });
+            let news = asking.due(now, uri, path, office, out);
+            if news == News::Nothing {
+                continue;
             }
+            let said = self.said.entry(device.clone()).or_default();
+            if news == News::Mute {
+                said.mute(device, path);
+                continue;
+            }
+            said.gone(now, device, path);
+            let (contact, state) = (contact.id, ContactState::Failed);
+            out.events.push(SignalEvent::Contact { contact, state });
         }
         self.look_ahead();
     }
@@ -275,18 +284,30 @@ impl Registrar {
         if !asking.is_some_and(|asking| asking.is_reply(response)) {
             return false;
         }
-        device.is_some_and(|device| self.heard(&device, path, out))
+        device.is_some_and(|device| self.is_there(&device, path, Asking::replied, out))
     }
 
-    /// The phone has said something that nobody else can say. It is there if that came from the
-    /// place that we know. Gives whether it did.
-    pub fn heard(&mut self, device: &DeviceId, path: Path, out: &mut Out) -> bool {
+    /// The phone has signed something.
+    pub fn heard(&mut self, device: &DeviceId, path: Path, out: &mut Out) {
+        self.is_there(device, path, Asking::heard, out);
+    }
+
+    /// Only if that came from the place that we know. Gives whether it did.
+    fn is_there(
+        &mut self,
+        device: &DeviceId,
+        path: Path,
+        how: fn(&mut Asking) -> bool,
+        out: &mut Out,
+    ) -> bool {
         let contact = self.contacts.get_mut(device);
         let Some(contact) = contact.filter(|it| it.path.sender() == path.sender()) else {
             return false;
         };
-        if contact.asking.as_mut().is_some_and(Asking::heard) {
-            is_back(device, contact.path);
+        if contact.asking.as_mut().is_some_and(how) {
+            if let Some(said) = self.said.get_mut(device) {
+                said.back(device, contact.path);
+            }
             let (contact, state) = (contact.id, ContactState::Alive);
             out.events.push(SignalEvent::Contact { contact, state });
         }
@@ -301,11 +322,6 @@ impl Registrar {
     pub fn next_due(&self) -> Option<Duration> {
         self.next
     }
-}
-
-fn is_back(device: &DeviceId, path: Path) {
-    let address = path.remote().map(display);
-    info!(%device, address, "a phone replies again");
 }
 
 fn wish(request: &Request) -> Result<Wish, Bad> {

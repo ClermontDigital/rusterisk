@@ -346,13 +346,15 @@ fn a2g_a_phone_that_says_nothing() {
 #[test]
 fn a2g_a_phone_without_power() {
     let mut office = open(Setup::default());
+    // By then it has said once that it is there.
+    office.run(61 * SECOND);
     office.lose(|way, _| matches!(way, Way::From(1) | Way::To(1)));
-    office.run(100 * SECOND);
+    office.run(61 * SECOND);
     office.dial(0, "102");
     office.wait("the call to end", SECOND, |o| has_ended(o, 0));
     assert!(is(&office, 0, State::Ended(End::Refused(480))));
     office.lose(|_, _| false);
-    office.run(35 * SECOND);
+    office.run(5 * SECOND);
     assert!(connect(&mut office, 0, "102", 1));
     close(office);
 }

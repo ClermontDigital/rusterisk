@@ -35,7 +35,7 @@ use types::{
 
 use crate::{
     auth::{Auth, NotSignedIn, Wish},
-    complaints::{Complaints, clean},
+    complaints::{Complaints, Strangers, clean},
     dialog::tag_of_branch,
     gate::{Dropped, Gate},
     leg::{Context, Leg, NewCall, Party},
@@ -142,7 +142,7 @@ pub struct Sip {
     begun: Option<Begun>,
     cannot_register: Complaints,
     cannot_read: Complaints,
-    strangers: Complaints,
+    strangers: Strangers,
     breaks: Complaints,
     refuses_ordinary: bool,
     /// How many legs and names there have been. So none is used twice.
@@ -160,7 +160,7 @@ impl Sip {
             begun: None,
             cannot_register: Complaints::default(),
             cannot_read: Complaints::default(),
-            strangers: Complaints::default(),
+            strangers: Strangers::default(),
             breaks: Complaints::default(),
             refuses_ordinary: false,
             made: 0,
@@ -249,11 +249,14 @@ impl Sip {
             Dropped::TooLong => self.unreadable(now, path, "it is too long"),
             Dropped::TooManyHeaders => self.unreadable(now, path, "it has too many headers"),
             Dropped::Stranger => {
-                if let Some(unsaid) = self.strangers.add(now) {
-                    let address = path.remote().map(|remote| display(remote.ip()));
+                let address = path.remote().map(|remote| remote.ip().to_canonical());
+                let said = address.and_then(|it| Some((it, self.strangers.add(now, it)?)));
+                if let Some((address, (packets, addresses))) = said {
                     info!(
-                        unsaid,
-                        address, "a packet from a network where no phone may be"
+                        packets,
+                        %addresses,
+                        %address,
+                        "packets from a network where no phone may be"
                     );
                 }
             }
