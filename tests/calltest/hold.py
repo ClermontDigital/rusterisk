@@ -1,4 +1,5 @@
-"""Holds a thread of another program for as long as this one runs, as if a disk did not answer.
+"""Holds a thread of another program for as long as this one runs, as a disk does that does not
+answer. The thread goes on until it asks the system for something, such as to open a file.
 
     python3 -m calltest.hold <how its name begins>
 
@@ -7,18 +8,24 @@ Runs among the processes of a container, whose program is the first of them. See
 
 import ctypes
 import os
-import signal
+import platform
 import sys
 
-SEIZE, INTERRUPT = 0x4206, 0x4207
+SYSCALL, SEIZE, INTERRUPT, SYSCALL_INFO = 24, 0x4206, 0x4207, 0x420e
 THREADS_TOO = 0x40000000
+# These do not count. While a thread asks for memory, it can have something that others wait for.
+HARMLESS = {  # futex, restart_syscall, mmap, mprotect, munmap, brk, mremap, madvise
+    "x86_64": (202, 219, 9, 10, 11, 12, 25, 28),
+    "aarch64": (98, 128, 222, 226, 215, 214, 216, 233),
+}[platform.machine()]
+IS_ENTRY = 1
 
 
-def ptrace(what, thread):
+def ptrace(what, thread, address=None, data=None):
     libc = ctypes.CDLL(None, use_errno=True)
     libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
     libc.ptrace.restype = ctypes.c_long
-    if libc.ptrace(what, thread, None, None) == -1:
+    if libc.ptrace(what, thread, address, data) == -1:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
 
@@ -30,6 +37,14 @@ def threads(begins):
                 yield int(thread)
 
 
+def asks(thread):
+    """Whether it has stopped because it asks the system for something that counts."""
+    info = ctypes.create_string_buffer(88)
+    ptrace(SYSCALL_INFO, thread, len(info), ctypes.addressof(info))
+    number = int.from_bytes(info.raw[24:32], sys.byteorder)
+    return info.raw[0] == IS_ENTRY and number not in HARMLESS
+
+
 def main():
     found = list(threads(sys.argv[1]))
     if not found:
@@ -37,9 +52,11 @@ def main():
     for thread in found:
         ptrace(SEIZE, thread)
         ptrace(INTERRUPT, thread)
-        os.waitpid(thread, THREADS_TOO)
     print("held", flush=True)
-    signal.pause()  # the threads go on when this ends
+    while True:  # those that have asked stay where they are, and all go on when this ends
+        thread, status = os.waitpid(-1, THREADS_TOO)
+        if os.WIFSTOPPED(status) and not asks(thread):
+            ptrace(SYSCALL, thread)
 
 
 if __name__ == "__main__":

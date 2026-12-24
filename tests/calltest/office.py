@@ -17,6 +17,7 @@ class Office(Site):
     def __init__(self, server="server", token=None):
         super().__init__()
         self.server, self.token = server, token
+        self.patience = 5  # seconds for an answer of the server
         self.troubles = set()  # what the server has said about the engine, while somebody waited
 
     # -- the API -----------------------------------------------------------
@@ -25,7 +26,7 @@ class Office(Site):
         if not (token := self.token):
             with open(TOKEN) as f:
                 token = f.read().strip()
-        connection = http.client.HTTPConnection(self.server, 8080, timeout=10)
+        connection = http.client.HTTPConnection(self.server, 8080, timeout=self.patience)
         try:
             connection.request(method, f"/api/v1{path}", body and json.dumps(body), {
                 "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
