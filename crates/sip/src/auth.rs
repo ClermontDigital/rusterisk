@@ -46,7 +46,7 @@ pub struct Auth {
 struct Device {
     kind: DeviceKind,
     /// `None` for a browser. Nothing can be signed in its name, whatever it is signed with.
-    digest: Option<Box<str>>,
+    digest: Option<SipDigest>,
     used: Used,
     asks: Asks,
 }
@@ -105,14 +105,13 @@ impl Auth {
     pub fn set_site(&mut self, site: &Site) -> Vec<DeviceId> {
         let mut devices = BTreeMap::new();
         for device in site.extensions.iter().flat_map(|e| &e.devices) {
-            let digest = device.digest.as_ref().map(SipDigest::expose);
             let known = self.devices.get(&device.id);
             let asks = known.map(|known| &known.asks);
             let asks = asks.or_else(|| self.removed.get(&device.id));
-            let same = known.filter(|known| known.digest.as_deref() == digest);
+            let same = known.filter(|known| known.digest == device.digest);
             let device_now = Device {
                 kind: device.kind,
-                digest: digest.map(Into::into),
+                digest: device.digest.clone(),
                 used: same.map(|same| same.used.clone()).unwrap_or_default(),
                 asks: asks.cloned().unwrap_or_default(),
             };
@@ -177,8 +176,9 @@ impl Auth {
         // One without a password is treated like one that does not exist.
         let device = device.filter(|device| device.digest.is_some());
         let exists = device.is_some();
-        let digest = device.as_ref().and_then(|device| device.digest.as_deref());
-        let expected = signed.expected(digest.unwrap_or(&self.nobody), request.method.as_str());
+        let digest = device.as_ref().and_then(|device| device.digest.as_ref());
+        let digest = digest.map_or(&*self.nobody, SipDigest::expose);
+        let expected = signed.expected(digest, request.method.as_str());
         let is_right = bool::from(expected.as_bytes().ct_eq(signed.response.as_bytes()));
         let Some(device) = device.filter(|_| is_right) else {
             if exists && let Some(unsaid) = self.wrong_passwords.add(now) {

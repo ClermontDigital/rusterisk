@@ -1,4 +1,5 @@
 //! Sites for the tests.
+#![allow(clippy::indexing_slicing, clippy::unwrap_used)]
 
 use std::iter;
 
@@ -168,7 +169,7 @@ pub fn largest() -> Site {
     };
     let origin = |n| Origin::parse(&format!("https://{}:65535", host(n))).unwrap();
     Site {
-        revision: u64::MAX,
+        revision: limits::LAST_REVISION,
         zone: zone.clone(),
         offices: (0..limits::OFFICES).map(office).collect(),
         extensions,
