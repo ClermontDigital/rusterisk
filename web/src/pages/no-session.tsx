@@ -5,12 +5,12 @@ import { CANNOT_TELL } from "../notices.ts";
 import { Button } from "../ui/form.tsx";
 import { FrontPage } from "../ui/front-page.tsx";
 import { PageTitle } from "../ui/navigation.tsx";
-import { NoPhoneLine } from "../ui/notices.tsx";
+import { EmergencyWarning } from "../ui/notices.tsx";
 
 export function LoadingPage() {
   return (
     <>
-      <NoPhoneLine status={null} />
+      <EmergencyWarning status={null} />
       <main className="loading">Loading</main>
     </>
   );

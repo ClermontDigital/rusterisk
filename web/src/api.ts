@@ -33,8 +33,6 @@ export interface Message {
 
 export interface VoicemailSettings {
   on: boolean;
-  /** Whether desk phones may play the messages. Off for a desk that several people use. */
-  desk_listening: boolean;
   mail_to: string | null;
   mail_recording: boolean;
   mail_link: boolean;
@@ -81,15 +79,69 @@ export interface Pairing {
 }
 
 export interface Status {
-  asterisk: "connected" | "unreachable";
+  engine: "connected" | "unreachable";
+  /**
+   * Why the server and the engine do not work together, also while they are connected. Null when
+   * they do, and while nobody knows. A server may know more kinds than `notices.ts`.
+   */
+  engine_trouble: { kind: string; reason: string } | null;
+  /** What the engine says about itself. Null while nobody knows. */
+  engine_status: {
+    version: string;
+    /**
+     * How many phones are in ordinary calls, and how many are in calls to emergency services. Each
+     * phone counts in one of the two, so nobody is on the phone only when both are 0.
+     */
+    legs: number;
+    emergency_legs: number;
+    warnings: string[];
+  } | null;
+  /** What a call to emergency services would find, for each office. Null while nobody knows. */
+  emergency: OfficeEmergency[] | null;
   pending_changes: boolean;
-  pending: { since: string; reason: string } | null;
+  pending: Pending | null;
+  /** The engine has failed with the last change, and uses something older. */
+  set_aside: SetAside | null;
+  /** The database is older than what the engine knows. No page can end this. */
+  older_copy: { since: string } | null;
+  /** Phones that are signed in although they were removed. Null while nobody knows. */
+  removed_phones: { username: string; extension: string | null }[] | null;
+  /** Whether the server can save what the engine writes down about calls. */
+  journal: "ready" | "failing";
   /** What wakes iPhones, and what wakes Android phones. */
   push: { apns: ServiceState; fcm: ServiceState };
   mail: ServiceState;
-  voicemail: { state: "ready" | "full" | "unreadable"; bytes: number; limit: number };
+  voicemail: { state: "ready" | "full" | "unreadable" | "off"; bytes: number; limit: number };
   /** Settings of the server that are not valid, so that it works as if they were not there. */
   ignored_settings: string[];
+  /** What the engine was not told, because it is not right. A row is such as "extension 101". */
+  problems: Problem[];
+}
+
+export interface Pending {
+  since: string;
+  reason: string;
+  /** The engine does not use the change yet, or uses it and only does not have it on its disk. */
+  state: "not_applied" | "not_saved";
+}
+
+export interface Problem {
+  row: string;
+  rule: string;
+}
+
+export interface OfficeEmergency {
+  office: number;
+  /** One of its own lines answers, only one of another office does, none does, or none is set. */
+  state: "line_answers" | "other_office" | "no_line_answers" | "no_route";
+}
+
+export interface SetAside {
+  since: string;
+  /** What was set before, or only what a call to emergency services needs. */
+  in_use: "previous" | "emergency_only";
+  /** When the server tries again. Null when that is left to the engine. */
+  again_at: string | null;
 }
 
 export type ServiceState = "ready" | "not_configured" | "failing";
@@ -167,6 +219,11 @@ export const UNREACHABLE = "unreachable";
 export const UNEXPECTED = "unexpected";
 
 const TIMEOUT = 30_000;
+/**
+ * Whoever looks at a page must not wait long to hear that nobody knows how things are. A little
+ * more than the 5 seconds that the server waits while another program holds its database.
+ */
+const STATUS_TIMEOUT = 6_000;
 /** A message can be 3 minutes long, which is 3 MB, and not every phone has a good connection. */
 const RECORDING_TIMEOUT = 120_000;
 
@@ -186,7 +243,7 @@ export function knowsAllEndings(): boolean {
 /** Whether the server itself said no. After any other error, a change may have been made. */
 export function isRefusal(error: unknown): error is ApiError {
   if (!(error instanceof ApiError) || error.code === UNEXPECTED) return false;
-  const isClear = ["sign_in_off", "mail_failed"].includes(error.code);
+  const isClear = ["sign_in_off", "mail_failed", "database_held"].includes(error.code);
   return (error.status >= 400 && error.status < 500) || isClear;
 }
 
@@ -228,6 +285,8 @@ interface Options {
    * request can carry a key, and only a request can keep it out of the browser's cache.
    */
   recording?: boolean;
+  /** Milliseconds, when the answer is worth nothing for as long as others. */
+  limit?: number;
 }
 
 async function request<T>(method: string, path: string, options: Options = {}): Promise<T> {
@@ -271,7 +330,8 @@ async function send<T>(method: string, path: string, options: Options): Promise<
   if (method !== "GET") headers["Content-Type"] = "application/json";
   if (options.background) headers["X-Rusterisk-Background"] = "1";
   if (options.key !== undefined) headers.Authorization = `Bearer ${options.key}`;
-  const timeout = AbortSignal.timeout(options.recording ? RECORDING_TIMEOUT : TIMEOUT);
+  const usual = options.recording ? RECORDING_TIMEOUT : TIMEOUT;
+  const timeout = AbortSignal.timeout(options.limit ?? usual);
   const init: RequestInit = {
     method,
     headers,
@@ -369,7 +429,9 @@ export const api = {
     request<RecoveryCodes>("POST", "setup/finish", { body: { enrolment, totp } }),
 
   status: (background: boolean, signal?: AbortSignal) =>
-    request<Status>("GET", "status", { background, signal }),
+    request<Status>("GET", "status", { background, signal, limit: STATUS_TIMEOUT }),
+  /** Gives the engine the change again that it has set aside. */
+  tryAgain: () => request<Applied>("POST", "engine/try-again", { shownBy: "status" }),
 
   extensions: (background: boolean, signal?: AbortSignal) =>
     request<Extension[]>("GET", LIST, { background, signal }),

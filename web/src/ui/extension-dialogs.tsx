@@ -3,13 +3,15 @@
 import { useState } from "react";
 
 import { api, type Extension, type NewPhone } from "../api.ts";
+import { takesPhone } from "../engine.ts";
 import { ifUnanswered } from "../errors.ts";
 import { apart, suggestNumber } from "../extensions.ts";
-import { useSite } from "../site.ts";
+import { useSite, WHILE_UNUSED } from "../site.ts";
+import { useStatusNow } from "../status.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { Button, errorFor, Field, FormError, NAME_ERRORS, Submit } from "./form.tsx";
 import { useAction, useWarnBeforeLeaving } from "./hooks.ts";
-import { WarningIcon } from "./icons.tsx";
+import { DoneIcon, WarningIcon } from "./icons.tsx";
 import { closeAndFocusTitle } from "./navigation.tsx";
 import { useShowOnce } from "./once.tsx";
 import { SecretLine, ShownOnce } from "./secret.tsx";
@@ -19,7 +21,7 @@ interface Props {
   onClose: () => void;
 }
 
-const NUMBER_ERRORS = ["invalid_number", "emergency_number", "extension_exists"];
+const NUMBER_ERRORS = ["invalid_number", "emergency_number", "outside_number", "extension_exists"];
 
 export function AddExtension({ all, onChanged, onClose }: Props & { all: Extension[] }) {
   const site = useSite();
@@ -32,6 +34,7 @@ export function AddExtension({ all, onChanged, onClose }: Props & { all: Extensi
     showOnce((close) => (
       <NewPhoneDialog
         title={`Set up the phone for ${phone.number}`}
+        number={phone.number}
         phone={phone}
         onClose={() => {
           close();
@@ -83,25 +86,21 @@ export function AddExtension({ all, onChanged, onClose }: Props & { all: Extensi
 
 interface NewPhoneProps {
   title: string;
+  number: string;
   phone: NewPhone;
   onClose: () => void;
 }
 
 /** The only time that anyone sees this password. The server keeps nothing it could show again. */
-export function NewPhoneDialog({ title, phone, onClose }: NewPhoneProps) {
-  const { device: login, applied } = phone;
+export function NewPhoneDialog({ title, number, phone, onClose }: NewPhoneProps) {
+  const { device: login } = phone;
+  const status = useStatusNow();
   useWarnBeforeLeaving(true);
   return (
     <Dialog title={title}>
-      {!applied && (
-        <p className="error">
-          <WarningIcon />
-          <span>
-            This phone cannot sign in for now, because Asterisk could not be told about it yet. It
-            will work when the notice about waiting changes has gone.
-          </span>
-        </p>
-      )}
+      <div role="status">
+        <WhetherTaken isTaken={status && takesPhone(status, number, login.username)} />
+      </div>
       <p>Enter these in the settings of the desk phone.</p>
       <ShownOnce>
         The password is shown once. If you lose it, remove this phone and add another.
@@ -123,6 +122,33 @@ export function NewPhoneDialog({ title, phone, onClose }: NewPhoneProps) {
   );
 }
 
+/**
+ * What the server said when the phone was added is not enough. The change can be in use without
+ * this phone, and it can come into use a moment later. Null while nobody knows.
+ */
+function WhetherTaken({ isTaken }: { isTaken: boolean | null }) {
+  if (isTaken === null) {
+    return <p className="hint">This page does not know yet whether the phone can sign in.</p>;
+  }
+  if (isTaken) {
+    return (
+      <p className="done">
+        <DoneIcon />
+        <span>The call engine is ready for this phone.</span>
+      </p>
+    );
+  }
+  return (
+    <p className="error">
+      <WarningIcon />
+      <span>
+        This phone cannot sign in yet, because the call engine does not use it. The notices at the
+        top of the page say why.
+      </span>
+    </p>
+  );
+}
+
 export function RenameExtension({
   extension,
   onChanged,
@@ -131,9 +157,10 @@ export function RenameExtension({
   const site = useSite();
   const [name, setName] = useState(extension.name);
   const action = useAction(async () => {
-    await api.renameExtension(extension.number, name.trim());
+    const { applied } = await api.renameExtension(extension.number, name.trim());
     site.refreshStatus();
-    site.say(`Extension ${extension.number} is now called ${apart(name.trim())}.`);
+    const done = `Extension ${extension.number} is now called ${apart(name.trim())}.`;
+    site.say(applied ? done : `${done} ${WHILE_UNUSED}`);
     onChanged();
     onClose();
   });
@@ -167,6 +194,10 @@ export function RenameExtension({
   );
 }
 
+/** Said wherever a phone is removed. */
+export const CALLS_END =
+  "Calls that are going on there end within a few seconds, except to emergency services.";
+
 export function DeleteExtension({
   extension,
   onChanged,
@@ -190,13 +221,13 @@ export function DeleteExtension({
           {devices.length === 0
             ? "."
             : devices.length === 1
-              ? ", and its phone stops working. A call it is in now goes on until someone hangs up."
-              : `, and its ${devices.length} phones stop working. Calls they are in now go on until someone hangs up.`}{" "}
-          This cannot be undone.
+              ? ", and its phone stops working."
+              : `, and its ${devices.length} phones stop working.`}{" "}
+          {devices.length > 0 && CALLS_END} This cannot be undone.
         </p>
         <p>
-          Its voicemail messages are gone for good as well. Recordings that were sent by mail stay
-          in the mail account.
+          Its voicemail messages are gone for good as well. Recordings that were sent by email stay
+          in the email account.
         </p>
         <FormError
           error={action.error}

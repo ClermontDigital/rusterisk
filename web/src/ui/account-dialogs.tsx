@@ -72,6 +72,10 @@ export function ChangePassword({ onClose }: Props) {
           onChange={setState}
           passwordLabel="Password you have now"
         />
+        <p>
+          Your recovery codes go on working after this. If you think that somebody has seen them,
+          replace your authenticator, which gives you new ones.
+        </p>
         <FormError error={isAboutPassword ? null : action.error} />
         <div className="buttons">
           <Submit action={action} busy="Changing">

@@ -19,7 +19,7 @@ const ENTRY: AuditEntry = {
 };
 const text = (entry: Partial<AuditEntry>) => describe({ ...ENTRY, ...entry }).text;
 
-test("every action that the server records has a sentence", () => {
+test("every action that the server records has a sentence, and no other", () => {
   const source = readFileSync(new URL("../../server/src/db/audit.rs", import.meta.url), "utf8");
   const names = (type: string) => {
     const start = source.indexOf(`impl ${type} {`);
@@ -28,11 +28,22 @@ test("every action that the server records has a sentence", () => {
   };
   const changes = names("Action");
   const refusals = names("Refusal");
-  assert.ok(changes.length >= 15 && refusals.length >= 6);
+  const calls = names("Outcome");
+  assert.ok(changes.length >= 15 && refusals.length >= 6 && calls.length >= 4);
   for (const action of changes) assert.doesNotMatch(text({ action }), /something else/, action);
   for (const action of refusals) {
     assert.doesNotMatch(text({ action, refused: true }), /^Something was refused/, action);
   }
+  for (const action of calls) assert.equal(describe({ ...ENTRY, action }).kind, "emergency");
+
+  const here = readFileSync(new URL("audit.ts", import.meta.url), "utf8");
+  const sentences = [...here.matchAll(/case "([a-z]+(?:_[a-z]+)+)":/g)].map(([, name]) => name);
+  const recorded = [...changes, ...refusals, ...calls];
+  assert.ok(sentences.length >= 25);
+  assert.deepEqual(
+    sentences.filter((name) => name === undefined || !recorded.includes(name)),
+    [],
+  );
 });
 
 test("a change says who did what", () => {
@@ -77,17 +88,35 @@ test("an emergency call says whether it connected", () => {
   const call = { who: { kind: "device", name: "d1" }, number: "000", address: null };
   assert.equal(
     text({ ...call, action: "emergency_call_failed" }),
-    "Extension 101 called 000, and the call did not connect",
+    "Extension 101 called 000. There was no phone line to try, so the call did not connect",
   );
   assert.equal(
     text({ ...call, action: "emergency_call", extension: null, device: "d1" }),
-    "The phone d1 called 000",
+    "The phone d1 called 000, and the call connected",
   );
   assert.equal(
-    text({ ...call, action: "emergency_call_failed", extension: null }),
-    "An unknown phone called 000, and the call did not connect",
+    text({ ...call, action: "emergency_call_tried" }),
+    "Extension 101 called 000. A phone line was tried. If it answered, another entry says so. " +
+      "Without one, the call did not connect",
   );
-  assert.equal(describe({ ...ENTRY, ...call, action: "emergency_call" }).kind, "emergency");
+  assert.equal(
+    text({
+      ...call,
+      who: { kind: "unknown", name: null },
+      action: "emergency_call_failed",
+      extension: null,
+    }),
+    "An unknown phone called 000. There was no phone line to try, so the call did not connect",
+  );
+  // The server could not read it, or is newer than this page. It is still one.
+  for (const action of ["emergency_call_unread", "emergency_call_new"]) {
+    const line = describe({ ...ENTRY, action, extension: null });
+    assert.equal(line.kind, "emergency");
+    assert.equal(
+      line.text,
+      "An unknown phone called an emergency number. It is not known here if the call connected",
+    );
+  }
 });
 
 test("the record says what was done with voicemail, and by whom", () => {
@@ -97,24 +126,14 @@ test("the record says what was done with voicemail, and by whom", () => {
   );
   assert.equal(
     text({ action: "mark_voicemail", who: { kind: "mail-link", name: null } }),
-    "Someone with a link from a mail marked a voicemail message of extension 101 as heard",
-  );
-  assert.equal(
-    text({ action: "listen_voicemail", who: { kind: "device", name: "d1" } }),
-    "The phone d1 opened the voicemail of extension 101",
+    "Someone with a link from an email marked a voicemail message of extension 101 as heard",
   );
   const unknown = { who: { kind: "unknown", name: null }, extension: null };
   assert.match(
     text({ ...unknown, action: "voicemail_link", refused: true }),
     /^Someone tried a link to voicemail/,
   );
-  for (const action of [
-    "delete_voicemail",
-    "change_voicemail",
-    "confirm_mail",
-    "new_person",
-    "voicemail_changed_by_phone",
-  ]) {
+  for (const action of ["delete_voicemail", "change_voicemail", "confirm_mail", "new_person"]) {
     assert.doesNotMatch(text({ action }), /something else/, action);
   }
 });
