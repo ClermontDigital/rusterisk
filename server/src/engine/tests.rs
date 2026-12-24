@@ -706,7 +706,14 @@ async fn a_site_that_the_engine_never_answers_has_to_wait() {
     until(|| async { (setup.fake.asked().len() > asked + 3).then_some(()) }).await;
     assert!(SystemTime::now() >= aside.again_at.unwrap());
     let much_later = SystemTime::now() + Duration::from_secs(30 * 60);
-    until(|| async { setup.engine.set_aside()?.again_at.filter(|at| *at > much_later) }).await;
+    until(|| async {
+        setup
+            .engine
+            .set_aside()?
+            .again_at
+            .filter(|at| *at > much_later)
+    })
+    .await;
     setup.wait_in_vain().await;
     assert_eq!(setup.fake.asked().len(), asked + 4);
     assert_eq!(setup.fake.site(), Some(before));
