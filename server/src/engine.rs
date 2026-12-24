@@ -54,6 +54,9 @@ const WAITING_WAKES: usize = 1024;
 /// catch up after the server was away.
 const READ_AT_ONCE: usize = 128 * 1024;
 
+/// When the engine has not read yet what it was told before.
+const ASK_AGAIN: Duration = Duration::from_millis(50);
+
 #[derive(Debug, Clone)]
 pub struct EngineTiming {
     /// How long a request waits for its change before it is told `applied: false`.
@@ -566,7 +569,9 @@ impl Worker {
                     continue;
                 }
                 _ = ask.tick() => {
-                    if !wire.is_writing() {
+                    if wire.is_writing() {
+                        ask.reset_after(ASK_AGAIN);
+                    } else {
                         wire.send(&Order::Status)?;
                     }
                     continue;
