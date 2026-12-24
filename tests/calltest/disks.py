@@ -165,10 +165,6 @@ def full_disk(office, ledger):
     with Callers(office, CALLERS) as callers, office.sip("103") as help_needed:
         before = helps()
 
-        def calls_for_help():
-            got = help_needed.invite("000")  # there is no line, and nobody outside
-            check(got.status == 503, f"a call for help without a line gets {got}")
-
         def all_is_there(number_of_helps, killed=()):
             start("server")
             took = office.agree(AGAIN)
@@ -181,12 +177,12 @@ def full_disk(office, ledger):
         host("disk", "full")
         try:
             callers.call(150)
-            calls_for_help()
+            calls_for_help(help_needed)
             first = all_is_there(1)
             stop("server")
             began = time.monotonic()
             callers.call(20)
-            calls_for_help()
+            calls_for_help(help_needed)
             kill("engine")
             start("engine")
             answers_again()
@@ -199,8 +195,19 @@ def full_disk(office, ledger):
     return f"{first}\nafter the engine was killed, {second}"
 
 
+def calls_for_help(phone):
+    got = phone.invite("000")  # there is no line, and nobody outside
+    check(got.status == 503, f"a call for help without a line gets {got}")
+
+
 def helps():
+    """How many calls for help the server knows of."""
     return sum(store == "emergency" for store, _, _ in entries())
+
+
+def helps_on_the_disk():
+    """The same for the disk of the engine, where they stay for a day."""
+    return int(host("disk", "helps"))
 
 
 def older_disk(office, ledger):
@@ -394,10 +401,13 @@ def damaged_files(office, ledger):
         ledger.add(callers)
         ledger.balance(missing=1)
 
-        # Nobody knows any more which of these the server has. So they stay where they are.
+        # Nobody knows any more which of these the server has. So they stay where they are, and so
+        # does a call for help.
+        known, there = helps(), helps_on_the_disk()
         stop("server")
         began = time.monotonic()
         callers.call(20)
+        calls_for_help(anna)
         lost = [(began, time.monotonic())]
         begins_with("damage", "journal-id")
         callers.call(20)
@@ -406,11 +416,15 @@ def damaged_files(office, ledger):
         office.until_warned("entries of the journal that the server does not have")
         ledger.add(callers, lost)
         ledger.balance()
+        check(helps() == known, "the server has a call for help from before")
+        check((got := helps_on_the_disk()) == there + 1,
+              f"{got} calls for help are on the disk, and not {there + 1}")
 
-        # With nothing at all, it waits for the server.
+        # With nothing at all, it waits for the server. What only the disk had is lost.
         stop("server")
         began = time.monotonic()
         callers.call(20)
+        calls_for_help(anna)
         lost.append((began, time.monotonic()))
         begins_with("empty")
         refuses(ben, "102")
@@ -419,4 +433,6 @@ def damaged_files(office, ledger):
         hears("137", 480)
         callers.call(20)
         ledger.add(callers, lost)
-    return ledger.balance()
+        detail = ledger.balance()
+        check(helps() == known and helps_on_the_disk() == 0, "a call for help was not lost")
+    return detail

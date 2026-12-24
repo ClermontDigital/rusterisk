@@ -218,6 +218,8 @@ change_disk() {
     keep) how='rm -rf /kept/* && cp -a /disk/. /kept/' ;;
     back) how='find /disk -mindepth 1 -delete && cp -a /kept/. /disk/' ;;
     empty) how='find /disk -mindepth 1 -delete' ;;
+    # Only looks, at how many calls for help are there.
+    helps) how='cat /disk/emergency/* 2>/dev/null | wc -l' ;;
     # One byte of each of these files.
     damage)
       how="cd /disk; for f in ${*:2}; do printf '\\1' | dd of=\$f bs=1 seek=40 conv=notrunc; done"
