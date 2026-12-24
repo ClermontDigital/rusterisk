@@ -19,8 +19,9 @@ use tokio::{
     net::{TcpListener, TcpStream, UnixListener, UnixStream},
 };
 
-/// What the kernel keeps for a client that reads slowly. The front has as much on its side.
-const SEND_BUFFER: usize = 64 * 1024;
+/// What the kernel is asked to keep for a client that reads slowly. Linux keeps twice as much. The
+/// front asks for the same on its side.
+const SEND_BUFFER: usize = 32 * 1024;
 
 pub trait Stream: AsyncRead + AsyncWrite + AsFd + Unpin + Send + 'static {}
 

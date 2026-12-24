@@ -9,6 +9,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::{
+    calls::{self, LastEmergency},
     db::{Caller, DueNotice, NewDevice, NewMobile, Patience},
     fake_engine::{FakeEngine, Fault, phone},
     test_log::capture,
@@ -1269,6 +1270,99 @@ async fn the_engine_says_how_it_is() {
     setup.fake.stop();
     setup.until_connected(false).await;
     assert_eq!(setup.engine.status(), None);
+}
+
+/// Otherwise it is asked, and looked for, only now and then.
+#[tokio::test]
+async fn whoever_looks_knows_more_a_moment_later() {
+    let hour = Duration::from_secs(60 * 60);
+    let rarely = EngineTiming {
+        ask_every: hour,
+        retry_first: hour,
+        retry_longest: hour,
+        ..QUICK
+    };
+    let setup = Setup::with(rarely, false).await;
+    until(|| async { setup.engine.link_trouble() }).await;
+    setup.fake.start_again();
+    sleep(Duration::from_millis(50)).await;
+    assert!(!setup.engine.is_connected());
+    let gone = setup.engine.look();
+    assert!(gone.away.is_some() && !gone.has_site && gone.legs.is_none());
+    until(|| async { (setup.engine.pending().is_none()).then_some(()) }).await;
+
+    until(|| async { setup.engine.status() }).await;
+    setup.fake.has_legs(3);
+    setup.fake.has_emergency_legs(1);
+    setup.wait_in_vain().await;
+    assert_eq!(setup.engine.status().unwrap().legs, 0);
+    let now = Instant::now();
+    let old = setup.engine.look();
+    assert!(old.away.is_none() && old.has_site);
+    assert!(old.legs.is_some_and(|legs| legs.asked < now));
+    let with_calls = || async { setup.engine.status().filter(|status| status.legs == 3) };
+    until(with_calls).await;
+    let new = setup.engine.look().legs.unwrap();
+    assert!(new.asked > now && new.asked < Instant::now());
+    assert_eq!((new.ordinary, new.emergency), (3, 1));
+
+    setup.fake.goes_wrong(Fault::IsSlow);
+    setup.store("101").await;
+    setup.engine.update();
+    assert!(!setup.engine.look().has_site);
+}
+
+/// Another try does not begin the time anew.
+#[tokio::test]
+async fn it_counts_for_how_long_the_engine_has_been_gone() {
+    let setup = Setup::with(QUICK, false).await;
+    let away = || setup.engine.look().away;
+    let first = away().unwrap();
+    let a_while = Duration::from_millis(300);
+    sleep(a_while).await;
+    assert!(away().unwrap() >= first + a_while);
+    setup.fake.start_again();
+    setup.until_connected(true).await;
+    assert_eq!(away(), None);
+    let stopped = Instant::now();
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    assert!(away().unwrap() <= stopped.elapsed());
+}
+
+/// Nobody knows how long it was on its way.
+#[tokio::test]
+async fn a_status_that_nobody_asked_for_is_old() {
+    let timing = EngineTiming {
+        ask_every: Duration::from_secs(60 * 60),
+        ..QUICK
+    };
+    let setup = Setup::with(timing, false).await;
+    setup.fake.start_again();
+    let mut status = until(|| async { setup.engine.status() }).await;
+    setup.until_nothing_waits().await;
+    let now = Instant::now();
+    status.legs = 5;
+    setup.fake.says(&Event::Status(status));
+    let with_calls = || async { setup.engine.status().filter(|status| status.legs == 5) };
+    until(with_calls).await;
+    let legs = setup.engine.look().legs.unwrap();
+    assert!(legs.ordinary == 5 && legs.asked < now);
+}
+
+/// `rusterisk-server calls` has 3 seconds, and what the engine says matters more than the record.
+#[tokio::test]
+async fn whoever_holds_the_database_does_not_hide_calls() {
+    let setup = Setup::new().await;
+    setup.fake.has_emergency_legs(2);
+    let in_calls = || async { (setup.engine.status()).filter(|status| status.emergency_legs == 2) };
+    until(in_calls).await;
+    let _other = setup.hold_database().await;
+    let start = Instant::now();
+    let answer = calls::look(&setup.engine, &setup.db).await;
+    assert!(start.elapsed() < Duration::from_millis(2500));
+    assert_eq!(answer.last_emergency, LastEmergency::Unknown);
+    assert_eq!(answer.code(), 9);
 }
 
 /// It reads what strangers send, so one day somebody else may speak for it.
