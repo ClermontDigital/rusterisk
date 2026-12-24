@@ -150,22 +150,28 @@ fn a_clip_waits_until_both_have_agreed() {
 
 #[test]
 fn a_clip_waits_again_if_what_was_agreed_is_taken_back() {
-    let mut bench = Bench::new([10000, 10002]);
-    bench.call("8", "8");
-    assert_eq!(bench.order(play(&[Clip::Ringing], false)), [READY]);
-    assert_eq!(bench.listen(SECOND).len(), 50);
-    let (leg, id) = (A, THEIRS);
-    assert_eq!(bench.order(SoundOrder::Withdraw { leg, id }), []);
-    assert_eq!(bench.order(play(&[Clip::NoEmergency], false)), []);
-    assert_eq!(bench.listen(SECOND * 20), []);
-    assert_eq!(bench.out.events, []);
+    let withdraw = SoundOrder::Withdraw { leg: A, id: THEIRS };
+    let clip = play(&[Clip::NoEmergency], false);
+    // It is new, or the phone has heard a second of it.
+    for (first, second, over) in [(&withdraw, &clip, 0), (&clip, &withdraw, 8000)] {
+        let mut bench = Bench::new([10000, 10002]);
+        bench.call("8", "8");
+        assert_eq!(bench.order(play(&[Clip::Ringing], false)), [READY]);
+        assert_eq!(bench.listen(SECOND).len(), 50);
+        let mut told = bench.order(first.clone());
+        assert_eq!(bench.listen(SECOND).len() * 160, over);
+        told.extend(bench.order(second.clone()));
+        assert_eq!(told, vec![READY; over / 8000]);
+        assert_eq!(bench.listen(SECOND * 20), []);
+        assert_eq!(bench.out.events, []);
 
-    let offer = take_offer(A, their(1), &sdp(A_IP, 5004, "8"));
-    assert_eq!(bench.order(offer), []);
-    let events = bench.order(make(A, their(1), Some(B)));
-    assert!(matches!(&events[..], [SoundEvent::Ours { .. }, it] if *it == READY));
-    let sound = in_a_row(&bench.listen(SECOND));
-    assert_eq!(sound, whole(Clip::NoEmergency)[..8000]);
+        let offer = take_offer(A, their(1), &sdp(A_IP, 5004, "8"));
+        assert_eq!(bench.order(offer), []);
+        let events = bench.order(make(A, their(1), Some(B)));
+        assert!(matches!(&events[..], [SoundEvent::Ours { .. }, it] if *it == READY));
+        let sound = in_a_row(&bench.listen(SECOND));
+        assert_eq!(sound, whole(Clip::NoEmergency)[over..][..8000]);
+    }
 }
 
 #[test]
