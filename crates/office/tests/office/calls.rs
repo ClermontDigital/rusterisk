@@ -463,11 +463,14 @@ fn a2k_a_call_that_nobody_takes_goes_on() {
         office.wait("the last one to ring, or the call to fail", limit, |o| {
             is(o, 3, State::Ringing) || has_ended(o, 0)
         });
-        assert!(!is(&office, 2, State::Ringing) || office.is_storm());
         if !is(&office, 3, State::Ringing) {
             close(office);
             return false;
         }
+        // The word to stop may be lost on its way, and is sent again.
+        office.wait("the one before it to stop", patience, |o| {
+            !is(o, 2, State::Ringing)
+        });
         office.answer(3);
         office.wait("both to talk, or the call to fail", patience, |o| {
             both_talk(o, 0, 3) || has_ended(o, 0) || has_ended(o, 3)

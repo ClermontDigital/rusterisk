@@ -564,11 +564,15 @@ impl Exchange {
             // Of the call, only its record is still good: a step hardly touches it.
             return self.broken(now, call.record, was_joined, out);
         };
+        #[cfg(test)]
+        let left = office.room;
         self.legs.retain(|_, known| known.call != n);
         out.append(&mut done);
         match outcome {
             Ok(()) => {
                 self.know(&call);
+                #[cfg(test)]
+                assert_eq!(left, self.room(call.lane()), "a leg was not counted");
                 self.timers.insert((call.until(), n));
                 self.calls.insert(n, call);
             }
