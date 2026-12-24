@@ -33,6 +33,7 @@ jobs:
         target: [messages, whole]
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-12-20
+      SYSTEM: x86_64-unknown-linux-gnu
       VERSION: 0.13.2
       SHA256: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
       FOLDER: crates/${{ matrix.part }}/fuzz
@@ -58,8 +59,9 @@ jobs:
           path: ${{ env.FOLDER }}/corpus
           key: corpus-${{ matrix.part }}-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: corpus-${{ matrix.part }}-${{ matrix.target }}-
-      # The code has no unsafe parts, so the sanitizers would only make it slower.
-      - run: cargo fuzz build --fuzz-dir "$FOLDER" --sanitizer none "$TARGET"
+      # The code has no unsafe parts, so the sanitizers would only make it slower. Without --target,
+      # cargo-fuzz builds for the system that it was built for itself.
+      - run: cargo fuzz build --fuzz-dir "$FOLDER" --target "$SYSTEM" --sanitizer none "$TARGET"
       # Everyone can read this log, so it does not say what was found.
       - name: Try it
         run: |
@@ -67,9 +69,9 @@ jobs:
           mkdir "$RUNNER_TEMP/found"
           # Without -len_control=0, most inputs are so short that nothing happens after the first
           # call. No input may take 5 seconds, or one packet could hold up all calls.
-          cargo fuzz run --fuzz-dir "$FOLDER" --sanitizer none "$TARGET" -- -max_total_time="$TIME" \
-            -len_control=0 -max_len=9000 -timeout=5 -rss_limit_mb=1024 -print_final_stats=1 \
-            -jobs="$(nproc)" -workers="$(nproc)" > "$RUNNER_TEMP/found/run.log" 2>&1 || code=$?
+          cargo fuzz run --fuzz-dir "$FOLDER" --target "$SYSTEM" --sanitizer none "$TARGET" -- \
+            -max_total_time="$TIME" -len_control=0 -max_len=9000 -timeout=5 -rss_limit_mb=1024 \
+            -print_final_stats=1 -jobs="$(nproc)" -workers="$(nproc)" > "$RUNNER_TEMP/found/run.log" 2>&1 || code=$?
           grep -ahE '^stat::(number_of_executed_units|new_units_added|peak_rss_mb)' fuzz-*.log || true
           find "$FOLDER/corpus/$TARGET" -type f | wc -l | sed 's/$/ inputs are kept for the next run/'
           mv fuzz-*.log "$RUNNER_TEMP/found/"

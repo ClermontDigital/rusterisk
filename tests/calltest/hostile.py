@@ -150,9 +150,9 @@ def works_as_before(site, server):
         check(got.answered, f"103 could not call 104: {got}")
 
 
-def flood(phone, server, next_packet, is_over):
-    """As fast as it goes, from 20 sockets. Returns how many packets, how many replies, and how much
-    the memory has grown."""
+def flood(phone, server, next_packet, is_over, rest=0):
+    """Send from 20 sockets, with this rest after every 100 packets. Returns how many packets, how
+    many replies, and how much the memory has grown."""
     before = server.status()["memory_mb"]
     senders = [Sender(phone, n) for n in range(20)]
     for sender in senders:
@@ -167,6 +167,8 @@ def flood(phone, server, next_packet, is_over):
         except OSError as e:  # larger than any packet can be
             check(e.errno == 90, str(e))
         sent += 1
+        if rest and sent % 100 == 0:
+            time.sleep(rest)
         try:
             heard += bool(sender.sock.recv(65536))
         except BlockingIOError:
@@ -211,7 +213,8 @@ def without_signature(site, server, talkers):
             sender.n = n
             return sender.write(message)
 
-        sent, heard, grown = flood(phone, server, next_packet, lambda sent: sent == REQUESTS)
+        # Without a rest, most of them are lost before the engine can read them.
+        sent, heard, grown = flood(phone, server, next_packet, lambda sent: sent == REQUESTS, 0.01)
         check(heard > REQUESTS / 2, f"only {heard} replies, so it has not seen many of them")
         check(server.status()["legs"] == 2, f"{server.status()['legs']} legs, although one calls")
         works_as_before(site, server)

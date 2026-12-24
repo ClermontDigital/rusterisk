@@ -33,9 +33,11 @@ jobs:
       - run: cargo fmt --all --check
       # The fuzz targets are not in the workspace.
       - run: |
+          bad=0
           for part in sip sound; do
-            cargo fmt --manifest-path "crates/$part/fuzz/Cargo.toml" --check
+            cargo fmt --manifest-path "crates/$part/fuzz/Cargo.toml" --check || bad=1
           done
+          exit $bad
       # These three have no sockets, no clock, no threads and no async, so that a whole office can
       # be tested in fake time. Whoever adds a name here has to know that it keeps to that.
       - name: What calls, sip and sound may use
@@ -69,9 +71,11 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - if: ${{ !cancelled() }}
         run: |
+          bad=0
           for part in sip sound; do
-            cargo clippy --locked --manifest-path "crates/$part/fuzz/Cargo.toml" -- -D warnings
+            cargo clippy --locked --manifest-path "crates/$part/fuzz/Cargo.toml" -- -D warnings || bad=1
           done
+          exit $bad
 
   engine:
     name: Engine tests
