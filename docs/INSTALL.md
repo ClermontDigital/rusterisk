@@ -4,7 +4,7 @@
 
 The guide, the proxy and the command that stood here were written for an earlier design and could not work with the engine. They have been removed. In their place come:
 
-- Containers for the engine and the server, and one small program of our own in Rust that encrypts the web pages and the connections of phones
+- Containers for the engine and the server, and one small program of our own in Rust that encrypts the web pages and the connections of phones outside the office
 - A guide for a machine in an office, and for one in a data centre
 - Backups that have been proven by restoring one
 
