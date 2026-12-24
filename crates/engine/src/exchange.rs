@@ -157,8 +157,8 @@ impl<R: Rules> ExchangeThread<R> {
         } else {
             (&self.from_network, &self.from_sound)
         };
-        let mut lanes = [Lane::Emergency, Lane::Ordinary].into_iter();
-        lanes.find_map(|lane| first.take(lane).or_else(|| second.take(lane)))
+        let urgent = first.next_urgent().or_else(|| second.next_urgent());
+        urgent.or_else(|| first.next()).or_else(|| second.next())
     }
 
     fn work_on(&mut self, task: Task, out: &mut Vec<Output>) {

@@ -105,7 +105,7 @@ One thread owns all calls, because a transfer, a group, a limit and "an emergenc
 
 **A leg** is one phone in one call. A call between two people has two, and a phone that rings has one. Each has an ID that is never used twice. After a leg has ended, whatever still arrives for it is ignored.
 
-**Queues.** Between two threads there are two queues, one for emergency calls and one for all others, and a leg stays in the one it began in. Each keeps its own order and has a fixed size. The emergency queue overtakes the ordinary one, and there is no fixed order between the events of `sip` and those of `sound`. The last places of each queue are only for endings, so an ending always fits. When a queue is three quarters full, new ordinary calls get 503.
+**Queues.** Between two threads there are two queues, one for emergency calls and one for all others, and a leg stays in the one it began in. Each keeps its own order and has a fixed size. The emergency queue overtakes the ordinary one, never the other way round, and there is no fixed order between the events of `sip` and those of `sound`. The last places of each queue are only for endings, so an ending always fits. When a queue is three quarters full, new ordinary calls get 503.
 
 **A panic ends one call.** The calls that a step concerns are taken out of the table before it runs and put back when it is done. If it fails, what it wanted to do is thrown away, and its legs are ended. The phones hear of that at once: one that is calling gets 500, one that rings stops, and one in a call is hung up. A connected emergency call is the exception: it goes on as two legs with sound between them until one side hangs up. Numbers of calls are counted from the legs that exist, so they are right again at once.
 
