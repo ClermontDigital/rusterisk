@@ -335,7 +335,12 @@ show() { # what a script has said, once, for the reader of the log
   cut -c1-200 "$W/out" | sed 's/^/   | /'
 }
 restart_docker() {
-  systemctl restart docker
+  # systemd starts a unit only a few times in a minute, and this run asks for more than that.
+  systemctl reset-failed docker.service 2> /dev/null
+  systemctl restart docker || {
+    echo 'Docker does not start again.'
+    exit 1
+  }
   for _ in $(seq 150); do
     if docker info > /dev/null 2>&1; then break; fi
     sleep 0.2
