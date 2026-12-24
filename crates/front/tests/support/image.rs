@@ -4,6 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{Mutex, PoisonError},
+    time::Duration,
 };
 
 /// The root of the repository, which is what a build is given.
@@ -30,7 +31,12 @@ pub fn image(role: &str) -> String {
     let name = format!("rusterisk-front-test-{role}");
     let _one = BUILD.lock().unwrap_or_else(PoisonError::into_inner);
     let how = ["--quiet", "--file", FILE, "--target", role, "--tag", &name];
-    well(&[&["build"][..], &how, &[ROOT]].concat());
+    let build = [&["build"][..], &how, &[ROOT]].concat();
+    // Docker Hub sometimes refuses one of GitHub's machines for a moment.
+    if !docker(&build).0 {
+        std::thread::sleep(Duration::from_secs(60));
+        well(&build);
+    }
     name
 }
 
