@@ -180,7 +180,8 @@
         "dropped": [],
         "emergency_legs": 0,
         "legs": 2,
-        "memory_mb": 300,
+        "memory_kb": 300000,
+        "processor_ms": 5000,
         "version": "0.1.0",
         "warnings": [
           "The engine is short of memory. It refuses new calls, but not those for help, and starts again as soon as it can."
@@ -223,10 +224,11 @@
         ],
         "emergency_legs": 0,
         "legs": 0,
-        "memory_mb": 40,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
         "version": "0.1.0",
         "warnings": [
-          "Nothing is kept on the disk yet."
+          "The engine has failed with a site of the server, and goes on without it. Its revision: 1800000000"
         ]
       },
       "engine_trouble": null,
@@ -274,11 +276,10 @@
         ],
         "emergency_legs": 0,
         "legs": 0,
-        "memory_mb": 40,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
         "version": "0.1.0",
-        "warnings": [
-          "Nothing is kept on the disk yet."
-        ]
+        "warnings": []
       },
       "engine_trouble": null,
       "ignored_settings": [
@@ -319,11 +320,10 @@
         ],
         "emergency_legs": 0,
         "legs": 0,
-        "memory_mb": 40,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
         "version": "0.1.0",
-        "warnings": [
-          "Nothing is kept on the disk yet."
-        ]
+        "warnings": []
       },
       "engine_trouble": null,
       "ignored_settings": [],
@@ -362,11 +362,10 @@
         ],
         "emergency_legs": 0,
         "legs": 0,
-        "memory_mb": 40,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
         "version": "0.1.0",
-        "warnings": [
-          "Nothing is kept on the disk yet."
-        ]
+        "warnings": []
       },
       "engine_trouble": null,
       "ignored_settings": [],
@@ -396,6 +395,52 @@
         "state": "ready"
       }
     },
+    "held": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
+        "version": "0.1.0",
+        "warnings": []
+      },
+      "engine_trouble": null,
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "older_copy": null,
+      "pending": {
+        "reason": "Another program holds the server's database, for example to copy it. The server goes on by itself when that has ended.",
+        "since": "2026-01-31T09:30:00Z",
+        "state": "not_applied"
+      },
+      "pending_changes": true,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
     "left_out": {
       "emergency": [
         {
@@ -413,11 +458,10 @@
         ],
         "emergency_legs": 0,
         "legs": 0,
-        "memory_mb": 40,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
         "version": "0.1.0",
-        "warnings": [
-          "Nothing is kept on the disk yet."
-        ]
+        "warnings": []
       },
       "engine_trouble": null,
       "ignored_settings": [],
@@ -461,11 +505,10 @@
         ],
         "emergency_legs": 0,
         "legs": 0,
-        "memory_mb": 40,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
         "version": "0.1.0",
-        "warnings": [
-          "Nothing is kept on the disk yet."
-        ]
+        "warnings": []
       },
       "engine_trouble": null,
       "ignored_settings": [],
@@ -563,11 +606,10 @@
         ],
         "emergency_legs": 0,
         "legs": 0,
-        "memory_mb": 40,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
         "version": "0.1.0",
-        "warnings": [
-          "Nothing is kept on the disk yet."
-        ]
+        "warnings": []
       },
       "engine_trouble": null,
       "ignored_settings": [],
@@ -615,11 +657,10 @@
         ],
         "emergency_legs": 0,
         "legs": 0,
-        "memory_mb": 40,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
         "version": "0.1.0",
-        "warnings": [
-          "Nothing is kept on the disk yet."
-        ]
+        "warnings": []
       },
       "engine_trouble": null,
       "ignored_settings": [],
@@ -660,11 +701,10 @@
         ],
         "emergency_legs": 0,
         "legs": 0,
-        "memory_mb": 40,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
         "version": "0.1.0",
-        "warnings": [
-          "Nothing is kept on the disk yet."
-        ]
+        "warnings": []
       },
       "engine_trouble": {
         "kind": "other_database",
@@ -705,10 +745,11 @@
         ],
         "emergency_legs": 0,
         "legs": 0,
-        "memory_mb": 40,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
         "version": "0.1.0",
         "warnings": [
-          "Nothing is kept on the disk yet."
+          "The engine has no site yet, so there are no phones. It waits for the server."
         ]
       },
       "engine_trouble": {
@@ -755,10 +796,11 @@
         ],
         "emergency_legs": 0,
         "legs": 0,
-        "memory_mb": 40,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
         "version": "0.1.0",
         "warnings": [
-          "Nothing is kept on the disk yet."
+          "The engine has failed with a site of the server, and goes on without it. Its revision: 1800000000"
         ]
       },
       "engine_trouble": null,
@@ -877,11 +919,10 @@
         ],
         "emergency_legs": 0,
         "legs": 0,
-        "memory_mb": 40,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
         "version": "0.1.0",
-        "warnings": [
-          "Nothing is kept on the disk yet."
-        ]
+        "warnings": []
       },
       "engine_trouble": null,
       "ignored_settings": [],
@@ -920,10 +961,11 @@
         ],
         "emergency_legs": 0,
         "legs": 0,
-        "memory_mb": 40,
+        "memory_kb": 40000,
+        "processor_ms": 1500,
         "version": "0.1.0",
         "warnings": [
-          "Nothing is kept on the disk yet."
+          "The engine cannot write to its disk, and tries again every 10 seconds. Until then, a new start would begin with what is older."
         ]
       },
       "engine_trouble": null,
