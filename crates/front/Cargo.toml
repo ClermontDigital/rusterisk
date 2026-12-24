@@ -23,6 +23,8 @@ fuzz = []
 [dependencies]
 preface = { path = "../preface" }
 rustix.workspace = true
+# The queue of the log and the watchdog. It uses nothing but the standard library.
+steady.workspace = true
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio = { version = "1.55", features = ["io-util", "net", "rt", "signal", "time"] }
 tokio-rustls = { version = "0.26", default-features = false }

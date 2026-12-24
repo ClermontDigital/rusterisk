@@ -28,7 +28,7 @@ use rustls::{
 
 use crate::support::{
     Behind, Client, LONG, NAME, PAGES, PHONES_NAME, PROOF, Running, Site, Tried, address,
-    ended_by_itself, is_closed, local, long_hello,
+    all_ended, ended_by_itself, is_closed, left_out, local, long_hello,
     made::{self, Authority},
     many_files, much, now, pour, poured, tcp, until,
 };
@@ -37,9 +37,6 @@ use crate::support::{
 const ASKED: &[u8] = b"ASKED as a client would";
 /// What the engine or the server says to that.
 const ANSWERED: &[u8] = b"ANSWERED as the other side would";
-/// How the line ends that says how many lines were left out.
-const LEFT_OUT: &str = " more connections have ended, and their lines were left out";
-
 /// What a client is told that is refused before it has seen a certificate.
 fn refused() -> rustls::Error {
     rustls::Error::AlertReceived(AlertDescription::AccessDenied)
@@ -875,12 +872,11 @@ fn a_proof_is_shown_to_whoever_asks_for_it_and_for_an_hour() {
 }
 
 #[test]
-fn the_log_has_a_line_for_each_connection_but_only_so_many_a_second() {
+fn the_log_has_only_so_many_lines_about_strangers_and_counts_the_others() {
     many_files();
     let site = Site::new("phones");
     let front = Running::start(&site);
     let all: u16 = 200;
-    let start = Instant::now();
     let crowd: Vec<TcpStream> = (0..all)
         .map(|number| {
             let mut stranger = tcp(address(1 + number / 50), front.at, None);
@@ -891,12 +887,13 @@ fn the_log_has_a_line_for_each_connection_but_only_so_many_a_second() {
     until("the front has closed all of them", || {
         crowd.iter().all(is_closed).then_some(())
     });
-    let seconds = usize::try_from(start.elapsed().as_secs()).unwrap() + 2;
-    // What was left out is said when the second is over.
-    thread::sleep(Duration::from_millis(2100));
+    // A front that has just started is in its first minute. What was left out in a minute is
+    // said when that minute is over, or when the front ends before it.
+    assert!(left_out(&front.said()).is_empty());
+    let (well, said) = front.stop();
+    assert!(well, "{said}");
 
-    let said = front.said();
-    let lines = front.all_ended();
+    let lines = all_ended(&said);
     for ended in &lines {
         // One that came while all places were taken may have pushed another one out.
         assert!(
@@ -905,19 +902,49 @@ fn the_log_has_a_line_for_each_connection_but_only_so_many_a_second() {
         );
         assert_eq!(ended.tls, "-");
     }
-    let counts = said.lines().filter_map(|line| line.strip_suffix(LEFT_OUT));
-    let left_out: usize = counts
-        .map(|line| line.rsplit(' ').next().unwrap().parse::<usize>().unwrap())
-        .sum();
-    assert_eq!(lines.len() + left_out, usize::from(all), "{said}");
-    let most = seconds * usize::try_from(LOG_LINES).unwrap();
-    assert!(
-        lines.len() <= most,
-        "{} lines in {seconds} seconds",
-        lines.len()
-    );
+    let most = usize::try_from(LOG_LINES).unwrap();
+    assert_eq!(lines.len(), most, "{said}");
+    assert_eq!(left_out(&said), [usize::from(all) - most], "{said}");
+    // What the front says about itself is no part of that count.
+    assert!(said.contains(" ready as phones on "), "{said}");
+    assert!(said.contains(" ends, and so do the connections"), "{said}");
     // And never what a client sent.
     assert!(!said.contains("no TLS"), "{said}");
+}
+
+/// The thread that looks at the certificates is made to wait without end: where it writes its
+/// file under another name, there is a pipe that nobody reads.
+#[test]
+fn a_thread_that_does_not_move_on_ends_the_front_and_it_says_so() {
+    let site = Site::new("phones");
+    let behind = Behind::new(&site);
+    let front = Running::start(&site);
+    site.problem_is("the end of the certificate", |problem| {
+        problem.ends.is_some()
+    });
+    let pipe = site.problem_file("problem.new");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    // Something new to write: a certificate that ends at another time.
+    let now = now();
+    let other = site.authority.issue(PHONES_NAME, now - 3600, now + 7200);
+    site.put("current.pem", &other.file());
+    let hangs = Instant::now();
+
+    // Connections do not wait for that thread. One that comes meanwhile is served.
+    thread::sleep(Duration::from_secs(2));
+    let mut phone = Client::of(&site).connect(front.at);
+    phone.send(ASKED);
+    assert_eq!(behind.next().receive(ASKED.len()), ASKED);
+
+    // After five looks at a thread that stands still, the front ends, and not well.
+    let (well, said) = front.end_within(Duration::from_secs(30));
+    let took = hangs.elapsed().as_secs_f64();
+    assert!(!well, "{said}");
+    let last = said.lines().last().unwrap();
+    let words = "rusterisk-front: ends by force, because its certificates thread does not move on";
+    assert!(last.ends_with(words), "{said}");
+    assert!((3.5..12.0).contains(&took), "after {took} seconds\n{said}");
 }
 
 #[test]

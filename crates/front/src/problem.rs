@@ -160,8 +160,8 @@ impl Writer {
             Err(error) => {
                 let first = !self.failed;
                 self.failed = true;
-                let file = self.file.display();
-                first.then(|| format!("{file} cannot be written: {error}"))
+                // Where it lies is a setting, and the log holds no words but ours.
+                first.then(|| format!("the file about the certificate cannot be written: {error}"))
             }
         }
     }
