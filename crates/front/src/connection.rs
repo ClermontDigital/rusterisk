@@ -15,6 +15,7 @@ use rustls::{ProtocolVersion, server::Acceptor};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::{TcpStream, UnixStream},
+    task::yield_now,
     time::{sleep, timeout_at},
 };
 use tokio_rustls::{LazyConfigAcceptor, server::TlsStream};
@@ -23,7 +24,7 @@ use crate::{
     Front, health,
     limits::{self, Numbers},
     passing::pass,
-    places::Mark,
+    places::{Finished, Mark},
     tls::{Answer, End, TooMuch, end_of},
 };
 
@@ -267,6 +268,22 @@ async fn reach(front: &Front) -> Option<UnixStream> {
     }
 }
 
+/// Waits for a place behind the handshake, and says whether there is one. Only then is the
+/// engine or the server reached. Where somebody else gives its place up, that place counts
+/// until its holder has closed what it held behind the front, so there are never more
+/// connections behind the front than it has places.
+async fn place_behind(front: &Front, place: u64) -> bool {
+    let until = tokio::time::Instant::now() + limits::GIVING_WAY;
+    loop {
+        match front.places.finish(place, front.places.since()) {
+            Ok(Finished::Now) => return true,
+            // The one that goes has its turn before this one asks again.
+            Ok(Finished::Soon) if tokio::time::Instant::now() < until => yield_now().await,
+            Ok(Finished::Soon) | Err(_) => return false,
+        }
+    }
+}
+
 /// How much waits in the kernel between the front and the engine or the server. Of a Unix
 /// socket, the size for sending says how much waits for the other side, so the way back is for
 /// the engine and the server to set.
@@ -340,11 +357,7 @@ async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
         return End::Closed;
     }
 
-    if front
-        .places
-        .finish(visit.place, front.places.since())
-        .is_err()
-    {
+    if !place_behind(&front, visit.place).await {
         return End::TooMany;
     }
     let Some(mut backend) = reach(&front).await else {
@@ -370,7 +383,12 @@ mod tests {
     use tokio::runtime;
 
     use super::*;
-    use crate::{certificates::Shown, log::Log, settings::Role, tls::Tls};
+    use crate::{
+        certificates::Shown,
+        log::Log,
+        settings::Role,
+        tls::{Tls, testing},
+    };
 
     fn front() -> Arc<Front> {
         let nothing = Shown {
@@ -450,10 +468,53 @@ mod tests {
 
             // And after its handshake.
             let held = visit(&front, 3);
-            front.places.finish(held.place, 0).unwrap();
+            assert_eq!(front.places.finish(held.place, 0), Ok(Finished::Now));
             assert_eq!(front.places.taken(), (0, 1));
             drop(held);
             assert_eq!(front.places.taken(), (0, 0));
+        });
+    }
+
+    /// Behind pages every place is taken. A new connection has its place only when the one
+    /// that goes for it has ended, and it reaches the server only then.
+    #[test]
+    fn a_new_page_waits_until_the_one_that_goes_for_it_has_ended() {
+        let tls = testing::tls(Role::Web, false, false);
+        let log = Log::new(steady::Log::default());
+        let front = Arc::new(Front::new(Role::Web, PathBuf::from("/nowhere"), tls, log));
+        let places = front.numbers.places;
+        let runtime = runtime::Builder::new_current_thread().enable_all().build();
+        runtime.unwrap().block_on(async {
+            let now = Instant::now();
+            // From several addresses, because each has only so many handshakes in store.
+            let mut held = Vec::new();
+            for number in 0..places {
+                let address = Ipv4Addr::new(192, 0, 2, u8::try_from(number / 50).unwrap());
+                let (place, mark) = front.places.enter(address, now).unwrap();
+                assert!(place_behind(&front, place).await);
+                held.push((place, mark));
+            }
+            let new = Ipv4Addr::new(198, 51, 100, 1);
+            let (place, _mark) = front.places.enter(new, now).unwrap();
+            let waits = tokio::spawn({
+                let front = Arc::clone(&front);
+                async move { place_behind(&front, place).await }
+            });
+            // One of the others was told to go. A test has no connection that could end, so
+            // it stays, and the new one waits.
+            sleep(Duration::from_millis(100)).await;
+            assert!(!waits.is_finished());
+            let goes: Vec<u64> = held
+                .iter()
+                .filter(|(_, mark)| mark.pushed_out())
+                .map(|(place, _)| *place)
+                .collect();
+            assert_eq!(goes.len(), 1);
+            assert_eq!(front.places.taken(), (1, places));
+            // It ends, and gives its place back as every connection does.
+            front.places.leave(goes[0]);
+            assert!(waits.await.unwrap());
+            assert_eq!(front.places.taken(), (0, places));
         });
     }
 }

@@ -8,6 +8,10 @@
 //!
 //! And however much waits for one connection, it passes on only so much at a time, each way.
 //! Then the other connections have their turn, and the thread looks at its clock.
+//!
+//! When one side ends, what waits for the other one is still sent, for a while. But a desk
+//! phone that the engine has closed gives its place back at once, and so does a browser that
+//! has ended: its connection to the server is closed with it, both ways.
 
 use std::{
     future::poll_fn,
@@ -236,6 +240,12 @@ impl Passing<'_> {
                             self.passed();
                         }
                         Came::ClientEnded => {
+                            if self.front.role == Role::Web {
+                                // All that the client has sent has gone on. Behind pages its
+                                // place counts until the server's side is closed too, so that
+                                // side is closed now, both ways, and nothing more is waited for.
+                                return Some(End::Closed);
+                            }
                             self.up = Up::Ending;
                             self.ends();
                         }
