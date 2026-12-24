@@ -8,7 +8,9 @@ use std::{
 };
 
 use preface::{Preface, Tls};
-use rusterisk_server::{config::Config, server::Server, signin::reset};
+use rusterisk_server::{
+    check::check_database, config::Config, server::Server, signin::reset,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
@@ -32,9 +34,13 @@ fn main() -> ExitCode {
     match arguments[..] {
         [] => serve(config),
         ["healthcheck"] => finish(healthcheck(&config)),
+        ["check-database", copy] => finish(check(&config, copy)),
         ["reset-account", name] => finish(reset_account(&config, name)),
         _ => {
-            eprintln!("usage: rusterisk-server [healthcheck | reset-account <name>]");
+            eprintln!(
+                "usage: rusterisk-server [healthcheck | check-database <copy> | \
+                 reset-account <name>]"
+            );
             ExitCode::FAILURE
         }
     }
@@ -48,6 +54,12 @@ fn finish<E: std::fmt::Display>(result: Result<(), E>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn check(config: &Config, copy: &str) -> Result<(), Box<dyn Error>> {
+    let runtime = Runtime::new()?;
+    println!("{}", runtime.block_on(check_database(config, copy))?);
+    Ok(())
 }
 
 fn reset_account(config: &Config, name: &str) -> Result<(), Box<dyn Error>> {

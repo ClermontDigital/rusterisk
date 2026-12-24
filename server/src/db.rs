@@ -13,7 +13,7 @@ use std::{
 use link::Broken;
 use sqlx::{
     ConnectOptions, Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
-    migrate::Migrator,
+    migrate::{MigrateError, Migrator},
     sqlite::{
         SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow, SqliteSynchronous,
     },
@@ -102,7 +102,9 @@ pub enum DbError {
     #[error("cannot create the database file: {0}")]
     Create(#[from] io::Error),
     #[error("cannot prepare the database: {0}")]
-    Migrate(#[from] sqlx::migrate::MigrateError),
+    Migrate(#[from] MigrateError),
+    #[error("a newer release has changed the data, and this one does not know how")]
+    FromNewerRelease,
     #[error("the table {0} refers to rows that do not exist. Restore the database from a backup")]
     BrokenReferences(String),
     /// SQLite has waited for it, for as long as `options` or `BEGIN_BRIEFLY` says.
@@ -294,6 +296,13 @@ impl Db {
 
     pub async fn close(&self) {
         self.pool.close().await;
+    }
+
+    /// Reads all of it, and gives the first thing that is wrong with it.
+    pub async fn damage(&self) -> Result<Option<String>, DbError> {
+        let row = sqlx::query("PRAGMA integrity_check(1)").fetch_one(&self.pool);
+        let found: String = row.await?.try_get(0)?;
+        Ok((found != "ok").then_some(found))
     }
 
     /// Ends when whoever has our only connection has not given it back for a long time, so nobody
@@ -596,7 +605,11 @@ fn options(path: &Path) -> SqliteConnectOptions {
 /// row that refers to it, and they cannot be turned off once a migration has begun.
 async fn migrate(path: &Path, migrations: &Migrator) -> Result<(), DbError> {
     let mut connection = options(path).foreign_keys(false).connect().await?;
-    migrations.run(&mut connection).await?;
+    let up_to_date = migrations.run(&mut connection).await;
+    up_to_date.map_err(|error| match error {
+        MigrateError::VersionMissing(_) => DbError::FromNewerRelease,
+        error => error.into(),
+    })?;
     let broken = sqlx::query("PRAGMA foreign_key_check")
         .fetch_optional(&mut connection)
         .await?;

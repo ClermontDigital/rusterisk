@@ -316,7 +316,7 @@ mod tests {
         let router = router(state, Duration::from_millis(500));
         let ask = async |from: u8, request: Builder, body: Body| {
             let address = Ipv4Addr::new(192, 0, 2, from).into();
-            let is_own = from >= 200;
+            let is_own = from >= 8;
             let request = request.extension(Client { address, is_own });
             let answer = router.clone().oneshot(request.body(body).unwrap());
             answer.await.unwrap().status().as_u16()
@@ -346,8 +346,8 @@ mod tests {
         );
         for (from, path, status) in [
             (7, "/healthz", 200),
-            (200, "/healthz", 200),
-            (201, "/api/v1/session", 403),
+            (8, "/healthz", 200),
+            (9, "/api/v1/session", 403),
         ] {
             let answer = ask(from, request("GET", path), Body::empty()).await;
             assert_eq!(answer, status, "{path}");
@@ -371,13 +371,13 @@ mod tests {
             (5, r#"method=MMMMMMM route="#),
             (6, r#"route="/api/v1/session" status=200 "#),
             (7, r#"route="/healthz" status=200 "#),
-            (201, r#"route="" status=403 "#),
+            (9, r#"route="" status=403 "#),
         ] {
             assert!(line(from).contains(wanted), "{wanted}: {}", line(from));
         }
         assert!(!line(6).contains("code="), "{}", line(6));
         // The health check comes every half minute, for ever.
-        assert!(!logged.text().contains("192.0.2.200"));
+        assert!(!logged.text().contains("192.0.2.8"));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 
 pub mod api;
 mod backoff;
+pub mod check;
 mod complaints;
 pub mod config;
 pub mod db;
