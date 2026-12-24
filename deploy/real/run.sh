@@ -103,7 +103,8 @@ short() { # the name that the test knows an image by
   case $1 in
     "$O") echo o ;; "$N") echo n ;; "$P") echo p ;; "$L") echo l ;; "$B") echo b ;;
     "$E") echo e ;; "$F") echo f ;; "$G") echo g ;; "$H") echo h ;; "$I") echo i ;;
-    "$X") echo x ;; "$Y") echo y ;; '') echo none ;; *) echo another ;;
+    "$X") echo x ;; "$Y") echo y ;; "$J") echo j ;; "$S") echo s ;; '') echo none ;;
+    *) echo another ;;
   esac
 }
 env_file() {
@@ -126,6 +127,8 @@ O=$(image o server 1 0 '') && N=$(image n server 2 0 '') && P=$(image p server 1
   # Engines, which count as healthy once they have run for 3 s: old, new, and one that ends after 2 s.
   E=$(image e engine 1 3 '') && F=$(image f engine 1 3 '') && G=$(image g engine 1 3 2) &&
   H=$(image h phones 1 0 '') && I=$(image i phones 1 0 '') &&
+  # Phones that end after 2 s, and a new server that counts as healthy only after 6 s.
+  J=$(image j phones 1 3 2) && S=$(image s server 2 6 '') &&
   # Without a health check: one that stays, and one that ends after 2 s.
   X=$(image x plain 1 0 '' plain) && Y=$(image y plain 1 0 2 plain) || {
   echo 'The stand-in images cannot be built.'
@@ -234,7 +237,8 @@ fresh() { # an old server that runs, and what an update of last month left behin
     docker compose rm -sf phones > /dev/null 2>&1
     start phones
   fi
-  rm -rf "${c:?}"/* "${t:?}" "${d:?}"/before.new* "${d:?}/rusterisk.db-wal" "${top:?}/engine/asked"
+  rm -rf "${c:?}"/* "${t:?}" "${d:?}"/before.new* "${d:?}/rusterisk.db-wal" "${top:?}/engine/asked" \
+    "${seen:?}/asked"
   : > "$seen/starts"
   printf 'migration 1\nlast-month\n' > "$c/before.db"
   echo older > "$c/after.db"
@@ -297,6 +301,39 @@ during() {
   exec 9>&-
   wait "$pid"
 }
+# SIGNAL WHEN COMMAND...: runs the command in a session of its own, as a terminal gives it, and
+# sends the signal to all of it once WHEN is so, as Ctrl-C and a lost connection do. It leaves
+# behind whether WHEN came, how the command ended, and after how many tenths of a second.
+interrupt() {
+  local signal=$1 when=$2 pid began
+  shift 2
+  setsid env --default-signal=INT "$@" <<< yes > "$W/out" 2>&1 &
+  pid=$!
+  reached=no
+  for _ in $(seq 1200); do
+    if eval "$when"; then
+      reached=yes
+      break
+    fi
+    kill -0 "$pid" 2> /dev/null || break
+    sleep 0.05
+  done
+  began=$(now)
+  kill -s "$signal" -- "-$pid" 2> /dev/null
+  { wait "$pid"; } 2> /dev/null
+  code=$?
+  took=$(($(now) - began))
+}
+ended() { # waits until the container of a service runs no more
+  for _ in $(seq 150); do
+    case $(of "$1") in no*) return ;; esac
+    sleep 0.2
+  done
+}
+show() { # what a script has said, once, for the reader of the log
+  echo "   $1 has said:"
+  cut -c1-200 "$W/out" | sed 's/^/   | /'
+}
 restart_docker() {
   systemctl restart docker
   for _ in $(seq 150); do
@@ -338,8 +375,10 @@ if [ "$part" = update-server ]; then
   want 'the container of the check is gone' \
     "$(docker ps --all --quiet --filter label=com.docker.compose.oneoff=True | wc -l)" 0
   want 'a change is refused meanwhile' "$(change since)" 1
+  show update-server
   back
   want 'back-server' $? 0
+  show back-server
   want 'it leads back' "$(state)" "$OLD"
   want 'the pages are open' "$(pages)" open
   has 'it says so' "$W/out" 'THE OLD SERVER RUNS, with the data from before the update.'
@@ -366,6 +405,7 @@ if [ "$part" = update-server ]; then
   want 'and does not say that the copy has gone' "$(tail -n 1 "$W/out")" 'Nothing was changed.'
   back restore
   want 'restore with yes' $? 0
+  show 'back-server restore'
   want 'the data from before is back, and waits' "$(state) $(pages)" "${OLD}waits waits"
   has 'it says what comes next' "$W/out" 'Type: docker compose exec server rusterisk-server restored ACCOUNT'
   docker compose exec -T server rusterisk-server restored somebody < /dev/null > /dev/null 2>&1
@@ -529,6 +569,32 @@ if [ "$part" = update-server ]; then
     want "update when '$f' fails, then what it says" "$(state)" "$OLD"
   done
 
+  fresh
+  failing 'image inspect' update
+  want 'update when nobody can say whether the image is here: it is fetched' "$? $(state)" "0 ${NEW}trial"
+
+  section 'Ctrl-C while update-server waits for Docker'
+  fresh
+  tell server stop 3
+  before=$(started engine)
+  interrupt INT "test -e $seen/asked" ./update-server "$N"
+  want 'Ctrl-C while the old server is being stopped' "$reached $code" 'yes 1'
+  has 'it says that a person has stopped it' "$W/out" 'STOPPED by hand.'
+  ended server
+  want 'the old server has ended as it was asked to, and nothing else has changed' \
+    "$(look server)$(state)$(names "$c")" 'o:exited:0 no o o [migration 1 old-data ] after.db before.db image trial '
+  forget
+  by_word
+  want 'then what it says' "$(state)" "$OLD"
+  fresh
+  interrupt INT "grep -q '^s ' $seen/starts" ./update-server "$S"
+  want 'Ctrl-C while the new server is not healthy yet' "$reached $code $(in_env SERVER) $(test -e "$t" && echo trial)" \
+    'yes 1 s trial'
+  has 'it names the way' "$W/out" 'Type: ./back-server'
+  by_word
+  want 'then what it says' "$(state)" "$OLD"
+  want 'no server has started with open pages' "$(grep -c open "$seen/starts")" 0
+
   section 'A new server that ends after 2 s'
   fresh
   began=$SECONDS
@@ -614,6 +680,29 @@ if [ "$part" = back-server ]; then
   back
   want 'back from a new server that leaves a journal behind' "$? $(state)" "0 $OLD"
   want 'that journal has gone with its database' "$(cat "$c/after.db-journal")" 'of migration 2'
+
+  fresh
+  update
+  docker compose stop server > /dev/null 2>&1
+  rm "${d:?}/rusterisk.db"
+  back
+  want 'back from a new server whose database has gone' "$? $(state)" "0 $OLD"
+
+  section 'Ctrl-C while back-server waits for Docker'
+  for how in '' restore; do
+    fresh
+    update
+    if [ -n "$how" ]; then rm "${t:?}"; fi
+    tell server stop 3
+    rm -f "$seen/asked"
+    # shellcheck disable=SC2086
+    interrupt INT "test -e $seen/asked" ./back-server $how
+    want "Ctrl-C while back-server $how has the new server stopped" "$reached $code" 'yes 1'
+    has 'it says that a person has stopped it' "$W/out" 'STOPPED by hand.'
+    # At once, as a person would, while the server that was asked to stop has not ended yet.
+    by_word
+    want 'then the same command again, at once' "$? $(state)" "0 $OLD${how:+waits}"
+  done
 
   section 'Restore after an update that has stopped'
   fresh
@@ -705,6 +794,7 @@ if [ "$part" = replace ]; then
   section 'A new engine, and back'
   swap yes engine "$F"
   want 'with yes' "$? $(engine)" '0 yes f f'
+  show replace
   has 'the way back is named after' "$W/out" "each other: ./replace engine $E"
   want 'the server was not touched' "$(state)" "$OLD"
   docker stop registry > /dev/null
@@ -812,6 +902,11 @@ if [ "$part" = replace ]; then
   want 'the same while the server is away' "$? $(engine)" '1 yes e e'
   has 'it says so' "$W/out" 'The old one runs again.'
 
+  fresh
+  swap yes phones "$J"
+  want 'new phones that end after 2 s: the old ones are back' "$? $(phones)" '1 yes h h'
+  has 'it says so' "$W/out" 'The old one runs again.'
+
   section 'A stop after each line of replace'
   last=$(lines replace)
   for n in $(seq 3 "$last"); do
@@ -851,6 +946,9 @@ if [ "$part" = replace ]; then
   failing 'server calls' swap yes engine "$F"
   want 'replace when calls fails: nobody knows, and a person decides' "$? $(engine)" '0 yes f f'
   has 'it says so' "$W/out" 'Nobody knows'
+  fresh
+  failing 'image inspect' swap yes engine "$F"
+  want 'replace when nobody can say whether the image is here: it is fetched' "$? $(engine)" '0 yes f f'
   fresh
   failing 'compose up' swap yes engine "$F"
   want 'replace when nothing starts' $? 1
@@ -898,35 +996,56 @@ if [ "$part" = docker ]; then
     local began code=0
     began=$(now)
     probe up -d --wait --wait-timeout 20 "$1" > "$W/out" 2>&1 || code=$?
+    cp "$W/out" "$W/said.$1"
     echo "$code $(($(now) - began))"
   }
+  said() { tail -n 1 "$W/said.$1" | cut -c1-200; }
   how() { docker inspect --format "$1" $(probe ps --all --quiet "$2"); }
+  health() { # waits until the check of that container says this
+    for _ in $(seq 100); do
+      if [ "$(how '{{.State.Health.Status}}' turns)" = "$1" ]; then break; fi
+      sleep 0.2
+    done
+  }
   set -- $(waited plain) $(waited plain-ends) $(waited checked) $(waited checked-ends)
   echo "Docker: \"compose up --wait\" for a container without a health check ends with $1 after $(tenths "$2") s, and with $3 after $(tenths "$4") s for one that ends by itself after 2 s."
   echo "Docker: for a container whose health check says healthy after 3 s, it ends with $5 after $(tenths "$6") s. For one that ends by itself after 2 s, before its check is healthy, it ends with $7 after $(tenths "$8") s. It was given 20 s."
   want 'without a health check, a container that runs is good' "$1 $3" '0 0'
   want 'with one, it waits until the check says healthy' "$5 $([ "$6" -ge 30 ] && echo waited)" '0 waited'
+  echo "Docker: and Compose says then: $(said checked-ends)"
   want 'and it fails for a container that never gets there' "$7" 1
   tell phones health unwell
   set -- $(waited turns)
-  echo "Docker: for a container whose health check says unhealthy, it ends with $1 after $(tenths "$2") s."
+  echo "Docker: for a container whose health check says unhealthy, it ends with $1 after $(tenths "$2") s. Compose says then: $(said turns)"
   want 'and it fails for a check that says unhealthy' "$1 $([ "$2" -lt 150 ] && echo early)" '1 early'
 
   section 'A health check that turns to unhealthy'
   tell phones health well
-  for _ in $(seq 100); do
-    if [ "$(how '{{.State.Health.Status}}' turns)" = healthy ]; then break; fi
-    sleep 0.2
-  done
+  health healthy
   before=$(how '{{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.RestartCount}}' turns)
   tell phones health unwell
-  for _ in $(seq 100); do
-    if [ "$(how '{{.State.Health.Status}}' turns)" = unhealthy ]; then break; fi
-    sleep 0.2
-  done
+  health unhealthy
   sleep 8
   echo "Docker: a container whose health check has turned from healthy to $(how '{{.State.Health.Status}}' turns) is $(how '{{.State.Status}}' turns) 8 s later, and was started anew $(how '{{.RestartCount}}' turns) times."
   want 'unhealthy restarts nothing' "$(how '{{.State.Health.Status}}' turns) $(how '{{.Id}} {{.State.Status}} {{.State.StartedAt}} {{.RestartCount}}' turns)" "unhealthy $before"
+
+  section 'A container that is still being stopped'
+  tell phones health well
+  tell phones stop 4
+  health healthy
+  probe stop turns > /dev/null 2>&1 &
+  stopping=$!
+  sleep 1
+  is=$(how '{{.State.Status}}' turns)
+  probe start turns > /dev/null 2>&1
+  start=$?
+  set -- $(waited turns)
+  wait "$stopping"
+  sleep 2
+  echo "Docker: a container that was asked to stop, and takes 4 s to end, is $is after 1 s. \"compose start\" ends with $start then, and \"compose up --wait\" with $1. Once the container has ended, it is $(how '{{.State.Status}}' turns)."
+  want 'a command that comes while a container is being stopped does not start it' \
+    "$is $start $1 $(how '{{.State.Status}}' turns)" 'running 0 0 exited'
+  forget
 
   section 'After compose stop, and after a restart of the daemon'
   probe stop checked > /dev/null 2>&1
@@ -960,27 +1079,18 @@ if [ "$part" = docker ]; then
   for signal in INT HUP KILL; do
     fresh
     tell engine stop 4
-    # A session of its own, as a terminal gives it, so that the signal reaches the script and the
-    # docker that it has started, as Ctrl-C and a lost connection do.
-    setsid env --default-signal=INT ./replace engine "$F" <<< yes > "$W/out" 2>&1 &
-    pid=$!
-    for _ in $(seq 1200); do
-      if [ -e "$top/engine/asked" ]; then break; fi
-      kill -0 "$pid" 2> /dev/null || break
-      sleep 0.05
-    done
-    want "$signal: the old container was asked to stop" "$(test -e "$top/engine/asked" && echo yes)" yes
-    began=$(now)
-    kill -s "$signal" -- "-$pid"
-    wait "$pid"
-    code=$?
-    took=$(($(now) - began))
+    interrupt "$signal" "test -e $top/engine/asked" ./replace engine "$F"
+    want "$signal: the old container was asked to stop" "$reached" yes
     sleep 6
     echo "Docker: \"compose up\" gets SIG$signal while it stops the old container of a service, which takes 4 s to end. The script ends with $code after $(tenths "$took") s. Then there is, as image:state:exit code: $(look engine)"
+    want "$signal: how the script ends" "$code" "$([ "$signal" = KILL ] && echo 137 || echo 1)"
+    want "$signal: the old container has ended as it was asked to, and the new one was made and never started" \
+      "$(look engine)" 'e:exited:0 f:created:0 '
     if [ "$signal" = KILL ]; then
       restart_docker
       sleep 3
       echo "Docker: and after a restart of the daemon: $(look engine)"
+      want 'KILL: a restart of the daemon changes nothing in that' "$(look engine)" 'e:exited:0 f:created:0 '
     else
       has "$signal: the way back is named" "$W/out" "Type now: ./replace engine $E"
     fi
