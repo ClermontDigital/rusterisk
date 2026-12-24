@@ -10,7 +10,7 @@ use std::{
 };
 
 use preface::Preface;
-use rustix::net::sockopt;
+use rustix::{io::Errno, net::sockopt};
 use rustls::{ProtocolVersion, server::Acceptor};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
@@ -230,13 +230,15 @@ pub async fn serve(mut visit: Visit, tcp: TcpStream) {
 
 /// A client that has gone without a word is noticed when it does not confirm what was sent.
 #[cfg(target_os = "linux")]
-fn notice_who_has_gone(tcp: &TcpStream, after: Duration) {
+fn notice_who_has_gone(tcp: &TcpStream, after: Duration) -> Result<(), Errno> {
     let after = u32::try_from(after.as_millis()).unwrap_or(u32::MAX);
-    let _ = sockopt::set_tcp_user_timeout(tcp, after);
+    sockopt::set_tcp_user_timeout(tcp, after)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn notice_who_has_gone(_: &TcpStream, _: Duration) {}
+fn notice_who_has_gone(_: &TcpStream, _: Duration) -> Result<(), Errno> {
+    Ok(())
+}
 
 /// The client is told at once that the end of its handshake has arrived. The front gives no
 /// tickets, so with the newer TLS it has nothing to send then that could carry this, and the
@@ -287,9 +289,10 @@ async fn place_behind(front: &Front, place: u64) -> bool {
 /// How much waits in the kernel between the front and the engine or the server. Of a Unix
 /// socket, the size for sending says how much waits for the other side, so the way back is for
 /// the engine and the server to set: they ask for as much as the front asks for a client.
-fn size(backend: &UnixStream, numbers: &Numbers) {
-    let _ = sockopt::set_socket_send_buffer_size(backend, numbers.kernel_in);
-    let _ = sockopt::set_socket_recv_buffer_size(backend, numbers.kernel_out);
+fn size(backend: &UnixStream, numbers: &Numbers) -> Result<(), Errno> {
+    let there = sockopt::set_socket_send_buffer_size(backend, numbers.kernel_in);
+    let back = sockopt::set_socket_recv_buffer_size(backend, numbers.kernel_out);
+    there.and(back)
 }
 
 /// The handshake of a client, by the name that it asks for and within its time. Gives the
@@ -336,7 +339,10 @@ async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
     let front = Arc::clone(&visit.front);
     // What a phone or a browser sends is small, and waits for nothing.
     let _ = tcp.set_nodelay(true);
-    notice_who_has_gone(&tcp, front.numbers.user_timeout);
+    if let Err(error) = notice_who_has_gone(&tcp, front.numbers.user_timeout) {
+        let what = "the time after which a client that has gone is noticed";
+        front.kernel_refused(&front.no_time, what, error);
+    }
 
     // The time counts from the moment at which the connection came.
     let until = tokio::time::Instant::from_std(visit.began) + limits::HANDSHAKE;
@@ -363,7 +369,10 @@ async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
     let Some(mut backend) = reach(&front).await else {
         return End::Away;
     };
-    size(&backend, front.numbers);
+    if let Err(error) = size(&backend, front.numbers) {
+        let what = "the size of what waits between it and the front";
+        front.kernel_refused(&front.no_size, what, error);
+    }
     // Who the client is, in one line. After it comes only what the client sends.
     let line = preface::write(Preface {
         client: visit.peer,
@@ -414,6 +423,26 @@ mod tests {
         let began = Instant::now();
         let (place, mark) = front.places.enter(*peer.ip(), began).unwrap();
         Visit::new(Arc::clone(front), place, mark, peer, began)
+    }
+
+    /// The kernel is told how long a client may leave unconfirmed what was sent to it, and
+    /// has taken the number.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_kernel_knows_how_long_a_client_may_be_gone() {
+        let runtime = runtime::Builder::new_current_thread().enable_all().build();
+        runtime.unwrap().block_on(async {
+            let own = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
+            let listener = tokio::net::TcpListener::bind(own).await.unwrap();
+            let at = listener.local_addr().unwrap();
+            let _client = TcpStream::connect(at).await.unwrap();
+            let (tcp, _) = listener.accept().await.unwrap();
+            for numbers in [&limits::PHONES, &limits::WEB] {
+                assert_eq!(notice_who_has_gone(&tcp, numbers.user_timeout), Ok(()));
+                let set = sockopt::tcp_user_timeout(&tcp).unwrap();
+                assert_eq!(Duration::from_millis(set.into()), numbers.user_timeout);
+            }
+        });
     }
 
     #[test]

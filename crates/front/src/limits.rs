@@ -125,3 +125,22 @@ pub const WEB: Numbers = Numbers {
     silence: Duration::from_secs(60),
     user_timeout: Duration::from_secs(100),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// For desk phones these times stand behind a wall of places that gives way to nobody,
+    /// so none of them changes without somebody deciding it.
+    #[test]
+    fn the_times_that_a_client_has_are_what_was_decided() {
+        let seconds = Duration::from_secs;
+        let phones = (PHONES.silence, PHONES.user_timeout);
+        assert_eq!(phones, (seconds(120), seconds(30)));
+        let pages = (WEB.silence, WEB.user_timeout);
+        assert_eq!(pages, (seconds(60), seconds(100)));
+        // And a piece that waits for a desk phone, with how often the engine is asked.
+        assert_eq!((TAKING, ASKING), (seconds(10), seconds(1)));
+        assert_eq!((HANDSHAKE, ENDING), (seconds(5), seconds(10)));
+    }
+}
