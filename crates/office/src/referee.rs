@@ -215,7 +215,8 @@ impl Referee {
             SignalEvent::Registered { .. }
             | SignalEvent::Unregistered { .. }
             | SignalEvent::Contact { .. }
-            | SignalEvent::Trunk { .. } => {}
+            | SignalEvent::Trunk { .. }
+            | SignalEvent::InVain { .. } => {}
         }
     }
 
