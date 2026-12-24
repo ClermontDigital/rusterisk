@@ -199,7 +199,10 @@ impl Call {
             phone.leg.in_signalling = true;
             office.signal(SignalOrder::Call {
                 leg,
-                to: Destination::Contact(phone.contact),
+                to: Destination::Contact {
+                    device: phone.device.clone(),
+                    contact: phone.contact,
+                },
                 shown: self.shown.clone(),
                 call: Some(phone.call),
                 sdp,

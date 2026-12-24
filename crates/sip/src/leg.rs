@@ -61,6 +61,9 @@ pub struct Leg {
     pub tag: Box<str>,
     /// Of the last `INVITE` that came from the phone.
     pub key: Option<Key>,
+    pub began: Duration,
+    #[cfg(any(test, feature = "faults"))]
+    pub is_faulty: bool,
     is_open: bool,
     dialog: Dialog,
     /// The last one, whoever sent it. There is never a second one under way.
@@ -97,6 +100,7 @@ pub struct NewCall<'a> {
 impl Leg {
     /// Nothing is sent before `trying` or `refuse`.
     pub fn received(
+        now: Duration,
         id: LegId,
         tag: Box<str>,
         peer: Caller,
@@ -115,7 +119,7 @@ impl Leg {
             cseq: 0,
         };
         let invite = Invite::Received(InviteReceived::new(request));
-        let mut leg = Self::new(id, tag, peer, path, dialog, invite);
+        let mut leg = Self::new(now, id, tag, peer, path, dialog, invite);
         leg.key = Some(Key::new(request, path));
         leg.rounds.they_begin(request);
         leg
@@ -147,10 +151,18 @@ impl Leg {
         let request = draft.finish(Some(call.sdp));
         let invite = InviteSent::new(cx.now, branch, FIRST, call.path, request, cx.out);
         let invite = Invite::Sent(invite);
-        Self::new(call.id, call.tag, call.peer, call.path, dialog, invite)
+        let NewCall {
+            id,
+            tag,
+            peer,
+            path,
+            ..
+        } = call;
+        Self::new(cx.now, id, tag, peer, path, dialog, invite)
     }
 
     fn new(
+        began: Duration,
         id: LegId,
         tag: Box<str>,
         peer: Caller,
@@ -164,6 +176,9 @@ impl Leg {
             path,
             tag,
             key: None,
+            began,
+            #[cfg(any(test, feature = "faults"))]
+            is_faulty: false,
             is_open: true,
             dialog,
             invite,
