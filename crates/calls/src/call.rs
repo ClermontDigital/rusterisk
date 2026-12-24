@@ -53,7 +53,7 @@ pub struct Call {
     /// even if it does not follow them, and nobody may ring in a circle.
     steps: usize,
     ringing: Vec<Phone>,
-    /// How long they ring, until the first one of them does.
+    /// How long they ring once the first one of them says that it does. `None`: one has.
     ring_for: Option<Duration>,
     ring_until: Duration,
     /// Why no phone has answered that has stopped ringing. The reason that says most.
@@ -269,10 +269,9 @@ impl Call {
             });
         }
         let site_says = Duration::from_secs(seconds.into());
-        let time = office.settings.ring.unwrap_or(site_says);
-        let begins = office.now.saturating_add(limits::RINGS_WITHIN);
-        self.ring_for = Some(time);
-        self.ring_until = begins.saturating_add(time);
+        self.ring_for = Some(office.settings.ring.unwrap_or(site_says));
+        // Until then the caller may hear nothing at all.
+        self.ring_until = office.now.saturating_add(limits::RINGS_WITHIN);
         Ok(())
     }
 
@@ -318,7 +317,7 @@ impl Call {
         if let Some(phone) = self.phone(leg) {
             phone.early = early.or(phone.early.take());
             if let Some(time) = self.ring_for.take() {
-                self.ring_until = self.ring_until.min(office.now.saturating_add(time));
+                self.ring_until = office.now.saturating_add(time);
             }
             if !self.hears_ringing {
                 self.hears_ringing = true;

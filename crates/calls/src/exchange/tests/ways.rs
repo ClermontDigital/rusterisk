@@ -90,18 +90,16 @@ fn how_long_phones_ring() {
     let out = bench.wait(1);
     assert_eq!(bench.record(&out), (None, 28, 0, Cause::NoAnswer));
 
-    // It never does, or says so too late.
-    for late in [false, true] {
-        let mut bench = begin();
-        bench.call("102");
-        assert_eq!(bench.wait(16), []);
-        if late {
-            ring(&mut bench);
-        }
-        assert_eq!(bench.wait(18), []);
-        let out = bench.wait(1);
-        assert_eq!(bench.record(&out), (None, 35, 0, Cause::NoAnswer));
-    }
+    // Also when it takes nearly as long as it may.
+    let within = limits::RINGS_WITHIN.as_secs();
+    let mut bench = begin();
+    bench.call("102");
+    assert_eq!(bench.wait(within - 1), []);
+    ring(&mut bench);
+    assert_eq!(bench.wait(19), []);
+    let out = bench.wait(1);
+    let rang = u32::try_from(within + 19).unwrap();
+    assert_eq!(bench.record(&out), (None, rang, 0, Cause::NoAnswer));
 
     // One that rings later than the others does not make it longer.
     let mut bench = with(|site| find(site, "103").seconds = 20);
@@ -119,6 +117,57 @@ fn how_long_phones_ring() {
     bench.call("102");
     ring(&mut bench);
     assert_eq!(bench.wait(2), []);
+    assert_eq!(end_of_wait(&mut bench, 1), Cause::NoAnswer);
+}
+
+/// Until a phone says that it rings, the caller may hear nothing. So nobody waits for the time that
+/// the site gives a phone which rings.
+#[test]
+fn a_call_goes_on_from_phones_that_do_not_say_that_they_ring() {
+    let begin = |then| {
+        with(|site| {
+            let silent = find(site, "102");
+            (silent.seconds, silent.then) = (120, then);
+        })
+    };
+    let within = limits::RINGS_WITHIN.as_secs();
+    let mut bench = begin(Some(to_extension("103")));
+    bench.call("102");
+    // One has got the call and only does not say anything.
+    bench.ours(B, U0);
+    assert_eq!(bench.wait(within - 1), []);
+    let out = bench.wait(1);
+    assert_eq!(out[..2], [end(B, Cause::NoAnswer), close(B)]);
+    assert_eq!(who_rings(&mut bench), all_of_103());
+    // What it says now comes too late.
+    assert_eq!(bench.signal(rings(B)), []);
+    assert_eq!(bench.wait(29), []);
+    assert_eq!(end_of_wait(&mut bench, 1), Cause::NoAnswer);
+
+    // Without anybody else, the call is over.
+    let mut bench = begin(None);
+    bench.call("102");
+    assert_eq!(bench.wait(within - 1), []);
+    let out = bench.wait(1);
+    let rang = u32::try_from(within).unwrap();
+    assert_eq!(bench.record(&out), (None, rang, 0, Cause::NoAnswer));
+}
+
+/// A phone can answer without a word before that. If its sound is of no use, the others have the
+/// time that is left, and no more.
+#[test]
+fn an_answer_of_no_use_makes_nobody_wait_longer() {
+    let mut bench = Bench::new();
+    bench.call("103");
+    for leg in [B, C, D] {
+        bench.ours(leg, U0);
+    }
+    let within = limits::RINGS_WITHIN.as_secs();
+    assert_eq!(bench.wait(within - 1), []);
+    bench.answer(C);
+    let (leg, id, why) = (C, U0, Unusable::NoCommonCodec);
+    bench.sound(SoundEvent::Unusable { leg, id, why });
+    assert_eq!(bench.wait(0), []);
     assert_eq!(end_of_wait(&mut bench, 1), Cause::NoAnswer);
 }
 
@@ -403,13 +452,16 @@ fn a_call_goes_on_when_there_is_hardly_any_room() {
     }
     bench.call("103");
     ring(&mut bench);
+    bench.wait(1);
     let caller = || Caller::Device(device("101", 1));
     let others = u64::try_from(limits::LEGS / 2 - 2).unwrap();
     for n in 2..2 + others {
         bench.call_from(theirs(n), caller(), "102");
     }
+    ring(&mut bench);
     assert_eq!(bench.exchange.legs.len(), limits::LEGS);
-    bench.wait(30);
+    // Only the first call is over by then.
+    bench.wait(29);
     assert_eq!(bench.exchange.legs.len(), limits::LEGS);
     let phones = who_rings(&mut bench);
     for n in 1..=3 {
