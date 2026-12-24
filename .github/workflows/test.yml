@@ -114,33 +114,41 @@ jobs:
   engine:
     name: Engine tests
     runs-on: ubuntu-24.04
-    # Usually 4, but a slow machine of GitHub has needed 17.
-    timeout-minutes: 30
+    # Usually 5, but a slow machine of GitHub has needed 17 for the first of the three.
+    timeout-minutes: 45
     env:
       # The oldest version that Cargo.toml allows.
       RUSTUP_TOOLCHAIN: "1.91"
-      AT_RANDOM: "exchange::tests::random::"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       # The program in front has a job of its own, where it is built without the others.
-      - run: >-
-          cargo test --locked --workspace --exclude rusterisk-server --exclude office
-          --exclude front --no-fail-fast -- --skip "$AT_RANDOM"
-      # These try things at random, and print everything that happened when they fail.
-      - if: ${{ !cancelled() }}
-        run: |
-          cargo test --locked --package office --no-run
-          .github/quietly.sh cargo test --locked --package office --no-fail-fast
+      - run: |
+          .github/random-tests.sh > "$RUNNER_TEMP/random"
+          mapfile -t random < "$RUNNER_TEMP/random"
+          cargo test --locked --workspace --exclude rusterisk-server --exclude office \
+            --exclude front --no-fail-fast -- "${random[@]/#/--skip=}"
+      # These try things at random, and say what breaks the program when they fail.
       - if: ${{ !cancelled() }}
         run: |
           set -o pipefail
-          .github/quietly.sh cargo test --locked --package calls --lib "$AT_RANDOM" |
-            tee "$RUNNER_TEMP/random"
-          # Or else they have another name now, and have run above, where everyone can read along.
-          grep -q "^running [1-9]" "$RUNNER_TEMP/random"
+          mapfile -t random < "$RUNNER_TEMP/random"
+          .github/quietly.sh 10 cargo test --locked --workspace --exclude rusterisk-server \
+            --exclude office --exclude front --lib --bins --tests --no-fail-fast -- \
+            "${random[@]}" |
+            tee "$RUNNER_TEMP/said"
+          for name in "${random[@]}"; do
+            if ! grep -q "^test .*$name .*ok$" "$RUNNER_TEMP/said"; then
+              echo "::error::$name has not run here, but maybe where everyone can read along"
+              exit 1
+            fi
+          done
+      - if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked --package office --no-run
+          .github/quietly.sh 10 cargo test --locked --package office --no-fail-fast
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
@@ -240,9 +248,14 @@ jobs:
             sleep 60
             docker build --file server/Dockerfile --tag rusterisk-server .
           }
+      # Only with the two folders that every installed server has.
       - name: The server starts
         run: |
-          docker run --detach --name server --env RUSTERISK_NAME=pbx.example rusterisk-server
+          mkdir "$RUNNER_TEMP/trial" "$RUNNER_TEMP/machine"
+          echo none > "$RUNNER_TEMP/machine/machine"
+          docker run --detach --name server --env RUSTERISK_NAME=pbx.example \
+            --volume "$RUNNER_TEMP/trial:/trial:ro" \
+            --volume "$RUNNER_TEMP/machine:/run/rusterisk:ro" rusterisk-server
           timeout 60 sh -c 'until docker exec server rusterisk-server healthcheck; do sleep 1; done' ||
             { docker logs server; exit 1; }
       # One file of a kind that the server does not know is enough for it to send no page at all.
@@ -292,14 +305,17 @@ jobs:
           RUSTERISK_SITE_FILE: ${{ runner.temp }}/site.json
           RUSTERISK_START_EMPTY: "yes"
           RUSTERISK_NAME: pbx.example
+          RUSTERISK_URL: https://pbx.example
         run: |
           # One phone and no line, because these containers have a way to the internet.
           PYTHONPATH=tests python3 -c '
           import json
-          from calltest.site import Site
+          from calltest.site import Site, check_lines
           site = Site()
           site.add("101")
-          print(json.dumps(site.for_engine()))' > "$RUSTERISK_SITE_FILE"
+          site = site.for_engine()
+          check_lines(site)
+          print(json.dumps(site))' > "$RUSTERISK_SITE_FILE"
           docker compose up --detach
           server=$(docker compose ps --quiet server)
           folder=$(docker volume inspect --format '{{.Mountpoint}}' rusterisk_web)
@@ -318,17 +334,24 @@ jobs:
             answer 10003 "GET /api/v1/status" |
               jq --exit-status '.engine == "connected" and .pending == null'
           }
-          for try in $(seq 61); do
-            works && break
-            [ "$try" -le 60 ] || { docker compose logs; exit 1; }
-            sleep 1
-          done
+          until_it_works() {
+            for try in $(seq 61); do
+              works && break
+              [ "$try" -le 60 ] || { docker compose logs; exit 1; }
+              sleep 1
+            done
+          }
+          until_it_works
           answer 10003 "POST /api/v1/extensions" '{"number":"109","name":"Reception"}' |
             jq --exit-status .applied
-          # What an update asks: the old server, and the new release with a copy of the data.
+          # What an update asks: the old server, and the new release with a copy of the data. Nobody
+          # writes while it is made.
           docker exec "$server" rusterisk-server calls
-          docker exec "$server" cp /data/rusterisk.db /data/before.new
+          docker compose stop server
+          docker compose run --rm --no-deps -T --entrypoint cp server /data/rusterisk.db /data/before.new
           docker compose run --rm --no-deps -T server check-database before.new
+          docker compose start server
+          until_it_works
           # The user of the health check gets nothing else, and nobody else gets anything.
           answer 10001 "GET /api/v1/status" | jq --exit-status '.error.code == "forbidden"'
           [ -z "$(answer 0 "GET /healthz")" ]
@@ -353,6 +376,35 @@ jobs:
           how=$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.LogConfig.Config}}' "$server")
           echo "$how"
           [ "$how" = "unless-stopped map[max-file:3 max-size:10m mode:non-blocking]" ]
+      # Docker waits 5 seconds for the health check, and an update goes by it. `calls` is asked
+      # before somebody replaces the engine. compose.yaml gives the server one processor.
+      - name: The server's own commands while strangers keep it busy
+        run: |
+          server=$(docker ps --quiet --filter label=com.docker.compose.service=server)
+          [ "$(docker inspect --format '{{.HostConfig.NanoCpus}}' "$server")" = 1000000000 ]
+          folder=$(docker volume inspect --format '{{.Mountpoint}}' rusterisk_web)
+          # In milliseconds, with the time that Docker needs to start each of them.
+          times() {
+            for _ in $(seq 20); do
+              start=$(date +%s%N)
+              docker exec "$server" rusterisk-server "$1" > /dev/null || return 1
+              echo $((($(date +%s%N) - start) / 1000000))
+            done | sort --numeric-sort | xargs
+          }
+          for command in healthcheck calls; do echo "$command at rest: $(times $command) ms"; done
+          sudo sh -c 'cd "$1" && exec setpriv --reuid 10003 --regid 10003 --clear-groups python3 - 60' \
+            - "$folder" < server/tests/busy.py > "$RUNNER_TEMP/busy" 2>&1 &
+          busy=$!
+          timeout 30 sh -c 'until grep "^busy$" "$1"; do sleep 0.1; done' - "$RUNNER_TEMP/busy" ||
+            { cat "$RUNNER_TEMP/busy"; exit 1; }
+          for command in healthcheck calls; do
+            took=$(times $command)
+            echo "$command while it is busy: $took ms"
+            [ "${took##* }" -lt 3000 ]
+          done
+          docker stats --no-stream "$server"
+          wait "$busy" || { cat "$RUNNER_TEMP/busy"; exit 1; }
+          cat "$RUNNER_TEMP/busy"
 
   dependencies:
     name: Licences and advisories
@@ -417,18 +469,44 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck -x tests/run.sh tests/try.sh .github/encrypt.sh .github/quietly.sh
+      - run: shellcheck -x tests/run.sh tests/try.sh .github/*.sh
       - name: What fails quietly is only in the encrypted file
         run: |
           said=$RUNNER_TEMP/said
-          .github/quietly.sh echo "all is well" | grep "^all is well$"
-          if .github/quietly.sh sh -c 'echo a find; echo a find >&2; exit 3' > "$said" 2>&1; then
-            echo "::error::It hides that something has failed"
-            exit 1
-          fi
-          [ "$(cat "$said")" = "$(grep "^::error::It has failed" "$said")" ]
-          [ -s "$RUNNER_TEMP/found.cms" ]
-          if grep -a "a find" "$said" "$RUNNER_TEMP/found.cms"; then exit 1; fi
+          .github/quietly.sh 1 echo "all is well" | grep "^all is well$"
+          for how in "exit 3" "sleep 60"; do
+            if .github/quietly.sh 0.02 sh -c "echo a find; echo a find >&2; $how" > "$said" 2>&1; then
+              echo "::error::It hides that something has failed"
+              exit 1
+            fi
+            [ "$(cat "$said")" = "$(grep "^::error::It has failed" "$said")" ]
+            [ -s "$RUNNER_TEMP/found.cms" ]
+            if grep -a "a find" "$said" "$RUNNER_TEMP/found.cms"; then exit 1; fi
+            rm "$RUNNER_TEMP/found.cms"
+          done
+      - name: Each test that tries things at random is known
+        run: |
+          .github/random-tests.sh > /dev/null
+          file=$RUNNER_TEMP/tests.rs
+          cat > "$file" <<END
+          proptest! {
+              #[test]
+              fn one(a in 0..3) {
+              }
+
+              #[test]
+              #[ignore]
+              fn two(
+              ) {}
+          }
+          #[test]
+          fn three() {}
+          END
+          [ "$(.github/random-tests.sh "$file" | tr '\n' ' ')" = "::one ::two " ]
+          for other in "proptest!(|(a in 0..3)| {});" "TestRunner::default()" "proptest! {}"; do
+            echo "$other" > "$file"
+            if .github/random-tests.sh "$file"; then exit 1; fi
+          done
 
   # The scripts that replace a container on a machine that is in use. See deploy/README.md.
   host:
@@ -557,7 +635,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: .github/quietly.sh tests/run.sh --hostile
+      - run: .github/quietly.sh 15 tests/run.sh --hostile
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
@@ -626,7 +704,10 @@ jobs:
           fi
       # Nothing that a test calls may ring a real telephone. So these files have only addresses that
       # belong to nobody (RFC 5737) or to the machine itself, and no line goes to a name. The tests
-      # look up all other addresses when they run. See check_lines in tests/calltest/site.py.
+      # look up all other addresses when they run.
+      # This is only a search. It does not see IPv6, a name in a variable, or how large a network is.
+      # What holds is check_lines in tests/calltest/site.py, Site in crates/engine/tests/support, and
+      # that the network of tests/run.sh has no way out.
       - name: Addresses in the tests
         run: |
           address='([0-9]{1,3}\.){3}[0-9]{1,3}'
@@ -645,19 +726,16 @@ jobs:
           bad=0
           sed -E "s/(^|[^0-9])($good)/\1/g" "$RUNNER_TEMP/lines" | grep -E "$address" && bad=1
           grep -E "$name" "$RUNNER_TEMP/lines" && bad=1
-          grep -E "Ipv4Addr::(new|from)" "$RUNNER_TEMP/lines" && bad=1
+          grep -E "Ipv4Addr::(new|from)|Addr::from\(\(*\[|\[[0-9, ]+\]\.into\(\)" "$RUNNER_TEMP/lines" && bad=1
           if [ "$bad" = 1 ]; then
             echo "::error::Take an address of RFC 5737, such as 192.0.2.1, and write it with dots"
             exit 1
           fi
-      # The largest site of the tests has names in its lines. Whoever teaches the engine to look names
-      # up gives that test a container first, and then takes this step away.
-      - name: The engine looks up no names yet
+      # What everyone can read must not say what one of these finds.
+      - name: What can find a hole runs quietly
         run: |
-          found=0
-          git grep -nE "lookup_host|ToSocketAddrs|to_socket_addrs" -- "crates/*/src/*" || found=$?
-          if [ "$found" -ne 1 ]; then
-            echo "::error::First, it_starts_with_the_site_that_it_has_kept in crates/engine/tests/program.rs has to move into a container without a network"
+          if git grep -nE "run\.sh --(hostile|lines|cloud)" -- .github/workflows | grep -v "quietly\.sh"; then
+            echo "::error::Run it with .github/quietly.sh"
             exit 1
           fi
       - name: No em dashes and no co-authors in commits

@@ -25,6 +25,7 @@ use crate::{
     config::Config,
     db::{Db, DbError, StoredAccount},
     files, random,
+    shut::Trial,
     types::{SecretHash, SetupCode},
 };
 
@@ -37,8 +38,8 @@ pub const WRONG_CONFIRMATIONS: i64 = 5;
 /// For every setup code but the first.
 pub const SETUP_CODE_LIFE: Duration = Duration::from_secs(24 * 60 * 60);
 
-const ADMIN_TOKEN: &str = "admin-token";
-const SETUP_CODE: &str = "setup-code";
+pub(crate) const ADMIN_TOKEN: &str = "admin-token";
+pub(crate) const SETUP_CODE: &str = "setup-code";
 const TOTP_KEY: &str = "totp-key";
 
 /// Everything that signing in needs apart from the database.
@@ -52,6 +53,8 @@ pub struct SignIn {
     /// `None` when nobody can sign in. The log says why.
     pub checks: Option<Checks>,
     data_dir: PathBuf,
+    /// Whoever goes back to the release before brings only the database back.
+    keeps_files: bool,
 }
 
 /// What it takes to find out who someone is.
@@ -84,7 +87,7 @@ enum Problem {
 impl SignIn {
     /// Never fails, whatever is wrong with the files or the settings. Without this service nobody
     /// can remove a lost phone.
-    pub async fn start(config: &Config, db: &Db) -> Self {
+    pub async fn start(config: &Config, db: &Db, trial: Trial) -> Self {
         let mut sign_in = Self {
             site: config.url.clone(),
             admin_token: None,
@@ -92,7 +95,11 @@ impl SignIn {
             enrolments: Enrolments::default(),
             checks: None,
             data_dir: config.data_dir.clone(),
+            keeps_files: trial != Trial::Off,
         };
+        if let Err(problem) = db.forget_pairing_codes().await {
+            error!(%problem, "pairing codes from before this start still work");
+        }
         if let Err(problem) = sign_in.prepare(config, db).await {
             error!(
                 "nobody can sign in to the web GUI until this is repaired and the server started \
@@ -106,23 +113,21 @@ impl SignIn {
         let has_accounts = db.has_accounts().await?;
         if has_accounts {
             // In case the service stopped just before it could do this.
-            self.delete_first_secrets();
+            if !self.keeps_files {
+                self.delete_first_secrets();
+            }
         } else {
-            match self.secret(ADMIN_TOKEN) {
+            match self.secret(ADMIN_TOKEN, files::is_secret, files::new_secret) {
                 Ok(token) => self.admin_token = Some(SecretHash::of(&token)),
                 Err(problem) => error!("the admin token does not work: {problem}"),
             }
         }
-        let vault = Vault::new(
-            random::from_hex(&self.secret(TOTP_KEY)?).expect("a secret was checked when read"),
-        );
+        let key = self.secret(TOTP_KEY, files::is_secret, files::new_secret)?;
+        let vault = Vault::new(random::from_hex(&key).expect("a secret was checked when read"));
         check_stored_accounts(&vault, db).await?;
         if !has_accounts {
-            let path = self.data_dir.join(SETUP_CODE);
-            let code = files::load_or_create(&path, SetupCode::is_valid, || {
-                SetupCode::generate().expose().to_owned()
-            });
-            let code = code.map_err(|source| Problem::File { path, source })?;
+            let new = || SetupCode::generate().expose().to_owned();
+            let code = self.secret(SETUP_CODE, SetupCode::is_valid, new)?;
             db.set_first_setup_code(&SetupCode::hash(&code)).await?;
         }
         let passwords = Passwords::new()?;
@@ -138,9 +143,22 @@ impl SignIn {
         Ok(())
     }
 
-    fn secret(&self, name: &str) -> Result<String, Problem> {
+    fn secret(
+        &self,
+        name: &str,
+        is_valid: impl Fn(&str) -> bool,
+        make: impl Fn() -> String,
+    ) -> Result<String, Problem> {
         let path = self.data_dir.join(name);
-        files::load_or_create_secret(&path).map_err(|source| Problem::File { path, source })
+        let secret = if self.keeps_files {
+            files::load(&path, is_valid).and_then(|secret| {
+                let missing = "it is missing, and none is made while an update is being tried";
+                secret.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, missing))
+            })
+        } else {
+            files::load_or_create(&path, is_valid, make)
+        };
+        secret.map_err(|source| Problem::File { path, source })
     }
 
     /// The first account replaces the setup code and the admin token. The database already refuses
