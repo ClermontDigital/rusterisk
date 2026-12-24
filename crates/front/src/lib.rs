@@ -45,6 +45,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rustix::io::Errno;
 use rustls::crypto::{CryptoProvider, SecureRandom, aws_lc_rs::default_provider};
 use steady::{Pulse, Watchdog};
 use tokio::{
@@ -82,6 +83,9 @@ struct Front {
     /// What a handshake needs, as it is since the last look at the certificates.
     tls: Mutex<Arc<Tls>>,
     leaves: AtomicBool,
+    /// Whether the log knows that the kernel has refused a time or a size for a connection.
+    no_time: AtomicBool,
+    no_size: AtomicBool,
     /// Since when it runs.
     began: Instant,
 }
@@ -99,6 +103,8 @@ impl Front {
             problem: Problem::default(),
             tls: Mutex::new(Arc::new(tls)),
             leaves: AtomicBool::new(false),
+            no_time: AtomicBool::new(false),
+            no_size: AtomicBool::new(false),
             began: Instant::now(),
         }
     }
@@ -112,6 +118,18 @@ impl Front {
     fn refused(&self, refusal: Refusal) {
         if self.role == Role::Phones {
             self.problem.client_refused(refusal, time::now());
+        }
+    }
+
+    /// The kernel has refused something that every connection is to have. The limits for
+    /// memory and for time rest on it, so the log says so: once, because the next connection
+    /// would say the same.
+    fn kernel_refused(&self, said: &AtomicBool, what: &str, error: Errno) {
+        if !said.swap(true, Ordering::Relaxed) {
+            let error = io::Error::from(error);
+            self.log.say(format_args!(
+                "the kernel has refused {what}, and the front goes on without it: {error}"
+            ));
         }
     }
 
@@ -518,6 +536,24 @@ mod tests {
         let out = heard.out();
         let end = "because its certificates thread does not move on\n";
         assert!(out.ends_with(end), "{out:?}");
+    }
+
+    /// What the kernel refuses for one connection it refuses for the next one too, so each
+    /// kind is said once.
+    #[test]
+    fn what_the_kernel_refuses_is_said_once() {
+        let heard = Heard::reading();
+        let shown = tls::testing::tls(Role::Phones, true, false);
+        let log = Log::new(heard.queue.clone());
+        let front = Front::new(Role::Phones, PathBuf::from("/nowhere"), shown, log);
+        for _ in 0..3 {
+            front.kernel_refused(&front.no_time, "a time", Errno::NOPROTOOPT);
+        }
+        front.kernel_refused(&front.no_size, "a size", Errno::NOPROTOOPT);
+        let said = heard.said();
+        assert_eq!(said.lines().count(), 2, "{said}");
+        let both = said.contains("refused a time, ") && said.contains("refused a size, ");
+        assert!(both, "{said}");
     }
 
     /// And when nobody reads the log, it ends all the same, a moment later.
