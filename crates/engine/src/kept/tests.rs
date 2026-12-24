@@ -1094,6 +1094,21 @@ fn a_saved_site_that_fails_each_time_goes_after_the_fourth() {
     }
 }
 
+/// Without a count, it would be tried for ever.
+#[test]
+fn a_saved_site_gets_no_more_starts_when_the_disk_takes_no_count() {
+    let (files, mut kept, new) = with_a_third();
+    without_the_note(&files, || kept.uses(at(100), new));
+    files.fail(0..usize::MAX);
+    for _ in 0..3 {
+        let (kept, site) = start_on("this", &files);
+        assert_eq!((told(site), kept.failed_with()), (cut(2), Some(3)));
+    }
+    // Nothing has failed when it was the power.
+    let (kept, site) = start(&files);
+    assert_eq!((told(site), kept.failed_with()), (whole(3), None));
+}
+
 #[test]
 fn a_mark_does_not_say_which_site_is_the_newest() {
     let files = two_sites();

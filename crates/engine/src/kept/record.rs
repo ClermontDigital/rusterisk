@@ -156,12 +156,14 @@ impl Record {
 
     /// Before `begin`. A failure costs the new site at once that the engine was about to use, or
     /// the next start would blame the one that it finds instead. It counts like any other failure
-    /// if `current` is that new site, or if there is no other to begin with.
-    pub fn look_at_mark(&mut self, current: Option<FileSum>, has_other: bool) {
+    /// if `current` is that new site, or if there is no other to begin with. Gives whether it is
+    /// that one.
+    pub fn look_at_mark(&mut self, current: Option<FileSum>, has_other: bool) -> bool {
         let Some(Trying::New(site)) = self.trying else {
-            return;
+            return false;
         };
-        if current == Some(site.sum) {
+        let is_saved = current == Some(site.sum);
+        if is_saved {
             // It was saved, and only the note about that is missing. Which site is the newest is
             // written down whenever the server sends one.
             if self.newest == Some(site.sum) {
@@ -172,6 +174,7 @@ impl Record {
             // The server sends it again at once, because the engine does not name it.
             self.trying = None;
         }
+        is_saved
     }
 
     /// What was set aside gets another try, unless the server has sent something since.
