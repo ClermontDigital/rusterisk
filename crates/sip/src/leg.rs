@@ -484,13 +484,20 @@ impl Leg {
     /// Until then the `INVITE` goes on being repeated, although nobody wants the call any more. The
     /// phone may be ringing, and only its reply was lost. It does not repeat that by itself, but it
     /// replies to every repeated `INVITE`, and then we can tell it to stop.
+    ///
+    /// After the `CANCEL` no `INVITE` goes out again, or a phone that has forgotten the call would
+    /// ring anew.
     fn send_cancel(&mut self, cx: &mut Context<'_>) {
-        let (Cancel::Wanted { reason }, Invite::Sent(invite)) = (self.cancel, &self.invite) else {
+        let Cancel::Wanted { reason } = self.cancel else {
+            return;
+        };
+        let Invite::Sent(invite) = &mut self.invite else {
             return;
         };
         if invite.is_calling() {
             return;
         }
+        invite.rings();
         let branch = invite.branch.clone();
         let draft = self
             .dialog
@@ -697,14 +704,28 @@ impl Leg {
         }
     }
 
+    /// Whether the call goes out again to someone who has said only 100. On a connection nothing
+    /// gets lost, nobody knows what a provider makes of it, and an offer during a call has a time
+    /// of its own.
+    fn is_worth_repeating(&self) -> bool {
+        self.state == State::Ringing
+            && matches!(self.peer, Caller::Device(_))
+            && matches!(self.path, Path::Udp { .. })
+    }
+
     fn rings(&mut self, response: &Response, cx: &mut Context<'_>) {
+        let is_worth_repeating = self.is_worth_repeating();
         let Invite::Sent(invite) = &mut self.invite else {
             return;
         };
         if invite.is_done() {
             return;
         }
-        invite.rings();
+        if response.code == 100 && is_worth_repeating {
+            invite.trying(cx.now);
+        } else {
+            invite.rings();
+        }
         self.send_cancel(cx);
         if self.state == State::Ringing && response.code > 100 {
             let (leg, early) = (self.id, response.content.sdp());

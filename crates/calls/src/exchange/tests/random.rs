@@ -928,8 +928,9 @@ impl Town {
             };
             let caller = known.device.as_ref();
             let is_caller = |it: &Device| Some(&it.id) == caller;
-            // Whoever calls a group is no member of it for that call.
-            let is_out = |it: &Extension| it.away || is_group && it.devices.iter().any(is_caller);
+            // Whoever calls a group is no member of it for that call, and no way leads back to them.
+            let no_own = is_group || known.steps > 1;
+            let is_out = |it: &Extension| it.away || no_own && it.devices.iter().any(is_caller);
             let here: Vec<_> = extensions.iter().filter(|it| !is_out(it)).collect();
             if here.is_empty() {
                 known.reasons.push(Cause::NoAnswer);
