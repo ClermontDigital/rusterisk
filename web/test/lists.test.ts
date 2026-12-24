@@ -673,6 +673,7 @@ test("what the server puts off signs nobody out, and leaves a dialog as it is", 
   for (const refusal of PUT_OFF) {
     let isPutOff = true;
     let asked = 0;
+    const codes = new Set<unknown>();
     const page = open(
       "/account",
       server({
@@ -680,8 +681,8 @@ test("what the server puts off signs nobody out, and leaves a dialog as it is", 
           asked += 1;
           return asked > 1 && isPutOff ? refusal : ANNA;
         },
-        "POST accounts": ({ totp }) => {
-          assert.equal(totp, "123456");
+        "POST accounts": ({ confirm }) => {
+          codes.add((confirm as { totp?: string }).totp);
           return isPutOff ? refusal : invitation;
         },
       }),
@@ -695,6 +696,7 @@ test("what the server puts off signs nobody out, and leaves a dialog as it is", 
     isPutOff = false;
     await page.click("Make a setup code");
     await page.sees("the-setup-code");
+    assert.deepEqual([...codes], ["123456"]);
   }
 });
 
