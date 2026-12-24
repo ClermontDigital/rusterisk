@@ -311,9 +311,12 @@ test("whoever can end all calls hears how many phones are in one", () => {
   assert.equal(says(1, 0), "1 phone is in a call now.");
   assert.equal(says(3, 0), "3 phones are in calls now.");
   // The engine counts calls to emergency services apart from all others.
-  assert.equal(says(0, 1), "1 phone is in a call now, to emergency services.");
-  assert.equal(says(0, 2), "2 phones are in calls now, 2 of them to emergency services.");
-  assert.equal(says(2, 1), "3 phones are in calls now, 1 of them to emergency services.");
+  const forHelp = "to emergency services now";
+  assert.equal(says(0, 1), `1 phone is in a call ${forHelp}.`);
+  assert.equal(says(0, 2), `2 phones are in calls ${forHelp}.`);
+  assert.equal(says(1, 1), `1 phone is in a call ${forHelp}, and 1 other is in a call.`);
+  assert.equal(says(2, 1), `1 phone is in a call ${forHelp}, and 2 others are in calls.`);
+  assert.equal(says(3, 2), `2 phones are in calls ${forHelp}, and 3 others are in calls.`);
   const nobodyKnows = "This page does not know whether anybody is on the phone.";
   const newer = { ...FINE, engine: "new" } as unknown as Status;
   for (const status of [null, { ...FINE, engine_status: null }, newer]) {
