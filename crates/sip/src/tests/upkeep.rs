@@ -354,10 +354,7 @@ fn a_connected_call_for_help_survives_a_fault() {
     };
     assert_eq!(*to, path(ANNA_AT));
     assert!(reply.starts_with(b"SIP/2.0 500 "));
-    let id = OfferId {
-        by: Side::Us,
-        n: 0,
-    };
+    let id = OfferId { by: Side::Us, n: 0 };
     let sdp = sdp(ANSWER);
     let out = breaks(&mut world, Out::default(), |sip, now, out| {
         sip.order(now, SignalOrder::Offer { leg, id, sdp }, out);
