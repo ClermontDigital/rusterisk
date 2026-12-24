@@ -168,7 +168,7 @@ Why Rusterisk is built the way it is, what each choice costs, and when to think 
 
 **Think again if:** the server has to serve many sites or large files, which is what web servers are good at.
 
-The contract does not have its rules yet, see "The proxy" there.
+The contract has its rules for desk phones, under "Desk phones over the internet". Those for web pages are still missing, see "The proxy" there.
 
 ## 18. Sound is passed on
 
@@ -180,4 +180,4 @@ The contract does not have its rules yet, see "The proxy" there.
 
 **Think again if:** people on mobile networks complain about the sound. The first answers need no converter: send the previous packet along with each one, or pass Opus on between two apps that both speak it.
 
-The contract says so for the codecs. For the encryption of desk phones it still describes the earlier choice, and is changed next.
+The contract has the rules for both under "Sound".

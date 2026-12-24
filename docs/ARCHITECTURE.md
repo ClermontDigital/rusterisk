@@ -40,7 +40,7 @@ It is made of two programs. The **engine** makes the calls. The **server** has t
 
 ## What it does not do
 
-The first release has none of these: phones that ring in turn, calls to satellite and premium numbers, SIP over TCP or TLS, encrypted desk phones, IPv6 for calls, apps on networks that block UDP, forwarding set on the phone, listening to messages on a desk phone, lamps that show new messages or who is on the phone, picking up a colleague's call, parking, queues, conferences, and fax. Calls overseas are closed until an administrator opens a country.
+The first release has none of these: phones that ring in turn, calls to satellite and premium numbers, SIP over TCP without TLS, encrypted lines, IPv6 for calls, apps on networks that block UDP, forwarding set on the phone, listening to messages on a desk phone, lamps that show new messages or who is on the phone, picking up a colleague's call, parking, queues, conferences, and fax. Calls overseas are closed until an administrator opens a country.
 
 ## Layout
 
@@ -85,7 +85,7 @@ All containers run without root, with a read-only file system, without capabilit
 
 The socket for the server has to be in a volume in memory (`tmpfs`) that belongs to user 10002. If it were on the disk, a disk that hangs would hold up the engine as well.
 
-Both sockets accept one user each, which the kernel vouches for: `engine.sock` the server, and `ws.sock` the proxy.
+Both sockets accept one user each, which the kernel vouches for: `engine.sock` the server, and `ws.sock` the proxy. **Planned:** `phones.sock` does the same for the proxy of desk phones.
 
 ## Inside the engine
 
@@ -507,7 +507,7 @@ Nothing else is a number, and the phone gets 404.
 3. The office of the number that the extension shows.
 4. The first office.
 
-A phone over TLS will name its own office first, and a network that says something else will only give a warning. An address that a proxy has passed on chooses no office. If there are several offices, the status warns of each desk phone that names none while no network fits.
+For a phone over TLS the first one is left out, because an address that a proxy has passed on chooses no office. If that address fits another office than the one that the phone names, the status only warns. If there are several offices, the status warns of each desk phone that names none while no network fits.
 
 ### How a line talks to its provider
 
@@ -578,7 +578,7 @@ The numbers are 000, 0000 (for people used to dialling 0 for a line), 106, 110, 
 
 They are part of the program. No setting can add or remove one. `+61` in front of one of them is ignored, and so is a `#` behind it, because many phones send a number with that key. A trunk is sent 106 for 106, and 000 for all others, because 112 does not work from fixed lines.
 
-**Who may call them.** Every phone that is signed in. **Planned:** a phone on a local network whose sign-in fails may as well, once it has answered one challenge with anything, because that proves its address. `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` is on by default.
+**Who may call them.** Every phone that is signed in. **Planned:** a phone on a local network whose sign-in fails may as well, once it has answered one challenge with anything, because that proves its address. `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` is on by default. Over TLS an address proves nothing, so other rules hold there, see "Desk phones over the internet".
 
 **Never refused for its form.** `urn:service:sos` counts as 000. Of a message with several parts, such as a location, only the one about the sound is read. If nobody can read it, the phone gets our offer. It does not matter what the message requires, whether it has one usable `Contact`, or whether there are headers behind the address (`?x=y`). And a call that a signed-in phone has made and that cannot be carried at all is written down like every other one. Three things are left out, and get a refusal without an entry: a message that cannot be read, one of another version of SIP, and one with the tag of a call that we do not know. That last one changes an old call, for example after a restart, and must never become a new call to 000.
 
@@ -628,7 +628,7 @@ A wrong address is better than no call, because the person at 000 asks.
 
 ## SIP
 
-The engine speaks SIP over UDP with desk phones and trunks, and over a WebSocket behind the proxy with the app. It understands `REGISTER`, `INVITE`, `ACK`, `CANCEL`, `BYE`, `OPTIONS`, `REFER` and `NOTIFY`. `Allow` and `Supported` name only what works. A method that we do not have gets 405. A request that begins something and requires more than we can do gets 420, except a call to 000. During a call we ignore what a request requires, because the call matters more.
+The engine speaks SIP over UDP with desk phones and trunks, and over a WebSocket behind the proxy with the app. **Planned:** over TLS with desk phones on the internet. It understands `REGISTER`, `INVITE`, `ACK`, `CANCEL`, `BYE`, `OPTIONS`, `REFER` and `NOTIFY`. `Allow` and `Supported` name only what works. A method that we do not have gets 405. A request that begins something and requires more than we can do gets 420, except a call to 000. During a call we ignore what a request requires, because the call matters more.
 
 - **Signing in.** Every `REGISTER` and `INVITE` is challenged, except on a connection that was opened with a ticket: Digest with MD5, because that is what desk phones know, `qop=auth`, and the realm `rusterisk`. A challenge is good for 5 minutes and for the address it was sent to, and an answer works once. An unknown device, a wrong password and the name of a browser look alike.
 - **Phones that are refused.** The phone hears only that it is refused, or nothing at all. The log says from which address it came and why: a wrong name or password, a signature that is not what we asked for or not for this request, a `Contact` that cannot be used, a message that cannot be used, or a network where no phone may be. There is one line for each of these kinds in 10 seconds at most, and it says how many were left out. For a network where no phone may be it is one line in an hour, with the number of packets and of addresses. A username is written in full only if it has the form of ours, because people type the password into the wrong field.
@@ -638,6 +638,22 @@ The engine speaks SIP over UDP with desk phones and trunks, and over a WebSocket
 - **One phone, one place.** A new registration replaces the old one. It lasts as long as the phone asks, from 1 to 5 minutes, and the reply says so in `Contact` and in `Expires`. The phone is kept, and is rung, for 32 seconds longer, because its next request can be late or get lost. Some phones ask for an hour and keep to it, whatever they hear. So a phone that replies to our questions stays for the time that it asked for, up to an hour. One that has not replied, has stopped replying, or came back in time before is held to ours. The log says when a phone did not sign in again in time. For a browser the registration lasts as long as its connection. The address in its `Contact` can have 512 bytes, and with a longer one the phone gets 400. Over UDP, whoever gets the address of a phone that has just been switched off gets its questions and its calls until its registration ends, which can be an hour if it replies to our questions.
 - **Asking phones.** Every 30 seconds the engine asks each desk phone with `OPTIONS` whether it is there, not all at the same moment. Any reply will do. A phone that has replied before and says nothing until the next question is not rung until it replies again or signs a request, except for a call back from emergency services. The log says when a phone is gone and when it is back, at most once an hour for each phone, and how often it happened in between. Some phones never reply to such questions, and others stop replying although they work. A phone that signs a request after it was silent counts as one of them until it replies again. They are asked every 5 minutes, are rung as long as they are signed in, and the log says once which ones they are. An app or a browser has a connection instead. The other end of a call is asked in the same way. There, 481 ("no such call") counts as a reply as well, unless the phone has started again since the call began.
 - **`X-Rusterisk-Call`** has the name of the call, in every `INVITE` to a phone and, once the call has begun, in every reply to an `INVITE` of a phone, except where the engine refuses a change by itself (415, 481, 491 and 500). It never goes to a line. `X-PBX-Call-ID` is something else, see "Waking a mobile phone".
+
+### Desk phones over the internet
+
+**Planned.** A desk phone at home or in another office, and every desk phone if the machine is in a data centre, connects with TLS to TCP 5061, at the name in `RUSTERISK_PHONES_NAME`. At the phone's end, nobody has to open a port or set up a VPN. UDP 5060 stays for local networks only. Phones behind a VPN use it too, if `RUSTERISK_LOCAL_NETS` has their network. Where a rule here differs from one above or from "Limits", this one holds for these phones. Everything counts by connection and by phone, never by address, because a whole office can come from one.
+
+- **TLS 1.2 or 1.3** ends in a proxy of its own, apart from the one for web pages, with its own user and its own certificate. So a fault or a crowd at the web pages never touches a desk phone. It reads no SIP, and passes the bytes to the engine through `phones.sock`, after the first line that "The proxy" describes. The phone has to check our certificate. Some makers leave that off, and then somebody on the way can take our place.
+- **Being connected proves nothing.** Every `REGISTER` and every `INVITE` that begins a call is challenged. A challenge is good only for the connection that it was sent on. Another name on the same connection has to sign for itself.
+- **A sign-in belongs to its connection** and ends with it. It lasts 60 seconds, and is never written to `registrations.json`. The engine asks each of these phones every 30 seconds, and any reply will do. After two questions without one the phone counts as gone. What we send to the phone goes over that connection and nowhere else, whatever `Via` or `Contact` say. A phone that is removed loses its connections within 5 seconds, except during a call to 000.
+- **A call does not end with its connection,** because the sound does not go through the proxy. The phone connects again and goes on.
+- **Who may change a call.** Without a signature, only the connection that its leg is on. On any other one a request gets 401, and the call moves there once the phone of that leg has signed. A reply never moves a call, and no call moves from TLS to UDP.
+- **Before a correct signature** every request gets 401, whatever it asks for, and whether or not there is such a phone or such a call. Only a call to 000 can go on without one, see the next point. `ACK`, `CANCEL` and replies that belong to nothing get no answer. What cannot be read closes the connection.
+- **A call to 000 without a correct signature** is taken if it names a desk phone of the site and has answered one challenge with anything. There is one at a time for each phone, and four in all. These four are apart from those for phones on local networks, so nobody on the internet can take a place from a phone in the office. It never ends a call that was signed, and ends an earlier one of the same phone only if that has had no sound for 10 seconds. `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` switches this off as well. While `devices.json` is missing or cannot be read and the site is from the disk, no phone over TLS can call 000, because the engine knows none of their names.
+- **The name of a phone is half a secret,** because of the rule above. No log shows it whole, only the extension or its first characters.
+- **A test number** goes the same way, has to be signed, and plays a sentence. It needs no line and calls nobody.
+- **`Via` names TLS, and `Contact` the name in the certificate:** `RUSTERISK_PHONES_NAME`, port 5061, `transport=tls`. With an address in numbers, a phone that connects again would refuse the certificate.
+- **Empty lines** between messages are skipped. Two in a row get one back (RFC 5626, 5.4), because phones find out in this way whether they are still connected.
 
 ## Sound
 
@@ -658,15 +674,26 @@ Each packet is passed on when it arrives. Nothing is converted, except between t
 
 An answer names every codec that both phones can do, the one in use first, because each side may send any of them. Sound in a codec that the other phone has given up is not passed on.
 
-Keypad digits follow RFC 4733. The app encrypts its sound (DTLS-SRTP), and its certificate has to match what it said over its connection. Desk phones do not encrypt, so they belong on a local network or a VPN.
+Keypad digits follow RFC 4733. The app encrypts its sound (DTLS-SRTP), and its certificate has to match what it said over its connection. Desk phones over UDP do not encrypt, so they belong on a local network, or behind a VPN.
+
+**Planned, with every point of this list:** sound of desk phones over TLS is encrypted with SRTP (RFC 3711), and so are the reports about it. The one exception is a call to 000 from a phone that offers no key. The key is in the SDP (RFC 4568), which TLS protects on its way.
+
+- **One suite:** `AES_CM_128_HMAC_SHA1_80`. We offer `RTP/SAVP`. We also take `RTP/SAVPF`, and `RTP/AVP` with a key, because some phones write it so, and we answer in the same form. If a phone offers sound with a key and without one, we take the one with the key.
+- **An ordinary call without a key gets 488.** It is never "encrypted if possible", because nobody would notice when it is not. Only a call to 000 is taken without a key as well. Its sound then goes only to the address of the phone's connection, and is accepted only from there.
+- **Our key** is random, and one leg keeps it for its whole life. An offer that names our own key is refused. The sender itself refuses to use the number of a packet twice with one key, because that would give the sound away. No log shows a key.
+- **A new key of the phone** can come with each offer. The one before counts until a packet fits the new one, and stays if the offer fails. A key that has ended does not come back.
+- **What comes in** is checked in this order: size, header, signature, and whether it has been here before. Nothing changes before the signature has proved correct. A leg with a key never takes a packet without encryption.
+- **The format of the packets is our own code, and the ciphers are not.** Tests compare it with the examples in RFC 3711 and with a second implementation.
+- **The engine can hear it.** Each phone agrees on keys with us and never with the other phone, and the engine encrypts again for the other side. A line and a phone over UDP get the sound without encryption.
 
 **Sound goes only to an address that has been proven:**
 
 - **Desk phone:** at once to the address that it signed in from. To another one only after sound has come from there, and only on a local network.
+- **Planned: desk phone over TLS.** The address in its SDP gets at most 10 packets until one with a correct signature has come from the phone. It gets none if that address is private, our own, or no ordinary address on the internet. The first correct one says where the phone is. After that the sound moves only when 5 correct ones in a row have come from a new place, each newer than all before.
 - **Trunk:** only to its `networks`. When we call, at once. When the trunk calls, nothing before its ACK, because a forged call could aim our sound at someone. **Planned:** until real sound flows, the engine sends silence and reports of its own, because a firewall in front of us lets sound in only from where we have sent some. For an emergency call, and for a possible call back after its ACK, we also send to the address that the provider names, unless that is private or on a local network: the call must not stay silent because a list is incomplete.
 - **App and browser:** the addresses that they offer are ignored. We answer only connection checks that are signed with the password of this call, and then check that address ourselves. Until it answers, it gets at most 10 packets. An app is told both addresses of ours. A browser is told one: the public one, or the office address if its connection comes from a local network.
 
-Sound of a desk phone is accepted only from its own addresses. The first packet of a round fixes address and port until the next one. The place that the phone named in its SDP can still take over until a second has passed and 50 packets have come from the first one.
+Sound of a desk phone over UDP is accepted only from its own addresses. The first packet of a round fixes address and port until the next one. The place that the phone named in its SDP can still take over until a second has passed and 50 packets have come from the first one.
 
 ## Limits
 
@@ -690,6 +717,7 @@ Sound of a desk phone is accepted only from its own addresses. The first packet 
 | Sound | 1,500 bytes for a packet, 150 packets a second for a leg |
 | Apps connected | 200, and at most 3 for each. A new connection closes the older ones once it has signed in |
 | Tickets of browsers | 5 open ones for a device, where a new one pushes out the oldest, and 500 in all. Each is good for a minute |
+| Desk phones over TLS | **Planned.** 3 connections for each phone that have signed and 3 that have not, 300 in all. 100 more that have named no phone yet. If all places are taken, a stranger never gets that of a phone that has signed. A connection has 5 seconds to name a phone, and then 30 to sign. Without a correct signature it is closed after 20 requests. Neither ends it during a call to 000. A message has 8 KB before the first correct signature, and 32 KB after it, and one header has 64 values at most |
 | Connections without a valid key | 10 for an address, 100 in all, 10 seconds, 8 KB of headers |
 | Number sent to a trunk | 20 digits and a `+` |
 | Voicemail | See "Voicemail" |
@@ -699,12 +727,13 @@ Sound of a desk phone is accepted only from its own addresses. The first packet 
 | Port | For | From |
 |---|---|---|
 | UDP 5060, on the office address only | Desk phones | Local networks. Everyone else is dropped unread and shown in the status. Where the public address is translated to the office address, as in most clouds, that list is what protects the port |
+| TCP 5061 | **Planned.** Desk phones over TLS, through a proxy of their own | The internet |
 | UDP 5062 to 5081, one for each trunk | Trunks | The `networks` of that trunk |
-| UDP 10000 to 10519 | Sound of desk phones and trunks | Local networks and providers |
+| UDP 10000 to 10519 | Sound of desk phones and trunks | Local networks and providers. **Planned:** with 5061 also the internet, and from there only encrypted, except in a call to 000 |
 | UDP 3478 | Sound of all apps and browsers | The internet |
 | TCP 443 | Pages, apps and browsers that call, through the proxy | The internet |
 
-All ports for sound are opened at the start, so none can be missing for 000. The router of the office forwards two ports to the machine, TCP 443 and UDP 3478, and none at all if no app is used outside. Signalling is marked cs3 and sound ef.
+All ports for sound are opened at the start, so none can be missing for 000. The router of the office forwards two ports to the machine, TCP 443 and UDP 3478, and none at all if no app is used outside. **Planned:** for desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. On 5061 a firewall must never drop anything silently: a refusal tells a phone at once that its connection is dead, and without one it can take minutes to notice. Signalling is marked cs3 and sound ef.
 
 If the office address does not exist yet when the engine starts, it tries again every second.
 
@@ -715,7 +744,7 @@ If the office address does not exist yet when the engine starts, it tries again 
 | `RUSTERISK_ADDRESS` | The office address: the one that phones know, written into messages. By default the address of the default route |
 | `RUSTERISK_LISTEN` | The address to listen on, if it is not the office address, for example behind Docker's own network |
 | `RUSTERISK_LOCAL_NETS` | The networks that desk phones can be on, separated by commas, each `/8` or smaller. By default all private ranges: `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` |
-| `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` | **Planned.** `yes` or `no`. Whether phones on local networks can call emergency services when their sign-in fails. By default `yes`. While `devices.json` is missing or cannot be read and the site is from the disk, they always can, because no phone can sign in then |
+| `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` | **Planned.** `yes` or `no`. Whether a desk phone can call emergency services when its sign-in fails: on a local network, and over TLS as "Desk phones over the internet" says. By default `yes`. With `no`, neither can. While `devices.json` is missing or cannot be read and the site is from the disk, phones on local networks always can, because no phone can sign in then. Over TLS none can then, whatever is set here |
 | `RUSTERISK_EXTERNAL_ADDRESS` | **Planned.** The public address, which goes into messages to lines and to phones outside. An IPv4 address, or a name that is looked up every minute, where the last good answer stays. Without it, lines are told the office address, and the status warns |
 | `RUSTERISK_PLACE` | **Planned.** `office`, or `cloud` for a machine in a data centre. With `cloud`, there are no local networks unless `RUSTERISK_LOCAL_NETS` names them, or every machine in the same private network would count as a desk phone. By default `office` |
 | `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out, and not for a machine with a server. Without it, a new engine has no phones until the server sends a site. If the file is missing or wrong, the engine does not start |
@@ -739,6 +768,7 @@ These are for tests only, and an engine in an office has none of them. If one is
 | `RUSTERISK_NAME` | **Planned.** The one name of the site, such as `pbx.example`. The next two are made from it |
 | `RUSTERISK_URL` | The address people use for the web pages, such as `https://pbx.example`. Without it nobody can sign in |
 | `RUSTERISK_WS_URL` | The address that the app connects to, such as `wss://pbx.example/ws`. Without it no mobile phone can be paired |
+| `RUSTERISK_PHONES_NAME` | **Planned.** The name that desk phones connect to over TLS, such as `phones.pbx.example`. Never the same as `RUSTERISK_NAME`, so that the certificate of one is worth nothing for the other. Without it, port 5061 is not used |
 | `RUSTERISK_TRUSTED_PROXIES` | Addresses of the proxy in front of the API, so that limits apply to each client and not to the proxy. Name the proxy only, never its whole network |
 | `RUSTERISK_TIMEZONE` | The time zone of the site, such as `Australia/Brisbane` |
 | `RUSTERISK_EXTERNAL_ADDRESS` | The public address of the site. Empty if no phone is used outside and no line needs it |
@@ -753,9 +783,9 @@ The server does not stop when one of its settings is not valid. It logs the reas
 
 ### The proxy
 
-**Planned, and being designed anew.** A small program of our own in Rust takes the place of nginx. It ends TLS and passes bytes on, to the engine for phones and to the server for pages. Until its rules are written down here, what this page says about a proxy, its settings and its volume is not final. What was built with nginx has been removed.
+**Planned, and being designed anew.** A small program of our own in Rust takes the place of nginx. It runs twice, once for web pages and apps, and once for desk phones. It ends TLS and passes bytes on, to the engine for phones and to the server for pages. Its rules for desk phones are under "Desk phones over the internet". Until those for web pages are written down here, what this page says about a proxy, its settings and its volume is not final. What was built with nginx has been removed.
 
-**The first line** of each connection that it passes on says who the client is: `1 192.0.2.1 50000 1.3` and a line feed. That is the version of this form, an IPv4 address, a port and the version of TLS, `1.2` or `1.3`, in ASCII and in at most 64 bytes with the line feed. After it comes only what the client sends. `crates/preface` writes and reads it, and there is one way to write each line. The engine and the server believe it only from the user of the proxy, and only for limits, for records and to show it. An address in it is never a local one, chooses no office and proves nobody.
+**The first line** of each connection that it passes on says who the client is: `1 192.0.2.1 50000 1.3` and a line feed. That is the version of this form, an IPv4 address, a port and the version of TLS, `1.2` or `1.3`, in ASCII and in at most 64 bytes with the line feed. After it comes only what the client sends. `crates/preface` writes and reads it, and there is one way to write each line. The engine and the server believe it only from the user of the proxy, and only for limits, for records and to show it. There is one thing more: the sound of a call to 000 without a key goes to that address, see "Sound". An address in it is never a local one, chooses no office and proves nobody.
 
 ## The app and the engine
 
@@ -1058,7 +1088,8 @@ An old disk that is put back into the same machine is not noticed, and nor is a 
 ## Known limits
 
 - Nothing protects a call from a phone that is already in it. Removing a phone ends its calls, but what was said before was heard.
-- The sound of desk phones is not encrypted. Whoever can listen on the office network can hear it.
+- The sound of lines and of desk phones over UDP is not encrypted. Whoever can listen on the office network, or between us and the provider, can hear it.
+- **Planned:** a desk phone over TLS needs the internet, the proxy, and a certificate that has not run out. Without one of them it cannot call anybody, not even 000. If its connection breaks and nobody tells it, it can take minutes to notice, and it cannot call 000 until then, although it looks as always. So every office with such phones needs a mobile phone, charged and within reach. The guide and a sticker at the phone will say: if 000 does not ring within 10 seconds, hang up and use the mobile.
 - A phone without any sign-in cannot answer a challenge, so it cannot call emergency services. Some phones refuse to dial at all then.
 - A backup brings back messages that were erased and phones that were removed after it was made.
 - An old disk in the same machine brings such things back without anybody noticing. See "After a restore".
