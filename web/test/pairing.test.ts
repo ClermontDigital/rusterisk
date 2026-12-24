@@ -273,6 +273,8 @@ test("the dialog names a phone that came with the code before", async () => {
   await page.click("Show a new code");
   await page.sees("The phone is paired");
   assert.equal(codes, 2);
+  await page.click("Close");
+  await until("it is closed", () => !page.dialog());
 });
 
 test("the dialog says that a code was not used once it has looked after its end", async (t) => {
@@ -303,6 +305,8 @@ test("the dialog says that a code was not used once it has looked after its end"
   assert.ok(!page.says(NOTHING));
   list.now = answers["GET extensions"];
   await page.sees(NOTHING);
+  await page.click(CANCEL);
+  await until("it is closed", () => !page.dialog());
 });
 
 test("closing the dialog cancels the code", async () => {
