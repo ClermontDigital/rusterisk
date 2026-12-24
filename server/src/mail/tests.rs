@@ -11,10 +11,7 @@ use crate::{
     db::{Caller, Owner, VoicemailChange, Wanted},
     test_log::capture,
     types::DisplayName,
-    voicemail::{
-        office::{Office, ago, number, until},
-        sample::{Sample, recording},
-    },
+    voicemail::office::{Office, Sample, ago, message_id, number, recording, until},
 };
 
 const SAM: &str = "sam@office.example";
@@ -22,8 +19,9 @@ const ALEX: &str = "alex@office.example";
 
 const QUICK: MailTiming = MailTiming {
     look_every: Duration::from_millis(10),
-    send: Duration::from_millis(500),
-    send_now: Duration::from_millis(500),
+    connect: Duration::from_secs(1),
+    send: Duration::from_secs(1),
+    send_now: Duration::from_secs(1),
     try_again: Duration::from_millis(10),
 };
 
@@ -31,7 +29,7 @@ struct Site {
     office: Office,
     server: FakeServer,
     mailer: Arc<Mailer>,
-    mailbox: MailboxId,
+    extension: ExtensionId,
 }
 
 fn url() -> SiteUrl {
@@ -46,7 +44,7 @@ impl Site {
     /// The extension 101 has mail about messages sent to Sam. Nothing is running yet.
     async fn with(server: FakeServer, timing: MailTiming) -> Self {
         let office = Office::new().await;
-        let (mailbox, _) = office.add("101").await;
+        let (extension, _) = office.add("101").await;
         office.mail_to("101", SAM, VoicemailChange::default()).await;
         let mailer = Arc::new(Mailer::new(
             &server.settings(),
@@ -61,7 +59,7 @@ impl Site {
             office,
             server,
             mailer,
-            mailbox,
+            extension,
         }
     }
 
@@ -70,19 +68,25 @@ impl Site {
         tokio::spawn(self.mailer.clone().run());
     }
 
-    fn leave(&self, counter: u32) {
-        let time = ago(600) + u64::from(counter);
-        self.office
-            .leave(&self.mailbox, &Sample::new(time, counter));
+    fn leave(&self, n: u32) {
+        let sample = Sample::new(ago(600) + u64::from(n), n);
+        self.office.leave(self.extension, &sample);
         self.office.voicemail.look_soon();
     }
 
+    /// What the API does.
     async fn change(&self, change: VoicemailChange) {
         let (by, number) = (Caller::admin(), number("101"));
         let changed = self.office.db.change_voicemail(&by, &number, &change);
-        if let Some(gone) = changed.await.unwrap() {
-            self.mailer.tell_of_change(gone);
-        }
+        changed.await.unwrap();
+        self.mailer.look_soon();
+    }
+
+    /// The mails that would still go out if there were time enough.
+    async fn due(&self) -> Vec<DueMail> {
+        let soon = SystemTime::now() + 2 * QUICK.send;
+        let due = self.office.db.due_mails(soon, self.mailer.patience());
+        due.await.unwrap()
     }
 
     async fn until_received(&self, count: usize) -> Vec<Received> {
@@ -121,13 +125,13 @@ async fn a_message_is_mailed_once() {
     assert_eq!(mail.user, Some(user));
     assert_eq!(
         mail.header("Subject"),
-        "Voicemail for Reception (101) from 61299990000"
+        "Voicemail for Reception (101) from 0299990000"
     );
     assert_eq!(mail.header("To"), SAM);
     assert_eq!(mail.header("Auto-Submitted"), "auto-generated");
     assert!(mail.header("Message-ID").ends_with("@office.example>"));
     assert!(!mail.header("Date").is_empty());
-    assert!(mail.text.contains("Length: 0:09\r\n"));
+    assert!(mail.text.contains("Length: 0:02\r\n"));
     // The link in it works, and only for this message.
     let key = mail.key("key").unwrap();
     assert!(site.opens(&key).await);
@@ -165,7 +169,7 @@ async fn the_recording_can_be_in_the_mail() {
     let (_, file) = file.split_once("\r\n\r\n").unwrap();
     let (file, _) = file.split_once("\r\n--").unwrap();
     let file = STANDARD.decode(file.replace("\r\n", "")).unwrap();
-    assert!(file == recording(9));
+    assert!(file == recording(2));
 }
 
 /// The mail is worth more than what is attached to it.
@@ -177,10 +181,10 @@ async fn a_recording_that_cannot_be_read_is_left_out() {
         ..VoicemailChange::default()
     };
     site.change(change).await;
-    let inbox = site.office.folder(&site.mailbox, "INBOX");
     let sample = Sample::new(ago(60), 1);
-    sample.put(&inbox, 0).unwrap();
-    fs::remove_file(inbox.join("msg0000.wav")).unwrap();
+    site.office.leave(site.extension, &sample);
+    let folder = site.office.folder(site.extension);
+    fs::remove_file(folder.join(format!("{}.wav", sample.id))).unwrap();
     site.run();
     let mail = site.until_received(1).await.remove(0);
     assert!(!mail.text.contains("audio/wav"));
@@ -191,22 +195,23 @@ async fn a_recording_that_cannot_be_read_is_left_out() {
 #[tokio::test]
 async fn callers_cannot_write_into_a_mail() {
     let site = Site::new(FakeServer::start().await).await;
-    let hostile = [
-        "\"Bcc: eve@other.example\" <101>",
+    let numbers = [
+        "101",
         "eve@other.example",
-        "101\\r\\nBcc: eve@other.example",
-        "\"https://evil.example\" <+61\u{202e}299990000>",
+        "101\r\nBcc: eve@other.example",
+        "+61\u{202e}299990000",
+        "https://evil.example",
         "<script>",
     ];
-    for (counter, callerid) in (0..).zip(hostile) {
+    for (n, number) in (1..).zip(numbers) {
         let sample = Sample {
-            callerid: callerid.into(),
-            ..Sample::new(ago(60) + u64::from(counter), counter)
+            number: Some(number),
+            ..Sample::new(ago(60) + u64::from(n), n)
         };
-        site.office.leave(&site.mailbox, &sample);
+        site.office.leave(site.extension, &sample);
     }
     site.run();
-    for mail in site.until_received(hostile.len()).await {
+    for mail in site.until_received(numbers.len()).await {
         assert_eq!(mail.to, [SAM]);
         let from = mail
             .header("Subject")
@@ -234,33 +239,119 @@ async fn names_are_encoded() {
     assert!(mail.header("Subject").contains("=?utf-8?"));
 }
 
-/// A server that hangs is a normal case. Messages, phones and the record do not notice.
+/// A server that hangs is a normal case. Messages and the record do not notice.
 #[tokio::test]
 async fn a_mail_server_that_never_answers() {
-    for mood in [Mood::Silent, Mood::SilentAtTheEnd] {
-        let server = FakeServer::start().await;
-        server.is(mood);
-        let site = Site::new(server).await;
-        site.run();
-        site.leave(1);
-        site.until_state(MailState::Failing).await;
-        // While the next try hangs, a new message is there as quickly as always.
-        site.leave(2);
-        until(|| async { (site.office.messages("101").await.len() == 2).then_some(()) }).await;
-        assert!(site.office.applier.apply_with_voicemail().await);
+    let server = FakeServer::start().await;
+    server.is(Mood::Silent);
+    let site = Site::new(server).await;
+    site.run();
+    site.leave(1);
+    site.until_state(MailState::Failing).await;
+    // While the next try hangs, a new message is there as quickly as always.
+    site.leave(2);
+    until(|| async { (site.office.messages("101").await.len() == 2).then_some(()) }).await;
 
-        site.server.is(Mood::Good);
-        site.until_state(MailState::Ready).await;
-        until(|| async {
-            let due = site
-                .office
-                .db
-                .due_mails(SystemTime::now() + LINK_LIFE / 7)
-                .await;
-            due.unwrap().is_empty().then_some(())
-        })
-        .await;
+    site.server.is(Mood::Good);
+    site.until_received(2).await;
+    site.until_state(MailState::Ready).await;
+    until(|| async { site.due().await.is_empty().then_some(()) }).await;
+}
+
+/// The mail may have arrived each time. And whatever is wrong with this one, others get through.
+#[tokio::test]
+async fn a_mail_without_an_answer_holds_up_no_other_and_ends() {
+    let server = FakeServer::start().await;
+    server.is(Mood::SilentAbout("from 0411111111"));
+    let site = Site::new(server).await;
+    site.run();
+    let hopeless = Sample {
+        number: Some("0411111111"),
+        ..Sample::new(ago(60), 1)
+    };
+    site.office.leave(site.extension, &hopeless);
+    site.office.voicemail.look_soon();
+    site.until_received(1).await;
+    // It hangs now, and will do so for a second.
+    site.leave(2);
+    let received = site.until_received(2).await;
+    let good = "Voicemail for Reception (101) from 0299990000";
+    assert_eq!(received[1].header("Subject"), good);
+
+    let times = usize::try_from(TIMEOUTS).unwrap();
+    site.until_received(1 + times).await;
+    until(|| async { site.due().await.is_empty().then_some(()) }).await;
+    site.wait_in_vain().await;
+    let subjects = site.server.subjects();
+    assert_eq!(subjects.len(), 1 + times, "{subjects:?}");
+    assert_eq!(subjects.iter().filter(|s| *s == good).count(), 1);
+}
+
+/// It may be the recording that the mail server looks into for too long.
+#[tokio::test]
+async fn after_no_answer_the_recording_stays_at_home() {
+    let server = FakeServer::start().await;
+    server.is(Mood::SilentAtTheEnd);
+    let site = Site::new(server).await;
+    let change = VoicemailChange {
+        mail_recording: Some(true),
+        ..VoicemailChange::default()
+    };
+    site.change(change).await;
+    site.run();
+    site.leave(1);
+    let received = site.until_received(2).await;
+    let has_recording = |mail: &Received| mail.text.contains("Content-Type: audio/wav");
+    assert!(has_recording(&received[0]) && !has_recording(&received[1]));
+    // Whichever of them arrived, the link in the newest one works.
+    assert!(site.opens(&received[1].key("key").unwrap()).await);
+}
+
+/// It was chosen, and before it goes out, someone deletes the message.
+#[tokio::test]
+async fn a_mail_that_was_cancelled_is_not_sent() {
+    let site = Site::new(FakeServer::start().await).await;
+    site.office.keep();
+    site.leave(1);
+    let mail = until(|| async { site.due().await.pop() }).await;
+    let by = Caller::admin();
+    site.office
+        .db
+        .want(&by, Owner::Everyone, &message_id(1), Wanted::Delete)
+        .await
+        .unwrap();
+    let outcome = site.mailer.send(Job::One(Box::new(mail))).await;
+    assert_eq!(outcome, Outcome::NotTried);
+    assert_eq!(site.server.connections(), 0);
+}
+
+#[tokio::test]
+async fn only_one_mail_tries_a_server_that_takes_none() {
+    let wait = Duration::from_secs(60);
+    let mut line = Line {
+        sending: JoinSet::new(),
+        busy: HashMap::new(),
+        backoff: Backoff::new(wait, wait),
+        paused: None,
+    };
+    for _ in 0..AT_ONCE {
+        assert!(line.has_room());
+        line.sending.spawn(async { Outcome::General });
     }
+    assert!(!line.has_room());
+    while let Some(ended) = line.sending.join_next_with_id().await {
+        line.end(ended, wait);
+        assert!(!line.has_room());
+    }
+    // The minute is over.
+    line.paused = Some(Instant::now());
+    assert!(line.has_room());
+    line.sending.spawn(async { Outcome::Done });
+    assert!(!line.has_room());
+    let ended = line.sending.join_next_with_id().await.unwrap();
+    line.end(ended, wait);
+    line.sending.spawn(std::future::pending());
+    assert!(line.has_room(), "mails get through again");
 }
 
 #[tokio::test]
@@ -292,7 +383,7 @@ async fn everything_that_can_be_wrong_with_a_mail_server() {
         (good.settings(), Mood::HangsUp, "the mail server"),
         (good.settings(), Mood::WithoutTls, "does not offer TLS"),
         (good.settings(), Mood::Silent, "does not answer in time"),
-        (good.settings(), Mood::Busy, "refuses the mail (code 421)"),
+        (good.settings(), Mood::Busy, "takes no mail now (code 421)"),
         (
             good.settings(),
             Mood::RefusesSignIns,
@@ -312,7 +403,8 @@ async fn everything_that_can_be_wrong_with_a_mail_server() {
             recording: None,
         };
         let to = MailAddress::parse(SAM).unwrap();
-        let error = sender.send(&to, letter, QUICK.send).await.unwrap_err();
+        let error = sender.send(&to, letter, QUICK.connect, QUICK.send).await;
+        let error = error.unwrap_err();
         let text = error.to_string();
         assert!(text.contains(expected), "{mood:?}: {text}");
         assert!(!text.contains('@'), "{text}");
@@ -324,6 +416,27 @@ async fn everything_that_can_be_wrong_with_a_mail_server() {
         assert_eq!(server.received().len(), 0);
     }
     assert!(!logged.text().contains('@'), "{}", logged.text());
+}
+
+#[tokio::test]
+async fn what_happens_to_one_mail_says_nothing_about_the_others() {
+    let server = FakeServer::start().await;
+    let sender = Sender::new(&server.settings(), Some(&url())).unwrap();
+    let to = MailAddress::parse(SAM).unwrap();
+    for (mood, expected) in [
+        (Mood::SilentAtTheEnd, MailError::TimedOut),
+        (Mood::HangsUpAtTheEnd, MailError::Broken),
+    ] {
+        server.is(mood);
+        let letter = Letter {
+            subject: "Subject".into(),
+            text: "Text".into(),
+            recording: None,
+        };
+        let sent = sender.send(&to, letter, QUICK.connect, QUICK.send).await;
+        assert_eq!(sent, Err(expected));
+        assert!(!expected.is_general());
+    }
 }
 
 #[tokio::test]
@@ -400,23 +513,24 @@ async fn the_state_says_what_the_settings_are_good_for() {
 #[tokio::test]
 async fn many_messages_become_one_mail() {
     let site = Site::new(FakeServer::start().await).await;
-    for counter in 0..14 {
-        site.leave(counter);
+    for n in 1..=14 {
+        site.leave(n);
     }
     site.run();
     site.until_received(10).await;
     site.wait_in_vain().await;
     let subjects = site.server.subjects();
     assert_eq!(subjects.len(), 10);
-    let one = "Voicemail for Reception (101) from 61299990000";
-    assert!(subjects[..9].iter().all(|subject| subject == one));
-    assert_eq!(subjects[9], "5 more voicemail messages for Reception (101)");
+    let one = "Voicemail for Reception (101) from 0299990000";
+    // Several go out at once, so they can arrive in any order.
+    assert_eq!(subjects.iter().filter(|s| *s == one).count(), 9);
+    let many = "5 more voicemail messages for Reception (101)";
+    assert!(subjects.iter().any(|subject| subject == many));
     // The next one waits until an hour has passed since the first.
     site.leave(20);
     site.wait_in_vain().await;
     assert_eq!(site.server.received().len(), 10);
-    let later = SystemTime::now();
-    assert_eq!(site.office.db.due_mails(later).await.unwrap().len(), 1);
+    assert_eq!(site.due().await.len(), 1);
 }
 
 #[tokio::test]
@@ -436,19 +550,12 @@ async fn a_mail_that_is_refused_is_tried_again_and_does_not_hold_up_others() {
 #[tokio::test]
 async fn it_is_tried_for_a_day() {
     let site = Site::with(FakeServer::start().await, MailTiming::default()).await;
-    let start = SystemTime::now();
-    let mut now = start;
-    let mut tries = 0;
-    while let Some(next) = site.mailer.next_try(tries, now) {
-        assert!(next > now);
-        now = next;
-        tries += 1;
-    }
-    let all = now.duration_since(start).unwrap();
+    let waits = (0..TRIES - 1).map(|tries| site.mailer.wait_after(tries));
+    let all: Duration = waits.sum();
     let hour = Duration::from_secs(60 * 60);
     assert!(all >= 24 * hour && all < 25 * hour, "{all:?}");
     // However often it was tried, this does not overflow.
-    assert_eq!(site.mailer.next_try(u32::MAX, now), None);
+    assert_eq!(site.mailer.wait_after(u32::MAX), hour);
 }
 
 #[tokio::test]
@@ -524,12 +631,13 @@ async fn nothing_goes_to_an_address_that_is_not_confirmed() {
 async fn a_notice_is_tried_again() {
     let site = Site::new(FakeServer::start().await).await;
     site.server.is(Mood::HangsUp);
-    site.run();
+    // Nobody sends anything yet, so it has to be in the database.
     let gone = VoicemailChange {
         mail_to: Some(None),
         ..VoicemailChange::default()
     };
     site.change(gone).await;
+    site.run();
     site.until_state(MailState::Failing).await;
     site.server.is(Mood::Good);
     let mail = site.until_received(1).await.remove(0);
@@ -567,7 +675,7 @@ async fn a_new_link_takes_the_place_of_the_old_one() {
     };
     assert!(matches!(refused, MailTrouble::TooMany(_)), "{refused}");
     // Without the one that failed, and with the one about the message.
-    assert_eq!(site.server.received().len(), ASKED_PER_MAILBOX);
+    assert_eq!(site.server.received().len(), ASKED_PER_EXTENSION);
 }
 
 #[tokio::test]

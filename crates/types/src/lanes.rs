@@ -2,12 +2,16 @@
 //!
 //! The lane for calls to emergency services is emptied first, and each lane keeps its order. A leg
 //! stays in the lane it began in, so what is said about it arrives in the order in which it was
-//! said. The one exception is an end that makes room for a call to emergency services.
+//! said. There are two exceptions. An end that makes room for a call to emergency services goes in
+//! the lane for those. And a message about two legs in different lanes waits in the ordinary one,
+//! so what is said later about the urgent leg can overtake it. No call has two such legs yet.
 
 use crate::{Cause, Lane, LegId, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
 
-/// For a message about two legs. If they are in different lanes, it goes in the ordinary one. By
-/// the time it is taken there, everything that was sent before about either of them has been taken.
+/// For a message about two legs. If they are in different lanes, it goes in the ordinary one. There
+/// it comes after everything that was sent before about either of them, if whoever takes it looks
+/// into both lanes under one lock. The engine's queue still takes one lock for each lane, so in a
+/// short moment between the two this does not hold.
 fn lane_of(leg: LegId, other: Option<LegId>) -> Lane {
     match other {
         Some(other) if other.lane != leg.lane => Lane::Ordinary,

@@ -132,7 +132,7 @@ impl Google {
         let left = end.saturating_duration_since(Instant::now());
         let message = json!({"message": {
             "token": target.token(),
-            "data": {"call_id": call.as_str()},
+            "data": {"call_id": call.expose()},
             "android": {"priority": "HIGH", "ttl": format!("{}s", left.as_secs())},
         }});
         let request = Request::post(&self.address)

@@ -2,7 +2,10 @@ use std::{
     collections::{HashMap, VecDeque},
     hash::Hash,
     net::{IpAddr, Ipv6Addr},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -205,7 +208,8 @@ impl Drop for Counted {
 #[derive(Debug)]
 pub struct RefusalLimit {
     recorded: Mutex<HashMap<(Refusal, IpAddr), Instant>>,
-    together: Budget<()>,
+    /// One for the serious ones, and one for the others.
+    together: Budget<bool>,
 }
 
 impl RefusalLimit {
@@ -217,13 +221,16 @@ impl RefusalLimit {
     }
 
     /// Says yes once in a while for the same refusal of the same address, until there are too many
-    /// in all.
+    /// in all. Those that anyone can cause take no room from the serious ones.
     pub fn is_worth_recording(&self, refusal: Refusal, address: IpAddr, now: Instant) -> bool {
         let is_recent = |refusal: Refusal, then: Instant| {
             let quiet = match refusal {
                 // People do not type tokens. A script or a removed phone tries again and again,
                 // and would fill the record within a day.
                 Refusal::AdminSignIn | Refusal::DeviceSignIn => HOUR,
+                // Each one counts for the warning that somebody else may know a password. The wait
+                // for each name keeps them few.
+                Refusal::SecondFactor => Duration::ZERO,
                 _ => WINDOW,
             };
             now.duration_since(then) < quiet
@@ -240,11 +247,38 @@ impl RefusalLimit {
                 return false;
             }
         }
-        let yes = self.together.take(&(), now).is_ok();
+        let yes = self.together.take(&refusal.is_serious(), now).is_ok();
         if yes {
             recorded.insert(key, now);
         }
         yes
+    }
+}
+
+/// Lets so many lines a minute into the log, and counts the others.
+#[derive(Debug)]
+pub struct LogLimit {
+    lines: Budget<()>,
+    left_out: AtomicU64,
+}
+
+impl LogLimit {
+    pub fn new(per_minute: usize) -> Self {
+        Self {
+            lines: Budget::new(per_minute),
+            left_out: AtomicU64::new(0),
+        }
+    }
+
+    /// With the line comes how many were left out before it, if any were. `None`: leave this one
+    /// out as well.
+    pub fn line(&self, now: Instant) -> Option<Option<u64>> {
+        if self.lines.take(&(), now).is_err() {
+            self.left_out.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        let left_out = self.left_out.swap(0, Ordering::Relaxed);
+        Some((left_out > 0).then_some(left_out))
     }
 }
 
@@ -383,6 +417,47 @@ mod tests {
         // That was enough for all addresses together.
         assert!(!record(Refusal::Pair, "192.0.2.3", now));
         assert!(record(Refusal::Pair, "192.0.2.1", now + WINDOW));
+    }
+
+    #[test]
+    fn the_log_says_how_much_was_left_out() {
+        let limit = LogLimit::new(2);
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        assert_eq!(limit.line(start), Some(None));
+        assert_eq!(limit.line(after(30)), Some(None));
+        for _ in 0..1_000 {
+            assert_eq!(limit.line(after(59)), None);
+        }
+        assert_eq!(limit.line(after(60)), Some(Some(1_000)));
+        assert_eq!(limit.line(after(90)), Some(None));
+    }
+
+    #[test]
+    fn strangers_cannot_hide_a_serious_refusal() {
+        let limit = RefusalLimit::new(3);
+        let now = Instant::now();
+        let record = |refusal, n: u8| {
+            let address = IpAddr::from([192, 0, 2, n]);
+            limit.is_worth_recording(refusal, address, now)
+        };
+        assert!((0..3).all(|n| record(Refusal::SignIn, n)));
+        assert!(!record(Refusal::SignIn, 3));
+        for n in 0..3 {
+            let refusal = [Refusal::SecondFactor, Refusal::Confirm][usize::from(n % 2)];
+            assert!(record(refusal, n));
+        }
+        assert!(!record(Refusal::Confirm, 4), "they have a limit too");
+    }
+
+    #[test]
+    fn each_wrong_code_with_the_right_password_is_recorded() {
+        let limit = RefusalLimit::new(60);
+        let now = Instant::now();
+        let record = |refusal| limit.is_worth_recording(refusal, ip("192.0.2.1"), now);
+        assert!((0..60).all(|_| record(Refusal::SecondFactor)));
+        assert!(record(Refusal::SignIn));
+        assert!(!record(Refusal::SignIn));
     }
 
     /// Otherwise one forgotten script would push out everything else in 17 hours.

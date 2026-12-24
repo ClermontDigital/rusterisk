@@ -40,7 +40,7 @@ use crate::{
     api::limit::Budget,
     complaints::Complaints,
     files,
-    types::{CallId, DeviceUsername, PushTarget},
+    types::{CallId, DeviceId, PushTarget},
 };
 
 type RequestBody = Full<Bytes>;
@@ -77,8 +77,8 @@ pub const FCM_KEY_FILE: &str = "RUSTERISK_FCM_KEY_FILE";
 
 #[derive(Debug, Clone)]
 pub struct PushTiming {
-    /// From the start of a call: two thirds of `RING_SECONDS` in the dialplan. A phone that wakes
-    /// later than that does not ring any more.
+    /// From the start of a call: two thirds of the time that the engine lets it ring. A phone that
+    /// wakes later than that does not ring any more.
     pub useful: Duration,
     /// For one attempt.
     pub apple_answer: Duration,
@@ -202,7 +202,7 @@ impl<T> Provider<T> {
 }
 
 /// Whose phones a push can reach, as far as the settings go. It stays the same until the next start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Reach {
     pub apns: bool,
     pub fcm: bool,
@@ -220,7 +220,7 @@ impl Reach {
 pub struct Pusher {
     apple: Provider<Apple>,
     google: Provider<Google>,
-    budget: Budget<DeviceUsername>,
+    budget: Budget<DeviceId>,
     complaints: Mutex<Complaints>,
     timing: PushTiming,
 }
@@ -294,7 +294,7 @@ impl Pusher {
     /// out to be dead.
     pub async fn wake(
         &self,
-        device: &DeviceUsername,
+        device: &DeviceId,
         target: &PushTarget,
         call: &CallId,
         until: Instant,

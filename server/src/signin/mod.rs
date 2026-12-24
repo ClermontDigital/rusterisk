@@ -83,7 +83,7 @@ enum Problem {
 
 impl SignIn {
     /// Never fails, whatever is wrong with the files or the settings. Without this service nobody
-    /// can remove a lost phone, and an Asterisk that has no files yet would wait for ever.
+    /// can remove a lost phone.
     pub async fn start(config: &Config, db: &Db) -> Self {
         let mut sign_in = Self {
             site: config.url.clone(),

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sqlx::Row;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use crate::{
     people::{
@@ -350,6 +350,63 @@ async fn a_session_ends_after_12_hours_however_much_it_is_used() {
     assert!(!alice.browser.is_in(&test).await);
 }
 
+/// Such as while somebody copies it.
+#[tokio::test]
+async fn whoever_is_signed_in_can_look_while_another_program_holds_the_database() {
+    let test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    let mut other = database(&test).await;
+    let mut sql = async |statement| {
+        let done = sqlx::raw_sql(statement).execute(&mut other);
+        done.await.unwrap();
+    };
+    let new = json!({"number": "101", "name": "Reception"});
+    // One that wants to write, and one that only reads.
+    for hold in ["BEGIN IMMEDIATE", "BEGIN; SELECT * FROM site"] {
+        // Otherwise the next use is still the same one, and nothing has to be saved.
+        let_pass(&test, 60).await;
+        sql(hold).await;
+        assert!(alice.browser.is_in(&test).await);
+        // Only the first try to save something takes five seconds.
+        let start = Instant::now();
+        assert!(alice.browser.is_in(&test).await);
+        assert!(start.elapsed() < Duration::from_secs(4), "{hold}");
+
+        let refused = alice.call(&test, "POST", "/api/v1/extensions", new.clone());
+        let refused = refused.await;
+        assert_eq!(
+            (refused.status, refused.error()),
+            (503, "database_held".into())
+        );
+        assert!(refused.head.contains("retry-after: 60"), "{refused:?}");
+        sql("ROLLBACK").await;
+    }
+    let made = alice.call(&test, "POST", "/api/v1/extensions", new).await;
+    assert_eq!(made.status, 201, "{made:?}");
+}
+
+#[tokio::test]
+async fn whoever_is_signed_in_can_look_while_the_disk_is_full() {
+    let test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    let_pass(&test, 60).await;
+    let mut database = database(&test).await;
+    let mut sql = async |statement| {
+        let done = sqlx::raw_sql(statement).execute(&mut database);
+        done.await.unwrap();
+    };
+    sql("CREATE TRIGGER full BEFORE UPDATE ON sessions \
+         BEGIN SELECT RAISE(ABORT, 'no room'); END")
+    .await;
+    for _ in 0..3 {
+        assert!(alice.browser.is_in(&test).await);
+    }
+    // It is not called used, so it ends as if nobody had been there.
+    sql("DROP TRIGGER full").await;
+    let_pass(&test, 29 * 60).await;
+    assert!(!alice.browser.is_in(&test).await);
+}
+
 #[tokio::test]
 async fn what_a_page_asks_by_itself_does_not_keep_a_session_going() {
     let test = site().await;
@@ -513,7 +570,7 @@ async fn pairing_and_tokens_need_no_site() {
 
 #[tokio::test]
 async fn without_its_address_nobody_can_sign_in() {
-    let test = TestServer::without_asterisk(|_| {}).await;
+    let test = TestServer::without_engine(|_| {}).await;
     let mut browser = Browser::default();
     let body = json!({"code": setup_code(&test), "name": "alice", "password": PASSWORD});
     let refused = browser.call(&test, "POST", "/api/v1/setup/start", body);
@@ -762,7 +819,7 @@ async fn guess(test: &TestServer, address: &str, name: &str) -> Response {
 }
 
 async fn site_behind_a_proxy() -> TestServer {
-    TestServer::without_asterisk(|config| {
+    TestServer::without_engine(|config| {
         config.url = Some(SITE.parse().unwrap());
         config.trusted_proxies = "127.0.0.1".parse().unwrap();
     })
@@ -774,7 +831,7 @@ async fn site_behind_a_proxy() -> TestServer {
 async fn unfinished_sign_ins_and_setups_are_limited_for_each_client() {
     // More than there are places for checking passwords, so they do not take those either.
     const LIMIT: usize = 3;
-    let test = TestServer::without_asterisk(|config| {
+    let test = TestServer::without_engine(|config| {
         config.url = Some(SITE.parse().unwrap());
         config.trusted_proxies = "127.0.0.1".parse().unwrap();
         config.limits.arriving_per_address = LIMIT;
@@ -886,7 +943,7 @@ async fn wrong_setup_codes_slow_down_the_address() {
 
 /// The refusals of one kind, as the account that they name.
 async fn refused(test: &TestServer, action: &str) -> Vec<Option<String>> {
-    let sql = "SELECT account FROM audit WHERE kind = 'refusal' AND who_kind = 'unknown' \
+    let sql = "SELECT account FROM audit WHERE kind LIKE '%refusal' AND who_kind = 'unknown' \
                AND who_name IS NULL AND action = ? ORDER BY id";
     let rows = sqlx::query(sql).bind(action);
     let rows = rows.fetch_all(&mut database(test).await).await.unwrap();

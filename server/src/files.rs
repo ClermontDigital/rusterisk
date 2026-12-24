@@ -76,11 +76,6 @@ pub fn new_secret() -> String {
     random::hex::<32>()
 }
 
-/// Reads a 256-bit secret. `None` if there is no such file.
-pub fn load_secret(path: &Path) -> io::Result<Option<String>> {
-    load(path, is_secret)
-}
-
 pub fn save_secret(path: &Path, secret: &str) -> io::Result<()> {
     write_atomic(path, &format!("{secret}\n"), 0o600)
 }
@@ -139,8 +134,8 @@ mod tests {
     #[test]
     fn write_replaces_the_file_and_leaves_nothing_behind() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.conf");
-        fs::write(dir.path().join(".a.conf.tmp"), "left by a crash").unwrap();
+        let path = dir.path().join("a.txt");
+        fs::write(dir.path().join(".a.txt.tmp"), "left by a crash").unwrap();
         write_atomic(&path, "one", 0o640).unwrap();
         write_atomic(&path, "two", 0o640).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "two");
@@ -151,9 +146,9 @@ mod tests {
     #[test]
     fn a_reader_never_sees_half_a_file() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.conf");
+        let path = dir.path().join("a.txt");
         write_atomic(&path, "old", 0o640).unwrap();
-        // Asterisk has opened the file and reads it while it is replaced.
+        // Somebody has opened the file and reads it while it is replaced.
         let reading = File::open(&path).unwrap();
         write_atomic(&path, "new and longer", 0o640).unwrap();
         assert_eq!(io::read_to_string(reading).unwrap(), "old");
@@ -163,7 +158,7 @@ mod tests {
     fn a_failed_write_keeps_the_old_file() {
         let dir = tempfile::tempdir().unwrap();
         // A directory in the way makes the rename fail.
-        let path = dir.path().join("a.conf");
+        let path = dir.path().join("a.txt");
         fs::create_dir(&path).unwrap();
         fs::write(path.join("old"), "old").unwrap();
         assert!(write_atomic(&path, "new", 0o640).is_err());
