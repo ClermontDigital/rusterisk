@@ -322,6 +322,8 @@ jobs:
       # before somebody replaces the engine. compose.yaml gives the server one processor.
       - name: The server's own commands while strangers keep it busy
         run: |
+          # Or else a command that fails would only make the list of times shorter.
+          set -o pipefail
           server=$(docker ps --quiet --filter label=com.docker.compose.service=server)
           [ "$(docker inspect --format '{{.HostConfig.NanoCpus}}' "$server")" = 1000000000 ]
           folder=$(docker volume inspect --format '{{.Mountpoint}}' rusterisk_web)
@@ -333,7 +335,10 @@ jobs:
               echo $((($(date +%s%N) - start) / 1000000))
             done | sort --numeric-sort | xargs
           }
-          for command in healthcheck calls; do echo "$command at rest: $(times $command) ms"; done
+          for command in healthcheck calls; do
+            took=$(times $command)
+            echo "$command at rest: $took ms"
+          done
           sudo sh -c 'cd "$1" && exec setpriv --reuid 10003 --regid 10003 --clear-groups python3 - 60' \
             - "$folder" < server/tests/busy.py > "$RUNNER_TEMP/busy" 2>&1 &
           busy=$!
@@ -462,7 +467,15 @@ jobs:
       - name: What fails quietly is only in the encrypted file
         run: |
           said=$RUNNER_TEMP/said
-          .github/quietly.sh 1 echo "all is well" | grep "^all is well$"
+          last=none
+          # Everyone can read the seed of a run that went well, so the next one needs another.
+          for _ in 1 2; do
+            .github/quietly.sh 1 sh -c 'echo "all is well with $PROPTEST_RNG_SEED"' | tee "$said"
+            seed=$(sed -n 's/^PROPTEST_RNG_SEED=\([0-9][0-9]*\)$/\1/p' "$said")
+            grep "^all is well with $seed$" "$said"
+            [ "$seed" != "$last" ]
+            last=$seed
+          done
           for how in "exit 3" "sleep 60"; do
             if .github/quietly.sh 0.02 sh -c "echo a find; echo a find >&2; $how" > "$said" 2>&1; then
               echo "::error::It hides that something has failed"
@@ -476,8 +489,10 @@ jobs:
       - name: Each test that tries things at random is known
         run: |
           .github/random-tests.sh > /dev/null
-          file=$RUNNER_TEMP/tests.rs
-          cat > "$file" <<END
+          names=$PWD/.github/random-tests.sh
+          mkdir -p "$RUNNER_TEMP/some/src/tests" "$RUNNER_TEMP/some/tests/all"
+          cd "$RUNNER_TEMP/some"
+          cat > src/tests/good.rs <<END
           proptest! {
               #[test]
               fn one(a in 0..3) {
@@ -487,15 +502,37 @@ jobs:
               #[ignore]
               fn two(
               ) {}
+              #[test] fn three(a in 0..3) {}
           }
           #[test]
-          fn three() {}
+          fn four() {}
           END
-          [ "$(.github/random-tests.sh "$file" | tr '\n' ' ')" = "::one ::two " ]
-          for other in "proptest!(|(a in 0..3)| {});" "TestRunner::default()" "proptest! {}"; do
-            echo "$other" > "$file"
-            if .github/random-tests.sh "$file"; then exit 1; fi
+          [ "$("$names" src/tests/good.rs | tr '\n' ' ')" = "::one ::two ::three " ]
+          refuses() {
+            if "$names" "$@"; then
+              echo "::error::It takes $1"
+              exit 1
+            fi
+          }
+          block() { printf 'proptest! {\n%s\n}\n' "$1"; }
+          for other in "proptest!(|(a in 0..3)| {});" "TestRunner::default()" "proptest! {}" \
+            "$(block "")" "$(block "#[test] fn one() {} #[test] fn two() {}")" \
+            "$(block $'#[test] fn one() {}\n#[test] fn Two() {}')"; do
+            echo "$other" > src/tests/other.rs
+            refuses src/tests/other.rs
           done
+          # Whatever stands here is in no module.
+          for root in src/lib.rs src/main.rs tests/whole.rs tests/all/main.rs; do
+            block "#[test] fn one() {}" > "$root"
+            refuses "$root"
+          done
+          # An empty list would let all of them run where everyone can read along.
+          git init --quiet
+          if "$names"; then exit 1; fi
+          echo "fn main() {}" > src/tests/other.rs
+          rm -r src/*.rs src/tests/good.rs tests
+          git add .
+          if "$names"; then exit 1; fi
 
   # The scripts that replace a container on a machine that is in use. See deploy/README.md.
   host:
