@@ -23,6 +23,7 @@ use crate::{
     signin::site::SiteUrl,
     types::MailAddress,
     voicemail::{DAY, MEGABYTE, VoicemailRules, VoicemailTiming},
+    warnings::WarningRules,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -36,6 +37,11 @@ pub struct ConfigError {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub data_dir: PathBuf,
+    /// Has the file `trial` while an update is being tried, see `shut.rs`. Neither this nor the
+    /// next one is a setting: whoever mounts nothing there has to notice.
+    pub trial_dir: PathBuf,
+    /// Has the ID of this machine in the file `machine`.
+    pub machine_dir: PathBuf,
     /// Where the call engine listens.
     pub engine_socket: PathBuf,
     /// The built web GUI.
@@ -61,6 +67,7 @@ pub struct Config {
     pub push: PushSettings,
     pub voicemail: VoicemailRules,
     pub mail: MailSettings,
+    pub warnings: WarningRules,
     pub timing: Timing,
     /// Failed pairing attempts allowed from one address in a minute.
     pub pair_attempts_per_minute: u32,
@@ -74,6 +81,8 @@ pub struct Timing {
     pub voicemail: VoicemailTiming,
     pub mail: MailTiming,
     pub pairing_code_life: Duration,
+    /// So long an update can be on trial before somebody hears about it.
+    pub trial_after: Duration,
     /// Longest any request may take. Must be longer than `engine.wait` and `mail.send_now`.
     pub request: Duration,
     pub shutdown: Duration,
@@ -88,6 +97,7 @@ impl Default for Timing {
             voicemail: VoicemailTiming::default(),
             mail: MailTiming::default(),
             pairing_code_life: Duration::from_secs(600),
+            trial_after: Duration::from_secs(15 * 60),
             request: Duration::from_secs(30),
             shutdown: Duration::from_secs(5),
         }
@@ -98,6 +108,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             data_dir: "/data".into(),
+            trial_dir: "/trial".into(),
+            machine_dir: "/run/rusterisk".into(),
             engine_socket: "/run/engine/engine.sock".into(),
             web_dir: "/usr/share/rusterisk/web".into(),
             web_socket: "/run/web/web.sock".into(),
@@ -113,6 +125,7 @@ impl Default for Config {
             push: PushSettings::default(),
             voicemail: VoicemailRules::default(),
             mail: MailSettings::default(),
+            warnings: WarningRules::default(),
             timing: Timing::default(),
             pair_attempts_per_minute: 10,
         }
@@ -361,6 +374,9 @@ mod tests {
     fn defaults_match_the_contract() {
         let config = Config::from_lookup(|_| None).unwrap();
         assert_eq!(config.data_dir, PathBuf::from("/data"));
+        assert_eq!(config.trial_dir, PathBuf::from("/trial"));
+        assert_eq!(config.machine_dir, PathBuf::from("/run/rusterisk"));
+        assert_eq!(config.timing.trial_after, Duration::from_secs(900));
         let socket = PathBuf::from("/run/engine/engine.sock");
         assert_eq!(config.engine_socket, socket);
         assert_eq!(config.web_socket, PathBuf::from("/run/web/web.sock"));

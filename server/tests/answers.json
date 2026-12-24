@@ -157,6 +157,9 @@
   },
   "GET status": {
     "busy": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -182,6 +185,7 @@
         "legs": 2,
         "memory_kb": 300000,
         "processor_ms": 5000,
+        "takes_apps": true,
         "version": "0.1.0",
         "warnings": [
           "The engine is short of memory. It refuses new calls, but not those for help, and starts again as soon as it can."
@@ -208,6 +212,9 @@
       }
     },
     "emergency_only": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -226,6 +233,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": [
           "The engine has failed with a site of the server, and goes on without it. Its revision: 1800000000"
@@ -237,7 +245,7 @@
       "mail": "not_configured",
       "older_copy": null,
       "pending": {
-        "reason": "The call engine has failed with this site at every start, so no phone is signed in. It tries again by itself. Change something, or have it tried again now.",
+        "reason": "The call engine has failed with this site at every start, so it works with only a part of what was set before. Nobody can make or take calls in the app or in a browser, and desk phones may not work. It may not try again by itself. Change something, or have it tried again now.",
         "since": "2026-01-31T09:30:00Z",
         "state": "not_applied"
       },
@@ -260,6 +268,9 @@
       }
     },
     "failing": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -278,6 +289,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -304,6 +316,9 @@
       }
     },
     "fine": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -322,6 +337,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -346,6 +362,9 @@
       }
     },
     "goes_back": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -364,6 +383,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -396,6 +416,9 @@
       }
     },
     "held": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -414,6 +437,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -442,6 +466,9 @@
       }
     },
     "left_out": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -460,6 +487,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -489,6 +517,9 @@
       }
     },
     "no_voicemail": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -507,6 +538,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -531,6 +563,9 @@
       }
     },
     "nonsense": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": null,
       "engine": "unreachable",
       "engine_status": null,
@@ -562,6 +597,9 @@
       }
     },
     "not_known_yet": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": null,
       "engine": "unreachable",
       "engine_status": null,
@@ -590,6 +628,9 @@
       }
     },
     "not_taken": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -608,6 +649,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -641,6 +683,9 @@
       }
     },
     "older_copy": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -659,6 +704,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -685,6 +731,9 @@
       }
     },
     "other_database": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -703,6 +752,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -734,6 +784,9 @@
       }
     },
     "other_version": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [],
       "engine": "connected",
       "engine_status": {
@@ -747,6 +800,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": [
           "The engine has no site yet, so there are no phones. It waits for the server."
@@ -780,6 +834,9 @@
       }
     },
     "previous": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -798,6 +855,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": [
           "The engine has failed with a site of the server, and goes on without it. Its revision: 1800000000"
@@ -841,6 +899,9 @@
       }
     },
     "silent": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": null,
       "engine": "unreachable",
       "engine_status": null,
@@ -872,6 +933,9 @@
       }
     },
     "unreachable": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": null,
       "engine": "unreachable",
       "engine_status": null,
@@ -903,6 +967,9 @@
       }
     },
     "unreadable": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -921,6 +988,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -945,6 +1013,9 @@
       }
     },
     "unsaved": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -963,6 +1034,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": [
           "The engine cannot write to its disk, and tries again every 10 seconds. Until then, a new start would begin with what is older."
@@ -993,6 +1065,9 @@
       }
     },
     "wrong_user": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": null,
       "engine": "unreachable",
       "engine_status": null,

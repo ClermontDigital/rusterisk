@@ -11,7 +11,7 @@ CREATE TABLE site (
     -- A hash of the site with this revision. Null if the next site has to have a new one, even if
     -- it is the same.
     content  TEXT,
-    -- Since when an older copy of this database is in use, until somebody has looked through it.
+    -- Since when it is known that this is an older copy of the database. `restored` ends that.
     older_since INTEGER
 ) STRICT;
 
@@ -186,6 +186,15 @@ CREATE TABLE mail_notices (
 -- whatever it says.
 CREATE TABLE engine_mails (
     at INTEGER NOT NULL
+) STRICT;
+
+-- What was mailed to whoever looks after the site, past the line above, so that a new start of the
+-- server does not repeat it.
+CREATE TABLE warned (
+    word  TEXT    NOT NULL PRIMARY KEY,
+    -- Tells one from the next with the same word, such as the time when an update began.
+    about INTEGER NOT NULL,
+    at    INTEGER NOT NULL
 ) STRICT;
 
 CREATE TABLE accounts (

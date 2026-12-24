@@ -49,7 +49,8 @@ pub struct HttpLimits {
     /// Connections open at once. The next one waits until another is closed.
     pub connections: usize,
     /// How many of them the front can have. One more is closed, so that the health check always
-    /// gets in.
+    /// gets in. The front has 256 places for its clients. It gives one to somebody new at once, and
+    /// here a connection that it has just closed can still be open.
     pub for_front: usize,
     /// Requests of one client at the same time, and those of them that are still arriving. One more
     /// is refused.
@@ -73,8 +74,8 @@ pub struct HttpLimits {
 impl Default for HttpLimits {
     fn default() -> Self {
         Self {
-            connections: 264,
-            for_front: 256,
+            connections: 272,
+            for_front: 264,
             requests_per_address: 64,
             arriving_per_address: 32,
             first_line: Duration::from_secs(1),
