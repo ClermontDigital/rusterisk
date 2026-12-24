@@ -210,6 +210,7 @@ impl Server {
             phones: Semaphore::new(config.limits.phones),
             pairings: Semaphore::new(config.limits.pairings),
             links: Semaphore::new(LINKS_AT_ONCE),
+            at_once: AtOnce::new(config.limits.requests_per_address),
             arriving: AtOnce::new(config.limits.arriving_per_address),
             push_changes: Budget::new(PUSH_CHANGES_PER_MINUTE),
             playing: Recent::new(ONE_PLAY),
