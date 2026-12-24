@@ -77,6 +77,30 @@ fn without_a_file_it_waits_for_the_server() {
     );
 }
 
+/// The server may be down for days. This is the largest one that the rules allow.
+#[test]
+fn it_starts_with_the_site_that_it_has_kept() {
+    let site = Site::new(SITE);
+    let largest = serde_json::to_vec(&link::sample::largest()).unwrap();
+    site.has_kept("sites/1/current.json", &largest);
+    let mut command = site.command();
+    let start = Instant::now();
+    let running = Running::start_with(command.env_remove("RUSTERISK_SITE_FILE"));
+    let time = start.elapsed();
+    let memory = running.memory();
+    println!("{} bytes, ready in {time:?}, {memory:?}", largest.len());
+    let (is_well, said) = running.stop(Signal::TERM);
+    assert!(is_well, "{said}");
+    assert!(!said.contains("no site yet"), "{said}");
+    // Only on Linux. The limits for calls leave this much for the site and the program.
+    let kilobytes = |line: &String| {
+        let number = line.strip_prefix("RssAnon: ")?.strip_suffix(" kB")?;
+        number.parse::<usize>().ok()
+    };
+    let used = memory.iter().find_map(kilobytes);
+    assert!(used.is_none_or(|used| used < 60 * 1024), "{memory:?}");
+}
+
 /// Whoever runs this test has another number than the server.
 #[test]
 fn only_the_server_can_connect() {

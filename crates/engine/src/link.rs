@@ -11,6 +11,7 @@ use std::{
     net::IpAddr,
     os::unix::fs::{FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
+    pin::pin,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -36,6 +37,7 @@ use types::{
 
 use crate::{
     complaints::Complaints,
+    disk::Disk,
     memory::{self, Level, Memory},
     queue::{Message, Sender},
     watchdog::{self, Pulse},
@@ -96,6 +98,7 @@ pub struct LinkThread {
     pub clock: Clock,
     pub to_exchange: Sender<Task>,
     pub memory: Memory,
+    pub disk: Disk,
 }
 
 impl LinkThread {
@@ -118,6 +121,7 @@ impl LinkThread {
                 site: Mutex::new(site),
                 to_exchange: self.to_exchange,
                 memory: self.memory,
+                disk: self.disk,
             }),
         };
         runtime.block_on(async {
@@ -256,6 +260,7 @@ struct Desk {
     site: Mutex<Option<Arc<Site>>>,
     to_exchange: Sender<Task>,
     memory: Memory,
+    disk: Disk,
 }
 
 /// While it exists, the exchange knows that the server is here. A panic drops it as well.
@@ -323,7 +328,16 @@ impl Desk {
                     }
                     reader.add(bytes.get(..length).unwrap_or_default());
                     while let Some(order) = reader.next()? {
-                        if let Some(answer) = self.answer(order, &mut here).await? {
+                        let mut answer = pin!(self.answer(order, &mut here));
+                        // The disk can take its time, and the server must not think that we are
+                        // gone.
+                        let answer = loop {
+                            tokio::select! {
+                                answer = &mut answer => break answer?,
+                                _ = alive.tick() => say(&mut stream, &Event::Alive).await?,
+                            }
+                        };
+                        if let Some(answer) = answer {
                             say(&mut stream, &answer).await?;
                         }
                     }
@@ -347,7 +361,7 @@ impl Desk {
             formats: vec![FORMAT],
             database: site.as_ref().map(|site| site.database),
             revision: site.map_or(0, |site| site.revision),
-            // Nothing is kept on the disk yet, so it cannot know.
+            // Nobody writes down yet with which one it has failed.
             set_aside: None,
             journal: self.journal,
         }
@@ -406,10 +420,9 @@ impl Desk {
                 return refuse(revision, vec![rule(why)]);
             }
         }
-        *self.site.lock().unwrap_or_else(PoisonError::into_inner) = Some(site);
+        *self.site.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&site));
         info!(revision, "using a new site");
-        // Nothing is kept on the disk yet.
-        let saved = false;
+        let saved = self.disk.uses(site).await;
         Event::Applied { revision, saved }
     }
 
@@ -420,12 +433,15 @@ impl Desk {
         let seen = seen.await.ok()?;
         let site = self.site();
         let offices = site.as_deref().map(offices);
+        let on_disk = self.disk.report().saved;
+        let is_on_disk = |site| on_disk.as_ref().is_some_and(|it| Arc::ptr_eq(it, site));
+        let saved = site.as_ref().is_some_and(is_on_disk);
         let no_site = site.is_none().then_some(NO_SITE);
         let warnings = no_site.into_iter().chain(self.memory.level().warning());
         Some(Event::Status(Box::new(EngineStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             revision: site.map_or(0, |site| site.revision),
-            saved: false,
+            saved,
             legs: seen.legs.try_into().unwrap_or(u16::MAX),
             emergency_legs: seen.emergency_legs.try_into().unwrap_or(u16::MAX),
             memory_mb: used_mb(),

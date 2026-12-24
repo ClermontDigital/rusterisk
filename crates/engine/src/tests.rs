@@ -201,7 +201,7 @@ fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
             journal: JournalId::generate(&mut types::Repeatable::new(1)),
             site: None,
         },
-        folder: Folder::open(folder.path()).unwrap(),
+        kept: Kept::open(Folder::open(folder.path()).unwrap()),
         used,
     };
     let (ask, asked) = mpsc::channel(2);
@@ -354,8 +354,7 @@ fn a_thread_that_moves_on_too_late_is_no_good_end() {
         clock: Clock::start(),
         used: || None,
     };
-    let folder = Folder::open("/nowhere".as_ref()).unwrap();
-    let mut threads = Threads::new(stop, meter, folder);
+    let mut threads = Threads::new(stop, meter);
     let work = move |_: &Pulse| {
         let _ = stopped.blocking_recv();
         Ok(())

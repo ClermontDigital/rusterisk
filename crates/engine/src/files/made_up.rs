@@ -2,9 +2,9 @@
 
 use std::{
     collections::BTreeMap,
-    io,
+    io, mem,
     ops::Range,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use types::{Random, Repeatable};
@@ -27,6 +27,7 @@ struct State {
     /// How many there were.
     steps: usize,
     fails: Range<usize>,
+    panics: bool,
 }
 
 type Names = BTreeMap<String, Node>;
@@ -88,6 +89,7 @@ pub fn any(random: &mut Repeatable, end: usize) -> usize {
 impl State {
     /// Whether this step goes well.
     fn step(&mut self) -> io::Result<()> {
+        assert!(!mem::take(&mut self.panics), "on purpose");
         let fails = self.fails.contains(&self.steps);
         self.steps += 1;
         match fails {
@@ -127,7 +129,17 @@ impl State {
 
 impl MadeUp {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap()
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Everything on this disk takes until this is dropped.
+    pub fn hang(&self) -> impl Sized + '_ {
+        self.state()
+    }
+
+    /// The next step ends in a panic.
+    pub fn panic(&self) {
+        self.state().panics = true;
     }
 
     /// How many steps there were.
@@ -285,5 +297,15 @@ impl Files for MadeUp {
             true => Ok(()),
             false => state.add(path, Node::Folder),
         }
+    }
+
+    fn remove_folder(&self, path: &str) -> io::Result<()> {
+        let mut state = self.state();
+        state.step()?;
+        if state.names.keys().any(|other| parent(other) == path) {
+            return Err(io::ErrorKind::DirectoryNotEmpty.into());
+        }
+        state.change(Change::Remove(path.into()));
+        Ok(())
     }
 }
