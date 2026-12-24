@@ -81,6 +81,10 @@ async fn the_last_call_to_emergency_services_is_found() {
     ];
     db.save_journal(journal(1), &more).await.unwrap();
     assert_eq!(db.last_emergency().await.unwrap(), Some(minute(3)));
+    // The engine is back with the journal that it had before.
+    let older = [at(1, entry(Store::Emergency, 1))];
+    db.save_journal(journal(2), &older).await.unwrap();
+    assert_eq!(db.last_emergency().await.unwrap(), Some(minute(3)));
 }
 
 #[tokio::test]
