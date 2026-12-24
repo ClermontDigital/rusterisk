@@ -1,7 +1,9 @@
 """The list of tests, and how their results are kept and shown."""
 
+import itertools
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -175,6 +177,7 @@ class Ended:
         check(self.seconds < 5, f"it took {self.seconds} s to stop")
 
 
+LINES = 200  # of the log for each test that has failed
 IMAGE_MB = 5  # everything that is in the image, which is the program. Measured: 3.9
 READY = 0.5  # seconds from the start of the container until phones can call. Measured: 0.06 to 0.15
 
@@ -209,13 +212,13 @@ def say(text):
 
 def run(test, function, *args):
     """Run one test, print the result and save it for the summary."""
-    started = time.monotonic()
+    started, began = time.monotonic(), time.time()
     try:
         ok, detail = True, function(*args) or ""
     except Exception as e:  # any error is a failed test, not a stopped run
         ok, detail = False, str(e) if isinstance(e, Failed) else f"{type(e).__name__}: {e}"
     result = {"test": test, "ok": ok, "detail": detail,
-              "seconds": round(time.monotonic() - started, 1)}
+              "seconds": round(time.monotonic() - started, 1), "began": began, "ended": time.time()}
     with _output, open(RESULTS, "a") as f:
         f.write(json.dumps(result) + "\n")
     verdict = "PASS" if ok else "KNOWN" if test in KNOWN_FAULTS else "FAIL"
@@ -224,7 +227,25 @@ def run(test, function, *args):
     return ok
 
 
-def summary(suite):
+def said_during(log, result):
+    """What the programs said while this test ran, in the order of time. Everyone can read it, so no
+    phone is named. Of lines that differ only in their numbers, only the last.
+    """
+    lines = []
+    for line in log.splitlines():
+        found = re.match(r"(\d{4}-\d\d-\d\dT\S+Z) ", line)
+        if not found or "::access:" in line:
+            continue
+        at = datetime.fromisoformat(found[1]).timestamp()
+        if result["began"] - 1 < at < result["ended"] + 1:
+            lines.append(re.sub(r"\bd[0-9a-f]{16}\b", "(a phone)", line))
+    alike = itertools.groupby(sorted(lines), lambda line: re.sub(r"\d+", "", line))
+    for _, them in alike:
+        *others, last = them
+        yield last + (f" (and {len(others)} before it)" if others else "")
+
+
+def summary(suite, log):
     """Whether every test of this run has passed. The others belong to another run."""
     wanted = SUITES[suite]
     results = {}
@@ -251,6 +272,10 @@ def summary(suite):
         print("\nNot run, because the engine cannot do this yet")
     for test, name in later.items():
         print(f"  {'later':<12} {test:<3} {name}")
+    failed = [r for test, r in results.items() if not r["ok"] and test not in KNOWN_FAULTS]
+    for result in failed[:3]:  # those after it often fail because of it
+        print(f"\nWhat the programs said during {result['test']}")
+        print("\n".join(list(said_during(log, result))[-LINES:]))
     known = len(KNOWN_FAULTS & set(wanted))
     print(f"\n{good} of {len(wanted)} are as expected" +
           (f", {known} of them a known fault" if known else "") +

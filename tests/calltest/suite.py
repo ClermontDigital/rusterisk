@@ -84,10 +84,11 @@ def main():
     elif phase == "run":
         during()
     elif phase == "summary":
-        run(test, judge, sys.stdin.read())
+        log = sys.stdin.read()
+        run(test, judge, log)
         if suite in SMALL_AND_QUICK:
             run(SMALL_AND_QUICK[suite], small_and_quick)
-        return summary(suite)
+        return summary(suite, log)
     else:
         sys.exit(f"unknown phase {phase}")
     return 0
