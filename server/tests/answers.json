@@ -50,10 +50,10 @@
     }
   ],
   "GET extensions/101/voicemail": {
-    "can_play": true,
+    "can_play": false,
     "desk_listening": true,
     "mail_confirmed": false,
-    "mail_link": false,
+    "mail_link": true,
     "mail_recording": false,
     "mail_to": null,
     "messages": [
