@@ -22,6 +22,7 @@ use super::{
     AppState, cookie,
     door::{Client, Noted},
     error::ApiError,
+    limit::Counted,
 };
 use crate::{
     db::{Caller, Refusal, Session, Who},
@@ -34,6 +35,8 @@ const BACKGROUND: &str = "x-rusterisk-background";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
     Anyone,
+    /// A command of this program. For everybody else there is no such route.
+    Own,
     /// Anyone, a few times a minute. The handler checks the code.
     PairingCode,
     /// The same, with a setup code.
@@ -122,7 +125,7 @@ async fn check(State(guard): State<Guard>, request: Request, next: Next) -> Resp
         noted.route(path);
     }
     match admit(&guard.state, access, request).await {
-        Ok((request, _room)) => {
+        Ok((request, _held)) => {
             if is_signed(&request) {
                 noted.is_signed();
             }
@@ -143,15 +146,17 @@ fn is_signed(request: &Request) -> bool {
     })
 }
 
-/// Lets a request in once all of it has arrived, or not. The permit is for as long as it takes to
-/// answer.
+/// What a request takes up for as long as it takes to answer.
+type Held<'a> = (Counted, Option<SemaphorePermit<'a>>);
+
+/// Lets a request in once all of it has arrived, or not.
 async fn admit(
     state: &AppState,
     access: Option<Access>,
     mut request: Request,
-) -> Result<(Request, Option<SemaphorePermit<'_>>), ApiError> {
+) -> Result<(Request, Held<'_>), ApiError> {
     let client = request.extensions().get::<Client>();
-    let address = client.ok_or(ApiError::INTERNAL)?.address;
+    let Client { address, is_own } = *client.ok_or(ApiError::INTERNAL)?;
     let token = bearer(request.headers());
     let checks_people = matches!(
         access,
@@ -165,8 +170,12 @@ async fn admit(
         error!("refused a route that has no access rule");
         return Err(ApiError::NO_RULE);
     };
+    // Whoever is asking, finding that out is work for the database.
+    let counted = state.at_once.one_more(address);
+    let counted = counted.ok_or(ApiError::TOO_MANY_AT_ONCE)?;
     let room = match access {
-        Access::Anyone => return Ok((request, None)),
+        Access::Own if !is_own => return Err(ApiError::NOT_FOUND),
+        Access::Own | Access::Anyone => return Ok((request, (counted, None))),
         Access::PairingCode => Some(&state.pairings),
         // They wait for a place where it matters, which is when a password is hashed.
         Access::SetupCode | Access::SignIn => None,
@@ -180,13 +189,13 @@ async fn admit(
     // A slow sender takes no room.
     receive_body(state, address, &mut request).await?;
     let Some(room) = room else {
-        return Ok((request, None));
+        return Ok((request, (counted, None)));
     };
     let room = room.acquire().await.map_err(|_| ApiError::INTERNAL)?;
     // And again, because that can take half a minute. A session can have ended since, and many
     // guesses can have come this far together, of which the first have failed.
     identify(state, access, token.as_ref(), address, false, &mut request).await?;
-    Ok((request, Some(room)))
+    Ok((request, (counted, Some(room))))
 }
 
 /// Finds out who is asking and puts that with the request, or refuses. `used` says whether this
@@ -206,7 +215,7 @@ async fn identify(
             checked.map_err(ApiError::too_many_attempts)?;
             Who::PairingCode
         }
-        (Access::Anyone | Access::SetupCode | Access::SignIn, _) => Who::Unknown,
+        (Access::Anyone | Access::Own | Access::SetupCode | Access::SignIn, _) => Who::Unknown,
         (Access::Admin | Access::AdminIfAllowed | Access::Confirmed, Some(presented)) => {
             let right = &state.sign_in.admin_token;
             let is_right = right.as_ref().is_some_and(|right| presented.matches(right));
@@ -268,8 +277,8 @@ async fn identify(
     Ok(())
 }
 
-/// Waits until all of the request has arrived. Nothing else here keeps one client from having every
-/// connection with requests that it never finishes.
+/// Waits until all of the request has arrived. One client cannot have very many that it never
+/// finishes.
 async fn receive_body(
     state: &AppState,
     address: IpAddr,
@@ -453,6 +462,7 @@ mod tests {
             .map(|((method, path), access)| {
                 let who = match access {
                     Access::Anyone => "anyone",
+                    Access::Own => "the server's own command",
                     Access::PairingCode => "anyone holding a code, rate limited",
                     Access::SetupCode => "anyone holding the setup code, rate limited",
                     Access::SignIn => "anyone, rate limited",
@@ -504,6 +514,7 @@ mod tests {
             let wrong = match access {
                 // These have no token to be wrong. For links, see `voicemail`.
                 Access::Anyone
+                | Access::Own
                 | Access::PairingCode
                 | Access::SetupCode
                 | Access::SignIn
