@@ -11,14 +11,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use link::Site;
+use link::{Renumbered, Site};
 use tokio::{sync::oneshot, time};
 use types::{Now, Registration, Timestamp};
 
 use crate::{
     files::{Files, InUse, reserve::Reserve},
     journal::{Book, Past, shelf::Shelf},
-    kept::Kept,
+    kept::{Chosen, Kept},
     world::{self, Clock, SystemRandom},
 };
 
@@ -33,7 +33,7 @@ const REST: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct Wanted {
     ends: bool,
-    uses: Option<(Arc<Site>, oneshot::Sender<bool>)>,
+    uses: Option<(Chosen, oneshot::Sender<bool>)>,
     takes_back: bool,
     next: Option<Next>,
     phones: Option<(Now, Vec<Registration>)>,
@@ -43,8 +43,8 @@ struct Wanted {
 
 /// What the other threads are about to use.
 enum Next {
-    New(Arc<Site>, oneshot::Sender<()>),
-    Again(oneshot::Sender<Arc<Site>>),
+    New(Chosen, oneshot::Sender<()>),
+    Again(oneshot::Sender<Chosen>),
 }
 
 impl Wanted {
@@ -67,6 +67,10 @@ pub struct Report {
     pub can_try: bool,
     /// The rule that the site in use breaks.
     pub breaks: Option<Box<str>>,
+    /// The site in use has no phones, because nobody knows which ones are still there.
+    pub has_no_list: bool,
+    /// Who has another number in it than before.
+    pub renumbered: Arc<[Renumbered]>,
     /// When the engine has failed. Some of it can be long ago.
     pub failed_at: Vec<Timestamp>,
     /// It has failed while it was reading, so it reads as little as it can.
@@ -122,13 +126,13 @@ impl Drop for Open {
 impl Disk {
     /// The other threads are about to use this site, and the disk should know before they do.
     /// Afterwards, either `uses` or `take_back` has to follow.
-    pub async fn announce(&self, site: Arc<Site>) {
+    pub async fn announce(&self, site: Chosen) {
         self.ask(|wanted, say| wanted.next = Some(Next::New(site, say)))
             .await;
     }
 
     /// A site that was left out and may work now. It is announced already.
-    pub async fn try_again(&self) -> Option<Arc<Site>> {
+    pub async fn try_again(&self) -> Option<Chosen> {
         self.ask(|wanted, say| wanted.next = Some(Next::Again(say)))
             .await
     }
@@ -142,7 +146,7 @@ impl Disk {
     }
 
     /// Says that all threads use this site now. Whether it is on the disk as well.
-    pub async fn uses(&self, site: Arc<Site>) -> bool {
+    pub async fn uses(&self, site: Chosen) -> bool {
         let uses = |wanted: &mut Wanted, say| {
             // Too late for that.
             wanted.next = None;
@@ -445,7 +449,9 @@ impl<F: Files> DiskThread<F> {
         let now = self.clock.now().since_start;
         self.kept.due(now);
         self.reserve.due(&self.files, now);
-        if let Some(shelf) = self.shelf.as_mut().filter(|_| self.reserve.is_missing()) {
+        if let Some(shelf) = &mut self.shelf
+            && self.reserve.is_missing(&self.files)
+        {
             shelf.reserve_is_gone();
         }
     }
@@ -458,9 +464,11 @@ impl<F: Files> DiskThread<F> {
             failed_with: self.kept.failed_with(),
             can_try: self.kept.can_try(),
             breaks: self.kept.breaks().map(Into::into),
+            has_no_list: self.kept.has_no_list(),
+            renumbered: self.kept.renumbered(),
             failed_at: self.kept.failed_at().to_vec(),
             reads_nothing: self.kept.reads_nothing(),
-            is_full: self.reserve.is_missing(),
+            is_full: self.reserve.is_missing(&self.files),
             is_behind: self.kept.is_behind() || journal.is_some(),
             is_slow: false,
         };

@@ -40,13 +40,13 @@ use crate::{
     files::{Folder, InUse},
     journal::{Book, Journal},
     link::{DISK_IS_SLOW, Link, LinkThread, NO_SITE},
-    log::Log,
+    log::{Lines, Log},
     memory::{Memory, Meter, Used},
     network::{GOODBYE, NetworkThread, Signalling},
     queue::{Crowd, queue},
     settings::{Mark, Settings, StartError, mark},
     sound::{Bridge, Ports, SoundThread},
-    watchdog::{LOOK_EVERY, Pulse, Watchdog},
+    watchdog::{LOOK_EVERY, LOOKS, Pulse, Watchdog},
     world::{Clock, SystemRandom},
 };
 use ::link::Site;
@@ -135,7 +135,7 @@ fn run(log: &Log) -> Result<(), EngineError> {
     let settings = Settings::from_env()?;
     let lines = tracing_subscriber::fmt::layer().with_ansi(false);
     tracing_subscriber::registry()
-        .with(lines.with_writer(log.clone()))
+        .with(lines.with_writer(Lines(log.clone())))
         .with(settings.log.clone())
         .init();
     if let Some(warning) = settings.warning() {
@@ -497,7 +497,7 @@ impl Default for Threads {
             all: Vec::new(),
             end,
             ended,
-            watchdog: Watchdog::default(),
+            watchdog: Watchdog::new(LOOKS),
         }
     }
 }
