@@ -86,6 +86,10 @@ impl Auth {
         old.into_keys().collect()
     }
 
+    pub fn knows(&self, device: &DeviceId) -> bool {
+        self.devices.contains_key(device)
+    }
+
     /// The value of `WWW-Authenticate`.
     pub fn challenge(&mut self, now: Duration, address: IpAddr, is_stale: bool) -> String {
         self.made = self.made.saturating_add(1);

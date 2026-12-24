@@ -1,5 +1,7 @@
 //! Decides which packets are read at all. It keeps nothing of those that it turns away.
 
+use std::net::IpAddr;
+
 use types::{Net, limits};
 
 use crate::Path;
@@ -24,11 +26,16 @@ impl Gate {
         Self { local }
     }
 
+    /// Whether a desk phone can be there.
+    pub fn is_local(&self, address: IpAddr) -> bool {
+        self.local.iter().any(|net| net.contains(address))
+    }
+
     /// Gives the message without what stands in front of it.
     pub fn check<'a>(&self, path: Path, bytes: &'a [u8]) -> Result<&'a [u8], Dropped> {
         match path {
             Path::Udp { socket: 0, remote } if remote.port() != 0 => {
-                if !self.local.iter().any(|net| net.contains(remote.ip())) {
+                if !self.is_local(remote.ip()) {
                     return Err(Dropped::Stranger);
                 }
             }
