@@ -27,6 +27,8 @@ const MOST_ANSWERS: usize = 4;
 /// lost. A little longer than the exchange lets it ring. Not for calls to the outside: someone there
 /// can take longer to answer.
 const RINGS_AT_MOST: Duration = Duration::from_secs(45);
+/// How long the timers of a leg rest after a step that broke. It may have been one of them.
+const REST: Duration = Duration::from_secs(1);
 
 /// What a leg is given for one step.
 pub struct Context<'a> {
@@ -36,7 +38,7 @@ pub struct Context<'a> {
     pub out: &'a mut Out,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Invite {
     Received(InviteReceived),
     Sent(InviteSent),
@@ -50,7 +52,7 @@ enum Cancel {
     Sent,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Leg {
     pub id: LegId,
     /// Who is at the other end.
@@ -79,6 +81,7 @@ pub struct Leg {
     /// After its end, a leg answers until then what the phone repeats. It stays for longer while
     /// something of ours has no reply yet.
     keep_until: Duration,
+    rests_until: Duration,
 }
 
 /// A call that is about to be made.
@@ -189,6 +192,7 @@ impl Leg {
             requests: Vec::new(),
             branches: 0,
             keep_until: Duration::ZERO,
+            rests_until: Duration::ZERO,
         }
     }
 
@@ -202,6 +206,23 @@ impl Leg {
 
     pub fn is_open(&self) -> bool {
         self.is_open
+    }
+
+    /// Whether it was answered, and neither side has hung up.
+    pub fn is_connected(&self) -> bool {
+        let is_answered = match &self.invite {
+            Invite::Received(invite) => !invite.is_waiting(),
+            Invite::Sent(invite) => invite.is_done(),
+        };
+        self.is_open && (is_answered || self.rounds.now.is_some())
+    }
+
+    /// To go on with if the next step breaks.
+    pub fn spare(&self, now: Duration) -> Self {
+        Self {
+            rests_until: now.saturating_add(REST),
+            ..self.clone()
+        }
     }
 
     /// Whether anything is left to do or to wait for.
@@ -219,7 +240,8 @@ impl Leg {
     }
 
     pub fn next_due(&self) -> Option<Duration> {
-        self.next_repeat().or(self.forgotten_at())
+        let next = self.next_repeat().or(self.forgotten_at())?;
+        Some(next.max(self.rests_until))
     }
 
     /// Only after its end.

@@ -14,7 +14,7 @@ use crate::{
     transaction::{InviteReceived, InviteSent, Key},
 };
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Rounds {
     /// The last one that began. `None`: only the `INVITE` that began the call.
     pub now: Option<OfferId>,
