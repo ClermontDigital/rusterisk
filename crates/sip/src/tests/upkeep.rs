@@ -78,7 +78,10 @@ fn ben_is_here(event: SignalEvent) -> ContactId {
     else {
         panic!("{event:?}");
     };
-    assert_eq!((device.as_str(), &*address.to_string()), (BEN, "192.168.1.12"));
+    assert_eq!(
+        (device.as_str(), &*address.to_string()),
+        (BEN, "192.168.1.12")
+    );
     contact
 }
 
