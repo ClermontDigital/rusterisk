@@ -7,14 +7,18 @@ import { test } from "node:test";
 
 import { FINE, held, LINKED, NO_ANSWER, open, Refused, server, until, words } from "./page.ts";
 
-const NO_EMERGENCY_CALLS =
+const HERE =
   "These phones cannot call emergency services. In an emergency, call from a mobile phone.";
+/** Whoever opens these pages holds a phone that can, and may be far from the office. */
+const ELSEWHERE =
+  "The office's desk phones cannot call emergency services. In an emergency, call from a mobile phone.";
 
 /** Above everything else. Only the link for skipping to the page may be before it. */
 function beginsWithTheNotice(): boolean {
+  const isElsewhere = ["/pair", "/voicemail"].includes(location.pathname);
   return words(document.body)
     .replace(/^Skip to the page/, "")
-    .startsWith(NO_EMERGENCY_CALLS);
+    .startsWith(isElsewhere ? ELSEWHERE : HERE);
 }
 
 test("every page says first that these phones cannot call emergency services", async (t) => {
@@ -31,7 +35,7 @@ test("every page says first that these phones cannot call emergency services", a
     ["before signing in", "/", { "GET session": () => ({ state: "signed_out" }) }, "Sign in"],
     ["with a setup code too many", "/setup", {}, "You are signed in"],
     ["on a phone that pairs", "/pair", {}, "Pair this phone in the app"],
-    ["on a link that is cut", "/voicemail", {}, "Open the link in the mail again"],
+    ["on a link that is cut", "/voicemail", {}, "Open the link in the email again"],
     ["on a link that loads", "/voicemail#key=k", { "GET voicemail-link": never.answer }, "Loading"],
     [
       "on a link that works",
@@ -45,7 +49,7 @@ test("every page says first that these phones cannot call emergency services", a
       { "GET voicemail-link": () => new Refused(403, "link_expired") },
       "This link has expired",
     ],
-    ["on a link for an address", "/voicemail#confirm=k", {}, "Get voicemail by mail?"],
+    ["on a link for an address", "/voicemail#confirm=k", {}, "Get voicemail by email?"],
     ["in the list", "/", {}, "Reception"],
     ["for one extension", "/extensions/101", {}, "Pair a mobile phone"],
     ["in the activity", "/activity", {}, "Nothing has happened yet"],
@@ -60,38 +64,52 @@ test("every page says first that these phones cannot call emergency services", a
       const page = open(path, server(answers));
       await page.sees(text);
       assert.ok(beginsWithTheNotice(), words(document.body).slice(0, 200));
+      const band = document.querySelector("aside");
+      assert.equal(band?.getAttribute("aria-label"), "Emergency calls");
       page.close();
     });
   }
 });
 
-test("the notice does not wait for a script", () => {
+test("before a script runs, and when none ever does, the page is not without words", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
-  const body = html.slice(html.indexOf("<body>")).replace(/<!--.*?-->|<[^>]+>/gs, " ");
-  assert.ok(body.replace(/\s+/g, " ").trim().startsWith(NO_EMERGENCY_CALLS));
+  const root = html.slice(html.indexOf('<div id="root">'), html.indexOf("</div>"));
+  const text = root
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  assert.equal(
+    text,
+    `${ELSEWHERE} Loading. If this stays, load the page again. If it still stays, this browser ` +
+      "may be too old for Rusterisk.",
+  );
+  assert.match(root, /<aside [^>]*aria-label="Emergency calls"/);
+  assert.match(html, /<html lang="en-AU">/);
 });
+
+const CANNOT_TELL = "This page cannot tell whether calls work. Try a call to another extension.";
 
 test("nobody is told that calls work when the server stops answering", async () => {
   const page = open("/", server({ "GET session": () => NO_ANSWER }));
-  await page.sees("This page cannot tell whether calls work. Try a call.");
+  await page.sees(CANNOT_TELL);
   page.close();
 
+  const engine_trouble = { kind: "unreachable", reason: "The call engine cannot be reached." };
+  const gone = { ...FINE, engine: "unreachable", engine_trouble };
   let answers = true;
   const later = open(
     "/",
-    server({
-      "GET status": () =>
-        answers ? { ...FINE, asterisk: "unreachable" } : new Refused(502, "bad_gateway"),
-    }),
+    server({ "GET status": () => (answers ? gone : new Refused(502, "bad_gateway")) }),
   );
+  await later.sees("Reception");
+  await later.later();
   await later.sees("Calls may not work");
   answers = false;
-  for (let i = 0; i < 2; i += 1) {
-    later.comeBack();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-  await later.sees("This page cannot tell whether calls work. Try a call.");
-  assert.ok(later.says("When the server last answered, it could not reach Asterisk"));
+  await later.later();
+  await later.later();
+  await later.sees(CANNOT_TELL);
+  assert.ok(later.says("This was so when the server last answered, and may have changed."));
+  assert.ok(later.says("Calls may not work"));
   assert.ok(beginsWithTheNotice());
 });
 

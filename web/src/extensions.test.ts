@@ -58,7 +58,7 @@ test("numbers are in the order in which people count", () => {
   );
 });
 
-test("the suggested number is free and not an emergency number", () => {
+test("the suggested number is free, and nobody else has it", () => {
   const after = (...numbers: string[]) => suggestNumber(numbers.map((n) => extension(n, "x")));
   assert.equal(after(), "101");
   assert.equal(after("101"), "102");
@@ -66,6 +66,9 @@ test("the suggested number is free and not an emergency number", () => {
   assert.equal(after("109"), "113");
   assert.equal(after("116"), "120");
   assert.equal(after("999999"), "");
+  // Six digits that start with 13 reach a business.
+  assert.equal(after("129999"), "140000");
+  assert.equal(after("1299"), "1300");
 });
 
 test("phones are counted and named in words", () => {
