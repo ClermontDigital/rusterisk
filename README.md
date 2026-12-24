@@ -10,8 +10,9 @@ Desk phones, a mobile app, lines to the outside, voicemail by email, and web pag
 
 | Part | State |
 |---|---|
-| Call engine | Phones sign in, call each other, talk and hang up. An extension can have several phones, and the first that answers has the call |
-| Hold, transfer, voicemail, lines to the outside, emergency calls | Designed, not built yet |
+| Call engine | Phones sign in, call each other, talk and hang up. An extension can have several phones, and the first that answers has the call. A phone can put a call on hold, without music so far |
+| How much the engine withstands | Hostile messages, lost packets, too much to do, and faults of its own: one that breaks a call ends that call and no other. Tested with 100 calls at once |
+| Transfer, music, voicemail, lines to the outside, emergency calls | Designed, not built yet |
 | Server: accounts, extensions, pairing, mail, pushes | Written for an earlier design. Being moved to the new engine, and does not build until then |
 | Web pages | Work, and are tested without a server |
 | Installation, updates and backups | Written for an earlier design. Do not use them yet |
