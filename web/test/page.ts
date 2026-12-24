@@ -301,6 +301,14 @@ export class Page {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
+  /** What every change to an account asks for again. */
+  async confirm(): Promise<void> {
+    await until("the form", () => this.dialog());
+    const password = this.says("Password you have now") ? "Password you have now" : "Your password";
+    this.type(password, "correct horse battery");
+    this.type("Code from your authenticator", "123456");
+  }
+
   /** What Escape does to a dialog in a browser. */
   escape(): void {
     const dialog = this.dialog();
