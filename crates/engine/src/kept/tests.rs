@@ -1102,7 +1102,10 @@ fn no_site_is_put_aside_without_a_note() {
             let (kept, site) = start(&files);
             let found = (told(site), kept.failed_with());
             let is_put_aside = found == (whole(1), Some(2));
-            assert!(is_put_aside || found == (whole(2), None), "{step}: {found:?}");
+            assert!(
+                is_put_aside || found == (whole(2), None),
+                "{step}: {found:?}"
+            );
             had[usize::from(is_put_aside)] += 1;
         }
     }
