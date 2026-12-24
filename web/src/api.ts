@@ -88,6 +88,8 @@ export interface Status {
   /** What the engine says about itself. Null while nobody knows. */
   engine_status: {
     version: string;
+    /** Whether apps can connect to it. */
+    takes_apps?: boolean;
     /**
      * How many phones are in ordinary calls, and how many are in calls to emergency services. Each
      * phone counts in one of the two, so nobody is on the phone only when both are 0.
@@ -112,6 +114,8 @@ export interface Status {
   push: { apns: ServiceState; fcm: ServiceState };
   mail: ServiceState;
   voicemail: { state: "ready" | "full" | "unreadable" | "off"; bytes: number; limit: number };
+  /** How much of the disk with the server's data is free. Null if nobody can say. */
+  disk?: { free_percent: number | null };
   /** Settings of the server that are not valid, so that it works as if they were not there. */
   ignored_settings: string[];
   /** What the engine was not told, because it is not right. A row is such as "extension 101". */
