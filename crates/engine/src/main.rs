@@ -339,6 +339,10 @@ impl Engine<Exchange, Sip, Sound> {
             socket,
             ports,
         } = opened;
+        let about_networks = settings.warning_at(office.ip());
+        if let Some(warning) = &about_networks {
+            warn!("{warning}");
+        }
         let book = Book::new(found.journal, Box::new(random()?), clock.now().wall);
         let _inside = runtime.enter();
         let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
@@ -370,7 +374,11 @@ impl Engine<Exchange, Sip, Sound> {
                 path: settings.socket.clone(),
                 user: server,
                 site: found.site,
-                settings: settings.warning(),
+                settings: settings
+                    .warning()
+                    .into_iter()
+                    .chain(about_networks)
+                    .collect(),
             },
             phones: found.phones,
             journal: Journal::new(book, disk.clone()),

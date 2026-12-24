@@ -104,7 +104,7 @@ pub struct Link {
     /// The one in use. `None`: there is none yet.
     pub site: Option<Arc<Site>>,
     /// What is wrong with the settings.
-    pub settings: Option<Box<str>>,
+    pub settings: Vec<Box<str>>,
 }
 
 pub struct LinkThread {
@@ -281,7 +281,7 @@ struct Desk {
     not_used: Mutex<Complaints>,
     site: Mutex<Option<Arc<Site>>>,
     /// What is wrong with them.
-    settings: Option<Box<str>>,
+    settings: Vec<Box<str>>,
     to_exchange: Sender<Task>,
     memory: Memory,
     disk: Disk,
@@ -603,7 +603,7 @@ impl Desk {
             level: self.memory.level(),
             disk: &disk,
             journal: self.journal.report(now),
-            settings: self.settings.as_deref(),
+            settings: &self.settings,
             now,
         };
         let warnings = facts.warnings();
@@ -635,7 +635,7 @@ struct Facts<'a> {
     level: Level,
     disk: &'a disk::Report,
     journal: journal::Report,
-    settings: Option<&'a str>,
+    settings: &'a [Box<str>],
     now: Timestamp,
 }
 
@@ -654,7 +654,6 @@ impl Facts<'_> {
             journal.is_server_wrong.then_some(SERVER_IS_WRONG),
             journal.is_in_memory.then_some(ONLY_IN_MEMORY),
             journal.leaves_some.then_some(LEAVES_SOME),
-            self.settings,
         ];
         let is_recent = |at: &&Timestamp| world::is_within_a_day(**at, self.now);
         let failures = disk.failed_at.iter().filter(is_recent).count();
@@ -673,7 +672,8 @@ impl Facts<'_> {
         ];
         let texts = texts.into_iter().flatten().map(shortened);
         let more = more.iter().flatten().map(|it| shortened(it));
-        texts.chain(more).collect()
+        let settings = self.settings.iter().map(|it| shortened(it));
+        texts.chain(settings).chain(more).collect()
     }
 }
 
