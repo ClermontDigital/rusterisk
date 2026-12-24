@@ -74,6 +74,7 @@ fn bench_on(
             user,
             site,
             settings: Vec::new(),
+            is_shut: false,
         },
         clock,
         to_exchange,
@@ -834,6 +835,7 @@ fn nothing(disk: &disk::Report) -> Facts<'_> {
             is_in_memory: false,
         },
         settings: &[],
+        is_shut: false,
         now: Timestamp::UNIX_EPOCH,
     }
 }
@@ -877,8 +879,9 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         is_slow: true,
         ..disk::Report::default()
     };
+    // A list cannot hold this machine and be missing as well.
     let settings: [Box<str>; 2] = [longest.as_str(); 2].map(Box::from);
-    let facts = Facts {
+    let with_list = Facts {
         site: Some(&site),
         phones: &phones,
         level: Level::Short,
@@ -891,13 +894,20 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         settings: &settings,
         ..nothing(&disk)
     };
-    let warnings = facts.warnings();
     // Everything but that there is no site. The server takes 20.
+    assert_eq!(with_list.warnings().len(), 17);
+    let without_list = Facts {
+        settings: &settings[..1],
+        is_shut: true,
+        ..with_list
+    };
+    let warnings = without_list.warnings();
     assert_eq!(warnings.len(), 17);
     let length = warnings.iter().map(|it| it.chars().count()).max();
     assert!(length <= Some(WARNING_CHARACTERS), "{length:?}");
     for whole in [
         Level::Short.warning().unwrap(),
+        NO_WAY_IN,
         DISK_IS_FULL,
         DISK_IS_BEHIND,
         DISK_IS_SLOW,
@@ -1431,26 +1441,87 @@ fn a_site_is_applied_to_the_end_although_the_server_has_gone() {
     }
 }
 
-/// A server with a fault could otherwise push everything else out of the log.
-#[test]
-fn whatever_the_server_says_the_log_stays_short() {
-    let (to_exchange, _tasks) = queue(&Crowd::default(), || {});
+/// The last one is the thread of the disk, which never runs.
+fn desk(is_shut: bool) -> (Arc<Desk>, Receiver<Task>, impl Sized) {
+    let (to_exchange, tasks) = queue(&Crowd::default(), || {});
     let clock = Clock::start();
-    let (disk, _thread) = disk(Kept::open_somewhere(MadeUp::default()), clock);
-    let journal = test_support::journal(&disk);
-    let told = journal.id();
-    let desk = Arc::new(Desk {
-        journal,
+    let (disk, thread) = disk(Kept::open_somewhere(MadeUp::default()), clock);
+    let desk = Desk {
+        journal: test_support::journal(&disk),
         clock,
         turned_away: Mutex::default(),
         not_used: Mutex::default(),
         site: Mutex::default(),
         settings: Vec::new(),
+        is_shut,
         to_exchange,
         memory: Memory::default(),
         disk,
         changing: tokio::sync::Mutex::default(),
-    });
+    };
+    (Arc::new(desk), tasks, thread)
+}
+
+fn only(kind: DeviceKind) -> Site {
+    let mut site = site();
+    let devices = site.extensions.iter_mut().flat_map(|it| &mut it.devices);
+    devices.for_each(|device| device.kind = kind);
+    site
+}
+
+#[test]
+fn the_status_says_when_no_desk_phone_can_connect() {
+    let disk = disk::Report::default();
+    let warnings = |is_shut, kind| {
+        let site = only(kind);
+        let facts = Facts {
+            site: Some(&site),
+            is_shut,
+            ..nothing(&disk)
+        };
+        facts.warnings()
+    };
+    assert_eq!(*warnings(true, DeviceKind::Desk), [NO_WAY_IN.into()]);
+    assert_eq!(*warnings(false, DeviceKind::Desk), []);
+    for kind in [DeviceKind::App, DeviceKind::Browser] {
+        assert_eq!(*warnings(true, kind), []);
+    }
+}
+
+#[test]
+fn the_log_says_once_when_no_desk_phone_can_connect() {
+    let runtime = crate::new_runtime().unwrap();
+    let said = |is_shut, kinds: &[DeviceKind]| {
+        let (desk, tasks, _thread) = desk(is_shut);
+        let said = log_of(|| {
+            for kind in kinds {
+                let site = Arc::new(only(*kind));
+                let both_use_it = async {
+                    let Some(Task::Site(_, use_it)) = tasks.next() else {
+                        panic!("not a site");
+                    };
+                    for _ in 0..USERS_OF_A_SITE {
+                        use_it.try_send(()).unwrap();
+                    }
+                };
+                let handed_over = async { tokio::join!(desk.hand_over(&site), both_use_it) };
+                assert!(runtime.block_on(handed_over).0);
+            }
+        });
+        said.matches(NO_WAY_IN).count()
+    };
+    let (app, phone) = (DeviceKind::App, DeviceKind::Desk);
+    assert_eq!(said(true, &[app]), 0);
+    assert_eq!(said(true, &[app, phone, phone]), 1);
+    assert_eq!(said(true, &[phone, app, phone]), 2);
+    assert_eq!(said(false, &[phone]), 0);
+}
+
+/// A server with a fault could otherwise push everything else out of the log.
+#[test]
+fn whatever_the_server_says_the_log_stays_short() {
+    let (desk, _tasks, _thread) = desk(false);
+    let told = desk.journal.id();
     let mut here = Some(Here::new(&desk));
     let runtime = crate::new_runtime().unwrap();
     let said = log_of(|| {
