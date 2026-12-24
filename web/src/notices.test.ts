@@ -529,6 +529,11 @@ test("an older copy of the data is for whoever looks after the machine", () => {
   assert.equal(notice?.title, "Phones and accounts that were removed may work again");
   assert.match(notice?.text ?? "", /^Since .*9:30.* an older copy of its data/);
   assert.match(notice?.text ?? "", /The person who looks after the machine .* has to deal with/);
+  // Only the people in the office know which of the phones was stolen.
+  assert.match(
+    notice?.text ?? "",
+    /\. Look through the phones and the accounts now, and remove what should not be there\. /,
+  );
   assert.equal(notice?.canTryAgain, undefined);
   // It says nothing about the engine, so calls and new phones are as they were.
   assert.ok(takesPhone(older, "101", "d1"));

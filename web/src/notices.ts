@@ -302,8 +302,9 @@ function olderCopy({ older_copy: older }: Status, zone?: string): Notice[] {
       text:
         `Since ${shortTime(older.since, zone)} the server works with an older copy of its data, ` +
         "such as one from a backup. What was changed after that copy was made is gone, so " +
-        "removed phones and accounts can be back, and old passwords too. The person who looks " +
-        "after the machine that the server runs on has to deal with this, on that machine. This " +
+        "removed phones and accounts can be back, and old passwords too. Look through the phones " +
+        "and the accounts now, and remove what should not be there. The person who looks after " +
+        "the machine that the server runs on also has to deal with this, on that machine. This " +
         "notice stays until then, and nobody can end it on these pages.",
     },
   ];

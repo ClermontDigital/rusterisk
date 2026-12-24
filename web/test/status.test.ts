@@ -168,6 +168,7 @@ test("an older copy of the data is shown on every page, and no page can end that
     await page.sees(NOTICE);
     const notice = document.querySelector(".notice");
     assert.match(words(notice), /The person who looks after the machine/);
+    assert.match(words(notice), /Look through the phones and the accounts now, and remove/);
     assert.equal(notice?.querySelectorAll("a, button, input").length, 0, path);
     await page.later();
     assert.ok(page.says(NOTICE), path);
