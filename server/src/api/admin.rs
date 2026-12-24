@@ -22,6 +22,8 @@ use crate::{
 #[derive(Serialize)]
 pub struct StatusView {
     engine: &'static str,
+    /// Why the server and the engine do not work together. Null when they do.
+    engine_trouble: Option<TroubleView>,
     /// Null while nobody knows.
     engine_status: Option<EngineView>,
     /// What a call to emergency services would find, for each office. Null while nobody knows.
@@ -43,6 +45,12 @@ pub struct StatusView {
     ignored_settings: Vec<&'static str>,
     /// What the engine was not told, because it is not right.
     problems: Vec<ProblemView>,
+}
+
+#[derive(Serialize)]
+struct TroubleView {
+    kind: &'static str,
+    reason: String,
 }
 
 /// What the engine says about itself.
@@ -164,6 +172,10 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
     } else {
         "unreachable"
     };
+    let engine_trouble = state.engine.link_trouble().map(|trouble| TroubleView {
+        kind: trouble.kind,
+        reason: trouble.reason.into_owned(),
+    });
     let pending = state.engine.pending().map(|pending| PendingView {
         since: rfc3339(pending.since),
         reason: pending.reason.into_owned(),
@@ -200,6 +212,7 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
     });
     Ok(Json(StatusView {
         engine,
+        engine_trouble,
         engine_status: status.as_deref().map(EngineView::from),
         emergency: status.as_deref().map(emergency),
         pending_changes: pending.is_some(),

@@ -53,9 +53,15 @@ struct Setup {
     task: JoinHandle<()>,
 }
 
+fn own_user() -> u32 {
+    let (one, _other) = UnixStream::pair().unwrap();
+    one.peer_cred().unwrap().uid()
+}
+
 fn settings(fake: &FakeEngine, start_empty: bool) -> EngineSettings {
     EngineSettings {
         socket: fake.socket().into(),
+        user: own_user(),
         facts: Facts {
             zone: "Australia/Brisbane".into(),
             reach: Reach::default(),
@@ -218,6 +224,15 @@ impl Setup {
 
     async fn until_nothing_waits(&self) {
         until(|| async { self.engine.pending().is_none().then_some(()) }).await;
+    }
+
+    async fn until_trouble(&self, kind: Option<&str>) {
+        until(|| async {
+            let trouble = self.engine.link_trouble();
+            let found = trouble.as_ref().map(|trouble| trouble.kind) == kind;
+            found.then_some(())
+        })
+        .await;
     }
 
     async fn until_connected(&self, is_connected: bool) {
@@ -431,6 +446,17 @@ async fn the_engine_lets_only_one_server_in() {
     .await;
     assert!(!second.is_connected() && setup.fake.turned_away() > 0);
     assert!(logged.text().contains("only one server at a time"));
+    assert_eq!(second.link_trouble().unwrap().kind, "another_server");
+    // It could be the same for one that the engine never lets in.
+    let stranger = EngineSettings {
+        user: own_user() + 1,
+        ..settings(&setup.fake, false)
+    };
+    let (third, _wakes, stranger) = Engine::start(setup.db.clone(), stranger, QUICK);
+    let trouble = until(|| async { third.link_trouble() }).await;
+    assert_eq!(trouble.kind, "wrong_user");
+    assert_eq!(trouble.reason, second.pending().unwrap().reason);
+    stranger.abort();
     // The first one goes on as if nothing had happened.
     assert!(setup.add("102").await);
     assert_eq!(setup.fake.hellos(), 1);
@@ -438,6 +464,55 @@ async fn the_engine_lets_only_one_server_in() {
     setup.task.abort();
     until(|| async { second.pending().is_none().then_some(()) }).await;
     assert!(second.is_connected());
+    assert_eq!(second.link_trouble(), None);
+}
+
+/// Otherwise the page can only say that somebody should look whether the engine runs. If they start
+/// it again, all calls end.
+#[tokio::test]
+async fn why_the_two_do_not_work_together_is_known_without_a_change() {
+    let setup = Setup::new().await;
+    assert_eq!(setup.engine.link_trouble(), None);
+    let restart = async |change: &dyn Fn()| {
+        setup.fake.stop();
+        setup.until_trouble(Some("unreachable")).await;
+        change();
+        setup.fake.start_again();
+    };
+    let site = setup.fake.site().unwrap();
+    restart(&|| setup.fake.speaks(PROTOCOL + 1)).await;
+    setup.until_trouble(Some("other_version")).await;
+    assert_eq!(setup.engine.pending(), None);
+    restart(&|| setup.fake.speaks(PROTOCOL)).await;
+    setup.until_trouble(None).await;
+    for (fault, kind) in [
+        (Fault::SaysNothing, "silent"),
+        (Fault::TalksNonsense, "unknown"),
+    ] {
+        restart(&|| setup.fake.goes_wrong(fault)).await;
+        setup.until_trouble(Some(kind)).await;
+        assert_eq!(setup.engine.pending(), None, "{kind}");
+    }
+    restart(&|| setup.fake.goes_wrong(Fault::None)).await;
+    setup.until_trouble(None).await;
+    assert!(setup.engine.is_connected());
+
+    // The connection is good, and still they do not fit together.
+    let theirs = link::Site {
+        database: DatabaseId::parse(&"7".repeat(32)).unwrap(),
+        ..site
+    };
+    restart(&|| setup.fake.has(Some(theirs.clone()))).await;
+    setup.until_trouble(Some("other_database")).await;
+    assert!(setup.engine.is_connected());
+    // What the engine does not like about a change is something else.
+    restart(&|| {
+        setup.fake.has(None);
+        setup.fake.goes_wrong(Fault::IsBusy);
+    })
+    .await;
+    setup.until_reason("too much to do").await;
+    assert_eq!(setup.engine.link_trouble(), None);
 }
 
 #[tokio::test]

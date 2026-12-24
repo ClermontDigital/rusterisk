@@ -149,6 +149,23 @@ async fn lost_data_takes_no_phones_away() {
     }
 }
 
+#[tokio::test]
+async fn the_status_says_why_the_engine_is_away() {
+    let test = TestServer::start().await;
+    let status = async || {
+        let status = test.admin("GET", "/api/v1/status", Value::Null).await;
+        status.json()
+    };
+    assert_eq!(status().await["engine_trouble"], Value::Null);
+    test.engine.stop();
+    until(async || status().await["engine_trouble"].is_object()).await;
+    let away = status().await;
+    assert_eq!(away["engine"], "unreachable");
+    assert_eq!(away["pending"], Value::Null);
+    let trouble = json!({"kind": "unreachable", "reason": "The call engine cannot be reached."});
+    assert_eq!(away["engine_trouble"], trouble);
+}
+
 /// A page has to tell a phone that may still ring from one that may ring after a restart.
 #[tokio::test]
 async fn the_status_says_what_a_change_still_needs() {
