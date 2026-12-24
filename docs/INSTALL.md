@@ -2,6 +2,8 @@
 
 **These phones cannot call emergency services. Keep another phone for that, such as a mobile phone, and write on every desk phone that it cannot.**
 
+> **Do not follow this guide yet.** It was written for an earlier version that used Asterisk, and it cannot work any more. The guide for the new engine will replace it. To try the engine, see "Try it" in the [README](../README.md).
+
 Rusterisk has no phone line yet. The phones in this guide can call each other and nobody else. That is why no emergency number works on them.
 
 This guide is for the person who looks after the office, together with someone who knows Linux and the router. Allow half a day. Do the steps in order. Each one says what you should see, and what to do if you see something else.

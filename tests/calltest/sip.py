@@ -130,7 +130,7 @@ class Call:
             theirs, ours = (re.search(tag, v)[1] for v in (replacing.remote, replacing.local))
             uri += "?Replaces=" + urllib.parse.quote(
                 f"{replacing.id};to-tag={theirs};from-tag={ours}", safe="")
-        # When a call has only just connected, Asterisk sometimes refuses with 400
+        # When a call has only just connected, an engine may refuse with 400
         # or 500, so ask again for a moment. Any other answer counts at once.
         deadline = time.monotonic() + 1
         while True:
@@ -146,7 +146,7 @@ class Call:
     def _outcome(self, before):
         """The notice that says how a transfer went, if it comes within a second.
 
-        Asterisk can accept a transfer and only then say that it failed.
+        An engine can accept a transfer and only then say that it failed.
         """
         deadline = time.monotonic() + 1
         while time.monotonic() < deadline:
@@ -239,10 +239,6 @@ def ring(incoming):
 
 def reject(status):
     return lambda incoming: incoming.reply(status)
-
-
-def forward(contact):
-    return lambda incoming: incoming.reply("302 Moved Temporarily", f"Contact: {contact}\r\n")
 
 
 def challenge(response):
@@ -568,7 +564,7 @@ class AppPhone(SipPhone):
     It rings, but it cannot answer: that needs encrypted audio, which is what
     MobilePhone in softphone.py is for.
 
-    While answers_checks is False, it ignores Asterisk when that checks the
+    While answers_checks is False, it ignores the engine when that checks the
     connection, like an app that the phone has suspended.
     """
 
@@ -610,11 +606,11 @@ class AppPhone(SipPhone):
             self.sock.sendall(bytes([0x80 | kind]) + length + mask + masked)
 
     def _receive(self):
-        """The next message. Asterisk sends each one in a single frame."""
+        """The next message. Each one comes in a single frame."""
         while (frame := self._next_frame()) is None:
             data = self.sock.recv(65536)
             if not data:
-                raise ConnectionError("Asterisk closed the connection")
+                raise ConnectionError("the engine closed the connection")
             self._unread += data
         kind, data = frame
         if kind == 9:  # ping
