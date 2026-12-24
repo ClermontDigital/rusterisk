@@ -506,6 +506,7 @@ mod tests {
         fake_engine::FakeEngine,
         mail::MailTiming,
         push::{Network, PushSettings, PushTiming, Reach},
+        shut::Trial,
         site::Facts,
         test_log::capture,
         types::{
@@ -609,7 +610,7 @@ mod tests {
             url: Some("http://localhost:8080".parse().unwrap()),
             ..Config::default()
         };
-        let mut sign_in = SignIn::start(&config, &db).await;
+        let mut sign_in = SignIn::start(&config, &db, Trial::Off).await;
         sign_in.admin_token = Some(SecretHash::of("admin"));
         fs::create_dir_all(data_dir.join("trial")).unwrap();
         Arc::new(Service {

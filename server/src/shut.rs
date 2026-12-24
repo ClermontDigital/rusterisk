@@ -91,6 +91,15 @@ pub enum CannotOpen {
     Db(#[from] DbError),
 }
 
+/// Why a command changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum MayNotChange {
+    #[error("nothing was changed, because an update is being tried. Run this again after that")]
+    OnTrial,
+    #[error("nothing was changed. {}", NO_FOLDER)]
+    NoFolder,
+}
+
 /// Where the two files are.
 #[derive(Debug, Clone)]
 pub struct Marks {
@@ -126,6 +135,15 @@ impl Marks {
                 Trial::Off
             }
             Err(_) => Trial::NoFolder,
+        }
+    }
+
+    /// Asked by every command that changes something in the data.
+    pub fn may_change(&self) -> Result<(), MayNotChange> {
+        match self.trial() {
+            Trial::Off => Ok(()),
+            Trial::On(_) => Err(MayNotChange::OnTrial),
+            Trial::NoFolder => Err(MayNotChange::NoFolder),
         }
     }
 
