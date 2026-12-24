@@ -290,7 +290,12 @@ mod tests {
         let mut answers = answers.iter();
         let mut said = String::new();
         let ask = |_: &str| answers.next().map(ToString::to_string);
-        let done = restored(config, "nobody", ask, |text| said = text.into()).await;
+        let say = |text: &str| {
+            // Once this file is there, the server ends, and the command in its container with it.
+            assert!(!config.data_dir.join("machine").exists());
+            said = text.into();
+        };
+        let done = restored(config, "nobody", ask, say).await;
         (done.map(|()| said), answers.len())
     }
 
