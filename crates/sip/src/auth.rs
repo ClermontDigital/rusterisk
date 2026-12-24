@@ -2,15 +2,20 @@
 //! else.
 //!
 //! A challenge carries its own proof that it is ours, so nothing is kept of someone who asks for
-//! one. Only a phone that has shown the right password takes up memory.
+//! one. Whoever answers it with a wrong password is remembered for a while.
 
-use std::{collections::BTreeMap, net::IpAddr, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    net::IpAddr,
+    time::Duration,
+};
 
 use hmac::{Hmac, KeyInit, Mac};
 use link::Site;
 use md5::{Digest, Md5};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
+use tracing::info;
 use types::{DeviceId, REALM, Random, limits};
 
 use crate::message::{Echo, Name, Request, Uri, split};
@@ -22,18 +27,25 @@ pub struct Auth {
     devices: BTreeMap<DeviceId, Device>,
     /// Stands in for a device that does not exist, so that both take the same way.
     nobody: String,
+    brake: Brake,
 }
 
 struct Device {
     digest: Box<str>,
     used: Used,
+    /// When it began something within the last second.
+    asked: VecDeque<Duration>,
 }
 
-/// The request has to be challenged. `is_stale` tells the phone that its password was right, so it
-/// tries again without asking anybody.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NotSignedIn {
-    pub is_stale: bool,
+pub enum NotSignedIn {
+    /// It has no signature, or a wrong one.
+    Unproven,
+    /// It answers a challenge that is too old, or that this address never got. The phone tries again
+    /// without asking anybody. Whether its password is right, it does not hear.
+    Stale,
+    /// After too many wrong passwords. This one was not even looked at, and it gets no reply.
+    TooOften,
 }
 
 impl Auth {
@@ -47,6 +59,7 @@ impl Auth {
             made: 0,
             devices: BTreeMap::new(),
             nobody: hex(&nobody),
+            brake: Brake::default(),
         };
         auth.set_site(site);
         auth
@@ -66,6 +79,7 @@ impl Auth {
             let known = known.unwrap_or_else(|| Device {
                 digest: digest.into(),
                 used: Used::default(),
+                asked: VecDeque::new(),
             });
             self.devices.insert(device.id.clone(), known);
         }
@@ -73,56 +87,88 @@ impl Auth {
     }
 
     /// The value of `WWW-Authenticate`.
-    pub fn challenge(&mut self, now: Duration, address: IpAddr, why: NotSignedIn) -> String {
+    pub fn challenge(&mut self, now: Duration, address: IpAddr, is_stale: bool) -> String {
         self.made = self.made.saturating_add(1);
         let nonce = self.nonce(whole_seconds(now), self.made, address);
-        let stale = if why.is_stale { ", stale=true" } else { "" };
+        let stale = if is_stale { ", stale=true" } else { "" };
         format!("Digest realm=\"{REALM}\", nonce=\"{nonce}\", algorithm=MD5, qop=\"auth\"{stale}")
     }
 
-    /// The device that signed this request.
+    /// The device that signed this request. Nothing holds up an emergency call.
     pub fn check(
         &mut self,
         now: Duration,
         address: IpAddr,
         request: &Request,
+        is_emergency: bool,
     ) -> Result<DeviceId, NotSignedIn> {
-        const NO: NotSignedIn = NotSignedIn { is_stale: false };
-        const STALE: NotSignedIn = NotSignedIn { is_stale: true };
+        use NotSignedIn::{Stale, TooOften, Unproven};
         let all = request.headers.all(Name::Authorization);
-        let signed = all.filter_map(Signed::read).next().ok_or(NO)?;
-        let id = DeviceId::parse(&signed.user).ok();
-        let device = id.as_ref().and_then(|id| self.devices.get(id));
-        let digest = device.map_or(&*self.nobody, |device| &*device.digest);
-        let expected = signed.expected(digest, request.method.as_str());
+        let signed = all.filter_map(Signed::read).next().ok_or(Unproven)?;
+        // This comes first. It proves that the sender is where the request says, so nothing is kept
+        // of an address that somebody made up. And nobody finds out about a password past the brake
+        // by answering a challenge that they made up.
+        let serial = self.serial(now, address, &signed.nonce).ok_or(Stale)?;
+        let id = DeviceId::parse(&signed.user).map_err(|_| Unproven)?;
+        let pair = (id, address.to_canonical());
+        if !is_emergency && self.brake.holds(now, &pair) {
+            return Err(TooOften);
+        }
+        let device = self.devices.get_mut(&pair.0);
+        let exists = device.is_some();
+        let digest = device.as_ref().map(|device| &*device.digest);
+        let expected = signed.expected(digest.unwrap_or(&self.nobody), request.method.as_str());
         let is_right = bool::from(expected.as_bytes().ct_eq(signed.response.as_bytes()));
-        let id = id.filter(|_| device.is_some() && is_right).ok_or(NO)?;
+        let Some(device) = device.filter(|_| is_right) else {
+            if exists {
+                info!(device = %pair.0, %address, "a phone has a wrong password");
+            }
+            self.brake.failed(now, pair);
+            return Err(Unproven);
+        };
         // Or someone could take the signature of one call for a call to another number.
         if !signed.is_for(request) {
-            return Err(NO);
+            return Err(Unproven);
         }
-        let serial = self.serial(now, address, &signed.nonce).ok_or(STALE)?;
-        let used = self.devices.get_mut(&id).map(|device| &mut device.used);
-        if used.is_some_and(|used| used.take(serial, signed.count)) {
-            Ok(id)
-        } else {
-            Err(STALE)
+        if !device.used.take(serial, signed.count) {
+            return Err(Stale);
         }
+        self.brake.passed(&pair);
+        Ok(pair.0)
+    }
+
+    /// Whether this device may begin something now, or has to wait because it has begun too much.
+    pub fn may_ask(&mut self, now: Duration, device: &DeviceId) -> bool {
+        const WITHIN: Duration = Duration::from_secs(1);
+        let Some(device) = self.devices.get_mut(device) else {
+            // It was removed, and the last of its calls are about to end.
+            return true;
+        };
+        let is_over = |time: &Duration| time.saturating_add(WITHIN) <= now;
+        while device.asked.front().is_some_and(is_over) {
+            device.asked.pop_front();
+        }
+        let may_ask = device.asked.len() < limits::REQUESTS_PER_SECOND;
+        if may_ask {
+            device.asked.push_back(now);
+        }
+        may_ask
     }
 
     fn nonce(&self, made_at: u32, serial: u64, address: IpAddr) -> String {
-        let proof = self.proof(b"challenge", |mac| {
+        let proof: [u8; 16] = self.proof(b"challenge", |mac| {
             mac.update(&made_at.to_be_bytes());
             mac.update(&serial.to_be_bytes());
             mac.update(address.to_canonical().to_string().as_bytes());
         });
-        format!("{made_at:08x}{serial:016x}{}", hex(&proof))
+        format!("{made_at:x}.{serial:x}.{}", hex(&proof))
     }
 
     /// `None` if it is not one of ours, too old, or was given to someone else.
     fn serial(&self, now: Duration, address: IpAddr, nonce: &str) -> Option<u64> {
-        let made_at = u32::from_str_radix(nonce.get(..8)?, 16).ok()?;
-        let serial = u64::from_str_radix(nonce.get(8..24)?, 16).ok()?;
+        let mut parts = nonce.split('.');
+        let made_at = u32::from_str_radix(parts.next()?, 16).ok()?;
+        let serial = u64::from_str_radix(parts.next()?, 16).ok()?;
         let expected = self.nonce(made_at, serial, address);
         let is_ours = bool::from(expected.as_bytes().ct_eq(nonce.as_bytes()));
         let age = whole_seconds(now).saturating_sub(made_at);
@@ -132,21 +178,26 @@ impl Auth {
 
     /// Our tag in a reply of which nothing is kept. When the request comes again, it is the same.
     pub fn tag(&self, echo: &Echo) -> String {
-        let proof = self.proof(b"tag", |mac| mac.update(echo.head().as_bytes()));
+        let proof: [u8; 8] = self.proof(b"tag", |mac| mac.update(echo.head().as_bytes()));
         hex(&proof)
     }
 
-    /// The first half of an HMAC, which is still far too long to guess.
-    fn proof(&self, what_for: &[u8], add: impl FnOnce(&mut Hmac<Sha256>)) -> [u8; 16] {
+    /// The beginning of an HMAC. Short, because a reply to a stranger should not be much longer than
+    /// what they sent.
+    fn proof<const N: usize>(
+        &self,
+        what_for: &[u8],
+        add: impl FnOnce(&mut Hmac<Sha256>),
+    ) -> [u8; N] {
         let mut mac = Hmac::<Sha256>::new(&self.key.into());
         mac.update(what_for);
         add(&mut mac);
         let whole: [u8; 32] = mac.finalize().into_bytes().into();
-        let mut half = [0; 16];
-        for (to, from) in half.iter_mut().zip(whole) {
+        let mut beginning = [0; N];
+        for (to, from) in beginning.iter_mut().zip(whole) {
             *to = from;
         }
-        half
+        beginning
     }
 }
 
@@ -156,6 +207,54 @@ fn whole_seconds(now: Duration) -> u32 {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A device, and an address that has answered a challenge in its name.
+type Pair = (DeviceId, IpAddr);
+
+/// Slows down whoever tries one password after the other. Also for devices that do not exist, or
+/// this would tell them apart.
+#[derive(Debug, Default)]
+struct Brake {
+    /// The times of the last failures of each pair, oldest first.
+    failures: BTreeMap<Pair, VecDeque<Duration>>,
+}
+
+impl Brake {
+    const MOST: usize = limits::DEVICES;
+
+    /// Whether this pair has to wait before it is looked at again.
+    fn holds(&self, now: Duration, pair: &Pair) -> bool {
+        let Some(failures) = self.failures.get(pair) else {
+            return false;
+        };
+        let is_within = |time: Option<&Duration>, limit| {
+            time.is_some_and(|time| now < time.saturating_add(limit))
+        };
+        failures.len() >= limits::FAILURES
+            && is_within(failures.front(), limits::FAILURES_WITHIN)
+            && is_within(failures.back(), limits::FAILED_WAIT)
+    }
+
+    fn failed(&mut self, now: Duration, pair: Pair) {
+        if self.failures.len() >= Self::MOST && !self.failures.contains_key(&pair) {
+            // The one that has been quiet for the longest time makes room.
+            let pairs = self.failures.iter();
+            let quiet = pairs.min_by_key(|(_, times)| times.back().copied());
+            if let Some(pair) = quiet.map(|(pair, _)| pair.clone()) {
+                self.failures.remove(&pair);
+            }
+        }
+        let times = self.failures.entry(pair).or_default();
+        times.push_back(now);
+        if times.len() > limits::FAILURES {
+            times.pop_front();
+        }
+    }
+
+    fn passed(&mut self, pair: &Pair) {
+        self.failures.remove(pair);
+    }
 }
 
 /// The challenges that a device has used, each with its highest counter.
@@ -316,6 +415,32 @@ mod tests {
         // Between those that are remembered, one can still be new.
         assert!(used.take(6, 1));
         assert!(!used.take(6, 2), "it was the oldest of nine");
+    }
+
+    #[test]
+    fn the_brake_forgets_who_has_been_quiet_for_the_longest_time() {
+        let pair = |n: u32| {
+            let id = DeviceId::parse("d00000000000000a1").unwrap();
+            (id, IpAddr::from(n.to_be_bytes()))
+        };
+        let second = Duration::from_secs(1);
+        let mut brake = Brake::default();
+        let most = u32::try_from(Brake::MOST).unwrap();
+        for n in 0..most {
+            brake.failed(n * second, pair(n));
+        }
+        // Someone who goes on failing stays.
+        brake.failed(most * second, pair(0));
+        assert_eq!(brake.failures.len(), Brake::MOST);
+        brake.failed(most * second, pair(most));
+        assert_eq!(brake.failures.len(), Brake::MOST);
+        for (n, is_there) in [(0, true), (1, false), (2, true), (most, true)] {
+            assert_eq!(brake.failures.contains_key(&pair(n)), is_there, "{n}");
+        }
+        for _ in 0..100 {
+            brake.failed(most * second, pair(0));
+        }
+        assert_eq!(brake.failures[&pair(0)].len(), limits::FAILURES);
     }
 
     #[test]
