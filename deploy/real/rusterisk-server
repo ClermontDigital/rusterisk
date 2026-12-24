@@ -35,9 +35,18 @@ pages() {
 stop() {
   trap '' TERM # asked once is enough
   if [ -d /var/lib/engine ]; then : > /var/lib/engine/asked; fi
-  if [ -d /seen ]; then : > /seen/asked; fi
+  if [ -d /seen ]; then (: > /seen/asked) 2> /dev/null || :; fi
   sleep "$(told stop 0)"
-  if [ "$KIND" = server ] && [ "$(told journal empty)" = empty ]; then : > "$journal"; fi
+  if [ "$KIND" = server ]; then
+    # "NAME WORD": the server of that image still saves work as it ends, by the name of its database.
+    late=$(told leaves '')
+    if [ "${late% *}" = "$NAME" ]; then
+      echo "${late#* }" >> "$db"
+      echo "of ${late#* }" > "$journal"
+    elif [ "$(told journal empty)" = empty ]; then
+      : > "$journal"
+    fi
+  fi
   exit 0
 }
 

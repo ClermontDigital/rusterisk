@@ -1,0 +1,5 @@
+#!/bin/sh
+# Only for run.sh in this folder. replace waits 12 s before it looks again. In the cases that are
+# not about that wait, these 12 s are over at once, and every other sleep is the real one.
+[ "$*" != 12 ] || exit 0
+exec /usr/bin/sleep "$@"
