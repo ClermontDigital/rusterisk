@@ -40,7 +40,7 @@ use crate::{
     exchange::{ExchangeThread, Rules, bell},
     files::{Folder, InUse},
     journal::{Book, Journal},
-    link::{DISK_IS_SLOW, Link, LinkThread, no_site},
+    link::{DISK_IS_SLOW, Link, LinkThread, no_site, no_way_in},
     log::{Lines, Log},
     memory::{Memory, Meter, Used},
     network::{GOODBYE, NetworkThread, Signalling},
@@ -343,6 +343,10 @@ impl Engine<Exchange, Sip, Sound> {
         if let Some(warning) = &about_networks {
             warn!("{warning}");
         }
+        let is_shut = settings.local.is_empty();
+        if let Some(warning) = no_way_in(is_shut, Some(site.as_ref())) {
+            warn!("{warning}");
+        }
         let book = Book::new(found.journal, Box::new(random()?), clock.now().wall);
         let _inside = runtime.enter();
         let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
@@ -379,6 +383,7 @@ impl Engine<Exchange, Sip, Sound> {
                     .into_iter()
                     .chain(about_networks)
                     .collect(),
+                is_shut,
             },
             phones: found.phones,
             journal: Journal::new(book, disk.clone()),

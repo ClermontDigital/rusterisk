@@ -515,6 +515,34 @@ fn it_says_in_a_data_centre_when_its_own_network_is_in_the_list() {
     }
 }
 
+#[test]
+fn it_says_in_a_data_centre_without_a_list_that_no_desk_phone_can_connect() {
+    let settings = Settings {
+        place: Place::Cloud,
+        local: Vec::new(),
+        ..settings()
+    };
+    let office = Office::open_with(settings, None, |exchange| exchange);
+    let mut server = office.server().0;
+    let is_told = |server: &mut Server| {
+        let warnings = ask(server).warnings;
+        let start = "No desk phone can connect";
+        warnings.iter().any(|it| it.starts_with(start))
+    };
+    assert!(!is_told(&mut server));
+    let answer = apply(&mut server, site(1, &["101"]), Allow::default());
+    assert_eq!(answer, applied(1));
+    assert!(is_told(&mut server));
+    let allow = Allow {
+        remove_all_phones: true,
+        ..Allow::default()
+    };
+    assert_eq!(apply(&mut server, site(2, &[]), allow), applied(2));
+    assert!(!is_told(&mut server));
+    drop(server);
+    office.close();
+}
+
 /// It was kept by a release with other rules. Every part has to live with that.
 #[test]
 fn a_kept_site_that_breaks_many_rules_still_has_phones() {
