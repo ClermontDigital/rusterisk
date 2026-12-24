@@ -298,8 +298,8 @@ impl<F: Files> Kept<F> {
         kept
     }
 
-    /// Only of its bytes. What they mean can be what the engine fails with. `None`: there is no file
-    /// that can be read.
+    /// Only of its bytes. What they mean can be what the engine fails with. `None`: there is no
+    /// file, or none that can be read.
     fn sum_of(&self, place: Place) -> Option<FileSum> {
         let path = place.path();
         let json = with_care(&path, || files::read(&self.files, &path, SITE_BYTES));
