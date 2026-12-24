@@ -9,7 +9,8 @@ WORK = "/work"
 RESULTS = f"{WORK}/results.jsonl"
 GENERATED = "/generated"  # the files that the server writes for Asterisk
 
-TESTS = {
+# By the name of the run that they belong to. See suite.py.
+CALLS = {
     "0": "The engine starts, runs through all of this without a fault, and stops when told",
     "2a": "101 calls 102 with sound both ways",
     "2b": "102 calls 101 with sound both ways",
@@ -18,8 +19,25 @@ TESTS = {
     "2f": "The caller gives up while it rings, and the phone stops within a second",
     "2g": "Declined, busy, unknown, not there and no answer each get the right reply",
     "2h": "Two of three phones answer at once, and exactly one has the call",
-    "2i": "Nothing is left of a call: more calls than there are ports, hung up, given up and refused",
+    "2i": "Nothing is left of a call: more calls than ports, hung up, given up and refused",
 }
+SERVER = {
+    "0s": "The engine starts, runs through all of this without a fault, and stops when told",
+    "s1": "The engine starts without a file, and gets its phones from the server",
+    "s2": "A phone that is removed is out of its calls within 5 seconds, and all others talk on",
+    "s3": "The server vanishes or falls silent, and calls go on",
+    "s4": "A second server has to wait until the first one is gone, and then takes over",
+    "s5": "A site with a mistake changes nothing, and neither does nonsense",
+    "s6": "100 calls at once, and no more: sound is not late, and memory stays in its limit",
+}
+FAULTS = {
+    "0f": "The log says what broke and nothing else, and Docker had to start the engine once",
+    "f1": "A fault in the exchange, SIP or the sound ends one call, and nothing is left of it",
+    "f2": "The container is paused for 8 seconds, and nothing is lost",
+    "f3": "A part stalls. The engine is back within 10 seconds, and phones can call",
+}
+SUITES = {"calls": CALLS, "server": SERVER, "faults": FAULTS}
+TESTS = CALLS | SERVER | FAULTS
 
 # These need something that the engine cannot do yet. They are not run, and the summary says so.
 # Some still have the words of the phone system that was here before. See later.py.
@@ -81,6 +99,23 @@ def check(condition, message):
         raise Failed(message)
 
 
+class Ended:
+    """What run.sh saw of the engine: whether it was running at the end, its exit code, how long it
+    took to stop, and how often Docker had to start it again."""
+
+    def __init__(self):
+        was_running, code, seconds, restarts = os.environ["RUSTERISK_TEST_ENGINE"].split()
+        self.was_running = was_running == "true"
+        self.code, self.seconds, self.restarts = int(code), int(seconds), int(restarts)
+
+    def check(self, restarts=0):
+        check(self.was_running, f"it was not running any more. It ended with code {self.code}")
+        check(self.restarts == restarts,
+              f"Docker has started it again {self.restarts} times, not {restarts}")
+        check(self.code == 0, f"when it was told to stop, it ended with code {self.code}")
+        check(self.seconds < 5, f"it took {self.seconds} s to stop")
+
+
 def wait_until(condition, timeout, what):
     deadline = time.monotonic() + timeout
     while not condition():
@@ -111,22 +146,27 @@ def run(test, function, *args):
     return ok
 
 
-def summary():
+def summary(suite):
+    """Whether every test of this run has passed. The others belong to another run."""
+    wanted = SUITES[suite]
     results = {}
     if os.path.exists(RESULTS):
         with open(RESULTS) as f:
             results = {r["test"]: r for r in map(json.loads, f)}
     print("\nResults")
-    for test, name in TESTS.items():
+    for test, name in wanted.items():
         verdict = "did not run" if test not in results else \
             "passed" if results[test]["ok"] else "FAILED"
         print(f"  {verdict:<12} {test:<3} {name}")
-    unknown = sorted(set(results) - set(TESTS))
+    unknown = sorted(set(results) - set(wanted))
     if unknown:
         print(f"  not in the list of tests: {', '.join(unknown)}")
-    print("\nNot run, because the engine cannot do this yet")
-    for test, name in LATER.items():
+    later = LATER if suite == "calls" else {}
+    if later:
+        print("\nNot run, because the engine cannot do this yet")
+    for test, name in later.items():
         print(f"  {'later':<12} {test:<3} {name}")
-    passed = sum(test in results and results[test]["ok"] for test in TESTS)
-    print(f"\n{passed} of {len(TESTS)} passed. {len(LATER)} more wait for a later stage")
-    return 0 if passed == len(TESTS) and not unknown else 1
+    passed = sum(test in results and results[test]["ok"] for test in wanted)
+    print(f"\n{passed} of {len(wanted)} passed" +
+          (f". {len(later)} more wait for a later stage" if later else ""))
+    return 0 if passed == len(wanted) and not unknown else 1

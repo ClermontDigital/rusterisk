@@ -1,25 +1,27 @@
-"""The end-to-end tests of the engine alone. run.sh runs one phase at a time:
+"""The end-to-end tests of the engine. run.sh runs one phase of one suite at a time:
 
 prepare    write the extensions, before the engine starts
-calls      place calls, while the engine runs
+run        place calls, while the engine runs
 summary    look at how the engine ended, print every result, and fail if any test
            failed or did not run. Its log comes in on standard input
+
+The suite "calls" has the engine alone, "server" has it with a server, and
+"faults" has an engine that breaks when someone dials *990 to *993.
 """
 
-import os
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from . import calls, tests
+from . import calls, faults, served, tests
 from .audio import TONE_A, TONE_B
-from .results import check, run, summary, wait_until
+from .results import Ended, check, run, summary, wait_until
 from .site import Site, sip_answers
 
 
-def prepare():
+def prepare(numbers):
     site = Site()
-    for number, phones in calls.NUMBERS.items():
+    for number, phones in numbers.items():
         site.add(number, phones)
     site.write()
 
@@ -47,26 +49,30 @@ def place_calls():
 
 
 def ran_without_fault(log):
-    """What run.sh saw: whether it was running at the end, its exit code, and its log."""
-    was_running, code, seconds = os.environ["RUSTERISK_TEST_ENGINE"].split()
     faults = [line for line in log.splitlines() if re.search(r"panicked|thread failed", line)]
     check(not faults, "its log has faults:\n" + "\n".join(faults[:5]))
-    check("ready for calls" in log, "its log does not say that it was ready")
-    check(was_running == "true", f"it was not running any more. It ended with code {code}")
-    check(code == "0", f"when it was told to stop, it ended with code {code}")
-    check(int(seconds) < 5, f"it took {seconds} s to stop")
+    Ended().check()
     return "it stopped when it was told to, and its log has no faults"
 
 
+# What run.sh calls each suite, who places its calls, and what judges the log.
+SUITES = {
+    "calls": (lambda: prepare(calls.NUMBERS), place_calls, "0", ran_without_fault),
+    "server": (lambda: None, served.everything, "0s", ran_without_fault),
+    "faults": (lambda: prepare(faults.NUMBERS), faults.everything, "0f", faults.log_is_right),
+}
+
+
 def main():
-    phase = sys.argv[1]
+    suite, phase = sys.argv[1:]
+    before, during, test, judge = SUITES[suite]
     if phase == "prepare":
-        prepare()
-    elif phase == "calls":
-        place_calls()
+        before()
+    elif phase == "run":
+        during()
     elif phase == "summary":
-        run("0", ran_without_fault, sys.stdin.read())
-        return summary()
+        run(test, judge, sys.stdin.read())
+        return summary(suite)
     else:
         sys.exit(f"unknown phase {phase}")
     return 0
