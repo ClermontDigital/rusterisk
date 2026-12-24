@@ -1,13 +1,21 @@
 use std::{
     env,
-    io::{self, Read, Write},
-    net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream},
+    error::Error,
+    io,
+    net::{Ipv4Addr, SocketAddrV4},
     process::ExitCode,
     time::Duration,
 };
 
+use preface::{Preface, Tls};
 use rusterisk_server::{config::Config, server::Server, signin::reset};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UnixStream,
+    runtime::{Builder, Runtime},
+    signal::unix::{SignalKind, signal},
+    time::timeout,
+};
 use tracing::{error, info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
@@ -23,7 +31,7 @@ fn main() -> ExitCode {
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match arguments[..] {
         [] => serve(config),
-        ["healthcheck"] => finish(healthcheck(config.listen)),
+        ["healthcheck"] => finish(healthcheck(&config)),
         ["reset-account", name] => finish(reset_account(&config, name)),
         _ => {
             eprintln!("usage: rusterisk-server [healthcheck | reset-account <name>]");
@@ -42,8 +50,8 @@ fn finish<E: std::fmt::Display>(result: Result<(), E>) -> ExitCode {
     }
 }
 
-fn reset_account(config: &Config, name: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let runtime = tokio::runtime::Runtime::new()?;
+fn reset_account(config: &Config, name: &str) -> Result<(), Box<dyn Error>> {
+    let runtime = Runtime::new()?;
     let reset = reset::reset_account(config, name, ask);
     println!("{}", runtime.block_on(reset)?);
     Ok(())
@@ -62,7 +70,7 @@ fn serve(config: Config) -> ExitCode {
         .with(config.log.clone())
         .init();
 
-    let runtime = match tokio::runtime::Runtime::new() {
+    let runtime = match Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
             error!(%error, "cannot start");
@@ -81,7 +89,7 @@ fn serve(config: Config) -> ExitCode {
     }
 }
 
-async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
+async fn run(config: Config) -> Result<(), Box<dyn Error>> {
     // Listen for signals first, so that one sent during start is not lost.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -89,6 +97,12 @@ async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         error!(
             "{problem}. This setting counts as not set until it is corrected and the server \
              started again. Phones and calls carry on"
+        );
+    }
+    if config.name.is_none() {
+        error!(
+            "there is no valid RUSTERISK_NAME, so nobody gets to the web pages and no app to this \
+             server. Phones and calls carry on"
         );
     }
     if config.ws_url.is_none() {
@@ -110,21 +124,29 @@ async fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Lets the container check itself without a shell or an HTTP client in the image.
-fn healthcheck(listen: SocketAddr) -> io::Result<()> {
-    let limit = Duration::from_secs(3);
-    let ip = match listen.ip() {
-        ip if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        ip => ip,
+fn healthcheck(config: &Config) -> Result<(), Box<dyn Error>> {
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    let name = config.name.as_ref();
+    let name = name.ok_or("there is no valid RUSTERISK_NAME, so nobody gets to the web pages")?;
+    // It comes for nobody else.
+    let nobody = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
+    let mut request = preface::write(Preface {
+        client: nobody,
+        tls: Tls::V1_3,
+    });
+    request.push_str("GET /healthz HTTP/1.1\r\nConnection: close\r\n");
+    request.push_str(&format!("Host: {name}\r\n\r\n"));
+    let answer = async {
+        let mut stream = UnixStream::connect(&config.web_socket).await?;
+        stream.write_all(request.as_bytes()).await?;
+        let mut status = [0; 12];
+        stream.read_exact(&mut status).await?;
+        Ok::<_, io::Error>(status)
     };
-    let mut stream = TcpStream::connect_timeout(&SocketAddr::new(ip, listen.port()), limit)?;
-    stream.set_read_timeout(Some(limit))?;
-    stream.set_write_timeout(Some(limit))?;
-    stream.write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
-    let mut status = [0; 12];
-    stream.read_exact(&mut status)?;
-    if &status == b"HTTP/1.1 200" {
+    let answer = runtime.block_on(async { timeout(Duration::from_secs(3), answer).await })??;
+    if &answer == b"HTTP/1.1 200" {
         Ok(())
     } else {
-        Err(io::Error::other("the service did not answer 200"))
+        Err("the server did not answer 200".into())
     }
 }

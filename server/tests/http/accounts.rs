@@ -5,6 +5,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+use rusterisk_server::http::listener::WebUsers;
 use serde_json::{Value, json};
 use tokio::task::spawn_blocking;
 
@@ -256,7 +257,8 @@ fn command(test: &TestServer, url: &str, arguments: &[&str]) -> Command {
         .args(arguments)
         .env_clear()
         .env("RUSTERISK_DATA_DIR", test.path("data"))
-        .env("RUSTERISK_LISTEN", test.config.listen.to_string())
+        .env("RUSTERISK_WEB_SOCKET", &test.config.web_socket)
+        .env("RUSTERISK_NAME", "test")
         .env("RUSTERISK_URL", url);
     command
 }
@@ -540,7 +542,6 @@ async fn the_last_account_that_works_cannot_be_deleted() {
 async fn the_commands_work_with_a_bad_site_address() {
     let mut test = site().await;
     let mut alice = Person::first(&test, "alice").await;
-    test.config.listen = test.addr();
     for bad in [
         "not an address",
         "http://pbx.example",
@@ -562,6 +563,37 @@ async fn the_commands_work_with_a_bad_site_address() {
     test.stop().await;
     let healthy = run_at(&test, SITE, &["healthcheck"]).await;
     assert!(!healthy.status.success());
+}
+
+/// It runs as the same user as the server, and that user has nothing to do with the pages.
+#[tokio::test]
+async fn the_user_of_the_health_check_gets_nothing_else() {
+    let test = TestServer::without_engine(|config| {
+        let WebUsers { front, own } = config.web_users;
+        config.web_users = WebUsers {
+            front: own,
+            own: front,
+        };
+    })
+    .await;
+    let healthy = run(&test, &["healthcheck"]).await;
+    assert!(healthy.status.success(), "{healthy:?}");
+    let token = test.admin_token();
+    for (method, path) in [
+        ("GET", "/"),
+        ("GET", "/api/v1/session"),
+        ("GET", "/api/v1/status"),
+        ("POST", "/healthz"),
+        ("GET", "/healthz/"),
+        ("GET", "/nothing"),
+    ] {
+        let answer = test.call(method, path, &token, Value::Null).await;
+        assert_eq!(
+            (answer.status, answer.error()),
+            (403, "forbidden".into()),
+            "{method} {path}"
+        );
+    }
 }
 
 // The record

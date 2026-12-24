@@ -1,8 +1,23 @@
 //! Accepts connections, with limits on how many there are and how long they may stay silent.
+//!
+//! They come from the front, a program of its own that ends TLS and shares its places out among the
+//! clients. In front of each connection it writes one line that says whose it is. `crates/preface`
+//! has the form of that line.
 
-use std::{future::Future, io, net::SocketAddr, pin::pin, sync::Arc, time::Duration};
+mod connection;
+pub mod listener;
+#[cfg(test)]
+mod tests;
 
-use axum::{Router, extract::ConnectInfo};
+use std::{
+    future::Future,
+    io,
+    pin::pin,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use axum::Router;
 use hyper::{
     body::Incoming,
     server::conn::http1,
@@ -10,31 +25,36 @@ use hyper::{
 };
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
-    server::graceful::GracefulShutdown,
+    server::graceful::{GracefulShutdown, Watcher},
     service::TowerToHyperService,
 };
 use tokio::{
-    net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore},
-    time::sleep,
+    time::{sleep, timeout},
 };
 use tracing::{debug, warn};
 
+use self::{
+    connection::{Connection, first_line},
+    listener::{Listener, Peer, Stream},
+};
 use crate::{
-    api::{client::TrustedProxies, limit::AtOnce},
+    api::{LINES_FOR_STRANGERS, door::Client, limit::LogLimit},
     complaints::Complaints,
 };
 
+/// Most likely there are no file handles left, which trying again at once does not help.
+const ACCEPT_AGAIN_AFTER: Duration = Duration::from_millis(100);
+
 #[derive(Debug, Clone)]
 pub struct HttpLimits {
-    /// Connections open at once. The next one waits until another is closed.
+    /// Connections open at once. The front never has more than 256, so the health check always gets
+    /// in. The next one waits until another is closed.
     pub connections: usize,
-    /// Of those, from one address. One more is closed at once. Trusted proxies are not counted,
-    /// because everyone comes through them.
-    pub connections_per_address: usize,
-    /// Requests of one client that are still arriving. This one also counts behind a proxy, and
-    /// one more is refused.
+    /// Requests of one client that are still arriving. One more is refused.
     pub arriving_per_address: usize,
+    /// For the line that says whose connection it is. The front writes it at once.
+    pub first_line: Duration,
     /// For the head of a request to arrive. Also how long a connection may stay open unused.
     pub head: Duration,
     /// Requests worked on at once for the admin.
@@ -48,9 +68,9 @@ pub struct HttpLimits {
 impl Default for HttpLimits {
     fn default() -> Self {
         Self {
-            connections: 256,
-            connections_per_address: 32,
+            connections: 264,
             arriving_per_address: 32,
+            first_line: Duration::from_secs(1),
             head: Duration::from_secs(10),
             requests: 64,
             phones: 64,
@@ -60,61 +80,43 @@ impl Default for HttpLimits {
 }
 
 /// Answers requests until `stop` is done, then finishes the ones in progress.
-pub async fn serve(
-    listener: TcpListener,
+pub async fn serve<L: Listener>(
+    listener: L,
     app: Router,
     limits: HttpLimits,
-    proxies: TrustedProxies,
     stop: impl Future<Output = ()>,
 ) {
-    let mut http = http1::Builder::new();
-    http.timer(TokioTimer::new())
-        .header_read_timeout(limits.head);
-    let slots = Arc::new(Semaphore::new(limits.connections));
-    let open = AtOnce::new(limits.connections_per_address);
-    let mut complaints = Complaints::default();
+    let places = Arc::new(Semaphore::new(limits.connections));
+    let talk = Arc::new(Talk::new(app, limits));
+    let (mut failed, mut strangers, mut full) = <(Complaints, Complaints, Complaints)>::default();
     let connections = GracefulShutdown::new();
     let mut stop = pin!(stop);
     loop {
-        let (stream, peer, slot) = tokio::select! {
+        let (stream, peer, place) = tokio::select! {
             () = &mut stop => break,
-            accepted = accept(&listener, &slots) => match accepted {
+            accepted = accept(&listener, &places) => match accepted {
                 Ok(accepted) => accepted,
                 // The other side was gone before we got to it.
                 Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => continue,
                 Err(error) => {
-                    // Most likely out of file handles, which trying again at once does not help.
-                    warn!(%error, "cannot accept a connection");
-                    sleep(Duration::from_secs(1)).await;
+                    failed.add(&format!("cannot accept a connection: {error}"));
+                    sleep(ACCEPT_AGAIN_AFTER).await;
                     continue;
                 }
             },
         };
-        let address = peer.ip().to_canonical();
-        let counted = if proxies.contains(address) {
-            None
-        } else {
-            let counted = open.one_more(address);
-            if counted.is_none() {
-                complaints.add(&format!(
-                    "closed a connection, because {address} has as many as one address can have. \
-                     If that is your proxy, name it in RUSTERISK_TRUSTED_PROXIES"
-                ));
-                continue;
-            }
-            counted
-        };
-        let app = TowerToHyperService::new(app.clone());
-        let service = service_fn(move |mut request: hyper::Request<Incoming>| {
-            request.extensions_mut().insert(ConnectInfo(peer));
-            app.call(request)
-        });
-        let connection = connections.watch(http.serve_connection(TokioIo::new(stream), service));
+        if peer == Peer::Stranger {
+            strangers
+                .add("closed a connection of a user that is neither the front nor this server");
+            continue;
+        }
+        if places.available_permits() == 0 {
+            full.add("every place for a connection is taken, so the next one has to wait");
+        }
+        let connection = talk.clone().with(stream, peer, connections.watcher());
         tokio::spawn(async move {
-            if let Err(error) = connection.await {
-                debug!(%error, "a connection ended early");
-            }
-            drop((slot, counted));
+            connection.await;
+            drop(place);
         });
     }
     // Refuse new connections while the last requests are finished.
@@ -122,46 +124,67 @@ pub async fn serve(
     connections.shutdown().await;
 }
 
-async fn accept(
-    listener: &TcpListener,
-    slots: &Arc<Semaphore>,
-) -> io::Result<(TcpStream, SocketAddr, OwnedSemaphorePermit)> {
-    let slot = slots.clone().acquire_owned().await;
-    let slot = slot.map_err(io::Error::other)?;
+async fn accept<L: Listener>(
+    listener: &L,
+    places: &Arc<Semaphore>,
+) -> io::Result<(L::Stream, Peer, OwnedSemaphorePermit)> {
+    let place = places.clone().acquire_owned().await;
+    let place = place.map_err(io::Error::other)?;
     let (stream, peer) = listener.accept().await?;
-    Ok((stream, peer, slot))
+    Ok((stream, peer, place))
 }
 
-#[cfg(test)]
-mod tests {
-    use tokio::{io::AsyncReadExt, time::timeout};
+/// What every connection needs.
+struct Talk {
+    app: Router,
+    http: http1::Builder,
+    limits: HttpLimits,
+    /// The log must not grow with what strangers do.
+    lines: LogLimit,
+}
 
-    use super::*;
-    use crate::test_log::capture;
-
-    /// A proxy that the settings do not name looks like one busy client, and phones stop working
-    /// when there are many.
-    #[tokio::test]
-    async fn too_many_connections_from_one_address_are_reported_once() {
-        let (logged, _guard) = capture(tracing::Level::INFO);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let limits = HttpLimits {
-            connections_per_address: 1,
-            ..HttpLimits::default()
-        };
-        let proxies = TrustedProxies::default();
-        let forever = std::future::pending();
-        tokio::spawn(serve(listener, Router::new(), limits, proxies, forever));
-        let _first = TcpStream::connect(addr).await.unwrap();
-        for _ in 0..5 {
-            let mut one_more = TcpStream::connect(addr).await.unwrap();
-            let closed = timeout(Duration::from_secs(20), one_more.read(&mut [0])).await;
-            assert!(matches!(closed.unwrap(), Ok(0) | Err(_)));
+impl Talk {
+    fn new(app: Router, limits: HttpLimits) -> Self {
+        let mut http = http1::Builder::new();
+        http.timer(TokioTimer::new())
+            .header_read_timeout(limits.head);
+        Self {
+            app,
+            http,
+            limits,
+            lines: LogLimit::new(LINES_FOR_STRANGERS),
         }
-        let log = logged.text();
-        assert_eq!(log.lines().count(), 1, "{log}");
-        assert!(log.contains("RUSTERISK_TRUSTED_PROXIES"), "{log}");
-        assert!(log.contains("127.0.0.1"), "{log}");
+    }
+
+    async fn with(self: Arc<Self>, mut stream: impl Stream, peer: Peer, watcher: Watcher) {
+        let (address, first) = match peer {
+            Peer::Client(address) => (address, Vec::new()),
+            _ => match timeout(self.limits.first_line, first_line(&mut stream)).await {
+                Ok(Ok((preface, first))) => ((*preface.client.ip()).into(), first),
+                Ok(Err(error)) => return self.says_nothing(&error),
+                Err(_) => return self.says_nothing(&io::ErrorKind::TimedOut.into()),
+            },
+        };
+        let client = Client {
+            address,
+            is_own: peer == Peer::Own,
+        };
+        let app = TowerToHyperService::new(self.app.clone());
+        let service = service_fn(move |mut request: hyper::Request<Incoming>| {
+            request.extensions_mut().insert(client);
+            app.call(request)
+        });
+        let stream = Connection { stream, first };
+        let connection = self.http.serve_connection(TokioIo::new(stream), service);
+        if let Err(error) = watcher.watch(connection).await {
+            debug!(%error, "a connection ended early");
+        }
+    }
+
+    /// Nobody knows whose connection it was.
+    fn says_nothing(&self, error: &io::Error) {
+        if let Some(left_out) = self.lines.line(Instant::now()) {
+            warn!(%error, left_out, "closed a connection that did not say whose it is");
+        }
     }
 }
