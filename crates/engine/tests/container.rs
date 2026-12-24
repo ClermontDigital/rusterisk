@@ -304,19 +304,25 @@ fn in_a_data_centre_it_answers_only_networks_in_the_list(container: &Container) 
     let (heard, said) = visit(&[]);
     assert_eq!(heard, everything, "{said}");
     assert!(!said.contains(no_way_in), "{said}");
+    let is_office = said.contains("place=Office local=[\"");
+    assert!(is_office, "{said}");
 
     let (heard, said) = visit(&["RUSTERISK_PLACE=cloud"]);
     assert_eq!(heard, "nothing", "{said}");
     assert!(said.contains(no_way_in), "{said}");
+    assert!(said.contains("place=Cloud local=[]"), "{said}");
     // It has heard the visitor all the same.
     let expected = "packets from a network where no phone may be";
     assert!(said.contains(expected), "{said}");
 
     // The second one has the office address, which it warns of.
-    let list = format!("RUSTERISK_LOCAL_NETS={}, 127.0.0.0/8", network.addresses());
+    let own = network.addresses();
+    let list = format!("RUSTERISK_LOCAL_NETS={own}, 127.0.0.0/8");
     let (heard, said) = visit(&["RUSTERISK_PLACE=cloud", &list]);
     assert_eq!(heard, everything, "{said}");
     assert!(said.contains("RUSTERISK_LOCAL_NETS holds"), "{said}");
+    let expected = format!("place=Cloud local=[\"{own}\", \"127.0.0.0/8\"]");
+    assert!(said.contains(&expected), "{said}");
     assert!(!said.contains(no_way_in), "{said}");
 }
 
