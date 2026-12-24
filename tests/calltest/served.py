@@ -21,8 +21,13 @@ REMOVED = ["104", "107"]
 REMOVED_WITHIN = 5  # seconds
 
 LEGS = 200
-LEG_MB = 0.5
-LATEST = 0.020  # seconds
+# What 100 calls may cost. These are goals and no estimates: each is a few times what we have
+# measured, so that whatever makes the engine slower or larger is noticed at once. Raise one only
+# on purpose, and say why in the commit.
+MIDDLE = 0.001  # seconds that half of all packets may take through the engine. Measured: 0.00002
+LATEST = 0.005  # and 999 of 1,000. Measured: 0.0009 at most
+ALL_AT_ONCE = 2  # seconds for 200 phones to sign in, and for 100 calls to begin. Measured: 0.2
+MEMORY_MB = 10  # of its own, with all calls. Measured: 2
 CROWD = [str(1000 + n) for n in range(LEGS)]
 
 
@@ -315,7 +320,6 @@ def crowd(site):
     times = sorted(sound.times)
     check(times, "nobody heard anything")
     middle, most, worst = (times[int((len(times) - 1) * part)] for part in (0.5, 0.999, 1))
-    used = status["memory_mb"] - before
     detail = (f"{LEGS} phones signed in within {signed_in:.1f} s, and {len(pairs)} calls began "
               f"within {connected:.1f} s\n"
               f"{sent} packets sent, {len(times)} heard, {lost_here} lost by the test itself\n"
@@ -327,5 +331,7 @@ def crowd(site):
     check(len(times) + lost_here > 0.999 * sent, f"too many packets were lost\n{detail}")
     # One in a thousand may be later. The machine of the tests is not alone on its computer.
     check(most < LATEST, f"sound is more than {LATEST * 1000:.0f} ms late\n{detail}")
-    check(used <= LEGS * LEG_MB, f"more than {LEG_MB} MB for each leg\n{detail}")
+    check(middle < MIDDLE, f"half of the sound takes more than {MIDDLE * 1000:.0f} ms\n{detail}")
+    check(max(signed_in, connected) < ALL_AT_ONCE, f"more than {ALL_AT_ONCE} s\n{detail}")
+    check(status["memory_mb"] <= MEMORY_MB, f"more than {MEMORY_MB} MB\n{detail}")
     return detail
