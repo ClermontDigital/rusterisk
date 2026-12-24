@@ -269,6 +269,7 @@ def closed_disk(office, ledger):
     """The disk of the engine takes nothing any more."""
     with Callers(office, CALLERS) as callers, office.sip("105", register=True) as other:
         host("disk", "closed")
+        check(office.add("138"), "the engine does not use 138")
         check(office.remove("109"), "the engine still uses 109")
         office.until(is_pending("not_saved"), 1, "the server to say that it is not saved")
         office.until_warned("cannot write to its disk")
@@ -304,12 +305,16 @@ def closed_disk(office, ledger):
         took = office.agree(SAVED_WITHIN)
         ledger.add(callers)
         detail = ledger.balance()
+        # Only the disk can say now what has changed.
+        stop("server")
         kill("engine")
         start("engine")
         answers_again()
-        office.agree(AGAIN)
-        with office.sip("109") as removed:
+        with office.sip("109") as removed, office.sip("138") as added:
             refuses(removed, "109")
+            check(added.register().answered, "the disk does not have the last site")
+        start("server")
+        office.agree(AGAIN)
     return (f"it got the site {kills} times, and then nobody sent it again by itself\n"
             f"with the disk back, they agreed after {took:.1f} s\n{detail}")
 
