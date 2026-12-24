@@ -8,18 +8,17 @@ use std::time::SystemTime;
 use sqlx::{Row, SqliteConnection, SqliteExecutor, sqlite::SqliteRow};
 
 use super::{
-    Action, Caller, Db, DbError, add_mailbox, from_unix_seconds, mail::add_notice, mailbox_from,
-    text, unix_seconds,
+    Action, Caller, Db, DbError, extension_id_from, from_unix_seconds, mail::add_notice, text,
+    unix_seconds,
 };
 use crate::types::{
-    CallerNumber, DeviceId, DisplayName, ExtensionNumber, MailAddress, MailboxId, MessageId,
-    SecretHash,
+    CallerNumber, DeviceId, DisplayName, ExtensionId, ExtensionNumber, MailAddress, MessageId,
+    SecretHash, new_extension_id,
 };
 
 #[derive(Debug, Clone)]
 pub struct VoicemailSettings {
     pub on: bool,
-    pub desk_listening: bool,
     pub mail_to: Option<MailAddress>,
     pub mail_confirmed: bool,
     pub mail_recording: bool,
@@ -30,7 +29,6 @@ pub struct VoicemailSettings {
 #[derive(Debug, Clone, Default)]
 pub struct VoicemailChange {
     pub on: Option<bool>,
-    pub desk_listening: Option<bool>,
     /// `Some(None)` takes the address away.
     pub mail_to: Option<Option<MailAddress>>,
     pub mail_recording: Option<bool>,
@@ -52,8 +50,8 @@ pub struct Message {
 /// Where a message is, and whose it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessagePlace {
+    pub extension: ExtensionId,
     pub number: ExtensionNumber,
-    pub mailbox: MailboxId,
     pub message: MessageId,
 }
 
@@ -104,8 +102,8 @@ pub struct MailOptions {
 /// Where a test mail goes.
 #[derive(Debug, Clone)]
 pub struct ConfirmTarget {
+    pub extension: ExtensionId,
     pub name: DisplayName,
-    pub mailbox: MailboxId,
     pub to: Option<MailAddress>,
     pub confirmed: bool,
 }
@@ -122,7 +120,7 @@ pub(super) const MESSAGE: &str =
     "v.id, v.left_at, v.seconds, v.from_number, v.from_name, v.heard, v.wanted";
 
 /// The columns that `place_from` reads.
-pub(super) const PLACE: &str = "v.id, e.number, e.mailbox";
+pub(super) const PLACE: &str = "v.id, v.extension_id, e.number";
 
 pub(super) const JOINED: &str = "voicemail v JOIN extensions e ON e.id = v.extension_id";
 
@@ -150,7 +148,7 @@ impl Db {
     ) -> Result<(VoicemailSettings, Vec<Message>), DbError> {
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
-            "SELECT voicemail, desk_listening, mail_to, mail_confirmed, mail_recording, mail_link \
+            "SELECT voicemail, mail_to, mail_confirmed, mail_recording, mail_link \
              FROM extensions WHERE number = ?",
         )
         .bind(number.as_str())
@@ -159,7 +157,6 @@ impl Db {
         .ok_or(DbError::NotFound)?;
         let settings = VoicemailSettings {
             on: row.try_get("voicemail")?,
-            desk_listening: row.try_get("desk_listening")?,
             mail_to: address_from(&row)?,
             mail_confirmed: row.try_get("mail_confirmed")?,
             mail_recording: row.try_get("mail_recording")?,
@@ -210,12 +207,10 @@ impl Db {
         let id: &str = row.try_get("id")?;
         sqlx::query(
             "UPDATE extensions SET voicemail = coalesce(?, voicemail), \
-             desk_listening = coalesce(?, desk_listening), \
              mail_recording = coalesce(?, mail_recording), \
              mail_link = coalesce(?, mail_link) WHERE id = ?",
         )
         .bind(change.on)
-        .bind(change.desk_listening)
         .bind(change.mail_recording)
         .bind(change.mail_link)
         .bind(id)
@@ -254,8 +249,8 @@ impl Db {
         site_change.commit().await
     }
 
-    /// Gives the number to someone else. Everything that belonged to the person before goes, and
-    /// the desk phones stay.
+    /// Gives the number to someone else, who is an extension of their own to the engine. Everything
+    /// that belonged to the person before goes, and the desk phones stay.
     pub async fn new_person(
         &self,
         by: &Caller,
@@ -274,7 +269,6 @@ impl Db {
         let id: &str = row.try_get("id")?;
         erase_mailbox_of(tx, number).await?;
         add_notice(tx, &row).await?;
-        let mailbox = add_mailbox(tx).await?;
         for sql in [
             "DELETE FROM voicemail WHERE extension_id = ?",
             "DELETE FROM devices WHERE extension_id = ? AND kind = 'mobile'",
@@ -283,12 +277,12 @@ impl Db {
             sqlx::query(sql).bind(id).execute(&mut **tx).await?;
         }
         sqlx::query(
-            "UPDATE extensions SET name = ?, mailbox = ?, mail_to = NULL, mail_confirmed = 0, \
+            "UPDATE extensions SET id = ?, name = ?, mail_to = NULL, mail_confirmed = 0, \
              mail_key_hash = NULL, mail_key_expires_at = NULL, mail_recording = 0, mail_link = 1 \
              WHERE id = ?",
         )
+        .bind(new_extension_id().to_string())
         .bind(name.as_str())
-        .bind(mailbox.0)
         .bind(id)
         .execute(&mut **tx)
         .await?;
@@ -408,15 +402,15 @@ impl Db {
 
     pub async fn confirm_target(&self, number: &ExtensionNumber) -> Result<ConfirmTarget, DbError> {
         let row = sqlx::query(
-            "SELECT name, mailbox, mail_to, mail_confirmed FROM extensions WHERE number = ?",
+            "SELECT id, name, mail_to, mail_confirmed FROM extensions WHERE number = ?",
         )
         .bind(number.as_str())
         .fetch_optional(&self.pool)
         .await?
         .ok_or(DbError::NotFound)?;
         Ok(ConfirmTarget {
+            extension: known_extension(&row, "id")?,
             name: name_from(&row, "name")?,
-            mailbox: known_mailbox(&row)?,
             to: address_from(&row)?,
             confirmed: row.try_get("mail_confirmed")?,
         })
@@ -499,17 +493,16 @@ async fn end_links(connection: &mut SqliteConnection, extension_id: &str) -> Res
     Ok(())
 }
 
-/// Has the files of the extension's mailbox deleted, however long that takes. Give this the
-/// transaction that takes the mailbox away from the extension.
+/// Has the messages of this extension deleted, however long that takes. Give this the transaction
+/// that ends the extension, or gives it another ID.
 pub(super) async fn erase_mailbox_of(
     connection: &mut SqliteConnection,
     number: &ExtensionNumber,
 ) -> Result<(), DbError> {
-    // A mailbox that is not valid is none, and has no files.
     sqlx::query(
-        "INSERT INTO mailboxes (id, state) SELECT mailbox, 'erase' FROM extensions \
-         WHERE number = ? AND mailbox BETWEEN 1 AND 4294967295 \
-         ON CONFLICT (id) DO UPDATE SET state = 'erase'",
+        "INSERT INTO old_mailboxes (extension_id, state) \
+         SELECT id, 'erase' FROM extensions WHERE number = ? \
+         ON CONFLICT (extension_id) DO UPDATE SET state = 'erase'",
     )
     .bind(number.as_str())
     .execute(connection)
@@ -555,14 +548,14 @@ pub(super) fn message_from(row: &SqliteRow) -> Result<Message, DbError> {
 pub(super) fn place_from(row: &SqliteRow) -> Result<MessagePlace, DbError> {
     let number = text(row, "number")?.unwrap_or_default();
     Ok(MessagePlace {
+        extension: known_extension(row, "extension_id")?,
         number: ExtensionNumber::parse(number).map_err(|_| DbError::Corrupt("extension number"))?,
-        mailbox: known_mailbox(row)?,
         message: id_from(row)?,
     })
 }
 
-fn known_mailbox(row: &SqliteRow) -> Result<MailboxId, DbError> {
-    mailbox_from(row)?.ok_or(DbError::Corrupt("mailbox"))
+fn known_extension(row: &SqliteRow, column: &str) -> Result<ExtensionId, DbError> {
+    extension_id_from(row, column)?.ok_or(DbError::Corrupt("extension ID"))
 }
 
 pub(super) fn id_from(row: &SqliteRow) -> Result<MessageId, DbError> {

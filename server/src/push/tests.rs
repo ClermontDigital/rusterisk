@@ -18,11 +18,8 @@ use super::{
     *,
 };
 use crate::{
-    config::Config,
-    fake_engine::FakeEngine,
-    server::Server,
-    test_log::capture,
-    types::{ExtensionNumber, new_device_id},
+    config::Config, fake_engine::FakeEngine, server::Server, test_log::capture,
+    types::new_device_id,
 };
 
 const CALL: &str = "5f0c1d1e-8a39-4b56-9d1c-0123456789ab";
@@ -797,10 +794,7 @@ impl Site {
     }
 
     fn ring(&self, call: &str, extension: &str) {
-        self.engine.says(&link::Event::Ring {
-            call: CallId::parse(call).unwrap(),
-            extension: ExtensionNumber::parse(extension).unwrap(),
-        });
+        self.engine.rings(call, extension);
     }
 
     /// Whether the engine waits for this phone to wake.

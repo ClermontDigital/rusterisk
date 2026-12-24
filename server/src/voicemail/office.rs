@@ -24,7 +24,7 @@ use super::{
 use crate::{
     db::{Caller, Db, Message, NewDevice, NewLink, Task, VoicemailChange},
     types::{
-        DeviceId, DisplayName, ExtensionNumber, MailAddress, MailboxId, MessageId, SecretHash,
+        DeviceId, DisplayName, ExtensionId, ExtensionNumber, MailAddress, MessageId, SecretHash,
         SipDigest, new_device_id, new_password,
     },
 };
@@ -51,17 +51,17 @@ impl CarryOut for Hands {
             if self.is_away.load(Ordering::Relaxed) {
                 return Err(NotDone::Unreachable);
             }
-            let folder = |mailbox: MailboxId| self.volume.join(mailbox.0.to_string());
+            let folder = |extension: ExtensionId| self.volume.join(extension.to_string());
             let result = match task {
-                Task::MarkHeard(mailbox, message) => mark_heard(&folder(mailbox), message),
-                Task::Delete(mailbox, message) => {
-                    delete(&folder(mailbox), message);
+                Task::MarkHeard(extension, message) => mark_heard(&folder(extension), message),
+                Task::Delete(extension, message) => {
+                    delete(&folder(extension), message);
                     Ok(())
                 }
                 Task::Erase(_) if self.keeps_mailboxes.load(Ordering::Relaxed) => {
                     return Err(NotDone::Failed("a file cannot be deleted".into()));
                 }
-                Task::Erase(mailbox) => match fs::remove_dir_all(folder(mailbox)) {
+                Task::Erase(extension) => match fs::remove_dir_all(folder(extension)) {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
                     result => result,
                 },
@@ -81,7 +81,7 @@ fn mark_heard(mailbox: &Path, message: MessageId) -> io::Result<()> {
     fs::rename(new, path)
 }
 
-/// Someone listens to a message with `*97` and deletes it, or the engine is asked to.
+/// The engine is asked to, or a file is lost.
 pub fn delete(mailbox: &Path, message: MessageId) {
     for kind in ["json", "wav"] {
         let _ = fs::remove_file(mailbox.join(format!("{message}.{kind}")));
@@ -134,6 +134,10 @@ impl Sample {
 
 pub fn message_id(n: u32) -> MessageId {
     MessageId::parse(&format!("{n:032x}")).unwrap()
+}
+
+pub fn extension_id(n: u32) -> ExtensionId {
+    ExtensionId::parse(&format!("{n:032x}")).unwrap()
 }
 
 /// So many seconds of a quiet rising sound, with 16 bit and 8 kHz.
@@ -209,7 +213,7 @@ impl Office {
     }
 
     /// Adds an extension with a desk phone. Voicemail is on.
-    pub async fn add(&self, extension: &str) -> (MailboxId, DeviceId) {
+    pub async fn add(&self, extension: &str) -> (ExtensionId, DeviceId) {
         let username = new_device_id();
         let digest = SipDigest::new(&username, &new_password());
         let device = NewDevice {
@@ -224,7 +228,7 @@ impl Office {
         let extensions = self.db.extensions().await.unwrap().extensions;
         let mut found = extensions.into_iter();
         let found = found.find(|e| e.number.as_str() == extension).unwrap();
-        (found.mailbox.unwrap().id, username)
+        (found.id, username)
     }
 
     /// Has mail about messages sent to this address, as if its owner had confirmed it.
@@ -246,14 +250,14 @@ impl Office {
         self.db.confirm_mail(&by, &link.key).await.unwrap();
     }
 
-    pub fn folder(&self, mailbox: MailboxId) -> PathBuf {
+    pub fn folder(&self, extension: ExtensionId) -> PathBuf {
         let volume = self.dir.path().join("voicemail");
-        volume.join(mailbox.0.to_string())
+        volume.join(extension.to_string())
     }
 
     /// Someone leaves a message.
-    pub fn leave(&self, mailbox: MailboxId, sample: &Sample) {
-        sample.put(&self.folder(mailbox));
+    pub fn leave(&self, extension: ExtensionId, sample: &Sample) {
+        sample.put(&self.folder(extension));
     }
 
     pub async fn messages(&self, extension: &str) -> Vec<Message> {

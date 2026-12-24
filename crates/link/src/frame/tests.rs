@@ -2,14 +2,15 @@ use std::{fmt::Debug, net::IpAddr};
 
 use proptest::prelude::*;
 use types::{
-    CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionNumber, FullNumber, JournalId,
-    KeyHash, OfficeId, RecordId, Repeatable, RequestId, TrunkId, TrunkState, UseId, limits,
+    CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionId, ExtensionNumber, FullNumber,
+    JournalId, KeyHash, OfficeId, PhoneModel, RecordId, Repeatable, RequestId, TrunkId, TrunkState,
+    UseId, limits,
 };
 
 use super::*;
 use crate::{
     Allow, Broken, Budget, EmergencyState, EngineStatus, Entry, LineStatus, OfficeStatus, PROTOCOL,
-    Party, Tried, Way, check,
+    Party, PhoneStatus, Tried, Way, check,
     sample::{SMALL, largest, small},
 };
 
@@ -52,8 +53,8 @@ fn dialled() -> Dialled {
     Dialled::parse("000").unwrap()
 }
 
-fn extension() -> ExtensionNumber {
-    ExtensionNumber::parse("101").unwrap()
+fn extension() -> ExtensionId {
+    small().extensions[0].id
 }
 
 fn record() -> RecordId {
@@ -109,7 +110,8 @@ fn entries() -> Vec<Entry> {
     let address: IpAddr = "192.168.1.20".parse().unwrap();
     let id = UseId::generate(&mut Repeatable::new(6));
     let phone = Party::Extension {
-        number: extension(),
+        id: extension(),
+        number: ExtensionNumber::parse("101").unwrap(),
         device: device(),
     };
     let line = |number| Party::Line {
@@ -119,7 +121,7 @@ fn entries() -> Vec<Entry> {
     let began = |from| Entry::Began {
         record: record(),
         from,
-        dialled: Dialled::parse("*97").unwrap(),
+        dialled: Dialled::parse("*99").unwrap(),
     };
     let line_began = |way, outside, extension| Entry::LineBegan {
         id,
@@ -139,6 +141,8 @@ fn entries() -> Vec<Entry> {
         office,
         tried,
         connected: false,
+        more: u32::MAX,
+        more_tried: u32::MAX,
     };
     let mut entries = vec![
         Entry::Started,
@@ -277,18 +281,26 @@ fn events() -> Vec<Event> {
     events
 }
 
-fn status(registered: usize) -> EngineStatus {
+fn status(phones: usize) -> EngineStatus {
     let mut random = Repeatable::new(4);
+    // As long as each part can be.
+    let phone = |n| PhoneStatus {
+        device: DeviceId::generate(&mut random),
+        address: "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap(),
+        since: at(0) + jiff::SignedDuration::from_nanos(123_456_789),
+        encrypted: false,
+        model: PhoneModel::of(&"m".repeat(limits::MODEL_CHARACTERS)),
+        replies: [Some(false), None, Some(true)][n % 3],
+    };
     EngineStatus {
         version: "0.1.0".into(),
         revision: 7,
         saved: true,
         legs: 2,
         emergency_legs: 0,
-        memory_mb: 40,
-        registered: (0..registered)
-            .map(|_| DeviceId::generate(&mut random))
-            .collect(),
+        memory_kb: 40_000,
+        processor_ms: u64::MAX,
+        phones: (0..phones).map(phone).collect(),
         lines: (0..limits::TRUNKS).map(line).collect(),
         offices: [
             EmergencyState::LineAnswers,
@@ -309,15 +321,17 @@ fn status(registered: usize) -> EngineStatus {
 }
 
 fn line(n: usize) -> LineStatus {
+    let address: IpAddr = "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff".parse().unwrap();
+    let longest = Dialled::parse(&"7".repeat(limits::DIALLED_CHARACTERS)).unwrap();
     LineStatus {
-        trunk: TrunkId(u32::try_from(n).unwrap()),
+        trunk: TrunkId(u32::MAX - u32::try_from(n).unwrap()),
         state: TrunkState::NoReply,
         since: at(0),
         calls: 3,
         minutes: 100,
-        seen_at: Some("203.0.113.10".parse().unwrap()),
-        unlisted: vec!["2001:db8::1".parse().unwrap(); limits::STRANGE_THINGS_TOLD],
-        unknown: vec![Dialled::parse("+61733336666").unwrap(); limits::STRANGE_THINGS_TOLD],
+        seen_at: Some(address),
+        unlisted: vec![address; limits::STRANGE_THINGS_TOLD],
+        unknown: vec![longest; limits::STRANGE_THINGS_TOLD],
     }
 }
 
@@ -352,6 +366,8 @@ fn how_messages_look() {
                 shown: ours(),
             }),
             connected: true,
+            more: 7,
+            more_tried: 2,
         },
     };
     assert_eq!(
@@ -360,7 +376,8 @@ fn how_messages_look() {
             r#"{"Journal":{"store":"Emergency","seq":3,"at":"2026-12-23T04:26:40Z","entry":"#,
             r#"{"Emergency":{"record":"00112233445566778899aabbccddeeff","#,
             r#""by":{"Device":"d3f9c2a81b7e4d605"},"address":"192.168.1.20","dialled":"000","#,
-            r#""office":1,"tried":{"trunk":1,"shown":"+61733334444"},"connected":true}}}}"#
+            r#""office":1,"tried":{"trunk":1,"shown":"+61733334444"},"connected":true,"#,
+            r#""more":7,"more_tried":2}}}}"#
         )
     );
     let ticket = Order::Ticket {
@@ -373,6 +390,22 @@ fn how_messages_look() {
         "0f".repeat(32)
     );
     assert_eq!(json(&ticket), expected);
+    let phone = PhoneStatus {
+        device: device(),
+        address: "192.168.1.20".parse().unwrap(),
+        since: at(0),
+        encrypted: false,
+        model: PhoneModel::of("Example T1 2.0"),
+        replies: Some(true),
+    };
+    assert_eq!(
+        serde_json::to_string(&phone).unwrap(),
+        concat!(
+            r#"{"device":"d3f9c2a81b7e4d605","address":"192.168.1.20","#,
+            r#""since":"2026-12-23T04:26:40Z","encrypted":false,"model":"Example T1 2.0","#,
+            r#""replies":true}"#
+        )
+    );
     // The file says exactly what a site looks like.
     let site: serde_json::Value = serde_json::from_str(SMALL).unwrap();
     assert_eq!(serde_json::to_value(small()).unwrap(), site);
@@ -399,7 +432,7 @@ fn the_largest_status_and_refusal_fit() {
     // Everything is wrong with this one.
     let mut site = largest();
     for extension in &mut site.extensions {
-        extension.mailbox = Some(types::MailboxId(1));
+        extension.seconds = 0;
         for device in &mut extension.devices {
             device.connection_key = None;
         }
@@ -556,6 +589,7 @@ fn a_site_that_cannot_be_read_says_which_one_it_was() {
         |site| site["extensions"][0]["devices"][0]["id"] = "anna".into(),
         |site| site["extensions"][0]["devices"][0]["digest"] = "".into(),
         |site| site["extensions"][0]["colour"] = "red".into(),
+        |site| site["extensions"][0]["mailbox"] = 1.into(),
         |site| site["trunks"][0]["networks"][0] = "203.0.113.0/33".into(),
         |site| site["trunks"][0]["sign_in"]["realm"] = "x".into(),
         |site| site["emergency"][0]["number"] = "000".into(),
@@ -602,6 +636,7 @@ fn no_reason_quotes_a_value() {
         "\"4448482b460c0d39e4aeb9cf9c69898a\"",
         "\"c018c41c1afaf2c0b66c64f97d0ee135657b699ad260f299234cd40a5d625e0e\"",
         "\"d3f9c2a81b7e4d605\"",
+        "\"4f1d7c0a92be4e35a8d6b3097c21e5f8\"",
         "\"Desk\"",
         "\"National\"",
         "\"203.0.113.0/24\"",
@@ -661,6 +696,26 @@ fn an_older_hello_is_understood() {
         journal,
     };
     assert_eq!(read_one::<Event>(&frame(json.as_bytes())), Ok(expected));
+}
+
+/// The engine before this one wrote each attempt, and said nothing of others.
+#[test]
+fn an_attempt_without_more_is_one_alone() {
+    let entry = |connected| Entry::Emergency {
+        record: record(),
+        by: Caller::Stranger,
+        address: "192.168.1.20".parse().unwrap(),
+        dialled: dialled(),
+        office: None,
+        tried: None,
+        connected,
+        more: 0,
+        more_tried: 0,
+    };
+    let json = serde_json::to_string(&entry(false)).unwrap();
+    let older = json.replace(r#","more":0,"more_tried":0"#, "");
+    assert_ne!(older, json);
+    assert_eq!(serde_json::from_str::<Entry>(&older).unwrap(), entry(false));
 }
 
 /// An entry with a name of today and other fields is no entry of today.

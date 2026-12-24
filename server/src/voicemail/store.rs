@@ -1,10 +1,12 @@
 //! The files that the engine keeps messages in.
 //!
 //! ```text
-//! <mailbox>/greeting.wav
-//! <mailbox>/<message>.wav
-//! <mailbox>/<message>.json    written last, so a message without it is none yet
+//! <extension>/greeting.wav
+//! <extension>/<message>.wav
+//! <extension>/<message>.json    written last, so a message without it is none yet
 //! ```
+//!
+//! An extension has the name that nobody else ever gets, and not its number.
 //!
 //! Callers have a say in what is in them, and a volume can come from a backup or from someone's
 //! hands. So nothing here follows a link, reads more than a message can have, or trusts a name.
@@ -32,7 +34,7 @@ use tokio::{sync::Semaphore, task::spawn_blocking, time::timeout};
 
 use crate::{
     db::{Found, FoundMessage},
-    types::{CallerNumber, DeviceId, MailboxId, MessageId},
+    types::{CallerNumber, DeviceId, ExtensionId, MessageId},
 };
 
 /// The engine writes about 200 bytes.
@@ -112,11 +114,11 @@ impl Store {
 
     pub async fn open(
         &self,
-        mailbox: MailboxId,
+        extension: ExtensionId,
         message: MessageId,
     ) -> Result<Recording, StoreError> {
         let dir = self.dir.clone();
-        let open = self.reads.run(move || open(&dir, mailbox, message));
+        let open = self.reads.run(move || open(&dir, extension, message));
         let (file, len) = open.await?;
         Ok(Recording {
             file: Arc::new(file),
@@ -296,12 +298,6 @@ impl Sheet {
     }
 }
 
-/// Every mailbox has only one name: `7`, and not `07`.
-fn mailbox_named(name: &str) -> Option<MailboxId> {
-    let id = name.parse::<u32>().ok().filter(|id| *id > 0)?;
-    (id.to_string() == name).then_some(MailboxId(id))
-}
-
 /// `None` if it is larger than any that the engine writes.
 fn read_text(file: File) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
@@ -319,16 +315,16 @@ fn scan(dir: &Path, expects_messages: bool) -> Result<Scan, StoreError> {
     };
     let mut is_empty = true;
     for name in root.names()? {
-        let Some(mailbox) = mailbox_named(&name) else {
+        let Ok(extension) = ExtensionId::parse(&name) else {
             continue;
         };
         is_empty = false;
         // One mailbox that cannot be read says nothing about the others.
-        if let Err(error) = read_mailbox(&root, mailbox, &mut scan) {
+        if let Err(error) = read_mailbox(&root, extension, &mut scan) {
             scan.is_unreadable = true;
-            let problem = format!("the mailbox {}: {error}", mailbox.0);
+            let problem = format!("the mailbox {extension}: {error}");
             scan.problems.push(problem);
-            scan.found.unknown.insert(mailbox);
+            scan.found.unknown.insert(extension);
         }
     }
     if is_empty && expects_messages {
@@ -337,8 +333,8 @@ fn scan(dir: &Path, expects_messages: bool) -> Result<Scan, StoreError> {
     Ok(scan)
 }
 
-fn read_mailbox(root: &Dir, mailbox: MailboxId, scan: &mut Scan) -> Result<(), StoreError> {
-    let folder = root.dir(&mailbox.0.to_string());
+fn read_mailbox(root: &Dir, extension: ExtensionId, scan: &mut Scan) -> Result<(), StoreError> {
+    let folder = root.dir(&extension.to_string());
     let Some(folder) = folder.map_err(reading("the folder"))? else {
         return Ok(());
     };
@@ -371,18 +367,17 @@ fn read_mailbox(root: &Dir, mailbox: MailboxId, scan: &mut Scan) -> Result<(), S
     }
     if odd > 0 {
         scan.problems.push(format!(
-            "the mailbox {} has {odd} messages that make no sense",
-            mailbox.0
+            "the mailbox {extension} has {odd} messages that make no sense"
         ));
     }
-    scan.found.mailboxes.insert(mailbox, messages);
+    scan.found.mailboxes.insert(extension, messages);
     Ok(())
 }
 
-fn open(dir: &Path, mailbox: MailboxId, message: MessageId) -> Result<(File, u64), StoreError> {
+fn open(dir: &Path, extension: ExtensionId, message: MessageId) -> Result<(File, u64), StoreError> {
     let read = reading("the recording");
     let root = Dir::root(dir).map_err(&read)?;
-    let folder = root.dir(&mailbox.0.to_string()).map_err(&read)?;
+    let folder = root.dir(&extension.to_string()).map_err(&read)?;
     let folder = folder.ok_or(StoreError::Gone)?;
     let Opened::File(file) = folder.file(&format!("{message}.wav")).map_err(&read)? else {
         return Err(StoreError::Gone);

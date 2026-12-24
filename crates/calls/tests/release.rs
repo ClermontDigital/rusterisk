@@ -9,9 +9,9 @@ use std::{sync::Arc, time::Duration};
 use calls::{Exchange, Input, Output, Settings};
 use link::{Device, Extension, Site};
 use types::{
-    Caller, Cause, DatabaseId, DeviceId, DeviceKind, Dialled, DisplayName, ExtensionNumber, Lane,
-    LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret, SignalEvent, SignalOrder, SipDigest,
-    Timestamp,
+    Caller, Cause, DatabaseId, DeviceId, DeviceKind, Dialled, DisplayName, ExtensionId,
+    ExtensionNumber, Lane, LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret, SignalEvent,
+    SignalOrder, SipDigest, Timestamp,
 };
 
 #[test]
@@ -23,17 +23,21 @@ fn numbers_that_break_something_do_not_exist() {
         digest: Some(SipDigest::new(&id, &Secret::parse("example").unwrap())),
         connection_key: None,
         can_wake: false,
-        may_listen: true,
+        office: None,
     };
     let site = Site {
         revision: 1,
         extensions: vec![Extension {
+            id: ExtensionId::generate(&mut Repeatable::new(2)),
             number: ExtensionNumber::parse("101").unwrap(),
             name: DisplayName::parse("Phone 101").unwrap(),
             devices: vec![phone],
-            mailbox: None,
+            takes_messages: false,
             shows: None,
             minutes_a_day: None,
+            seconds: 30,
+            then: None,
+            away: false,
         }],
         ..Site::empty(DatabaseId::generate(&mut Repeatable::new(1)))
     };

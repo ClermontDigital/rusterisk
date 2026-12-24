@@ -17,7 +17,7 @@ Rusterisk is not ready for production. An office also needs these:
 - Add a setting for the country of the site. In some countries, numbers such as 100 to 104 are emergency numbers, and the app hands those to the mobile's own dialler. The server should refuse them as extensions there.
 - Session timers, if a provider needs them.
 - `UPDATE` and reliable early replies (`100rel`), if a provider needs them.
-- SIP over TCP and TLS, and encrypted desk phones.
+- SIP over TLS and encrypted sound for lines, if a provider needs them.
 - IPv6 for calls.
 - A way for sound of the app through networks that block UDP. Today such a phone cannot talk.
 - Hand open sockets to a new engine, so that an update does not end calls between desk phones.
@@ -31,6 +31,7 @@ Rusterisk is not ready for production. An office also needs these:
 - Rebuild the images on a schedule, and watch for security advisories of what is in them.
 - Sign the list of image digests of each release, and check it before an update.
 - Put a file with the licences of everything in the images into them before the first release. Generate the part for the crates from `Cargo.lock` in the build. Several licences ask for their text to go with the program, and CDLA-Permissive-2.0 asks for its text to go with Mozilla's list of certificates.
+- Say in the guide what to do after a break-in at the proxy for desk phones: its certificate needs a new key, and each of these phones a new name as well as a new password.
 
 ## Waking mobile phones
 
@@ -42,7 +43,6 @@ Rusterisk is not ready for production. An office also needs these:
 ## Voicemail
 
 - Tell the app of a new message with a push. Apple allows the pushes that wake a phone only for calls, so this needs a second token.
-- Say date, time and number of a message on `*97`.
 - Greetings for a holiday that end by themselves.
 - Offer other voices and languages for the prompts.
 - Rescue what was recorded when the machine stops in the middle of a message.

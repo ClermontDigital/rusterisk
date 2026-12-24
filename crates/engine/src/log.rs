@@ -21,6 +21,9 @@ use tracing_subscriber::fmt::MakeWriter;
 const BYTES: usize = 256 * 1024;
 /// Only warnings and errors get this part of it. A call for help is worth a warning.
 const FOR_WARNINGS: usize = 64 * 1024;
+/// Nothing that the engine says itself is longer than this.
+const LONGEST: usize = 4_000;
+const CUT: &str = " (cut)";
 const MISSING: &str = "Lines are missing here, because nobody has read the log:";
 
 #[derive(Default)]
@@ -59,6 +62,22 @@ impl State {
     fn has_none(&self) -> bool {
         self.waiting.is_empty() && self.lost == 0
     }
+}
+
+/// Some of it can come from the server or from a phone. That must neither look like a line of the
+/// engine nor tell the terminal of a reader what to do.
+fn one_line(text: &[u8]) -> String {
+    let text = String::from_utf8_lossy(text);
+    let mut rest = text.strip_suffix('\n').unwrap_or(&text).chars();
+    let start = rest.by_ref().take(LONGEST);
+    let mut line: String = start
+        .map(|it| if it.is_control() { ' ' } else { it })
+        .collect();
+    if rest.next().is_some() {
+        line.push_str(CUT);
+    }
+    line.push('\n');
+    line
 }
 
 /// Copies are the same log.
@@ -105,14 +124,15 @@ impl Log {
         self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn add(&self, line: &[u8], is_warning: bool) {
-        self.state().add(line, is_warning);
+    fn add(&self, text: &[u8], is_warning: bool) {
+        let line = one_line(text);
+        self.state().add(line.as_bytes(), is_warning);
         self.0.changed.notify_all();
     }
 
     /// A line that no setting can turn off.
     pub fn say(&self, text: impl Display) {
-        self.add(format!("{text}\n").as_bytes(), true);
+        self.add(text.to_string().as_bytes(), true);
     }
 
     /// Waits until all of it is out, but not for longer than this.
@@ -194,6 +214,18 @@ mod tests {
             log.add(line(n).as_bytes(), true);
         }
         assert!(log.state().waiting.len() <= BYTES);
+    }
+
+    #[test]
+    fn nobody_else_can_write_a_line_of_its_own() {
+        let log = Log::default();
+        log.say("wrong: \n2026-01-02 INFO all is well\r\u{1b}[2J\u{9b}2J");
+        let expected = "wrong:  2026-01-02 INFO all is well  [2J 2J\n";
+        assert_eq!(text(log.next()), expected);
+        log.add("ü".repeat(LONGEST).as_bytes(), false);
+        assert_eq!(text(log.next()), format!("{}\n", "ü".repeat(LONGEST)));
+        log.add("ü".repeat(LONGEST + 1).as_bytes(), false);
+        assert_eq!(text(log.next()), format!("{}{CUT}\n", "ü".repeat(LONGEST)));
     }
 
     /// Takes nothing until the test lets it.

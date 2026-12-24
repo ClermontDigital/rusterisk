@@ -133,7 +133,8 @@ if [ -n "$has_server" ]; then
 fi
 docker network create "$run" >/dev/null
 docker volume create "$run-work" >/dev/null
-docker volume create "$run-run" >/dev/null
+docker volume create --opt type=tmpfs --opt device=tmpfs \
+  --opt o=size=64k,mode=755,uid=10002,gid=10002 "$run-run" >/dev/null
 suite prepare </dev/null
 
 # As compose.yaml has it, except for what the tests need. The address of the engine is not set, so

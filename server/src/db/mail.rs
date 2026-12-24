@@ -8,7 +8,9 @@ use std::time::{Duration, SystemTime};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use super::{
-    Db, DbError, text, unix_seconds,
+    Db, DbError,
+    audit::DAY_SECONDS,
+    text, unix_seconds,
     voicemail::{
         JOINED, MESSAGE, MailOptions, Message, MessagePlace, NewLink, PLACE, address_from,
         message_from, name_from, options_from, place_from,
@@ -24,6 +26,17 @@ const TOO_OLD: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 
 /// How many notices can wait. Every extension can lose its address once.
 const NOTICES: i64 = 500;
+
+/// How many mails a day can come from what the engine says. The last one is only for an older copy
+/// of the data, because that is not tried again later.
+const MAILS_ABOUT_THE_ENGINE: i64 = 6;
+
+/// What the engine has said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum News {
+    SetAside,
+    OlderCopy,
+}
 
 /// How often a mail is tried.
 #[derive(Debug, Clone, Copy)]
@@ -309,6 +322,40 @@ pub(super) async fn insert_notice(
     .execute(connection)
     .await?;
     Ok(())
+}
+
+/// The same for what the engine says, which can be something new all the time. Says no if there
+/// were enough today, or if another mail would have to go for it.
+pub(super) async fn insert_engine_notice(
+    connection: &mut SqliteConnection,
+    news: News,
+    to: &MailAddress,
+    letter: &Letter,
+) -> Result<bool, DbError> {
+    let now = unix_seconds(SystemTime::now());
+    sqlx::query("DELETE FROM engine_mails WHERE at NOT BETWEEN ?1 - ?2 AND ?1")
+        .bind(now)
+        .bind(DAY_SECONDS)
+        .execute(&mut *connection)
+        .await?;
+    let most = match news {
+        News::SetAside => MAILS_ABOUT_THE_ENGINE - 1,
+        News::OlderCopy => MAILS_ABOUT_THE_ENGINE,
+    };
+    let counted = sqlx::query(
+        "INSERT INTO engine_mails (at) SELECT ? \
+         WHERE (SELECT count(*) FROM engine_mails) < ? AND (SELECT count(*) FROM mail_notices) < ?",
+    )
+    .bind(now)
+    .bind(most)
+    .bind(NOTICES)
+    .execute(&mut *connection)
+    .await?;
+    let has_room = counted.rows_affected() > 0;
+    if has_room {
+        insert_notice(connection, to, letter).await?;
+    }
+    Ok(has_room)
 }
 
 #[cfg(test)]

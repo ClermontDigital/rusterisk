@@ -27,6 +27,7 @@ use tokio::{
     task::JoinHandle,
     time::{
         Instant, Interval, MissedTickBehavior, interval, interval_at, sleep, sleep_until, timeout,
+        timeout_at,
     },
 };
 use tracing::{debug, info, warn};
@@ -37,7 +38,7 @@ use crate::{
     db::{Db, DbError},
     mail::Caretaker,
     push::Reach,
-    site::{Facts, describe, format_for},
+    site::{Facts, Numbers, describe, format_for},
     types::{DeviceId, ExtensionNumber},
     wake::WakeEvent,
 };
@@ -184,6 +185,10 @@ impl Trouble {
             Self::Db(DbError::LastRevision) => {
                 "The call engine names a change with a number that cannot be right, and no later \
                  one can follow it. Ask whoever runs the server to restore a backup."
+            }
+            Self::Db(DbError::Held) => {
+                "Another program holds the server's database, for example to copy it. The server \
+                 goes on by itself when that has ended."
             }
             Self::Db(_) => {
                 "The server's database could not be read or changed. The server's log has the \
@@ -339,8 +344,10 @@ impl Engine {
             timing,
             progress,
             wakes,
+            tried_at: Instant::now(),
             in_use: None,
             refused: Vec::new(),
+            numbers: Numbers::default(),
             untold: None,
             relapses: Relapses::default(),
             settles: None,
@@ -465,10 +472,14 @@ struct Worker {
     progress: Arc<watch::Sender<Progress>>,
     wakes: mpsc::Sender<WakeEvent>,
     backoff: Backoff,
+    /// When the last try to give the engine everything began.
+    tried_at: Instant,
     /// What the engine said last that it uses.
     in_use: Option<SiteId>,
     /// Rows that the engine did not take, since the last change.
     refused: Vec<Broken>,
+    /// Of the extensions in the last site.
+    numbers: Numbers,
     untold: Option<Untold>,
     relapses: Relapses,
     /// When the site that is in use has worked for long enough.
@@ -571,16 +582,18 @@ impl Worker {
         let mut changes = self.progress.subscribe();
         loop {
             let target = changes.borrow_and_update().wanted;
+            self.tried_at = Instant::now();
             let trouble = self.talk().await;
             self.progress.send_modify(|progress| {
                 progress.is_connected = false;
                 progress.status = None;
             });
             self.settles = None;
-            let wait = self.failed(target, &trouble);
+            let again = self.failed(target, &trouble);
             let changed = changes.wait_for(|progress| progress.wanted > progress.tried);
-            // Cannot fail: this task holds a sender too. A new change does not wait.
-            let _ = timeout(wait, changed).await;
+            // Cannot fail: this task holds a sender too. A new change does not wait. One that came
+            // during the connection does not either, as that may have ended for another reason.
+            let _ = timeout_at(again, changed).await;
         }
     }
 
@@ -682,6 +695,7 @@ impl Worker {
                     self.refused.clear();
                 }
                 (sent, again) = (target, None);
+                self.tried_at = Instant::now();
                 let step = connection.during(self.next_step(&greeting)).await;
                 let step = step.and_then(|step| {
                     if let Step::Send(_, order) = &step {
@@ -698,11 +712,11 @@ impl Worker {
                     Ok(Step::Nothing(id)) => self.applied(target, id, true),
                     // The connection is still good for waking phones.
                     Err(trouble) => {
-                        let wait = self.failed(target, &trouble);
+                        let next = self.failed(target, &trouble);
                         again = match trouble {
                             Trouble::SetAside(_) => None,
                             Trouble::GoesBack(_, until) => Some(until),
-                            _ => Some(Instant::now() + wait),
+                            _ => Some(next),
                         };
                     }
                 }
@@ -807,6 +821,7 @@ impl Worker {
         let revision = self.db.revision_of(&content, to.revision, to.set_aside);
         let revision = revision.await?;
         described.leave_out(&self.refused);
+        self.numbers = described.numbers;
         self.tell_problems(described.left_out);
         let id = SiteId { database, revision };
         if to.set_aside == Some(revision) {
@@ -946,14 +961,13 @@ impl Worker {
             self.refused = why;
             return Some(Instant::now());
         }
-        let wait = self.failed(target, &Trouble::Refused(first));
+        let again = self.failed(target, &Trouble::Refused(self.numbers.name(first)));
         // It may only have had no time. To a row it would say no again.
-        is_about_all.then(|| Instant::now() + wait)
+        is_about_all.then_some(again)
     }
 
-    /// Writes down that the changes up to this one are still waiting. Says how long to wait before
-    /// the next try.
-    fn failed(&mut self, target: u64, trouble: &Trouble) -> Duration {
+    /// Writes down that the changes up to this one are still waiting. Says when to try again.
+    fn failed(&mut self, target: u64, trouble: &Trouble) -> Instant {
         let mut is_waiting = false;
         let link_trouble = trouble.kind().map(|kind| LinkTrouble {
             kind,
@@ -975,7 +989,7 @@ impl Worker {
                 "the connection to the call engine is gone: {trouble}"
             ));
         }
-        self.backoff.next_wait()
+        self.backoff.next_try(self.tried_at)
     }
 
     fn warn(&mut self, text: &str) {

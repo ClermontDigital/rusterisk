@@ -7,8 +7,9 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 use types::{
-    CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionNumber, FullNumber, JournalId,
-    KeyHash, OfficeId, RecordId, RequestId, Timestamp, TrunkId, TrunkState, UseId, limits,
+    CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionId, ExtensionNumber, FullNumber,
+    JournalId, KeyHash, OfficeId, PhoneModel, RecordId, RequestId, Timestamp, TrunkId, TrunkState,
+    UseId, limits,
 };
 
 use crate::{Broken, Site};
@@ -98,7 +99,7 @@ pub enum Event {
     /// This extension has an app that a push has to wake.
     Ring {
         call: CallId,
-        extension: ExtensionNumber,
+        extension: ExtensionId,
     },
     RingOver {
         call: CallId,
@@ -137,7 +138,7 @@ pub enum Entry {
     /// The phones of these extensions ring now.
     Rings {
         record: RecordId,
-        extensions: Vec<ExtensionNumber>,
+        extensions: Vec<ExtensionId>,
     },
     /// Comes again for whoever has the call after a transfer.
     Answered {
@@ -168,13 +169,13 @@ pub enum Entry {
         /// What we show, or what was called.
         ours: FullNumber,
         /// Whose minutes these are.
-        extension: Option<ExtensionNumber>,
+        extension: Option<ExtensionId>,
         emergency: bool,
     },
     LineEnded {
         id: UseId,
         /// Somebody else may have the call by now.
-        extension: Option<ExtensionNumber>,
+        extension: Option<ExtensionId>,
         answered: Option<Timestamp>,
         /// From the answer on.
         seconds: u32,
@@ -195,6 +196,13 @@ pub enum Entry {
         office: Option<OfficeId>,
         tried: Option<Tried>,
         connected: bool,
+        /// How many attempts were not written since the last entry of the same device, or of those
+        /// who have not signed in.
+        #[serde(default)]
+        more: u32,
+        /// How many of `more` had reached a line.
+        #[serde(default)]
+        more_tried: u32,
     },
     Trunk {
         trunk: TrunkId,
@@ -219,7 +227,9 @@ pub enum Entry {
 /// One end of a call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Party {
+    /// `number` is the one of that moment, because it can change.
     Extension {
+        id: ExtensionId,
         number: ExtensionNumber,
         device: DeviceId,
     },
@@ -252,8 +262,8 @@ pub enum Budget {
     Site,
     Overseas,
     Line(TrunkId),
-    Extension(ExtensionNumber),
-    /// Calls to this number of ours that go to its `if_unreachable`.
+    Extension(ExtensionId),
+    /// Calls to this number of ours that we pass on to a number outside.
     Diversion(FullNumber),
 }
 
@@ -264,8 +274,11 @@ pub struct EngineStatus {
     pub saved: bool,
     pub legs: u16,
     pub emergency_legs: u16,
-    pub memory_mb: u32,
-    pub registered: Vec<DeviceId>,
+    pub memory_kb: u32,
+    /// How long processors have worked for the engine since it started.
+    pub processor_ms: u64,
+    /// Those that are signed in, at most `limits::DEVICES`.
+    pub phones: Vec<PhoneStatus>,
     pub lines: Vec<LineStatus>,
     pub offices: Vec<OfficeStatus>,
     /// To the outside, within the last 24 hours. Those overseas are in both.
@@ -274,6 +287,21 @@ pub struct EngineStatus {
     /// The senders outside local networks that try most, and how often.
     pub dropped: Vec<(IpAddr, u32)>,
     pub warnings: Vec<Box<str>>,
+}
+
+/// A phone that is signed in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneStatus {
+    pub device: DeviceId,
+    pub address: IpAddr,
+    /// When it came to this place. Signing in again there changes nothing.
+    pub since: Timestamp,
+    /// What it sends and gets on its way to us.
+    pub encrypted: bool,
+    pub model: Option<PhoneModel>,
+    /// Whether it still replies when the engine asks. `None`: it has not replied yet, or not since
+    /// it was silent. Some phones never do, and work all the same.
+    pub replies: Option<bool>,
 }
 
 /// How a trunk is.

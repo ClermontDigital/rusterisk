@@ -19,12 +19,12 @@ use std::{
     time::Duration,
 };
 
-use link::{Device, Extension, Site};
+use link::{Device, Extension, PhoneStatus, Site};
 use md5::{Digest, Md5};
 use types::{
-    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionNumber,
-    Gone, Lane, LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret, Shown, SignalEvent,
-    SignalOrder, SipDigest, Timestamp,
+    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionId,
+    ExtensionNumber, Gone, Lane, LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret, Shown,
+    SignalEvent, SignalOrder, SipDigest, Timestamp,
 };
 
 use crate::{Out, Path, Settings, Sip};
@@ -47,10 +47,12 @@ fn sdp(text: &str) -> Sdp {
 }
 
 fn site(devices: &[(&str, &str)]) -> Arc<Site> {
+    let mut ids = Repeatable::new(2);
     let extension = |(place, (id, password)): (usize, &(&str, &str))| {
         let id = DeviceId::parse(id).unwrap();
         let number = ExtensionNumber::parse(&(101 + place).to_string()).unwrap();
         Extension {
+            id: ExtensionId::generate(&mut ids),
             name: DisplayName::from(&number),
             number,
             devices: vec![Device {
@@ -59,11 +61,14 @@ fn site(devices: &[(&str, &str)]) -> Arc<Site> {
                 kind: DeviceKind::Desk,
                 connection_key: None,
                 can_wake: false,
-                may_listen: false,
+                office: None,
             }],
-            mailbox: None,
+            takes_messages: false,
             shows: None,
             minutes_a_day: None,
+            seconds: 30,
+            then: None,
+            away: false,
         }
     };
     Arc::new(Site {
@@ -183,12 +188,20 @@ impl World {
         }
     }
 
-    fn act(&mut self, act: impl FnOnce(&mut Sip, Now, &mut Out)) {
-        let now = Now {
+    fn moment(&self) -> Now {
+        Now {
             since_start: self.now,
-            wall: Timestamp::UNIX_EPOCH,
-        };
-        let mut out = Out::default();
+            wall: Timestamp::UNIX_EPOCH.checked_add(self.now).unwrap(),
+        }
+    }
+
+    /// What the status says.
+    fn phones(&self) -> Vec<PhoneStatus> {
+        self.sip.phones(self.moment())
+    }
+
+    fn act(&mut self, act: impl FnOnce(&mut Sip, Now, &mut Out)) {
+        let (now, mut out) = (self.moment(), Out::default());
         act(&mut self.sip, now, &mut out);
         assert!(out.close.is_empty());
         let mut questions = Vec::new();

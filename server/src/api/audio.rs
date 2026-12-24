@@ -152,13 +152,13 @@ mod tests {
     #[tokio::test]
     async fn a_player_gets_what_it_asks_for() {
         let office = Office::new().await;
-        let (mailbox, _) = office.add("101").await;
+        let (extension, _) = office.add("101").await;
         let sample = Sample::new(ago(60), 1);
-        office.leave(mailbox, &sample);
+        office.leave(extension, &sample);
         let whole = recording(sample.seconds);
         let place = crate::db::MessagePlace {
             number: number("101"),
-            mailbox,
+            extension,
             message: sample.id,
         };
         for (range, status, content_range, expected) in [

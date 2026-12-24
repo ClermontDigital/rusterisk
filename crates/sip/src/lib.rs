@@ -25,7 +25,7 @@ use std::{
     time::Duration,
 };
 
-use link::Site;
+use link::{PhoneStatus, Site};
 use tracing::{debug, error, field::display, info};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
@@ -392,6 +392,11 @@ impl Sip {
     /// than the status has room for.
     pub fn dropped(&self) -> Vec<(IpAddr, u32)> {
         self.gate.dropped()
+    }
+
+    /// The phones that are signed in, for the status.
+    pub fn phones(&self, now: Now) -> Vec<PhoneStatus> {
+        self.registrar.phones(now)
     }
 
     /// Everything to keep for a restart.

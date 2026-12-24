@@ -174,9 +174,8 @@ impl TestServer {
 
     /// Where the engine puts messages for this extension.
     pub fn folder(&self, number: &str) -> PathBuf {
-        let extension = self.extension(number).expect("the engine has it");
-        let mailbox = extension.mailbox.expect("voicemail is on");
-        self.path("voicemail").join(mailbox.0.to_string())
+        let extension = self.engine.id_of(number);
+        self.path("voicemail").join(extension.to_string())
     }
 
     /// Someone leaves a message for this extension. Comes back once it can be seen.

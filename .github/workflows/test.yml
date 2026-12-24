@@ -34,14 +34,15 @@ jobs:
       # The fuzz targets are not in the workspace.
       - run: |
           bad=0
-          for part in link sip sound; do
+          for part in link preface sip sound; do
             cargo fmt --manifest-path "crates/$part/fuzz/Cargo.toml" --check || bad=1
           done
           cargo fmt --manifest-path tests/stand_ins/rsip/Cargo.toml --check || bad=1
           exit $bad
-      # These three have no sockets, no clock, no threads and no async, so that a whole office can
-      # be tested in fake time. Whoever adds a name here has to know that it keeps to that.
-      - name: What calls, sip and sound may use
+      # The first three have no sockets, no clock, no threads and no async, so that a whole office
+      # can be tested in fake time. Whoever adds a name here has to know that it keeps to that. The
+      # last one is read before anything else about a stranger, so it uses nothing.
+      - name: What these crates may use
         run: |
           uses() {
             cargo tree --locked --package "$1" --edges normal --depth 1 --prefix none --format '{lib}' |
@@ -49,7 +50,7 @@ jobs:
           }
           for part in "calls:link tracing types" \
             "sip:hmac link md5 sha2 subtle tracing types" \
-            "sound:tracing types"; do
+            "sound:tracing types" "preface:"; do
             found=$(uses "${part%%:*}")
             if [ "$found" != "${part#*:}" ]; then
               echo "::error::crates/${part%%:*} uses: $found"
@@ -86,7 +87,7 @@ jobs:
       - if: ${{ !cancelled() }}
         run: |
           bad=0
-          for part in link sip sound; do
+          for part in link preface sip sound; do
             cargo clippy --locked --manifest-path "crates/$part/fuzz/Cargo.toml" -- -D warnings || bad=1
           done
           cargo clippy --locked --manifest-path tests/stand_ins/rsip/Cargo.toml -- -D warnings || bad=1
@@ -143,7 +144,7 @@ jobs:
       - run: cargo test --locked --package rusterisk-server --no-fail-fast
         if: ${{ !cancelled() }}
 
-  # Goes when a test starts the images of the server and the call engine together.
+  # The image as it is used: its size, what it needs, and that it works beside the call engine.
   image:
     name: Image of the server
     runs-on: ubuntu-24.04
@@ -179,6 +180,39 @@ jobs:
         env:
           RUSTERISK_SHIPPED: ${{ runner.temp }}/rusterisk-server
         run: cargo test --locked --package rusterisk-server --test http weight -- --ignored --nocapture
+      - name: The server as compose.yaml describes it, beside the call engine
+        env:
+          COMPOSE_PROFILES: server
+          RUSTERISK_SITE_FILE: ${{ github.workspace }}/crates/link/testdata/site.json
+          RUSTERISK_START_EMPTY: "yes"
+        run: |
+          docker compose up --detach
+          server=$(docker compose ps --quiet server)
+          address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$server")
+          ask() {
+            token=$(docker exec "$server" cat /data/admin-token)
+            curl --silent --show-error --fail --header "Authorization: Bearer $token" \
+              "http://$address:8080/api/v1/$1" "${@:2}"
+          }
+          works() { ask status | jq --exit-status '.engine == "connected" and .pending == null'; }
+          for try in $(seq 61); do
+            works && break
+            [ "$try" -le 60 ] || { docker compose logs; exit 1; }
+            sleep 1
+          done
+          ask extensions --json '{"number":"109","name":"Reception"}' | jq --exit-status .applied
+          docker exec "$server" sh -euxc '
+            [ "$(id -u):$(id -g)" = 10001:10001 ]
+            grep "^CapBnd:[[:space:]]*0*$" /proc/1/status
+            grep "^NoNewPrivs:[[:space:]]*1$" /proc/1/status
+            grep "^Max core file size *0 *0 " /proc/1/limits
+            grep " / [^ ]* ro," /proc/mounts
+            grep " /run/engine [^ ]* ro," /proc/mounts
+          '
+          [ -z "$(docker port "$server")" ]
+          how=$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.LogConfig.Config}}' "$server")
+          echo "$how"
+          [ "$how" = "unless-stopped map[max-file:3 max-size:10m mode:non-blocking]" ]
 
   dependencies:
     name: Licences and advisories
@@ -205,7 +239,7 @@ jobs:
       # not have it. So only this check allows it.
       - run: |
           sed 's/^    "MIT",$/&\n    "NCSA",/' deny.toml > "$RUNNER_TEMP/deny.toml"
-          for part in link sip sound; do
+          for part in link preface sip sound; do
             "$RUNNER_TEMP/cargo-deny" --manifest-path "crates/$part/fuzz/Cargo.toml" \
               --config "$RUNNER_TEMP/deny.toml" --locked check
           done
