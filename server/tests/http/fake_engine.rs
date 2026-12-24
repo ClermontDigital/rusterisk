@@ -307,7 +307,8 @@ impl FakeEngine {
         lock(&self.shared.state).journal.clone()
     }
 
-    /// As if another disk were there. Stop it first.
+    /// As if another disk were there. Stop it first, and wait until its connection is over. That
+    /// could go on with this journal under the name of the old one otherwise.
     pub fn has_journal(&self, journal: Journal) {
         lock(&self.shared.state).journal = journal;
     }
