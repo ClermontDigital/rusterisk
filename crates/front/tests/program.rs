@@ -19,7 +19,8 @@ use front::limits::{HANDSHAKE_BYTES, LOG_LINES, PHONES, STORE, STORE_BACK, UNFIN
 use preface::{Preface, Tls};
 use rustix::net::sockopt;
 use rustls::{
-    AlertDescription, HandshakeKind, NamedGroup, ProtocolVersion,
+    AlertDescription, ClientConnection, HandshakeKind, NamedGroup, ProtocolVersion, StreamOwned,
+    pki_types::ServerName,
     version::{TLS12, TLS13},
 };
 
@@ -232,6 +233,55 @@ fn a_handshake_has_five_seconds_and_sixteen_kilobytes() {
         assert!(is_closed(waiting));
     }
     assert!(behind.gets_nothing(Duration::from_millis(100)));
+}
+
+/// A browser that has its request ready sends it with the last word of its handshake, and a
+/// request can be long. The sixteen kilobytes are for the handshake alone.
+#[test]
+fn what_comes_with_the_end_of_a_handshake_is_no_part_of_it() {
+    for role in ["phones", "web"] {
+        let site = Site::new(role);
+        let behind = Behind::new(&site);
+        let front = Running::start(&site);
+        let mut client = Client::of(&site);
+        // Only with the newer TLS a client has the last word of a handshake.
+        client.versions = vec![&TLS13];
+        let mut tcp = tcp(client.from, front.at, None);
+        let local = local(&tcp);
+        let name = ServerName::try_from(client.name).unwrap();
+        let mut tls = ClientConnection::new(client.config(), name).unwrap();
+        // Its handshake, up to the moment at which only its last word is missing.
+        while tls.is_handshaking() {
+            while tls.wants_write() {
+                tls.write_tls(&mut tcp).unwrap();
+            }
+            assert!(tls.read_tls(&mut tcp).unwrap() > 0);
+            tls.process_new_packets().unwrap();
+        }
+        assert!(tls.wants_write());
+        // That word and more than a handshake may have, in one piece.
+        let question = much(3 * HANDSHAKE_BYTES);
+        tls.writer().write_all(&question).unwrap();
+        let mut both = Vec::new();
+        while tls.wants_write() {
+            tls.write_tls(&mut both).unwrap();
+        }
+        assert!(both.len() > question.len());
+        tcp.write_all(&both).unwrap();
+
+        let mut other = behind.next();
+        assert_eq!(other.first.client, local);
+        assert!(other.receive(question.len()) == question);
+        other.send(ANSWERED);
+        let mut client = Tried {
+            local,
+            tls: StreamOwned::new(tls, tcp),
+            failed: None,
+        };
+        assert_eq!(client.receive(ANSWERED.len()), ANSWERED);
+        drop(client);
+        assert_eq!(line(&front.end_of(local)), ("1.3", "closed"));
+    }
 }
 
 #[test]

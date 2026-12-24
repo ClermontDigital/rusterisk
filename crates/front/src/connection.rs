@@ -27,11 +27,78 @@ use crate::{
     tls::{Answer, End, TooMuch, end_of},
 };
 
+/// A record of TLS begins with its kind, its version and its length.
+const HEAD: usize = 5;
+
+/// Where the records end in what a client sends, as far as their lengths say.
+#[derive(Debug, Default)]
+struct Records {
+    head: [u8; HEAD],
+    /// How much of the head has come.
+    have: usize,
+    /// How much of what follows the head has not come yet.
+    body: usize,
+}
+
+impl Records {
+    /// How many of the next bytes are of one kind: the rest of a head, or of what follows it.
+    fn next(&self) -> usize {
+        if self.have < HEAD {
+            HEAD - self.have
+        } else {
+            self.body
+        }
+    }
+
+    /// Takes note of bytes that have come, never more than `next` says. Gives whether a record
+    /// has ended with them.
+    fn came(&mut self, bytes: &[u8]) -> bool {
+        if self.have < HEAD {
+            let came = bytes.len().min(HEAD - self.have);
+            for (place, byte) in self.head.iter_mut().skip(self.have).zip(bytes) {
+                *place = *byte;
+            }
+            self.have += came;
+            if self.have < HEAD {
+                return false;
+            }
+            let [_, _, _, high, low] = self.head;
+            self.body = usize::from(u16::from_be_bytes([high, low]));
+        } else {
+            self.body = self.body.saturating_sub(bytes.len());
+        }
+        if self.body > 0 {
+            return false;
+        }
+        self.have = 0;
+        true
+    }
+}
+
 /// The connection of a client, which may send only so much until its handshake has ended.
+///
+/// Until then it gives what the client sends one record at a time, and after each record whoever
+/// reads has to look at what it has got before more is taken. So nothing is taken for the
+/// handshake that comes after it: a client may send its first words together with the end of
+/// its handshake, and those are as long as it likes.
 pub struct Counted {
     tcp: TcpStream,
     /// How many bytes it may still send. Nothing counts them once the handshake has ended.
     left: Option<usize>,
+    records: Records,
+    /// A record has ended, and nobody has looked at it yet.
+    ended: bool,
+}
+
+impl Counted {
+    fn new(tcp: TcpStream) -> Self {
+        Self {
+            tcp,
+            left: Some(limits::HANDSHAKE_BYTES),
+            records: Records::default(),
+            ended: false,
+        }
+    }
 }
 
 impl AsyncRead for Counted {
@@ -44,13 +111,20 @@ impl AsyncRead for Counted {
         let Some(left) = this.left else {
             return Pin::new(&mut this.tcp).poll_read(cx, buf);
         };
+        if this.ended {
+            // Whoever reads goes on at once if the handshake has not ended with that record.
+            this.ended = false;
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
         if left == 0 {
             return Poll::Ready(Err(io::Error::other(TooMuch)));
         }
         // Never more than it may still send, so that the count is exact.
-        let most = left.min(buf.remaining());
+        let most = left.min(this.records.next()).min(buf.remaining());
         let mut some = ReadBuf::new(buf.initialize_unfilled_to(most));
         ready!(Pin::new(&mut this.tcp).poll_read(cx, &mut some))?;
+        this.ended = this.records.came(some.filled());
         let read = some.filled().len();
         buf.advance(read);
         this.left = Some(left.saturating_sub(read));
@@ -205,11 +279,7 @@ async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
 
     // The time counts from the moment at which the connection came.
     let until = tokio::time::Instant::from_std(visit.began) + limits::HANDSHAKE;
-    let counted = Counted {
-        tcp,
-        left: Some(limits::HANDSHAKE_BYTES),
-    };
-    let hello = LazyConfigAcceptor::new(Acceptor::default(), counted);
+    let hello = LazyConfigAcceptor::new(Acceptor::default(), Counted::new(tcp));
     let start = match timeout_at(until, hello).await {
         Err(_) => return End::TooSlow,
         // Nothing of ours was shown yet, so nothing of ours was refused. An alert that comes
@@ -306,6 +376,30 @@ mod tests {
         let began = Instant::now();
         let (place, mark) = front.places.enter(*peer.ip(), began).unwrap();
         Visit::new(Arc::clone(front), place, mark, peer, began)
+    }
+
+    #[test]
+    fn records_end_where_their_lengths_say() {
+        let mut records = Records::default();
+        // A record of three bytes, one of none, and the beginning of a long one.
+        let sent = [
+            0x16, 3, 3, 0, 3, 7, 7, 7, 0x17, 3, 3, 0, 0, 0x17, 3, 3, 0x40, 0, 9,
+        ];
+        let (mut ends, mut at) = (Vec::new(), 0);
+        while at < sent.len() {
+            // Never more than is asked for, and here in pieces of two bytes at most.
+            let some = records.next().min(2).min(sent.len() - at);
+            assert!(some > 0);
+            if records.came(&sent[at..at + some]) {
+                ends.push(at + some);
+            }
+            at += some;
+        }
+        assert_eq!(ends, [8, 13]);
+        assert_eq!(records.next(), 0x4000 - 1);
+        // An end that comes in the middle of a record ends none.
+        assert!(!records.came(&[]));
+        assert_eq!(records.next(), 0x4000 - 1);
     }
 
     #[test]
