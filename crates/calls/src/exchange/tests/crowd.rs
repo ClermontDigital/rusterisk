@@ -191,36 +191,39 @@ fn what_waits_of_a_phone_is_written_when_it_is_removed() {
     assert_eq!(out.len(), 1);
 }
 
-/// The record is there for the calls, and not the other way round.
+/// The record is there for the calls, and not the other way round. What waits in it is written,
+/// unless that breaks as well.
 #[test]
 fn a_record_that_breaks_costs_no_call_and_no_entry_of_it() {
     type Act = fn(&mut Bench) -> Vec<Output>;
     let phone = phone("101");
-    let mut bench = Bench::talking();
-    use_up(&mut bench, 1, &phone);
-    bench.exchange.breaks_the_count = true;
-    assert_eq!(dial(&mut bench, 101, &phone, AT_HOME), whole(101));
-    assert_eq!(bench.exchange.caught(), 1);
-    // It has begun anew.
-    assert_eq!(bench.exchange.crowd.next_due(), None);
-    assert_eq!(dial(&mut bench, 102, &phone, AT_HOME), whole(102));
+    for (breaks, count) in [(1, 1), (2, 0)] {
+        let mut bench = Bench::talking();
+        let waits = use_up(&mut bench, 1, &phone);
+        bench.exchange.breaks_the_count = breaks;
+        let expected = [&waits[..count], &whole(101)].concat();
+        assert_eq!(dial(&mut bench, 101, &phone, AT_HOME), expected);
+        assert_eq!(bench.exchange.caught(), 1);
+        // It has begun anew.
+        assert_eq!(bench.exchange.crowd.next_due(), None);
 
-    // Whatever else breaks it, the two talk on.
-    let steps: [(u64, Act); 3] = [
-        (2, |bench| bench.wait(limits::RECORD_SELDOM.as_secs())),
-        (3, |bench| bench.handle(Input::Attempts(Vec::new()))),
-        (4, |bench| bench.handle(site_without(&[("911", 1)]))),
-    ];
-    for (caught, step) in steps {
-        for n in 0..=WHOLE {
-            dial(&mut bench, 1000 * caught + n, &phone, AT_HOME);
+        // Whatever else breaks it, the two talk on.
+        let steps: [(u64, Act); 4] = [
+            (2, |bench| bench.handle(Input::Attempts(Vec::new()))),
+            (3, |bench| bench.handle(site_without(&[("911", 1)]))),
+            (4, |bench| bench.wait(60)),
+            (5, |bench| bench.handle(Input::Stop)),
+        ];
+        for (caught, step) in steps {
+            let [(record, more, _)] = use_up(&mut bench, 1000 * caught, &phone);
+            let waited = if caught == 4 { 60 } else { 0 };
+            bench.exchange.breaks_the_count = breaks;
+            let out = step(&mut bench);
+            assert_eq!(entries(&out), [(record, more, waited)][..count]);
+            assert_eq!(bench.exchange.caught(), caught);
+            // Only the end of the program is the end of that call.
+            assert_eq!(orders(out).len(), if caught == 5 { 4 } else { 0 });
         }
-        bench.exchange.breaks_the_count = true;
-        assert_eq!(step(&mut bench), []);
-        assert_eq!(bench.exchange.caught(), caught);
-        assert_eq!(bench.exchange.legs.len(), 2);
+        assert!(bench.is_empty());
     }
-    bench.exchange.breaks_the_count = true;
-    assert_eq!(orders(bench.handle(Input::Stop)).len(), 4);
-    assert!(bench.is_empty());
 }

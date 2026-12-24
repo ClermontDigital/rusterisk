@@ -115,9 +115,10 @@ pub struct Exchange {
     /// Someone has dialled the number after which the next search for an office breaks.
     #[cfg(any(test, feature = "faults"))]
     breaks_an_office: bool,
-    /// The same for the next thing that has to do with the record of calls for help.
+    /// How many things in a row break: the next one that is done with the record of calls for help,
+    /// and then the writing of what waits there.
     #[cfg(test)]
-    breaks_the_count: bool,
+    breaks_the_count: u8,
     #[cfg(test)]
     fuse: Option<u32>,
     /// How many legs each lane can have, if that is fewer than usual. So a test need not fill them.
@@ -145,7 +146,7 @@ impl Exchange {
             #[cfg(any(test, feature = "faults"))]
             breaks_an_office: false,
             #[cfg(test)]
-            breaks_the_count: false,
+            breaks_the_count: 0,
             #[cfg(test)]
             fuse: None,
             #[cfg(test)]
@@ -165,7 +166,10 @@ impl Exchange {
             Input::Site(site) => self.change_site(now, site, out),
             Input::Stop => self.stop(now, out),
             Input::Attempts(entries) => {
-                self.count(|crowd| crowd.remember(now, wall, entries));
+                self.count(now, out, |crowd| {
+                    crowd.remember(now, wall, entries);
+                    Vec::new()
+                });
             }
             // For later stages.
             Input::ServerHere(_) | Input::Drain(_) => {}
@@ -200,8 +204,7 @@ impl Exchange {
             }
         }
         if self.crowd.next_due().is_some_and(|due| due <= now) {
-            let entries = self.count(|crowd| crowd.due(now));
-            write_down(entries.unwrap_or_default(), out);
+            self.count(now, out, |crowd| crowd.due(now));
         }
         if !self.has_stopped && self.next_check <= now {
             self.next_check = now.saturating_add(CHECK_EVERY);
@@ -241,8 +244,7 @@ impl Exchange {
         while let Some((_, record)) = self.pairs.pop_first() {
             self.end(now, &record, Cause::HungUp, out);
         }
-        let entries = self.count(|crowd| crowd.flush(now));
-        write_down(entries.unwrap_or_default(), out);
+        self.count(now, out, |crowd| crowd.flush(now));
     }
 
     fn signal(&mut self, now: Duration, event: SignalEvent, out: &mut Vec<Output>) {
@@ -475,7 +477,7 @@ impl Exchange {
             Caller::Stranger | Caller::Trunk(_) => None,
         };
         let whole = attempt.clone();
-        let entries = self.count(|crowd| {
+        let is_counted = self.count(now, out, |crowd| {
             let whose = crowd.whose(now, &attempt.by, attempt.address, home);
             let record = attempt.record;
             let entry = crowd.hear(now, &whose, attempt);
@@ -483,26 +485,47 @@ impl Exchange {
             crowd.over(&whose, record);
             entry.into_iter().collect()
         });
-        write_down(entries.unwrap_or_else(|| vec![whole.entry(now)]), out);
+        if !is_counted {
+            write_down(vec![whole.entry(now)], out);
+        }
     }
 
-    /// Works on the record of calls for help. `None`: that broke. Then it begins anew, and what
-    /// has waited in it is lost.
-    fn count<T>(&mut self, work: impl FnOnce(&mut Crowd) -> T) -> Option<T> {
+    /// Works on the record of calls for help, and writes down what comes of it. Says whether that
+    /// went well. If not, the record begins anew, and what has waited in it is written before, if
+    /// that can still be done.
+    fn count(
+        &mut self,
+        now: Duration,
+        out: &mut Vec<Output>,
+        work: impl FnOnce(&mut Crowd) -> Vec<Entry>,
+    ) -> bool {
         #[cfg(test)]
         let breaks = std::mem::take(&mut self.breaks_the_count);
         let work = || {
             #[cfg(test)]
-            assert!(!breaks, "a fault");
+            assert!(breaks == 0, "a fault");
             work(&mut self.crowd)
         };
-        let result = catch_unwind(AssertUnwindSafe(work)).ok();
-        if result.is_none() {
+        let result = catch_unwind(AssertUnwindSafe(work));
+        let is_well = result.is_ok();
+        let entries = result.unwrap_or_else(|_| {
             self.caught += 1;
-            self.crowd = Crowd::default();
-            tracing::error!("a fault: the record of calls for help begins anew");
-        }
-        result
+            let mut broken = std::mem::take(&mut self.crowd);
+            let rest = || {
+                #[cfg(test)]
+                assert!(breaks <= 1, "a fault");
+                broken.flush(now)
+            };
+            let rest = catch_unwind(AssertUnwindSafe(rest));
+            let what_waited_is_lost = rest.is_err();
+            tracing::error!(
+                what_waited_is_lost,
+                "a fault: the record of calls for help begins anew"
+            );
+            rest.unwrap_or_default()
+        });
+        write_down(entries, out);
+        is_well
     }
 
     /// Without ever having a leg here.
@@ -575,8 +598,7 @@ impl Exchange {
         let lines = site.trunks.iter().map(|trunk| trunk.id).collect();
         devices.retain(|device, now| before.get(device).is_none_or(|old| *old == *now));
         let devices: BTreeSet<_> = devices.into_keys().collect();
-        let entries = self.count(|crowd| crowd.keep_only(now, &all, &lines));
-        write_down(entries.unwrap_or_default(), out);
+        self.count(now, out, |crowd| crowd.keep_only(now, &all, &lines));
         let calls = self.calls.iter();
         let calls = calls.filter(|(_, call)| call.lane() == Lane::Ordinary);
         let calls: Vec<_> = calls.map(|(n, _)| *n).collect();
