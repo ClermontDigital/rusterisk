@@ -11,7 +11,7 @@ use std::{
 
 use calls::{Exchange, Input, Output};
 use link::Store;
-use tracing::{error, info, warn};
+use tracing::{debug, error, warn};
 use types::{Cause, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
 
 use crate::{
@@ -228,13 +228,14 @@ impl<R: Rules> ExchangeThread<R> {
                 match store {
                     // The log has room for this also when nobody reads it.
                     Store::Emergency => warn!(?entry, "somebody calls for help"),
-                    Store::Calls | Store::Lines => info!(?store, ?entry, "for the journal"),
+                    // Whom somebody has called is nobody's business who only reads the log.
+                    Store::Calls | Store::Lines => debug!(?store, ?entry, "for the journal"),
                 }
                 self.journal.add(store, entry, self.clock.now().wall);
                 None
             }
             Output::Tell(event) => {
-                info!(?event, "for the server");
+                debug!(?event, "for the server");
                 None
             }
         }
