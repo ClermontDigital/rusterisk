@@ -11,7 +11,7 @@ npm run build    # into dist/
 npm run dev      # http://localhost:5173, with the server at http://localhost:8080
 ```
 
-`npm run dev` needs a running server. There is no ready-made one for development yet: `compose.yaml` starts the call engine alone. Start the server from this repository with `RUSTERISK_URL=http://localhost:8080`, or set `RUSTERISK_DEV_SERVER` to its address, exactly as in its `RUSTERISK_URL`.
+`npm run dev` needs a running server. The one that `compose.yaml` starts with `--profile server` cannot be reached from a browser, because its port is not published. Start the server from this repository with `RUSTERISK_URL=http://localhost:8080`, or set `RUSTERISK_DEV_SERVER` to its address, exactly as in its `RUSTERISK_URL`.
 
 ## Rules
 
