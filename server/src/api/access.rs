@@ -3,17 +3,12 @@
 //! A route can only be added together with a rule. The guard looks the rule up again for every
 //! request and refuses a route that has none, so a route added some other way stays closed.
 
-use std::{
-    collections::HashMap,
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-    time::Instant,
-};
+use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Instant};
 
 use axum::{
     Router,
     body::Bytes,
-    extract::{ConnectInfo, FromRequest, FromRequestParts, MatchedPath, Request, State},
+    extract::{FromRequest, FromRequestParts, MatchedPath, Request, State},
     handler::Handler,
     http::{HeaderMap, Method, header::AUTHORIZATION, request::Parts},
     middleware::{Next, from_fn_with_state},
@@ -23,7 +18,7 @@ use axum::{
 use tokio::sync::SemaphorePermit;
 use tracing::{error, info};
 
-use super::{AppState, cookie, error::ApiError};
+use super::{AppState, cookie, door::Client, error::ApiError};
 use crate::{
     db::{Caller, Refusal, Session, Who},
     types::{DeviceId, SecretHash},
@@ -162,9 +157,8 @@ async fn admit(
     access: Option<Access>,
     mut request: Request,
 ) -> Result<(Request, Option<SemaphorePermit<'_>>), ApiError> {
-    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
-    let ConnectInfo(peer) = peer.ok_or(ApiError::INTERNAL)?;
-    let address = state.trusted_proxies.client(peer.ip(), request.headers());
+    let client = request.extensions().get::<Client>();
+    let address = client.ok_or(ApiError::INTERNAL)?.address;
     let token = bearer(request.headers());
     let checks_people = matches!(
         access,
@@ -281,8 +275,8 @@ async fn identify(
     Ok(())
 }
 
-/// Waits until all of the request has arrived. Behind a proxy, nothing else keeps one client from
-/// having every connection with requests that it never finishes.
+/// Waits until all of the request has arrived. Nothing else here keeps one client from having every
+/// connection with requests that it never finishes.
 async fn receive_body(
     state: &AppState,
     address: IpAddr,
@@ -396,7 +390,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        api::{LINES_FOR_STRANGERS, routes, tests::state},
+        api::{
+            LINES_FOR_STRANGERS, routes,
+            tests::{HERE, state},
+        },
         test_log::capture,
     };
 
@@ -405,7 +402,7 @@ mod tests {
             .method(method)
             .uri(path)
             .header(AUTHORIZATION, format!("Bearer {token}"))
-            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))))
+            .extension(HERE)
             .body(Body::empty())
             .unwrap();
         let response = router.clone().oneshot(request).await.unwrap();

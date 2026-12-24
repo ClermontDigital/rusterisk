@@ -1,0 +1,124 @@
+//! With a clock that only moves when nobody has anything to do.
+
+use std::{
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    sync::atomic::{AtomicU32, Ordering},
+};
+
+use axum::routing::get;
+use rustix::net::sockopt::socket_send_buffer_size;
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UnixStream,
+    time::Instant,
+};
+
+use super::{
+    listener::{Socket, WebUsers},
+    *,
+};
+use crate::test_log::capture;
+
+const REQUEST: &str = "1 192.0.2.1 50000 1.3\nGET / HTTP/1.1\r\nHost: test\r\n\r\n";
+
+struct Place {
+    _dir: TempDir,
+    path: PathBuf,
+}
+
+/// The front is whoever runs these tests.
+fn open() -> (Place, Socket) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("web.sock");
+    let front = std::fs::metadata(dir.path()).unwrap().uid();
+    let users = WebUsers { front, own: 65_533 };
+    let socket = Socket::open(&path, users).unwrap();
+    (Place { _dir: dir, path }, socket)
+}
+
+impl Place {
+    async fn ask(&self) -> UnixStream {
+        let mut stream = UnixStream::connect(&self.path).await.unwrap();
+        stream.write_all(REQUEST.as_bytes()).await.unwrap();
+        stream
+    }
+}
+
+/// Goes wrong a few times first.
+struct Unwell {
+    socket: Socket,
+    fails: AtomicU32,
+}
+
+impl Listener for Unwell {
+    type Stream = UnixStream;
+
+    async fn accept(&self) -> io::Result<(UnixStream, Peer)> {
+        if self.fails.load(Ordering::Relaxed) > 0 {
+            self.fails.fetch_sub(1, Ordering::Relaxed);
+            return Err(io::Error::other("no more file handles"));
+        }
+        self.socket.accept().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_soon_tries_again_when_it_cannot_accept() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let (place, socket) = open();
+    let listener = Unwell {
+        socket,
+        fails: AtomicU32::new(10),
+    };
+    let app = Router::new().route("/", get(async || "here"));
+    let forever = std::future::pending();
+    tokio::spawn(serve(listener, app, HttpLimits::default(), forever));
+    let start = Instant::now();
+    let mut stream = place.ask().await;
+    let mut answer = [0; 15];
+    stream.read_exact(&mut answer).await.unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 200 OK");
+    let took = start.elapsed();
+    assert!(took >= Duration::from_secs(1), "{took:?}");
+    assert!(took < Duration::from_millis(1100), "{took:?}");
+    // It can go on like this for hours.
+    assert_eq!(logged.text().lines().count(), 1, "{}", logged.text());
+}
+
+/// Otherwise the kernel keeps more for each client that does not read.
+#[tokio::test]
+async fn the_kernel_keeps_little_for_a_slow_client() {
+    let (place, socket) = open();
+    let _client = place.ask().await;
+    let (stream, peer) = socket.accept().await.unwrap();
+    assert_eq!(peer, Peer::Front);
+    let size = socket_send_buffer_size(&stream).unwrap();
+    // Linux says twice as much, because it counts what it needs itself.
+    let wanted = if cfg!(target_os = "linux") { 2 } else { 1 } * 64 * 1024;
+    assert_eq!(size, wanted);
+}
+
+/// The log says that places have run out, and does not fill up with it.
+#[tokio::test(start_paused = true)]
+async fn the_log_says_when_every_place_is_taken() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let (place, socket) = open();
+    let app = Router::new().route("/", get(async || "here"));
+    let limits = HttpLimits {
+        connections: 2,
+        ..HttpLimits::default()
+    };
+    tokio::spawn(serve(socket, app, limits, std::future::pending()));
+    let mut first = place.ask().await;
+    first.read_exact(&mut [0; 15]).await.unwrap();
+    assert_eq!(logged.text(), "");
+    for _ in 0..3 {
+        let mut second = place.ask().await;
+        second.read_exact(&mut [0; 15]).await.unwrap();
+    }
+    let log = logged.text();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.contains("every place for a connection is taken"));
+}

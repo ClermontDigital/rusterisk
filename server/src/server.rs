@@ -1,8 +1,11 @@
 //! Puts the parts together, and takes them down again in order.
 
-use std::{io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    fmt::Display, future::Future, io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration,
+};
 
 use ::types::limits::SERVER_USER;
+use axum::Router;
 use thiserror::Error;
 use tokio::{
     net::TcpListener,
@@ -21,7 +24,8 @@ use crate::{
     config::Config,
     db::{self, Db, DbError},
     engine::{Engine, EngineSettings},
-    files, http,
+    files,
+    http::{self, listener::Socket},
     mail::{Caretaker, Mailer},
     push::{Network, Pusher},
     signin::SignIn,
@@ -49,13 +53,14 @@ pub enum StartError {
     File { path: PathBuf, source: io::Error },
     #[error("{0}")]
     Db(#[from] DbError),
-    #[error("cannot listen on {addr}: {source}")]
-    Listen { addr: SocketAddr, source: io::Error },
+    #[error("cannot listen on {at}: {source}")]
+    Listen { at: String, source: io::Error },
 }
 
 /// A running service.
 pub struct Server {
-    addr: SocketAddr,
+    /// Only in development.
+    addr: Option<SocketAddr>,
     stop: watch::Sender<bool>,
     http: JoinHandle<()>,
     engine: JoinHandle<()>,
@@ -196,7 +201,6 @@ impl Server {
             link_limit: RateLimit::new(WRONG_LINKS_PER_MINUTE),
             refusal_limit: RefusalLimit::new(REFUSALS_RECORDED_PER_MINUTE),
             strangers_logged: LogLimit::new(LINES_FOR_STRANGERS),
-            trusted_proxies: config.trusted_proxies.clone(),
             requests: Semaphore::new(config.limits.requests),
             phones: Semaphore::new(config.limits.phones),
             pairings: Semaphore::new(config.limits.pairings),
@@ -207,22 +211,10 @@ impl Server {
         };
         let app = api::router(service, config.timing.request);
 
-        let listen_error = |source| StartError::Listen {
-            addr: config.listen,
-            source,
-        };
-        let listener = TcpListener::bind(config.listen)
-            .await
-            .map_err(listen_error)?;
-        let addr = listener.local_addr().map_err(listen_error)?;
-        info!(%addr, "listening");
-
-        let database = tokio::spawn(db.clone().until_stuck(config.timing.database.clone()));
         let (stop, stopped) = watch::channel(false);
-        let limits = config.limits.clone();
-        let proxies = config.trusted_proxies.clone();
         let stopped = wait_for_stop(stopped);
-        let http = tokio::spawn(http::serve(listener, app, limits, proxies, stopped));
+        let (addr, http) = listen(&config, app, stopped).await?;
+        let database = tokio::spawn(db.clone().until_stuck(config.timing.database.clone()));
         Ok(Self {
             addr,
             stop,
@@ -236,7 +228,8 @@ impl Server {
         })
     }
 
-    pub fn addr(&self) -> SocketAddr {
+    /// In development, where it listens for TCP.
+    pub fn addr(&self) -> Option<SocketAddr> {
         self.addr
     }
 
@@ -285,6 +278,31 @@ impl Server {
     }
 }
 
+/// Answers requests from the front, or in development from this machine.
+async fn listen(
+    config: &Config,
+    app: Router,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> Result<(Option<SocketAddr>, JoinHandle<()>), StartError> {
+    let limits = config.limits.clone();
+    let failed = |at: &dyn Display| {
+        let at = at.to_string();
+        move |source| StartError::Listen { at, source }
+    };
+    if let Some(addr) = config.listen {
+        let listener = TcpListener::bind(addr).await.map_err(failed(&addr))?;
+        let addr = listener.local_addr().map_err(failed(&addr))?;
+        info!(%addr, "listening");
+        warn!("there is no encryption and no front with TCP, so this is only for development");
+        let http = tokio::spawn(http::serve(listener, app, limits, stop));
+        return Ok((Some(addr), http));
+    }
+    let path = config.web_socket.display();
+    let socket = Socket::open(&config.web_socket, config.web_users).map_err(failed(&path))?;
+    info!(%path, "listening");
+    Ok((None, tokio::spawn(http::serve(socket, app, limits, stop))))
+}
+
 async fn wait_for_stop(mut stopped: watch::Receiver<bool>) {
     // An error means the sender is gone, which is also a reason to stop.
     let _ = stopped.wait_for(|stop| *stop).await;
@@ -318,7 +336,7 @@ mod tests {
                 dir: dir.join("voicemail"),
                 ..VoicemailRules::default()
             },
-            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+            web_socket: dir.join("web.sock"),
             ..Config::default()
         }
     }
@@ -471,7 +489,8 @@ mod tests {
         assert!(quiet.is_err(), "{quiet:?}");
         assert_eq!(server.side_parts.len(), 2);
         assert!(server.side_parts.iter().all(JoinHandle::is_finished));
-        tokio::net::TcpStream::connect(server.addr()).await.unwrap();
+        let socket = dir.path().join("web.sock");
+        tokio::net::UnixStream::connect(socket).await.unwrap();
         timeout(Duration::from_secs(20), server.shutdown())
             .await
             .unwrap();

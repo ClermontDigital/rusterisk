@@ -36,6 +36,7 @@ RUN for crate in crates/* server; do mkdir "$crate/src" && touch "$crate/src/lib
  && cargo build --release --locked --package rusterisk-server
 
 COPY crates/link/src ./crates/link/src
+COPY crates/preface/src ./crates/preface/src
 COPY crates/types/src ./crates/types/src
 COPY server/build.rs ./server/
 COPY server/migrations ./server/migrations

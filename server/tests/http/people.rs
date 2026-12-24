@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sqlx::{ConnectOptions, SqliteConnection, sqlite::SqliteConnectOptions};
 use totp_rs::{Builder, Secret, Totp};
 
-use crate::support::{Response, TestServer, exchange};
+use crate::support::{HERE, Response, TestServer, exchange};
 
 pub const SITE: &str = "https://pbx.example";
 pub const PASSWORD: &str = "correct horse battery";
@@ -25,6 +25,8 @@ pub async fn site() -> TestServer {
 #[derive(Clone, Default)]
 pub struct Browser {
     pub cookies: BTreeMap<String, String>,
+    /// On this machine, if nothing else is said.
+    pub address: Option<String>,
 }
 
 impl Browser {
@@ -59,12 +61,13 @@ impl Browser {
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
         let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: anything\r\nConnection: close\r\n{headers}\
+            "{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n{headers}\
              Cookie: {}\r\nContent-Length: {}\r\n\r\n{body}",
             cookies.join("; "),
             body.len()
         );
-        let response = exchange(test.addr(), request.as_bytes()).await;
+        let client = self.address.as_deref().unwrap_or(HERE);
+        let response = exchange(test.connect_for(client).await, request.as_bytes()).await;
         self.keep_cookies(&response);
         response
     }

@@ -46,8 +46,9 @@ async fn the_server_is_light_and_starts_quickly() {
     for _ in 0..3 {
         let start = Instant::now();
         let program = Program::start(dir.path(), &[]).await;
-        let question = b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
-        assert_eq!(exchange(program.addr, question).await.status, 200);
+        let question = b"GET /healthz HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+        let answer = exchange(program.connect().await, question).await;
+        assert_eq!(answer.status, 200);
         starts.push(start.elapsed());
     }
     let asked = engine.asked().len();
