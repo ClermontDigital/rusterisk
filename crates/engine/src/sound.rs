@@ -13,11 +13,11 @@ use calls::Input;
 use mio::{Events, Interest, Poll, Token, Waker, net::UdpSocket};
 use sound::{Out, Sound};
 use tracing::{error, warn};
-use types::{Now, SoundOrder, limits::SOUND_PACKET_BYTES};
+use types::{Now, SoundEvent, SoundOrder, limits::SOUND_PACKET_BYTES};
 
 use crate::{
     complaints::Complaints,
-    queue::{Receiver, Sender},
+    queue::{Full, Message, Receiver, Sender},
     settings::{StartError, open_port},
     world::Clock,
 };
@@ -191,13 +191,16 @@ impl<B: Bridge> SoundThread<B> {
             }
         }
         for event in out.events.drain(..) {
-            if self.to_exchange.send(Input::Sound(event)).is_err()
-                && let Some(unsaid) = troubles.queue.add(self.clock.now().since_start)
-            {
-                error!(
-                    unsaid,
-                    "an event for the exchange did not fit into the queue and is lost"
-                );
+            let Err(Full(event)) = self.to_exchange.send(Input::Sound(event)) else {
+                continue;
+            };
+            if let Some(unsaid) = troubles.queue.add(self.clock.now().since_start) {
+                error!(unsaid, "the queue to the exchange has no room for an event");
+            }
+            // The exchange then ends the leg, here as well. For this there is always room.
+            if let Some(leg) = event.leg().filter(|_| !event.is_ending()) {
+                let failed = Input::Sound(SoundEvent::Failed { leg });
+                let _ = self.to_exchange.send(failed);
             }
         }
     }
@@ -212,12 +215,12 @@ struct Troubles {
 
 #[cfg(test)]
 mod tests {
-    use types::{Lane, SoundEvent};
+    use types::Lane;
 
     use super::*;
     use crate::{
-        queue::queue,
-        test_support::{Diary, HERE, free_ports, hear, leg, phone},
+        queue::{Crowd, queue},
+        test_support::{Diary, HERE, LANES, free_ports, hear, leg, phone},
     };
 
     #[derive(Debug, PartialEq, Eq)]
@@ -296,8 +299,9 @@ mod tests {
     fn bench(ports: u16, most: usize) -> Bench {
         let (open, ports) = free_ports(ports);
         let waker = open.waker();
-        let (order, orders) = queue(move || waker.wake().unwrap());
-        let (to_exchange, events) = queue(|| {});
+        let crowd = Crowd::default();
+        let (order, orders) = queue(&crowd, move || waker.wake().unwrap());
+        let (to_exchange, events) = queue(&crowd, || {});
         let told = Diary::default();
         let thread = SoundThread {
             bridge: StandIn {
@@ -366,6 +370,25 @@ mod tests {
         assert!(place(Told::Due) <= soon);
         // The poll names a port only once, and still nothing was forgotten.
         assert_eq!(told.len(), 101 + 2);
+    }
+
+    #[test]
+    fn what_does_not_fit_ends_its_leg() {
+        for lane in LANES {
+            let bench = bench(2, 1);
+            let ready = |n| SoundEvent::Ready { leg: leg(lane, n) };
+            let failed = |n| SoundEvent::Failed { leg: leg(lane, n) };
+            let to_exchange = &bench.thread.to_exchange;
+            while to_exchange.send(Input::Sound(ready(0))).is_ok() {}
+            let mut out = Out {
+                events: vec![ready(5), failed(6)],
+                ..Out::default()
+            };
+            bench.thread.pass_on(&mut out, &mut Troubles::default());
+            let events = std::iter::from_fn(|| bench.events.next());
+            let events: Vec<_> = events.filter(|e| *e != Input::Sound(ready(0))).collect();
+            assert_eq!(events, [failed(5), failed(6)].map(Input::Sound));
+        }
     }
 
     #[test]

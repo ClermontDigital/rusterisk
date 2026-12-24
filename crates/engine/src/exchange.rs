@@ -7,11 +7,13 @@ use std::{
 
 use calls::{Exchange, Input, Output};
 use tracing::{error, info};
-use types::{Lane, Now, SignalOrder, SoundOrder};
+use types::{
+    Cause, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
+};
 
 use crate::{
     complaints::Complaints,
-    queue::{Receiver, Sender},
+    queue::{Full, Message, Receiver, Sender},
     world::Clock,
 };
 
@@ -116,40 +118,62 @@ impl<R: Rules> ExchangeThread<R> {
         lanes.find_map(|lane| first.take(lane).or_else(|| second.take(lane)))
     }
 
-    fn carry_out(&self, out: &mut Vec<Output>, lost: &mut Complaints) {
-        for output in out.drain(..) {
-            let sent = match output {
-                Output::Signal(order) => self.to_network.send(order),
-                Output::Sound(order) => self.to_sound.send(order),
-                Output::Journal(store, entry) => {
-                    info!(?store, ?entry, "for the journal");
-                    Ok(())
+    fn carry_out(&mut self, out: &mut Vec<Output>, lost: &mut Complaints) {
+        while !out.is_empty() {
+            let orders = out.drain(..);
+            let losses: Vec<_> = orders.filter_map(|order| self.pass_on(order)).collect();
+            for loss in losses {
+                if let Some(unsaid) = lost.add(self.clock.now().since_start) {
+                    error!(unsaid, ?loss, "a queue had no room for an order of the exchange");
                 }
-                Output::Tell(event) => {
-                    info!(?event, "for the server");
-                    Ok(())
+                self.rules.handle(self.clock.now(), loss, out);
+            }
+        }
+    }
+
+    /// If something about a leg gets lost, the others would not agree about it any more, so it
+    /// ends. Gives what the rules have to hear then. For an end there is always room.
+    fn pass_on(&self, output: Output) -> Option<Input> {
+        match output {
+            Output::Signal(order) => {
+                let Full(order) = self.to_network.send(order).err()?;
+                let leg = leg_to_end(&order)?;
+                // Of a leg that does not exist yet, there is nothing to end.
+                if !matches!(order, SignalOrder::Call { .. }) {
+                    let why = Cause::Broken;
+                    let _ = self.to_network.send(SignalOrder::End { leg, why });
                 }
-            };
-            if sent.is_err()
-                && let Some(unsaid) = lost.add(self.clock.now().since_start)
-            {
-                error!(
-                    unsaid,
-                    "an order of the exchange did not fit into a queue and is lost"
-                );
+                let why = Gone::Broken;
+                Some(Input::Signal(SignalEvent::Gone { leg, why }))
+            }
+            Output::Sound(order) => {
+                let Full(order) = self.to_sound.send(order).err()?;
+                let leg = leg_to_end(&order)?;
+                // To this, the rules answer with the end for both others.
+                Some(Input::Sound(SoundEvent::Failed { leg }))
+            }
+            Output::Journal(store, entry) => {
+                info!(?store, ?entry, "for the journal");
+                None
+            }
+            Output::Tell(event) => {
+                info!(?event, "for the server");
+                None
             }
         }
     }
 }
 
+fn leg_to_end(lost: &impl Message) -> Option<LegId> {
+    lost.leg().filter(|_| !lost.is_ending())
+}
+
 #[cfg(test)]
 mod tests {
-    use types::{Gone, Lane, SignalEvent, SoundEvent, limits::QUEUE_MESSAGES};
-
     use super::*;
     use crate::{
-        queue::queue,
-        test_support::{Diary, leg},
+        queue::{Crowd, queue},
+        test_support::{Diary, LANES, leg},
     };
 
     /// Keeps what it is told, and lets the thread end after `most` of it.
@@ -186,10 +210,11 @@ mod tests {
         fn new(most: usize, due: Option<Duration>) -> Self {
             let (bell, rung) = bell();
             let other_bell = bell.clone();
-            let (network_out, from_network) = queue(move || bell.ring());
-            let (sound_out, from_sound) = queue(move || other_bell.ring());
-            let (to_network, network) = queue(|| {});
-            let (to_sound, sound) = queue(|| {});
+            let crowd = Crowd::default();
+            let (network_out, from_network) = queue(&crowd, move || bell.ring());
+            let (sound_out, from_sound) = queue(&crowd, move || other_bell.ring());
+            let (to_network, network) = queue(&crowd, || {});
+            let (to_sound, sound) = queue(&crowd, || {});
             let rules = StandIn {
                 told: Diary::default(),
                 most,
@@ -294,7 +319,7 @@ mod tests {
     fn it_ends_all_calls_when_either_of_the_others_has_ended() {
         for network_ends in [true, false] {
             let mut bench = Bench::new(usize::MAX, None);
-            let (leg, why) = (leg(Lane::Ordinary, 1), types::Cause::Broken);
+            let (leg, why) = (leg(Lane::Ordinary, 1), Cause::Broken);
             let end = SignalOrder::End { leg, why };
             bench.thread.rules.answers = vec![Output::Signal(end.clone())];
             let network_orders = bench.network;
@@ -327,7 +352,7 @@ mod tests {
         // The queues are not over yet, so only the thread itself can end this.
         assert_eq!(stop(Vec::new()).run(), []);
 
-        let (leg, why) = (leg(Lane::Ordinary, 1), types::Cause::HungUp);
+        let (leg, why) = (leg(Lane::Ordinary, 1), Cause::HungUp);
         let bench = stop(vec![Output::Signal(SignalOrder::End { leg, why })]);
         // What the phone says to that still has to be heard.
         bench.sound(Lane::Ordinary, 1);
@@ -335,29 +360,85 @@ mod tests {
     }
 
     #[test]
-    fn orders_reach_the_right_thread_and_what_does_not_fit_stops_nothing() {
-        let mut bench = Bench::new(2, None);
-        let close = SoundOrder::Close {
-            leg: leg(Lane::Ordinary, 1),
-        };
-        let end = SignalOrder::End {
-            leg: leg(Lane::Ordinary, 1),
-            why: types::Cause::HungUp,
-        };
-        let too_many = vec![Output::Sound(close.clone()); QUEUE_MESSAGES + 1];
-        bench.thread.rules.answers = too_many;
-        bench.thread.rules.answers.push(Output::Signal(end.clone()));
+    fn orders_reach_the_right_thread() {
+        let mut bench = Bench::new(1, None);
+        let leg = leg(Lane::Ordinary, 1);
+        let close = SoundOrder::Close { leg };
+        let why = Cause::HungUp;
+        let end = SignalOrder::End { leg, why };
+        bench.thread.rules.answers =
+            vec![Output::Sound(close.clone()), Output::Signal(end.clone())];
         bench.signal(Lane::Ordinary, 1);
-        bench.signal(Lane::Ordinary, 2);
         let (network, sound) = (bench.network, bench.sound);
         bench.thread.run();
-        assert_eq!(network.next(), Some(end));
-        assert_eq!(network.next(), None);
-        let closed = std::iter::from_fn(|| sound.next());
-        assert_eq!(
-            closed.filter(|order| *order == close).count(),
-            QUEUE_MESSAGES
-        );
+        assert_eq!((network.next(), network.next()), (Some(end), None));
+        assert_eq!((sound.next(), sound.next()), (Some(close), None));
         assert!(network.is_over() && sound.is_over());
+    }
+
+    #[test]
+    fn what_does_not_fit_ends_its_leg_everywhere() {
+        for lane in LANES {
+            let mut bench = Bench::new(usize::MAX, None);
+            let sdp = types::Sdp::new("").unwrap();
+            let quiet = SoundOrder::Silence { leg: leg(lane, 0) };
+            let rings = SignalOrder::Progress {
+                leg: leg(lane, 0),
+                early: None,
+            };
+            while bench.thread.to_network.send(rings.clone()).is_ok() {}
+            while bench.thread.to_sound.send(quiet.clone()).is_ok() {}
+
+            let [answered, called, silenced, ended] = [5, 6, 7, 8].map(|n| leg(lane, n));
+            let why = Cause::HungUp;
+            let end = SignalOrder::End { leg: ended, why };
+            let close = SoundOrder::Close { leg: ended };
+            let mut out = vec![
+                Output::Signal(SignalOrder::Answer {
+                    leg: answered,
+                    sdp: sdp.clone(),
+                }),
+                Output::Signal(SignalOrder::Call {
+                    leg: called,
+                    to: types::Destination::Trunk {
+                        trunk: types::TrunkId(1),
+                        number: "1".into(),
+                    },
+                    shown: types::Shown {
+                        number: None,
+                        name: None,
+                    },
+                    call: None,
+                    sdp,
+                }),
+                Output::Sound(SoundOrder::Silence { leg: silenced }),
+                Output::Signal(end.clone()),
+                Output::Sound(close.clone()),
+            ];
+            // What the rules want then is carried out as well.
+            let more = SoundOrder::Close { leg: answered };
+            bench.thread.rules.answers = vec![Output::Sound(more.clone())];
+            bench.thread.carry_out(&mut out, &mut Complaints::default());
+
+            let why = Gone::Broken;
+            let told = bench.thread.rules.told.take();
+            let told: Vec<_> = told.into_iter().map(|(input, _)| input).collect();
+            assert_eq!(
+                told,
+                [
+                    Input::Signal(SignalEvent::Gone { leg: answered, why }),
+                    Input::Signal(SignalEvent::Gone { leg: called, why }),
+                    Input::Sound(SoundEvent::Failed { leg: silenced }),
+                ]
+            );
+            let why = Cause::Broken;
+            let broken = SignalOrder::End { leg: answered, why };
+            let orders = std::iter::from_fn(|| bench.network.next());
+            let orders: Vec<_> = orders.filter(|order| *order != rings).collect();
+            assert_eq!(orders, [broken, end]);
+            let orders = std::iter::from_fn(|| bench.sound.next());
+            let orders: Vec<_> = orders.filter(|order| *order != quiet).collect();
+            assert_eq!(orders, [close, more]);
+        }
     }
 }

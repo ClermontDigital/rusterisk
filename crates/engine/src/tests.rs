@@ -63,6 +63,8 @@ impl Signalling for StandIn {
         None
     }
 
+    fn busy(&mut self, _: bool) {}
+
     fn recover(&mut self, _: &mut sip::Out) {
         panic!("again");
     }
