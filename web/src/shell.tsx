@@ -48,10 +48,12 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
     event.preventDefault();
     main.current?.focus();
   };
+  // The last good news is worth nothing once the server has stopped answering.
+  const current = answers ? status : null;
   const site: Site = useMemo(
     () => ({
       account,
-      status,
+      status: current,
       refreshStatus: refresh,
       say,
       watchRemoval: (what) => {
@@ -61,7 +63,7 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
       },
       leave: onLeave,
     }),
-    [account, status, refresh, say, watchRemoval, onLeave],
+    [account, current, refresh, say, watchRemoval, onLeave],
   );
   const signOut = useAction(async () => {
     await api.signOut();
@@ -76,8 +78,7 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
       </a>
       {/* It can come while the page is open, and a screen reader has to say it then. */}
       <div role="alert">
-        {/* The last good news is worth nothing once the server has stopped answering. */}
-        <EmergencyWarning status={answers ? status : null} />
+        <EmergencyWarning status={current} />
       </div>
       <header className="masthead">
         <div className="inside">
