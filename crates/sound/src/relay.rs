@@ -15,7 +15,7 @@ use types::{
 
 use crate::{
     clip::{self, Playing},
-    leg::{Leg, Packet, Problem},
+    leg::{Leg, Packet, Problem, Task},
     rtcp,
     sdp::Direction,
 };
@@ -100,10 +100,14 @@ impl Sound {
         }
         let other = self.legs.get(&leg).and_then(|leg| leg.joined);
         self.step(leg, other, out, |leg, other, out| {
+            let was_quiet = leg.is_quiet;
             if let Some(frame) = leg.take(now, from, packet)
                 && let Some(other) = other
             {
                 out.packets.extend(other.send(now, &frame, packet));
+            }
+            if was_quiet && !leg.is_quiet {
+                out.events.push(SoundEvent::FirstSound { leg: leg.id });
             }
         });
     }
@@ -112,9 +116,10 @@ impl Sound {
     pub fn order(&mut self, now: Now, order: SoundOrder, out: &mut Out) {
         let about = order.leg();
         self.carry_out(now, order, out);
-        // It can be what a clip has waited for.
+        // Both may have agreed with it.
         if let Some(leg) = about {
             self.step(leg, None, out, |leg, _, out| {
+                leg.begins_to_listen(now.since_start);
                 if leg.begins_to_play(now.since_start) {
                     out.events.push(SoundEvent::Ready { leg: leg.id });
                 }
@@ -181,9 +186,10 @@ impl Sound {
             && at <= now.since_start
         {
             // Each of them says first when it is due again, or a panic would come again at once.
-            match self.legs.get(&id) {
-                Some(leg) if leg.report_at == at => self.report(now, id, out),
-                Some(_) => self.play_on(now, id, out),
+            match self.legs.get(&id).map(|leg| leg.next_task().1) {
+                Some(Task::Report) => self.report(now, id, out),
+                Some(Task::Play) => self.play_on(now, id, out),
+                Some(Task::Listen) => self.listen(now, id, out),
                 None => {
                     self.timers.pop_first();
                 }
@@ -211,6 +217,14 @@ impl Sound {
         });
     }
 
+    fn listen(&mut self, now: Now, leg: LegId, out: &mut Out) {
+        self.step(leg, None, out, |leg, _, out| {
+            if let Some(since) = leg.listen(now.since_start) {
+                out.events.push(SoundEvent::Quiet { leg: leg.id, since });
+            }
+        });
+    }
+
     /// When to call `due`, counted from the start.
     pub fn next_due(&self) -> Option<Duration> {
         self.timers.first().map(|(at, _)| *at)
@@ -233,7 +247,7 @@ impl Sound {
         let ours = (self.settings.office, port);
         let theirs = (signed_in_from, Arc::clone(&self.local));
         let leg = Leg::new(now.since_start, id, ours, theirs, &mut *self.random);
-        self.timers.insert((leg.due_at(), id));
+        self.timers.insert((leg.next_task().0, id));
         self.legs.insert(id, Box::new(leg));
     }
 
@@ -389,7 +403,7 @@ impl Sound {
     ) -> Option<T> {
         let mut leg = self.legs.remove(&id)?;
         let mut other = other.and_then(|other| self.legs.remove(&other));
-        let timer = |leg: &Leg| (leg.due_at(), leg.id);
+        let timer = |leg: &Leg| (leg.next_task().0, leg.id);
         let timers = [Some(timer(&leg)), other.as_deref().map(timer)];
         let mut legs = timers.iter().flatten().map(|(_, leg)| *leg);
         let is_emergency = legs.any(|leg| leg.lane == Lane::Emergency);

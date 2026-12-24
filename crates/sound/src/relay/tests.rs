@@ -8,6 +8,7 @@ use super::*;
 mod clips;
 mod emergency;
 mod faults;
+mod quiet;
 mod rounds;
 mod ways;
 
@@ -159,7 +160,10 @@ impl Bench {
         let mut packet = packet.to_vec();
         self.sound
             .received(now, port, from, &mut packet, &mut self.out);
-        assert_eq!(self.out.events, []);
+        // Tests about the first one look at that themselves.
+        let events = &mut self.out.events;
+        events.retain(|event| !matches!(event, SoundEvent::FirstSound { .. }));
+        assert_eq!(*events, []);
         std::mem::take(&mut self.out.packets)
     }
 
@@ -1119,7 +1123,7 @@ proptest! {
             for (id, leg) in &sound.legs {
                 prop_assert_eq!(*id, leg.id);
                 prop_assert!(sound.ports.legs().any(|used| used == *id));
-                prop_assert!(sound.timers.contains(&(leg.due_at(), *id)));
+                prop_assert!(sound.timers.contains(&(leg.next_task().0, *id)));
                 // Both know of each other.
                 if let Some(other) = leg.joined {
                     prop_assert_eq!(sound.legs[&other].joined, Some(*id));

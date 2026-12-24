@@ -20,7 +20,10 @@ use sound::{Out, Settings, Sound};
 use types::{
     Clip, Lane, LegId, Maker, Net, Now, OfferId, Repeatable, Sdp, Side, SoundEvent, SoundKind,
     SoundOrder, Timestamp, Unusable,
-    limits::{EMERGENCY_LEGS, LEGS, SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND, SOUND_PORTS},
+    limits::{
+        EMERGENCY_LEGS, EMERGENCY_QUIET_BEFORE_ASKING, LEGS, QUIET_BEFORE_ASKING,
+        SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND, SOUND_PORTS,
+    },
 };
 
 use crate::common::{Speaker, Stream};
@@ -154,6 +157,11 @@ struct Leg {
     sends: bool,
     hears: bool,
     playing: Option<Playing>,
+    /// As the exchange knows it.
+    is_quiet: bool,
+    /// When it was told that, and when a packet of this phone was heard, each time the last one.
+    asked: Duration,
+    sound: Duration,
 
     /// The newest round comes last. The one before it counts until the newest one is agreed, and
     /// again if that one fails. The third one only counts if one of those is taken back.
@@ -394,14 +402,30 @@ impl World {
         let out = self.act(|sound, now, out| sound.due(now, out));
         self.check_our_own(&out);
         for event in &out.events {
-            let SoundEvent::Played { leg } = event else {
-                panic!("nobody has asked for {event:?}");
-            };
-            let played = self.living(*leg).playing.take();
-            assert!(played.is_some_and(|it| it.is_ready && !it.repeat));
+            match event {
+                SoundEvent::Played { leg } => {
+                    let played = self.living(*leg).playing.take();
+                    assert!(played.is_some_and(|it| it.is_ready && !it.repeat));
+                }
+                SoundEvent::Quiet { leg, since } => self.hears_nothing(*leg, *since),
+                other => panic!("nobody has asked for {other:?}"),
+            }
         }
         let next = self.sound.next_due();
         assert!(next.is_none_or(|next| next > self.now), "it would spin");
+    }
+
+    /// Each time it is as long as this kind of call can wait.
+    fn hears_nothing(&mut self, leg: LegId, since: Duration) {
+        let long = match leg.lane {
+            Lane::Emergency => EMERGENCY_QUIET_BEFORE_ASKING,
+            Lane::Ordinary => QUIET_BEFORE_ASKING,
+        };
+        let now = self.now;
+        let leg = self.living(leg);
+        assert!(since >= leg.sound, "it has sent something");
+        assert!(now - since.max(leg.asked) >= long, "this is too soon");
+        (leg.is_quiet, leg.asked) = (true, now);
     }
 
     // Orders.
@@ -479,6 +503,9 @@ impl World {
             sends: true,
             hears: true,
             playing: None,
+            is_quiet: true,
+            asked: self.now,
+            sound: self.now,
             rounds: Vec::new(),
             open: None,
             next: [0, 0],
@@ -855,7 +882,15 @@ impl World {
         let out = self.act(|sound, now, out| sound.received(now, port, from, &mut packet, out));
         let address = from.ip().to_canonical();
         self.came.insert((port & !1, address));
-        assert_eq!(out.events, []);
+        for event in &out.events {
+            let SoundEvent::FirstSound { leg } = event else {
+                panic!("nobody has asked for {event:?}");
+            };
+            let leg = self.living(*leg);
+            assert!(leg.port == port && leg.is_at(address), "it was another");
+            assert!(leg.is_quiet, "it was told already");
+            leg.is_quiet = false;
+        }
         let Some((our_port, to, heard)) = out.packets.first() else {
             return;
         };
@@ -868,6 +903,8 @@ impl World {
         assert!(speaker.is_at(address), "a stranger talks: {from}");
         let may_talk = speaker.sends || !speaker.has_agreed();
         assert!(may_talk, "it says that it does not talk");
+        assert!(!speaker.is_quiet, "nobody was told that it talks");
+        speaker.sound = self.now;
         let second = self.now.as_secs();
         let before = if speaker.heard.0 == second {
             speaker.heard.1
