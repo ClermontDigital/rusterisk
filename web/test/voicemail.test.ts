@@ -174,12 +174,14 @@ test("voicemail is switched off only after a question, and on again at once", as
   assert.deepEqual(box.sent, [{ on: false }, { on: true }]);
 });
 
-test("a change that the call engine does not use yet is not called done", async () => {
+test("a change that the call engine may not use yet is neither done nor lost", async () => {
   const { box, answers } = mailbox({});
   box.applied = false;
   const page = openPage(answers);
   await page.click("Switch off listening on desk phones");
-  await page.sees("This is saved, but the call engine does not use it yet.");
+  await page.sees(
+    "This is saved. If the call engine does not use this, the notices at the top of the page say why.",
+  );
   assert.ok(!page.says("Desk phones cannot play messages any more."));
 });
 
@@ -370,4 +372,29 @@ test("whoever only renames an extension is told what that leaves behind", async 
   const page = openPage(server());
   await page.click("Rename");
   await page.sees("they can hear the messages that were left for Reception");
+});
+
+test("a new name that the call engine may not use yet is not called done", async () => {
+  const HOW = "If the call engine does not use this, the notices at the top of the page say why.";
+  for (const applied of [true, false]) {
+    const page = openPage(
+      server({
+        "PATCH extensions/101": () => ({ applied }),
+        "POST extensions/101/new-person": () => ({ applied }),
+      }),
+    );
+    await page.click("Rename");
+    page.type("Name", "Front desk");
+    await page.click("Rename");
+    await page.sees("Extension 101 is now called Front desk.");
+    assert.equal(page.says(HOW), !applied);
+    // Without a mobile phone, nothing of the person before is left that could still ring.
+    await page.click("New person");
+    await until("the question", () => page.dialog());
+    page.type("Name of the new person", "Ben");
+    page.type("Type 101 to show that you mean it", "101");
+    await page.click("Delete all this and change the name");
+    await page.sees("101 is now for Ben, with an empty mailbox.");
+    assert.equal(page.says(HOW), !applied);
+  }
 });

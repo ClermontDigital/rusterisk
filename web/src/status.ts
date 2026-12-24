@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { api, type Platform, type Status } from "./api.ts";
+import { ApiError, api, type Platform, type Status } from "./api.ts";
 import { goneForAMoment, usesAllChanges } from "./engine.ts";
 import { mobilePlatforms } from "./notices.ts";
 import { type Removal, stillWaiting } from "./removals.ts";
@@ -88,4 +88,39 @@ export function useStatus(): Watch {
     setRemovals((removals) => [...removals, { what, at }]);
   }, []);
   return { status, answers: failures < NO_ANSWER, removals, paired, refresh, watchRemoval };
+}
+
+/** Someone is holding a phone, and waits for what this page says about it. */
+export const LOOK_AGAIN = 2_500;
+
+/**
+ * How the phone system is, for as long as someone waits for that. Null while nobody knows, also
+ * when it was known before.
+ */
+export function useStatusNow(): Status | null {
+  const [status, setStatus] = useState<Status | null>(null);
+  useEffect(() => {
+    const abort = new AbortController();
+    const isMoment = goneForAMoment();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = async () => {
+      let isSignedOut = false;
+      try {
+        const now = await api.status(true, abort.signal);
+        if (abort.signal.aborted) return;
+        if (!isMoment(now)) setStatus(now);
+      } catch (error) {
+        if (abort.signal.aborted) return;
+        setStatus(null);
+        isSignedOut = error instanceof ApiError && error.status === 401;
+      }
+      if (!isSignedOut) timer = setTimeout(look, LOOK_AGAIN);
+    };
+    void look();
+    return () => {
+      clearTimeout(timer);
+      abort.abort();
+    };
+  }, []);
+  return status;
 }

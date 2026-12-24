@@ -4,7 +4,7 @@ import { useState } from "react";
 
 import { ApiError, api, type Extension, type Voicemail } from "../api.ts";
 import { apart } from "../extensions.ts";
-import { useSite } from "../site.ts";
+import { useSite, WHILE_UNUSED } from "../site.ts";
 import { whatGoes, whatStays } from "../voicemail.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { CALLS_END } from "./extension-dialogs.tsx";
@@ -32,7 +32,8 @@ export function NewPerson({ extension, voicemail, onChanged, onClose }: Props) {
     if (typed.trim() !== number) throw new ApiError("not_the_number", "Not the number.");
     const { applied } = await api.newPerson(number, name.trim());
     if (applied || mobiles === 0) {
-      site.say(`${number} is now for ${apart(name.trim())}, with an empty mailbox.`);
+      const done = `${number} is now for ${apart(name.trim())}, with an empty mailbox.`;
+      site.say(applied ? done : `${done} ${WHILE_UNUSED}`);
     } else {
       site.watchRemoval(`the mobile ${mobiles === 1 ? "phone" : "phones"} of ${number}`);
     }

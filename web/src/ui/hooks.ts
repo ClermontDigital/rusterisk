@@ -25,9 +25,6 @@ export function useWhenVisible(act: () => unknown): void {
   }, [act]);
 }
 
-/** Someone is holding a phone, and waits for what this page says about it. */
-export const LOOK_AGAIN = 2_500;
-
 export interface Loaded<T> {
   data: T | null;
   error: unknown;

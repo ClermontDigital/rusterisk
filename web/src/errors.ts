@@ -92,8 +92,9 @@ const TEXTS: Record<string, string> = {
 
   // The rest is from these pages, for when what to do next depends on what was asked.
   not_taken:
-    "It was tried, but the call engine does not use the last change yet. The notices at the top " +
-    "of the page say why.",
+    "The call engine has not said yet that it uses the last change. That can take a moment. " +
+    "Close this and look at the top of the page. If the engine does not use it, a notice there " +
+    "says why.",
   sign_in_failed_recovery:
     "The name, the password or the recovery code is wrong. Check the recovery code, or use " +
     "another one. Each works once.",

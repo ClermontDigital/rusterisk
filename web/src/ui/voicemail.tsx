@@ -12,7 +12,7 @@ import {
 } from "../api.ts";
 import { serverNow } from "../clock.ts";
 import { ifRefused, ifUnanswered } from "../errors.ts";
-import { useSite } from "../site.ts";
+import { useSite, WHILE_UNUSED } from "../site.ts";
 import {
   caller,
   facts,
@@ -37,10 +37,6 @@ interface Said {
   text: string;
 }
 
-const NOT_YET =
-  "This is saved, but the call engine does not use it yet. The notices at the top of the page " +
-  "say why.";
-
 interface Props {
   extension: Extension;
   loaded: Loaded<Voicemail>;
@@ -62,7 +58,7 @@ export function VoicemailOf({ extension, loaded }: Props) {
   const change = async (at: Said["at"], change: Partial<VoicemailSettings>, done: string) => {
     setSaid(null);
     const { applied } = await api.changeVoicemail(number, change);
-    setSaid({ at, text: applied ? done : NOT_YET });
+    setSaid({ at, text: applied ? done : `This is saved. ${WHILE_UNUSED}` });
     site.refreshStatus();
     reload();
   };

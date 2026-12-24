@@ -193,7 +193,7 @@ test("someone can have the last change tried again, after hearing what it can do
   await page.sees("The server says database_error.");
   answer = { applied: false };
   await page.click("Try it now");
-  await page.sees("It was tried, but the call engine does not use the last change yet.");
+  await page.sees("The call engine has not said yet that it uses the last change.");
   assert.ok(!page.says("The call engine uses the last change now."));
 
   answer = { applied: true };

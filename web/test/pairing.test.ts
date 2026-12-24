@@ -76,7 +76,7 @@ test("a phone that the call engine does not use does not ring yet", async (t) =>
   await nextLook();
   const cases: Partial<Status>[] = [
     { pending_changes: true },
-    { engine: "unreachable" },
+    { engine_trouble: { kind: "other_database", reason: "No." } },
     { problems: [{ row: "device d-new", rule: "An app needs a connection key." }] },
     { problems: [{ row: "extension 101", rule: "This engine does not like it." }] },
   ];
@@ -88,6 +88,32 @@ test("a phone that the call engine does not use does not ring yet", async (t) =>
     await page.sees("it does not ring yet");
     assert.ok(!page.says("now rings"));
   }
+});
+
+test("a phone that the call engine takes a moment later is said to ring then", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  const change: Parameters<typeof site>[0] = { status: { pending_changes: true } };
+  const { answers, devices } = site(change);
+  const page = open("/extensions/101", answers);
+  await showCode(page);
+  devices.push(phone("d-new"));
+  await page.sees("it does not ring yet");
+  change.status = {};
+  await page.sees("Anna's iPhone now rings when someone calls 101");
+  // That was so, and nobody knows whether it still is.
+  answers["GET status"] = () => NO_ANSWER;
+  await page.sees("This page does not know yet whether it rings.");
+  assert.ok(!page.says("now rings"));
+  // It may only be gone for a moment, and when nobody knows that, nobody says it.
+  const status = { engine: "unreachable" } as const;
+  const gone = site({ status });
+  const other = open("/extensions/101", gone.answers);
+  await showCode(other);
+  gone.devices.push(phone("d-new"));
+  await other.sees("This page does not know yet whether it rings.");
+  await other.later();
+  await other.sees("it does not ring yet");
 });
 
 test("a phone rings when only the disk of the engine does not have it", async (t) => {
