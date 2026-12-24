@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 
 /** Bytes, a little above what it is today. Whoever plays one message waits for all of it. */
-const MOST: Record<string, number> = { js: 400_000, css: 40_000, woff2: 90_000 };
+const MOST: Record<string, number> = { js: 380_000, css: 15_000, woff2: 90_000 };
 
 const dist = new URL("../dist/", import.meta.url);
 const problems: string[] = [];
