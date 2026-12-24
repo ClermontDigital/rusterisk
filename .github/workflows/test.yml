@@ -135,16 +135,37 @@ jobs:
     name: Image of the server
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: "1.91"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: docker build --file server/Dockerfile --tag rusterisk-server .
+      # Docker Hub sometimes refuses one of GitHub's machines for a moment.
+      - run: |
+          docker build --file server/Dockerfile --tag rusterisk-server . || {
+            sleep 60
+            docker build --file server/Dockerfile --tag rusterisk-server .
+          }
       - name: The server starts
         run: |
           docker run --detach --name server rusterisk-server
           timeout 60 sh -c 'until docker exec server rusterisk-server healthcheck; do sleep 1; done' ||
             { docker logs server; exit 1; }
+      # The limits are a few times what it is now, here and in the test: 15 MB, 24 MB, 1 MB of
+      # memory at rest, and 50 ms for a start.
+      - name: The size of the program and of the image
+        run: |
+          docker cp server:/usr/local/bin/rusterisk-server "$RUNNER_TEMP/"
+          program=$(stat --format %s "$RUNNER_TEMP/rusterisk-server")
+          image=$(docker image inspect --format '{{.Size}}' rusterisk-server)
+          echo "The program has $program bytes, and the image $image."
+          [ "$program" -lt 40000000 ] && [ "$image" -lt 60000000 ]
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Memory, and the time that a start takes
+        env:
+          RUSTERISK_SHIPPED: ${{ runner.temp }}/rusterisk-server
+        run: cargo test --locked --package rusterisk-server --test http weight -- --ignored --nocapture
 
   dependencies:
     name: Licences and advisories

@@ -21,3 +21,5 @@ mod signing_in;
 mod voicemail;
 mod wake;
 mod web;
+#[cfg(target_os = "linux")]
+mod weight;
