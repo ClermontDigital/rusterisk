@@ -185,7 +185,10 @@ fn the_first_order_of_a_round_decides_who_offers() {
             ),
         ] {
             // In the middle of the round, and when it is over.
-            for (done, wrong) in [1, 2].iter().flat_map(|done| wrong.map(|wrong| (*done, wrong))) {
+            for (done, wrong) in [1, 2]
+                .iter()
+                .flat_map(|done| wrong.map(|wrong| (*done, wrong)))
+            {
                 let mut bench = Bench::new([10000]);
                 bench.open(A, A_IP);
                 if id.n == 1 {
