@@ -685,7 +685,11 @@ fn a_new_connection_always_gets_a_place() {
     let fewer = 40;
     let crowd: Vec<TcpStream> = (0..UNFINISHED)
         .map(|number| {
-            let from = if number < fewer { address(1) } else { address(2) };
+            let from = if number < fewer {
+                address(1)
+            } else {
+                address(2)
+            };
             tcp(from, front.at, None)
         })
         .collect();
