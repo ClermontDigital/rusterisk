@@ -88,7 +88,10 @@ test("too many tries say how long to wait", () => {
 
 test("a held database stops nobody from trying again at once", () => {
   assert.equal(waitAfter(new ApiError("database_held", "", 503, 60)), 0);
-  assert.match(explained("database_held", 60), /Nothing was changed, .* Try again in a minute\./);
+  assert.match(
+    explained("database_held", 60),
+    /Nothing was changed, and this does not affect calls\. Try again in a minute\./,
+  );
 });
 
 test("a wrong clock is mentioned only when it is wrong enough to matter", () => {

@@ -59,13 +59,13 @@ const TEXTS: Record<string, string> = {
   invalid_password: "The password needs 12 to 128 characters. A few words in a row work well.",
   common_password: "This password is one of the first that someone would guess. Choose another.",
   not_found: "This is no longer there. Someone else may have removed it. Load the page again.",
-  no_mail_address: "There is no mail address yet. Enter one first, then send a test mail.",
+  no_mail_address: "There is no email address yet. Enter one first, then send a test email.",
   mail_not_configured:
-    "This server cannot send mail yet. Ask whoever runs the server to set up the settings that " +
+    "This server cannot send email yet. Ask whoever runs the server to set up the settings that " +
     "begin with RUSTERISK_SMTP_ and RUSTERISK_MAIL_FROM.",
   mail_failed:
-    "The mail was NOT sent, because the mail server refused it or did not answer. Try again in a " +
-    "few minutes. If that does not help, ask whoever runs the server to look at its log.",
+    "The email was NOT sent, because the email server refused it or did not answer. Try again in " +
+    "a few minutes. If that does not help, ask whoever runs the server to look at its log.",
   not_allowed:
     "This site does not let people who sign in here play messages. They can be heard in the app, " +
     "on the mobile phones of the extension.",
@@ -85,8 +85,8 @@ const TEXTS: Record<string, string> = {
     "server to look at its log.",
   database_held:
     "The server could not do this, because another program holds its database, for example to " +
-    "copy it. Nothing was changed, and phones and calls carry on. Try again in a minute. If that " +
-    "does not help, ask whoever runs the server to look at its log.",
+    "copy it. Nothing was changed, and this does not affect calls. Try again in a minute. If " +
+    "that does not help, ask whoever runs the server to look at its log.",
   sign_in_off:
     "Nothing was changed. The server has a problem with a setting or a file that it needs to " +
     "check who you are. Ask whoever runs the server to look at its log and put that right.",
@@ -128,11 +128,11 @@ const TEXTS: Record<string, string> = {
     "The server did not answer, so this page cannot tell whether your password was changed. When " +
     "you sign in the next time, try the new one first, then the old one.",
   test_mail_unanswered:
-    "The server did not answer, so this page cannot tell whether a test mail was sent. Look in " +
-    "the mail account before you send another.",
+    "The server did not answer, so this page cannot tell whether a test email was sent. Look in " +
+    "the email account before you send another.",
   new_link_unanswered:
     "The server did not answer, so this page cannot tell whether a new link was sent. Look in " +
-    "your mail in a few minutes, before you ask for another.",
+    "your email in a few minutes, before you ask for another.",
   authenticator_unsure:
     "An answer from the server was lost. The new authenticator may count already, but nobody has " +
     "seen the new recovery codes, so do this once more. Use a code from the new authenticator " +
@@ -175,7 +175,7 @@ export function explain(error: unknown): string {
     return `There were too many wrong tries. Wait ${duration((error.retryAfter ?? 60) * 1000)}, then try again.`;
   }
   if (error.code === "too_many_mails") {
-    return `Too many mails were asked for. Wait ${duration((error.retryAfter ?? 60) * 1000)}, then try again.`;
+    return `Too many emails were asked for. Wait ${duration((error.retryAfter ?? 60) * 1000)}, then try again.`;
   }
   if (error.code === "wrong_origin") {
     return (
