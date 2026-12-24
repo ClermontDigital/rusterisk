@@ -702,7 +702,8 @@ impl Office {
             let is_storm = self.network.weather() == Weather::Storm;
             let can_be_the_last = is_chosen || is_storm || self.any_loss_can_be_the_last;
             if arrivals.is_empty() && can_be_the_last {
-                self.lost.extend(message.iter().filter_map(Message::handshake));
+                self.lost
+                    .extend(message.iter().filter_map(Message::handshake));
             }
             if let Ok(message) = &message
                 && from.ip() == OFFICE
