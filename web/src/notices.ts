@@ -47,8 +47,6 @@ const WITHOUT: Record<string, string> = {
     "removed either.",
   RUSTERISK_NAME: "Until then, nobody gets to these pages.",
   RUSTERISK_WS_URL: "Until then, no mobile phone can be paired.",
-  // Without it, everyone who comes through the proxy has the same address.
-  RUSTERISK_TRUSTED_PROXIES: "Until then, one person's wrong password can make others wait.",
   RUSTERISK_TIMEZONE: "Until then, the times in emails can be wrong.",
   RUSTERISK_SMTP_SERVER: NO_MAIL,
   RUSTERISK_SMTP_TLS: NO_MAIL,
