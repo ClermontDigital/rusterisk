@@ -259,6 +259,8 @@ struct Town {
     /// Numbers of calls that have begun and not ended.
     journal: BTreeSet<u64>,
     began: u64,
+    /// The number of each call that the journal has ever named.
+    numbers: BTreeMap<RecordId, u64>,
     has_stopped: bool,
     last_leg: u64,
     sip: Sip,
@@ -290,6 +292,7 @@ impl Town {
             ledger: BTreeMap::new(),
             journal: BTreeSet::new(),
             began: 0,
+            numbers: BTreeMap::new(),
             has_stopped: false,
             last_leg: 0,
             sip: Sip::default(),
@@ -819,13 +822,13 @@ impl Town {
         match output {
             Output::Signal(order) => self.follow_signal(order),
             Output::Sound(order) => self.follow_sound(order),
-            Output::Journal(Store::Calls, Entry::Began { n, .. }) => {
-                assert_eq!(*n, self.began + 1);
-                self.began = *n;
-                assert!(self.journal.insert(*n));
+            Output::Journal(Store::Calls, Entry::Began { record, .. }) => {
+                self.began += 1;
+                assert_eq!(self.numbers.insert(*record, self.began), None);
+                assert!(self.journal.insert(self.began));
             }
-            Output::Journal(Store::Calls, Entry::Call { n, .. }) => {
-                assert!(self.journal.remove(n));
+            Output::Journal(Store::Calls, Entry::Ended { record, .. }) => {
+                assert!(self.journal.remove(&self.numbers[record]));
             }
             Output::Journal(Store::Emergency, Entry::Emergency { .. }) => {}
             other => panic!("{other:?}"),
@@ -841,9 +844,16 @@ impl Town {
 
     fn follow_signal(&mut self, order: &SignalOrder) {
         match order {
-            SignalOrder::Call { leg, to, sdp, .. } => {
+            SignalOrder::Call {
+                leg,
+                record,
+                to,
+                sdp,
+                ..
+            } => {
                 let known = self.ledger.get_mut(leg).unwrap();
                 assert!(known.in_sound && !known.in_signalling);
+                assert_eq!(known.caller.map(record_of), Some(*record));
                 assert_eq!(known.made.get(&U0), Some(sdp));
                 known.in_signalling = true;
                 let Destination::Contact { device, .. } = to else {
@@ -877,9 +887,10 @@ impl Town {
             SignalOrder::Reject { leg, id, .. } => {
                 assert_eq!(self.in_signalling(*leg).asks.take(), Some(*id));
             }
-            SignalOrder::TransferResult { leg, .. } => {
+            SignalOrder::TransferResult { leg, .. } | SignalOrder::Ask { leg } => {
                 self.in_signalling(*leg);
             }
+            SignalOrder::LetThrough { .. } => panic!("no trunk works yet"),
             SignalOrder::Check { lane, legs } => {
                 let known = self.ledger.iter().filter(|(_, leg)| leg.in_signalling);
                 let known = known.map(|(id, _)| id).filter(|leg| leg.lane == *lane);
@@ -953,6 +964,12 @@ impl Town {
                 assert_eq!(self.ledger[b].caller, Some(*a));
                 assert!(!self.ledger[a].is_told && self.ledger[b].is_tried);
                 self.ledger.get_mut(a).unwrap().ends = self.bench.now + limits::LONGEST_CALL;
+                match &self.bench.answered[&record_of(*a)] {
+                    link::Party::Extension { device, .. } => {
+                        assert_eq!(self.ledger[b].device.as_ref(), Some(device));
+                    }
+                    other => panic!("{other:?}"),
+                }
                 for leg in [a, b] {
                     let leg = self.in_signalling(*leg);
                     assert!(leg.in_sound && !leg.is_joined);
@@ -987,7 +1004,9 @@ impl Town {
     fn check(&mut self, input: &Input, must: &Must, out: &[Output], has_broken: bool) {
         let context = format!("{input:?} has to lead to {must:?} and not to {out:?}");
         let ends = out.iter().filter_map(|output| match output {
-            Output::Journal(_, Entry::Call { n, why, .. }) => Some((*n, *why)),
+            Output::Journal(_, Entry::Ended { record, why, .. }) => {
+                Some((self.numbers[record], *why))
+            }
             _ => None,
         });
         let ends: BTreeMap<_, _> = ends.collect();
@@ -1247,10 +1266,12 @@ enum Must {
 /// The leg that something in a call is about.
 fn leg_of(event: &SignalEvent) -> Option<LegId> {
     match event {
-        SignalEvent::Rings { leg, .. }
+        SignalEvent::Trying { leg }
+        | SignalEvent::Rings { leg, .. }
         | SignalEvent::Answered { leg, .. }
         | SignalEvent::Refused { leg, .. }
         | SignalEvent::Gone { leg, .. }
+        | SignalEvent::Asked { leg, .. }
         | SignalEvent::Offered { leg, .. }
         | SignalEvent::Accepted { leg, .. }
         | SignalEvent::Rejected { leg, .. }
@@ -1267,7 +1288,9 @@ fn leg_of(event: &SignalEvent) -> Option<LegId> {
 fn lane_of_signal(order: &SignalOrder) -> usize {
     match order {
         SignalOrder::Check { lane, .. } => usize::from(*lane == Lane::Ordinary),
+        SignalOrder::LetThrough { .. } => 0,
         SignalOrder::Call { leg, .. }
+        | SignalOrder::Ask { leg }
         | SignalOrder::Progress { leg, .. }
         | SignalOrder::Answer { leg, .. }
         | SignalOrder::End { leg, .. }

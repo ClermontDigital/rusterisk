@@ -7,8 +7,8 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 use types::{
-    CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionNumber, JournalId, RequestId,
-    Timestamp, TrunkId, TrunkState, limits,
+    CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionNumber, FullNumber, JournalId,
+    KeyHash, OfficeId, RecordId, RequestId, Timestamp, TrunkId, TrunkState, UseId, limits,
 };
 
 use crate::{Broken, Site};
@@ -26,6 +26,8 @@ pub struct Allow {
 pub enum Store {
     Calls,
     Emergency,
+    /// Every use of a trunk, also by a call to emergency services.
+    Lines,
 }
 
 /// From the server to the engine.
@@ -38,6 +40,9 @@ pub enum Order {
         journal: Option<JournalId>,
         calls_seen: u64,
         emergency_seen: u64,
+        /// 0 from a server that does not know this store.
+        #[serde(default)]
+        lines_seen: u64,
     },
     Alive,
     Apply {
@@ -50,6 +55,13 @@ pub enum Order {
         store: Store,
         seq: u64,
     },
+    /// Whoever comes with the key of this hash is this browser, once and for a minute. The answer
+    /// is `Done`.
+    Ticket {
+        request: RequestId,
+        device: DeviceId,
+        hash: KeyHash,
+    },
 }
 
 /// From the engine to the server.
@@ -61,6 +73,9 @@ pub enum Event {
         formats: Vec<u16>,
         database: Option<DatabaseId>,
         revision: u64,
+        /// The revision of a newer site that is not in use, because the engine has failed with it at
+        /// each start. The server does not send that one again by itself.
+        set_aside: Option<u64>,
         journal: JournalId,
     },
     Alive,
@@ -105,30 +120,75 @@ impl Event {
 }
 
 /// Something that happened, for the record.
+///
+/// `record` is the same in all entries about one call, and in every store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Entry {
-    /// `n` is the same in the `Call` that follows.
+    /// The first entry in `Calls` and in `Lines` after each start. What has no end by now was cut
+    /// off.
+    Started,
     Began {
-        n: u64,
-        from: Caller,
+        record: RecordId,
+        from: Party,
+        /// A number of the public network has the form of `FullNumber`.
         dialled: Dialled,
     },
+    /// The phones of these extensions ring now.
+    Rings {
+        record: RecordId,
+        extensions: Vec<ExtensionNumber>,
+    },
+    /// Comes again for whoever has the call after a transfer.
+    Answered {
+        record: RecordId,
+        by: Party,
+    },
+    /// The two calls of whoever has transferred are one now, and `into` is its name.
+    Joined {
+        record: RecordId,
+        into: RecordId,
+    },
     /// `rang` and `talked` are seconds.
-    Call {
-        n: u64,
-        from: Caller,
-        dialled: Dialled,
-        answered_by: Option<DeviceId>,
+    Ended {
+        record: RecordId,
         rang: u32,
         talked: u32,
         why: Cause,
     },
-    /// Someone tried to reach emergency services.
+    LineBegan {
+        id: UseId,
+        record: RecordId,
+        trunk: TrunkId,
+        way: Way,
+        /// The number at the other end, as `FullNumber` if it is one. `None`: it was hidden.
+        outside: Option<Dialled>,
+        /// What we show, or what was called.
+        ours: FullNumber,
+        /// Whose minutes these are.
+        extension: Option<ExtensionNumber>,
+        emergency: bool,
+    },
+    LineEnded {
+        id: UseId,
+        /// Somebody else may have the call by now.
+        extension: Option<ExtensionNumber>,
+        answered: Option<Timestamp>,
+        /// From the answer on.
+        seconds: u32,
+        /// Whether any sound has come from outside.
+        heard: bool,
+        why: Cause,
+    },
+    /// Someone tried to reach emergency services. Once for each trunk when it is tried, and again
+    /// for the one that has answered. If no trunk could be tried, once.
     Emergency {
+        record: RecordId,
         by: Caller,
         address: IpAddr,
         dialled: Dialled,
-        trunk: Option<TrunkId>,
+        /// Where the phone was. `None`: the engine has no site.
+        office: Option<OfficeId>,
+        tried: Option<Tried>,
         connected: bool,
     },
     Trunk {
@@ -139,11 +199,57 @@ pub enum Entry {
         limit: Box<str>,
         device: Option<DeviceId>,
     },
+    /// So much of what may be used up in 24 hours is used up: 80, 100 or 120 percent.
+    Spent {
+        what: Budget,
+        percent: u8,
+    },
     /// The server was away.
     RanAlone {
         from: Timestamp,
         to: Timestamp,
     },
+}
+
+/// One end of a call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Party {
+    Extension {
+        number: ExtensionNumber,
+        device: DeviceId,
+    },
+    /// Someone outside. `None`: the number was hidden.
+    Line {
+        trunk: TrunkId,
+        number: Option<Dialled>,
+    },
+    /// Someone who has not signed in, or whose phone was removed a moment before.
+    Stranger,
+}
+
+/// The trunk that a call to emergency services went to, and the number that it showed. For 24 hours,
+/// a call to that number may be emergency services calling back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tried {
+    pub trunk: TrunkId,
+    pub shown: FullNumber,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Way {
+    In,
+    Out,
+}
+
+/// What has a number of minutes to the outside that may be used up in 24 hours.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Budget {
+    Site,
+    Overseas,
+    Line(TrunkId),
+    Extension(ExtensionNumber),
+    /// Calls to this number of ours that go to its `if_unreachable`.
+    Diversion(FullNumber),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

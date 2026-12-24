@@ -27,7 +27,8 @@ use link::Site;
 use tracing::{debug, error, info};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
-    Random, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent, SignalOrder, limits,
+    Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent, SignalOrder,
+    limits,
 };
 
 use crate::{
@@ -87,6 +88,9 @@ impl Path {
 pub struct Settings {
     /// The address that phones know. It is written into messages.
     pub office: SocketAddr,
+    /// Where we are reached from outside, if that is another address. For trunks, which do not work
+    /// yet.
+    pub public: Option<IpAddr>,
     /// Where desk phones may be.
     pub local: Vec<Net>,
     pub emergency_without_sign_in: bool,
@@ -145,6 +149,11 @@ impl Sip {
             settings,
             random,
         }
+    }
+
+    /// Our address outside is another one now.
+    pub fn public(&mut self, address: Option<IpAddr>) {
+        self.settings.public = address;
     }
 
     /// Has to be called after a panic in any of the functions that take `out`, and only then: with
@@ -216,6 +225,7 @@ impl Sip {
         match order {
             SignalOrder::Call {
                 leg,
+                record: _,
                 to,
                 shown,
                 call,
@@ -258,6 +268,10 @@ impl Sip {
                 error!(?leg, "an order that cannot be carried out yet");
                 self.step_or(None, now, leg, out, |leg, cx| leg.fail(cx));
             }
+            // The call is good all the same, so nothing ends.
+            SignalOrder::Ask { leg } => error!(?leg, "a phone cannot be asked yet"),
+            // No call comes from a trunk yet.
+            SignalOrder::LetThrough { .. } => {}
             SignalOrder::Check { lane, legs } => self.compare(now, lane, &legs, out),
         }
     }
@@ -662,11 +676,15 @@ impl Sip {
             Some(_) if request.content == Content::Other => leg.refuse(415, cx),
             Some(dialled) => {
                 leg.trying(cx);
-                out.events.push(SignalEvent::Called {
+                let record = RecordId::generate(&mut *cx.random);
+                cx.out.events.push(SignalEvent::Called {
                     leg: id,
+                    record,
                     from,
                     address: remote.ip(),
                     dialled,
+                    unknown: None,
+                    shown: None,
                     sdp: request.content.sdp(),
                 });
             }

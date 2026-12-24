@@ -128,6 +128,7 @@ fn the_engine_greets_first_and_says_what_it_uses() {
         formats: vec![1],
         database: Some(old.database),
         revision: 7,
+        set_aside: None,
         journal: bench.journal,
     };
     let mut server = Server::connect(&bench.path);
@@ -491,6 +492,22 @@ fn what_it_does_not_know_is_passed_over() {
     assert!(matches!(server.hear(), Some(Event::Status(_))));
 }
 
+/// The server must not wait for an answer that never comes.
+#[test]
+fn a_ticket_for_a_browser_is_refused() {
+    let bench = bench(own_user(), Some(site()));
+    let mut server = bench.server();
+    let request = types::RequestId(3);
+    server.say(&Order::Ticket {
+        request,
+        device: DeviceId::parse("d3f9c2a81b7e4d605").unwrap(),
+        hash: types::KeyHash::of("example-ticket"),
+    });
+    let failed = Some("This engine cannot take calls from browsers yet.".into());
+    assert_eq!(server.hear(), Some(Event::Done { request, failed }));
+    assert!(bench.tasks.next().is_none());
+}
+
 /// Not even the exchange hears of a server that this engine cannot understand.
 #[test]
 fn no_order_counts_before_a_greeting_in_our_version() {
@@ -500,6 +517,7 @@ fn no_order_counts_before_a_greeting_in_our_version() {
         journal: None,
         calls_seen: 0,
         emergency_seen: 0,
+        lines_seen: 0,
     };
     let (store, seq) = (Store::Calls, 9);
     let new = Site {

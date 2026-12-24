@@ -414,7 +414,7 @@ mod tests {
     use super::*;
     use crate::{
         queue::queue,
-        test_support::{Diary, HERE, LANES, LONG, hear, leg, phone},
+        test_support::{Diary, HERE, LANES, LONG, hear, leg, phone, record},
     };
 
     #[derive(Debug, PartialEq, Eq)]
@@ -716,9 +716,12 @@ mod tests {
             assert_eq!(bench.told.take(), [Told::Order(5)]);
             bench.says(SignalEvent::Called {
                 leg: called,
+                record: record(),
                 from: Caller::Stranger,
                 address: HERE.into(),
                 dialled: Dialled::parse("000").unwrap(),
+                unknown: None,
+                shown: None,
                 sdp: None,
             });
             assert_eq!(bench.told.take(), [Told::Order(6)]);

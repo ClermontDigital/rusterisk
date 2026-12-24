@@ -197,11 +197,14 @@ impl Engine<Exchange, Sip, Sound> {
         );
         let sip_settings = sip::Settings {
             office,
+            // There is no setting for it yet, and nothing that needs it.
+            public: None,
             local: settings.local.clone(),
             emergency_without_sign_in: settings.emergency_without_sign_in,
         };
         let sound_settings = ::sound::Settings {
             office: address.into(),
+            public: None,
             local: settings.local.clone(),
             ports: settings.sound_ports.clone().step_by(2).collect(),
         };

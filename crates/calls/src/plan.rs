@@ -92,7 +92,8 @@ fn fault(_: &Dialled) -> Option<Step> {
     None
 }
 
-fn owner<'a>(site: &'a Site, id: &DeviceId) -> Option<(&'a Extension, &'a Device)> {
+/// Whose phone this is. `None`: it is not in the site.
+pub fn owner<'a>(site: &'a Site, id: &DeviceId) -> Option<(&'a Extension, &'a Device)> {
     site.extensions.iter().find_map(|extension| {
         let device = extension.devices.iter().find(|device| device.id == *id)?;
         Some((extension, device))
