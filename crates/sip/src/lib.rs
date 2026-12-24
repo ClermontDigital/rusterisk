@@ -258,12 +258,23 @@ impl Sip {
         }
     }
 
-    /// Phones that are not in the new site any more, or that have a new password, are signed out.
-    pub fn site(&mut self, _now: Now, site: Arc<Site>, out: &mut Out) {
+    /// Phones that are not in the new site any more, or that have a new password, are signed out and
+    /// lose their calls, except those for help.
+    ///
+    /// The exchange also ends those calls, but only the ones that it has heard of by then.
+    pub fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
         self.begin(out);
-        let gone = self.auth.set_site(&site);
-        let gone = self.registrar.sign_out(&gone);
+        let devices = self.auth.set_site(&site);
+        let gone = self.registrar.sign_out(&devices);
         out.events.extend(gone.into_iter().map(unregistered));
+        let loses = |leg: &&Leg| {
+            let is_ordinary = leg.is_open() && leg.id.lane == Lane::Ordinary;
+            is_ordinary && leg.device().is_some_and(|device| devices.contains(device))
+        };
+        let lost: Vec<_> = self.legs.iter().filter(loses).map(|leg| leg.id).collect();
+        for leg in lost {
+            self.step_or(None, now.since_start, leg, out, |leg, cx| leg.sign_out(cx));
+        }
     }
 
     /// While this is on, new ordinary calls get 503 before anything is kept of them.
