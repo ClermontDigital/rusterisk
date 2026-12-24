@@ -278,7 +278,11 @@ fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
         let (disk, opening, at_start) = disk::begin(patience);
         let (mut threads, files) = (Threads::default(), files.clone());
         let hangs = Box::leak(Box::new(files.clone())).hang();
-        let run = move || opening.run(|| Ok(files)).map_err(|InUse| io::Error::other("in use"));
+        let run = move || {
+            opening
+                .run(|| Ok(files))
+                .map_err(|InUse| io::Error::other("in use"))
+        };
         threads.start_unwatched("disk", run).unwrap();
         let (folder, disk) = (TempDir::new().unwrap(), (disk, at_start));
         let time = Duration::ZERO;
