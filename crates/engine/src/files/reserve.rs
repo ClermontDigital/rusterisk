@@ -61,7 +61,7 @@ fn make(files: &impl Files) -> io::Result<()> {
     })
 }
 
-fn is_there(files: &impl Files) -> bool {
+pub fn is_there(files: &impl Files) -> bool {
     let names = files.names("").unwrap_or_default();
     names.iter().any(|name| name == RESERVE)
 }

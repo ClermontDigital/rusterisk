@@ -266,6 +266,8 @@ impl<S: Signalling> NetworkThread<S> {
             }
             Order::Site(site, use_it) => {
                 if self.step(|signalling, now, out| signalling.site(now, site, out)) {
+                    // With a new password a phone has to go, and the next engine must not call it.
+                    self.tell_the_disk();
                     // Nobody listens any more if the server has gone in the meantime.
                     let _ = use_it.try_send(());
                 }
@@ -752,6 +754,15 @@ mod tests {
         }
         drop(orders);
         disk.join().unwrap();
+
+        // And at once when there is another site.
+        let (mut bench, _orders) = self::bench(false).await;
+        let (use_it, _in_use) = mpsc::channel(1);
+        let site = Arc::new(crate::test_support::site());
+        bench.thread.carry_out(Order::Site(site, use_it));
+        drop(bench.thread);
+        bench.disk.run();
+        assert_eq!(found(&bench.files), 1);
     }
 
     /// Each of the three ways in breaks once, after it has given something.

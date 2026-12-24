@@ -181,6 +181,16 @@ impl Record {
         }
     }
 
+    /// This one gets another try. If it is not the last one that was set aside, there is no file of
+    /// that one, for example because the engine had failed before it was saved. Then only the server
+    /// can bring it, and it does so once nobody names it any more.
+    pub fn tries(&mut self, sum: Option<&str>) {
+        if self.set_aside.as_ref().map(|it| &*it.sum) != sum {
+            self.set_aside = None;
+            self.came_after = None;
+        }
+    }
+
     /// The server has sent this one. It begins anew, also if the engine has failed with it before.
     pub fn take(&mut self, sum: &str) {
         self.left_out.retain(|it| **it != *sum);
@@ -193,8 +203,8 @@ impl Record {
         self.has_tried = false;
         self.has_tried_small = false;
         self.left_out.retain(|it| **it != *sum);
-        let is_it = self.set_aside.as_ref().is_some_and(|it| *it.sum == *sum);
-        if is_it || self.came_after.as_deref() == Some(sum) {
+        let is_last = self.set_aside.as_ref().is_none_or(|it| *it.sum == *sum);
+        if is_last || self.came_after.as_deref() == Some(sum) {
             self.set_aside = None;
             self.came_after = None;
             self.left_out.clear();
