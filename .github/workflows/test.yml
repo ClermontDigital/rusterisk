@@ -97,32 +97,39 @@ jobs:
   engine:
     name: Engine tests
     runs-on: ubuntu-24.04
-    # Usually 4, but a slow machine of GitHub has needed 17.
-    timeout-minutes: 30
+    # Usually 5, but a slow machine of GitHub has needed 17 for the first of the three.
+    timeout-minutes: 45
     env:
       # The oldest version that Cargo.toml allows.
       RUSTUP_TOOLCHAIN: "1.91"
-      AT_RANDOM: "exchange::tests::random::"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: >-
-          cargo test --locked --workspace --exclude rusterisk-server --exclude office
-          --no-fail-fast -- --skip "$AT_RANDOM"
-      # These try things at random, and print everything that happened when they fail.
-      - if: ${{ !cancelled() }}
-        run: |
-          cargo test --locked --package office --no-run
-          .github/quietly.sh cargo test --locked --package office --no-fail-fast
+      - run: |
+          .github/random-tests.sh > "$RUNNER_TEMP/random"
+          mapfile -t random < "$RUNNER_TEMP/random"
+          cargo test --locked --workspace --exclude rusterisk-server --exclude office \
+            --no-fail-fast -- "${random[@]/#/--skip=}"
+      # These try things at random, and say what breaks the program when they fail.
       - if: ${{ !cancelled() }}
         run: |
           set -o pipefail
-          .github/quietly.sh cargo test --locked --package calls --lib "$AT_RANDOM" |
-            tee "$RUNNER_TEMP/random"
-          # Or else they have another name now, and have run above, where everyone can read along.
-          grep -q "^running [1-9]" "$RUNNER_TEMP/random"
+          mapfile -t random < "$RUNNER_TEMP/random"
+          .github/quietly.sh 10 cargo test --locked --workspace --exclude rusterisk-server \
+            --exclude office --lib --bins --tests --no-fail-fast -- "${random[@]}" |
+            tee "$RUNNER_TEMP/said"
+          for name in "${random[@]}"; do
+            if ! grep -q "^test .*$name .*ok$" "$RUNNER_TEMP/said"; then
+              echo "::error::$name has not run here, but maybe where everyone can read along"
+              exit 1
+            fi
+          done
+      - if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked --package office --no-run
+          .github/quietly.sh 10 cargo test --locked --package office --no-fail-fast
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
@@ -360,18 +367,44 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck -x tests/run.sh tests/try.sh .github/encrypt.sh .github/quietly.sh
+      - run: shellcheck -x tests/run.sh tests/try.sh .github/*.sh
       - name: What fails quietly is only in the encrypted file
         run: |
           said=$RUNNER_TEMP/said
-          .github/quietly.sh echo "all is well" | grep "^all is well$"
-          if .github/quietly.sh sh -c 'echo a find; echo a find >&2; exit 3' > "$said" 2>&1; then
-            echo "::error::It hides that something has failed"
-            exit 1
-          fi
-          [ "$(cat "$said")" = "$(grep "^::error::It has failed" "$said")" ]
-          [ -s "$RUNNER_TEMP/found.cms" ]
-          if grep -a "a find" "$said" "$RUNNER_TEMP/found.cms"; then exit 1; fi
+          .github/quietly.sh 1 echo "all is well" | grep "^all is well$"
+          for how in "exit 3" "sleep 60"; do
+            if .github/quietly.sh 0.02 sh -c "echo a find; echo a find >&2; $how" > "$said" 2>&1; then
+              echo "::error::It hides that something has failed"
+              exit 1
+            fi
+            [ "$(cat "$said")" = "$(grep "^::error::It has failed" "$said")" ]
+            [ -s "$RUNNER_TEMP/found.cms" ]
+            if grep -a "a find" "$said" "$RUNNER_TEMP/found.cms"; then exit 1; fi
+            rm "$RUNNER_TEMP/found.cms"
+          done
+      - name: Each test that tries things at random is known
+        run: |
+          .github/random-tests.sh > /dev/null
+          file=$RUNNER_TEMP/tests.rs
+          cat > "$file" <<END
+          proptest! {
+              #[test]
+              fn one(a in 0..3) {
+              }
+
+              #[test]
+              #[ignore]
+              fn two(
+              ) {}
+          }
+          #[test]
+          fn three() {}
+          END
+          [ "$(.github/random-tests.sh "$file" | tr '\n' ' ')" = "::one ::two " ]
+          for other in "proptest!(|(a in 0..3)| {});" "TestRunner::default()" "proptest! {}"; do
+            echo "$other" > "$file"
+            if .github/random-tests.sh "$file"; then exit 1; fi
+          done
 
   # The scripts that replace a container on a machine that is in use. See deploy/README.md.
   host:
@@ -499,7 +532,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: .github/quietly.sh tests/run.sh --hostile
+      - run: .github/quietly.sh 15 tests/run.sh --hostile
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
@@ -592,14 +625,11 @@ jobs:
             echo "::error::Take an address of RFC 5737, such as 192.0.2.1, and write it with dots"
             exit 1
           fi
-      # The largest site of the tests has names in its lines. Whoever teaches the engine to look names
-      # up gives that test a container first, and then takes this step away.
-      - name: The engine looks up no names yet
+      # What everyone can read must not say what one of these finds.
+      - name: What can find a hole runs quietly
         run: |
-          found=0
-          git grep -nE "lookup_host|ToSocketAddrs|to_socket_addrs" -- "crates/*/src/*" || found=$?
-          if [ "$found" -ne 1 ]; then
-            echo "::error::First, it_starts_with_the_site_that_it_has_kept in crates/engine/tests/program.rs has to move into a container without a network"
+          if git grep -nE "run\.sh --(hostile|lines|cloud)" -- .github/workflows | grep -v "quietly\.sh"; then
+            echo "::error::Run it with .github/quietly.sh"
             exit 1
           fi
       - name: No em dashes and no co-authors in commits

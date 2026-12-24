@@ -62,6 +62,8 @@ pub struct Setup {
     pub extensions: Vec<(&'static str, usize)>,
     pub weather: Weather,
     pub seed: u64,
+    /// With another one, the same seeds give other storms.
+    pub luck: u64,
     /// How many legs can have sound at the same time.
     pub sound_legs: u16,
     /// Whatever a test wants otherwise in the site.
@@ -74,6 +76,7 @@ impl Default for Setup {
             extensions: vec![("101", 1), ("102", 1)],
             weather: Weather::Fine,
             seed: 1,
+            luck: 0,
             sound_legs: 20,
             change: |site| site,
         }
@@ -129,7 +132,8 @@ pub struct Office {
 
 impl Setup {
     pub fn open(self) -> Office {
-        let mut random = Repeatable::new(self.seed);
+        let chance = self.seed + self.luck;
+        let mut random = Repeatable::new(chance);
         let mut seed = || {
             let mut bytes = [0; 8];
             random.fill(&mut bytes);
@@ -214,7 +218,7 @@ impl Setup {
             sip: Sip::new(sip, site.clone(), random()),
             exchange: Exchange::new(calls::Settings::default(), site, random()),
             sound: Sound::new(sound, random()),
-            network: Network::new(self.weather, self.seed),
+            network: Network::new(self.weather, chance),
             phones,
             due: BTreeMap::new(),
             events: 0,
@@ -223,7 +227,10 @@ impl Setup {
             sound_ports,
             referee: Referee::default(),
             journal: Vec::new(),
-            trace: vec![format!("weather {:?}, seed {}", self.weather, self.seed)],
+            trace: vec![format!(
+                "weather {:?}, seed {}, luck {}",
+                self.weather, self.seed, self.luck
+            )],
             astray: Vec::new(),
             strangers: BTreeMap::new(),
             sent: Vec::new(),
