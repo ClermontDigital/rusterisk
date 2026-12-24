@@ -84,9 +84,9 @@ const TEXTS: Record<string, string> = {
     "Something went wrong on the server. Try again. If it keeps happening, ask whoever runs the " +
     "server to look at its log.",
   database_held:
-    "Nothing was changed, because another program holds the server's database, for example to " +
-    "copy it. Phones and calls carry on. Try again in a minute. If that does not help, ask " +
-    "whoever runs the server to look at its log.",
+    "The server could not do this, because another program holds its database, for example to " +
+    "copy it. Nothing was changed, and phones and calls carry on. Try again in a minute. If that " +
+    "does not help, ask whoever runs the server to look at its log.",
   sign_in_off:
     "Nothing was changed. The server has a problem with a setting or a file that it needs to " +
     "check who you are. Ask whoever runs the server to look at its log and put that right.",
@@ -199,7 +199,11 @@ export function clockHint(ahead: number): string {
   );
 }
 
-/** Whether the person has to wait before another try, and how long, in milliseconds. */
+/**
+ * Whether the person has to wait before another try, and how long, in milliseconds. Not while
+ * another program holds the database: that can end at any moment, and a stolen phone cannot wait.
+ */
 export function waitAfter(error: unknown): number {
-  return error instanceof ApiError && error.retryAfter !== null ? error.retryAfter * 1000 : 0;
+  if (!(error instanceof ApiError) || error.code === "database_held") return 0;
+  return (error.retryAfter ?? 0) * 1000;
 }

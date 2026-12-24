@@ -65,7 +65,7 @@ export function SessionEnd({ expiresAt, onAsk, onSignOut }: Props) {
 
 interface WarningProps {
   expiresAt: string;
-  /** False when the session has reached its longest time. */
+  /** False when the session cannot go on for longer. */
   onStay: () => Promise<boolean>;
   onAccept: () => void;
   onEnd: () => Promise<unknown>;
@@ -90,8 +90,8 @@ function Warning({ expiresAt, onStay, onAccept, onEnd, onSignOut }: WarningProps
   return isLast ? (
     <Dialog title="You have to sign in again soon" onClose={onAccept}>
       <p>
-        You have been signed in for 12 hours, and that is the longest. Finish what you are doing
-        before {clockTime(expiresAt)}, then sign in again.
+        This sign-in cannot go on for longer. That is so after 12 hours, and while the server cannot
+        save anything. Finish what you are doing before {clockTime(expiresAt)}, then sign in again.
       </p>
       <div className="buttons">
         <Button look="main" onClick={onAccept}>

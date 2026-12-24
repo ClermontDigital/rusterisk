@@ -129,6 +129,28 @@ test("when a removal was refused, the page says that the phone is still there", 
   await page.sees("Extension 101 was NOT deleted. Whoever has a phone of it can still use that.");
 });
 
+test("a stolen phone can be removed as soon as nothing holds the database any more", async () => {
+  let isHeld = true;
+  const page = open(
+    "/extensions/101",
+    server({
+      "GET extensions": () => [isHeld ? TWO_PHONES : RECEPTION],
+      "DELETE devices/d-lost": () =>
+        isHeld ? new Refused(503, "database_held", 60) : { applied: true },
+    }),
+  );
+  await until("the phones", () => document.querySelector(REMOVE));
+  document.querySelector<HTMLElement>(REMOVE)?.click();
+  await page.click("Remove phone");
+  await page.sees("This phone was NOT removed. Whoever has it can still use it.");
+  assert.ok(page.says("because another program holds its database"));
+  isHeld = false;
+  // It is the same button, and does not count down first.
+  await page.click("Remove phone");
+  await until("it is closed", () => !page.dialog());
+  assert.deepEqual(page.changes, ["DELETE devices/d-lost", "DELETE devices/d-lost"]);
+});
+
 const NOT_DONE = "If you were changing something, it was not done.";
 const UNSURE = "This page cannot tell whether your last change was done.";
 const SIGNED_OUT = new Refused(401, "unauthorized");
@@ -353,6 +375,36 @@ test("this tab notices when another one signed in as someone else, or out", asyn
   session = { state: "signed_out" };
   page.comeBack();
   await page.sees("You were signed out");
+  assert.ok(page.says("and when the server could not save anything for 30 minutes."));
+});
+
+test("a sign-in that cannot go on for longer says so, whatever the reason is", async () => {
+  const expires_at = new Date(Date.now() + 90_000).toISOString();
+  const page = open("/", server({ "GET session": () => ({ ...ANNA, expires_at }) }));
+  await page.sees("Are you still there?");
+  await page.click("Stay signed in");
+  await page.sees("That is so after 12 hours, and while the server cannot save anything.");
+  await page.click("Go on");
+  await until("it is closed", () => !page.dialog());
+});
+
+test("every right password with a wrong code is an entry of its own", async () => {
+  const attempt = (id: number) => ({
+    id,
+    at: "2026-01-31T09:30:00Z",
+    refused: true,
+    action: "second_factor",
+    who: { kind: "unknown", name: null },
+    address: "192.0.2.7",
+    extension: null,
+    device: null,
+    account: "anna",
+    number: null,
+  });
+  const entries = [attempt(3), attempt(2), attempt(1)];
+  const page = open("/activity", server({ "GET audit": () => ({ entries, more: false }) }));
+  await page.sees("Someone gave the right password for anna but a wrong code.");
+  assert.equal(document.querySelectorAll(".activity li").length, 3);
 });
 
 test("signing in does not seem to do nothing when the server goes away", async () => {
