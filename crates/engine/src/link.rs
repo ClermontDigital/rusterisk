@@ -122,6 +122,7 @@ impl LinkThread {
                 journal: self.journal,
                 clock: self.clock,
                 turned_away: Mutex::default(),
+                not_used: Mutex::default(),
                 site: Mutex::new(site),
                 settings,
                 to_exchange: self.to_exchange,
@@ -265,6 +266,8 @@ struct Desk {
     clock: Clock,
     /// Servers that cannot work with this engine. They may try again for hours.
     turned_away: Mutex<Complaints>,
+    /// What the server has said and the engine does not use. It may say so again and again as well.
+    not_used: Mutex<Complaints>,
     site: Mutex<Option<Arc<Site>>>,
     /// What is wrong with them.
     settings: Option<Box<str>>,
@@ -320,11 +323,29 @@ impl Desk {
             info!(%why, "the server is gone");
             return;
         }
-        let turned_away = self.turned_away.lock();
-        let mut turned_away = turned_away.unwrap_or_else(PoisonError::into_inner);
-        if let Some(unsaid) = turned_away.add(self.clock.now().since_start) {
+        if let Some(unsaid) = self.count(&self.turned_away) {
             warn!(unsaid, %why, "closed the connection of a server");
         }
+    }
+
+    /// One more of these. If it is time to say it, gives how many were not said.
+    fn count(&self, complaints: &Mutex<Complaints>) -> Option<u64> {
+        let mut complaints = complaints.lock().unwrap_or_else(PoisonError::into_inner);
+        complaints.add(self.clock.now().since_start)
+    }
+
+    fn refuse(&self, revision: u64, broken: Vec<Broken>) -> Event {
+        let first = broken
+            .first()
+            .map(|Broken { row, rule }| format!("{row}: {rule}"));
+        let rules = broken.len();
+        if let Some(unsaid) = self.count(&self.not_used) {
+            warn!(
+                unsaid,
+                revision, rules, first, "refused a site. The one before stays in use"
+            );
+        }
+        Event::rejected(revision, broken)
     }
 
     async fn converse(self: &Arc<Self>, mut stream: UnixStream) -> Result<Infallible, Over> {
@@ -461,10 +482,12 @@ impl Desk {
                 request,
                 failed: Some(NO_BROWSERS.into()),
             }),
-            Err(Unreadable::Site { revision, why }) => Some(refuse(revision, vec![rule(why)])),
+            Err(Unreadable::Site { revision, why }) => Some(self.refuse(revision, vec![rule(why)])),
             // A newer server can want things that this engine does not know.
             Err(Unreadable::Other { why }) => {
-                warn!(%why, "the server said something that cannot be read");
+                if let Some(unsaid) = self.count(&self.not_used) {
+                    warn!(unsaid, %why, "the server said something that cannot be read");
+                }
                 None
             }
             Err(Unreadable::Entry { .. }) => None,
@@ -483,26 +506,27 @@ impl Desk {
         };
         let broken = link::check(&site).map_or_else(|broken| broken, |()| accidents());
         if !broken.is_empty() {
-            return refuse(revision, broken);
+            return self.refuse(revision, broken);
         }
         let site = Arc::new(site);
         self.disk.announce(Arc::clone(&site)).await;
         if !self.hand_over(&site).await {
             self.disk.take_back();
             let why = "The engine has too much to do to take it now. Send it again.";
-            return refuse(revision, vec![rule(why)]);
+            return self.refuse(revision, vec![rule(why)]);
         }
         info!(revision, "using a new site");
         let saved = self.disk.uses(site).await;
         Event::Applied { revision, saved }
     }
 
-    /// If the engine has begun without a site only because its disk is slow, nobody can say yet what
-    /// would be an accident. One without phones can wait for that, because it helps nobody.
+    /// If the engine is without a site only because its disk is slow, or because it reads nothing,
+    /// nobody can say what would be an accident. One without phones can wait, because it helps
+    /// nobody.
     fn is_too_early(&self, site: &Site, allow: Allow) -> bool {
         let disk = self.disk.report();
-        let may_have_one = self.site().is_none() && (!disk.has_read || disk.can_try);
-        may_have_one && !has_phones(site) && !allow.other_database
+        let is_unknown = !disk.has_read || disk.can_try || disk.reads_nothing;
+        self.site().is_none() && is_unknown && !has_phones(site) && !allow.other_database
     }
 
     /// Whether all threads use it now.
@@ -688,18 +712,6 @@ fn rule(rule: impl Into<Box<str>>) -> Broken {
         row: "site".into(),
         rule: rule.into(),
     }
-}
-
-fn refuse(revision: u64, broken: Vec<Broken>) -> Event {
-    let first = broken
-        .first()
-        .map(|Broken { row, rule }| format!("{row}: {rule}"));
-    let rules = broken.len();
-    warn!(
-        revision,
-        rules, first, "refused a site. The one before stays in use"
-    );
-    Event::rejected(revision, broken)
 }
 
 fn has_phones(site: &Site) -> bool {
