@@ -534,7 +534,8 @@ impl<F: Files> Kept<F> {
     ) -> (Site, Vec<Renumbered>, bool) {
         if source.is_small() {
             let Some(list) = list else {
-                return (site, Vec::new(), false);
+                // Somebody may have put a whole one there by hand.
+                return (site.for_emergency(), Vec::new(), false);
             };
             let (site, renumbered) = site.with_desk_phones(list);
             return (site, renumbered, false);
