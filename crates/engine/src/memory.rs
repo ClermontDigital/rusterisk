@@ -173,7 +173,9 @@ mod tests {
         let legs = (limits::LEGS + limits::EMERGENCY_LEGS) * limits::LEG_BYTES;
         let apps = limits::APP_CONNECTIONS * 64 * 1024;
         let keyless = limits::KEYLESS_CONNECTIONS * 32 * 1024;
-        let sum = legs + apps + keyless + 60 * MB;
+        let journal = crate::journal::most_bytes();
+        assert!(journal > 30 * MB, "{} MB", journal / MB);
+        let sum = legs + apps + keyless + journal + 60 * MB;
         assert!(sum < TIGHT.1, "{} MB", sum / MB);
         assert!(SHORT.0 + 100 * MB < limits::MEMORY_BYTES);
     }
