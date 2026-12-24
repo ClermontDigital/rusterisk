@@ -14,6 +14,10 @@ workspace = true
 name = "rusterisk-front"
 path = "src/main.rs"
 
+# Lets the program in fuzz/ reach the reader of certificate files. Nothing else turns it on.
+[features]
+fuzz = []
+
 # Each name here is a decision, and crates.txt lists what comes with it. tokio is named without
 # its macros, and nothing here brings tracing or a crate of ours that has others behind it.
 [dependencies]
