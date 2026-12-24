@@ -282,6 +282,8 @@ fn what_comes_with_the_end_of_a_handshake_is_no_part_of_it() {
         };
         assert_eq!(client.receive(ANSWERED.len()), ANSWERED);
         drop(client);
+        assert_eq!(other.rest(), b"");
+        drop(other);
         assert_eq!(line(&front.end_of(local)), ("1.3", "closed"));
     }
 }
@@ -781,7 +783,9 @@ fn desk_phones_that_refuse_the_certificate_are_counted() {
     // Whoever says that it knows no such root before it was shown a certificate has refused
     // nothing of ours. It is not counted, and the log calls it what it is.
     let mut early = tcp(address(1), front.at, None);
-    early.write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x30]).unwrap();
+    early
+        .write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x30])
+        .unwrap();
     assert_eq!(line(&front.end_of(local(&early))), ("-", "not_tls"));
     for (count, version) in [(1, &TLS13), (2, &TLS12)] {
         // Knows other roots than the one that the certificate leads to.
