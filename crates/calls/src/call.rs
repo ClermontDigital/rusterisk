@@ -135,7 +135,10 @@ impl Call {
             Some(phone) if self.is_joined => {
                 let caller = self.caller.next_due(&phone.party);
                 let phone = phone.party.next_due(&self.caller);
-                caller.into_iter().chain(phone).fold(self.ends, Duration::min)
+                caller
+                    .into_iter()
+                    .chain(phone)
+                    .fold(self.ends, Duration::min)
             }
             Some(_) => self.ends,
             None => self.ring_until,
