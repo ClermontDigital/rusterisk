@@ -395,7 +395,7 @@ fn read_request(
         uri,
         branch: via.branch,
         sent_by: via.sent_by,
-        from: from.into(),
+        from: without_end(from).into(),
         from_tag: tag(from).map_err(wrong("a mistake in its From"))?,
         to_tag: to_tag.map_err(wrong("a mistake in its To"))?,
         call_id: call_id(&headers).map_err(wrong("a mistake in its Call-ID"))?,
@@ -529,7 +529,7 @@ impl Echo {
         for route in headers.all(Name::RecordRoute) {
             routes.add("Record-Route", route);
         }
-        let to: Box<str> = headers.all(Name::To).next()?.into();
+        let to: Box<str> = without_end(headers.all(Name::To).next()?).into();
         let echo = Self {
             port: via.port_for_replies(),
             head: head.0.into(),
@@ -809,7 +809,7 @@ impl<'a> Address<'a> {
     }
 }
 
-/// `None` if there is nothing between two semicolons.
+/// Some phones write a semicolon with nothing behind it. That says nothing, so it is skipped.
 fn read_params<'a>(parts: &[&'a str]) -> Option<Vec<(&'a str, Option<&'a str>)>> {
     let read = |part: &&'a str| {
         let (name, value) = match part.split_once('=') {
@@ -819,7 +819,13 @@ fn read_params<'a>(parts: &[&'a str]) -> Option<Vec<(&'a str, Option<&'a str>)>>
         let name = name.trim_end_matches(is_space);
         is_token(name).then_some((name, value))
     };
-    parts.iter().map(read).collect()
+    let parts = parts.iter().filter(|part| !part.is_empty());
+    parts.map(read).collect()
+}
+
+/// An address without semicolons at its end, so that we can write a parameter behind it.
+fn without_end(address: &str) -> &str {
+    address.trim_end_matches([';', ' ', '\t'])
 }
 
 /// A parameter without a value has an empty one.
