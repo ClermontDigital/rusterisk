@@ -142,6 +142,13 @@ if [ "${1:-}" = breaks ]; then
   broken 'nobody looks at that disk before the first file is written there' real/run.sh '/^  small "\$c" || {$/,/^  }$/d'
   broken 'a folder on the disk of its parent counts as a disk of its own' real/run.sh 's/ \[ "\$own" != "\$above" \] &&//'
   broken 'a large disk counts as a small one' real/run.sh 's/ && \[ "\$kb" -le 1024 \]$//'
+  broken 'it asks only at its top where it is' real/run.sh '/^# The same once more/,/^fi$/d'
+  broken 'the second time it says where it may run, and goes on' real/run.sh '/^# The same once more/,/^fi$/{/^  exit 2$/d;}'
+  broken 'the second time it does not ask who runs it' real/run.sh '/^# The same once more/,/^fi$/s/\[ "\$(id -u)" != 0 \] || //'
+  broken 'it makes a folder before it has asked the second time' real/run.sh 's/^export REAL_DOCKER$/mkdir -p "$told"/'
+  broken 'a part of it does not ask where it is' real/run.sh '/^if \[ "\$part" = docker \]; then$/{n;N;N;N;N;d;}'
+  broken 'a part of it says where it may run, and goes on' real/run.sh '/^  # And once more for this part alone/,/^  fi$/s/^    exit 2$/    :/'
+  broken 'a part of it does not ask who runs it' real/run.sh 's/^\(  if \[ "\${GITHUB_ACTIONS:-}" != true \] || \[ "\${RUNNER_ENVIRONMENT:-}" != github-hosted \]\) || \[ "\$(id -u)" != 0 \]; then$/\1; then/'
   echo "$n breaks, bash $BASH_VERSION"; exit $bad
 fi
 
@@ -272,11 +279,30 @@ for s in update-server back-server replace; do
 # The run with the real docker fills a disk in one step. These stand-ins say on which disk a folder lies, and how much that disk holds.
 mkdir "$top/disk"; printf '%s\n' '#!/bin/bash' '[ -z "${NO_STAT:-}" ] || exit 1' 'case $3 in */..) echo "$ABOVE" ;; *) echo "$OWN" ;; esac' > "$top/disk/stat"
 printf '%s\n' '#!/bin/bash' '[ "$KB" != none ] || exit 1' 'printf "1K-blocks\n%8s\n" "$KB"' > "$top/disk/df"; chmod +x "$top/disk/stat" "$top/disk/df"
-eval "$(sed -n '/^small() {$/,/^}$/p' "$from/real/run.sh")"
+eval "$(sed -n '/^small() {$/,/^}$/p' "$from/real/run.sh" | head -n 6)"                    # that function and no line more
 disk() { ( export OWN=$1 ABOVE=$2 KB=$3 NO_STAT=${4:-} PATH="$top/disk:$PATH"; if small "$top"; then echo small; else echo no; fi ); }
 want 'the run with the real docker takes a folder for a small disk of its own when it lies on another disk than its parent and holds 1 MiB at most' "$(disk 7 1 64) $(disk 7 1 1024)" 'small small'
 want 'and not when it lies on the disk of its parent, when that disk is larger, or when nobody can say' "$(disk 1 1 64) $(disk 7 1 1025) $(disk 7 1 480000000) $(disk 7 1 64 yes) $(disk 7 1 none)" 'no no no no no'
 want 'it fills a disk only after that look, with no more than a small disk holds, and writes nothing there before' "$(grep -c 'dd if=' "$from/real/run.sh") $(grep -c '^  small "\$c" && dd if=/dev/zero of="\$c/filler" bs=4k count=16 > /dev/null 2>&1$' "$from/real/run.sh") $(grep -A1 '^  mount -t tmpfs -o size=64k,mode=0700 tmpfs "\$c"$' "$from/real/run.sh" | grep -c '^  small "\$c" || {$')" '1 1 1'
+# It changes the machine, so it asks where it is: at its top, once more right before its first command that changes the machine, and in each part.
+# Of that file, only these few lines run here, and only when they are one whole "if". Nothing else of it runs anywhere but on GitHub.
+printf '%s\n' '#!/bin/bash' 'echo "$ID_U"' > "$top/disk/id"; chmod +x "$top/disk/id"
+lines_of() { sed -n "$1,$(($1+$2-1))p" "$from/real/run.sh"; }                                  # LINE LINES: these lines of it
+where() {   # LINE LINES GITHUB_ACTIONS RUNNER_ENVIRONMENT ID: what these lines do on such a machine
+  local text; text=$(lines_of "$1" "$2")
+  case $text in 'if ['*$'\n''fi'|'  if ['*$'\n''  fi') ;; *) echo 'not one if '; return ;; esac
+  ( export GITHUB_ACTIONS=$3 RUNNER_ENVIRONMENT=$4 ID_U=$5 PATH="$top/disk:$PATH"; eval "$text"; echo goes-on ) 2>&1 | tr '\n' ' '
+}
+ask_top='^if \[ "\${GITHUB_ACTIONS:-}" != true \] || \[ "\${RUNNER_ENVIRONMENT:-}" != github-hosted \] ||$'
+ask_part='^  if \[ "\${GITHUB_ACTIONS:-}" != true \] || \[ "\${RUNNER_ENVIRONMENT:-}" != github-hosted \] || \[ "\$(id -u)" != 0 \]; then$'
+g1=$(grep -n "$ask_top" "$from/real/run.sh" | sed -n 1p | cut -d : -f 1); g2=$(grep -n "$ask_top" "$from/real/run.sh" | sed -n 2p | cut -d : -f 1); g1=${g1:-1}; g2=${g2:-1}
+no='Only as root on a runner that GitHub hosts, where nothing of an installation is. '
+want 'the run with the real docker asks where it is at its top, and with the same lines once more' "$(grep -c "$ask_top" "$from/real/run.sh") $(lines_of "$g2" 5)" "2 $(lines_of "$g1" 5)"
+want 'nothing before that second time changes the machine, and the first command that does comes right after it' "$(sed -n "1,${g2}p" "$from/real/run.sh" | grep -cE '^((twice|docker|install|mount|umount|rm|dd|systemctl|curl|chown|chmod|mkdir|touch|cp|mv|ln|tee|cd|fresh|start) |[A-Za-z]+=\$\((mktemp|image) )') $(lines_of $((g2+6)) 1)" '0 W=$(mktemp -d) || exit 1'
+want 'the second time it goes on only as root on a runner that GitHub hosts' "$(where "$g2" 5 '' github-hosted 0)$(where "$g2" 5 true self-hosted 0)$(where "$g2" 5 true github-hosted 501)" "$no$no$no"
+want 'each part of it asks once more, as its first step' "$(grep -c "$ask_part" "$from/real/run.sh") $(grep -A2 '^if \[ "\$part" = [a-z-]* \]; then$' "$from/real/run.sh" | grep -c "$ask_part")" '4 4'
+no='Only as root on a runner that GitHub hosts. '; said=; while read -r g; do said="$said$(where "$g" 4 true github-hosted 0)$(where "$g" 4 '' github-hosted 0)$(where "$g" 4 true self-hosted 0)$(where "$g" 4 true github-hosted 501)"; done < <(grep -n "$ask_part" "$from/real/run.sh" | cut -d : -f 1)
+want 'and a part goes on only as root on a runner that GitHub hosts' "$said" "goes-on $no$no${no}goes-on $no$no${no}goes-on $no$no${no}goes-on $no$no$no"
 want 'update-server gives the server 30 s to end, each time' "$(grep -cE 'docker compose (stop|restart) ' "$from/update-server")" "$(grep -cE 'docker compose (stop -t 30|restart --no-deps -t 30) server' "$from/update-server")"
 
 if only update-server; then
