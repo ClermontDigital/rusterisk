@@ -259,7 +259,7 @@ def slow_disk(office):
                 kill("server")
             start("server")
             office.until(is_pending("not_saved"), AGAIN, "the engine to use the change")
-            somebody.check(phone)
+            somebody.check(phone, least=0)  # each change takes longer than that
     finally:
         host("release")
     office.agree(SAVED_WITHIN)

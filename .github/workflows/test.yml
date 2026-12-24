@@ -373,7 +373,8 @@ jobs:
   both:
     name: The engine and the real server
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # Usually 11, and more than half of it is for the two images.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
