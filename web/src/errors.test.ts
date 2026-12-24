@@ -71,8 +71,17 @@ test("what is gone already is not said to be still there", () => {
   const refused = (code: string, status: number) => isStillThere(new ApiError(code, "", status));
   assert.ok(refused("sign_in_off", 503));
   assert.ok(refused("database_held", 503));
+  assert.ok(refused("update_on_trial", 503));
+  assert.ok(refused("data_waits", 503));
   assert.ok(!refused("not_found", 404));
   assert.ok(!refused("message_not_found", 404));
+});
+
+test("while the pages are shut, nothing says that phones or calls work", () => {
+  for (const code of ["update_on_trial", "data_waits"]) {
+    assert.match(explained(code), /^Nothing was changed\. .* This does not stop /);
+    assert.doesNotMatch(explained(code), /carry on|phones do|work/);
+  }
 });
 
 test("a fault in the page is not blamed on the person", () => {

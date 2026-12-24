@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { afterEach, type TestContext } from "node:test";
 
 import { Window } from "happy-dom";
-import { createElement } from "react";
+import { type ComponentType, createElement } from "react";
 
 import type {
   Account,
@@ -82,7 +82,14 @@ export function hurry(t: TestContext): void {
 
 // These look for a document as soon as they are loaded.
 const { createRoot } = await import("react-dom/client");
-const { App } = await import("../src/app.tsx");
+const { App, pagesAt } = await import("../src/app.tsx");
+
+/** In a browser some of them come later. Here they are ready, so that a page opens at once. */
+const PAGES: Record<string, ComponentType> = {
+  "/pair": await pagesAt("/pair"),
+  "/voicemail": await pagesAt("/voicemail"),
+};
+const VISITOR = await pagesAt("/");
 
 export const ANNA: Extract<SessionState, { state: "signed_in" }> = {
   state: "signed_in",
@@ -224,7 +231,7 @@ export class Page {
     const container = document.createElement("div");
     document.body.replaceChildren(container);
     const root = createRoot(container);
-    root.render(createElement(App));
+    root.render(createElement(App, { Pages: PAGES[location.pathname] ?? VISITOR }));
     this.close = () => root.unmount();
   }
 
@@ -292,6 +299,14 @@ export class Page {
     const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set;
     set?.call(input, text);
     input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  /** What every change to an account asks for again. */
+  async confirm(): Promise<void> {
+    await until("the form", () => this.dialog());
+    const password = this.says("Password you have now") ? "Password you have now" : "Your password";
+    this.type(password, "correct horse battery");
+    this.type("Code from your authenticator", "123456");
   }
 
   /** What Escape does to a dialog in a browser. */
