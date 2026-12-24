@@ -45,8 +45,8 @@ pub fn check(proc: &Path) -> Result<(), Unwell> {
     for name in WATCHED {
         let same = tasks.iter().filter(|task| task.name == name);
         let began = same.map(|task| task.began).max();
-        let ran = this.began.saturating_sub(began.ok_or(Unwell::Missing(name))?);
-        if ran < LONG_ENOUGH.as_secs() * TICKS_PER_SECOND {
+        let began = began.ok_or(Unwell::Missing(name))?;
+        if this.began.saturating_sub(began) < LONG_ENOUGH.as_secs() * TICKS_PER_SECOND {
             return Err(Unwell::New(name));
         }
     }
