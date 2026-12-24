@@ -1,6 +1,6 @@
 """The end-to-end tests of the engine. run.sh runs one phase of one suite at a time:
 
-prepare    write the extensions, before the engine starts
+prepare    look at the network, and write the extensions, before the engine starts
 run        place calls, while the engine runs
 summary    look at how the engine ended, print every result, and fail if any test
            failed or did not run. Its log comes in on standard input
@@ -12,6 +12,7 @@ nobody should send, "faults" has an engine that breaks when someone dials *990 t
 """
 
 import re
+import socket
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -26,6 +27,16 @@ def prepare(numbers):
     for number, phones in numbers.items():
         site.add(number, phones)
     site.write()
+
+
+def has_a_way_out():
+    """Whether this network has a way to any other. Nothing is sent to find out."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))  # an address that belongs to nobody
+        except OSError:
+            return False
+    return True
 
 
 def place_calls():
@@ -80,6 +91,8 @@ def main():
     suite, phase = sys.argv[1:]
     before, during, test, judge = SUITES[suite]
     if phase == "prepare":
+        if has_a_way_out():
+            sys.exit("The network of the tests has a way out, and must not have one.")
         before()
     elif phase == "run":
         during()

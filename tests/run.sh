@@ -2,7 +2,7 @@
 # Call tests with real softphones. Needs only Docker.
 #
 #   tests/run.sh             start the engine, place calls, and check what each side hears
-#   tests/run.sh --selftest  only prove that the check of the sound catches bad sound
+#   tests/run.sh --selftest  only prove that the checks of the sound and of the lines work
 #   tests/run.sh --server    the engine with a server that comes, goes and makes mistakes
 #   tests/run.sh --both      the engine with the real server, and each of them stops and comes back
 #   tests/run.sh --disks     the same, with disks that are full, slow, broken or older copies
@@ -11,7 +11,8 @@
 #   tests/run.sh --stand-ins phones that other people have written
 #
 # Everything has the number of this run in its name, and nothing is published on this computer. So
-# it can run beside a phone system that is in use, and beside other runs.
+# it can run beside a phone system that is in use, and beside other runs. The network of a run has no
+# way to any other.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -68,10 +69,32 @@ scratch=$(mktemp -d)
 mkdir "$scratch/trial" "$scratch/machine" && echo none >"$scratch/machine/machine"
 trap clean_up EXIT
 
+# An internal one, so nothing that a test does gets to the internet or to a telephone line. The
+# engine finds its address by the way to the internet, which is not there. So it gets a fixed one,
+# and Docker allows that only in a range that somebody has chosen. Docker chooses it itself here,
+# because it knows which ones this computer uses already. Another run can take it in between.
+make_network() {
+  local range
+  for _ in 1 2 3 4 5; do
+    docker network create --internal "$run" >/dev/null || return 1
+    range=$(docker network inspect --format '{{(index .IPAM.Config 0).Subnet}}' "$run")
+    docker network rm "$run" >/dev/null
+    # All others get one of the first 128 addresses, also while the engine is stopped.
+    if docker network create --internal --subnet "$range" --ip-range "${range%/*}/25" "$run" \
+      >/dev/null 2>&1; then
+      engine_address=${range%.*}.200
+      return
+    fi
+  done
+  echo "Docker has no range for the network of this run." >&2
+  return 1
+}
+
 docker build --quiet --tag "$phones_image" --target "$phones" "$root/tests" >/dev/null
+make_network
 
 if [ "${1:-}" = --selftest ]; then
-  docker run --rm --name "$run-phones" --init --read-only --cap-drop ALL \
+  docker run --rm --name "$run-phones" --init --read-only --cap-drop ALL --network "$run" \
     --security-opt no-new-privileges --tmpfs /work:uid=10001,mode=700,size=128m \
     "$phones_image" python3 -m calltest.selftest
   exit
@@ -151,15 +174,15 @@ if [ -n "$has_server" ]; then
   make_disk data 10001
   make_web web 10001
 fi
-docker network create "$run" >/dev/null
 docker volume create "$run-work" >/dev/null
 docker volume create --opt type=tmpfs --opt device=tmpfs \
   --opt o=size=64k,mode=755,uid=10002,gid=10002 "$run-run" >/dev/null
 suite prepare </dev/null
 
-# As compose.yaml has it, except for what the tests need. The address of the engine is not set, so
-# they show that it finds its own.
+# As compose.yaml has it, except for what the tests need. That the engine finds its own address is
+# shown by crates/engine/tests/container.rs.
 docker run --detach --name "$run-engine" --network "$run" --network-alias engine \
+  --ip "$engine_address" --env RUSTERISK_ADDRESS="$engine_address" \
   --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --memory-swap 512m \
   --pids-limit 64 --ulimit core=0 --restart on-failure \
   --volume "$run-run:/run/engine" \
@@ -355,8 +378,12 @@ if [ "$bad" = 0 ]; then exit 0; fi
 # Everyone can read this. See masked in calltest/results.py.
 end_of_log() {
   echo "The end of the $1's log:"
-  docker logs --tail 40 "$run-$1" 2>&1 | sed -E 's/d[0-9a-f]{16}/(a phone)/g'
+  docker logs --tail 40 "$run-$1" 2>&1 |
+    sed -E 's/(^|[^0-9a-f])d[0-9a-f]{16}([^0-9a-f]|$)/\1(a phone)\2/g'
 }
 end_of_log engine
-if [ -n "$has_server" ]; then end_of_log server; fi
+if [ -n "$has_server" ]; then
+  end_of_log front
+  end_of_log server
+fi
 exit 1
