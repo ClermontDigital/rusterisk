@@ -226,7 +226,8 @@ impl Line {
     }
 
     fn complaints(&self) -> String {
-        let all = self.phones.iter().flat_map(|phone| &phone.complaints);
+        let all = self.phones.iter();
+        let all = all.flat_map(|phone| phone.complaints.iter().chain(&phone.jumps));
         let all: Vec<_> = all.chain(&self.astray).cloned().collect();
         all.join("\n")
     }
@@ -837,7 +838,7 @@ fn with_number_one(text: &str) -> String {
 #[test]
 fn they_complain_about_a_wrong_change() {
     type Wrong = fn(&str) -> String;
-    let cases: [(Change, &str, Wrong, &str); 19] = [
+    let cases: [(Change, &str, Wrong, &str); 20] = [
         (
             Change::Hold,
             "INVITE",
@@ -867,6 +868,12 @@ fn they_complain_about_a_wrong_change() {
             "INVITE",
             |it| it.replacen("o=- 7 2 ", "o=- 7 1 ", 1),
             "its number went from 1 to 1",
+        ),
+        (
+            Change::Hold,
+            "INVITE",
+            |it| it.replacen("o=- 7 2 ", "o=- 7 0 ", 1),
+            "its number went from 1 to 0",
         ),
         (
             Change::Hold,
@@ -972,6 +979,31 @@ fn they_complain_about_a_wrong_change() {
         line.run(SECOND);
         let complaints = line.complaints();
         assert!(complaints.contains(wanted), "{n}, {wanted}: {complaints}");
+    }
+}
+
+/// The office does that when offers cross, so a test can allow it. Nothing else changes.
+#[test]
+fn a_number_that_jumps_is_counted_on_its_own() {
+    for number in [0, 1, 2, 3, 9] {
+        let (is_good, is_jump) = (number > 1, number > 2);
+        let mut line = talking(Weather::Fine, 1);
+        line.change = Box::new(move |_, text| {
+            let is_it = text.starts_with("INVITE");
+            let next = format!("o=- 7 {number} ");
+            Some(if is_it {
+                text.replacen("o=- 7 2 ", &next, 1)
+            } else {
+                text
+            })
+        });
+        line.wants(0, Change::Hold);
+        line.run(SECOND);
+        let phone = &line.phones[1];
+        assert_eq!(phone.jumps.len(), usize::from(is_jump), "{number}");
+        assert_eq!(phone.complaints.is_empty(), is_good, "{number}");
+        let way = [Direction::BOTH, Direction::HEARS][usize::from(is_good)];
+        assert_eq!(line.call(1).terms.way, way, "{number}");
     }
 }
 

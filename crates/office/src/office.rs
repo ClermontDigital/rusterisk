@@ -96,6 +96,9 @@ pub struct Office {
     strangers: BTreeMap<SocketAddr, Vec<Vec<u8>>>,
     /// Every message that the phones have sent.
     pub sent: Vec<Vec<u8>>,
+    /// A test sets this before two phones want something at the same moment. Only then may the
+    /// number of a description jump, see `Phone::jumps`.
+    pub offers_may_cross: bool,
 }
 
 impl Setup {
@@ -185,6 +188,7 @@ impl Setup {
             astray: Vec::new(),
             strangers: BTreeMap::new(),
             sent: Vec::new(),
+            offers_may_cross: false,
         }
     }
 }
@@ -347,8 +351,10 @@ impl Office {
     /// Everything that anyone has complained about so far.
     pub fn wrong(&self) -> Vec<String> {
         let phones = self.phones.iter().flat_map(|phone| &phone.complaints);
+        let jumps = self.phones.iter().flat_map(|phone| &phone.jumps);
+        let jumps = jumps.filter(|_| !self.offers_may_cross);
         let all = phones.chain(&self.referee.fouls).chain(&self.astray);
-        all.cloned().collect()
+        all.chain(jumps).cloned().collect()
     }
 
     /// Nothing is left open, although not everything is over yet.
