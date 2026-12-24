@@ -64,7 +64,7 @@ fn ben_was_here() -> Registration {
         device: DeviceId::parse(BEN).unwrap(),
         contact: format!("sip:{BEN}@{BEN_AT};x=y").into(),
         address: BEN_AT.parse().unwrap(),
-        seconds_left: 3000,
+        seconds_left: 200,
     }
 }
 
@@ -90,7 +90,7 @@ fn a_phone_can_be_called_after_a_restart() {
     let mut world = World::new();
     Phone::anna().register(&mut world);
     Phone::ben().register(&mut world);
-    world.wait(600.0);
+    world.wait(100.0);
     let all = kept(&mut world);
     assert_eq!(all.len(), 2);
     assert_eq!(all[1], ben_was_here());
@@ -111,10 +111,10 @@ fn a_phone_can_be_called_after_a_restart() {
     world.end(leg(1), Cause::HungUp);
 
     // It comes back before its time is over, and is still the same phone.
-    world.wait(2000.0);
+    world.wait(150.0);
     world.got(BEN_AT);
     assert_eq!(Phone::ben().register(&mut world), contact);
-    world.wait(1000.0);
+    world.wait(50.0);
     let device = DeviceId::parse(ANNA).unwrap();
     assert_eq!(world.event(), SignalEvent::Unregistered { device });
 }
@@ -124,7 +124,7 @@ fn a_phone_that_does_not_come_back_after_a_restart() {
     let mut world = World::new();
     restore(&mut world, &[ben_was_here()]);
     ben_is_here(world.event());
-    world.wait(2999.0);
+    world.wait(199.0);
     world.no_event();
     world.wait(1.0);
     let device = DeviceId::parse(BEN).unwrap();
@@ -179,7 +179,7 @@ fn what_was_kept_has_to_make_sense() {
     };
     restore(&mut world, &[long.clone(), long]);
     ben_is_here(world.event());
-    assert_eq!(kept(&mut world)[0].seconds_left, 3600);
+    assert_eq!(kept(&mut world)[0].seconds_left, 300);
 }
 
 #[test]

@@ -176,7 +176,7 @@ impl World {
             device: DeviceId::parse(BEN.id).unwrap(),
             contact: format!("sip:ben@{}", BEN.at).into(),
             address: BEN.at.parse().unwrap(),
-            seconds_left: 3600,
+            seconds_left: 300,
         }]);
         world
     }

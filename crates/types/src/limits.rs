@@ -43,8 +43,9 @@ pub const CHALLENGES_PER_DEVICE: usize = 8;
 pub const FAILURES: usize = 10;
 pub const FAILURES_WITHIN: Duration = MINUTE;
 pub const FAILED_WAIT: Duration = Duration::from_secs(5);
-/// What a phone may ask for. More or less becomes the nearest of these.
-pub const REGISTRATION_TIME: RangeInclusive<Duration> = MINUTE..=HOUR;
+/// What a phone may ask for. More or less becomes the nearest of these. Short, so that a phone that
+/// we have lost rings again within minutes.
+pub const REGISTRATION_TIME: RangeInclusive<Duration> = MINUTE..=Duration::from_secs(5 * 60);
 /// How long a removed device can still be there.
 pub const REMOVED_WITHIN: Duration = Duration::from_secs(5);
 
