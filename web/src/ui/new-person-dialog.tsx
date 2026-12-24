@@ -8,7 +8,7 @@ import { useSite, WHILE_UNUSED } from "../site.ts";
 import { whatGoes, whatStays } from "../voicemail.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { CALLS_END } from "./extension-dialogs.tsx";
-import { errorFor, Field, FormError, NAME_ERRORS, Submit } from "./form.tsx";
+import { errorFor, Field, FormError, NAME_ERRORS, NAME_RULE, Submit } from "./form.tsx";
 import { useAction } from "./hooks.ts";
 
 interface Props {
@@ -65,7 +65,7 @@ export function NewPerson({ extension, voicemail, onChanged, onClose }: Props) {
         </div>
         <Field
           label="Name of the new person"
-          hint="Other phones show it when this one calls."
+          hint={`Other phones show it when this one calls. ${NAME_RULE}`}
           value={name}
           onChange={setName}
           error={nameError}
