@@ -35,6 +35,7 @@ totp-rs = { version = "6.0", default-features = false, features = ["alloc"] }
 tower-http = { version = "0.7", default-features = false, features = ["limit", "timeout"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+unicode-normalization = { version = "0.1", default-features = false }
 webpki-roots = "1"
 
 [dev-dependencies]
@@ -51,19 +52,3 @@ all = { level = "deny", priority = -1 }
 dbg_macro = "deny"
 todo = "deny"
 unwrap_used = "deny"
-
-# Enough for readable backtraces, at a fraction of the disk space.
-[profile.dev]
-debug = "line-tables-only"
-
-# Hashing a password is slow on purpose. Without this it takes a second in the tests.
-[profile.dev.package.argon2]
-opt-level = 3
-
-[profile.dev.package.blake2]
-opt-level = 3
-
-[profile.release]
-strip = true
-lto = "thin"
-codegen-units = 4

@@ -1,5 +1,7 @@
 //! What people sign in with.
 
+use unicode_normalization::UnicodeNormalization;
+
 use super::*;
 
 text_type! {

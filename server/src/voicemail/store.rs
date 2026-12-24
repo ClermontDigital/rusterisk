@@ -22,7 +22,6 @@ use std::{
 };
 
 use ::types::Timestamp;
-
 use rustix::{
     fs::{AtFlags, FileType, Mode, OFlags, fstatvfs, openat, statat},
     io::Errno,

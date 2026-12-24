@@ -77,8 +77,8 @@ pub const FCM_KEY_FILE: &str = "RUSTERISK_FCM_KEY_FILE";
 
 #[derive(Debug, Clone)]
 pub struct PushTiming {
-    /// From the start of a call: two thirds of `RING_SECONDS` in the dialplan. A phone that wakes
-    /// later than that does not ring any more.
+    /// From the start of a call: two thirds of the time that the engine lets it ring. A phone that
+    /// wakes later than that does not ring any more.
     pub useful: Duration,
     /// For one attempt.
     pub apple_answer: Duration,
