@@ -13,13 +13,10 @@ is always a name with its digest, without a port in the name. Each waits until D
 container healthy, and then asks Docker itself whether it is. So the images of the server, `engine`,
 `phones` and `web` need a health check.
 
-**They are not for use yet,** and each says so in its second line. That line stays until both of
-these are done:
-
-- The server looks for the file that says that it is on trial, and has the command `restored`.
-  It has `calls` and `check-database`. "Installation, updates and backups" in
-  [the contract](../docs/ARCHITECTURE.md) says what the scripts need of each.
-- They have run with the real server and the real engine.
+**They are not for use yet,** and each says so in its second line. That line stays until they have
+run with the real server and the real engine. "Installation, updates and backups" in
+[the contract](../docs/ARCHITECTURE.md) says what the scripts need of the server: the file that says
+that it is on trial, and the commands `calls`, `check-database` and `restored`.
 
 ## Trying them
 
