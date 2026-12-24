@@ -269,3 +269,87 @@ test("only a phone line that answers takes the first warning away", async () => 
   await says([one], "Reception");
   await until("the warning is gone", () => !isThere());
 });
+
+test("an engine that is gone for a moment is no reason for an alarm", async () => {
+  const emergency: Status["emergency"] = [{ office: 1, state: "line_answers" }];
+  const well = { ...FINE, emergency };
+  // While nothing waits, the server knows that no phone was removed in vain.
+  const nothing = { pending_changes: false, pending: null, removed_phones: [] };
+  const gone: Status = { ...real("unreachable"), ...nothing };
+  const wrong: Status = { ...gone, engine_trouble: { kind: "another_server", reason: "No." } };
+  let status: Status = well;
+  let answers = true;
+  const page = open(
+    "/",
+    server({ "GET status": () => (answers ? status : new Refused(502, "bad_gateway")) }),
+  );
+  await page.sees("Reception");
+  await until("the warning is gone", () => !page.says(NONE));
+  const look = async () => {
+    page.comeBack();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  const saysNothing = () => !page.says(NONE) && document.querySelector(".notice") === null;
+  for (status of [gone, gone, wrong]) {
+    await look();
+    assert.ok(saysNothing());
+  }
+  status = well;
+  await page.later();
+  assert.ok(saysNothing());
+
+  status = gone;
+  await look();
+  assert.ok(saysNothing(), "a new moment");
+  await page.later();
+  await page.sees("Calls may not work");
+  assert.ok(page.says(NONE));
+
+  // What was good news before the server itself was gone is too old to be shown for a moment.
+  status = well;
+  await page.later();
+  await until("all is well again", saysNothing);
+  answers = false;
+  await page.later();
+  await page.later();
+  answers = true;
+  status = gone;
+  await look();
+  await page.sees(NONE);
+});
+
+test("the page looks again soon when the engine is gone, and forgets nothing", async (t) => {
+  const real = globalThis.setTimeout;
+  const waits: number[] = [];
+  t.mock.method(globalThis, "setTimeout", (act: () => void, wait = 0) => {
+    waits.push(wait);
+    return real(act, wait);
+  });
+  let status: Status = FINE;
+  const page = open(
+    "/extensions/101",
+    server({
+      "GET status": () => status,
+      "DELETE devices/d1111": () => {
+        status = { ...FINE, engine: "unreachable" };
+        return { applied: false };
+      },
+    }),
+  );
+  await page.sees("Pair a mobile phone");
+  document.querySelector<HTMLElement>('[aria-label^="Remove the desk phone"]')?.click();
+  await until("the question", () => page.dialog());
+  waits.length = 0;
+  await page.click("Remove phone");
+  const NOTICE = "A removed phone may still work";
+  await page.sees(NOTICE);
+  await until("the next look", () => waits.includes(3_000));
+  assert.ok(!waits.includes(15_000));
+  assert.ok(!page.says("It is not known yet whether calls work"));
+  await page.later();
+  await page.sees("It is not known yet whether calls work");
+  assert.ok(page.says(NOTICE));
+  status = FINE;
+  await page.later();
+  await until("it is done", () => !page.says(NOTICE));
+});
