@@ -1,6 +1,8 @@
 //! What the engine asks for, apart from calls: hard times, a restart, and faults.
 
-use types::Registration;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use types::{Random, Registration};
 
 use super::*;
 
@@ -211,4 +213,172 @@ fn a_leg_that_only_one_side_knows() {
     world.no_leg_is_left();
     check(&mut world, Lane::Ordinary, &[ben]);
     assert_eq!(world.event(), gone(ben, Gone::Broken));
+}
+
+// Faults of our own.
+
+/// Does something that breaks, and gives what is in `out` afterwards.
+fn breaks(world: &mut World, mut out: Out, act: impl FnOnce(&mut Sip, Now, &mut Out)) -> Out {
+    let now = Now {
+        since_start: world.now,
+        wall: Timestamp::UNIX_EPOCH,
+    };
+    let act = AssertUnwindSafe(|| act(&mut world.sip, now, &mut out));
+    assert!(catch_unwind(act).is_err(), "it did not break");
+    world.sip.recover(&mut out);
+    out
+}
+
+fn only(event: SignalEvent) -> Out {
+    Out {
+        events: vec![event],
+        ..Out::default()
+    }
+}
+
+#[test]
+fn a_fault_ends_one_leg_and_leaves_nothing_of_it() {
+    for answers in [false, true] {
+        let mut world = World::new();
+        let (other, _) = talk_to_ben(&mut world, 1);
+        let caller = Caller::calls(&mut world, "*991");
+        let leg = caller.leg;
+        let order = match answers {
+            true => SignalOrder::Answer {
+                leg,
+                sdp: sdp(ANSWER),
+            },
+            false => SignalOrder::End {
+                leg,
+                why: Cause::NotFound,
+            },
+        };
+        let out = breaks(&mut world, Out::default(), |sip, now, out| {
+            sip.order(now, order, out);
+        });
+        assert_eq!(out, only(gone(leg, Gone::Broken)));
+
+        // Neither side finds it any more.
+        answer(&mut world, leg);
+        world.nothing_went_out();
+        world.send(ANNA_AT, &caller.cancel());
+        world.got_one(ANNA_AT, "481");
+        world.no_event();
+        // The other call does not notice.
+        world.end(other, Cause::HungUp);
+        let bye = world.got_one(BEN_AT, "BYE");
+        world.send(BEN_AT, &bye.reply("200 OK", "", ""));
+        world.wait(60.0);
+        world.nothing_went_out();
+        world.no_leg_is_left();
+    }
+}
+
+#[test]
+fn a_fault_takes_nothing_from_what_was_done_before() {
+    let mut world = World::new();
+    let good = Caller::calls(&mut world, "102").leg;
+    let mut anna = Phone::new(ANNA, "anna's", "192.168.1.11:40001");
+    anna.n = 100;
+    anna.invite(&mut world, "*991");
+    world.packets.clear();
+    let SignalEvent::Called { leg: bad, .. } = world.event() else {
+        panic!("no call");
+    };
+    let ring = |leg| SignalOrder::Progress { leg, early: None };
+    let mut out = Out::default();
+    let now = Now {
+        since_start: world.now,
+        wall: Timestamp::UNIX_EPOCH,
+    };
+    world.sip.order(now, ring(good), &mut out);
+    let before = out.clone();
+    assert_eq!(before.packets.len(), 1);
+    let out = breaks(&mut world, out, |sip, now, out| {
+        sip.order(now, ring(bad), out);
+    });
+    assert_eq!(out.packets, before.packets);
+    assert_eq!(out.events, [gone(bad, Gone::Broken)]);
+}
+
+#[test]
+fn a_fault_in_a_timer_does_not_hold_up_the_others() {
+    let mut world = World::new();
+    let contact = Phone::ben().register(&mut world);
+    for n in 1..=3 {
+        call(&mut world, leg(n), contact);
+    }
+    world.packets.clear();
+    let mut faulty = world.sip.legs.take(leg(2)).unwrap();
+    faulty.is_faulty = true;
+    world.sip.legs.put(world.now, faulty);
+
+    world.now += Duration::from_millis(500);
+    let out = breaks(&mut world, Out::default(), |sip, now, out| sip.due(now, out));
+    // The first one was done already, and it stays done.
+    assert_eq!(out.packets.len(), 1);
+    assert_eq!(out.events, [gone(leg(2), Gone::Broken)]);
+    // The last one is still due, and its fault does not come again.
+    assert_eq!(world.sip.next_due(), Some(world.now));
+    world.act(|sip, now, out| sip.due(now, out));
+    world.got_one(BEN_AT, "INVITE");
+    world.no_event();
+    assert_eq!(world.sip.legs.iter().count(), 2);
+}
+
+#[test]
+fn a_fault_before_there_is_a_leg() {
+    struct Broken;
+    impl Random for Broken {
+        fn fill(&mut self, _: &mut [u8]) {
+            panic!("it is broken");
+        }
+    }
+    let mut world = World::new();
+    let contact = Phone::ben().register(&mut world);
+    let mut anna = Phone::anna();
+    anna.invite(&mut world, "102");
+    world.packets.clear();
+    world.event();
+    let random = std::mem::replace(&mut world.sip.random, Box::new(Broken));
+
+    // The exchange knows a leg that it calls, so it has to hear of it.
+    let order = SignalOrder::Call {
+        leg: leg(1),
+        to: bens_phone(contact),
+        shown: Shown {
+            number: None,
+            name: None,
+        },
+        call: None,
+        sdp: sdp(OFFER),
+    };
+    let out = breaks(&mut world, Out::default(), |sip, now, out| {
+        sip.order(now, order, out);
+    });
+    assert_eq!(out, only(gone(leg(1), Gone::Broken)));
+    // It has not heard of this one yet.
+    let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
+    let invite = anna.request("INVITE", "sip:102@192.168.1.2", "<sip:102@a>", &more);
+    let out = breaks(&mut world, Out::default(), |sip, now, out| {
+        sip.received(now, path(ANNA_AT), invite.as_bytes(), out);
+    });
+    assert_eq!(out, Out::default());
+    assert_eq!(world.sip.legs.iter().count(), 1);
+
+    // Everything goes on once that is over.
+    world.sip.random = random;
+    call(&mut world, leg(2), contact);
+    world.got_one(BEN_AT, "INVITE");
+    anna.invite(&mut world, "102");
+    world.got_one(ANNA_AT, "100");
+    world.event();
+}
+
+#[test]
+fn nothing_to_recover_from() {
+    let mut world = World::new();
+    let mut out = only(gone(leg(1), Gone::HungUp));
+    world.sip.recover(&mut out);
+    assert_eq!(out, only(gone(leg(1), Gone::HungUp)));
 }

@@ -37,6 +37,9 @@ use crate::{
 
 /// How we call ourselves in messages.
 const NAME: &str = "Rusterisk";
+/// Whoever dials this gets a leg that breaks, to test that a fault ends one call and no more.
+#[cfg(any(test, feature = "faults"))]
+const FAULT: &str = "*991";
 /// The exchange may not have heard yet of a leg that is younger than this.
 const YOUNG: Duration = Duration::from_secs(5);
 
@@ -91,6 +94,16 @@ pub struct Out {
     pub close: Vec<u64>,
 }
 
+/// Something that has begun, and how much was in `Out` before it.
+#[derive(Debug, Clone, Copy)]
+struct Begun {
+    /// If the exchange knows of it.
+    leg: Option<LegId>,
+    packets: usize,
+    events: usize,
+    close: usize,
+}
+
 pub struct Sip {
     settings: Settings,
     random: Box<dyn Random>,
@@ -99,6 +112,7 @@ pub struct Sip {
     registrar: Registrar,
     replies: Replies,
     legs: Legs,
+    begun: Option<Begun>,
     refuses_ordinary: bool,
     /// How many legs and names there have been. So none is used twice.
     made: u64,
@@ -112,6 +126,7 @@ impl Sip {
             registrar: Registrar::default(),
             replies: Replies::default(),
             legs: Legs::default(),
+            begun: None,
             refuses_ordinary: false,
             made: 0,
             settings,
@@ -119,7 +134,33 @@ impl Sip {
         }
     }
 
+    /// Has to be called after a panic in any of the functions that take `out`, with the same `out`.
+    /// Then what broke has never been, only that its leg is gone. All else goes on.
+    pub fn recover(&mut self, out: &mut Out) {
+        let Some(begun) = self.begun.take() else {
+            return;
+        };
+        out.packets.truncate(begun.packets);
+        out.events.truncate(begun.events);
+        out.close.truncate(begun.close);
+        if let Some(leg) = begun.leg {
+            let why = Gone::Broken;
+            out.events.push(SignalEvent::Gone { leg, why });
+        }
+    }
+
+    /// What is in `out` by now stays there if something breaks from here on.
+    fn begin(&mut self, leg: Option<LegId>, out: &Out) {
+        self.begun = Some(Begun {
+            leg,
+            packets: out.packets.len(),
+            events: out.events.len(),
+            close: out.close.len(),
+        });
+    }
+
     pub fn received(&mut self, now: Now, path: Path, bytes: &[u8], out: &mut Out) {
+        self.begin(None, out);
         let now = now.since_start;
         let message = match self.gate.check(path, bytes) {
             Ok(message) => message,
@@ -141,6 +182,7 @@ impl Sip {
     }
 
     pub fn order(&mut self, now: Now, order: SignalOrder, out: &mut Out) {
+        self.begin(None, out);
         let now = now.since_start;
         match order {
             SignalOrder::Call {
@@ -189,6 +231,7 @@ impl Sip {
 
     /// Phones that are not in the new site any more, or that have a new password, are signed out.
     pub fn site(&mut self, _now: Now, site: Arc<Site>, out: &mut Out) {
+        self.begin(None, out);
         let gone = self.auth.set_site(&site);
         let gone = self.registrar.sign_out(&gone);
         out.events.extend(gone.into_iter().map(unregistered));
@@ -207,6 +250,7 @@ impl Sip {
     /// What was kept can be old or damaged, so it is checked like something from outside. A phone
     /// that has signed in since then knows better.
     pub fn restore(&mut self, now: Now, kept: Vec<Registration>, out: &mut Out) {
+        self.begin(None, out);
         for kept in kept {
             let (device, address) = (kept.device.clone(), kept.address.ip());
             let is_ours = self.auth.knows(&device) && self.gate.is_local(address);
@@ -227,6 +271,7 @@ impl Sip {
     }
 
     pub fn due(&mut self, now: Now, out: &mut Out) {
+        self.begin(None, out);
         let now = now.since_start;
         for leg in self.legs.due(now) {
             self.step(now, leg, out, |leg, cx| leg.due(cx));
@@ -251,6 +296,7 @@ impl Sip {
         step: impl FnOnce(&mut Leg, &mut Context<'_>),
     ) {
         if let Some(mut leg) = self.legs.take(id) {
+            self.begin(leg.is_open().then_some(id), out);
             let cx = &mut Context {
                 now,
                 office: self.settings.office,
@@ -259,7 +305,10 @@ impl Sip {
             };
             step(&mut leg, cx);
             leg.go_on(cx);
+            #[cfg(any(test, feature = "faults"))]
+            assert!(!leg.is_faulty, "the fault that someone has dialled");
             self.legs.put(now, leg);
+            self.begin(None, out);
         }
     }
 
@@ -422,7 +471,6 @@ impl Sip {
         }
         let reply = draft.finish(None);
         out.packets.push((path, reply.clone()));
-        self.replies.keep(now, key, reply);
         match (change, contact.map(|contact| contact.id)) {
             (Ok(Change::Here { same_phone }), Some(contact)) => {
                 for leg in self.legs.of_device(&device) {
@@ -439,6 +487,8 @@ impl Sip {
             (Ok(_), _) => {}
             (Err(code), _) => info!(%device, code, "a phone could not register"),
         }
+        // Last of all. Whoever gets this reply again would not be looked at again.
+        self.replies.keep(now, key, reply);
     }
 
     fn invite(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
@@ -476,6 +526,10 @@ impl Sip {
         let from = Caller::Device(device);
         let (tag, peer) = (self.new_tag(), from.clone());
         let mut leg = Leg::received(now, id, tag, peer, path, request, contact);
+        #[cfg(any(test, feature = "faults"))]
+        {
+            leg.is_faulty = dialled.as_ref().is_some_and(|it| it.as_str() == FAULT);
+        }
         let cx = &mut Context {
             now,
             office: self.settings.office,
@@ -520,6 +574,7 @@ impl Sip {
         sdp: &Sdp,
         out: &mut Out,
     ) {
+        self.begin(Some(id), out);
         let Some(contact) = self.registrar.find(&device) else {
             // The phone has left since the exchange looked.
             out.events.push(unavailable(id));
