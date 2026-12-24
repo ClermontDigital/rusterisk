@@ -41,7 +41,7 @@ impl Program {
             .env_clear()
             .env("RUSTERISK_DATA_DIR", dir.join("data"))
             .env("RUSTERISK_ENGINE_SOCKET", dir.join("engine.sock"))
-            .env("RUSTERISK_LISTEN", "127.0.0.1:0")
+            .env("RUSTERISK_DEV_LISTEN", "127.0.0.1:0")
             .env("RUSTERISK_NAME", "test")
             .env("RUSTERISK_APPLY_WAIT_MS", "1")
             .envs(settings.iter().copied())
