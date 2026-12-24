@@ -1,11 +1,15 @@
 //! A phone that sends back all sound that it hears. It answers every call, and does what it is told
 //! on its standard input:
 //!
-//!     call 101 | hold | resume | hang up | heard
+//!     call 101 | hold | resume | only 0 | speak | hang up | heard
+//!
+//! `only` offers this codec and no other one. After `speak`, it sends sound of its own until the end
+//! of the call, and not what it hears.
 //!
 //! On its standard output it says what happens, one line each: `signed in`, `talking`, `refused 486`,
-//! `changed 200`, `other side sendonly`, `heard 150 0`, `ended`. The two numbers are the packets
-//! from the right place and those from anywhere else, since the last time.
+//! `changed 200 8 0`, `other side sendonly 8 0`, `speaking`, `heard 150 0`, `ended`. The numbers
+//! after a change are the codecs that the other side has named. Those of `heard` are the packets from
+//! the right place and those from anywhere else, since the last time.
 
 use std::{
     env,
@@ -15,6 +19,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU32, Ordering::Relaxed},
     },
+    time::Duration,
 };
 
 use rsipstack::{
@@ -34,6 +39,7 @@ use rsipstack::{
 use tokio::{
     io::{AsyncBufReadExt, BufReader, stdin},
     net::UdpSocket,
+    time::interval,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -41,6 +47,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 const USE: &str = "use: rsip <our address> <server> <user>, with the password in RSIP_PASSWORD";
 const DESCRIPTION: &str = "application/sdp";
+/// PCMA and PCMU, the better one first.
+const CODECS: [u8; 2] = [8, 0];
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -95,6 +103,7 @@ async fn main() -> Result<()> {
     tokio::spawn(phone.clone().answer_requests(requests));
     tokio::spawn(phone.clone().follow(happens));
     tokio::spawn(phone.clone().send_back());
+    tokio::spawn(phone.clone().speak());
     say("signed in");
 
     let mut orders = BufReader::new(stdin()).lines();
@@ -131,6 +140,10 @@ struct Call {
     dialog: Option<InviteDialog>,
     /// Where our sound goes, and where theirs has to come from.
     other: Option<SocketAddr>,
+    /// The one that they like best.
+    codec: u8,
+    /// Sends sound of its own.
+    speaks: bool,
     heard: u32,
     strays: u32,
 }
@@ -144,8 +157,14 @@ impl Phone {
         match order.split_once(' ') {
             Some(("call", number)) => self.dial(number).await,
             Some(("hang", "up")) => Ok(self.dialog()?.bye().await?),
-            None if order == "hold" => self.change("sendonly").await,
-            None if order == "resume" => self.change("sendrecv").await,
+            Some(("only", codec)) => self.change("sendrecv", &[codec.parse()?]).await,
+            None if order == "hold" => self.change("sendonly", &CODECS).await,
+            None if order == "resume" => self.change("sendrecv", &CODECS).await,
+            None if order == "speak" => {
+                self.call().speaks = true;
+                say("speaking");
+                Ok(())
+            }
             None if order == "heard" => {
                 let mut call = self.call();
                 say(format_args!("heard {} {}", call.heard, call.strays));
@@ -167,7 +186,7 @@ impl Phone {
             contact: self.contact.clone(),
             credential: Some(self.credential.clone()),
             content_type: Some(DESCRIPTION.into()),
-            offer: Some(self.describe("sendrecv", &[8, 0])?),
+            offer: Some(self.describe("sendrecv", &CODECS)?),
             ..InviteOption::default()
         };
         let changes = self.changes.clone();
@@ -184,24 +203,35 @@ impl Phone {
     }
 
     /// Offers something new during the call.
-    async fn change(&self, way: &str) -> Result<()> {
-        let offer = self.describe(way, &[8, 0])?;
+    async fn change(&self, way: &str, codecs: &[u8]) -> Result<()> {
+        let offer = self.describe(way, codecs)?;
         let headers = Some(vec![content_type()]);
         let reply = self.dialog()?.reinvite(headers, Some(offer)).await?;
         let code = reply.as_ref().map_or(0, |reply| reply.status_code.code());
+        let mut named = String::new();
         if let Some(reply) = reply.filter(|_| code == 200) {
-            self.call().other = Some(read(&reply.body)?.from);
+            let theirs = read(&reply.body)?;
+            self.agrees(&theirs)?;
+            named = list(&theirs.codecs);
         }
-        say(format_args!("changed {code}"));
+        say(format_args!("changed {code}{named}"));
         Ok(())
     }
 
     fn begin(&self, dialog: InviteDialog, theirs: &[u8]) -> Result<()> {
+        let theirs = read(theirs)?;
         *self.call() = Call {
             dialog: Some(dialog),
-            other: Some(read(theirs)?.from),
             ..Call::default()
         };
+        self.agrees(&theirs)
+    }
+
+    /// From now on, the sound goes by what the other side has said last.
+    fn agrees(&self, theirs: &Theirs) -> Result<()> {
+        let codec = theirs.best()?;
+        let mut call = self.call();
+        (call.other, call.codec) = (Some(theirs.from), codec);
         Ok(())
     }
 
@@ -252,7 +282,7 @@ impl Phone {
                 };
                 if dialog.role() == TransactionRole::Server {
                     let offer = dialog.initial_request().body;
-                    let codec = read(&offer)?.codec;
+                    let codec = read(&offer)?.best()?;
                     self.begin(dialog.clone(), &offer)?;
                     dialog.ringing(None, None)?;
                     let answer = self.describe("sendrecv", &[codec])?;
@@ -262,17 +292,18 @@ impl Phone {
             }
             DialogState::Updated(_, request, handle) => {
                 let theirs = read(&request.body)?;
-                self.call().other = Some(theirs.from);
+                self.agrees(&theirs)?;
                 let way = match theirs.way {
                     "sendonly" => "recvonly",
                     "recvonly" => "sendonly",
                     way => way,
                 };
-                let answer = self.describe(way, &[theirs.codec])?;
+                let answer = self.describe(way, &[theirs.best()?])?;
                 let headers = Some(vec![content_type()]);
                 let sent = handle.respond(StatusCode::OK, headers, Some(answer));
                 sent.await.map_err(|_| "nobody sends our answer")?;
-                say(format_args!("other side {}", theirs.way));
+                let named = list(&theirs.codecs);
+                say(format_args!("other side {}{named}", theirs.way));
             }
             DialogState::Terminated(id, _) => {
                 self.dialogs.remove_dialog(&id);
@@ -288,7 +319,7 @@ impl Phone {
         let ours = self.sound.local_addr()?;
         let (ip, port) = (ours.ip(), ours.port());
         let version = self.version.fetch_add(1, Relaxed);
-        let codecs: String = codecs.iter().map(|codec| format!(" {codec}")).collect();
+        let codecs = list(codecs);
         let text = format!(
             "v=0\r\no=- 1 {version} IN IP4 {ip}\r\ns=-\r\nc=IN IP4 {ip}\r\nt=0 0\r\n\
              m=audio {port} RTP/AVP{codecs}\r\na={way}\r\n"
@@ -303,18 +334,48 @@ impl Phone {
             let Ok((length, from)) = self.sound.recv_from(&mut packet).await else {
                 continue;
             };
-            let is_theirs = {
+            let goes_back = {
                 let mut call = self.call();
                 let is_theirs = call.other == Some(from);
                 call.heard += u32::from(is_theirs);
                 call.strays += u32::from(!is_theirs);
-                is_theirs
+                is_theirs && !call.speaks
             };
-            if is_theirs && let Some(packet) = packet.get(..length) {
+            if goes_back && let Some(packet) = packet.get(..length) {
                 let _ = self.sound.send_to(packet, from).await;
             }
         }
     }
+
+    async fn speak(self: Arc<Self>) {
+        let (mut every, mut number) = (interval(Duration::from_millis(20)), 0_u16);
+        loop {
+            every.tick().await;
+            number = number.wrapping_add(1);
+            let to = {
+                let call = self.call();
+                let other = call.other.filter(|_| call.speaks);
+                other.map(|other| (other, call.codec))
+            };
+            if let Some((other, codec)) = to {
+                let _ = self.sound.send_to(&silence(codec, number), other).await;
+            }
+        }
+    }
+}
+
+/// One packet of RTP.
+fn silence(codec: u8, number: u16) -> Vec<u8> {
+    let [high, low] = number.to_be_bytes();
+    let mut packet = vec![0x80, codec, high, low];
+    packet.extend((u32::from(number) * 160).to_be_bytes());
+    packet.extend([0, 0, 0, 1]);
+    packet.extend([if codec == 0 { 0xff } else { 0xd5 }; 160]);
+    packet
+}
+
+fn list(codecs: &[u8]) -> String {
+    codecs.iter().map(|codec| format!(" {codec}")).collect()
 }
 
 fn content_type() -> Header {
@@ -324,9 +385,15 @@ fn content_type() -> Header {
 /// What the other side says about its sound.
 struct Theirs {
     from: SocketAddr,
-    /// The one that it likes best.
-    codec: u8,
+    /// The one that it likes best comes first.
+    codecs: Vec<u8>,
     way: &'static str,
+}
+
+impl Theirs {
+    fn best(&self) -> Result<u8> {
+        self.codecs.first().copied().ok_or("no codec".into())
+    }
 }
 
 fn read(description: &[u8]) -> Result<Theirs> {
@@ -336,12 +403,12 @@ fn read(description: &[u8]) -> Result<Theirs> {
     let media = find("m=audio ").ok_or("no sound")?;
     let mut parts = media.split(' ');
     let port = parts.next().ok_or("no port for the sound")?;
-    let codec = parts.nth(1).ok_or("no codec")?;
+    let codecs: std::result::Result<Vec<u8>, _> = parts.skip(1).map(str::parse).collect();
     let ways = ["sendonly", "recvonly", "inactive"];
     let is_there = |way: &&str| text.contains(&format!("a={way}\r\n"));
     Ok(Theirs {
         from: SocketAddr::new(host.parse()?, port.parse()?),
-        codec: codec.parse()?,
+        codecs: codecs?,
         way: ways.into_iter().find(is_there).unwrap_or("sendrecv"),
     })
 }

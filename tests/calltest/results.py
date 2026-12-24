@@ -51,14 +51,15 @@ HOSTILE = {
 }
 STAND_INS = {
     "0t": "The engine starts, runs through all of this without a fault, and stops when told",
-    "t1": "A phone made of rsipstack calls, holds, goes on and hangs up",
-    "t2": "A phone made of rsipstack is called, and the other side holds and goes on",
+    "t1": "A phone made of rsipstack calls, holds, goes on, changes the codec and hangs up",
+    "t2": "A phone made of rsipstack is called, the other side holds, and it changes the codec",
     "t3": "SIPp calls without an offer, and says in its ACK what it takes of ours",
     "t4": "SIPp never confirms our answer, and the call is over after 32 seconds",
     "t5": "SIPp calls in the oddest words that are allowed",
     "t6": "SIPp answers without a word before that",
     "t7": "SIPp says with the ringing what sound it wants, and not again with the answer",
     "t8": "Nothing is left of all these calls",
+    "t9": "Two phones made of rsipstack, and each has to agree when the other changes the codec",
 }
 SUITES = {"calls": CALLS, "server": SERVER, "faults": FAULTS, "hostile": HOSTILE,
           "stand-ins": STAND_INS}
