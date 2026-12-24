@@ -67,7 +67,7 @@
       "id": 1,
       "name": "Main line",
       "office": 1,
-      "server": "sip.example.com",
+      "server": "203.0.113.10",
       "port": null,
       "networks": ["203.0.113.0/24"],
       "our_port": 5062,
