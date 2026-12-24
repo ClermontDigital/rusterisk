@@ -36,6 +36,7 @@ mod files;
 mod journal;
 mod mail;
 mod push;
+mod restored;
 mod sent;
 mod voicemail;
 
@@ -50,6 +51,7 @@ pub use self::{
     journal::{JournalEntry, Seen},
     mail::{Claim, DueMail, DueNotice, Patience},
     push::Sleeper,
+    restored::{Recipient, Restored},
     sent::Removed,
     voicemail::{
         ConfirmTarget, LinkedMessage, MailOptions, Message, MessagePlace, NewLink, Owner,
@@ -249,6 +251,19 @@ impl Db {
             .await?;
         connection.close().await?;
         Ok(tables.is_some())
+    }
+
+    /// Writes a whole copy to this file, which is there and empty. Nobody can change anything
+    /// meanwhile.
+    pub async fn copy(from: &Path, to: &Path) -> Result<(), DbError> {
+        let to = to.to_str();
+        let to = to.ok_or_else(|| io::Error::other("the path to it is not text"))?;
+        let mut connection = options(from).create_if_missing(false).connect().await?;
+        let copy = sqlx::query("VACUUM INTO ?").bind(to);
+        let copied = copy.execute(&mut connection).await;
+        connection.close().await?;
+        copied?;
+        Ok(())
     }
 
     /// Opens the database, creates it if needed, and brings its tables up to date.
@@ -513,6 +528,16 @@ impl Db {
         .await?;
         found(result.rows_affected())?;
         self.record(&mut tx, by, Action::CancelPairing, number.as_str(), None)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Whoever was pairing a phone makes a new code after a start of the server.
+    pub async fn forget_pairing_codes(&self) -> Result<(), DbError> {
+        let mut tx = self.begin().await?;
+        sqlx::query("DELETE FROM pairing_codes")
+            .execute(&mut *tx)
             .await?;
         tx.commit().await?;
         Ok(())
@@ -850,7 +875,7 @@ fn found(rows: u64) -> Result<(), DbError> {
     }
 }
 
-fn unix_seconds(time: SystemTime) -> i64 {
+pub(crate) fn unix_seconds(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|since| i64::try_from(since.as_secs()).ok())
