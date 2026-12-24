@@ -8,7 +8,7 @@ use crate::{
     db::{Message, Removed},
     engine::{InUse, SetAside},
     time::{local_day, local_minute},
-    types::{DisplayName, ExtensionNumber, LinkKey, MailAddress},
+    types::{AccountName, DisplayName, ExtensionNumber, LinkKey, MailAddress},
 };
 
 pub struct Letter {
@@ -182,6 +182,27 @@ impl Caretaker {
         }
         Letter {
             subject: subject.into(),
+            text,
+            recording: None,
+        }
+    }
+
+    /// Somebody has the password of this account and guesses the second factor.
+    pub fn password_known(&self, account: &AccountName) -> Letter {
+        let mut text = format!(
+            "Somebody has entered the right password of the account {account} many times in the \
+             last 24 hours, and a wrong code from the authenticator app each time. They are not \
+             signed in.\n\n\
+             Ask the person with this account. If it was not them, somebody else knows the \
+             password. Then they should choose a new one now, which they use nowhere else.\n\n\
+             The page \"Activity\" says from where it came. This mail comes at most once a day \
+             for each account.\n"
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nThe pages: {url}\n");
+        }
+        Letter {
+            subject: "Somebody else may know a password".into(),
             text,
             recording: None,
         }
