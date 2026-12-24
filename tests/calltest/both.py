@@ -315,8 +315,9 @@ def held_database(office):
         other.execute("BEGIN IMMEDIATE")
         started = time.monotonic()
         office.patience, usual = 10, office.patience  # the server waits 5 seconds for the other one
-        answer = refuses_changes(office)
+        answer = office.api("POST", "/extensions", {"number": "146", "name": "Test 146"}, 503)
         office.patience = usual
+        check(answer["error"]["code"] == "database_held", f"whoever changes something hears {answer}")
         while time.monotonic() - started < STUCK + 12:
             check(is_well(says := office.status()), f"the server says {says}")
             time.sleep(1)
@@ -327,7 +328,7 @@ def held_database(office):
         if "146" in office.listed():  # the server may have gone on after the end of the request
             office.remove("146")
         check(office.add("146") and office.remove("146"), "the engine does not get a change")
-    return f"meanwhile, a change was refused: {answer}"
+    return f"meanwhile, who changed something heard: {answer['error']['message']}"
 
 
 def stuck_database(office):
