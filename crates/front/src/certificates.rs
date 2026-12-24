@@ -857,7 +857,7 @@ mod tests {
             unknown_file.as_str(),
         );
         // What the two files hold, which of them is shown, and whether `current.pem` is refused.
-        let cases: [(Option<&str>, Option<&str>, Option<&Made>, bool); 8] = [
+        let cases = [
             (Some(good_file), Some(expired_file), Some(&good_one), false),
             (Some(expired_file), Some(good_file), Some(&good_one), true),
             (None, Some(good_file), Some(&good_one), false),
