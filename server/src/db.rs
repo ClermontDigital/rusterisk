@@ -594,6 +594,19 @@ fn options(path: &Path) -> SqliteConnectOptions {
 
 /// Rebuilding a table means deleting the old one. With foreign keys on, that would delete every
 /// row that refers to it, and they cannot be turned off once a migration has begun.
+async fn migrate(path: &Path, migrations: &Migrator) -> Result<(), DbError> {
+    let mut connection = options(path).foreign_keys(false).connect().await?;
+    migrations.run(&mut connection).await?;
+    let broken = sqlx::query("PRAGMA foreign_key_check")
+        .fetch_optional(&mut connection)
+        .await?;
+    if let Some(row) = broken {
+        return Err(DbError::BrokenReferences(row.try_get("table")?));
+    }
+    connection.close().await?;
+    Ok(())
+}
+
 /// The ID of the extension that this pairing code is for, as long as it is good. It ends with what
 /// let in the person who made it.
 async fn extension_to_pair(
@@ -616,19 +629,6 @@ async fn extension_to_pair(
         return Err(DbError::NotFound);
     }
     Ok(row.try_get("extension_id")?)
-}
-
-async fn migrate(path: &Path, migrations: &Migrator) -> Result<(), DbError> {
-    let mut connection = options(path).foreign_keys(false).connect().await?;
-    migrations.run(&mut connection).await?;
-    let broken = sqlx::query("PRAGMA foreign_key_check")
-        .fetch_optional(&mut connection)
-        .await?;
-    if let Some(row) = broken {
-        return Err(DbError::BrokenReferences(row.try_get("table")?));
-    }
-    connection.close().await?;
-    Ok(())
 }
 
 async fn read_extensions(connection: &mut SqliteConnection) -> Result<Stored, DbError> {
