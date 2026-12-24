@@ -154,17 +154,22 @@ def check(condition, message):
 
 class Ended:
     """What run.sh saw of the engine: whether it was running at the end, its exit code, how long it
-    took to stop, and how often Docker had to start it again."""
+    took to stop, and how often Docker had to start it again. Of the server, only the last."""
 
     def __init__(self):
         was_running, code, seconds, restarts = os.environ["RUSTERISK_TEST_ENGINE"].split()
         self.was_running = was_running == "true"
         self.code, self.seconds, self.restarts = int(code), int(seconds), int(restarts)
+        self.server_restarts = int(os.environ["RUSTERISK_TEST_SERVER_RESTARTS"])
 
-    def check(self, restarts=0):
+    def check(self, restarts=0, of_server=0):
+        """of_server: the most that may be."""
         check(self.was_running, f"it was not running any more. It ended with code {self.code}")
         check(self.restarts == restarts,
               f"Docker has started it again {self.restarts} times, not {restarts}")
+        check(self.server_restarts <= of_server,
+              f"Docker has started the server again {self.server_restarts} times. "
+              f"At most {of_server} would be right")
         check(self.code == 0, f"when it was told to stop, it ended with code {self.code}")
         check(self.seconds < 5, f"it took {self.seconds} s to stop")
 
