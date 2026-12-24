@@ -48,6 +48,8 @@ def place_calls():
         group(("2h", calls.one_of_three, site))
         group(("2i", calls.nothing_left, site))
         group(("2j", calls.first_words, site))
+        group(("4", tests.wrong_passwords, site, "171"))
+        group(("5", calls.needs_a_password, site))
 
 
 def ran_without_fault(log):

@@ -21,6 +21,8 @@ CALLS = {
     "2h": "Two of three phones answer at once, and exactly one has the call",
     "2i": "Nothing is left of a call: more calls than ports, hung up, given up and refused",
     "2j": "The first words of a caller are heard, however soon they come",
+    "4": "Wrong passwords are refused, and do not reveal which devices exist",
+    "5": "Callers without a valid login cannot place a call",
 }
 SERVER = {
     "0s": "The engine starts, runs through all of this without a fault, and stops when told",
@@ -71,8 +73,6 @@ LATER = {
     "3a": "Calls work both ways while the server is stopped",
     "3c": "Stopping Asterisk ends a call in progress cleanly",
     "3b": "Phones can be called after Asterisk restarts, without registering again",
-    "4": "Wrong passwords are refused, and do not reveal which devices exist",
-    "5": "Callers without a valid login cannot place a call",
     "6": "Numbers that should not work get 404 and ring nobody",
     "7": "The AMI port cannot be reached from the phones network",
     "8": "A deleted extension's device can no longer register or call",
