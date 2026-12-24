@@ -143,8 +143,7 @@ impl<R: Rules> ExchangeThread<R> {
                 // what it says when it uses the new one comes only after this.
                 let order = network::Order::Site(Arc::clone(&site), use_it.clone());
                 if self.to_network.send(order).is_ok() {
-                    self.rules
-                        .handle(self.clock.now(), Input::Site(site), out);
+                    self.rules.handle(self.clock.now(), Input::Site(site), out);
                     let _ = use_it.try_send(());
                 }
             }

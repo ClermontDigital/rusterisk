@@ -153,11 +153,17 @@ fn a_site_of_the_server_takes_the_place_of_the_one_from_the_file() {
 
     // By the same rules as every later one.
     let refused = apply(&mut server, site(6, &[]), Allow::default());
-    assert!(matches!(refused, Some(Event::Rejected { .. })), "{refused:?}");
+    assert!(
+        matches!(refused, Some(Event::Rejected { .. })),
+        "{refused:?}"
+    );
     let mut other = site(6, &["101", "103"]);
     other.database = DatabaseId::generate(&mut types::Repeatable::new(1));
     let refused = apply(&mut server, other.clone(), Allow::default());
-    assert!(matches!(refused, Some(Event::Rejected { .. })), "{refused:?}");
+    assert!(
+        matches!(refused, Some(Event::Rejected { .. })),
+        "{refused:?}"
+    );
     let both = ["101", "102"].map(id_of).to_vec();
     assert_eq!(status(&mut server).0, both);
 
