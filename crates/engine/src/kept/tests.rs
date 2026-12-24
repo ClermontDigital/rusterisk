@@ -842,6 +842,22 @@ fn what_was_left_out_goes_a_day_after_it_was_of_use() {
     assert_eq!(left(&files), 1);
     kept.due(at(4 * DAY + 60));
     assert_eq!(left(&files), 0);
+
+    // The disk takes the new name only when the engine looks a second time.
+    let (files, _) = without_the_last();
+    files::rename(&files, &Place::Current.aside(), CURRENT).unwrap();
+    files.fail(0..usize::MAX);
+    let (mut kept, site) = start(&files);
+    assert_eq!((told(site), left(&files)), (cut(1), 0));
+    kept.came_too_late(at(10));
+    files.fail(0..0);
+    break_file(&files, PREVIOUS);
+    assert_eq!(told_of(kept.try_again(at(11)).as_ref()), only_small(2));
+    kept.uses(at(12), new_site(3));
+    kept.due(at(72));
+    assert_eq!(left(&files), 1);
+    kept.due(at(DAY + 72));
+    assert_eq!(left(&files), 0);
 }
 
 #[test]

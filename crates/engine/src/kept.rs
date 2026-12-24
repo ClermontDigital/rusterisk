@@ -427,6 +427,7 @@ impl<F: Files> Kept<F> {
     }
 
     fn set_aside(&mut self, path: &str, aside: &str) {
+        self.has_asides = true;
         self.record.asides_go_at = None;
         if let Err(error) = files::rename(&self.files, path, aside) {
             warn!(file = path, %error, "a file on the disk stays where it is");
