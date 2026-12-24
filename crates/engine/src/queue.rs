@@ -195,18 +195,17 @@ impl<T> Drop for Sender<T> {
 }
 
 impl<T> Receiver<T> {
-    /// The oldest message of the emergency lane, else of the other one.
+    /// The oldest message of the emergency lane, else of the other one. It looks into both under one
+    /// lock, so an ordinary message never comes before an urgent one that was sent before it.
     pub fn next(&self) -> Option<T> {
-        self.take(Lane::Emergency)
-            .or_else(|| self.take(Lane::Ordinary))
+        let mut lanes = lock(&self.lanes);
+        lanes.emergency.take().or_else(|| lanes.ordinary.take())
     }
 
-    pub fn take(&self, lane: Lane) -> Option<T> {
-        let mut lanes = lock(&self.lanes);
-        match lane {
-            Lane::Emergency => lanes.emergency.take(),
-            Lane::Ordinary => lanes.ordinary.take(),
-        }
+    /// Nothing if only ordinary messages wait. For those there is only `next`, because an urgent one
+    /// may have come since anyone looked.
+    pub fn next_urgent(&self) -> Option<T> {
+        lock(&self.lanes).emergency.take()
     }
 
     /// The sender is gone, and everything it sent was taken.
@@ -387,6 +386,47 @@ mod tests {
         assert_eq!(all, expected);
     }
 
+    /// One thread sends an urgent message and then an ordinary one, while another looks all the time.
+    /// It has to get them in this order, in each round.
+    #[track_caller]
+    fn nothing_overtakes(look: fn(&Receiver<SoundEvent>) -> Option<SoundEvent>) {
+        const ROUNDS: usize = 20_000;
+        let Bench {
+            sender, receiver, ..
+        } = bench();
+        let taken = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&taken);
+        let sends = std::thread::spawn(move || {
+            for n in 0..ROUNDS {
+                sender.send(ready(Lane::Emergency, n)).unwrap();
+                sender.send(ready(Lane::Ordinary, n)).unwrap();
+                // Until both are taken, or the test has failed.
+                while seen.load(Ordering::SeqCst) < 2 * (n + 1) && Arc::strong_count(&seen) > 1 {
+                    std::thread::yield_now();
+                }
+            }
+        });
+        for n in 0..ROUNDS {
+            for lane in [Lane::Emergency, Lane::Ordinary] {
+                let message = std::iter::repeat_with(|| look(&receiver)).flatten().next();
+                assert_eq!(message, Some(ready(lane, n)));
+                taken.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        sends.join().unwrap();
+    }
+
+    #[test]
+    fn nothing_overtakes_an_urgent_message() {
+        nothing_overtakes(Receiver::next);
+    }
+
+    /// As the exchange does it, which reads two queues.
+    #[test]
+    fn nor_does_it_after_a_look_for_urgent_ones_only() {
+        nothing_overtakes(|receiver| receiver.next_urgent().or_else(|| receiver.next()));
+    }
+
     /// Whether `message` is taken only after what was sent before it.
     #[track_caller]
     fn comes_last<T: Message + Clone + PartialEq + std::fmt::Debug>(before: [T; 2], message: &T) {
@@ -453,10 +493,13 @@ mod tests {
             let next = ready(full, most);
             assert_eq!(bench.sender.send(next.clone()), Err(Full(next.clone())));
             assert_eq!(bench.sender.send(ready(other, 0)), Ok(()));
+            if other == Lane::Emergency {
+                assert_eq!(bench.receiver.next_urgent(), Some(ready(other, 0)));
+            }
             // One place is free again, and what was there before is still in order.
-            assert_eq!(bench.receiver.take(full), Some(ready(full, 0)));
+            assert_eq!(bench.receiver.next(), Some(ready(full, 0)));
             assert_eq!(bench.sender.send(next), Ok(()));
-            assert_eq!(bench.receiver.take(full), Some(ready(full, 1)));
+            assert_eq!(bench.receiver.next(), Some(ready(full, 1)));
         }
     }
 
@@ -472,7 +515,7 @@ mod tests {
             let more = failed(lane, 2 * legs);
             assert_eq!(bench.sender.send(more.clone()), Err(Full(more)));
             assert_eq!(bench.sender.send(failed(lane, 0)), Ok(()));
-            let all: Vec<_> = std::iter::from_fn(|| bench.receiver.take(lane)).collect();
+            let all: Vec<_> = std::iter::from_fn(|| bench.receiver.next()).collect();
             assert_eq!(all.len(), most);
             let ends = all.into_iter().skip(before);
             assert!(ends.eq((0..2 * legs).map(|n| failed(lane, n))));
@@ -514,7 +557,7 @@ mod tests {
         sender.send(signal(Lane::Ordinary, 1)).unwrap();
         let count = (0..).find(|n| sender.send(signal(Lane::Emergency, *n)).is_err());
         sender.send(Input::Stop).unwrap();
-        let emergency = std::iter::from_fn(|| receiver.take(Lane::Emergency));
+        let emergency = std::iter::from_fn(|| receiver.next_urgent());
         assert_eq!(emergency.last(), Some(Input::Stop));
         assert!(count.is_some_and(|count| count > 0));
         assert_eq!(receiver.next(), Some(signal(Lane::Ordinary, 1)));
@@ -532,7 +575,7 @@ mod tests {
             assert!(is_crowded());
             for left in (most / 2..most / 4 * 3).rev() {
                 assert!(is_crowded(), "{left}");
-                bench.receiver.take(lane).unwrap();
+                bench.receiver.next().unwrap();
             }
             assert!(!is_crowded());
             // Not again before it is as full as the first time.
