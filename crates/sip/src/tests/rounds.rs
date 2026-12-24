@@ -241,6 +241,46 @@ fn a_phone_changes_the_call() {
 }
 
 #[test]
+fn every_reply_goes_back_the_whole_way() {
+    let others = [
+        "SIP/2.0/TCP b;branch=z9hG4bK2",
+        "\u{10}?_s12",
+        "f(\u{12}#nch=z9hG4bK1010",
+    ];
+    for (mut world, mut phone) in both() {
+        let (leg, at) = (phone.leg, phone.at);
+        let (ip, port) = at.split_once(':').unwrap();
+        for is_yes in [true, false] {
+            phone.n += 1;
+            let [a, b, c] = others;
+            let way = format!(",{a}\r\nVia: {b} , {c}\r\nFrom:");
+            let invite = phone.invite(HOLD).replacen("\r\nFrom:", &way, 1);
+            world.send(at, &invite);
+            let trying = world.got_one(at, "100");
+            let (offered, id) = phone.offered(HOLD);
+            assert_eq!(world.event(), offered);
+            match is_yes {
+                true => accept(&mut world, leg, id, HELD),
+                false => reject(&mut world, leg, id),
+            }
+            let last = world.got_one(at, if is_yes { "200" } else { "488" });
+            let branch = format!("z9hG4bKround{}", phone.n);
+            let first = format!("SIP/2.0/UDP {at};branch={branch};received={ip};rport={port}");
+            for reply in [trying, last] {
+                let vias = reply.all("Via");
+                assert_eq!((vias[0], &vias[1..]), (&*first, &others[..]));
+            }
+            let ack = match is_yes {
+                true => phone.ack(""),
+                false => phone.ack_of_no(),
+            };
+            world.send(at, &ack);
+        }
+        phone.still_talks(&mut world);
+    }
+}
+
+#[test]
 fn every_no_to_an_offer_has_a_code() {
     let wait = Duration::ZERO;
     for (why, code) in [
@@ -807,6 +847,57 @@ fn our_offer_meets_one_that_the_exchange_has_not_seen() {
         world.got_one(at, "INVITE");
         world.no_event();
     }
+}
+
+#[test]
+fn offers_that_wait_for_a_lost_ack_meet_one_of_the_phone() {
+    for (mut world, mut phone) in both() {
+        let (leg, at) = (phone.leg, phone.at);
+        let id = phone.offers(&mut world, HOLD);
+        accept(&mut world, leg, id, HELD);
+        world.got_one(at, "200");
+        offer(&mut world, leg, 1, OFFER);
+        offer(&mut world, leg, 2, OFFER);
+        world.nothing_went_out();
+        world.no_event();
+        // The phone has its answer, but its ACK is lost, and now it wants something else.
+        phone.n += 1;
+        world.send(at, &phone.invite(ANSWER));
+        world.got_one(at, "100");
+        let (offered, id) = phone.offered(ANSWER);
+        assert_eq!(world.events.pop_front(), Some(offered));
+        let first = world.events.pop_front().unwrap();
+        let wait = crossed(first, leg, ours(1));
+        let why = Rejection::Crossed { wait };
+        assert_eq!(world.event(), rejected(leg, ours(2), why));
+        accept(&mut world, leg, id, HELD);
+        assert_eq!(world.got_one(at, "200").body(), HELD);
+        world.send(at, &phone.ack(""));
+        world.wait(60.0);
+        world.nothing_went_out();
+        world.no_event();
+        let invite = phone.is_offered(&mut world, 3, OFFER);
+        phone.replies(&mut world, &invite, "200 OK", HELD);
+        world.got_one(at, "ACK");
+        assert_eq!(world.event(), accepted(leg, ours(3), HELD));
+        phone.still_talks(&mut world);
+        phone.leaves(&mut world);
+    }
+    // The same with the answer that began the call.
+    let mut world = World::new();
+    let caller = Caller::calls(&mut world, "102");
+    let leg = caller.leg;
+    answer(&mut world, leg);
+    let ok = world.got_one(ANNA_AT, "200");
+    offer(&mut world, leg, 1, OFFER);
+    let mut phone = Talker::who_called(leg, &ok);
+    phone.n += 1;
+    world.send(ANNA_AT, &phone.invite(HOLD));
+    world.got_one(ANNA_AT, "100");
+    let last = world.events.pop_back().unwrap();
+    crossed(last, leg, ours(1));
+    let (offered, _) = phone.offered(HOLD);
+    world.events(&[SignalEvent::Confirmed { leg }, offered]);
 }
 
 #[test]

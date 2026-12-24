@@ -172,6 +172,9 @@ impl World {
         assert!(out.close.is_empty());
         for (path, bytes) in out.packets {
             let text = String::from_utf8(bytes).unwrap();
+            let head = text.split("\r\n\r\n").next().unwrap();
+            let is_whole = !head.replace("\r\n", "").contains(['\r', '\n']);
+            assert!(is_whole, "half an end of a line in {text:?}");
             self.packets.push_back((path, Got { text }));
         }
         self.events.extend(out.events);
