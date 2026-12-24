@@ -652,7 +652,10 @@ mod tests {
                 leg: first,
                 early: None,
             });
-            assert_eq!(bench.told.take(), [first, second].map(|leg| Told::Order(leg.n)));
+            assert_eq!(
+                bench.told.take(),
+                [first, second].map(|leg| Told::Order(leg.n))
+            );
             // The exchange never heard of the call that did not fit itself, and never has to.
             let broken = |leg| {
                 let why = Gone::Broken;

@@ -348,6 +348,8 @@ fn a_thread_that_moves_on_too_late_is_no_good_end() {
         look_every: Duration::from_millis(10),
         longest_end: LONG,
     };
-    let end = new_runtime().unwrap().block_on(threads.watch(asked, patience));
+    let end = new_runtime()
+        .unwrap()
+        .block_on(threads.watch(asked, patience));
     assert!(matches!(end, Err(EngineError::Hung("slow"))), "{end:?}");
 }
