@@ -185,6 +185,7 @@
         "legs": 2,
         "memory_kb": 300000,
         "processor_ms": 5000,
+        "takes_apps": true,
         "version": "0.1.0",
         "warnings": [
           "The engine is short of memory. It refuses new calls, but not those for help, and starts again as soon as it can."
@@ -232,6 +233,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": [
           "The engine has failed with a site of the server, and goes on without it. Its revision: 1800000000"
@@ -287,6 +289,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -334,6 +337,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -379,6 +383,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -432,6 +437,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -481,6 +487,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -531,6 +538,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -641,6 +649,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -695,6 +704,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -742,6 +752,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -789,6 +800,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": [
           "The engine has no site yet, so there are no phones. It waits for the server."
@@ -843,6 +855,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": [
           "The engine has failed with a site of the server, and goes on without it. Its revision: 1800000000"
@@ -975,6 +988,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": []
       },
@@ -1020,6 +1034,7 @@
         "legs": 0,
         "memory_kb": 40000,
         "processor_ms": 1500,
+        "takes_apps": false,
         "version": "0.1.0",
         "warnings": [
           "The engine cannot write to its disk, and tries again every 10 seconds. Until then, a new start would begin with what is older."
