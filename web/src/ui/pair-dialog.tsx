@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { ApiError, api, type Device, type Extension, type Pairing } from "../api.ts";
-import { takesPhone } from "../engine.ts";
+import { APPS, takesPhone } from "../engine.ts";
 import { wakes } from "../notices.ts";
 import { pairingAddress } from "../route.ts";
 import { keepLooking } from "../seen.ts";
@@ -105,7 +105,7 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
     return (
       <Dialog key="paired" title="The phone is paired" onClose={close.submit} busy={close.busy}>
         <div role="status">
-          <WhenItRings number={number} device={paired} />
+          <Paired number={number} device={paired} />
         </div>
         {notCancelled}
         <div className="buttons">
@@ -127,8 +127,8 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
         <>
           <p>
             Have the phone ready with the Rusterisk app on it. The code you get works once, for 10
-            minutes. Whoever scans it can make and take calls as {number}, so show it only to the
-            person who will use that phone.
+            minutes. Whoever scans it gets a phone of {number}, so show it only to the person who
+            will use that phone.
           </p>
           <FormError error={show.error} />
           <div className="buttons">
@@ -164,8 +164,23 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
   );
 }
 
+interface PairedProps {
+  number: string;
+  device: Device;
+}
+
+function Paired({ number, device }: PairedProps) {
+  if (APPS.canConnect) return <WhenItRings number={number} device={device} />;
+  return (
+    <p>
+      <strong dir="auto">{device.name}</strong> belongs to {number} now. Mobile phones cannot take
+      calls yet.
+    </p>
+  );
+}
+
 /** The call engine can take the phone a moment after it was paired, so this goes on looking. */
-function WhenItRings({ number, device }: { number: string; device: Device }) {
+function WhenItRings({ number, device }: PairedProps) {
   const status = useStatusNow();
   const name = <strong dir="auto">{device.name}</strong>;
   const isTaken = status && takesPhone(status, number, device.username);

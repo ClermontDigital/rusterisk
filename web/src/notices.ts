@@ -2,6 +2,7 @@
 
 import type { Extension, Platform, Problem, ServiceState, Status } from "./api.ts";
 import {
+  APPS,
   hasNoNumber,
   isAboutAside,
   isUnderstood,
@@ -431,8 +432,8 @@ function problems({ problems: all }: Status): Notice[] {
     ...rows(
       "small-problems",
       small,
-      "The phones that this is about can still make calls. Ask whoever runs the server to look " +
-        "at the server's log.",
+      "This does not keep any phone from making calls. Ask whoever runs the server to look at " +
+        "the server's log.",
     ),
   ];
 }
@@ -504,6 +505,12 @@ function settings({ ignored_settings: ignored }: Status): Notice[] {
   return [{ id: "settings", title, text: text.join(" ") }];
 }
 
+/** What an office can rely on as long as some phones are not woken. */
+const countOn = () =>
+  APPS.canConnect
+    ? "count only on phones where the app is open, and on desk phones."
+    : "count only on desk phones.";
+
 /** A site without mobile phones, or without those of one kind, has nothing to set up. */
 function waking({ push }: Status, paired: ReadonlySet<Platform>): Notice[] {
   const list: Notice[] = [];
@@ -515,8 +522,7 @@ function waking({ push }: Status, paired: ReadonlySet<Platform>): Notice[] {
       text:
         "Ask whoever runs the server to look for the reason in its log, and to check the settings " +
         `that begin with ${sentenceList(failing.map(({ settings }) => settings))}. Until the ` +
-        "server can wake these phones, count only on phones where the app is open, and on desk " +
-        "phones.",
+        `server can wake these phones, ${countOn()}`,
     });
   }
   const missing = WAKING.filter(
@@ -529,8 +535,7 @@ function waking({ push }: Status, paired: ReadonlySet<Platform>): Notice[] {
       text:
         "Ask whoever runs the server to set up the waking of these phones, with the settings that " +
         `begin with ${sentenceList(missing.map(({ settings }) => settings))}. That takes a file ` +
-        "from the company that publishes the app. Until then, count only on phones where the app " +
-        "is open, and on desk phones.",
+        `from the company that publishes the app. Until then, ${countOn()}`,
     });
   }
   return list;
