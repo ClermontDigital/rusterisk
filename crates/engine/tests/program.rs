@@ -52,7 +52,7 @@ fn wait_for_socket(site: &Site) -> UnixStream {
 
 /// None of these sites is given to an engine: nothing starts here.
 #[test]
-fn no_site_of_a_test_has_a_line_that_somebody_could_have() {
+fn a_line_that_somebody_could_have_is_refused() {
     let with = |field: &str, value: serde_json::Value| {
         let mut site: serde_json::Value = serde_json::from_str(SITE).unwrap();
         site["trunks"][0][field] = value;
@@ -62,8 +62,18 @@ fn no_site_of_a_test_has_a_line_that_somebody_could_have() {
     let is_refused = |json: &str, because: &str| {
         // The promise not to dial does not help.
         let why = check_lines(json.as_bytes(), true).unwrap_err();
-        assert!(why.contains(because), "{because}: {why}");
+        let expected = format!("line 1: {because} could be somebody's");
+        assert_eq!(why, expected);
         assert!(check_lines(json.as_bytes(), false).is_err(), "{because}");
+    };
+    let no_host = |host: &str| {
+        let because = format!("{host:?}");
+        is_refused(&server(host), &because);
+        is_refused(&with("domain", host.into()), &because);
+    };
+    let no_net = |net: &str| {
+        let nets = serde_json::json!(["203.0.113.0/24", "2001:db8::/32", net]);
+        is_refused(&with("networks", nets), net);
     };
 
     // The first and the last address of each range for documentation.
@@ -75,10 +85,10 @@ fn no_site_of_a_test_has_a_line_that_somebody_could_have() {
         assert!(check_lines(json.as_bytes(), false).is_err(), "{json}");
         // The next one on either side is somebody's.
         let c = if last == 0 { c - 1 } else { c + 1 };
-        let address = Ipv4Addr::new(a, b, c, 255 - last).to_string();
-        is_refused(&server(&address), &address);
+        no_host(&Ipv4Addr::new(a, b, c, 255 - last).to_string());
     }
-    // Public ones, private ones, and those of this machine.
+    // Public ones, private ones, and those of this machine. They go to the check and nowhere else.
+    // As numbers, so that a search for addresses in the tests finds only those that an engine gets.
     for address in [
         [1, 1, 1, 1],
         [8, 8, 8, 8],
@@ -92,55 +102,90 @@ fn no_site_of_a_test_has_a_line_that_somebody_could_have() {
         [255, 255, 255, 255],
     ] {
         let address = Ipv4Addr::from(address).to_string();
-        is_refused(&server(&address), &address);
-        is_refused(&with("domain", address.as_str().into()), &address);
-        let net = format!("{address}/24");
-        is_refused(&with("networks", serde_json::json!([net])), &net);
+        no_host(&address);
+        no_net(&format!("{address}/24"));
     }
-    for name in ["sip.example.com", "localhost", "203.0.113.10.example.com"] {
-        is_refused(&server(name), name);
-        is_refused(&with("domain", name.into()), name);
+    // Names, and what is neither a name nor an address.
+    for host in [
+        "sip.example.com",
+        "localhost",
+        "203.0.113.10.example.com",
+        "invalid",
+        "sip.notinvalid",
+        "sip.invalid.example.com",
+        "203.0.113.10 sip.invalid",
+        "203.0.113.10:5060",
+        "203.0.113.010",
+        " 203.0.113.10",
+        "2001:db8::1",
+        "::ffff:203.0.113.10",
+        "",
+    ] {
+        no_host(host);
     }
-    // One that is larger than the range has addresses of others.
-    let nets = serde_json::json!(["203.0.113.0/24", "203.0.113.0/23"]);
-    is_refused(&with("networks", nets), "203.0.113.0/23");
+    // One that is larger than its range has addresses of others.
+    for net in [
+        "203.0.113.0/23",
+        "::ffff:203.0.113.0/120",
+        "2001:db8::/31",
+        "2001:db7::/32",
+        "2001:db9::/32",
+        "::1/128",
+        "::/0",
+    ] {
+        no_net(net);
+    }
+
+    // Nobody can have these names.
+    let largest = serde_json::to_vec(&link::sample::largest()).unwrap();
+    for json in [server("sip.invalid").as_bytes(), &largest] {
+        assert_eq!(check_lines(json, true), Ok(()));
+        assert!(check_lines(json, false).is_err());
+    }
+    let why = check_lines(b"{}", true).unwrap_err();
+    assert!(why.starts_with("this is no site"), "{why}");
 }
 
 /// Without this, nobody would have to keep to the rule.
 #[test]
 fn whatever_takes_a_site_refuses_such_a_line() {
-    let refusal = |run: &dyn Fn()| {
-        let panic = catch_unwind(AssertUnwindSafe(run)).unwrap_err();
-        let text = panic.downcast_ref::<String>().cloned();
-        text.unwrap_or_else(|| (*panic.downcast_ref::<&str>().unwrap()).into())
+    let refuses = |what: &str, because: &str, run: &dyn Fn()| {
+        let panic = catch_unwind(AssertUnwindSafe(run)).expect_err(what);
+        let text = panic.downcast_ref::<String>().map(String::as_str);
+        let text = text.or_else(|| panic.downcast_ref::<&str>().copied());
+        let text = text.unwrap();
+        assert!(text.contains(because), "{what}: {text}");
     };
     let somebodys = SITE.replace("203.0.113.10", "sip.example.com");
     let (may_dial, never_dials) = (small_site(), Site::this_test_never_dials(SITE));
-    let (has_a_line, is_a_name) = ("a test that may dial", "sip.example.com is no address");
+    let (has_a_line, is_a_name) = ("a test that may dial", "\"sip.example.com\" could be");
 
-    assert!(refusal(&|| drop(Site::new(SITE))).contains(has_a_line));
+    let new = || drop(Site::new(SITE));
+    refuses("a new site", has_a_line, &new);
     let new = || drop(Site::this_test_never_dials(&somebodys));
-    assert!(refusal(&new).contains(is_a_name));
-    for (site, json, expected) in [
+    refuses("one that never dials", is_a_name, &new);
+    for (site, json, because) in [
         (&may_dial, SITE, has_a_line),
         (&never_dials, somebodys.as_str(), is_a_name),
     ] {
         let json = json.as_bytes();
-        for file in ["sites/1/previous.json", "emergency.json"] {
-            let why = refusal(&|| site.has_kept(file, json));
-            assert!(why.contains(expected), "{file}: {why}");
+        // The engine reads a site from each of these.
+        for file in [
+            "sites/1/current.json",
+            "sites/1/current.aside.json",
+            "sites/1/previous.json",
+            "sites/1/previous.aside.json",
+            "emergency.json",
+            "emergency.aside.json",
+        ] {
+            refuses(file, because, &|| site.has_kept(file, json));
         }
-        let why = refusal(&|| site.has_kept_whole(json));
-        assert!(why.contains(expected), "{why}");
+        refuses("a whole site", because, &|| site.has_kept_whole(json));
         assert_eq!(site.data().read_dir().unwrap().count(), 0);
     }
-    let why = refusal(&|| {
-        may_dial.has_kept_the_largest();
-    });
-    assert!(why.contains("has lines"), "{why}");
     // Whoever has promised not to dial gets no phone.
-    let why = refusal(&|| drop(phone(&never_dials, "101")));
-    assert!(why.contains("never dials"), "{why}");
+    let new = || drop(phone(&never_dials, "101"));
+    refuses("a phone", "never dials", &new);
 }
 
 #[test]
@@ -149,11 +194,11 @@ fn it_ends_well_when_asked_and_gives_its_ports_back() {
     // Twice with the same ports, so the first one has to give them back.
     for signal in [Signal::TERM, Signal::INT] {
         let running = Running::start(&site);
-        let taken = UdpSocket::bind((HERE, site.phone_port));
+        let taken = UdpSocket::bind((HERE, site.phone_port()));
         assert!(taken.is_err(), "the port for phones is not open");
         // On other systems, this address is not there.
         if cfg!(target_os = "linux") {
-            let other = UdpSocket::bind(("127.0.0.2", site.phone_port));
+            let other = UdpSocket::bind(("127.0.0.2", site.phone_port()));
             assert!(other.is_ok(), "it is open at an address that nobody named");
         }
         let (is_well, said) = running.stop(signal);
@@ -224,19 +269,17 @@ fn without_a_file_it_waits_for_the_server() {
 }
 
 /// The server may be down for days. This is the largest one that the rules allow.
-///
-/// Its lines have names of the greatest length, and today the engine looks no name up. Before it
-/// does, this test has to move into a container without a network.
 #[test]
 fn it_starts_with_the_site_that_it_has_kept() {
     let site = Site::this_test_never_dials(SITE);
-    let bytes = site.has_kept_the_largest();
+    let largest = serde_json::to_vec(&link::sample::largest()).unwrap();
+    site.has_kept_whole(&largest);
     let mut command = site.command();
     let start = Instant::now();
     let running = Running::start_with(command.env_remove("RUSTERISK_SITE_FILE"));
     let time = start.elapsed();
     let memory = running.memory();
-    println!("{bytes} bytes, ready in {time:?}, {memory:?}");
+    println!("{} bytes, ready in {time:?}, {memory:?}", largest.len());
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
     let revision = link::sample::largest().revision;
@@ -303,7 +346,7 @@ fn with_a_full_log(site: &Site) -> (Running, [Phone; 2]) {
         for _ in 0..100 {
             // Worth a line of the log.
             let nonsense = b"nonsense";
-            stranger.send_to(nonsense, (HERE, site.phone_port)).unwrap();
+            stranger.send_to(nonsense, (HERE, site.phone_port())).unwrap();
         }
         // Its socket has no room for all of them at once.
         std::thread::sleep(Duration::from_millis(10));
@@ -435,8 +478,9 @@ fn it_says_what_is_wrong_when_it_cannot_start() {
 
     let said = cannot("RUSTERISK_SITE_FILE", "");
     assert!(said.contains("RUSTERISK_SITE_FILE: has to name"), "{said}");
-    let said = cannot("RUSTERISK_SITE_FILE", "/nowhere.json");
-    assert!(said.contains("/nowhere.json cannot be read"), "{said}");
+    let nowhere = site.file().with_file_name("nowhere.json");
+    let said = cannot("RUSTERISK_SITE_FILE", nowhere.to_str().unwrap());
+    assert!(said.contains("nowhere.json cannot be read"), "{said}");
     let taken = UdpSocket::bind((HERE, 0)).unwrap();
     let port = taken.local_addr().unwrap().port().to_string();
     let said = cannot("RUSTERISK_TEST_PHONE_PORT", &port);
