@@ -122,7 +122,7 @@ fn a2_a_call_that_is_answered_late() {
 
 /// Its 180 can get lost when its 100 has arrived.
 #[test]
-#[ignore = "waits for an INVITE that comes again while a phone has said only 100"]
+#[ignore = "waits for Si20: an INVITE again 1, 3, 7 and 11 s after a first reply that is a 100"]
 fn a2_a_call_that_is_answered_late_by_a_phone_that_says_100() {
     in_all_weathers(|setup| is_answered_late(setup, true));
 }
