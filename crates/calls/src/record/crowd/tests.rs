@@ -231,15 +231,19 @@ impl Diary {
 
 #[test]
 fn the_first_calls_are_written_at_once_and_then_one_in_a_minute() {
-    let forms: [(&[u32], usize); 3] = [
-        (&[], RECORD_WHOLE),
-        (&[1], RECORD_WHOLE_ON_LINE),
-        (&[1, 2], RECORD_WHOLE_ON_LINE),
+    let device = (phone(1), RECORD_WHOLE_OF_DEVICE);
+    let address = (Caller::Stranger, RECORD_WHOLE_OF_ADDRESS);
+    let forms: [(_, &[u32]); 5] = [
+        (&device, &[]),
+        (&device, &[1]),
+        (&device, &[1, 2]),
+        (&address, &[]),
+        (&address, &[1]),
     ];
-    for (lines, whole) in forms {
-        let mut diary = Diary::new();
+    for ((by, whole), lines) in forms {
+        let (whole, mut diary) = (*whole, Diary::new());
         for n in 0..600 {
-            assert_eq!(diary.call(&phone(1), HOME, lines), n < whole, "{n}");
+            assert_eq!(diary.call(by, HOME, lines), n < whole, "{by:?} {n}");
             diary.wait(SECOND);
         }
         let later = diary.written.iter().skip(whole * (lines.len() + 1));
@@ -253,7 +257,7 @@ fn the_first_calls_are_written_at_once_and_then_one_in_a_minute() {
             // There were too many entries for that. The next one comes when it begins anew.
             assert_eq!(later, [(600, 579)]);
         }
-        assert!(diary.call(&phone(1), HOME, lines), "it has begun anew");
+        assert!(diary.call(by, HOME, lines), "it has begun anew");
         diary.check();
     }
 }
@@ -351,8 +355,9 @@ fn a_full_table_takes_nothing_from_anybody_else() {
 #[test]
 fn a_full_table_of_addresses_is_small() {
     let mut diary = Diary::new();
+    let calls = RECORD_WHOLE_OF_ADDRESS as u32 + 1;
     for n in 0..2 * STRANGERS_COUNTED {
-        diary.flood(&Caller::Stranger, stranger(n), &[], 7, Duration::ZERO);
+        diary.flood(&Caller::Stranger, stranger(n), &[], calls, Duration::ZERO);
     }
     let addresses = diary.crowd.strangers.addresses.values();
     assert_eq!(addresses.len(), STRANGERS_COUNTED);
@@ -438,16 +443,17 @@ fn a_call_counts_once_however_many_entries_it_has() {
 fn an_entry_can_speak_for_several_calls() {
     let mut diary = Diary::new();
     let call = diary.begin(&phone(1), HOME);
-    assert!(diary.hear(&call, None, false, 6));
+    let more = RECORD_WHOLE_OF_DEVICE as u32;
+    assert!(diary.hear(&call, None, false, more));
     diary.over(&call);
-    // Those were more than the first five.
+    // Those were all that are written whole.
     let call = diary.begin(&phone(1), HOME);
     assert!(!diary.hear(&call, None, false, 6));
     diary.over(&call);
     assert!(!diary.call(&phone(1), HOME, &[]));
     diary.wait(60 * SECOND);
-    let more = diary.written.iter().map(|(_, entry)| parts(entry).2);
-    assert_eq!(more.collect::<Vec<_>>(), [6, 7]);
+    let written = diary.written.iter().map(|(_, entry)| parts(entry).2);
+    assert_eq!(written.collect::<Vec<_>>(), [more, 7]);
     diary.check();
 }
 
