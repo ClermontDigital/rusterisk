@@ -6,8 +6,10 @@
 
 use crate::{Cause, Lane, LegId, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
 
-/// For a message about two legs. If they are in different lanes, it goes in the ordinary one. By
-/// the time it is taken there, everything that was sent before about either of them has been taken.
+/// For a message about two legs. If they are in different lanes, it goes in the ordinary one. There
+/// it comes after everything that was sent before about either of them, if whoever takes it looks
+/// into both lanes under one lock. The engine's queue still takes one lock for each lane, so in a
+/// short moment between the two this does not hold.
 fn lane_of(leg: LegId, other: Option<LegId>) -> Lane {
     match other {
         Some(other) if other.lane != leg.lane => Lane::Ordinary,
