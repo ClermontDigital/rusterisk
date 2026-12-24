@@ -79,7 +79,7 @@ pub struct EngineTiming {
     pub ask_every: Duration,
     /// After running for so long with a site, the engine has not failed with it.
     pub settled_after: Duration,
-    /// How long a site waits that the engine has come back without twice in a row, and how long
+    /// How long a site waits that the engine has come back without again and again, and how long
     /// after that.
     pub relapse_first: Duration,
     pub relapse_later: Duration,
@@ -142,7 +142,7 @@ enum Trouble {
     Write(FrameError),
     #[error("it has failed with this site at every start, and has set it aside")]
     SetAside(InUse),
-    #[error("it has taken this site more than once, and came back without it each time")]
+    #[error("it was given this site more than once, and came back without it each time")]
     GoesBack(InUse, Instant),
     #[error("it has to send its journal again, because that could not be saved")]
     JournalNotSaved,
@@ -523,16 +523,19 @@ impl Worker {
         self.relapses.comes_back(greeting, &self.timing);
         self.settles = is_same.then(|| Instant::now() + self.timing.settled_after);
         let has_it = is_same && self.refused.is_empty();
-        if has_it {
-            self.backoff.reset();
-        }
         self.refused.clear();
+        let mut is_waiting = false;
         self.progress.send_modify(|progress| {
             progress.is_connected = true;
             if !has_it && progress.applied == progress.wanted {
                 progress.want();
             }
+            is_waiting = progress.applied < progress.wanted;
         });
+        // The engine may be gone because of what is waiting.
+        if !is_waiting {
+            self.backoff.reset();
+        }
         info!("connected to the call engine");
     }
 
@@ -563,6 +566,7 @@ impl Worker {
                 (sent, again) = (target, None);
                 match self.send_site(&mut wire, &greeting).await {
                     Ok(Step::Wait(id)) => {
+                        self.relapses.gets(id.revision);
                         let until = Instant::now() + self.timing.answer_within;
                         asked = Some(Asked { target, id, until });
                     }
@@ -776,6 +780,7 @@ impl Worker {
     /// Says when to try again. An older engine can know a stricter rule. It gets the site once more
     /// without the rows that it names, because the change can be that a phone was removed.
     fn refused(&mut self, target: u64, why: Vec<Broken>) -> Option<Instant> {
+        self.relapses.refuses();
         let is_first = self.refused.is_empty();
         let is_about_all = why.iter().all(|broken| &*broken.row == "site");
         let first = why.first().cloned().unwrap_or(Broken {
