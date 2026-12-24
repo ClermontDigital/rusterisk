@@ -14,7 +14,7 @@ use types::{
 
 use crate::{
     call::{Arrival, Call, Outcome, cause_of},
-    leg::{Leg, Office, Place},
+    leg::{End, Leg, Office, Place},
     plan::{OrdinaryPlan, emergency, office, owner, plan},
     record::{Attempt, Crowd, Record},
     round::Party,
@@ -539,7 +539,7 @@ impl Exchange {
     ) {
         let leg = arrival.leg;
         out.push(Output::Signal(SignalOrder::End { leg, why }));
-        let record = Record::new(self.new_call(), arrival.record, arrival.from, now);
+        let record = Record::new(self.new_call(), arrival.record, now);
         for entry in [record.began(from, arrival.dialled), record.ended(now, why)] {
             out.push(Output::Journal(Store::Calls, entry));
         }
@@ -561,14 +561,14 @@ impl Exchange {
             sdp,
             ..
         } = arrival;
-        let record = Record::new(self.new_call(), record, arrival.from, now);
-        out.push(Output::Journal(Store::Calls, record.began(from, dialled)));
-        let sound = (plan.kind, address);
-        let call = Call::new(record, Leg::of_caller(leg), plan);
+        let record = Record::new(self.new_call(), record, now);
+        let began = record.began(from.clone(), dialled);
+        out.push(Output::Journal(Store::Calls, began));
+        let caller = End::of_device(from, plan.kind, address);
+        let caller = Party::new(Leg::of_caller(leg), caller, 0);
+        let call = Call::new(record, caller, plan);
         self.know(&call);
-        self.step(now, call, out, |call, office| {
-            call.begin(sound, sdp, office)
-        });
+        self.step(now, call, out, |call, office| call.begin(sdp, office));
     }
 
     fn new_call(&mut self) -> u64 {
