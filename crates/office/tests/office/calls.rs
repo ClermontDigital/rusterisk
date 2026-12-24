@@ -99,10 +99,10 @@ fn a2_the_caller_hears_ringing() {
 }
 
 /// Somebody takes the call when the phone has been ringing for 20 seconds.
-fn is_answered_late(setup: Setup, says_trying: bool) -> bool {
+fn is_answered_late(setup: Setup, change: impl FnOnce(&mut Habits)) -> bool {
     let mut office = open(setup);
     let habits = &mut office.phones[1].habits;
-    habits.says_trying = says_trying;
+    change(habits);
     habits.takes_calls = TakesCalls::After(20 * SECOND);
     let limit = 20 * SECOND + office.patience();
     office.dial(0, "102");
@@ -116,15 +116,33 @@ fn is_answered_late(setup: Setup, says_trying: bool) -> bool {
 
 #[test]
 fn a2_a_call_that_is_answered_late() {
-    in_all_weathers(|setup| is_answered_late(setup, false));
-    assert!(is_answered_late(Setup::default(), true));
+    in_all_weathers(|setup| is_answered_late(setup, |_| {}));
 }
 
 /// Its 180 can get lost when its 100 has arrived.
 #[test]
-#[ignore = "waits for signalling: an INVITE again 1, 3, 7 and 11 s after a first reply that is a 100"]
 fn a2_a_call_that_is_answered_late_by_a_phone_that_says_100() {
-    in_all_weathers(|setup| is_answered_late(setup, true));
+    in_all_weathers(|setup| is_answered_late(setup, |habits| habits.says_trying = true));
+}
+
+/// Two of the four times at which the INVITE comes again after a 100 are over when it rings. In a
+/// storm that is too few for this test.
+#[test]
+fn a2_a_call_that_is_answered_late_by_a_phone_that_says_100_and_rings_late() {
+    for weather in [Weather::Fine, Weather::EveryThird] {
+        for seed in 0..40 {
+            let setup = Setup {
+                weather,
+                seed,
+                ..Setup::default()
+            };
+            let is_good = is_answered_late(setup, |habits| {
+                habits.says_trying = true;
+                habits.rings_after = 5 * SECOND;
+            });
+            assert!(is_good, "{weather:?}, seed {seed}");
+        }
+    }
 }
 
 /// Each phone rings while it waits for the other one. One of the two calls is taken, and the other
