@@ -454,6 +454,12 @@ impl Call {
         why: Rejection,
         office: &mut Office,
     ) -> Outcome {
+        // RFC 3261, 14.1: a phone that does not reply any more has lost the call. But nobody loses
+        // a call for help only because of that.
+        let is_lost = why == Rejection::NoReply && id.by == Side::Us;
+        if is_lost && self.is_joined && self.lane() == Lane::Ordinary {
+            return Err(Cause::Broken);
+        }
         if let Some(party) = self.party(leg) {
             party.rejected(id, why, office);
         }

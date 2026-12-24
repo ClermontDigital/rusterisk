@@ -131,6 +131,7 @@ fn does() -> impl Strategy<Value = Does> {
         8 => (can(), any::<bool>()).prop_map(|(can, all)| Reply::Yes { can, all }),
         1 => Just(Reply::No),
         1 => Just(Reply::Cross),
+        1 => Just(Reply::Silent),
     ];
     let some = || prop::option::weighted(0.8, can());
     prop_oneof![
@@ -1156,9 +1157,13 @@ impl Ledger {
             SignalEvent::Accepted { id, sdp, .. } => {
                 self.said.insert(*id, sdp.clone());
             }
-            SignalEvent::Rejected { id, .. } => {
+            SignalEvent::Rejected { leg, id, why } => {
                 if self.asks == Some(*id) {
                     self.asks = None;
+                }
+                let is_silent = *why == Rejection::NoReply && id.by == Side::Us;
+                if is_silent && leg.lane == Lane::Ordinary {
+                    return Heard::Ends(Cause::Broken);
                 }
             }
             SignalEvent::Transfer { .. } => return Heard::Reply,
