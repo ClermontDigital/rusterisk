@@ -57,7 +57,7 @@ DISKS = {
     "d2": "The database is held for 10 seconds while 300 entries come, and each is there once",
     "d3": "The engine sets a site aside. The server says so, and the next change ends it for good",
     "d4": "The server is killed 8 times while people call, and each call is there once",
-    "d5": "The engine's disk is full, the server is away, the engine is killed: nothing is lost",
+    "d5": "The engine's disk is full and the server is away: calls wait, and those for help stay",
     "d6": "The engine's disk is an older copy, and each call is there once",
     "d7": "The engine's disk does not answer, and a change is in use all the same",
     "d8": "The engine's disk takes nothing. The server says so, and all is well once it does",
