@@ -6,8 +6,10 @@ CREATE TABLE site (
     one      INTEGER NOT NULL PRIMARY KEY CHECK (one = 1),
     -- Made once. The engine refuses the site of another database, because that is an accident.
     database TEXT    NOT NULL,
-    -- Goes up each time the site is sent.
-    revision INTEGER NOT NULL
+    -- Goes up when there is something new to send, and always means the same site.
+    revision INTEGER NOT NULL,
+    -- A hash of the site with this revision.
+    content  TEXT
 ) STRICT;
 
 INSERT INTO site (one, database, revision) VALUES (1, lower(hex(randomblob(16))), 0);

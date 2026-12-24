@@ -91,9 +91,7 @@ async fn a_restart_keeps_data_and_secrets_and_tells_the_engine_again() {
     let again = test.engine.until(|_| true).await;
 
     assert_eq!(names.map(|name| test.read(name)), before);
-    assert_eq!(again.database, site.database);
-    assert_eq!(again.extensions, site.extensions);
-    assert!(again.revision > site.revision);
+    assert_eq!(again, site);
     let after = test.admin("GET", "/api/v1/extensions", Value::Null).await;
     assert_eq!(after.json(), list.json());
     assert!(test.knows(desk["device"]["username"].as_str().unwrap()));

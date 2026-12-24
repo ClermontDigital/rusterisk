@@ -34,7 +34,7 @@ use tracing::{debug, info, warn};
 use crate::{
     backoff::Backoff,
     complaints::Complaints,
-    db::{Db, DbError, SiteId},
+    db::{Db, DbError},
     push::Reach,
     site::{Facts, describe, format_for},
     wake::WakeEvent,
@@ -307,6 +307,13 @@ struct Asked {
     until: Instant,
 }
 
+/// Says which site this is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SiteId {
+    database: DatabaseId,
+    revision: u64,
+}
+
 /// What the engine said about itself.
 struct Greeting {
     formats: Vec<u16>,
@@ -366,11 +373,13 @@ impl Worker {
         }
     }
 
-    /// The engine may have been replaced, or have lost what it was told.
+    /// The engine may have been replaced, or have lost what it was told. Another one may take what
+    /// the last one refused.
     fn notice(&mut self, greeting: &Greeting) {
-        let has_it = self.in_use.is_some_and(|site| {
+        let is_same = self.in_use.is_some_and(|site| {
             greeting.database == Some(site.database) && greeting.revision == site.revision
         });
+        let has_it = is_same && self.refused.is_empty();
         if has_it {
             self.backoff.reset();
         }
@@ -447,10 +456,11 @@ impl Worker {
             return Err(Trouble::Formats(to.formats.clone()));
         }
         let start_empty = self.settings.start_empty;
-        let (id, stored) = self.db.next_site().await?;
-        if to.database.is_some_and(|database| database != id.database) && !start_empty {
+        let database = self.db.name().await?;
+        if to.database.is_some_and(|theirs| theirs != database) && !start_empty {
             return Err(Trouble::OtherDatabase);
         }
+        let stored = self.db.extensions().await?;
         let facts = Facts {
             reach: self.progress.borrow().reach,
             ..self.settings.facts.clone()
@@ -461,12 +471,18 @@ impl Worker {
             other_database: start_empty,
             remove_emergency: start_empty,
         };
-        let described = describe(id, stored, &facts, &self.refused);
+        let mut described = describe(database, stored, &facts);
+        // The number is for what the engine should have, whatever it does not like of it.
+        let content = described.content().map_err(FrameError::Write);
+        let content = content.map_err(Trouble::Write)?;
+        let revision = self.db.revision_of(&content).await?;
+        described.site.revision = revision;
+        described.leave_out(&self.refused);
         self.tell_problems(described.left_out);
         let site = Box::new(described.site);
         wire.send(&Order::Apply { site, allow })
             .map_err(Trouble::Write)?;
-        Ok(id)
+        Ok(SiteId { database, revision })
     }
 
     fn tell_problems(&self, problems: Vec<Broken>) {

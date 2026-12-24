@@ -7,9 +7,9 @@
 use link::{Broken, FORMAT, Site, check};
 
 use crate::{
-    db::{Device, Extension, SiteId, Stored},
+    db::{Device, Extension, Stored},
     push::Reach,
-    types::{DatabaseId, DeviceKind, MailboxId},
+    types::{DatabaseId, DeviceKind, MailboxId, SecretHash},
 };
 
 /// The formats of a site that this server can write, the newest first.
@@ -39,54 +39,74 @@ pub fn format_for(engine_reads: &[u16]) -> Option<u16> {
     formats.find(|format| engine_reads.contains(format))
 }
 
-/// `refused` are rows that the engine did not take although they follow our rules, because it is
-/// older or newer than this server.
-pub fn describe(id: SiteId, stored: Stored, facts: &Facts, refused: &[Broken]) -> Described {
+/// The revision is still 0.
+pub fn describe(database: DatabaseId, stored: Stored, facts: &Facts) -> Described {
     let mut left_out = stored.problems;
-    let mut site = whole_site(id, stored.extensions, facts);
+    let mut site = whole_site(database, stored.extensions, facts);
     shorten(&mut site, &mut left_out);
-    for row in refused {
-        if remove(&mut site, &row.row) {
-            left_out.push(row.clone());
+    let mut described = Described { site, left_out };
+    described.leave_out_broken();
+    described
+}
+
+impl Described {
+    /// Says what is in the site. Two sites that differ only in their revision have the same.
+    pub fn content(&self) -> serde_json::Result<String> {
+        let site = Site {
+            revision: 0,
+            ..self.site.clone()
+        };
+        Ok(SecretHash::of(&serde_json::to_string(&site)?).to_hex())
+    }
+
+    /// Without rows that the engine did not take although they follow our rules, because it is
+    /// older or newer than this server.
+    pub fn leave_out(&mut self, refused: &[Broken]) {
+        for row in refused {
+            self.leave_out_row(row.clone());
+        }
+        self.leave_out_broken();
+    }
+
+    fn leave_out_row(&mut self, row: Broken) {
+        if remove(&mut self.site, &row.row) {
+            self.left_out.push(row);
         }
     }
-    // Once is enough today. A row can need another one, and is then broken in the next round.
-    while let Err(broken) = check(&site) {
-        let before = left_out.len();
-        for row in broken {
-            if remove(&mut site, &row.row) {
-                left_out.push(row);
+
+    /// Once is enough today. A row can need another one, and is then broken in the next round.
+    fn leave_out_broken(&mut self) {
+        while let Err(broken) = check(&self.site) {
+            let before = self.left_out.len();
+            for row in broken {
+                self.leave_out_row(row);
+            }
+            if self.left_out.len() == before {
+                // Nothing can be left out for this, and the engine will say the same.
+                break;
             }
         }
-        if left_out.len() == before {
-            // Nothing can be left out for this, and the engine will say the same.
-            break;
-        }
     }
-    Described { site, left_out }
 }
 
 /// Every rule that these extensions would break. Nothing is left out.
 pub fn broken(stored: Stored) -> Vec<Broken> {
-    let id = SiteId {
-        database: DatabaseId::parse(&"0".repeat(32)).expect("an ID is 32 digits"),
-        revision: 0,
-    };
+    let database = DatabaseId::parse(&"0".repeat(32)).expect("an ID is 32 digits");
     let facts = Facts {
         zone: "UTC".into(),
         reach: Reach::default(),
         has_voicemail: true,
     };
-    check(&whole_site(id, stored.extensions, &facts))
+    check(&whole_site(database, stored.extensions, &facts))
         .err()
         .unwrap_or_default()
 }
 
-fn whole_site(id: SiteId, extensions: Vec<Extension>, facts: &Facts) -> Site {
+fn whole_site(database: DatabaseId, extensions: Vec<Extension>, facts: &Facts) -> Site {
     Site {
         format: FORMAT,
-        database: id.database,
-        revision: id.revision,
+        database,
+        revision: 0,
         zone: facts.zone.clone(),
         extensions: extensions
             .into_iter()
