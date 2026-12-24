@@ -340,12 +340,13 @@ fn a_change_that_does_not_fit_is_refused() {
 }
 
 /// Nobody changes the codec on the way, so both phones have to agree to a new one. If the other one
-/// does not, both go on with the old one.
+/// does not, both go on with the old one, and the phone that asked is told no or the old codec.
 #[test]
 fn another_codec_needs_both_phones() {
-    for (takes_changes, code, codec) in [
-        (TakesChanges::Always, 200, ULAW),
-        (TakesChanges::Never(488), 488, ALAW),
+    for (codecs_now, takes_changes, code, codec) in [
+        (&[ULAW][..], TakesChanges::Always, 200, ULAW),
+        (&[ULAW], TakesChanges::Never(488), 488, ALAW),
+        (&[ULAW, ALAW], TakesChanges::Never(488), 200, ALAW),
     ] {
         in_all_weathers(|setup| {
             let (weather, who) = (setup.weather, setup.seed as usize % 2);
@@ -353,7 +354,7 @@ fn another_codec_needs_both_phones() {
                 return false;
             };
             assert_eq!(codecs(&office), [ALAW, ALAW]);
-            office.phones[who].habits.codecs = vec![ULAW];
+            office.phones[who].habits.codecs = codecs_now.to_vec();
             office.phones[1 - who].habits.takes_changes = takes_changes;
             wants(&mut office, who, Change::GoOn);
             settle(&mut office, who, 1, weather);
