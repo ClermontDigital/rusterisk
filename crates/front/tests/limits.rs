@@ -102,8 +102,8 @@ const PASSES: u32 = 3;
 /// And how many times as long as on the same machine without the front. That way has the same
 /// kinds of sockets, and a thread between them that only copies. Both ways are measured in ten
 /// turns, one after the other, and of each the least of the ten middle values counts: a fault
-/// of the front is in every turn, and what else the machine does is not. It was 0.00 to 0.00
-/// times as long in twenty runs, and this is one and a half times the most.
+/// of the front is in every turn, and what else the machine does is not. The number is still
+/// the one of the rule before this one, until twenty runs have been measured by this rule.
 const ADDED_TIMES: f64 = 3.09;
 /// A handshake as a client sees it, for half of them. No number was planned for it. It took
 /// 0.67 to 1.47 ms.
