@@ -14,10 +14,10 @@ use thiserror::Error;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 
 use crate::{
-    api::client::TrustedProxies,
+    api::door::SiteName,
     db::DbTiming,
     engine::EngineTiming,
-    http::HttpLimits,
+    http::{HttpLimits, listener::WebUsers},
     mail::{self, MailSettings, MailTiming},
     push::{self, PushSettings, PushTiming},
     signin::site::SiteUrl,
@@ -40,7 +40,13 @@ pub struct Config {
     pub engine_socket: PathBuf,
     /// The built web GUI.
     pub web_dir: PathBuf,
-    pub listen: SocketAddr,
+    /// Where the front connects, and the health check.
+    pub web_socket: PathBuf,
+    pub web_users: WebUsers,
+    /// TCP in the place of that socket, for development on this machine.
+    pub listen: Option<SocketAddr>,
+    /// The name that requests have to ask for. Without it, none is answered.
+    pub name: Option<SiteName>,
     /// Where people open the web GUI. Without it nobody can sign in.
     pub url: Option<SiteUrl>,
     /// Where mobile apps connect. Without it no phone can be paired.
@@ -51,8 +57,6 @@ pub struct Config {
     pub log: Targets,
     /// What is wrong with settings that count as not set because of it.
     pub ignored: Vec<ConfigError>,
-    /// Proxies that say where a request came from.
-    pub trusted_proxies: TrustedProxies,
     pub limits: HttpLimits,
     pub push: PushSettings,
     pub voicemail: VoicemailRules,
@@ -96,13 +100,15 @@ impl Default for Config {
             data_dir: "/data".into(),
             engine_socket: "/run/engine/engine.sock".into(),
             web_dir: "/usr/share/rusterisk/web".into(),
-            listen: SocketAddr::from(([0, 0, 0, 0], 8080)),
+            web_socket: "/run/web/web.sock".into(),
+            web_users: WebUsers::default(),
+            listen: None,
+            name: None,
             url: None,
             ws_url: None,
             start_empty: false,
             log: Targets::new().with_default(LevelFilter::INFO),
             ignored: Vec::new(),
-            trusted_proxies: TrustedProxies::default(),
             limits: HttpLimits::default(),
             push: PushSettings::default(),
             voicemail: VoicemailRules::default(),
@@ -133,8 +139,14 @@ impl Config {
         if let Some(value) = get("RUSTERISK_WEB_DIR") {
             config.web_dir = value.into();
         }
-        if let Some(value) = get("RUSTERISK_LISTEN") {
-            config.listen = parse("RUSTERISK_LISTEN", &value)?;
+        if let Some(value) = get("RUSTERISK_WEB_SOCKET") {
+            config.web_socket = value.into();
+        }
+        if let Some(value) = get("RUSTERISK_DEV_LISTEN") {
+            config.listen = Some(this_machine("RUSTERISK_DEV_LISTEN", &value)?);
+        }
+        if let Some(value) = get("RUSTERISK_NAME") {
+            config.name = config.or_ignore(parse("RUSTERISK_NAME", &value));
         }
         if let Some(value) = get("RUSTERISK_URL") {
             config.url = config.or_ignore(parse("RUSTERISK_URL", &value));
@@ -144,11 +156,6 @@ impl Config {
         }
         if let Some(value) = get("RUSTERISK_START_EMPTY") {
             config.start_empty = yes_or_no("RUSTERISK_START_EMPTY", &value)?;
-        }
-        if let Some(value) = get("RUSTERISK_TRUSTED_PROXIES") {
-            let proxies = config.or_ignore(parse("RUSTERISK_TRUSTED_PROXIES", &value));
-            // Nobody is trusted then, not even those in the list that make sense.
-            config.trusted_proxies = proxies.unwrap_or_default();
         }
         if let Some(value) = get("RUSTERISK_APPLY_WAIT_MS") {
             let limit = config.timing.request;
@@ -172,6 +179,19 @@ impl Config {
         config.read_voicemail(get);
         config.read_mail(get);
         Ok(config)
+    }
+
+    /// Why a browser that opens the address of the pages gets no answer, although this address and
+    /// the name of the site are both valid.
+    pub fn shuts_browsers_out(&self) -> Option<&'static str> {
+        let (url, name) = (self.url.as_ref()?, self.name.as_ref()?);
+        if url.host() != name.to_string() {
+            Some("its name is not the one in RUSTERISK_NAME")
+        } else if url.has_port() && self.listen.is_none() {
+            Some("it has a port")
+        } else {
+            None
+        }
     }
 
     fn read_voicemail(&mut self, get: impl Fn(&'static str) -> Option<String>) {
@@ -242,6 +262,16 @@ where
     value.parse().map_err(|error: T::Err| ConfigError {
         name,
         reason: error.to_string(),
+    })
+}
+
+/// Nobody else can reach the server there, and what goes over it is not encrypted.
+fn this_machine(name: &'static str, value: &str) -> Result<SocketAddr, ConfigError> {
+    let address = value.parse().ok();
+    let address = address.filter(|address: &SocketAddr| address.ip().is_loopback());
+    address.ok_or_else(|| ConfigError {
+        name,
+        reason: "must be an address of this machine, such as 127.0.0.1:8080".into(),
     })
 }
 
@@ -333,7 +363,11 @@ mod tests {
         assert_eq!(config.data_dir, PathBuf::from("/data"));
         let socket = PathBuf::from("/run/engine/engine.sock");
         assert_eq!(config.engine_socket, socket);
-        assert_eq!(config.listen.to_string(), "0.0.0.0:8080");
+        assert_eq!(config.web_socket, PathBuf::from("/run/web/web.sock"));
+        let WebUsers { front, own } = config.web_users;
+        assert_eq!((front, own), (10003, 10001));
+        assert_eq!(config.listen, None);
+        assert_eq!(config.name, None);
         assert_eq!(config.timing.pairing_code_life, Duration::from_secs(600));
         assert_eq!(config.url, None);
         assert_eq!(config.ws_url, None);
@@ -357,9 +391,9 @@ mod tests {
             ("RUSTERISK_WS_URL", "ws://192.168.1.5:8088/ws"),
             ("RUSTERISK_WS_URL", "ws://localhost.example/ws"),
             ("RUSTERISK_WS_URL", "ws://127.0.0.1.example/ws"),
-            ("RUSTERISK_TRUSTED_PROXIES", "proxy"),
-            ("RUSTERISK_TRUSTED_PROXIES", "0.0.0.0/0"),
-            ("RUSTERISK_TRUSTED_PROXIES", "192.0.2.1, proxy"),
+            ("RUSTERISK_NAME", "https://pbx.example"),
+            ("RUSTERISK_NAME", "pbx.example:443"),
+            ("RUSTERISK_NAME", "192.0.2.1"),
             ("RUSTERISK_APPLY_WAIT_MS", "soon"),
             ("RUSTERISK_APPLY_WAIT_MS", "-1"),
             ("RUSTERISK_APPLY_WAIT_MS", "30000"),
@@ -388,8 +422,7 @@ mod tests {
             assert_eq!(config.log, default.log);
             assert_eq!(config.url, None);
             assert_eq!(config.ws_url, None);
-            let proxy = "192.0.2.1".parse().unwrap();
-            assert!(!config.trusted_proxies.contains(proxy), "{value}");
+            assert_eq!(config.name, None);
             assert!(!config.voicemail.admins_play);
             assert_eq!(config.voicemail.keep_for, default.voicemail.keep_for);
             assert_eq!(config.voicemail.space, default.voicemail.space);
@@ -406,8 +439,8 @@ mod tests {
         for (name, value) in [
             ("RUSTERISK_URL", "https://pbx.example"),
             ("RUSTERISK_WS_URL", "wss://pbx.example/ws"),
-            ("RUSTERISK_TRUSTED_PROXIES", "192.0.2.1"),
-            ("RUSTERISK_TRUSTED_PROXIES", ""),
+            ("RUSTERISK_NAME", "pbx.example"),
+            ("RUSTERISK_NAME", ""),
             ("RUSTERISK_APPLY_WAIT_MS", "29999"),
             ("RUSTERISK_LOG", "warn,rusterisk_server=debug"),
         ] {
@@ -415,6 +448,8 @@ mod tests {
         }
         let config = with("RUSTERISK_URL", "https://pbx.example").unwrap();
         assert_eq!(config.url.unwrap().to_string(), "https://pbx.example");
+        let config = with("RUSTERISK_NAME", "PBX.example").unwrap();
+        assert_eq!(config.name.unwrap().to_string(), "pbx.example");
         let config = with("RUSTERISK_APPLY_WAIT_MS", "5").unwrap();
         assert_eq!(config.timing.engine.wait, Duration::from_millis(5));
         let config = with("RUSTERISK_LOG", "debug").unwrap();
@@ -423,7 +458,69 @@ mod tests {
 
     #[test]
     fn empty_variables_count_as_unset() {
-        assert_eq!(with("RUSTERISK_LISTEN", "").unwrap().listen.port(), 8080);
+        assert_eq!(with("RUSTERISK_DEV_LISTEN", "").unwrap().listen, None);
+    }
+
+    /// Both programs may get their settings from the same file.
+    #[test]
+    fn the_address_of_the_engine_is_not_ours() {
+        let config = with("RUSTERISK_LISTEN", "0.0.0.0").unwrap();
+        assert_eq!(config.listen, None);
+        assert_eq!(config.ignored, []);
+    }
+
+    #[test]
+    fn the_address_of_the_pages_has_to_fit_the_name() {
+        let is_open = |url: &str, name: &str, listen: &str| {
+            let config = Config::from_lookup(|asked| match asked {
+                "RUSTERISK_URL" => Some(url.to_owned()),
+                "RUSTERISK_NAME" => Some(name.to_owned()),
+                "RUSTERISK_DEV_LISTEN" => Some(listen.to_owned()),
+                _ => None,
+            });
+            config.unwrap().shuts_browsers_out().is_none()
+        };
+        let here = "127.0.0.1:8080";
+        for (url, name, listen) in [
+            ("https://pbx.example", "pbx.example", ""),
+            ("https://PBX.example:443", "Pbx.example", ""),
+            ("http://localhost:5173", "localhost", here),
+            // Whoever has not set one of them hears that in other words.
+            ("", "pbx.example", ""),
+            ("https://pbx.example", "", ""),
+        ] {
+            assert!(is_open(url, name, listen), "{url} {name}");
+        }
+        for (url, name, listen) in [
+            ("https://pbx.example", "localhost", ""),
+            ("https://www.pbx.example", "pbx.example", ""),
+            ("https://192.0.2.1", "pbx.example", ""),
+            ("https://pbx.example:8443", "pbx.example", ""),
+            ("http://127.0.0.1:8080", "localhost", here),
+        ] {
+            assert!(!is_open(url, name, listen), "{url} {name}");
+        }
+    }
+
+    #[test]
+    fn tcp_is_only_for_this_machine() {
+        for address in ["127.0.0.1:8080", "[::1]:8080"] {
+            let config = with("RUSTERISK_DEV_LISTEN", address).unwrap();
+            assert_eq!(config.listen.unwrap().to_string(), address);
+        }
+        for address in [
+            "0.0.0.0:8080",
+            "[::]:8080",
+            "192.0.2.1:8080",
+            "10.0.0.1:8080",
+            "localhost:8080",
+            "127.0.0.1",
+        ] {
+            let error = with("RUSTERISK_DEV_LISTEN", address)
+                .unwrap_err()
+                .to_string();
+            assert!(error.starts_with("RUSTERISK_DEV_LISTEN: must"), "{error}");
+        }
     }
 
     /// They are checked later, because a phone that cannot be woken is no reason to stop.
@@ -518,7 +615,7 @@ mod tests {
     #[test]
     fn bad_values_name_the_variable() {
         for (name, value) in [
-            ("RUSTERISK_LISTEN", "8080"),
+            ("RUSTERISK_DEV_LISTEN", "8080"),
             ("RUSTERISK_START_EMPTY", "true"),
         ] {
             let error = with(name, value).unwrap_err().to_string();
