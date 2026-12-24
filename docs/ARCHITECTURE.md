@@ -25,7 +25,7 @@ It is made of two programs. The **engine** makes the calls. The **server** has t
 | Transfers, voicemail, feature codes, waking a mobile phone | Not in the engine yet |
 | Apps and browsers | Cannot connect yet. Nothing can be signed in the name of a browser, and `Ticket` is answered with a `Done` that says so |
 | The journal | The engine writes `Began`, `Answered`, `Ended` and `Emergency` into its log. There is no journal on a disk, and the server gets nothing of it yet |
-| The server | Was written for an earlier design, and is being moved to this one. The routes under "API" exist, and those under "Planned routes" do not. The status has no `certificate` yet |
+| The server | Works with the link of the new engine: phones, the journal, waking phones, the status. That is tested against a stand-in for the engine, and not together with the engine itself yet. The routes under "API" exist, and those under "Planned routes" do not. The status has no `certificate` yet |
 
 ## Principles
 
