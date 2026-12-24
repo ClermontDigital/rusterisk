@@ -149,10 +149,12 @@ test("when a removal was refused, the page says that the phone is still there", 
 
 test("a stolen phone can be removed as soon as nothing holds the database any more", async () => {
   let isHeld = true;
+  let status: Status = FINE;
   const page = open(
     "/extensions/101",
     server({
       "GET extensions": () => [isHeld ? TWO_PHONES : RECEPTION],
+      "GET status": () => status,
       "DELETE devices/d-lost": () =>
         isHeld ? new Refused(503, "database_held", 60) : { applied: true },
     }),
@@ -167,6 +169,13 @@ test("a stolen phone can be removed as soon as nothing holds the database any mo
   await page.click("Remove phone");
   await until("it is closed", () => !page.dialog());
   assert.deepEqual(page.changes, ["DELETE devices/d-lost", "DELETE devices/d-lost"]);
+  // The call engine has just said so. What is wrong later can be the opposite.
+  const DONE = "username d-lost, cannot sign in any more.";
+  await page.sees(DONE);
+  status = { ...FINE, journal: "failing" };
+  await page.later();
+  await page.sees("The page Activity may miss");
+  assert.ok(!page.says(DONE));
 });
 
 const NOT_DONE = "If you were changing something, it was not done.";
@@ -494,23 +503,61 @@ test("what was done is news only once, and goes when something is wrong", async 
   assert.ok(page.says(DONE), "what is over takes nothing away");
 });
 
-test("what points to the notices stays when they say why a change waits", async () => {
+test("only what says that a change is in use goes when a notice comes", async () => {
   const reason = "The call engine is being told now.";
   const pending = { since: "2026-01-31T09:30:00Z", reason, state: "not_applied" as const };
-  let status: Status = FINE;
-  const answers = server({
-    "GET status": () => status,
-    "PATCH extensions/101": () => {
-      status = { ...FINE, pending_changes: true, pending };
-      return { applied: false };
-    },
-  });
-  const page = open("/extensions/101", answers);
-  await page.click("Rename");
-  page.type("Name", "Front desk");
-  await page.click("Rename");
-  await page.sees("Changes are waiting");
-  assert.ok(page.says("Extension 101 is now called Front desk. If the call engine does not use"));
+  const ways: [string, string, (page: Page) => Promise<void>][] = [
+    [
+      "PATCH extensions/101",
+      "Extension 101 is now called Front desk.",
+      async (page) => {
+        await page.click("Rename");
+        page.type("Name", "Front desk");
+        await page.click("Rename");
+      },
+    ],
+    [
+      "POST extensions/101/new-person",
+      "101 is now for Ben, with an empty mailbox.",
+      async (page) => {
+        await page.click("New person");
+        await until("the question", () => page.dialog());
+        page.type("Name of the new person", "Ben");
+        page.type("Type 101 to show that you mean it", "101");
+        await page.click("Delete all this and change the name");
+      },
+    ],
+    [
+      "DELETE extensions/101",
+      "Extension 101 was deleted.",
+      async (page) => {
+        await page.click("Delete extension");
+        await page.click("Delete extension 101");
+      },
+    ],
+  ];
+  for (const [change, DONE, act] of ways) {
+    for (const applied of [true, false]) {
+      let status: Status = FINE;
+      const page = open(
+        "/extensions/101",
+        server({
+          "GET extensions": () => [{ ...RECEPTION, devices: [] }],
+          "GET status": () => status,
+          [change]: () => {
+            if (!applied) status = { ...FINE, pending_changes: true, pending };
+            return { applied };
+          },
+        }),
+      );
+      await act(page);
+      await page.sees(DONE);
+      if (applied) status = { ...FINE, journal: "failing" };
+      await page.later();
+      await page.sees(applied ? "The page Activity may miss" : "Changes are waiting");
+      assert.equal(page.says(DONE), !applied, `${change}, ${applied ? "in use" : "waiting"}`);
+    }
+  }
 });
 
 test("every right password with a wrong code is an entry of its own", async () => {

@@ -67,16 +67,19 @@ test("each way to sign out ends the session, and says when it did not", async ()
     assert.ok(button, within);
     button.click();
   };
+  const LAST = "That is so after 12 hours";
   const ways: [string, string, object, string, string][] = [
     ["/", ".masthead", ANNA, "Reception", "You are signed out."],
     ["/account", "main", ANNA, "People who can sign in", "You are signed out."],
     ["/setup", "main", ANNA, "You are signed in as anna.", "Setup code"],
     ["/", "dialog", soon, "Are you still there?", "You are signed out."],
+    ["/", "dialog", soon, LAST, "You are signed out."],
   ];
   for (const [path, within, session, before, after] of ways) {
     let answer: unknown = NO_ANSWER;
     const answers = { "GET session": () => session, "DELETE session": () => answer };
     const page = open(path, server(answers));
+    if (before === LAST) await page.click("Stay signed in");
     await page.sees(before);
     press(within);
     // Where the person can see it, and not behind a dialog.

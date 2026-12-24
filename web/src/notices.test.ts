@@ -456,9 +456,11 @@ test("nobody is told to count on an app before one can connect, or that it rings
   // Here it could be read as if it rang at all other times.
   const rule = "Not woken: its token is not valid.";
   const small: Status = { ...DOWN, problems: [{ row: "extension 101", rule }] };
-  const said = JSON.stringify(notices(small, true, [], paired));
-  assert.match(said, /The server cannot wake it\./);
-  assert.doesNotMatch(said, /\bring/);
+  const said = () => JSON.stringify(notices(small, true, [], paired));
+  assert.match(said(), /The server cannot wake it\./);
+  assert.doesNotMatch(said(), /\bring/);
+  APPS.canConnect = true;
+  assert.match(said(), /It does not ring while its app is closed\./);
 });
 
 test("a kind of phone that cannot be woken is named, with the settings to look at", (t) => {

@@ -229,6 +229,10 @@ test("someone can have the last change tried again, after hearing what it can do
   await focusOn("H1");
   assert.ok(!page.dialog());
   assert.equal(page.changes.filter((change) => change === "POST engine/try-again").length, 3);
+  status = { ...FINE, journal: "failing" };
+  await page.later();
+  await page.sees("The page Activity may miss");
+  assert.ok(!page.says("The call engine uses the last change now."));
 });
 
 test("nobody can end the calls of others without knowing of them, or a call for help", async () => {
