@@ -312,7 +312,7 @@ during() {
   pid=$!
   exec 9> "$W/answer"
   for _ in $(seq 600); do # the sentence before the question, and not for ever
-    if grep -qE '^This (ends|closes|touches) ' "$W/out"; then break; fi
+    if grep -qE '^(This (ends|closes|touches) |Nothing of |A call to 000 is up\. Nothing of )' "$W/out"; then break; fi
     kill -0 "$pid" 2> /dev/null || break
     sleep 0.1
   done
@@ -1053,6 +1053,39 @@ if [ "$part" = replace ]; then
   swap yes engine "$F"
   want 'the server is away: nobody knows, and a person decides' "$? $(engine)" '0 yes f f'
   has 'it says so' "$W/out" 'Nobody knows'
+
+  section 'A service of which nothing runs'
+  fresh
+  docker compose stop phones > /dev/null 2>&1
+  calls 9
+  swap yes phones "$I"
+  want 'phones that do not run are replaced during a call to 000' "$? $(phones)" '0 yes i i'
+  has 'one sentence says why' "$W/out" \
+    'A call to 000 is up. Nothing of phones runs, so starting it cuts no call and does not have to wait for that call.'
+  want 'and it says nothing about connections that it closes' "$(grep -c 'This closes' "$W/out")" 0
+  fresh
+  docker compose stop phones > /dev/null 2>&1
+  calls 9 0
+  swap yes phones "$I"
+  want 'the call to 000 is over after the question: the new phones run' "$? $(phones)" '0 yes i i'
+  fresh
+  docker compose stop phones > /dev/null 2>&1
+  calls 0 9
+  swap yes phones "$I"
+  want 'a call to 000 comes during the question: the new phones run' "$? $(phones)" '0 yes i i'
+  has 'one sentence says what that cuts' "$W/out" 'Nothing of phones runs, so starting it cuts no call.'
+  fresh
+  docker compose stop phones > /dev/null 2>&1
+  during 'docker compose start phones' phones "$I"
+  want 'the old phones start during the question, which said that nothing runs: nothing is replaced' \
+    "$? $(phones)" '1 yes h h'
+  has 'it says so' "$W/out" 'Something of phones runs now, and the question said that nothing does. Begin again'
+  fresh
+  docker compose stop engine > /dev/null 2>&1
+  swap yes engine "$F"
+  want 'an engine that does not run is replaced' "$? $(engine)" '0 yes f f'
+  has 'one sentence says what that cuts' "$W/out" 'Nothing of engine runs, so starting it cuts no call.'
+  want 'and not that it ends every call' "$(grep -c 'This ends every call' "$W/out")" 0
 
   section 'A compose file that names an image of its own'
   fresh
