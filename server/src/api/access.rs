@@ -147,7 +147,7 @@ fn is_signed(request: &Request) -> bool {
 }
 
 /// What a request takes up for as long as it takes to answer.
-type Held<'a> = (Counted, Option<SemaphorePermit<'a>>);
+type Held<'a> = (Option<Counted>, Option<SemaphorePermit<'a>>);
 
 /// Lets a request in once all of it has arrived, or not.
 async fn admit(
@@ -170,9 +170,12 @@ async fn admit(
         error!("refused a route that has no access rule");
         return Err(ApiError::NO_RULE);
     };
-    // Whoever is asking, finding that out is work for the database.
+    // Whoever is asking, finding that out is work for the database. The commands of this program
+    // come from no address.
     let counted = state.at_once.one_more(address);
-    let counted = counted.ok_or(ApiError::TOO_MANY_AT_ONCE)?;
+    if counted.is_none() && !is_own {
+        return Err(ApiError::TOO_MANY_AT_ONCE);
+    }
     let room = match access {
         Access::Own if !is_own => return Err(ApiError::NOT_FOUND),
         Access::Own | Access::Anyone => return Ok((request, (counted, None))),
