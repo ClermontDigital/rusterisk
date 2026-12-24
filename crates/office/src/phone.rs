@@ -29,8 +29,14 @@ const ON_THE_WAY: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone)]
 pub struct Habits {
     pub takes_calls: TakesCalls,
+    /// Says 100 as soon as a call is there, as most phones do. After that nobody sends the INVITE
+    /// again (RFC 3261, 17.1.1.2), so a 180 that gets lost does not come again either.
+    pub says_trying: bool,
     /// Says 180 when it rings. Some phones say nothing until they are answered.
     pub says_it_rings: bool,
+    /// Rings for as long as `Expires` in the INVITE says, and then refuses it with 487 (RFC 3261,
+    /// 13.3.1). Other phones do not look at that.
+    pub keeps_to_expires: bool,
     /// Signs the next request with the last challenge instead of waiting for a new one.
     pub keeps_challenge: bool,
     /// Has forgotten a call as soon as it has hung up, so a BYE from the other side gets 481.
@@ -55,7 +61,9 @@ impl Default for Habits {
     fn default() -> Self {
         Self {
             takes_calls: TakesCalls::WhenTold,
+            says_trying: false,
             says_it_rings: true,
+            keeps_to_expires: false,
             keeps_challenge: false,
             forgets_at_once: false,
             takes_changes: TakesChanges::Always,
@@ -677,7 +685,11 @@ impl Phone {
         if it.answer_at.is_some_and(|at| at <= now) {
             self.answer(now, call);
         } else if it.state == State::Ringing && it.rings_until.is_some_and(|at| at <= now) {
-            self.refuse(now, call, 480, "Temporarily Unavailable");
+            let (code, reason) = match self.habits.keeps_to_expires {
+                true => (487, "Request Terminated"),
+                false => (480, "Temporarily Unavailable"),
+            };
+            self.refuse(now, call, code, reason);
         }
     }
 
@@ -857,6 +869,9 @@ impl Phone {
                 _ => Duration::MAX,
             },
         });
+        if self.habits.says_trying && self.habits.takes_calls != TakesCalls::Silent {
+            self.reply(&message.reply(100, "Trying"), 100, call);
+        }
         match self.habits.takes_calls {
             TakesCalls::Silent => return Ok(()),
             TakesCalls::Never(code) => {
@@ -870,8 +885,15 @@ impl Phone {
             }
             TakesCalls::WhenTold => {}
         }
+        let expires = message
+            .get("Expires")
+            .and_then(|seconds| seconds.parse().ok());
+        let rings_for = match self.habits.keeps_to_expires {
+            true => expires.map(Duration::from_secs),
+            false => Some(RINGS_AT_MOST),
+        };
         if let Some(it) = self.calls.get_mut(call) {
-            it.rings_until = Some(now + RINGS_AT_MOST);
+            it.rings_until = rings_for.map(|time| now.saturating_add(time));
         }
         if self.habits.says_it_rings {
             let reply = self.reply_to_invite(call, 180, "Ringing");

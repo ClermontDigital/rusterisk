@@ -62,7 +62,6 @@ pub struct Setup {
     pub extensions: Vec<(&'static str, usize)>,
     pub weather: Weather,
     pub seed: u64,
-    pub ring: Duration,
     /// How many legs can have sound at the same time.
     pub sound_legs: u16,
     /// Whatever a test wants otherwise in the site.
@@ -75,7 +74,6 @@ impl Default for Setup {
             extensions: vec![("101", 1), ("102", 1)],
             weather: Weather::Fine,
             seed: 1,
-            ring: Duration::from_secs(30),
             sound_legs: 20,
             change: |site| site,
         }
@@ -201,10 +199,6 @@ impl Setup {
             local: local.clone(),
             emergency_without_sign_in: true,
         };
-        let calls = calls::Settings {
-            ring: Some(self.ring),
-            ..calls::Settings::default()
-        };
         let sound_ports: Vec<u16> = (0..self.sound_legs)
             .map(|n| FIRST_SOUND_PORT + 2 * n)
             .collect();
@@ -218,7 +212,7 @@ impl Setup {
         Office {
             now: Duration::ZERO,
             sip: Sip::new(sip, site.clone(), random()),
-            exchange: Exchange::new(calls, site, random()),
+            exchange: Exchange::new(calls::Settings::default(), site, random()),
             sound: Sound::new(sound, random()),
             network: Network::new(self.weather, self.seed),
             phones,
