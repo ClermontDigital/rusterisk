@@ -184,6 +184,7 @@ async fn the_status_has_what_the_engine_says() {
     let no_route = json!([{"office": 1, "state": "no_route"}]);
     assert_eq!(known["emergency"], no_route);
     assert_eq!(known["set_aside"], Value::Null);
+    assert_eq!(known["journal"], "ready");
     // Nobody can say then what a call to emergency services would find.
     test.engine.stop();
     until(async || status().await["engine"] == "unreachable").await;

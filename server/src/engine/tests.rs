@@ -19,6 +19,8 @@ use crate::{
     voicemail::office::{number, until},
 };
 
+mod journal;
+
 const QUICK: EngineTiming = EngineTiming {
     wait: Duration::from_secs(20),
     retry_first: Duration::from_millis(10),
@@ -30,6 +32,9 @@ const QUICK: EngineTiming = EngineTiming {
     save_again: Duration::from_millis(300),
     ask_every: Duration::from_millis(20),
     settled_after: Duration::from_secs(60),
+    journal_again: Duration::from_millis(100),
+    warn_after: Duration::from_secs(60),
+    warn_every: Duration::from_secs(60),
 };
 
 /// For a change that is not going to be applied.
@@ -707,6 +712,22 @@ async fn after_a_restore_a_new_site_has_a_new_number() {
     assert_eq!(new.extensions, site.extensions);
     setup.until_nothing_waits().await;
     assert_eq!(setup.engine.set_aside(), None);
+}
+
+/// What was left out for the engine can be all that there is. That is an accident, so what the
+/// server allows has to stay as it was.
+#[tokio::test]
+async fn phones_that_the_engine_refuses_are_not_removed() {
+    let setup = Setup::new().await;
+    let site = setup.fake.site().unwrap();
+    setup.fake.dislikes(&["extension 101"]);
+    let asked = setup.fake.asked().len();
+    assert!(!setup.engine.apply().await);
+    assert!(setup.reason().contains("remove every phone"));
+    assert_eq!(setup.fake.site(), Some(site));
+    let asked = setup.fake.asked().split_off(asked);
+    assert!(asked.len() >= 2 && asked[1].0.extensions.is_empty());
+    assert!(asked.iter().all(|(_, allow)| *allow == Allow::default()));
 }
 
 /// It would say no again, and somebody has to know.

@@ -14,7 +14,7 @@ use std::{
 };
 
 use ::types::{
-    DatabaseId,
+    DatabaseId, JournalId,
     limits::{self, SERVER_USER},
 };
 use link::{Allow, Broken, EngineStatus, Event, FrameError, Order, PROTOCOL, Reader, Unreadable};
@@ -27,7 +27,7 @@ use tokio::{
     },
     sync::{mpsc, watch},
     task::JoinHandle,
-    time::{Instant, MissedTickBehavior, interval, sleep_until, timeout},
+    time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout},
 };
 use tracing::{debug, info, warn};
 
@@ -42,9 +42,10 @@ use crate::{
 };
 
 mod aside;
+mod journal;
 
-use self::aside::Untold;
 pub use self::aside::{InUse, SetAside};
+use self::{aside::Untold, journal::Incoming};
 
 /// More than can ring at once.
 const WAITING_WAKES: usize = 1024;
@@ -68,6 +69,11 @@ pub struct EngineTiming {
     pub ask_every: Duration,
     /// After running for so long with a site, the engine has not failed with it.
     pub settled_after: Duration,
+    /// When the engine has to send its journal again after it could not be saved.
+    pub journal_again: Duration,
+    /// When a mail says that the journal is not saved, and how often it says so.
+    pub warn_after: Duration,
+    pub warn_every: Duration,
 }
 
 impl Default for EngineTiming {
@@ -83,6 +89,9 @@ impl Default for EngineTiming {
             save_again: Duration::from_secs(5 * 60),
             ask_every: Duration::from_secs(10),
             settled_after: Duration::from_secs(60),
+            journal_again: Duration::from_secs(60),
+            warn_after: Duration::from_secs(3 * 60),
+            warn_every: Duration::from_secs(24 * 60 * 60),
         }
     }
 }
@@ -117,6 +126,8 @@ enum Trouble {
     Write(FrameError),
     #[error("it has failed with this site at every start, and has set it aside")]
     SetAside(InUse),
+    #[error("it has to send its journal again, because that could not be saved")]
+    JournalNotSaved,
 }
 
 impl From<FrameError> for Trouble {
@@ -129,13 +140,17 @@ impl Trouble {
     /// For the admin. The log has the details.
     fn reason(&self) -> Cow<'static, str> {
         Cow::Borrowed(match self {
+            Self::Db(DbError::LastRevision) => {
+                "The call engine names a change with a number that cannot be right, and no later \
+                 one can follow it. Ask whoever runs the server to restore a backup."
+            }
             Self::Db(_) => "The database could not be read.",
             Self::Unreachable(_) | Self::Gone => "The call engine cannot be reached.",
             Self::Silent => "The call engine does not answer.",
             Self::NotLetIn => {
                 "The call engine does not let this server in. The server's log has the details."
             }
-            Self::Nonsense(_) | Self::Write(_) => {
+            Self::Nonsense(_) | Self::Write(_) | Self::JournalNotSaved => {
                 "Something went wrong. The server's log has the details."
             }
             Self::OtherVersion(_) | Self::Formats(_) => {
@@ -185,6 +200,8 @@ struct Progress {
     set_aside: Option<SetAside>,
     /// What the engine has said last on this connection.
     status: Option<Box<EngineStatus>>,
+    /// Whether the last entries of the engine's journal could not be saved.
+    journal_fails: bool,
 }
 
 impl Progress {
@@ -241,6 +258,7 @@ impl Engine {
             problems: Vec::new(),
             set_aside: None,
             status: None,
+            journal_fails: false,
         }));
         let engine = Self {
             progress: progress.clone(),
@@ -325,6 +343,28 @@ impl Engine {
     pub fn status(&self) -> Option<Box<EngineStatus>> {
         self.progress.borrow().status.clone()
     }
+
+    /// Nothing of the journal is lost when this is false. The engine keeps it until it is saved.
+    pub fn saves_journal(&self) -> bool {
+        !self.progress.borrow().journal_fails
+    }
+
+    /// Calls `send` when nothing of the journal could be saved for a while, and then again and
+    /// again for as long as that lasts. It says whether it has reached somebody.
+    pub async fn warn_of_journal<F>(self, timing: EngineTiming, send: impl Fn() -> F)
+    where
+        F: Future<Output = bool>,
+    {
+        let mut progress = self.progress.subscribe();
+        // Cannot fail: this has a sender too.
+        while progress.wait_for(|now| now.journal_fails).await.is_ok() {
+            let is_over = progress.wait_for(|now| !now.journal_fails);
+            let is_over = timeout(timing.warn_after, is_over).await.is_ok();
+            if !is_over && send().await {
+                sleep(timing.warn_every).await;
+            }
+        }
+    }
 }
 
 struct Worker {
@@ -372,6 +412,7 @@ struct Greeting {
     database: Option<DatabaseId>,
     revision: u64,
     set_aside: Option<u64>,
+    journal: JournalId,
 }
 
 impl Greeting {
@@ -414,13 +455,15 @@ impl Worker {
             Ok(Err(trouble)) => return trouble,
             Err(_) => return Trouble::Silent,
         };
+        // If this cannot be read, all of it comes again, and nothing of that is saved twice.
+        let seen = self.db.journal_seen(greeting.journal).await;
+        let seen = seen.unwrap_or_default();
         let hello = Order::Hello {
             protocol: PROTOCOL,
-            // The journal is not saved here yet, so nothing of it is confirmed.
-            journal: None,
-            calls_seen: 0,
-            emergency_seen: 0,
-            lines_seen: 0,
+            journal: Some(greeting.journal),
+            calls_seen: seen.calls,
+            emergency_seen: seen.emergency,
+            lines_seen: seen.lines,
         };
         if let Err(error) = wire.send(&hello) {
             return error.into();
@@ -478,6 +521,7 @@ impl Worker {
         // The last change that was sent, and when to send it again.
         let mut sent = self.progress.borrow().applied;
         let mut again: Option<Instant> = None;
+        let mut incoming = Incoming::new(greeting.journal);
         loop {
             let target = changes.borrow_and_update().wanted;
             let is_due = target > sent || again.is_some_and(|again| again <= Instant::now());
@@ -500,6 +544,14 @@ impl Worker {
                     }
                 }
             }
+            if incoming.is_due(wire.has_message()?) {
+                self.save_journal(&mut incoming).await;
+            }
+            if !wire.is_writing() {
+                for (store, seq) in incoming.saved.drain(..) {
+                    wire.send(&Order::Seen { store, seq })?;
+                }
+            }
             let answer = asked.as_ref().map(|asked| asked.until);
             let message = tokio::select! {
                 message = wire.next() => message?,
@@ -517,6 +569,7 @@ impl Worker {
                 }
                 () = sleep_until(heard + self.timing.silent_after) => return Err(Trouble::Silent),
                 () = until(answer) => return Err(Trouble::Silent),
+                () = until(incoming.ends) => return Err(Trouble::JournalNotSaved),
                 () = until(again), if asked.is_none() => continue,
                 // Cannot fail: this task holds a sender too.
                 _ = changes.wait_for(|progress| progress.wanted > sent), if asked.is_none() => {
@@ -524,6 +577,9 @@ impl Worker {
                 }
             };
             heard = Instant::now();
+            let Some(message) = incoming.add(message) else {
+                continue;
+            };
             let uses = match &message {
                 Ok(Event::Status(status)) => Some(status.revision),
                 _ => None,
@@ -629,7 +685,6 @@ impl Worker {
                 self.progress
                     .send_modify(|progress| progress.status = Some(status));
             }
-            // The journal stays with the engine until this server can save it.
             Ok(_) | Err(Unreadable::Entry { .. }) => {}
             Err(Unreadable::Site { why, .. } | Unreadable::Other { why }) => {
                 let problem = format!("a message of the call engine makes no sense: {why}");
@@ -738,6 +793,8 @@ struct Wire {
     read: OwnedReadHalf,
     write: OwnedWriteHalf,
     reader: Reader<Event>,
+    /// The next message, if it was looked for already.
+    waiting: Option<Result<Event, Unreadable>>,
     input: Box<[u8]>,
     output: Vec<u8>,
     /// How much of the output has been written.
@@ -751,6 +808,7 @@ impl Wire {
             read,
             write,
             reader: Reader::new(),
+            waiting: None,
             input: vec![0; 16 * 1024].into(),
             output: Vec::new(),
             written: 0,
@@ -767,6 +825,14 @@ impl Wire {
         !self.output.is_empty()
     }
 
+    /// Whether `next` has one at once.
+    fn has_message(&mut self) -> Result<bool, FrameError> {
+        if self.waiting.is_none() {
+            self.waiting = self.reader.next()?;
+        }
+        Ok(self.waiting.is_some())
+    }
+
     async fn greeting(&mut self) -> Result<Greeting, Trouble> {
         let first = self.next().await.map_err(|trouble| match trouble {
             Trouble::Gone => Trouble::NotLetIn,
@@ -781,12 +847,14 @@ impl Wire {
                 database,
                 revision,
                 set_aside,
+                journal,
                 ..
             }) => Ok(Greeting {
                 formats,
                 database,
                 revision,
                 set_aside,
+                journal,
             }),
             _ => Err(Trouble::Nonsense("it did not begin with Hello".into())),
         }
@@ -794,6 +862,9 @@ impl Wire {
 
     /// The next message. Nothing is lost when this is dropped before it is done.
     async fn next(&mut self) -> Result<Result<Event, Unreadable>, Trouble> {
+        if let Some(message) = self.waiting.take() {
+            return Ok(message);
+        }
         loop {
             if let Some(message) = self.reader.next()? {
                 return Ok(message);

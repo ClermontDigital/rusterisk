@@ -11,10 +11,10 @@ use std::{
     time::Duration,
 };
 
-use ::types::{DeviceId, JournalId, limits::BROKEN_ROWS_TOLD};
+use ::types::{DeviceId, JournalId, Timestamp, limits::BROKEN_ROWS_TOLD};
 use link::{
-    Allow, Broken, EmergencyState, EngineStatus, Event, FORMAT, OfficeStatus, Order, PROTOCOL,
-    Reader, Site, check,
+    Allow, Broken, EmergencyState, EngineStatus, Entry, Event, FORMAT, OfficeStatus, Order,
+    PROTOCOL, Reader, Site, Store, check,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -47,6 +47,10 @@ pub enum Fault {
     /// Uses the site, and says so only when the test calls `answers`.
     IsSlow,
     TalksNonsense,
+    /// Dies whenever it hears that something of its journal was saved, and does not know it later.
+    DiesOfSeen,
+    /// Sends its whole journal to every server, whatever was saved.
+    SendsAllAgain,
 }
 
 /// Often enough for a test that does not wait for long.
@@ -67,6 +71,34 @@ struct Shared {
     answers: Semaphore,
 }
 
+/// What the engine has written down. In arrays, each store has its own place.
+#[derive(Debug, Clone)]
+pub struct Journal {
+    pub id: JournalId,
+    /// The last number.
+    given: [u64; 3],
+    seen: [u64; 3],
+    /// Everything, with the message that says it.
+    entries: Vec<(Store, u64, Vec<u8>)>,
+}
+
+#[allow(dead_code)]
+impl Journal {
+    pub fn new(n: u32) -> Self {
+        Self {
+            id: JournalId::parse(&format!("{n:032x}")).unwrap(),
+            given: [0; 3],
+            seen: [0; 3],
+            entries: Vec::new(),
+        }
+    }
+
+    fn next(&mut self, store: Store) -> u64 {
+        self.given[store as usize] += 1;
+        self.given[store as usize]
+    }
+}
+
 struct State {
     fault: Fault,
     protocol: u16,
@@ -80,6 +112,7 @@ struct State {
     set_aside: Option<u64>,
     legs: u16,
     signed_in: Vec<DeviceId>,
+    journal: Journal,
     /// Every order to apply a site, whatever came of it.
     asked: Vec<(Site, Allow)>,
     hellos: usize,
@@ -118,6 +151,7 @@ impl FakeEngine {
                     set_aside: None,
                     legs: 0,
                     signed_in: Vec::new(),
+                    journal: Journal::new(1),
                     asked: Vec::new(),
                     hellos: 0,
                     alives: 0,
@@ -197,6 +231,55 @@ impl FakeEngine {
 
     pub fn has_signed_in(&self, phones: &[DeviceId]) {
         lock(&self.shared.state).signed_in = phones.into();
+    }
+
+    pub fn writes(&self, store: Store, entry: Entry) {
+        let journal = &mut lock(&self.shared.state).journal;
+        let seq = journal.next(store);
+        let at = Timestamp::UNIX_EPOCH;
+        let message = link::write(&Event::Journal {
+            store,
+            seq,
+            at,
+            entry,
+        });
+        journal.entries.push((store, seq, message.unwrap()));
+    }
+
+    /// The same for an entry in JSON that only a newer server can read.
+    pub fn writes_something_new(&self, store: Store, entry: &str) {
+        let journal = &mut lock(&self.shared.state).journal;
+        let seq = journal.next(store);
+        let at = "2026-12-24T00:00:00Z";
+        let message = format!(
+            r#"{{"Journal":{{"store":"{store:?}","seq":{seq},"at":"{at}","entry":{entry}}}}}"#
+        );
+        let mut bytes = u32::try_from(message.len()).unwrap().to_be_bytes().to_vec();
+        bytes.extend(message.into_bytes());
+        journal.entries.push((store, seq, bytes));
+    }
+
+    /// The next entry in this store has a number that is higher by so many.
+    pub fn skips(&self, store: Store, numbers: u64) {
+        lock(&self.shared.state).journal.given[store as usize] += numbers;
+    }
+
+    pub fn journal(&self) -> Journal {
+        lock(&self.shared.state).journal.clone()
+    }
+
+    /// As if another disk were there. Stop it first.
+    pub fn has_journal(&self, journal: Journal) {
+        lock(&self.shared.state).journal = journal;
+    }
+
+    /// How many entries it still has to keep.
+    pub fn unconfirmed(&self) -> usize {
+        let journal = &lock(&self.shared.state).journal;
+        let entries = journal.entries.iter();
+        entries
+            .filter(|(store, seq, _)| *seq > journal.seen[*store as usize])
+            .count()
     }
 
     pub fn site(&self) -> Option<Site> {
@@ -314,7 +397,7 @@ impl Shared {
                 database: state.site.as_ref().map(|site| site.database),
                 revision: state.site.as_ref().map_or(0, |site| site.revision),
                 set_aside: state.set_aside,
-                journal: JournalId::parse(&"5".repeat(32)).unwrap(),
+                journal: state.journal.id,
             }
         };
         say(&mut stream, &hello).await?;
@@ -331,7 +414,12 @@ impl Shared {
         let mut buffer = vec![0; 4096];
         let mut held: Option<Event> = None;
         let mut has_greeted = false;
+        // The last number in each store that was sent.
+        let mut told = [0; 3];
         loop {
+            if has_greeted {
+                self.tell_journal(&mut stream, &mut told).await?;
+            }
             tokio::select! {
                 _ = alive.tick() => say(&mut stream, &Event::Alive).await?,
                 event = events.recv() => stream.write_all(&event.ok()?).await.ok()?,
@@ -349,6 +437,7 @@ impl Shared {
                                 if *protocol != lock(&self.state).protocol {
                                     return None;
                                 }
+                                told = lock(&self.state).greeted(&order)?;
                                 has_greeted = true;
                             }
                             Order::Alive => {}
@@ -363,6 +452,16 @@ impl Shared {
                 }
             }
         }
+    }
+
+    async fn tell_journal(&self, stream: &mut UnixStream, told: &mut [u64; 3]) -> Option<()> {
+        let mut new = lock(&self.state).journal.entries.clone();
+        new.retain(|(store, seq, _)| *seq > told[*store as usize]);
+        for (store, seq, message) in new {
+            stream.write_all(&message).await.ok()?;
+            told[store as usize] = seq;
+        }
+        Some(())
     }
 
     /// `Some(None)`: there is nothing more yet.
@@ -398,7 +497,10 @@ impl Shared {
                 say(stream, &Event::Status(Box::new(status))).await?;
                 return Some(None);
             }
-            Order::Seen { .. } | Order::Ticket { .. } => return Some(None),
+            Order::Seen { store, seq } => {
+                return lock(&self.state).seen(store, seq).map(|()| None);
+            }
+            Order::Ticket { .. } => return Some(None),
         };
         let revision = site.revision;
         let (fault, problems) = {
@@ -437,6 +539,49 @@ impl Shared {
 }
 
 impl State {
+    /// Up to where this server has saved each store. `None`: the engine closes the connection.
+    fn greeted(&mut self, hello: &Order) -> Option<[u64; 3]> {
+        let Order::Hello {
+            journal,
+            calls_seen,
+            emergency_seen,
+            lines_seen,
+            ..
+        } = hello
+        else {
+            return None;
+        };
+        if *journal != Some(self.journal.id) {
+            self.mistakes
+                .push(format!("about another journal: {journal:?}"));
+            return Some([0; 3]);
+        }
+        let seen = [*calls_seen, *emergency_seen, *lines_seen];
+        let mut stores = seen.iter().zip(self.journal.given);
+        if stores.any(|(seen, given)| *seen > given) {
+            // This disk is an old copy, so the engine begins another journal.
+            self.journal = Journal::new(77);
+            return None;
+        }
+        self.journal.seen = seen;
+        Some(match self.fault {
+            Fault::SendsAllAgain => [0; 3],
+            _ => seen,
+        })
+    }
+
+    fn seen(&mut self, store: Store, seq: u64) -> Option<()> {
+        if self.fault == Fault::DiesOfSeen {
+            return None;
+        }
+        let place = store as usize;
+        if seq > self.journal.given[place] {
+            self.mistakes.push(format!("{seq} of {store:?} is saved"));
+        }
+        self.journal.seen[place] = self.journal.seen[place].max(seq);
+        Some(())
+    }
+
     fn status(&self) -> EngineStatus {
         let site = self.site.as_ref();
         let offices = site.into_iter().flat_map(|site| &site.offices);
