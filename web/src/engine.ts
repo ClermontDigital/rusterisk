@@ -78,6 +78,10 @@ const isTime = (at: string) => !Number.isNaN(Date.parse(at));
 const SERVICE = ["ready", "not_configured", "failing"];
 const EMERGENCY = ["line_answers", "other_office", "no_line_answers", "no_route"];
 const PENDING = ["not_applied", "not_saved"];
+const isText = (value: unknown) => typeof value === "string";
+/** One that was removed. Nobody may know any more whose it was. */
+const isPhone = (one: { username: string; extension: string | null }) =>
+  isText(one?.username) && (one.extension === null || isText(one.extension));
 
 /**
  * Whether this page knows everything that the status says. The server may have been updated since
@@ -88,28 +92,28 @@ export function isUnderstood(status: Status): boolean {
   const { set_aside: aside, older_copy: older, removed_phones: removed } = status;
   return (
     ["connected", "unreachable"].includes(status.engine) &&
-    (trouble === null ||
-      (typeof trouble?.kind === "string" && typeof trouble.reason === "string")) &&
-    (said === null || (typeof said?.version === "string" && Array.isArray(said.warnings))) &&
+    (trouble === null || (isText(trouble?.kind) && isText(trouble.reason))) &&
+    (said === null ||
+      (isText(said?.version) && Array.isArray(said.warnings) && said.warnings.every(isText))) &&
     (emergency === null ||
       (Array.isArray(emergency) && emergency.every(({ state }) => EMERGENCY.includes(state)))) &&
     typeof status.pending_changes === "boolean" &&
     (pending === null ||
-      (typeof pending?.reason === "string" &&
-        isTime(pending.since) &&
-        PENDING.includes(pending.state))) &&
+      (isText(pending?.reason) && isTime(pending.since) && PENDING.includes(pending.state))) &&
     (aside === null ||
       (["previous", "emergency_only"].includes(aside?.in_use) &&
         isTime(aside.since) &&
         (aside.again_at === null || isTime(aside.again_at)))) &&
     (older === null || isTime(older?.since)) &&
     // While nothing waits, the server knows that there are none.
-    (Array.isArray(removed) || (removed === null && status.pending_changes)) &&
+    (removed === null
+      ? status.pending_changes
+      : Array.isArray(removed) && removed.every(isPhone)) &&
     ["ready", "failing"].includes(status.journal) &&
     [status.push?.apns, status.push?.fcm, status.mail].every((state) => SERVICE.includes(state)) &&
     ["ready", "full", "unreadable", "off"].includes(status.voicemail?.state) &&
     Array.isArray(status.ignored_settings) &&
     Array.isArray(status.problems) &&
-    status.problems.every((one) => typeof one?.row === "string" && typeof one.rule === "string")
+    status.problems.every((one) => isText(one?.row) && isText(one.rule))
   );
 }
