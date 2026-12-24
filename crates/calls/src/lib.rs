@@ -10,5 +10,6 @@ mod call;
 mod exchange;
 mod leg;
 mod plan;
+mod record;
 
 pub use exchange::{Exchange, Input, Output, Settings};
