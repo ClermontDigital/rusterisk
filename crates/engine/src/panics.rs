@@ -49,9 +49,11 @@ pub fn limit(log: Log) {
         };
         let thread = thread::current();
         let name = thread.name().unwrap_or("nameless");
-        log.say(format_args!("the {name} thread {panic}"));
+        log.say(format_args!("thread '{name}' {panic}"));
         if unsaid > 0 {
-            log.say(format_args!("{unsaid} more from this place were not written"));
+            log.say(format_args!(
+                "{unsaid} more from this place were not written"
+            ));
         }
     }));
 }
