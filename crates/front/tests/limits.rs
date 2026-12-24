@@ -4,6 +4,8 @@
 //! They hold for the program as it is in the image. So this needs Linux and Docker, and nothing
 //! else that runs meanwhile:
 //! `cargo test --package front --test limits -- --ignored --test-threads 1 --nocapture`.
+//!
+//! How much code it has is counted with the other tests, because that needs neither.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -45,6 +47,9 @@ const ANSWERED: &[u8] = b"ANSWERED as the other side would";
 /// as they were planned.
 const PROGRAM_BYTES: u64 = 5_000_000;
 const IMAGE_BYTES: usize = 6_000_000;
+/// Its own code without the tests, in lines that are neither empty nor a comment. One and a
+/// half times 2,688.
+const LINES: usize = 4_032;
 /// Memory of its own in kilobytes: with nobody there, with 100 clients, and with every place
 /// taken. One and a half times 428, 1,864 and 9,960 for desk phones, and 408, 1,840 and 7,272
 /// for pages.
@@ -129,6 +134,27 @@ fn the_program_and_its_images_are_small() {
         eprintln!("{role}: everything in the image has {bytes} bytes");
         assert!(bytes <= IMAGE_BYTES);
     }
+}
+
+/// The front is the first thing that a stranger reaches, so there is not much of it.
+#[test]
+fn its_code_is_not_much() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut lines = 0;
+    for file in fs::read_dir(folder).unwrap() {
+        let text = fs::read_to_string(file.unwrap().path()).unwrap();
+        // The tests of a file, and what only they use, come last in it.
+        let tests = ["\n#[cfg(test)]\nmod ", "\n#[cfg(test)]\npub mod "];
+        let end = tests.iter().filter_map(|mark| text.find(*mark)).min();
+        let code = &text[..end.unwrap_or(text.len())];
+        let counted = code
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("//"));
+        lines += counted.count();
+    }
+    eprintln!("its own code has {lines} lines");
+    assert!(lines <= LINES, "{lines} lines");
 }
 
 #[test]
