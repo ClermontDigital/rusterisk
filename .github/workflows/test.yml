@@ -318,6 +318,52 @@ jobs:
       - run: node test/built.ts
       - run: npm audit
 
+  # What no test without a browser can see, see web/browser/pages.mjs.
+  browser:
+    name: Pages in a real browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RUSTERISK_SITE_FILE: ${{ github.workspace }}/crates/link/testdata/site.json
+    defaults:
+      run:
+        working-directory: web/browser
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Docker Hub sometimes refuses one of GitHub's machines for a moment.
+      - run: |
+          docker compose --profile server build || {
+            sleep 60
+            docker compose --profile server build
+          }
+      - run: npm ci --ignore-scripts
+      - run: npm audit
+      # As in compose.yaml, except that a browser reaches this server without a certificate, with
+      # the setting for development. Chrome takes http://localhost for safe.
+      - name: The engine and the server start
+        run: |
+          docker compose up --detach engine
+          docker run --detach --name server --network host --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --volume rusterisk_run:/run/engine:ro,nocopy \
+            --env RUSTERISK_DEV_LISTEN=127.0.0.1:8080 --env RUSTERISK_NAME=localhost \
+            --env RUSTERISK_URL=http://localhost:8080 --env RUSTERISK_WS_URL=ws://localhost:8088/ws \
+            --env RUSTERISK_START_EMPTY=yes --volume /data --volume /run/web rusterisk-server
+          curl --silent --show-error --fail --retry 20 --retry-delay 1 --retry-connrefused \
+            http://localhost:8080/healthz
+      - run: npm test
+      - name: What the server and the engine said
+        if: failure()
+        run: |
+          docker logs server
+          docker compose logs engine
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: Pictures of the pages
+          path: web/browser/pictures
+
   scripts:
     name: Shell scripts
     runs-on: ubuntu-24.04
