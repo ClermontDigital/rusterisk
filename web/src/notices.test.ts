@@ -596,11 +596,45 @@ test("a problem that does not keep a phone from calling is not made worse than i
     assert.deepEqual(notice?.items, [`Extension 101: ${meaning}`]);
     assert.ok(takesPhone({ ...FINE, problems: [small] }, "101", "d1"));
   }
+  // In every rule that "then" can break, the phones stay.
+  const rule = "This leads in a circle.";
+  for (const [row, name] of [
+    ["then of extension 101", "Extension 101"],
+    ["then of group 1", "Group 1"],
+  ] as const) {
+    const status: Status = { ...FINE, problems: [{ row, rule }] };
+    const [notice] = notices(status, true, [], NONE);
+    assert.equal(notice?.title, `${name} does not work as it should`);
+    assert.match(notice?.text ?? "", /can still make calls/);
+    const [item = ""] = notice?.items ?? [];
+    assert.ok(item.startsWith(`${name}: Calls that nobody takes there end, `), item);
+    assert.ok(item.endsWith(rule), item);
+    assert.equal(takesPhone(status, "101", "d1"), true);
+  }
   const left = { row: "device d1", rule: "Left out: its password is not valid." };
   assert.equal(smallProblem(left), null);
   assert.ok(!takesPhone({ ...FINE, problems: [left] }, "101", "d1"));
   assert.ok(takesPhone({ ...FINE, problems: [left] }, "101", "d2"));
+  // What is still there is not said to be gone because something else is.
+  const both: Status = { ...FINE, problems: [{ row: "then of group 1", rule }, left] };
+  const [gone, small] = notices(both, true, [], NONE);
+  assert.deepEqual([gone?.id, small?.id], ["problems", "small-problems"]);
+  assert.equal(gone?.items?.length, 1);
+  assert.match(gone?.items?.[0] ?? "", /^The phone d1: It cannot make or take calls/);
   assert.ok(!takesPhone(WAITING, "101", "d1"));
+});
+
+test("an extension that the server cannot name is not shown by its ID", () => {
+  const rule = "Left out: its number is not valid.";
+  const id = "4f1d7c0a92be4e35a8d6b3097c21e5f8";
+  for (const row of [`extension "${id}"`, `extension ${id}`]) {
+    const status: Status = { ...FINE, problems: [{ row, rule }] };
+    const [notice] = notices(status, true, [], NONE);
+    assert.equal(notice?.title, "An extension whose number is not known does not work");
+    assert.doesNotMatch(JSON.stringify(notice), /4f1d/);
+    // It may be the one that this phone belongs to.
+    assert.equal(takesPhone(status, "101", "d1"), null);
+  }
 });
 
 test("voicemail that takes no messages says why and what to do", () => {

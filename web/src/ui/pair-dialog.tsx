@@ -163,14 +163,15 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
 function WhenItRings({ number, device }: { number: string; device: Device }) {
   const status = useStatusNow();
   const name = <strong dir="auto">{device.name}</strong>;
-  if (status === null) {
+  const isTaken = status && takesPhone(status, number, device.username);
+  if (status === null || isTaken === null) {
     return (
       <p>
         {name} belongs to {number} now. This page does not know yet whether it rings.
       </p>
     );
   }
-  if (!takesPhone(status, number, device.username)) {
+  if (!isTaken) {
     return (
       <p>
         {name} belongs to {number} now, but <strong>it does not ring yet</strong>, because the call
