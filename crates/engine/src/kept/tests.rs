@@ -1647,6 +1647,18 @@ fn without_a_list_that_can_be_read_no_phone_counts() {
     }
 }
 
+/// Then another file may be easier to read.
+#[test]
+fn a_panic_counts_as_a_file_that_cannot_be_read() {
+    for (path, expected) in [(CURRENT, cut(1)), (LIST, cut(2))] {
+        let files = two_sites();
+        files.panic_at(path);
+        let (kept, site) = start(&files);
+        assert_eq!(kept.has_no_list(), path == LIST);
+        assert_eq!(told(site), expected);
+    }
+}
+
 /// Somebody may have copied it there in need.
 #[test]
 fn a_whole_site_in_the_place_of_the_small_one_counts_as_little() {
