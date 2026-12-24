@@ -32,7 +32,7 @@ fn numbered(revision: u64) -> Arc<Site> {
 }
 
 /// The server has just sent it.
-fn new(revision: u64) -> Chosen {
+fn new_site(revision: u64) -> Chosen {
     sent(numbered(revision))
 }
 
@@ -153,37 +153,37 @@ fn only_a_site_that_has_run_for_a_minute_becomes_the_previous_one() {
         found(&files)
     };
     let (mut kept, _) = start(&files);
-    kept.uses(at(5), new(1));
-    kept.uses(at(10), new(2));
+    kept.uses(at(5), new_site(1));
+    kept.uses(at(10), new_site(2));
     // There is none before it, only the small one of the first.
     assert_eq!(previous(&files), only_small(1));
     assert_eq!(kept.next_due(), Some(at(70)));
     kept.due(at(69));
-    kept.uses(at(69), new(3));
+    kept.uses(at(69), new_site(3));
     assert_eq!(previous(&files), only_small(1));
     kept.due(at(129));
-    kept.uses(at(130), new(4));
+    kept.uses(at(130), new_site(4));
     assert_eq!(previous(&files), cut(3));
-    kept.uses(at(140), new(5));
-    kept.uses(at(150), new(6));
+    kept.uses(at(140), new_site(5));
+    kept.uses(at(150), new_site(6));
     assert_eq!(found(&files), whole(6));
     assert_eq!(previous(&files), cut(3));
 
     // The next engine knows which one was good.
     kept.due(at(210));
     let (mut kept, _) = start(&files);
-    kept.uses(at(1), new(7));
+    kept.uses(at(1), new_site(7));
     assert_eq!(previous(&files), cut(6));
     // The same one again must not push out the one before it.
     kept.due(at(61));
-    kept.uses(at(70), new(7));
+    kept.uses(at(70), new_site(7));
     assert_eq!(previous(&files), cut(6));
 
     // After a fault, the one before is still the way back.
     break_file(&files, CURRENT);
     let (mut kept, _) = start(&files);
     kept.due(at(60));
-    kept.uses(at(70), new(8));
+    kept.uses(at(70), new_site(8));
     assert_eq!(found(&files), whole(8));
     assert_eq!(previous(&files), cut(6));
 }
@@ -218,9 +218,9 @@ fn the_small_site_is_made_of_one_that_has_run_for_a_minute() {
     kept.due(at(60));
     assert_eq!(small(&files), None);
     // Any is better than none.
-    kept.uses(at(100), new(2));
+    kept.uses(at(100), new_site(2));
     assert_eq!(small(&files), only_small(2));
-    kept.uses(at(110), new(3));
+    kept.uses(at(110), new_site(3));
     kept.due(at(169));
     assert_eq!(small(&files), only_small(2));
     kept.due(at(170));
@@ -232,7 +232,7 @@ fn the_small_site_is_made_of_one_that_has_run_for_a_minute() {
 
     // One that cannot be read is none.
     break_file(&files, EMERGENCY);
-    kept.uses(at(300), new(4));
+    kept.uses(at(300), new_site(4));
     assert_eq!(small(&files), only_small(4));
 
     // While it is itself in use, no smaller one is made of it, and it takes the place of no site.
@@ -243,7 +243,7 @@ fn the_small_site_is_made_of_one_that_has_run_for_a_minute() {
     assert_eq!(site.unwrap().revision, 0);
     kept.due(at(60));
     assert_eq!(found(&files), only_small(4));
-    kept.uses(at(70), new(5));
+    kept.uses(at(70), new_site(5));
     assert_eq!(found(&files), whole(5));
     assert_eq!(small(&files), only_small(4));
 }
@@ -255,12 +255,12 @@ fn after_a_power_cut_there_is_always_a_whole_site() {
     let begin = || {
         let files = MadeUp::default();
         let (mut kept, _) = start(&files);
-        kept.uses(at(0), new(1));
+        kept.uses(at(0), new_site(1));
         kept.due(at(60));
         (files, kept)
     };
     let change = |kept: &mut Kept<MadeUp>| {
-        let new = new(2);
+        let new = new_site(2);
         kept.announce(new.clone());
         kept.uses(at(100), new);
     };
@@ -292,7 +292,7 @@ fn after_a_power_cut_there_is_always_a_whole_site() {
             let least = if is_new { cut(1) } else { only_small(1) };
             assert!([least, cut(1)].contains(&found(&files)));
 
-            kept.uses(at(5), new(3));
+            kept.uses(at(5), new_site(3));
             assert!(kept.saved().is_some());
             assert_eq!(found(&files.power_cut(&mut random)), whole(3));
         }
@@ -305,10 +305,10 @@ fn after_a_power_cut_there_is_always_a_whole_site() {
 fn a_disk_that_is_full_for_a_while_gets_everything_afterwards() {
     let files = MadeUp::default();
     let (mut kept, _) = start(&files);
-    kept.uses(at(0), new(1));
+    kept.uses(at(0), new_site(1));
     kept.due(at(60));
     files.fail(0..usize::MAX);
-    kept.uses(at(100), new(2));
+    kept.uses(at(100), new_site(2));
     assert!(kept.saved().is_none());
     assert_eq!(found(&files), whole(1));
     assert_eq!(kept.next_due(), Some(at(110)));
@@ -324,7 +324,7 @@ fn a_disk_that_is_full_for_a_while_gets_everything_afterwards() {
     kept.due(at(180));
     assert_eq!(kept.saved(), Some(&numbered(2)));
     // By then it had run for a minute.
-    kept.uses(at(190), new(3));
+    kept.uses(at(190), new_site(3));
     break_file(&files, CURRENT);
     assert_eq!(found(&files), cut(2));
 }
@@ -335,7 +335,7 @@ fn a_disk_that_is_full_for_a_while_gets_everything_afterwards() {
 fn a_site_that_breaks_a_rule_is_used_all_the_same() {
     let files = MadeUp::default();
     let (mut kept, _) = start(&files);
-    kept.uses(at(0), new(1));
+    kept.uses(at(0), new_site(1));
     kept.due(at(60));
     let mut broken = site();
     broken.emergency[0].trunk = types::TrunkId(9);
@@ -345,7 +345,7 @@ fn a_site_that_breaks_a_rule_is_used_all_the_same() {
     assert_eq!(site, Some(broken));
     let rule = kept.breaks().unwrap();
     assert!(rule.starts_with("emergency route 1: "), "{rule}");
-    kept.uses(at(5), new(2));
+    kept.uses(at(5), new_site(2));
     assert_eq!(kept.breaks(), None);
 
     // What makes no sense at all is no site.
@@ -394,7 +394,7 @@ fn two_sites() -> MadeUp {
     let files = MadeUp::default();
     let (mut kept, _) = start_on("this", &files);
     for revision in [1, 2] {
-        kept.uses(at(100 * revision), new(revision));
+        kept.uses(at(100 * revision), new_site(revision));
         kept.due(at(100 * revision + 60));
     }
     files
@@ -459,7 +459,7 @@ fn one_failure_after_the_other_leaves_out_more() {
     // After a minute without a fault, the count begins again.
     let (mut kept, _) = start_on("this", &files);
     kept.due(at(60));
-    kept.uses(at(70), new(3));
+    kept.uses(at(70), new_site(3));
     for _ in 0..3 {
         assert_eq!(told(start_on("this", &files).1), whole(3));
     }
@@ -485,8 +485,8 @@ fn only_a_failure_in_the_first_minute_counts() {
     assert!(is_same_after(&|kept| kept.end(at(5)), Some("this")));
     let changes_until_the_end = |kept: &mut Kept<MadeUp>| {
         kept.end(at(5));
-        kept.uses(at(6), new(2));
-        kept.announce(new(3));
+        kept.uses(at(6), new_site(2));
+        kept.announce(new_site(3));
     };
     assert!(is_same_after(&changes_until_the_end, Some("this")));
 
@@ -494,7 +494,7 @@ fn only_a_failure_in_the_first_minute_counts() {
     let files = two_sites();
     let (mut kept, _) = start_on("this", &files);
     kept.due(at(60));
-    kept.uses(at(DAY), new(3));
+    kept.uses(at(DAY), new_site(3));
     for _ in 0..3 {
         assert_eq!(told(start_on("this", &files).1), whole(3));
     }
@@ -544,7 +544,7 @@ fn if_it_fails_while_it_reads_it_reads_nothing() {
     assert_eq!(found(&files), cut(1));
     let (mut kept, site) = start_on("this", &files);
     assert_eq!(told(site), cut(1));
-    kept.uses(at(70), new(3));
+    kept.uses(at(70), new_site(3));
     assert_eq!(found(&files), whole(3));
 
     // If only the small one works, the next start begins with it at once.
@@ -647,10 +647,10 @@ fn a_site_that_was_read_too_late_is_used_if_there_is_no_other() {
 
     // The server was faster, and what it has sent stays in use whatever comes after it.
     let (files, mut kept) = begin();
-    kept.announce(new(3));
-    kept.uses(at(101), new(3));
+    kept.announce(new_site(3));
+    kept.uses(at(101), new_site(3));
     assert!(!kept.can_try() && kept.try_again(at(102)).is_none());
-    kept.announce(new(4));
+    kept.announce(new_site(4));
     kept.take_back(at(103));
     assert!(!kept.can_try());
     assert_eq!(found(&files), cut(3));
@@ -697,22 +697,22 @@ fn another_release_begins_anew() {
     // What the server has sent since comes first.
     let files = one_left();
     let (mut kept, _) = start_on("this", &files);
-    kept.uses(at(5), new(3));
+    kept.uses(at(5), new_site(3));
     update(&files);
     assert_eq!(told(start_on("this", &files).1), whole(3));
 
     // This one was never saved. The server sends it again once the engine does not name it any more.
     for files in [two_sites(), one_left()] {
         let (mut kept, _) = start_on("this", &files);
-        kept.announce(new(3));
+        kept.announce(new_site(3));
         for _ in 0..2 {
             assert_eq!(start_on("this", &files).0.failed_with(), Some(3));
         }
         update(&files);
         let (mut kept, site) = start_on("this", &files);
         assert_eq!((told(site), kept.failed_with()), (cut(2), None));
-        kept.announce(new(3));
-        kept.uses(at(5), new(3));
+        kept.announce(new_site(3));
+        kept.uses(at(5), new_site(3));
         kept.due(at(65));
         assert!(kept.record.left_out.is_empty());
     }
@@ -760,14 +760,14 @@ fn what_works_of_a_site_with_another_release_brings_back_the_whole_one() {
     assert_eq!(kept.failed_with(), None);
     assert_eq!(start(&copy(&files)).0.failed_with(), None);
     // All of it does not work with this release either, and that is enough.
-    kept.announce(new(2));
+    kept.announce(new_site(2));
     let (mut kept, site) = start_on("other", &files);
     assert_eq!(told(site), only_small(2));
     kept.due(at(60));
     assert_eq!(kept.failed_with(), Some(2));
 
     let (files, mut kept) = works(true);
-    kept.uses(at(100), new(2));
+    kept.uses(at(100), new_site(2));
     kept.due(at(160));
     assert_eq!((found(&files), kept.failed_with()), (whole(2), None));
     assert!(kept.record.left_out.is_empty());
@@ -795,7 +795,7 @@ fn what_was_left_out_goes_a_day_after_it_was_of_use() {
     fail_until(&files, |_, site| site.is_none());
     assert_eq!(left(&files), 5);
     let (mut kept, _) = start_on("this", &files);
-    kept.uses(at(100), new(3));
+    kept.uses(at(100), new_site(3));
     // The list goes at once, because an older one must never count again.
     kept.due(at(160));
     kept.due(at(DAY + 159));
@@ -822,7 +822,7 @@ fn what_was_left_out_goes_a_day_after_it_was_of_use() {
     // What is left of a site says nothing about the others.
     kept.due(at(3 * DAY));
     assert_eq!((left(&files), kept.next_due()), (1, None));
-    kept.uses(at(3 * DAY), new(3));
+    kept.uses(at(3 * DAY), new_site(3));
     kept.due(at(3 * DAY + 60));
     kept.due(at(4 * DAY + 59));
     assert_eq!(left(&files), 1);
@@ -841,7 +841,7 @@ fn a_new_start_does_not_keep_what_was_left_out_any_longer() {
     };
     let with_one = || {
         let (files, mut kept) = without_the_last();
-        kept.uses(at(100), new(3));
+        kept.uses(at(100), new_site(3));
         kept.due(at(160));
         kept.end(at(200));
         assert_eq!(left(&files), 1);
@@ -891,7 +891,7 @@ fn for_a_day_it_knows_how_often_it_has_failed() {
     assert_eq!(count(&kept), 1);
     // Whatever comes after that is no fault.
     kept.end(at(5));
-    kept.uses(at(6), new(3));
+    kept.uses(at(6), new_site(3));
     assert_eq!(count(&start_at("this", 5000)), 1);
     // The power has failed.
     assert_eq!(count(&start_at("other", 6000)), 1);
@@ -920,7 +920,7 @@ fn a_site_from_elsewhere_counts_for_nothing_here() {
     assert_eq!(files.steps(), steps);
     // As soon as the server has sent one, everything is as usual.
     let mut kept = Kept::open_uncounted(files.clone(), now(0));
-    kept.announce(new(3));
+    kept.announce(new_site(3));
     let (kept, site) = start_on("this", &files);
     assert_eq!((told(site), kept.failed_with()), (cut(2), Some(3)));
 }
@@ -932,7 +932,7 @@ fn a_new_site_that_the_engine_fails_with_at_once_is_set_aside() {
         let files = two_sites();
         let (mut kept, _) = start_on("this", &files);
         kept.due(at(60));
-        let new = new(3);
+        let new = new_site(3);
         kept.announce(new.clone());
         (files, kept, new)
     };
@@ -959,8 +959,8 @@ fn a_new_site_that_the_engine_fails_with_at_once_is_set_aside() {
         kept.due(at(60));
         assert_eq!(kept.failed_with(), Some(3));
         // The next one begins like any other, and the one that was set aside is no way back.
-        kept.announce(new(4));
-        kept.uses(at(70), new(4));
+        kept.announce(new_site(4));
+        kept.uses(at(70), new_site(4));
         assert_eq!(kept.failed_with(), Some(3));
         let files = copy(&files);
         let (mut kept, site) = start(&files);
@@ -976,13 +976,13 @@ fn a_new_site_that_the_engine_fails_with_at_once_is_set_aside() {
     let (files, _, _) = begin();
     let (mut kept, _) = start_on("this", &files);
     assert_eq!(kept.failed_with(), Some(3));
-    kept.announce(new(3));
-    kept.uses(at(10), new(3));
+    kept.announce(new_site(3));
+    kept.uses(at(10), new_site(3));
     assert_eq!(found(&files), whole(3));
     kept.due(at(70));
     assert_eq!(kept.failed_with(), None);
     // By now it has shown what it is worth.
-    kept.announce(new(3));
+    kept.announce(new_site(3));
     assert_eq!(start(&copy(&files)).0.failed_with(), None);
     assert_eq!(start_on("this", &files).0.failed_with(), None);
 }
@@ -1031,7 +1031,7 @@ fn a_disk_that_is_full_sets_no_site_aside() {
     let (mut kept, _) = start_on("this", &files);
     kept.due(at(60));
     files.fail(0..usize::MAX);
-    kept.announce(new(3));
+    kept.announce(new_site(3));
     files.fail(0..0);
     let (kept, site) = start_on("this", &files);
     assert_eq!((told(site), kept.failed_with()), (whole(2), None));
@@ -1039,7 +1039,7 @@ fn a_disk_that_is_full_sets_no_site_aside() {
     // The other threads did not take it.
     let files = two_sites();
     let (mut kept, _) = start_on("this", &files);
-    kept.announce(new(3));
+    kept.announce(new_site(3));
     // The minute is over in the meantime, and that says nothing about the new one.
     assert_eq!(kept.next_due(), None);
     kept.due(at(60));
@@ -1063,16 +1063,16 @@ fn a_site_that_could_not_be_saved_is_to_blame_itself() {
         };
         assert_eq!((told(site), kept.failed_with()), expected, "{n}");
         has_little_room();
-        kept.announce(new(3));
-        kept.uses(at(5), new(3));
+        kept.announce(new_site(3));
+        kept.uses(at(5), new_site(3));
         kept.due(at(15));
         assert!(kept.saved().is_none());
     }
     // Once it has run for a minute, a fault says nothing about it.
     let (mut kept, _) = start_on("this", &files);
     has_little_room();
-    kept.announce(new(3));
-    kept.uses(at(5), new(3));
+    kept.announce(new_site(3));
+    kept.uses(at(5), new_site(3));
     kept.due(at(65));
     assert!(kept.saved().is_none());
     let (kept, site) = start_on("this", &files);
@@ -1157,7 +1157,7 @@ fn the_older_site_that_works_again_stays_in_use() {
     assert_eq!(kept.try_at, None);
     // It is no way back by itself, only one more try.
     kept.due(at(60));
-    kept.uses(at(100), new(3));
+    kept.uses(at(100), new_site(3));
     break_file(&files, CURRENT);
     let (mut kept, site) = start(&files);
     assert_eq!(told(site), only_small(2));
@@ -1187,7 +1187,7 @@ fn without_a_disk_that_works_nothing_is_tried_again() {
 fn a_site_of_long_ago_is_not_tried_again() {
     let files = with_only_the_small_one();
     let (mut kept, _) = start(&files);
-    kept.uses(at(5), new(3));
+    kept.uses(at(5), new_site(3));
     kept.due(at(65));
     break_file(&files, CURRENT);
     let (mut kept, site) = start(&files);
@@ -1198,7 +1198,7 @@ fn a_site_of_long_ago_is_not_tried_again() {
     // The engine fails with the one after it, and the old one is still there.
     let files = with_only_the_small_one();
     let (mut kept, _) = start(&files);
-    kept.uses(at(5), new(3));
+    kept.uses(at(5), new_site(3));
     kept.due(at(65));
     fail_until(&files, |_, site| is_small(site.unwrap()));
     assert_eq!(left(&files), 2);
@@ -1275,7 +1275,7 @@ fn whatever_the_server_sends_the_engine_goes_on() {
             starts.find(|(_, site)| is_good(site)).unwrap().0
         };
         let (mut kept, _) = start_on("0", &files);
-        kept.uses(at(0), new(3));
+        kept.uses(at(0), new_site(3));
         kept.due(at(60));
         let (mut machine, mut now, mut revision) = (0, 60, 3);
         let (mut good, mut set_aside): (u64, Option<u64>) = (3, None);
@@ -1301,9 +1301,9 @@ fn whatever_the_server_sends_the_engine_goes_on() {
                 }
                 _ => {
                     revision += 1 + any(&mut random, 3) as u64;
-                    kept.announce(new(revision));
+                    kept.announce(new_site(revision));
                     if fails(revision) != Fails::AtOnce {
-                        kept.uses(at(now), new(revision));
+                        kept.uses(at(now), new_site(revision));
                     }
                     if fails(revision) != Fails::Never {
                         set_aside = Some(revision);
@@ -1344,7 +1344,7 @@ fn an_engine_without_phones_does_not_forget_where_they_are() {
         kept.set_phones(now(7), phones(0));
         assert_eq!(known(&files), 2);
         // A site of the server has phones again, and those that are gone are gone.
-        kept.uses(at(10), new(3));
+        kept.uses(at(10), new_site(3));
         kept.set_phones(now(15), phones(0));
         assert_eq!(known(&files), 0);
     }
@@ -1400,7 +1400,7 @@ fn has_removed(site: &Site) -> bool {
 fn a_phone_that_was_removed_stays_out_of_every_site_from_the_disk() {
     let (files, mut kept) = two_with_another_phone();
     assert!(has_removed(&start(&copy(&files)).1.unwrap()));
-    kept.announce(new(3));
+    kept.announce(new_site(3));
     // The engine fails with the new one, and then with one after the other.
     let mut had = Vec::new();
     let mut look = |site: &Arc<Site>| {
@@ -1425,7 +1425,7 @@ fn a_phone_that_was_removed_stays_out_of_every_site_from_the_disk() {
 
     // The new one works, and is damaged later.
     let (files, mut kept) = two_with_another_phone();
-    kept.uses(at(300), new(3));
+    kept.uses(at(300), new_site(3));
     break_file(&files, CURRENT);
     let site = start(&files).1.unwrap();
     assert_eq!(phones_of(&site), [STAYS]);
@@ -1438,13 +1438,13 @@ fn a_phone_that_was_removed_stays_out_of_every_site_from_the_disk() {
 fn no_site_is_whole_once_the_disk_has_heard_of_a_newer_one() {
     let (files, mut kept) = two_with_another_phone();
     let before = files.steps();
-    kept.announce(new(3));
+    kept.announce(new_site(3));
     let steps = files.steps() - before;
     let mut had = [0; 3];
     for step in 0..=steps {
         let (files, mut kept) = two_with_another_phone();
         files.fail(step..usize::MAX);
-        kept.announce(new(3));
+        kept.announce(new_site(3));
         files.fail(0..0);
         for _ in 0..3 {
             let (kept, site) = start_on("this", &files);
@@ -1465,7 +1465,7 @@ fn a_list_that_was_not_saved_is_saved_later() {
     let (files, mut kept) = two_with_another_phone();
     // Only the first step for the list, which comes before the site.
     files.fail(0..1);
-    kept.uses(at(300), new(3));
+    kept.uses(at(300), new_site(3));
     assert!(kept.saved().is_none());
     assert_eq!(kept.next_due(), Some(at(310)));
     let (_, site) = start(&copy(&files));
@@ -1496,7 +1496,7 @@ fn what_is_left_of_a_site_changes_nothing_on_the_disk() {
     };
     let was_taken_back = || {
         let files = two_sites();
-        start(&files).0.announce(new(3));
+        start(&files).0.announce(new_site(3));
         (files, cut(2))
     };
     let has_damage = || {
@@ -1562,7 +1562,7 @@ fn without_a_list_that_can_be_read_no_phone_counts() {
 
         // The next one from the server ends it.
         let (mut kept, _) = start(&damaged);
-        kept.uses(at(5), new(3));
+        kept.uses(at(5), new_site(3));
         assert!(!kept.has_no_list());
         assert_eq!(found(&damaged), whole(3));
         assert!(!damaged.all().iter().any(|path| path == LIST_ASIDE));
@@ -1615,7 +1615,7 @@ fn who_is_away_does_not_begin_the_minute_anew() {
     };
     let files = two_sites();
     let (mut kept, _) = start_on("this", &files);
-    kept.uses(at(100), new(3));
+    kept.uses(at(100), new_site(3));
     for n in 1..=5 {
         kept.uses(at(100 + 10 * n), away(3 + n));
         assert_eq!(kept.next_due(), Some(at(160)));
@@ -1630,7 +1630,7 @@ fn who_is_away_does_not_begin_the_minute_anew() {
     assert_eq!((revision_of(&files), before(&files)), (9, cut(2)));
 
     // Anything else does, and the last one of these is the one before it.
-    kept.uses(at(210), new(10));
+    kept.uses(at(210), new_site(10));
     assert_eq!(kept.next_due(), Some(at(270)));
     assert_eq!((found(&files), before(&files)), (whole(10), cut(3)));
 
@@ -1639,14 +1639,14 @@ fn who_is_away_does_not_begin_the_minute_anew() {
     break_file(&files, LIST);
     let (mut kept, _) = start(&files);
     kept.due(at(60));
-    kept.uses(at(100), new(2));
+    kept.uses(at(100), new_site(2));
     assert_eq!(kept.next_due(), Some(at(160)));
 
     // The first one of them never came to the disk.
     let files = two_sites();
     let (mut kept, _) = start(&files);
     files.fail(0..usize::MAX);
-    kept.uses(at(100), new(3));
+    kept.uses(at(100), new_site(3));
     files.fail(0..0);
     kept.uses(at(105), away(4));
     kept.uses(at(106), away(5));

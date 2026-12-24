@@ -722,9 +722,8 @@ impl<F: Files> Kept<F> {
     /// this goes on, or the server would send the one that the engine fails with.
     pub fn failed_with(&self) -> Option<u64> {
         let failed = self.record.set_aside?;
-        let is_another = |it: &Chosen| {
-            it.site.revision == failed.revision && it.named.sum != failed.sum
-        };
+        let is_another =
+            |it: &Chosen| it.site.revision == failed.revision && it.named.sum != failed.sum;
         let is_over = self.in_use.as_ref().is_some_and(is_another);
         (!is_over).then_some(failed.revision)
     }
@@ -737,7 +736,9 @@ impl<F: Files> Kept<F> {
     /// Who has another number in the site in use than in the one that it was made of.
     pub fn renumbered(&self) -> Arc<[Renumbered]> {
         let in_use = self.in_use.as_ref();
-        in_use.map(|it| Arc::clone(&it.renumbered)).unwrap_or_default()
+        in_use
+            .map(|it| Arc::clone(&it.renumbered))
+            .unwrap_or_default()
     }
 
     /// When the engine has failed. Who asks looks which ones are still of interest.
