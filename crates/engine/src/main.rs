@@ -1,10 +1,13 @@
 //! Makes the calls. Gives `calls`, `sip` and `sound` their sockets, clock and threads.
 //!
 //! Three threads do the work. The network speaks SIP, the exchange decides about calls, and the
-//! sound is passed on by a thread that does nothing else. They share nothing but queues.
+//! sound is passed on by a thread that does nothing else. A fourth one talks to the server. They
+//! share nothing but queues. The main thread sees to it that all of them move on.
 
 mod complaints;
 mod exchange;
+mod link;
+mod memory;
 mod network;
 mod queue;
 mod settings;
@@ -25,6 +28,7 @@ use std::{
 
 use crate::{
     exchange::{ExchangeThread, Rules, bell},
+    link::{Link, LinkThread, NO_SITE},
     network::{GOODBYE, NetworkThread, Signalling},
     queue::{Crowd, queue},
     settings::{Mark, Settings, StartError, mark},
@@ -32,6 +36,7 @@ use crate::{
     watchdog::{LOOK_EVERY, Pulse, Watchdog},
     world::{Clock, SystemRandom},
 };
+use ::link::{FORMAT, Site};
 use ::sound::Sound;
 use calls::Exchange;
 use sip::Sip;
@@ -43,8 +48,9 @@ use tokio::{
     sync::{Notify, mpsc, oneshot},
     time,
 };
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+use types::{DatabaseId, JournalId, limits::SERVER_USER};
 
 fn main() -> ExitCode {
     match run() {
@@ -104,7 +110,7 @@ fn run() -> Result<(), EngineError> {
     let asked = listener.block_on(async { signals() });
     let asked = asked.map_err(StartError::System)?;
     let runtime = new_runtime()?;
-    let engine = Engine::open(&settings, &runtime)?;
+    let engine = Engine::open(&settings, &runtime, SERVER_USER)?;
     info!("ready for calls");
     let threads = engine.start(runtime, GOODBYE)?;
     listener.block_on(threads.watch(asked, PATIENCE))
@@ -141,11 +147,35 @@ struct Engine<R, S, B> {
     bridge: B,
     socket: UdpSocket,
     ports: Ports,
+    link: Link,
+}
+
+/// What the engine works with until the server has brought a site.
+fn no_site(random: &mut SystemRandom) -> Site {
+    Site {
+        format: FORMAT,
+        database: DatabaseId::generate(random),
+        revision: 0,
+        zone: "UTC".into(),
+        extensions: Vec::new(),
+        trunks: Vec::new(),
+        emergency: Vec::new(),
+    }
 }
 
 impl Engine<Exchange, Sip, Sound> {
-    fn open(settings: &Settings, runtime: &Runtime) -> Result<Self, StartError> {
-        let site = Arc::new(settings::read_site(&settings.site_file)?);
+    /// Only `server` can connect as the server.
+    fn open(settings: &Settings, runtime: &Runtime, server: u32) -> Result<Self, StartError> {
+        let random = || SystemRandom::new().map_err(StartError::System);
+        let in_use = settings.site_file.as_deref().map(settings::read_site);
+        let in_use = in_use.transpose()?.map(Arc::new);
+        let site = match &in_use {
+            Some(site) => Arc::clone(site),
+            None => {
+                warn!("{NO_SITE}");
+                Arc::new(no_site(&mut random()?))
+            }
+        };
         let address = settings
             .address
             .map_or_else(settings::default_address, Ok)?;
@@ -153,7 +183,6 @@ impl Engine<Exchange, Sip, Sound> {
         let listen = settings.listen.unwrap_or(address);
         settings::allow_open_files(settings.sound_ports.len())?;
         let (socket, ports) = open_ports(settings, listen, runtime)?;
-        let random = || SystemRandom::new().map_err(StartError::System);
         info!(
             address = %office,
             %listen,
@@ -183,6 +212,12 @@ impl Engine<Exchange, Sip, Sound> {
             bridge: Sound::new(sound_settings, Box::new(random()?)),
             socket,
             ports,
+            link: Link {
+                path: settings.socket.clone(),
+                user: server,
+                journal: JournalId::generate(&mut random()?),
+                site: in_use,
+            },
         })
     }
 }
@@ -202,20 +237,23 @@ fn open_ports(
 impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
     fn start(self, runtime: Runtime, goodbye: Duration) -> Result<Threads, StartError> {
         let (bell, rung) = bell();
-        let other_bell = bell.clone();
+        let [bell_for_sound, bell_for_link] = [bell.clone(), bell.clone()];
         let network_rung = Arc::new(Notify::new());
         let ring_network = Arc::clone(&network_rung);
         let waker = self.ports.waker();
 
         let crowd = Crowd::default();
         let (to_exchange, from_network) = queue(&crowd, move || bell.ring());
-        let (sound_to_exchange, from_sound) = queue(&crowd, move || other_bell.ring());
+        let (sound_to_exchange, from_sound) = queue(&crowd, move || bell_for_sound.ring());
+        let (link_to_exchange, from_link) = queue(&crowd, move || bell_for_link.ring());
         let (to_network, network_orders) = queue(&crowd, move || ring_network.notify_one());
         let (to_sound, sound_orders) = queue(&crowd, move || {
             // It fails only if the thread is so far behind that it is awake anyway.
             let _ = waker.wake();
         });
         let (stop, stopped) = oneshot::channel();
+        // The link ends when the exchange has ended, also by a panic.
+        let (keep_link, end_link) = oneshot::channel();
 
         let exchange = ExchangeThread {
             rules: self.rules,
@@ -223,6 +261,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             rung,
             from_network,
             from_sound,
+            from_link,
             to_network,
             to_sound,
         };
@@ -244,9 +283,20 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             goodbye,
             state: network::State::default(),
         };
+        let link = LinkThread {
+            link: self.link,
+            clock: self.clock,
+            to_exchange: link_to_exchange,
+        };
+        let link_runtime = new_runtime()?;
         let mut threads = Threads::new(stop);
         threads.start("exchange", move |pulse| {
+            let _keep_link: oneshot::Sender<()> = keep_link;
             exchange.run(pulse);
+            Ok(())
+        })?;
+        threads.start("link", move |pulse| {
+            link.run(&link_runtime, end_link, pulse);
             Ok(())
         })?;
         threads.start("sound", move |pulse| sound.run(pulse))?;

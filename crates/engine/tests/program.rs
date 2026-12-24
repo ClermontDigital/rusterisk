@@ -5,13 +5,16 @@
 mod support;
 
 use std::{
+    io::Read,
     net::UdpSocket,
+    os::unix::net::UnixStream,
     process::{Command, Output},
+    time::{Duration, Instant},
 };
 
 use rustix::process::Signal;
 
-use crate::support::{HERE, Running, Site};
+use crate::support::{HERE, LONG, Running, Site};
 
 const SITE: &str = include_str!("../../link/testdata/site.json");
 
@@ -53,6 +56,50 @@ fn it_logs_no_secret_of_the_site() {
         assert!(SITE.contains(secret));
         assert!(!said.contains(secret), "{said}");
     }
+}
+
+#[test]
+fn without_a_file_it_waits_for_the_server() {
+    let site = Site::new(SITE);
+    let mut command = site.command();
+    let running = Running::start_with(command.env_remove("RUSTERISK_SITE_FILE"));
+    let (is_well, said) = running.stop(Signal::TERM);
+    assert!(is_well, "{said}");
+    assert!(said.contains("WARN"), "{said}");
+    assert!(said.contains("no site yet, so there are no phones"), "{said}");
+}
+
+/// Whoever runs this test has another number than the server.
+#[test]
+fn only_the_server_can_connect() {
+    let site = Site::new(SITE);
+    let running = Running::start(&site);
+    let start = Instant::now();
+    let mut stream = loop {
+        match UnixStream::connect(site.socket()) {
+            Ok(stream) => break stream,
+            Err(error) => assert!(start.elapsed() < LONG, "{error}"),
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    stream.set_read_timeout(Some(LONG)).unwrap();
+    assert_eq!(stream.read(&mut [0; 9]).unwrap(), 0);
+    let (_, said) = running.stop(Signal::TERM);
+    assert!(said.contains("this user is not the server"), "{said}");
+}
+
+/// Calls matter more, and above all those for help.
+#[test]
+fn a_socket_that_cannot_be_opened_ends_nothing() {
+    let site = Site::new(SITE);
+    let mut command = site.command();
+    let nowhere = "/nowhere/engine.sock";
+    let running = Running::start_with(command.env("RUSTERISK_TEST_SOCKET", nowhere));
+    // Time to try a second time.
+    std::thread::sleep(Duration::from_millis(1500));
+    let (is_well, said) = running.stop(Signal::TERM);
+    assert!(is_well, "{said}");
+    assert_eq!(said.matches("the server cannot connect").count(), 1, "{said}");
 }
 
 #[test]

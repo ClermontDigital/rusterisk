@@ -30,8 +30,12 @@ const LOG: &str = "RUSTERISK_LOG";
 // Only for tests.
 const PHONE_PORT: &str = "RUSTERISK_TEST_PHONE_PORT";
 const SOUND_PORTS: &str = "RUSTERISK_TEST_SOUND_PORTS";
+const SOCKET: &str = "RUSTERISK_TEST_SOCKET";
 const RING_SECONDS: &str = "RUSTERISK_TEST_RING_SECONDS";
 const MAX_CALL_SECONDS: &str = "RUSTERISK_TEST_MAX_CALL_SECONDS";
+
+/// Where the server connects. The folder belongs to the engine, and the server can only read it.
+const SERVER_SOCKET: &str = "/run/engine/engine.sock";
 
 /// Where phones may be, unless the settings say something else: all private ranges, because phones
 /// often have a network of their own.
@@ -82,7 +86,8 @@ fn advice(error: &io::Error) -> String {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    pub site_file: PathBuf,
+    /// `None`: the server brings the site.
+    pub site_file: Option<PathBuf>,
     /// The address that is written into messages. `None`: the one of the default route.
     pub address: Option<Ipv4Addr>,
     /// The address to open ports on. `None`: the same.
@@ -93,6 +98,7 @@ pub struct Settings {
     pub log: Targets,
     pub phone_port: u16,
     pub sound_ports: RangeInclusive<u16>,
+    pub socket: PathBuf,
     pub calls: calls::Settings,
 }
 
@@ -105,15 +111,19 @@ impl Settings {
         })
     }
 
-    /// An empty variable counts as not set, which is how Compose passes an unset one.
+    /// An empty variable counts as not set, which is how Compose passes an unset one. Only for the
+    /// site that is a mistake, because an office without phones would look as if it was meant.
     fn from_lookup(
         lookup: impl Fn(&'static str) -> Result<Option<String>, StartError>,
     ) -> Result<Self, StartError> {
         let get = |name| Ok(lookup(name)?.filter(|value| !value.is_empty()));
-        let site_file = get(SITE_FILE)?
-            .ok_or_else(|| wrong(SITE_FILE, "has to name the file with the extensions"))?;
+        let site_file = lookup(SITE_FILE)?;
+        if site_file.as_ref().is_some_and(String::is_empty) {
+            let reason = "has to name the file with the extensions, or must not be there at all";
+            return Err(wrong(SITE_FILE, reason));
+        }
         let mut settings = Self {
-            site_file: site_file.into(),
+            site_file: site_file.map(PathBuf::from),
             address: None,
             listen: None,
             local: PRIVATE.map(|(address, bits)| net(address, bits)).into(),
@@ -121,6 +131,7 @@ impl Settings {
             log: Targets::new().with_default(LevelFilter::INFO),
             phone_port: limits::PHONE_PORT,
             sound_ports: limits::SOUND_PORTS,
+            socket: SERVER_SOCKET.into(),
             calls: calls::Settings::default(),
         };
         if let Some(value) = get(ADDRESS)? {
@@ -148,6 +159,9 @@ impl Settings {
         }
         if let Some(value) = get(SOUND_PORTS)? {
             settings.sound_ports = sound_ports(&value)?;
+        }
+        if let Some(value) = get(SOCKET)? {
+            settings.socket = value.into();
         }
         if let Some(value) = get(RING_SECONDS)? {
             settings.calls.ring = seconds(RING_SECONDS, &value)?;
@@ -318,9 +332,8 @@ mod tests {
     const EXAMPLE: &str = include_str!("../../link/testdata/site.json");
 
     fn settings(set: &[(&str, &str)]) -> Result<Settings, String> {
-        let site = [(SITE_FILE, "/site.json")];
         let find = |name| {
-            let mut all = set.iter().chain(&site);
+            let mut all = set.iter();
             Ok(all.find(|(n, _)| *n == name).map(|(_, v)| (*v).into()))
         };
         Settings::from_lookup(find).map_err(|error| error.to_string())
@@ -329,7 +342,8 @@ mod tests {
     #[test]
     fn what_is_not_set_has_a_sensible_value() {
         let settings = settings(&[]).unwrap();
-        assert_eq!(settings.site_file, Path::new("/site.json"));
+        assert_eq!(settings.site_file, None);
+        assert_eq!(settings.socket, Path::new("/run/engine/engine.sock"));
         assert_eq!((settings.address, settings.listen), (None, None));
         let is_local = |address: &str| {
             let address = address.parse().unwrap();
@@ -357,6 +371,7 @@ mod tests {
     #[test]
     fn everything_can_be_set() {
         let changed = settings(&[
+            (SITE_FILE, "/site.json"),
             (ADDRESS, "192.168.1.5"),
             (LISTEN, "0.0.0.0"),
             (LOCAL_NETS, "192.168.1.0/24, 127.0.0.1"),
@@ -364,11 +379,12 @@ mod tests {
             (LOG, "info,sip=debug"),
             (PHONE_PORT, "5070"),
             (SOUND_PORTS, "10000-10039"),
+            (SOCKET, "/tmp/engine.sock"),
             (RING_SECONDS, "3"),
             (MAX_CALL_SECONDS, "15"),
         ]);
         let expected = Settings {
-            site_file: "/site.json".into(),
+            site_file: Some("/site.json".into()),
             address: Some(Ipv4Addr::new(192, 168, 1, 5)),
             listen: Some(Ipv4Addr::UNSPECIFIED),
             local: ["192.168.1.0/24", "127.0.0.1/32"]
@@ -378,6 +394,7 @@ mod tests {
             log: "info,sip=debug".parse().unwrap(),
             phone_port: 5070,
             sound_ports: 10000..=10039,
+            socket: "/tmp/engine.sock".into(),
             calls: calls::Settings {
                 ring: Duration::from_secs(3),
                 longest_call: Duration::from_secs(15),
@@ -396,6 +413,7 @@ mod tests {
             LOG,
             PHONE_PORT,
             SOUND_PORTS,
+            SOCKET,
             RING_SECONDS,
             MAX_CALL_SECONDS,
         ];
