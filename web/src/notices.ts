@@ -1,7 +1,15 @@
 // What every page has to say about the state of the phone system.
 
 import type { Extension, Platform, Problem, ServiceState, Status } from "./api.ts";
-import { isAboutAside, isUnderstood, smallProblem, triesAgain, usesAllChanges } from "./engine.ts";
+import {
+  hasNoNumber,
+  isAboutAside,
+  isUnderstood,
+  smallProblem,
+  THEN,
+  triesAgain,
+  usesAllChanges,
+} from "./engine.ts";
 import type { Removal } from "./removals.ts";
 import { shortTime } from "./time.ts";
 
@@ -399,43 +407,41 @@ function notSaved(status: Status): Notice {
 const MOST_ITEMS = 10;
 
 function problems({ problems: all }: Status): Notice[] {
+  const leftOut = all.filter((one) => smallProblem(one) === null);
+  const small = all.filter((one) => smallProblem(one) !== null);
+  const canAddPhone = leftOut.every(({ row }) => row.startsWith("device "));
+  return [
+    ...rows(
+      "problems",
+      leftOut,
+      "The call engine does not have what is named here. It is still stored, with its " +
+        "messages, passwords and paired phones. Do not delete it to add it again, because that " +
+        "would lose all of this and may not help. Ask whoever runs the server to look at its " +
+        "log, and to check that the server and the call engine are of the same release." +
+        (canAddPhone ? " Until then, another phone can be added to the same extension." : ""),
+    ),
+    ...rows(
+      "small-problems",
+      small,
+      "The phones that this is about can still make calls. Ask whoever runs the server to look " +
+        "at the server's log.",
+    ),
+  ];
+}
+
+function rows(id: "problems" | "small-problems", all: Problem[], text: string): Notice[] {
   const [first] = all;
   if (first === undefined) return [];
   const items = all.slice(0, MOST_ITEMS).map(whatIsWrong);
   if (all.length > MOST_ITEMS) {
     items.push(`${all.length - MOST_ITEMS} more, which are in the server's log`);
   }
-  const name = all.length === 1 ? rowName(first.row) : null;
-  const leftOut = all.filter((one) => smallProblem(one) === null);
-  if (leftOut.length === 0) {
-    return [
-      {
-        id: "problems",
-        title:
-          name === null
-            ? "Some extensions or phones do not work as they should"
-            : `${name} does not work as it should`,
-        text:
-          "What is named here can still make calls. Ask whoever runs the server to look at the " +
-          "server's log.",
-        items,
-      },
-    ];
-  }
-  const canAddPhone = leftOut.every(({ row }) => row.startsWith("device "));
-  return [
-    {
-      id: "problems",
-      title: name === null ? "Some extensions or phones do not work" : `${name} does not work`,
-      text:
-        "The call engine does not have what is named here. It is still stored, with its " +
-        "messages, passwords and paired phones. Do not delete it to add it again, because that " +
-        "would lose all of this and may not help. Ask whoever runs the server to look at its " +
-        "log, and to check that the server and the call engine are of the same release." +
-        (canAddPhone ? " Until then, another phone can be added to the same extension." : ""),
-      items,
-    },
-  ];
+  const isSmall = id === "small-problems";
+  const title =
+    all.length === 1
+      ? `${rowName(first.row)} does not work${isSmall ? " as it should" : ""}`
+      : `Some extensions or phones do not work${isSmall ? " as they should" : ""}`;
+  return [{ id, title, text, items }];
 }
 
 /** What it means for the people there comes first. The rule is for whoever runs the server. */
@@ -452,9 +458,13 @@ function whatIsWrong(problem: Problem): string {
 
 const ROWS: Record<string, string> = { device: "The phone", trunk: "The phone line" };
 
-/** Such as "The phone d1234" for "device d1234", and "Extension 101" for "extension 101". */
+/**
+ * Such as "The phone d1234" for "device d1234", and "Extension 101" for both "extension 101" and
+ * "then of extension 101".
+ */
 function rowName(row: string): string {
-  const [kind = "", ...name] = row.split(" ");
+  if (hasNoNumber(row)) return "An extension whose number is not known";
+  const [kind = "", ...name] = row.replace(THEN, "").split(" ");
   return [ROWS[kind] ?? kind.charAt(0).toUpperCase() + kind.slice(1), ...name].join(" ");
 }
 

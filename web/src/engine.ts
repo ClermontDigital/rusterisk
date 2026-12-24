@@ -58,20 +58,33 @@ export const SMALL_PROBLEMS: Record<string, string> = {
   "Not woken:": "It does not ring while its app is closed. Keep the app open on it.",
 };
 
+/** Such a row is only about where a call goes next. Whoever has it stays, with all phones. */
+export const THEN = "then of ";
+
 /** What a small problem means, or null for one that keeps phones from working. */
-export function smallProblem({ rule }: Problem): string | null {
+export function smallProblem({ row, rule }: Problem): string | null {
+  if (row.startsWith(THEN)) {
+    return `Calls that nobody takes there end, and do not go on to where they should. ${rule}`;
+  }
   const known = Object.entries(SMALL_PROBLEMS).find(([start]) => rule.startsWith(start));
   return known?.[1] ?? null;
 }
 
+/** An extension whose number the server cannot say. It gives the ID then, which nobody knows. */
+export function hasNoNumber(row: string): boolean {
+  return /^extension "?[0-9a-f]{32}"?$/.test(row.replace(THEN, ""));
+}
+
 /**
  * Whether the engine lets this phone sign in, so that it can call and be called. Never so when this
- * page cannot read the status.
+ * page cannot read the status. Null when something was left out that may be the extension of it.
  */
-export function takesPhone(status: Status, number: string, username: string): boolean {
+export function takesPhone(status: Status, number: string, username: string): boolean | null {
+  if (!isUnderstood(status) || !usesAllChanges(status)) return false;
+  const leftOut = status.problems.filter((one) => smallProblem(one) === null);
   const rows = [`extension ${number}`, `device ${username}`];
-  const isLeftOut = (one: Problem) => rows.includes(one.row) && smallProblem(one) === null;
-  return isUnderstood(status) && usesAllChanges(status) && !status.problems.some(isLeftOut);
+  if (leftOut.some(({ row }) => rows.includes(row))) return false;
+  return leftOut.some(({ row }) => hasNoNumber(row)) ? null : true;
 }
 
 const isTime = (at: string) => !Number.isNaN(Date.parse(at));
