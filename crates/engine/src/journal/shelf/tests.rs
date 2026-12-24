@@ -284,6 +284,27 @@ fn it_says_what_is_only_in_memory() {
     assert_eq!(said, "");
 }
 
+#[test]
+fn a_call_for_help_is_written_at_once_again_although_another_store_still_fails() {
+    let files = MadeUp::default();
+    let (mut shelf, book) = start(&files, 1);
+    let call_for_help = || open(&book).add(Store::Emergency, Entry::Started, NOW);
+    let waits = || !open(&book).stores.emergency.unsaved.is_empty();
+    files.fail(0..usize::MAX);
+    call_for_help();
+    shelf.catch_up(&book, Duration::ZERO);
+    assert!(waits());
+    // There is room for some entries, but not for a thousand.
+    files.fail(0..0);
+    files.limit(files.used() + 4_096);
+    (0..FILE_ENTRIES).for_each(|_| open(&book).add(CALLS, Entry::Started, NOW));
+    shelf.catch_up(&book, TRY_AGAIN);
+    assert!(!waits() && shelf.next_due().is_some());
+    call_for_help();
+    shelf.catch_up(&book, TRY_AGAIN);
+    assert!(!waits());
+}
+
 /// With so many of them, each new one pushes out the one that the next file would begin with.
 #[test]
 fn an_attempt_that_fails_leaves_no_file_behind() {
