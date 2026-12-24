@@ -49,7 +49,7 @@ use tokio::{
     sync::{Notify, mpsc, oneshot},
     time,
 };
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use types::{DatabaseId, JournalId, limits::SERVER_USER};
 
@@ -404,10 +404,8 @@ impl Threads {
             }
             // The others follow.
             _ = ended.recv() => None,
-            thread = look_after(&mut watchdog, &meter, patience.look_every) => {
-                error!(thread, "a thread does not move on, so the engine has to start again");
-                Some(thread)
-            }
+            // Not logged here: the log may be what the thread waits for. The end says it.
+            thread = look_after(&mut watchdog, &meter, patience.look_every) => Some(thread),
         };
         let _ = stop.send(());
         let mut longest_end = patience.longest_end;
