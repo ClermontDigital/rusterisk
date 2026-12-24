@@ -102,12 +102,33 @@ jobs:
     env:
       # The oldest version that Cargo.toml allows.
       RUSTUP_TOOLCHAIN: "1.91"
+      AT_RANDOM: "exchange::tests::random::"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: cargo test --locked --workspace --exclude rusterisk-server --no-fail-fast
+      - run: >-
+          cargo test --locked --workspace --exclude rusterisk-server --exclude office
+          --no-fail-fast -- --skip "$AT_RANDOM"
+      # These try things at random, and print everything that happened when they fail.
+      - if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked --package office --no-run
+          .github/quietly.sh cargo test --locked --package office --no-fail-fast
+      - if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          .github/quietly.sh cargo test --locked --package calls --lib "$AT_RANDOM" |
+            tee "$RUNNER_TEMP/random"
+          # Or else they have another name now, and have run above, where everyone can read along.
+          grep -q "^running [1-9]" "$RUNNER_TEMP/random"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: found-engine-tests
+          path: ${{ runner.temp }}/found.cms
+          if-no-files-found: ignore
 
   faults:
     name: Engine faults
@@ -211,10 +232,17 @@ jobs:
       - name: The server as compose.yaml describes it, beside the call engine
         env:
           COMPOSE_PROFILES: server
-          RUSTERISK_SITE_FILE: ${{ github.workspace }}/crates/link/testdata/site.json
+          RUSTERISK_SITE_FILE: ${{ runner.temp }}/site.json
           RUSTERISK_START_EMPTY: "yes"
           RUSTERISK_NAME: pbx.example
         run: |
+          # One phone and no line, because these containers have a way to the internet.
+          PYTHONPATH=tests python3 -c '
+          import json
+          from calltest.site import Site
+          site = Site()
+          site.add("101")
+          print(json.dumps(site.for_engine()))' > "$RUSTERISK_SITE_FILE"
           docker compose up --detach
           server=$(docker compose ps --quiet server)
           folder=$(docker volume inspect --format '{{.Mountpoint}}' rusterisk_web)
@@ -371,7 +399,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck -x tests/run.sh tests/try.sh .github/encrypt.sh
+      - run: shellcheck -x tests/run.sh tests/try.sh .github/encrypt.sh .github/quietly.sh
+      - name: What fails quietly is only in the encrypted file
+        run: |
+          said=$RUNNER_TEMP/said
+          .github/quietly.sh echo "all is well" | grep "^all is well$"
+          if .github/quietly.sh sh -c 'echo a find; echo a find >&2; exit 3' > "$said" 2>&1; then
+            echo "::error::It hides that something has failed"
+            exit 1
+          fi
+          [ "$(cat "$said")" = "$(grep "^::error::It has failed" "$said")" ]
+          [ -s "$RUNNER_TEMP/found.cms" ]
+          if grep -a "a find" "$said" "$RUNNER_TEMP/found.cms"; then exit 1; fi
 
   # The scripts that replace a container on a machine that is in use. See deploy/README.md.
   host:
@@ -446,7 +485,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # First, because a check that lets bad sound pass would make the calls worthless.
+      # First, because checks that let something bad pass would make the calls worthless.
       - run: tests/run.sh --selftest
       - run: tests/run.sh
       # Whoever wants to try the engine must not be the first to find out that it does not start.
@@ -476,7 +515,8 @@ jobs:
   both:
     name: The engine and the real server
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # Usually 11, and more than half of it is for the two images.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -498,16 +538,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Everyone can read this log, so it does not say what went wrong.
-      - name: Try it
-        run: |
-          mkdir "$RUNNER_TEMP/found"
-          if ! tests/run.sh --hostile > "$RUNNER_TEMP/found/run.log" 2>&1; then
-            echo "::error::It has failed. Do not write about it in public before it is repaired."
-            .github/encrypt.sh
-            exit 1
-          fi
-          cat "$RUNNER_TEMP/found/run.log"
+      - run: .github/quietly.sh tests/run.sh --hostile
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
@@ -572,6 +603,42 @@ jobs:
           fi
           if git ls-files | grep -i asterisk; then
             echo "::error::No file may have it in its name"
+            exit 1
+          fi
+      # Nothing that a test calls may ring a real telephone. So these files have only addresses that
+      # belong to nobody (RFC 5737) or to the machine itself, and no line goes to a name. The tests
+      # look up all other addresses when they run. See check_lines in tests/calltest/site.py.
+      - name: Addresses in the tests
+        run: |
+          address='([0-9]{1,3}\.){3}[0-9]{1,3}'
+          good='(192\.0\.2|198\.51\.100|203\.0\.113)\.[0-9]{1,3}|127(\.[0-9]{1,3}){3}'
+          good="$good|0\.0\.0\.0|255\.255\.255\.255"
+          # Sections of an RFC, and how somebody names their own computer.
+          good="$good|RFC [0-9]+, [0-9.]+|=== [0-9.]+|--network [0-9.]+"
+          name="[\"']server\\\\?[\"']\]? *[:=] *\\\\?[\"'][^\"']*[A-Za-z][^\"']*\.[^\"']*"
+          # The one test that needs bad ones, to see that they are refused. No engine gets them.
+          one=a_line_that_somebody_could_have_is_refused
+          git grep -nI "" -- tests crates/engine/tests |
+            awk -v one="fn $one" 'index($0, one) { skip = 1 }
+              !skip
+              /^[^:]*:[0-9]*:}$/ { skip = 0 }' > "$RUNNER_TEMP/lines"
+          [ -s "$RUNNER_TEMP/lines" ]
+          bad=0
+          sed -E "s/(^|[^0-9])($good)/\1/g" "$RUNNER_TEMP/lines" | grep -E "$address" && bad=1
+          grep -E "$name" "$RUNNER_TEMP/lines" && bad=1
+          grep -E "Ipv4Addr::(new|from)" "$RUNNER_TEMP/lines" && bad=1
+          if [ "$bad" = 1 ]; then
+            echo "::error::Take an address of RFC 5737, such as 192.0.2.1, and write it with dots"
+            exit 1
+          fi
+      # The largest site of the tests has names in its lines. Whoever teaches the engine to look names
+      # up gives that test a container first, and then takes this step away.
+      - name: The engine looks up no names yet
+        run: |
+          found=0
+          git grep -nE "lookup_host|ToSocketAddrs|to_socket_addrs" -- "crates/*/src/*" || found=$?
+          if [ "$found" -ne 1 ]; then
+            echo "::error::First, it_starts_with_the_site_that_it_has_kept in crates/engine/tests/program.rs has to move into a container without a network"
             exit 1
           fi
       - name: No em dashes and no co-authors in commits
