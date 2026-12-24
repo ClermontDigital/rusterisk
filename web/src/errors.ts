@@ -93,7 +93,7 @@ const TEXTS: Record<string, string> = {
     "that does not help, ask whoever runs the server to look at its log.",
   update_on_trial:
     "Nothing was changed. The phone system is being updated, and nobody can change anything here " +
-    "until that is over. Phones and calls carry on. Try again later.",
+    "until that is over. This does not stop phones or calls. Try again later.",
   data_waits:
     "Nothing was changed. These pages are shut until somebody has done something on the server " +
     "itself. Ask whoever runs the server. Its log says what. Until then nobody can call with the " +
