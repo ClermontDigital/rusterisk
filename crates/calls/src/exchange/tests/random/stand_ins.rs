@@ -92,6 +92,8 @@ pub enum Reply {
 pub struct Sip {
     pub legs: BTreeMap<LegId, SipLeg>,
     pub says: Lanes<SignalEvent>,
+    /// For each `Check` on its way: the legs that the exchange knew when it wrote the list.
+    known: Lanes<BTreeSet<LegId>>,
     said: u32,
 }
 
@@ -240,6 +242,17 @@ impl Sip {
         }
     }
 
+    /// The exchange has written a list of the legs in this lane.
+    pub fn is_checked(&mut self, which: Lane) {
+        let is_new = |leg: &LegId| {
+            let mut says = self.says[lane(*leg)].iter();
+            says.any(|it| matches!(it, SignalEvent::Called { leg: new, .. } if new == leg))
+        };
+        let here = self.legs.keys().filter(|leg| leg.lane == which);
+        let known = here.filter(|leg| !is_new(leg)).copied().collect();
+        self.known[usize::from(which == Lane::Ordinary)].push_back(known);
+    }
+
     pub fn does(&mut self, order: SignalOrder) {
         match order {
             SignalOrder::Call { leg, sdp, .. } => {
@@ -265,13 +278,10 @@ impl Sip {
                         self.say(SignalEvent::Gone { leg, why }, leg);
                     }
                 }
-                let is_new = |leg: &LegId| {
-                    let mut says = self.says[lane(*leg)].iter();
-                    says.any(|it| matches!(it, SignalEvent::Called { leg: new, .. } if new == leg))
-                };
-                let here = self.legs.keys().filter(|leg| leg.lane == which);
-                for leg in here.filter(|leg| !is_new(leg)) {
-                    assert!(legs.contains(leg), "{leg:?} is not on the list");
+                let known = &mut self.known[usize::from(which == Lane::Ordinary)];
+                for leg in known.pop_front().unwrap() {
+                    let is_here = self.legs.contains_key(&leg);
+                    assert!(!is_here || legs.contains(&leg), "{leg:?} is not on the list");
                 }
             }
             SignalOrder::Answer { leg, sdp } => {
