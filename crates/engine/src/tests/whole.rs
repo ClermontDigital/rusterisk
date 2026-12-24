@@ -424,5 +424,8 @@ fn phones_hear_that_their_call_is_over_when_the_exchange_hangs() {
     first.is_hung_up();
     second.is_hung_up();
     let error = office.engine.join().unwrap().unwrap_err().to_string();
-    assert!(error.contains("the exchange thread did not move on"), "{error}");
+    assert!(
+        error.contains("the exchange thread did not move on"),
+        "{error}"
+    );
 }
