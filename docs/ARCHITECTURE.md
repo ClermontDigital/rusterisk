@@ -25,7 +25,7 @@ It is made of two programs. The **engine** makes the calls. The **server** has t
 | Transfers, voicemail, feature codes, waking a mobile phone | Not in the engine yet |
 | Apps and browsers | Cannot connect yet. Nothing can be signed in the name of a browser, and `Ticket` is answered with a `Done` that says so |
 | The journal | Works in the engine, for `Started`, `Began`, `Answered`, `Ended` and `Emergency`. The others come with what they are about. The server keeps all of them |
-| The server | Works with the link of the new engine: phones, the journal, waking phones, the status. That is tested against a stand-in for the engine, and not together with the engine itself yet. The routes under "API" exist, and those under "Planned routes" do not. The status has no `certificate` yet |
+| The server | Works with the link of the new engine: phones, the journal, waking phones, the status. The tests run both programs together, and stop, kill or hold up either of them. Only waking phones is tested against a stand-in for the engine, which does not ask for it yet. The routes under "API" exist, and those under "Planned routes" do not. The status has no `certificate` yet |
 | The proxy with its certificate and its settings, the containers of the server and the proxy, installation, updates and backups | Not there. What this page says about them is not final, see "The proxy" and "Installation, updates and backups" |
 
 ## Principles
