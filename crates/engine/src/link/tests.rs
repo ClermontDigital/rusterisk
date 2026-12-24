@@ -1042,6 +1042,62 @@ fn without_phones_it_tries_the_last_site_again_when_nobody_calls() {
     assert_eq!(hello(&mut server), (7, Some(7)));
 }
 
+/// A server that has lost its phones could otherwise take away those that the disk still has.
+#[test]
+fn a_site_without_phones_waits_for_one_that_was_read_too_late() {
+    let files = MadeUp::default();
+    let mut kept = Kept::open_somewhere(files.clone());
+    kept.uses(Duration::ZERO, Arc::new(site()));
+    kept.came_too_late(Duration::ZERO);
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let bench = bench_on(folder, path, own_user(), None, (files, kept), Clock::start());
+    let mut server = bench.server();
+    let mut empty = site();
+    empty.database = types::DatabaseId::generate(&mut types::Repeatable::new(6));
+    empty.extensions.iter_mut().for_each(|e| e.devices.clear());
+    let mut apply = |allow| {
+        let site = Box::new(empty.clone());
+        server.say(&Order::Apply { site, allow });
+        thread::scope(|scope| {
+            let answer = scope.spawn(|| server.hear());
+            while !answer.is_finished() {
+                match bench.tasks.next() {
+                    Some(Task::Site(_, use_it)) => {
+                        for _ in 0..USERS_OF_A_SITE {
+                            use_it.try_send(()).unwrap();
+                        }
+                    }
+                    // Somebody calls, so it does not use the other one by itself.
+                    Some(Task::Look(say)) => {
+                        let legs = 1;
+                        let seen = Seen::default();
+                        say.send(Seen { legs, ..seen }).unwrap();
+                    }
+                    _ => thread::sleep(Duration::from_millis(1)),
+                }
+            }
+            answer.join().unwrap()
+        })
+    };
+    let allow = Allow {
+        remove_all_phones: true,
+        ..Allow::default()
+    };
+    let start = "The engine does not know yet which site is on its disk";
+    rejected(empty.revision, "site", start, apply(allow));
+    // Unless somebody has said that this is meant.
+    let allow = Allow {
+        other_database: true,
+        ..allow
+    };
+    let answer = apply(allow);
+    assert!(
+        matches!(answer, Some(Event::Applied { .. })),
+        "{answer:?}"
+    );
+}
+
 /// It is in use then, whether anyone hears of it or not.
 #[test]
 fn a_site_is_applied_to_the_end_although_the_server_has_gone() {
