@@ -104,6 +104,22 @@ services:
         read_only: true
         volume:
           nocopy: true
+      # Whoever tries an update puts a file in here, and nobody can change anything meanwhile. The
+      # server only looks. Without the folder it would shut the pages, because it could not know.
+      - type: volume
+        source: trial
+        target: /trial
+        read_only: true
+        volume:
+          nocopy: true
+      # The ID of the machine, by which the server knows a copy of the data that comes from another
+      # one. For development there is none.
+      - type: bind
+        source: ./server/development/machine
+        target: /run/rusterisk/machine
+        read_only: true
+        bind:
+          create_host_path: false
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -140,6 +156,7 @@ volumes:
       device: tmpfs
       o: size=64k,mode=755,uid=10002,gid=10002
   server:
+  trial:
   # In memory too. There is nothing in it but a socket.
   web:
     driver: local
