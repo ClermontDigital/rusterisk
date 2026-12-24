@@ -270,8 +270,8 @@ class MobilePhone(Softphone):
     """Connects as the mobile app does: SIP over WebSocket, encrypted audio, ICE.
 
     baresip differs from the app in two ways, and a small relay in this process
-    hides both. It always asks for the path "/", while Asterisk serves "/ws".
-    And it opens a new connection to the address in Asterisk's Contact header,
+    hides both. It always asks for the path "/", while the engine serves "/ws".
+    And it opens a new connection to the address in the engine's Contact header,
     where the app keeps using the one it has.
     """
 
@@ -303,12 +303,12 @@ class MobilePhone(Softphone):
         while True:
             try:
                 phone, _ = self._relay.accept()
-                asterisk = socket.create_connection(self._websocket)
+                engine = socket.create_connection(self._websocket)
             except OSError:
                 return
-            self._links += [phone, asterisk]
-            for source, sink, change in ((phone, asterisk, self._fix_path),
-                                         (asterisk, phone, self._fix_contacts)):
+            self._links += [phone, engine]
+            for source, sink, change in ((phone, engine, self._fix_path),
+                                         (engine, phone, self._fix_contacts)):
                 threading.Thread(target=self._pass_on, args=(source, sink, change),
                                  daemon=True).start()
 
@@ -330,9 +330,9 @@ class MobilePhone(Softphone):
         while data := phone.recv(65536):
             yield data
 
-    def _fix_contacts(self, asterisk):
+    def _fix_contacts(self, engine):
         """Point Contact headers at this relay, one WebSocket frame at a time."""
-        stream = asterisk.makefile("rb")
+        stream = engine.makefile("rb")
 
         def read(count):
             data = stream.read(count)

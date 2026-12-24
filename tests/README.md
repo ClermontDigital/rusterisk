@@ -16,9 +16,8 @@ You need Docker, and nothing else. `run.sh` publishes nothing on your computer,
 and both scripts remove what they have started. The build stays in Docker's
 cache, so the next run is faster.
 
-**Not everything runs yet.** Many tests in `calltest/` were written for an older
-version that used another program for its calls. They return one by one, as the
-engine learns what they test. The summary names those that wait as "later". They
+**Not everything can be tested yet.** `LATER` in `calltest/results.py` lists what
+the engine still has to learn. The summary names those tests as "later", and they
 never count as passed.
 
 A test in `KNOWN_FAULTS` shows a fault that is not repaired yet. The summary

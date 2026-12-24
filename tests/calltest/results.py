@@ -8,7 +8,6 @@ from datetime import datetime
 
 WORK = "/work"
 RESULTS = f"{WORK}/results.jsonl"
-GENERATED = "/generated"  # only for later.py and guard.py
 
 # By the name of the run that they belong to. See suite.py.
 CALLS = {
@@ -68,7 +67,6 @@ SUITES = {"calls": CALLS, "server": SERVER, "faults": FAULTS, "hostile": HOSTILE
 TESTS = CALLS | SERVER | FAULTS | HOSTILE | STAND_INS
 
 # These need something that the engine cannot do yet. They are not run, and the summary says so.
-# See later.py.
 LATER = {
     "1a": "Two new extensions, and both devices register",
     "1b": "An emergency number cannot become an extension",
