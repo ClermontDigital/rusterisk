@@ -115,6 +115,27 @@ fn an_order_that_does_not_fit_is_told_and_changes_nothing() {
     assert_eq!(bench.order(take_offer(CALLER, their(1), &elsewhere)), []);
     bench.ours(CALLER, their(1), Some(LINE));
     bench.hear_each_other(7000, 6000);
+    // It stays as well, although there is one before it that could go on.
+    let again = take_offer(CALLER, their(1), &sdp(A_IP, 7100, "8"));
+    let told = unusable(CALLER, their(1), Unusable::Malformed);
+    assert_eq!(bench.order(again), told);
+    bench.hear_each_other(7000, 6000);
+}
+
+#[test]
+fn a_round_that_is_taken_back_makes_room_for_the_next_one() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call_between([CALLER, LINE], "8", "8");
+    let (leg, id) = (CALLER, their(1));
+    let offer = take_offer(leg, id, &sdp(A_IP, 7000, "8"));
+    assert_eq!(bench.order(offer), []);
+    assert_eq!(bench.order(SoundOrder::Withdraw { leg, id }), []);
+    bench.hear_each_other(5004, 6000);
+    // This time we begin.
+    bench.ours(leg, OURS, None);
+    let answer = take_answer(leg, OURS, &sdp(A_IP, 7100, "8"));
+    assert_eq!(bench.order(answer), []);
+    bench.hear_each_other(7100, 6000);
 }
 
 /// There is no sound yet that could go on, and the exchange has to know.
