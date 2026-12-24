@@ -208,6 +208,8 @@ impl Caretaker {
         }
     }
 
+    // Before the pages, name the command that ends what an older copy lets in, once there is one:
+    // see "After a restore" in the contract.
     pub fn older_copy(&self) -> Letter {
         let mut text = String::from(
             "The call engine knows a newer configuration than the database of the server. So an \
@@ -233,7 +235,9 @@ impl Caretaker {
              last 24 hours, and a wrong code from the authenticator app each time. They are not \
              signed in.\n\n\
              Ask the person with this account. If it was not them, somebody else knows the \
-             password. Then they should choose a new one now, which they use nowhere else.\n\n\
+             password. Then they should choose a new one now, which they use nowhere else. The \
+             recovery codes of the account stay valid. If somebody may have seen them, they \
+             should replace the authenticator as well, which gives them new codes.\n\n\
              The page \"Activity\" says from where it came. This mail comes at most once a day \
              for each account.\n"
         );
@@ -393,6 +397,24 @@ mod tests {
         let letter = without_pages.phones_back(&removed);
         let phones = format!("have done so:\n- {known} of extension 102\n- {unknown}\n\n");
         assert!(letter.text.contains(&phones), "{}", letter.text);
+    }
+
+    /// Whoever chooses a new password has to know what else may be known.
+    #[test]
+    fn a_password_that_is_known() {
+        let caretaker = Caretaker {
+            address: MailAddress::parse("sam@office.example").unwrap(),
+            url: None,
+            zone: TimeZone::UTC,
+        };
+        let letter = caretaker.password_known(&AccountName::parse("alice").unwrap());
+        for words in [
+            "the right password of the account alice many times",
+            "The recovery codes of the account stay valid.",
+            "should replace the authenticator as well",
+        ] {
+            assert!(letter.text.contains(words), "{words}: {}", letter.text);
+        }
     }
 
     #[test]
