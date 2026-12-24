@@ -26,6 +26,7 @@ const QUICK: EngineTiming = EngineTiming {
     alive_every: Duration::from_millis(20),
     silent_after: Duration::from_millis(500),
     answer_within: Duration::from_millis(500),
+    save_again: Duration::from_millis(300),
 };
 
 /// For a change that is not going to be applied.
@@ -40,6 +41,7 @@ struct Setup {
     fake: FakeEngine,
     engine: Engine,
     wakes: mpsc::Receiver<WakeEvent>,
+    task: JoinHandle<()>,
 }
 
 fn settings(fake: &FakeEngine, start_empty: bool) -> EngineSettings {
@@ -68,13 +70,15 @@ impl Setup {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("test.db")).await.unwrap();
         let fake = FakeEngine::stopped(dir.path());
-        let (engine, wakes, _) = Engine::start(db.clone(), settings(&fake, start_empty), timing);
+        let settings = settings(&fake, start_empty);
+        let (engine, wakes, task) = Engine::start(db.clone(), settings, timing);
         Self {
             dir,
             db,
             fake,
             engine,
             wakes,
+            task,
         }
     }
 
@@ -208,7 +212,7 @@ async fn a_change_waits_for_an_engine_that_is_away() {
 async fn the_engine_can_fail_at_every_step() {
     for (fault, reason) in [
         (Fault::SaysNothing, "does not answer"),
-        (Fault::DiesAtOnce, "cannot be reached"),
+        (Fault::DiesAtOnce, "does not let this server in"),
         (Fault::DiesAfterHello, "cannot be reached"),
         (Fault::Freezes, "does not answer"),
         (Fault::TalksNonsense, "log has the details"),
@@ -314,6 +318,66 @@ async fn a_row_that_the_engine_does_not_like_holds_up_nothing_else() {
     assert!(setup.engine.problems().is_empty());
 }
 
+/// Another version of the messages can mean something else with the same words.
+#[tokio::test]
+async fn an_engine_of_another_version_is_told_nothing() {
+    let (logged, _guard) = capture(tracing::Level::WARN);
+    let setup = Setup::with(IMPATIENT, false).await;
+    setup.fake.speaks(PROTOCOL + 1);
+    setup.fake.start_again();
+    assert!(!setup.add("101").await);
+    setup.until_reason("same release").await;
+    setup.until_connected(false).await;
+    assert_eq!((setup.fake.hellos(), setup.fake.alives()), (0, 0));
+    let line = format!("it speaks version {} of the messages", PROTOCOL + 1);
+    until(|| async { logged.text().contains(&line).then_some(()) }).await;
+
+    setup.fake.speaks(PROTOCOL);
+    setup.fake.until(|site| has(site, "101")).await;
+    setup.until_nothing_waits().await;
+}
+
+/// Such as when somebody has started a second one by mistake.
+#[tokio::test]
+async fn the_engine_lets_only_one_server_in() {
+    let (logged, _guard) = capture(tracing::Level::WARN);
+    let setup = Setup::new().await;
+    let other = settings(&setup.fake, false);
+    let (second, _wakes, _task) = Engine::start(setup.db.clone(), other, QUICK);
+    until(|| async {
+        let reason = second.pending().unwrap().reason;
+        reason.contains("does not let this server in").then_some(())
+    })
+    .await;
+    assert!(!second.is_connected() && setup.fake.turned_away() > 0);
+    assert!(logged.text().contains("only one server at a time"));
+    // The first one goes on as if nothing had happened.
+    assert!(setup.add("102").await);
+    assert_eq!(setup.fake.hellos(), 1);
+
+    setup.task.abort();
+    until(|| async { second.pending().is_none().then_some(()) }).await;
+    assert!(second.is_connected());
+}
+
+#[tokio::test]
+async fn an_engine_that_has_no_time_is_asked_again() {
+    let setup = Setup::new().await;
+    setup.fake.goes_wrong(Fault::IsBusy);
+    assert!(!setup.add("102").await);
+    assert!(setup.reason().contains("too much to do"));
+    let asked = setup.fake.asked().len();
+    until(|| async { (setup.fake.asked().len() > asked).then_some(()) }).await;
+    setup.fake.goes_wrong(Fault::None);
+    setup.until_nothing_waits().await;
+    assert!(has(&setup.fake.site().unwrap(), "102"));
+    assert_eq!(
+        setup.fake.hellos(),
+        1,
+        "the connection is as good as before"
+    );
+}
+
 #[tokio::test]
 async fn the_newest_format_that_both_know_is_used() {
     let setup = Setup::with(IMPATIENT, false).await;
@@ -384,7 +448,8 @@ async fn a_server_that_starts_sends_everything() {
     let setup = Setup::new().await;
     let asked = setup.fake.asked().len();
     let again = settings(&setup.fake, false);
-    let (engine, _wakes, _) = Engine::start(setup.db.clone(), again, QUICK);
+    setup.task.abort();
+    let (engine, _wakes, _task) = Engine::start(setup.db.clone(), again, QUICK);
     assert!(engine.pending().is_some());
     until(|| async { engine.pending().is_none().then_some(()) }).await;
     assert_eq!(setup.fake.asked().len(), asked + 1);
@@ -397,7 +462,7 @@ async fn all_phones_go_only_when_someone_removes_them() {
     // They are all broken, which nobody has asked for.
     setup.sql("UPDATE devices SET digest = 'x'").await;
     setup.engine.update();
-    setup.until_reason("remove all phones").await;
+    setup.until_reason("remove every phone").await;
     assert_eq!(devices(&setup.fake.site().unwrap()), [&desk]);
     let (_, allow) = setup.fake.asked().pop().unwrap();
     assert_eq!(allow, Allow::default());
@@ -408,15 +473,16 @@ async fn all_phones_go_only_when_someone_removes_them() {
     assert!(allow.remove_all_phones && !allow.other_database && !allow.remove_emergency);
 }
 
+/// The change is in use, so there is no hurry.
 #[tokio::test]
-async fn an_engine_that_cannot_save_is_asked_again() {
+async fn an_engine_that_cannot_save_is_asked_again_later() {
     let setup = Setup::new().await;
     setup.fake.goes_wrong(Fault::CannotSave);
-    // The change is in use, so this is true.
+    let (asked, started) = (setup.fake.asked().len(), Instant::now());
     assert!(setup.add("102").await);
     assert_eq!(setup.reason(), NOT_SAVED);
-    let asked = setup.fake.asked().len();
-    until(|| async { (setup.fake.asked().len() > asked).then_some(()) }).await;
+    until(|| async { (setup.fake.asked().len() > asked + 1).then_some(()) }).await;
+    assert!(started.elapsed() >= QUICK.save_again);
     assert_eq!(setup.reason(), NOT_SAVED);
     setup.fake.goes_wrong(Fault::None);
     setup.until_nothing_waits().await;
