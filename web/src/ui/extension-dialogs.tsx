@@ -9,7 +9,7 @@ import { apart, suggestNumber } from "../extensions.ts";
 import { useSite, WHILE_UNUSED } from "../site.ts";
 import { useStatusNow } from "../status.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
-import { Button, errorFor, Field, FormError, NAME_ERRORS, Submit } from "./form.tsx";
+import { Button, errorFor, Field, FormError, NAME_ERRORS, NAME_RULE, Submit } from "./form.tsx";
 import { useAction, useWarnBeforeLeaving } from "./hooks.ts";
 import { DoneIcon, WarningIcon } from "./icons.tsx";
 import { closeAndFocusTitle } from "./navigation.tsx";
@@ -65,7 +65,7 @@ export function AddExtension({ all, onChanged, onClose }: Props & { all: Extensi
         />
         <Field
           label="Name"
-          hint="The person or place it rings. Other phones show it when this one calls."
+          hint={`The person or place it rings. Other phones show it when this one calls. ${NAME_RULE}`}
           value={name}
           onChange={setName}
           error={nameError}
@@ -160,7 +160,7 @@ export function RenameExtension({
     const { applied } = await api.renameExtension(extension.number, name.trim());
     site.refreshStatus();
     const done = `Extension ${extension.number} is now called ${apart(name.trim())}.`;
-    site.say(applied ? done : `${done} ${WHILE_UNUSED}`);
+    site.say(applied ? done : `${done} ${WHILE_UNUSED}`, applied);
     onChanged();
     onClose();
   });
@@ -170,7 +170,7 @@ export function RenameExtension({
       <form onSubmit={action.submit}>
         <Field
           label="Name"
-          hint="Other phones show it when this one calls."
+          hint={`Other phones show it when this one calls. ${NAME_RULE}`}
           value={name}
           onChange={setName}
           error={nameError}
@@ -210,7 +210,7 @@ export function DeleteExtension({
     site.refreshStatus();
     onChanged();
     closeAndFocusTitle(onClose);
-    if (applied || devices.length === 0) site.say(`Extension ${number} was deleted.`);
+    if (applied || devices.length === 0) site.say(`Extension ${number} was deleted.`, applied);
     else site.watchRemoval(`the ${devices.length === 1 ? "phone" : "phones"} of ${number}`);
   });
   return (

@@ -4,8 +4,10 @@ import { afterEach, test } from "node:test";
 import {
   type ApiError,
   api,
+  BUSY,
   knowsAllEndings,
   linkApi,
+  NOT_BEGUN,
   onSignedOut,
   readError,
   UNEXPECTED,
@@ -71,6 +73,14 @@ test("nobody waits as long for the status as for anything else", async (t) => {
   assert.deepEqual(limits, [6_000, 30_000]);
 });
 
+test("a change that was refused while the pages are shut was not made", async () => {
+  for (const code of ["update_on_trial", "data_waits"]) {
+    answer(503, `{"error":{"code":"${code}","message":"Not now."}}`, { "Retry-After": "60" });
+    await assert.rejects(api.deleteExtension("101"), (error: ApiError) => error.code === code);
+    assert.ok(knowsAllEndings(), code);
+  }
+});
+
 test("a name cannot lead to another address", async () => {
   const asked = answer(204, "");
   await api.removeAccount("../session", { password: "p", totp: "123456" });
@@ -102,6 +112,51 @@ test("no answer is an error of its own", async () => {
     throw new TypeError("network");
   };
   await assert.rejects(api.accounts(false), (error: ApiError) => error.code === UNREACHABLE);
+});
+
+test("a server that is busy for a moment is asked again, also to change something", async (t) => {
+  const { setTimeout } = globalThis;
+  const waits: number[] = [];
+  t.mock.method(globalThis, "setTimeout", (act: () => void, wait = 0) => {
+    waits.push(wait);
+    return setTimeout(act, 0);
+  });
+  let signedOut = 0;
+  onSignedOut(() => {
+    signedOut += 1;
+  });
+  const busy = `{"error":{"code":"${BUSY}","message":"Try again in a moment."}}`;
+  for (const [times, ask, refusal] of [
+    [2, () => api.accounts(true), null],
+    [2, () => api.deleteExtension("101"), null],
+    [3, () => api.accounts(true), BUSY],
+    [3, () => api.deleteExtension("101"), NOT_BEGUN],
+  ] as const) {
+    let asked = 0;
+    waits.length = 0;
+    globalThis.fetch = async () => {
+      asked += 1;
+      return asked <= times ? new Response(busy, { status: 429 }) : new Response("{}");
+    };
+    if (refusal === null) await ask();
+    else await assert.rejects(ask, (error: ApiError) => error.code === refusal);
+    assert.equal(asked, 3);
+    assert.deepEqual(waits, [1000, 1000]);
+    assert.ok(knowsAllEndings(), "the server has not begun with it");
+  }
+  // Nobody sits in front of a page that does nothing for so long. The page says it instead.
+  let asked = answer(429, busy, { "Retry-After": "3" });
+  await assert.rejects(api.accounts(true), (error: ApiError) => error.retryAfter === 3);
+  assert.equal(asked.length, 1);
+  asked = answer(429, busy, { "Retry-After": "2" });
+  waits.length = 0;
+  await assert.rejects(api.accounts(true));
+  assert.deepEqual([asked.length, waits], [2, [2000]]);
+  // This one is about wrong tries, and asking again does not help.
+  asked = answer(429, '{"error":{"code":"too_many_attempts","message":"Wait."}}');
+  await assert.rejects(api.accounts(true));
+  assert.equal(asked.length, 1);
+  assert.equal(signedOut, 0);
 });
 
 test("errors from a proxy get a code as well", () => {
