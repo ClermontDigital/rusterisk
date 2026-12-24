@@ -108,11 +108,11 @@ fn a_step_that_breaks_ends_its_call_and_no_other() {
             let entries: Vec<_> = entries.collect();
             assert!(matches!(
                 entries.last(),
-                Some(Entry::Call {
-                    n: 2,
+                Some(Entry::Ended {
+                    record,
                     why: Cause::Broken,
                     ..
-                })
+                }) if *record == record_of(A2)
             ));
             assert_eq!(entries.len(), if before == 0 { 2 } else { 1 });
             assert_eq!(orders(out), expected, "step {before}, place {place}");
@@ -145,7 +145,7 @@ fn a_new_site_that_breaks_a_call_ends_it() {
             assert_eq!(place, 4, "both ends of the step, and two phones");
             break;
         }
-        assert_eq!(record(&out).3, Cause::Broken);
+        assert_eq!(bench.record(&out).3, Cause::Broken);
         assert_eq!(orders(out).len(), 8);
         assert!(bench.is_empty());
     }
@@ -156,13 +156,14 @@ fn a_number_that_breaks_the_exchange() {
     let mut bench = Bench::talking();
     let out = bench.call_from(A2, caller(), "*990");
     let [
-        Output::Journal(_, Entry::Began { n: 2, .. }),
+        Output::Journal(_, Entry::Began { record: began, .. }),
         ended,
-        Output::Journal(_, Entry::Call { n: 2, why, .. }),
+        Output::Journal(_, Entry::Ended { record, why, .. }),
     ] = &out[..]
     else {
         panic!("{out:?}");
     };
+    assert_eq!([began, record], [&record_of(A2); 2]);
     assert_eq!((ended, *why), (&end(A2, Cause::Broken), Cause::Broken));
     assert_eq!(bench.exchange.legs.len(), 2);
     // The next one is as good as any.
@@ -188,7 +189,7 @@ fn a_number_that_breaks_the_sound() {
 #[test]
 fn an_emergency_call_that_breaks_stays_connected_until_someone_hangs_up() {
     let (a, b) = (urgent(A), urgent(B));
-    let who = Some(device("102", 1));
+    let who = Some(party("102", 1));
     for (gone, other) in [(a, b), (b, a)] {
         let mut bench = pair();
         // Longer than an ordinary call can be.
@@ -199,7 +200,7 @@ fn an_emergency_call_that_breaks_stays_connected_until_someone_hangs_up() {
             expected.rotate_left(1);
         }
         let talked = u32::try_from(limits::LONGEST_CALL.as_secs() + 1).unwrap();
-        assert_eq!(record(&out), (who.clone(), 3, talked, Cause::HungUp));
+        assert_eq!(bench.record(&out), (who.clone(), 3, talked, Cause::HungUp));
         assert_eq!(orders(out), expected);
         assert!(bench.is_empty());
     }

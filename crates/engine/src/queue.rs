@@ -278,11 +278,13 @@ impl Message for SignalEvent {
     fn leg(&self) -> Option<LegId> {
         match self {
             Self::Called { leg, .. }
+            | Self::Trying { leg }
             | Self::Rings { leg, .. }
             | Self::Answered { leg, .. }
             | Self::Refused { leg, .. }
             | Self::Confirmed { leg }
             | Self::Gone { leg, .. }
+            | Self::Asked { leg, .. }
             | Self::Offered { leg, .. }
             | Self::Accepted { leg, .. }
             | Self::Rejected { leg, .. }
@@ -316,8 +318,9 @@ impl Message for SignalOrder {
             | Self::Offer { leg, .. }
             | Self::Accept { leg, .. }
             | Self::Reject { leg, .. }
+            | Self::Ask { leg }
             | Self::TransferResult { leg, .. } => Some(*leg),
-            Self::Check { .. } => None,
+            Self::LetThrough { .. } | Self::Check { .. } => None,
         }
     }
 
@@ -328,6 +331,8 @@ impl Message for SignalOrder {
     fn lane(&self) -> Lane {
         match self {
             Self::Check { lane, .. } => *lane,
+            // So that it arrives also when there is no room for ordinary calls.
+            Self::LetThrough { .. } => Lane::Emergency,
             order => order.leg().map_or(Lane::Ordinary, |leg| leg.lane),
         }
     }

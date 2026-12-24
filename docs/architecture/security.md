@@ -10,7 +10,7 @@ A phone system is attacked for three reasons: to make calls that someone else pa
 flowchart LR
     subgraph internet["Internet: trusts nobody"]
         stranger["Anyone"]
-        apps["Mobile apps"]
+        apps["Mobile apps,<br/>pages that call"]
         provider["Phone providers"]
     end
     subgraph office["Office network: must sign in"]
@@ -40,9 +40,11 @@ The office router forwards two ports to the machine, and none at all if no app i
 |---|---|---|
 | TCP 443, pages | Accounts with a password and an authenticator code | No default account. Wrong attempts slow down further ones |
 | TCP 443, apps | Phones that were paired | A key of 256 bits, checked before any SIP is read. The connection can then sign in only as that phone |
-| UDP 3478, sound of apps | Apps that are in a call | A packet counts only if it is signed with the password of an open call |
+| TCP 443, pages that call | People that another system has signed in | A ticket for each connection. It works once and for a minute, and only from pages that an administrator has named |
+| TCP 443, the server of another system | Connections that an administrator has made | A secret of 256 bits. It reaches only its own extensions, cannot dial, and can be taken back |
+| UDP 3478, sound of apps and browsers | Those that are in a call | A packet counts only if it is signed with the password of an open call |
 | UDP 5060, desk phones | Phones on local networks | Others are dropped unread. Each sign-in and each call is challenged. Passwords are random and never chosen by people |
-| The port of a trunk | That provider's networks | Others are dropped. A call from there reaches only what the site says for its number, and never another line |
+| The port of a trunk | That provider's networks | Others are dropped. A call from there reaches only what the site says for its number, and never another line, except the one number that the owner has chosen for when no phone can be reached |
 | `engine.sock` | The server | The kernel says which user is on the other end |
 | `ws.sock` | The proxy | The same |
 
@@ -65,23 +67,28 @@ The office router forwards two ports to the machine, and none at all if no app i
 | Part | What the attacker has | What they still do not have |
 |---|---|---|
 | The proxy | The certificate, and everything that passes through: pages, passwords and session cookies while people use them, and the SIP and keys of apps. With those they can also get into the sound of app calls | The database, the voicemail folder, calls between desk phones |
-| The server | The database, the recordings, the keys for mail and pushes, and the site: they can add a phone and call as an extension, or have messages deleted | A shell on the engine, or the sound of calls. The engine still refuses what a site may not contain |
+| The server | The database, the recordings, the keys for mail and pushes, and the site: they can add a phone and call as an extension, or have messages deleted. They can also raise every limit, so only the one at the provider holds | A shell on the engine, or the sound of calls. The engine still refuses what a site may not contain |
 | The engine | Calls, their sound, and recordings | Accounts, mail and push keys |
 | A desk phone's password | That phone's calls, from the local network | Other extensions, and the web pages |
+| Another system | The browsers and apps of its own extensions: it can call as them, up to their limits, and read their calls | Accounts, lines, limits, other extensions, and calls to 000 |
+| A page of another system | The person who is signed in there, for as long as that page is open | The secret of the connection, and any other person |
+| A snapshot of the whole disk | Everything, also the key for the secrets of authenticators | Nothing. Whoever can read snapshots has to be trusted like an administrator |
 | A stolen mobile | Its extension, until the phone is removed on the web pages. That ends its calls within seconds | Other extensions, and the web pages |
 
 Every container runs without root and without extra rights, on a read-only file system and with a memory limit. The Docker socket is never mounted.
 
 ## Calls that cost money
 
-- The site says which kinds of number can be called, such as local or mobile. All others are refused.
-- The first release cannot call overseas, satellite or premium numbers at all. There is no setting to turn them on.
+- The site says which kinds of number can be called: landlines, mobiles, 13 and 1300, 1800. All others are refused.
+- Countries are closed until an administrator opens them one by one. A table in the program knows which numbers belong to them, from the lists of those who hand the numbers out. What is not in the table is closed, and so are satellite and premium numbers. No setting opens those.
+- The site, each line and each extension have a limit for the minutes of 24 hours, and calls overseas have one of their own. A mail says when 80 percent are used up. The highest limit is in the settings of the machine, and no page can change it.
 - A phone can have only a few calls to the outside at once, and every call has a longest time.
+- The limit that holds after a break-in is the one at the provider. Ask for one there.
 - Phones cannot forward calls by themselves, and a transfer can never do more than the phone that makes it.
 
 ## Emergency calls are the exception
 
-000 has to work even when something is wrong with a phone. So a phone on a **local network** may call it even if its sign-in fails. To do so, it has to answer one challenge, which proves its address. The number of such calls is limited, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off.
+000 has to work even when something is wrong with a phone. So a phone on a **local network** may call it even if its sign-in fails. To do so, it has to answer one challenge, which proves its address. The number of such calls is limited, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off, except for the time in which the engine has only what emergency calls need, because no phone can sign in then.
 
 ## What this does not protect
 

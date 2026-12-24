@@ -2,13 +2,14 @@ use std::{fmt::Debug, net::IpAddr};
 
 use proptest::prelude::*;
 use types::{
-    CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionNumber, JournalId, Repeatable,
-    RequestId, TrunkId, TrunkState, limits,
+    CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionNumber, FullNumber, JournalId,
+    KeyHash, OfficeId, RecordId, Repeatable, RequestId, TrunkId, TrunkState, UseId, limits,
 };
 
 use super::*;
 use crate::{
-    Allow, Broken, EmergencyState, EngineStatus, Entry, PROTOCOL, check,
+    Allow, Broken, Budget, EmergencyState, EngineStatus, Entry, LineStatus, OfficeStatus, PROTOCOL,
+    Party, Tried, Way, check,
     sample::{SMALL, largest, small},
 };
 
@@ -51,6 +52,18 @@ fn dialled() -> Dialled {
     Dialled::parse("000").unwrap()
 }
 
+fn extension() -> ExtensionNumber {
+    ExtensionNumber::parse("101").unwrap()
+}
+
+fn record() -> RecordId {
+    RecordId::parse("00112233445566778899aabbccddeeff").unwrap()
+}
+
+fn ours() -> FullNumber {
+    FullNumber::parse("+61733334444").unwrap()
+}
+
 fn orders() -> Vec<Order> {
     vec![
         Order::Hello {
@@ -58,12 +71,14 @@ fn orders() -> Vec<Order> {
             journal: None,
             calls_seen: 0,
             emergency_seen: 0,
+            lines_seen: 0,
         },
         Order::Hello {
             protocol: PROTOCOL,
             journal: Some(JournalId::generate(&mut Repeatable::new(1))),
             calls_seen: u64::MAX,
             emergency_seen: 1,
+            lines_seen: 2,
         },
         Order::Alive,
         Order::Apply {
@@ -78,33 +93,120 @@ fn orders() -> Vec<Order> {
             store: Store::Emergency,
             seq: 7,
         },
+        Order::Seen {
+            store: Store::Lines,
+            seq: 8,
+        },
+        Order::Ticket {
+            request: RequestId(2),
+            device: device(),
+            hash: KeyHash::of("example-ticket"),
+        },
     ]
 }
 
 fn entries() -> Vec<Entry> {
     let address: IpAddr = "192.168.1.20".parse().unwrap();
-    vec![
-        Entry::Began {
-            n: 1,
-            from: Caller::Device(device()),
-            dialled: Dialled::parse("*97").unwrap(),
+    let id = UseId::generate(&mut Repeatable::new(6));
+    let phone = Party::Extension {
+        number: extension(),
+        device: device(),
+    };
+    let line = |number| Party::Line {
+        trunk: TrunkId(1),
+        number,
+    };
+    let began = |from| Entry::Began {
+        record: record(),
+        from,
+        dialled: Dialled::parse("*97").unwrap(),
+    };
+    let line_began = |way, outside, extension| Entry::LineBegan {
+        id,
+        record: record(),
+        trunk: TrunkId(1),
+        way,
+        outside,
+        ours: ours(),
+        extension,
+        emergency: false,
+    };
+    let emergency = |office, tried| Entry::Emergency {
+        record: record(),
+        by: Caller::Stranger,
+        address,
+        dialled: dialled(),
+        office,
+        tried,
+        connected: false,
+    };
+    let mut entries = vec![
+        Entry::Started,
+        began(phone.clone()),
+        began(line(None)),
+        began(line(Dialled::parse("+61733334444"))),
+        began(Party::Stranger),
+        Entry::Rings {
+            record: record(),
+            extensions: vec![extension(); limits::MEMBERS_PER_GROUP],
         },
-        Entry::Call {
-            n: 1,
-            from: Caller::Trunk(TrunkId(1)),
-            dialled: Dialled::parse("+61733334444").unwrap(),
-            answered_by: Some(device()),
+        Entry::Answered {
+            record: record(),
+            by: phone.clone(),
+            instead_of: None,
+        },
+        Entry::Answered {
+            record: record(),
+            by: line(None),
+            instead_of: Some(phone),
+        },
+        Entry::Joined {
+            record: record(),
+            into: RecordId::generate(&mut Repeatable::new(7)),
+        },
+        Entry::Ended {
+            record: record(),
             rang: 5,
             talked: 60,
             why: Cause::HungUp,
         },
-        Entry::Emergency {
-            by: Caller::Stranger,
-            address,
-            dialled: dialled(),
-            trunk: None,
-            connected: false,
+        line_began(Way::Out, Some(dialled()), Some(extension())),
+        line_began(Way::In, None, None),
+        Entry::LineEnded {
+            id,
+            extension: Some(extension()),
+            answered: Some(at(5)),
+            seconds: 60,
+            heard: true,
+            why: Cause::LimitReached,
+            code: None,
         },
+        Entry::LineEnded {
+            id,
+            extension: None,
+            answered: None,
+            seconds: 0,
+            heard: false,
+            why: Cause::NoTrunk,
+            code: Some(403),
+        },
+        Entry::LineEnded {
+            id,
+            extension: None,
+            answered: None,
+            seconds: 0,
+            heard: false,
+            why: Cause::MadeRoom,
+            code: None,
+        },
+        emergency(None, None),
+        emergency(
+            Some(OfficeId(1)),
+            Some(Tried {
+                trunk: TrunkId(1),
+                shown: ours(),
+            }),
+        ),
         Entry::Trunk {
             trunk: TrunkId(1),
             state: TrunkState::NoReply,
@@ -117,7 +219,16 @@ fn entries() -> Vec<Entry> {
             from: at(0),
             to: at(60),
         },
-    ]
+    ];
+    let budgets = [
+        Budget::Site,
+        Budget::Overseas,
+        Budget::Line(TrunkId(1)),
+        Budget::Extension(extension()),
+        Budget::Diversion(ours()),
+    ];
+    entries.extend(budgets.map(|what| Entry::Spent { what, percent: 80 }));
+    entries
 }
 
 fn events() -> Vec<Event> {
@@ -128,6 +239,7 @@ fn events() -> Vec<Event> {
             formats: vec![1],
             database: Some(DatabaseId::generate(&mut Repeatable::new(2))),
             revision: 7,
+            set_aside: Some(8),
             journal: JournalId::generate(&mut Repeatable::new(3)),
         },
         Event::Alive,
@@ -149,7 +261,7 @@ fn events() -> Vec<Event> {
         },
         Event::Ring {
             call,
-            extension: ExtensionNumber::parse("101").unwrap(),
+            extension: extension(),
         },
         Event::RingOver {
             call,
@@ -177,9 +289,35 @@ fn status(registered: usize) -> EngineStatus {
         registered: (0..registered)
             .map(|_| DeviceId::generate(&mut random))
             .collect(),
-        emergency: EmergencyState::NoRoute,
+        lines: (0..limits::TRUNKS).map(line).collect(),
+        offices: [
+            EmergencyState::LineAnswers,
+            EmergencyState::OtherOffice,
+            EmergencyState::NoTrunkAnswers,
+            EmergencyState::NoRoute,
+        ]
+        .map(|emergency| OfficeStatus {
+            office: OfficeId(1),
+            emergency,
+        })
+        .to_vec(),
+        minutes: 1000,
+        overseas_minutes: 2,
         dropped: vec![("2001:db8::1".parse().unwrap(), 9)],
         warnings: vec!["There is no route for 000.".into()],
+    }
+}
+
+fn line(n: usize) -> LineStatus {
+    LineStatus {
+        trunk: TrunkId(u32::try_from(n).unwrap()),
+        state: TrunkState::NoReply,
+        since: at(0),
+        calls: 3,
+        minutes: 100,
+        seen_at: Some("203.0.113.10".parse().unwrap()),
+        unlisted: vec!["2001:db8::1".parse().unwrap(); limits::STRANGE_THINGS_TOLD],
+        unknown: vec![Dialled::parse("+61733336666").unwrap(); limits::STRANGE_THINGS_TOLD],
     }
 }
 
@@ -204,10 +342,15 @@ fn how_messages_look() {
         seq: 3,
         at: at(0),
         entry: Entry::Emergency {
+            record: record(),
             by: Caller::Device(device()),
             address: "192.168.1.20".parse().unwrap(),
             dialled: dialled(),
-            trunk: Some(TrunkId(1)),
+            office: Some(OfficeId(1)),
+            tried: Some(Tried {
+                trunk: TrunkId(1),
+                shown: ours(),
+            }),
             connected: true,
         },
     };
@@ -215,10 +358,21 @@ fn how_messages_look() {
         serde_json::to_string(&journal).unwrap(),
         concat!(
             r#"{"Journal":{"store":"Emergency","seq":3,"at":"2026-12-23T04:26:40Z","entry":"#,
-            r#"{"Emergency":{"by":{"Device":"d3f9c2a81b7e4d605"},"address":"192.168.1.20","#,
-            r#""dialled":"000","trunk":1,"connected":true}}}}"#
+            r#"{"Emergency":{"record":"00112233445566778899aabbccddeeff","#,
+            r#""by":{"Device":"d3f9c2a81b7e4d605"},"address":"192.168.1.20","dialled":"000","#,
+            r#""office":1,"tried":{"trunk":1,"shown":"+61733334444"},"connected":true}}}}"#
         )
     );
+    let ticket = Order::Ticket {
+        request: RequestId(2),
+        device: device(),
+        hash: KeyHash::parse(&"0f".repeat(32)).unwrap(),
+    };
+    let expected = format!(
+        r#"{{"Ticket":{{"request":2,"device":"d3f9c2a81b7e4d605","hash":"{}"}}}}"#,
+        "0f".repeat(32)
+    );
+    assert_eq!(json(&ticket), expected);
     // The file says exactly what a site looks like.
     let site: serde_json::Value = serde_json::from_str(SMALL).unwrap();
     assert_eq!(serde_json::to_value(small()).unwrap(), site);
@@ -233,7 +387,9 @@ fn the_largest_site_fits() {
         allow: Allow::default(),
     };
     let bytes = write(&order).unwrap();
-    assert!(bytes.len() < 1_000_000, "{} bytes", bytes.len());
+    // With some room for what a later version adds.
+    let most = limits::APPLY_BYTES * 9 / 10;
+    assert!(bytes.len() < most, "{} bytes", bytes.len());
     reads_back(&order);
 }
 
@@ -413,6 +569,19 @@ fn a_site_that_cannot_be_read_says_which_one_it_was() {
     }
 }
 
+/// From a server that is older than this engine.
+#[test]
+fn a_site_of_an_earlier_version_is_refused_with_the_reason() {
+    let json = r#"{"Apply":{"site":{"format":1,"database":"5f0c6d1e2b3a49788796a5b4c3d2e1f0",
+        "revision":9,"zone":"UTC","extensions":[],"trunks":[],"emergency":[]},
+        "allow":{"remove_all_phones":false,"other_database":false,"remove_emergency":false}}}"#;
+    let Err(Unreadable::Site { revision, why }) = read_one::<Order>(&frame(json.as_bytes())) else {
+        panic!("it was read");
+    };
+    assert_eq!(revision, 9);
+    assert!(why.starts_with("missing field `offices`"), "{why}");
+}
+
 /// The reason goes into logs and back over the connection.
 #[test]
 fn no_reason_quotes_a_value() {
@@ -436,6 +605,11 @@ fn no_reason_quotes_a_value() {
         "\"Desk\"",
         "\"National\"",
         "\"203.0.113.0/24\"",
+        "\"+61733334444\"",
+        "\"08:30\"",
+        "\"2026-12-25\"",
+        "\"NZ\"",
+        "\"https://office.example.com\"",
         "null",
         "true",
     ] {
@@ -461,6 +635,55 @@ fn a_newer_hello_is_understood() {
     assert!(matches!(hello, Order::Hello { protocol: 2, .. }));
 }
 
+/// From sides that are older than this one.
+#[test]
+fn an_older_hello_is_understood() {
+    let json = r#"{"Hello":{"protocol":1,"journal":null,"calls_seen":4,"emergency_seen":3}}"#;
+    let expected = Order::Hello {
+        protocol: 1,
+        journal: None,
+        calls_seen: 4,
+        emergency_seen: 3,
+        lines_seen: 0,
+    };
+    assert_eq!(read_one::<Order>(&frame(json.as_bytes())), Ok(expected));
+
+    let journal = JournalId::generate(&mut Repeatable::new(3));
+    let json = format!(
+        r#"{{"Hello":{{"protocol":1,"formats":[1],"database":null,"revision":0,"journal":"{journal}"}}}}"#
+    );
+    let expected = Event::Hello {
+        protocol: 1,
+        formats: vec![1],
+        database: None,
+        revision: 0,
+        set_aside: None,
+        journal,
+    };
+    assert_eq!(read_one::<Event>(&frame(json.as_bytes())), Ok(expected));
+}
+
+/// An entry with a name of today and other fields is no entry of today.
+#[test]
+fn an_entry_of_an_older_engine_is_kept_as_it_is() {
+    for entry in [
+        r#"{"Began":{"dialled":"102","from":{"Device":"d3f9c2a81b7e4d605"},"n":1}}"#,
+        r#"{"Call":{"n":1}}"#,
+        r#"{"Emergency":{"address":"192.168.1.20","by":"Stranger","connected":false,"dialled":"000","trunk":null}}"#,
+    ] {
+        let json = format!(
+            r#"{{"Journal":{{"store":"Calls","seq":1,"at":"2026-12-24T01:00:00Z","entry":{entry}}}}}"#
+        );
+        let expected = Unreadable::Entry {
+            store: Store::Calls,
+            seq: 1,
+            at: "2026-12-24T01:00:00Z".parse().unwrap(),
+            json: entry.into(),
+        };
+        assert_eq!(read_one::<Event>(&frame(json.as_bytes())), Err(expected));
+    }
+}
+
 proptest! {
     #[test]
     fn any_bytes_are_survived(bytes in proptest::collection::vec(any::<u8>(), 0..200)) {
@@ -472,11 +695,11 @@ proptest! {
 
     #[test]
     fn a_message_with_one_wrong_byte_is_survived(
-        which in 0..14_usize,
+        which in any::<prop::sample::Index>(),
         place in any::<prop::sample::Index>(),
         value in any::<u8>(),
     ) {
-        let mut bytes = write(&events()[which]).unwrap();
+        let mut bytes = write(which.get(&events())).unwrap();
         let place = place.index(bytes.len());
         bytes[place] = value;
         let mut reader = Reader::<Event>::new();

@@ -113,7 +113,9 @@ $(extension 101 "$user1" "$password1"),
 $(extension 102 "$user2" "$password2")
   ],
   "trunks": [],
-  "emergency": []
+  "emergency": [],
+  "offices": [{ "id": 1, "name": "Office", "networks": [], "area_code": "07" }],
+  "numbers": [], "allowed": [], "groups": [], "schedules": [], "origins": []
 }
 END
 # The engine is another user in there. Here, only its owner can look into the folder, because

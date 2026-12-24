@@ -11,7 +11,8 @@ use std::{
 
 use link::Entry;
 use types::{
-    Caller, Lane, LegId, Maker, OfferId, Side, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
+    Caller, Lane, LegId, Maker, OfferId, RecordId, Side, SignalEvent, SignalOrder, SoundEvent,
+    SoundOrder,
 };
 
 use crate::message::{Message, Start, tag};
@@ -75,8 +76,8 @@ pub struct Referee {
     /// When the engine has answered a phone that called, by `Call-ID`. `None`: nobody has to wait
     /// for the `ACK` any more.
     answered: BTreeMap<String, Option<Duration>>,
-    began: BTreeSet<u64>,
-    ended: BTreeSet<u64>,
+    began: BTreeSet<RecordId>,
+    ended: BTreeSet<RecordId>,
     pub fouls: Vec<String>,
 }
 
@@ -164,11 +165,13 @@ impl Referee {
                 };
                 self.legs.insert(*leg, leg_in);
             }
-            SignalEvent::Rings { leg, .. }
+            SignalEvent::Trying { leg }
+            | SignalEvent::Rings { leg, .. }
             | SignalEvent::Answered { leg, .. }
             | SignalEvent::Refused { leg, .. }
             | SignalEvent::Confirmed { leg }
             | SignalEvent::Gone { leg, .. }
+            | SignalEvent::Asked { leg, .. }
             | SignalEvent::Offered { leg, .. }
             | SignalEvent::Accepted { leg, .. }
             | SignalEvent::Rejected { leg, .. }
@@ -253,7 +256,9 @@ impl Referee {
             | SignalOrder::Offer { leg, .. }
             | SignalOrder::Accept { leg, .. }
             | SignalOrder::Reject { leg, .. }
+            | SignalOrder::Ask { leg }
             | SignalOrder::TransferResult { leg, .. } => leg,
+            SignalOrder::LetThrough { .. } => return,
         };
         let Some(it) = self.legs.get_mut(leg) else {
             return need(false, "a leg that does not exist");
@@ -441,12 +446,12 @@ impl Referee {
     pub fn written(&mut self, entry: &Entry) {
         let text = format!("{entry:?}");
         match entry {
-            Entry::Began { n, .. } => {
-                let is_new = self.began.insert(*n);
-                self.need(is_new, "calls", "two calls with the same number", &text);
+            Entry::Began { record, .. } => {
+                let is_new = self.began.insert(*record);
+                self.need(is_new, "calls", "two calls with the same name", &text);
             }
-            Entry::Call { n, .. } => {
-                let is_right = self.began.contains(n) && self.ended.insert(*n);
+            Entry::Ended { record, .. } => {
+                let is_right = self.began.contains(record) && self.ended.insert(*record);
                 self.need(
                     is_right,
                     "calls",
@@ -526,9 +531,12 @@ mod tests {
     fn called(leg: LegId, number: &str) -> SignalEvent {
         SignalEvent::Called {
             leg,
+            record: RecordId::generate(&mut types::Repeatable::new(leg.n)),
             from: Caller::Stranger,
             address: [192, 168, 1, 7].into(),
             dialled: Dialled::parse(number).unwrap(),
+            unknown: None,
+            shown: None,
             sdp: None,
         }
     }
@@ -732,7 +740,7 @@ mod tests {
         assert_eq!(referee.fouls.len(), 1);
         referee.calls_order_sound(&SoundOrder::Open {
             leg,
-            kind: types::SoundKind::App,
+            kind: types::SoundKind::App { browser_at: None },
             wait: false,
         });
         assert_eq!(referee.left().len(), 1);

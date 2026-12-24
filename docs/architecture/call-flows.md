@@ -72,12 +72,12 @@ Emergency numbers come first, so no extension, setting or mistake can hide one.
 flowchart TD
     start["000 is dialled"] --> route{"Is there a line<br/>for 000?"}
     route -->|no| none
-    route -->|yes| try["Try the first line"]
+    route -->|yes| try["Try the first line<br/>of this office"]
     try --> result{"What happens?"}
     result -->|"It is answered"| connected["Connected"]
     result -->|"The line is full"| room["End its newest ordinary call,<br/>and try there again"]
     room --> result
-    result -->|"Refused, or silent<br/>for too long"| next{"Another line?"}
+    result -->|"Refused, or silent<br/>for too long"| next{"Another line, here or<br/>in another office?"}
     next -->|yes| other["Try that one as well"]
     other --> result
     next -->|no| none["No line can be reached"]
@@ -85,6 +85,7 @@ flowchart TD
     none --> mobile["App: refused at once, so the<br/>mobile's own dialler takes over"]
 ```
 
+- **The line of the office comes first,** because emergency services look up the address of the number that they see. A line of another office is better than none, so it comes last.
 - **It has room of its own.** Memory, ports and places in every queue are kept free for emergency calls.
 - **No ordinary limit applies.** An emergency call has a type of its own, and the functions for ordinary limits do not accept it. It has a few limits made for it alone, so that one phone cannot use up what is kept free for all.
 - **It never ends in voicemail,** not even after a transfer.

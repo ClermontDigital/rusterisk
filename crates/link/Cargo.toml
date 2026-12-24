@@ -10,6 +10,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Sites for the tests of other crates. Never for anything else.
+testing = ["types/testing"]
+
 [dependencies]
 jiff.workspace = true
 serde.workspace = true

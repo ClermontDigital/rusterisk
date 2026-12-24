@@ -65,6 +65,9 @@ macro_rules! number_id {
 
 number_id!(TrunkId(u32));
 number_id!(MailboxId(u32));
+number_id!(OfficeId(u32));
+number_id!(GroupId(u32));
+number_id!(ScheduleId(u32));
 number_id! {
     /// Something that the server asked for. The engine says when it is done.
     RequestId(u64)
@@ -130,6 +133,15 @@ random_id! {
 random_id! {
     /// Made with the volume of the engine, so the server notices a new one.
     JournalId
+}
+random_id! {
+    /// One whole call, from the first phone to the end. The journal, the history, events and phones
+    /// name it by this. `CallId` is one call to one extension, for waking its app.
+    RecordId
+}
+random_id! {
+    /// One use of a line. A call can have two of them at once.
+    UseId
 }
 
 /// Names one call to an extension: a random UUID, version 4, in lower case. Whoever knows it can

@@ -76,6 +76,12 @@ impl Net {
             _ => false,
         }
     }
+
+    /// Whether any address is in both.
+    pub fn overlaps(&self, other: &Self) -> bool {
+        // The larger one of the two contains the beginning of the other one.
+        self.contains(other.address) || other.contains(self.address)
+    }
 }
 
 impl FromStr for Net {
@@ -176,6 +182,23 @@ mod tests {
         assert!(!contains("2001:db8::/32", "2001:db9::1"));
         assert!(!contains("::/0", "192.168.1.1"));
         assert!(contains("192.168.1.0/24", "::ffff:192.168.1.5"));
+    }
+
+    #[test]
+    fn networks_with_an_address_in_common() {
+        for (one, other, is_both) in [
+            ("192.168.1.0/24", "192.168.1.0/24", true),
+            ("192.168.0.0/16", "192.168.1.0/24", true),
+            ("192.168.1.128/25", "192.168.1.0/24", true),
+            ("192.168.1.0/25", "192.168.1.128/25", false),
+            ("192.168.1.0/24", "192.168.2.0/24", false),
+            ("192.168.1.77", "192.168.1.0/24", true),
+            ("2001:db8::/32", "2001:db8:1::/48", true),
+            ("::/0", "192.168.1.0/24", false),
+        ] {
+            assert_eq!(net(one).overlaps(&net(other)), is_both, "{one} {other}");
+            assert_eq!(net(other).overlaps(&net(one)), is_both, "{other} {one}");
+        }
     }
 
     #[test]

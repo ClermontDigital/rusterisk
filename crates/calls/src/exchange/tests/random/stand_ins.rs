@@ -134,9 +134,12 @@ impl Sip {
         self.legs.insert(leg, new);
         let event = SignalEvent::Called {
             leg,
+            record: record_of(leg),
             from,
             address: place("101", 1).address,
             dialled,
+            unknown: None,
+            shown: None,
             sdp: offer,
         };
         self.say(event, leg);
@@ -343,7 +346,10 @@ impl Sip {
                     self.go_on(leg);
                 }
             }
-            SignalOrder::Progress { .. } | SignalOrder::TransferResult { .. } => {}
+            SignalOrder::Progress { .. }
+            | SignalOrder::TransferResult { .. }
+            | SignalOrder::Ask { .. }
+            | SignalOrder::LetThrough { .. } => {}
         }
     }
 }

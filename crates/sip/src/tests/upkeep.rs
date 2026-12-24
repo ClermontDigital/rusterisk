@@ -627,7 +627,7 @@ fn a_timer_that_breaks_a_call_for_help_rests() {
 #[test]
 fn a_call_for_help_that_breaks_again_and_again_does_not_fill_the_log() {
     let lines = Arc::new(AtomicUsize::new(0));
-    tracing::subscriber::with_default(Log(Arc::clone(&lines)), || {
+    with_log(&lines, || {
         let mut world = World::new();
         let leg = Caller::calls(&mut world, "000").leg;
         answer(&mut world, leg);
@@ -689,6 +689,7 @@ fn a_fault_before_there_is_a_leg() {
     // The exchange knows a leg that it calls, so it has to hear of it.
     let order = SignalOrder::Call {
         leg: leg(1),
+        record: record(),
         to: bens_phone(contact),
         shown: Shown {
             number: None,
