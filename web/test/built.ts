@@ -10,15 +10,26 @@ const MOST: Record<string, number> = { js: 380_000, css: 15_000, woff2: 90_000 }
 const dist = new URL("../dist/", import.meta.url);
 const problems: string[] = [];
 
-const page = readFileSync(new URL("index.html", dist), "utf8");
-const FORBIDDEN: [string, RegExp][] = [
+const OWN_FILE: [string, RegExp] = ["an address that is its own file", /data:/i];
+// With "//" or "/\" it is one of another site, and without "/" it changes with the page.
+const NOT_HERE = 'an address that does not begin with one "/"';
+const IN_PAGE: [string, RegExp][] = [
   ["a script inside the page", /<script(?![^>]*\ssrc=)/i],
   ["a style inside the page", /<style|\sstyle=/i],
-  ["an address that is its own file", /data:/i],
+  OWN_FILE,
+  [NOT_HERE, /\s(src|href)\s*=(?!\s*["']?\/(?![/\\]))/i],
 ];
-for (const [what, words] of FORBIDDEN) {
-  if (words.test(page)) problems.push(`index.html has ${what}. The server's policy blocks that.`);
+const IN_STYLES: [string, RegExp][] = [
+  OWN_FILE,
+  [NOT_HERE, /url\((?!\s*["']?\/(?![/\\]))/i],
+  [NOT_HERE, /@import(?!\s*(url\(\s*)?["']?\/(?![/\\]))/i],
+];
+function look(name: string, text: string, forbidden: [string, RegExp][]): void {
+  for (const [what, words] of forbidden) {
+    if (words.test(text)) problems.push(`${name} has ${what}. It would not work on the server.`);
+  }
 }
+look("index.html", readFileSync(new URL("index.html", dist), "utf8"), IN_PAGE);
 
 const server = readFileSync(new URL("../../server/src/api/web.rs", import.meta.url), "utf8");
 const served = [...server.matchAll(/Some\("(\w+)"\) => "/g)].map(([, kind]) => kind);
@@ -29,9 +40,7 @@ for (const name of readdirSync(new URL("assets/", dist))) {
     problems.push(`The server does not know the kind of assets/${name}, and sends no page then.`);
   }
   const contents = readFileSync(new URL(`assets/${name}`, dist));
-  if (kind === "css" && contents.includes("data:")) {
-    problems.push(`assets/${name} has an address that is its own file. The policy blocks that.`);
-  }
+  if (kind === "css") look(`assets/${name}`, contents.toString(), IN_STYLES);
   const { bytes, packed } = sizes[kind] ?? { bytes: 0, packed: 0 };
   sizes[kind] = {
     bytes: bytes + contents.length,
