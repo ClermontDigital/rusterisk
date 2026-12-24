@@ -227,15 +227,6 @@ impl<T> Drop for Receiver<T> {
     }
 }
 
-/// For a message about two legs. If they are in different lanes, it goes in the ordinary one. By the
-/// time it is taken there, everything that was sent before about either of them has been taken.
-fn lane_of(leg: LegId, other: Option<LegId>) -> Lane {
-    match other {
-        Some(other) if other.lane != leg.lane => Lane::Ordinary,
-        _ => leg.lane,
-    }
-}
-
 impl Message for Input {
     fn leg(&self) -> Option<LegId> {
         match self {
@@ -276,24 +267,7 @@ impl Message for Input {
 
 impl Message for SignalEvent {
     fn leg(&self) -> Option<LegId> {
-        match self {
-            Self::Called { leg, .. }
-            | Self::Trying { leg }
-            | Self::Rings { leg, .. }
-            | Self::Answered { leg, .. }
-            | Self::Refused { leg, .. }
-            | Self::Confirmed { leg }
-            | Self::Gone { leg, .. }
-            | Self::Asked { leg, .. }
-            | Self::Offered { leg, .. }
-            | Self::Accepted { leg, .. }
-            | Self::Rejected { leg, .. }
-            | Self::Transfer { leg, .. } => Some(*leg),
-            Self::Registered { .. }
-            | Self::Unregistered { .. }
-            | Self::Contact { .. }
-            | Self::Trunk { .. } => None,
-        }
+        self.leg()
     }
 
     fn is_ending(&self) -> bool {
@@ -301,27 +275,13 @@ impl Message for SignalEvent {
     }
 
     fn lane(&self) -> Lane {
-        match self {
-            Self::Transfer { leg, joining, .. } => lane_of(*leg, *joining),
-            event => event.leg().map_or(Lane::Ordinary, |leg| leg.lane),
-        }
+        self.lane()
     }
 }
 
 impl Message for SignalOrder {
     fn leg(&self) -> Option<LegId> {
-        match self {
-            Self::Call { leg, .. }
-            | Self::Progress { leg, .. }
-            | Self::Answer { leg, .. }
-            | Self::End { leg, .. }
-            | Self::Offer { leg, .. }
-            | Self::Accept { leg, .. }
-            | Self::Reject { leg, .. }
-            | Self::Ask { leg }
-            | Self::TransferResult { leg, .. } => Some(*leg),
-            Self::LetThrough { .. } | Self::Check { .. } => None,
-        }
+        self.leg()
     }
 
     fn is_ending(&self) -> bool {
@@ -329,32 +289,13 @@ impl Message for SignalOrder {
     }
 
     fn lane(&self) -> Lane {
-        match self {
-            Self::Check { lane, .. } => *lane,
-            // So that it arrives also when there is no room for ordinary calls.
-            Self::LetThrough { .. } => Lane::Emergency,
-            order => order.leg().map_or(Lane::Ordinary, |leg| leg.lane),
-        }
+        self.lane()
     }
 }
 
 impl Message for SoundOrder {
     fn leg(&self) -> Option<LegId> {
-        match self {
-            Self::Join { a: leg, .. }
-            | Self::MakeOffer { leg, .. }
-            | Self::MakeAnswer { leg, .. }
-            | Self::Open { leg, .. }
-            | Self::TakeOffer { leg, .. }
-            | Self::TakeAnswer { leg, .. }
-            | Self::Close { leg }
-            | Self::Withdraw { leg, .. }
-            | Self::Play { leg, .. }
-            | Self::Silence { leg }
-            | Self::Apart { leg }
-            | Self::Start { leg } => Some(*leg),
-            Self::Check { .. } => None,
-        }
+        self.leg()
     }
 
     fn is_ending(&self) -> bool {
@@ -362,35 +303,21 @@ impl Message for SoundOrder {
     }
 
     fn lane(&self) -> Lane {
-        match self {
-            Self::MakeOffer { leg, like, .. } | Self::MakeAnswer { leg, like, .. } => {
-                lane_of(*leg, *like)
-            }
-            Self::Join { a, b } => lane_of(*a, Some(*b)),
-            Self::Check { lane, .. } => *lane,
-            order => order.leg().map_or(Lane::Ordinary, |leg| leg.lane),
-        }
+        self.lane()
     }
 }
 
 impl Message for SoundEvent {
     fn leg(&self) -> Option<LegId> {
-        match self {
-            Self::Ours { leg, .. }
-            | Self::NoNews { leg, .. }
-            | Self::Unusable { leg, .. }
-            | Self::Failed { leg }
-            | Self::Direction { leg, .. }
-            | Self::FirstSound { leg }
-            | Self::Quiet { leg, .. }
-            | Self::Ready { leg }
-            | Self::Played { leg }
-            | Self::Digit { leg, .. } => Some(*leg),
-        }
+        self.leg()
     }
 
     fn is_ending(&self) -> bool {
         matches!(self, Self::Failed { .. })
+    }
+
+    fn lane(&self) -> Lane {
+        self.lane()
     }
 }
 
@@ -498,16 +425,6 @@ mod tests {
             };
             assert_eq!(transfer.lane(), expected);
             comes_last([a, b].map(|leg| SignalEvent::Confirmed { leg }), &transfer);
-        }
-    }
-
-    #[test]
-    fn a_list_of_legs_goes_in_the_lane_that_it_is_about() {
-        for lane in [Lane::Ordinary, Lane::Emergency] {
-            let legs = Vec::new();
-            assert_eq!(SoundOrder::Check { lane, legs }.lane(), lane);
-            let legs = Vec::new();
-            assert_eq!(SignalOrder::Check { lane, legs }.lane(), lane);
         }
     }
 
