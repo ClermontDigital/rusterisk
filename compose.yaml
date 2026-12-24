@@ -5,6 +5,10 @@
 # Softphones on this machine then find it at 127.0.0.1. For phones on the network, set
 # RUSTERISK_ADDRESS to the address of this machine.
 #
+# Never dial 000 or another emergency number to try something, also not when your site has no line. A
+# mobile, or a phone with a second account, can call it by another way. The tests do that without a
+# phone: see tests/README.md.
+#
 # With the server beside it, which then puts its own site in the place of the one from the file:
 #
 #   RUSTERISK_SITE_FILE=/path/to/site.json RUSTERISK_START_EMPTY=yes \
