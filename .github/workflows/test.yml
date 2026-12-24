@@ -437,7 +437,7 @@ jobs:
           fi
         env:
           PART: ${{ matrix.part }}
-          CHECKS: ${{ fromJSON('{"update-server":202,"back-server":206,"replace":148,"docker":52}')[matrix.part] }}
+          CHECKS: ${{ fromJSON('{"update-server":202,"back-server":211,"replace":172,"docker":52}')[matrix.part] }}
 
   calls:
     name: Calls between softphones
