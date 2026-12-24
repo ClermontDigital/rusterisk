@@ -1,6 +1,7 @@
 //! The log, from the real program.
 
 use std::{
+    env,
     io::{BufRead, BufReader},
     net::SocketAddr,
     path::Path,
@@ -16,10 +17,11 @@ use crate::{
     support::{exchange, until},
 };
 
-struct Program {
+/// The one that was built for the tests, or the one that `RUSTERISK_SHIPPED` names.
+pub struct Program {
     child: Child,
     log: Arc<Mutex<String>>,
-    addr: SocketAddr,
+    pub addr: SocketAddr,
 }
 
 impl Drop for Program {
@@ -30,13 +32,14 @@ impl Drop for Program {
 }
 
 impl Program {
-    /// Without Asterisk. Returns once it listens.
-    async fn start(dir: &Path, settings: &[(&str, &str)]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rusterisk-server"))
+    /// The call engine is in the same folder, if there is one. Returns once it listens.
+    pub async fn start(dir: &Path, settings: &[(&str, &str)]) -> Self {
+        let shipped = env::var_os("RUSTERISK_SHIPPED");
+        let built = env!("CARGO_BIN_EXE_rusterisk-server").into();
+        let mut child = Command::new(shipped.unwrap_or(built))
             .env_clear()
             .env("RUSTERISK_DATA_DIR", dir.join("data"))
-            .env("RUSTERISK_GENERATED_DIR", dir.join("generated"))
-            .env("RUSTERISK_AMI_ADDR", "127.0.0.1:1")
+            .env("RUSTERISK_ENGINE_SOCKET", dir.join("engine.sock"))
             .env("RUSTERISK_LISTEN", "127.0.0.1:0")
             .env("RUSTERISK_APPLY_WAIT_MS", "1")
             .envs(settings.iter().copied())
@@ -60,6 +63,10 @@ impl Program {
         });
         program.addr = addr.unwrap();
         program
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
     }
 
     fn text(&self) -> String {

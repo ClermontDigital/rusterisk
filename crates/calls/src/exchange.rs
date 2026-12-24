@@ -297,7 +297,8 @@ impl Exchange {
             | SignalEvent::Asked { .. }
             | SignalEvent::Contact { .. }
             | SignalEvent::Trunk { .. }
-            | SignalEvent::Transfer { .. } => {}
+            | SignalEvent::Transfer { .. }
+            | SignalEvent::InVain { .. } => {}
         }
     }
 
@@ -383,6 +384,7 @@ impl Exchange {
             connected: false,
             // Each one is written.
             more: 0,
+            more_tried: 0,
         };
         out.push(Output::Journal(Store::Emergency, entry));
     }
@@ -455,9 +457,8 @@ impl Exchange {
     }
 
     fn registered(&mut self, device: DeviceId, place: Place) {
-        // The site that this phone belongs to may still be on its way, so do not look it up. Twice
-        // the limit is enough for all the phones of the old and of the new site.
-        if self.places.len() < 2 * limits::DEVICES || self.places.contains_key(&device) {
+        // The site that this phone belongs to may still be on its way, so do not look it up.
+        if self.places.len() < limits::PHONES_SIGNED_IN || self.places.contains_key(&device) {
             self.places.insert(device, place);
         } else {
             tracing::error!("more phones have signed in than there can be");

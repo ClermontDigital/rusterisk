@@ -96,7 +96,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
-      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo clippy --locked --workspace --exclude rusterisk-server --all-targets --all-features -- -D warnings
       # Built with the others, the front gets what they turn on in the crates that they share. It
       # has to build without that.
       - run: cargo clippy --locked --package front --all-targets -- -D warnings
@@ -123,7 +123,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: cargo test --locked --workspace --no-fail-fast
+      - run: cargo test --locked --workspace --exclude rusterisk-server --no-fail-fast
 
   faults:
     name: Engine faults
@@ -164,6 +164,94 @@ jobs:
           --ignored --test-threads 1 --nocapture
         if: ${{ !cancelled() }}
 
+  service:
+    name: Server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      # The oldest version that Cargo.toml allows.
+      RUSTUP_TOOLCHAIN: "1.91"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --package rusterisk-server --check
+      - run: cargo clippy --locked --package rusterisk-server --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo test --locked --package rusterisk-server --no-fail-fast
+        if: ${{ !cancelled() }}
+
+  # The image as it is used: its size, what it needs, and that it works beside the call engine.
+  image:
+    name: Image of the server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: "1.91"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Docker Hub sometimes refuses one of GitHub's machines for a moment.
+      - run: |
+          docker build --file server/Dockerfile --tag rusterisk-server . || {
+            sleep 60
+            docker build --file server/Dockerfile --tag rusterisk-server .
+          }
+      - name: The server starts
+        run: |
+          docker run --detach --name server rusterisk-server
+          timeout 60 sh -c 'until docker exec server rusterisk-server healthcheck; do sleep 1; done' ||
+            { docker logs server; exit 1; }
+      # The limits are a few times what it is now, here and in the test: 15 MB, 24 MB, 1 MB of
+      # memory at rest, and 50 ms for a start.
+      - name: The size of the program and of the image
+        run: |
+          docker cp server:/usr/local/bin/rusterisk-server "$RUNNER_TEMP/"
+          program=$(stat --format %s "$RUNNER_TEMP/rusterisk-server")
+          image=$(docker image inspect --format '{{.Size}}' rusterisk-server)
+          echo "The program has $program bytes, and the image $image."
+          [ "$program" -lt 40000000 ] && [ "$image" -lt 60000000 ]
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Memory, and the time that a start takes
+        env:
+          RUSTERISK_SHIPPED: ${{ runner.temp }}/rusterisk-server
+        run: cargo test --locked --package rusterisk-server --test http weight -- --ignored --nocapture
+      - name: The server as compose.yaml describes it, beside the call engine
+        env:
+          COMPOSE_PROFILES: server
+          RUSTERISK_SITE_FILE: ${{ github.workspace }}/crates/link/testdata/site.json
+          RUSTERISK_START_EMPTY: "yes"
+        run: |
+          docker compose up --detach
+          server=$(docker compose ps --quiet server)
+          address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$server")
+          ask() {
+            token=$(docker exec "$server" cat /data/admin-token)
+            curl --silent --show-error --fail --header "Authorization: Bearer $token" \
+              "http://$address:8080/api/v1/$1" "${@:2}"
+          }
+          works() { ask status | jq --exit-status '.engine == "connected" and .pending == null'; }
+          for try in $(seq 61); do
+            works && break
+            [ "$try" -le 60 ] || { docker compose logs; exit 1; }
+            sleep 1
+          done
+          ask extensions --json '{"number":"109","name":"Reception"}' | jq --exit-status .applied
+          docker exec "$server" sh -euxc '
+            [ "$(id -u):$(id -g)" = 10001:10001 ]
+            grep "^CapBnd:[[:space:]]*0*$" /proc/1/status
+            grep "^NoNewPrivs:[[:space:]]*1$" /proc/1/status
+            grep "^Max core file size *0 *0 " /proc/1/limits
+            grep " / [^ ]* ro," /proc/mounts
+            grep " /run/engine [^ ]* ro," /proc/mounts
+          '
+          [ -z "$(docker port "$server")" ]
+          how=$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.LogConfig.Config}}' "$server")
+          echo "$how"
+          [ "$how" = "unless-stopped map[max-file:3 max-size:10m mode:non-blocking]" ]
+
   dependencies:
     name: Licences and advisories
     runs-on: ubuntu-24.04
@@ -185,10 +273,6 @@ jobs:
           echo "$SHA256  $RUNNER_TEMP/deny.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C "$RUNNER_TEMP" --strip-components=1
       - run: '"$RUNNER_TEMP/cargo-deny" --locked check'
-      # Not in the workspace yet, so it has a list of dependencies of its own.
-      - run: >-
-          "$RUNNER_TEMP/cargo-deny" --manifest-path server/Cargo.toml
-          --config "$PWD/deny.toml" --locked check advisories
       # A part of libfuzzer-sys has the licence NCSA. That is fine for tests, and what we ship does
       # not have it. So only this check allows it.
       - run: |
@@ -336,14 +420,14 @@ jobs:
           fi
       # The design stands on its own. A few pages may name Asterisk, to say that this is none, and a
       # list of common passwords has the word as well.
-      # server/ and web/ are left out until they have moved to the new engine.
+      # web/ is left out until it has moved to the new engine.
       - name: Nothing of Asterisk
         run: |
           # git grep ends with 1 when it has found nothing. Anything else is a find or a failure.
           found=0
           git grep -inI asterisk -- . ':!README.md' ':!docs/ARCHITECTURE.md' \
             ':!docs/architecture/decisions.md' ':!.github/workflows/test.yml' \
-            ':!server' ':!web' || found=$?
+            ':!server/src/types/common_passwords.txt' ':!web' || found=$?
           if [ "$found" -ne 1 ]; then
             echo "::error::Only the pages in this list may name it"
             exit 1

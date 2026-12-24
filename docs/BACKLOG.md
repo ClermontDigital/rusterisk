@@ -17,7 +17,7 @@ Rusterisk is not ready for production. An office also needs these:
 - Add a setting for the country of the site. In some countries, numbers such as 100 to 104 are emergency numbers, and the app hands those to the mobile's own dialler. The server should refuse them as extensions there.
 - Session timers, if a provider needs them.
 - `UPDATE` and reliable early replies (`100rel`), if a provider needs them.
-- SIP over TCP and TLS, and encrypted desk phones.
+- SIP over TLS and encrypted sound for lines, if a provider needs them.
 - IPv6 for calls.
 - A way for sound of the app through networks that block UDP. Today such a phone cannot talk.
 - Hand open sockets to a new engine, so that an update does not end calls between desk phones.
@@ -30,7 +30,8 @@ Rusterisk is not ready for production. An office also needs these:
 
 - Rebuild the images on a schedule, and watch for security advisories of what is in them.
 - Sign the list of image digests of each release, and check it before an update.
-- Put a file with the licences of all crates into the images before they are published. Generate it from `Cargo.lock` in the build. Several licences ask for their text to go with the program.
+- Put a file with the licences of everything in the images into them before the first release. Generate the part for the crates from `Cargo.lock` in the build. Several licences ask for their text to go with the program, and CDLA-Permissive-2.0 asks for its text to go with Mozilla's list of certificates.
+- Say in the guide what to do after a break-in at the proxy for desk phones: its certificate needs a new key, and each of these phones a new name as well as a new password.
 
 ## Waking mobile phones
 
@@ -49,6 +50,7 @@ Rusterisk is not ready for production. An office also needs these:
 ## Server
 
 - Build what backups and updates need from the server: a whole copy of the database while it runs, a check of a copy before it is used, and a list of problems with what to do about each. Watch the end of the certificate.
+- Delete the kept entries of the engine's journal by age before the first release, because they say who called whom. Today only their number is limited. `RUSTERISK_CALLS_DAYS` has to hold for them as well, and not only for the history that is made from them. Calls to emergency services may stay longer, in the audit record.
 - Never edit a migration once a site has run it. Add a new one.
 - Start with a database in which a single row belongs to nothing any more, such as a recovery code without its account. Today the server stops and says to restore a backup, and `reset-account` stops as well. Calls go on meanwhile.
 - Let the API list and delete an extension whose stored number is not valid.

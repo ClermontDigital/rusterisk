@@ -16,7 +16,7 @@ use proptest::{prelude::*, sample::Index};
 use types::EMERGENCY_NUMBERS;
 
 use super::*;
-use stand_ins::{Lanes, Reply, Sip, Sound, State, lane, speaks};
+use stand_ins::{Lanes, Reply, Sip, Sound, State, index, speaks};
 
 mod stand_ins;
 
@@ -650,9 +650,9 @@ impl Town {
                     if let SignalOrder::Check { lane, .. } = order {
                         self.sip.is_checked(lane);
                     }
-                    self.to_sip[lane_of_signal(&order)].push_back(order);
+                    self.to_sip[index(order.lane())].push_back(order);
                 }
-                Output::Sound(order) => self.to_sound[lane_of_sound(&order)].push_back(order),
+                Output::Sound(order) => self.to_sound[index(order.lane())].push_back(order),
                 Output::Journal(..) => {}
                 Output::Tell(event) => panic!("nothing to tell yet: {event:?}"),
             }
@@ -1393,42 +1393,8 @@ fn leg_of(event: &SignalEvent) -> Option<LegId> {
         | SignalEvent::Registered { .. }
         | SignalEvent::Unregistered { .. }
         | SignalEvent::Contact { .. }
-        | SignalEvent::Trunk { .. } => None,
-    }
-}
-
-fn lane_of_signal(order: &SignalOrder) -> usize {
-    match order {
-        SignalOrder::Check { lane, .. } => usize::from(*lane == Lane::Ordinary),
-        SignalOrder::LetThrough { .. } => 0,
-        SignalOrder::Call { leg, .. }
-        | SignalOrder::Ask { leg }
-        | SignalOrder::Progress { leg, .. }
-        | SignalOrder::Answer { leg, .. }
-        | SignalOrder::End { leg, .. }
-        | SignalOrder::Offer { leg, .. }
-        | SignalOrder::Accept { leg, .. }
-        | SignalOrder::Reject { leg, .. }
-        | SignalOrder::TransferResult { leg, .. } => lane(*leg),
-    }
-}
-
-/// All legs of a call are in the same lane.
-fn lane_of_sound(order: &SoundOrder) -> usize {
-    match order {
-        SoundOrder::Check { lane, .. } => usize::from(*lane == Lane::Ordinary),
-        SoundOrder::Open { leg, .. }
-        | SoundOrder::MakeOffer { leg, .. }
-        | SoundOrder::MakeAnswer { leg, .. }
-        | SoundOrder::TakeOffer { leg, .. }
-        | SoundOrder::TakeAnswer { leg, .. }
-        | SoundOrder::Join { a: leg, .. }
-        | SoundOrder::Close { leg }
-        | SoundOrder::Withdraw { leg, .. }
-        | SoundOrder::Play { leg, .. }
-        | SoundOrder::Silence { leg }
-        | SoundOrder::Apart { leg }
-        | SoundOrder::Start { leg } => lane(*leg),
+        | SignalEvent::Trunk { .. }
+        | SignalEvent::InVain { .. } => None,
     }
 }
 

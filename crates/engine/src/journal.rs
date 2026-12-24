@@ -98,6 +98,8 @@ pub struct Past {
     reserved: Each<u64>,
     unseen: Each<VecDeque<Page>>,
     lost: Option<Lost>,
+    /// There may be more on the disk that the server does not have.
+    leaves_some: bool,
 }
 
 /// What the disk has to know before a number is given.
@@ -166,6 +168,8 @@ pub struct Book {
     talk: Option<Talk>,
     is_server_wrong: bool,
     lost: Option<Lost>,
+    /// There may be entries on the disk that the server does not have and that nobody sends.
+    leaves_some: bool,
     /// Whether anyone writes the entries down.
     has_disk: bool,
 }
@@ -181,6 +185,7 @@ impl Book {
             reserved,
             mut unseen,
             lost,
+            leaves_some,
         } = past.unwrap_or_default();
         // The numbers of each one end where the next one begins.
         let before = |next: &Name| Each::new(|store| next.from.get(store).saturating_sub(1));
@@ -208,6 +213,7 @@ impl Book {
             talk: None,
             is_server_wrong: false,
             lost,
+            leaves_some,
             has_disk,
         };
         for store in [Store::Calls, Store::Lines] {
@@ -260,9 +266,14 @@ impl Book {
         self.lost = Some(Lost { count, last: now });
     }
 
+    /// The numbers that were given last.
+    fn last(&self) -> Each<u64> {
+        Each::new(|store| self.stores.get(store).last)
+    }
+
     /// From here on, entries have another name.
     fn add_name(&mut self) {
-        let last = Each::new(|store| self.stores.get(store).last);
+        let last = self.last();
         let name = InUse::new(&mut *self.random, &last);
         self.next_names.push_back(name);
         self.drop_finished();
@@ -334,9 +345,10 @@ impl Book {
         warn!("this disk is an old copy, so the journal gets a new name");
         let before = Each::new(|store| self.stores.get(store).before);
         for store in STORES {
-            let is_of_this_run = |page: &Page| page.seq > *before.get(store);
             let unseen = &mut self.stores.get_mut(store).unseen;
-            unseen.retain(is_of_this_run);
+            let before = *before.get(store);
+            self.leaves_some |= unseen.front().is_some_and(|page| page.seq <= before);
+            remove_up_to(unseen, before);
         }
         self.next_names.retain(|name| !name.is_old);
         self.name = InUse::new(&mut *self.random, &before);
@@ -446,13 +458,14 @@ impl Book {
         }
     }
 
-    /// The next entries for the disk. Never one whose number is not reserved there.
-    fn unsaved(&self, store: Store, most: usize) -> Vec<Page> {
+    /// The next entries for the disk, up to this number. Never one whose number is not reserved
+    /// there.
+    fn unsaved(&self, store: Store, last: u64, most: usize) -> Vec<Page> {
         let last_name = self.next_names.back().unwrap_or(&self.name);
         let waits = |page: &Page| page.seq >= *last_name.name.from.get(store);
         let waits = |page: &Page| !last_name.is_saved && waits(page);
         let unsaved = self.stores.get(store).unsaved.iter();
-        let unsaved = unsaved.take_while(|page| !waits(page));
+        let unsaved = unsaved.take_while(|page| page.seq <= last && !waits(page));
         unsaved.take(most).cloned().collect()
     }
 
@@ -469,6 +482,8 @@ impl Book {
         Report {
             lost: self.recently_lost(now).map_or(0, |lost| lost.count),
             is_server_wrong: self.is_server_wrong,
+            leaves_some: self.leaves_some,
+            is_in_memory: !self.has_disk,
         }
     }
 }
@@ -496,6 +511,10 @@ pub struct Report {
     pub lost: u64,
     /// It gets nothing, because it says that it has more than there is.
     pub is_server_wrong: bool,
+    /// There may be entries on the disk that it does not have and will not get.
+    pub leaves_some: bool,
+    /// Nothing of this run gets to the disk.
+    pub is_in_memory: bool,
 }
 
 /// Nobody holds it while something is written or sent.
@@ -558,7 +577,7 @@ impl Journal {
         open(&self.book).next()
     }
 
-    /// Waits until there may be something for `next`, or another name.
+    /// Waits until there may be something for `next`.
     pub async fn news(&self) {
         self.news.notified().await;
     }

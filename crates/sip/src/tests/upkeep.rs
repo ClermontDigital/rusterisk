@@ -2,7 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use types::{OfferId, Random, Registration, Rejection, Side};
+use types::{OfferId, Presence, Random, Registration, Rejection, Side};
 
 use super::*;
 
@@ -647,8 +647,8 @@ fn a_fault_says_nothing_about_a_phone() {
     let out = breaks(&mut world, Out::default(), |sip, now, out| {
         sip.order(now, SignalOrder::Ask { leg }, out);
     });
-    let replied = true;
-    assert_eq!(out, only(SignalEvent::Asked { leg, replied }));
+    let phone = Presence::Replied;
+    assert_eq!(out, only(SignalEvent::Asked { leg, phone }));
     assert_eq!(world.sip.open(), [leg]);
 }
 

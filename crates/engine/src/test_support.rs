@@ -18,7 +18,7 @@ use types::{DeviceId, JournalId, Lane, LegId, Maker, RecordId, Repeatable, Times
 
 use crate::{
     disk::Disk,
-    journal::{Book, Each, Journal},
+    journal::{Book, Each, Journal, Past},
     sound::Ports,
 };
 
@@ -75,7 +75,8 @@ pub fn signed_in(device: DeviceId) -> PhoneStatus {
 /// One that nobody writes down.
 pub fn journal(disk: &Disk) -> Journal {
     let random = Box::new(Repeatable::new(5));
-    Journal::new(Book::new(None, random, Timestamp::UNIX_EPOCH), disk.clone())
+    let book = Book::new(Some(Past::default()), random, Timestamp::UNIX_EPOCH);
+    Journal::new(book, disk.clone())
 }
 
 /// Two phones, a trunk and a route for 000.
