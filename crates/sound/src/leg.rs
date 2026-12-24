@@ -179,7 +179,7 @@ impl Leg {
         let offered = offered.ok_or(Problem::OutOfOrder)?;
         let before = self.before.as_ref().and_then(Round::answer);
         let before = round.answer().or(before);
-        let formats = Formats::to_answer(offered, like.and_then(Self::can), before)
+        let formats = Formats::to_answer(offered, like.and_then(Self::takes), before)
             .ok_or(Problem::Unusable(Unusable::NoCommonCodec))?;
         self.say(formats, like)
     }
@@ -276,6 +276,13 @@ impl Leg {
     /// What this phone can hear, if it has said so.
     fn can(&self) -> Option<&Formats> {
         self.wants().map(|theirs| &theirs.formats)
+    }
+
+    /// What this phone can be sent now. It may have offered more once, but after the answer only
+    /// what is in it counts (RFC 3264, 6.1). Before that it is all that it can hear.
+    fn takes(&self) -> Option<&Formats> {
+        let agreed = self.current().filter(|round| round.is_agreed());
+        agreed.and_then(Round::answer).or_else(|| self.can())
     }
 
     fn say(&mut self, formats: Formats, like: Option<&Self>) -> Result<Sdp, Problem> {
