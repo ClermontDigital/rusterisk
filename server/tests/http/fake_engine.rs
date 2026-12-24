@@ -1,11 +1,13 @@
 //! Stands in for the call engine: it follows the same rules, keeps the last site as if it were on
-//! its disk, and can go wrong at every step.
+//! its disk, and can go wrong at every step. It also minds the manners of the server, so a test
+//! fails when the server says something that it should not.
 
 use std::{
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    thread,
     time::Duration,
 };
 
@@ -35,6 +37,8 @@ pub enum Fault {
     DiesAfterSaving,
     /// Is alive, but never answers a site.
     NoAnswer,
+    /// Has no time to use a new site.
+    IsBusy,
     /// Uses the site, but has no room for it on its disk.
     CannotSave,
     /// Uses the site, and says so only when the test calls `answers`.
@@ -44,6 +48,8 @@ pub enum Fault {
 
 /// Often enough for a test that does not wait for long.
 const ALIVE_EVERY: Duration = Duration::from_millis(20);
+/// How long the next connection waits for the last one to end.
+const LAST_ENDS: Duration = Duration::from_millis(200);
 
 pub struct FakeEngine {
     socket: PathBuf,
@@ -60,6 +66,7 @@ struct Shared {
 
 struct State {
     fault: Fault,
+    protocol: u16,
     formats: Vec<u16>,
     /// Rows that this engine does not take, although they follow the rules of the link.
     dislikes: HashSet<String>,
@@ -68,6 +75,10 @@ struct State {
     asked: Vec<(Site, Allow)>,
     hellos: usize,
     alives: usize,
+    /// Connections that were closed because there was one already.
+    turned_away: usize,
+    /// What the server should not have said.
+    mistakes: Vec<String>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -90,12 +101,15 @@ impl FakeEngine {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
                     fault: Fault::None,
+                    protocol: PROTOCOL,
                     formats: vec![FORMAT],
                     dislikes: HashSet::new(),
                     site: None,
                     asked: Vec::new(),
                     hellos: 0,
                     alives: 0,
+                    turned_away: 0,
+                    mistakes: Vec::new(),
                 }),
                 events: broadcast::channel(64).0,
                 answers: Semaphore::new(0),
@@ -120,15 +134,7 @@ impl FakeEngine {
     pub fn start_again(&self) {
         self.stop();
         let listener = UnixListener::bind(&self.socket).unwrap();
-        let shared = self.shared.clone();
-        *lock(&self.running) = Some(tokio::spawn(async move {
-            // They end with this task.
-            let mut connections = JoinSet::new();
-            while let Ok((stream, _)) = listener.accept().await {
-                let shared = shared.clone();
-                connections.spawn(async move { shared.talk(stream).await });
-            }
-        }));
+        *lock(&self.running) = Some(tokio::spawn(self.shared.clone().serve(listener)));
     }
 
     pub fn goes_wrong(&self, fault: Fault) {
@@ -138,6 +144,10 @@ impl FakeEngine {
     /// Lets one that is slow give one answer.
     pub fn answers(&self) {
         self.shared.answers.add_permits(1);
+    }
+
+    pub fn speaks(&self, protocol: u16) {
+        lock(&self.shared.state).protocol = protocol;
     }
 
     pub fn reads(&self, formats: &[u16]) {
@@ -170,6 +180,10 @@ impl FakeEngine {
         lock(&self.shared.state).alives
     }
 
+    pub fn turned_away(&self) -> usize {
+        lock(&self.shared.state).turned_away
+    }
+
     /// Says this to the server that is connected.
     pub fn says(&self, event: &Event) {
         let bytes = link::write(event).unwrap();
@@ -192,16 +206,66 @@ impl FakeEngine {
     }
 }
 
+impl Drop for FakeEngine {
+    fn drop(&mut self) {
+        let mistakes = lock(&self.shared.state).mistakes.clone();
+        // A second panic would end all other tests.
+        if !thread::panicking() {
+            assert!(mistakes.is_empty(), "the server has said: {mistakes:?}");
+        }
+    }
+}
+
+impl Shared {
+    /// One server at a time. What waits here ends with this task.
+    async fn serve(self: Arc<Self>, listener: UnixListener) {
+        let mut connection = JoinSet::new();
+        let mut unheard = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            if self.is_frozen() && !connection.is_empty() {
+                unheard.push(stream);
+                continue;
+            }
+            unheard.clear();
+            if timeout(LAST_ENDS, connection.join_next()).await.is_err() {
+                lock(&self.state).turned_away += 1;
+                continue;
+            }
+            let shared = self.clone();
+            connection.spawn(async move { shared.talk(stream).await });
+        }
+    }
+
+    fn is_frozen(&self) -> bool {
+        matches!(lock(&self.state).fault, Fault::SaysNothing | Fault::Freezes)
+    }
+
+    /// Waits until the test has something else in mind.
+    async fn while_it_is(&self, fault: Fault) {
+        while lock(&self.state).fault == fault {
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn mistake(&self, what: String) {
+        lock(&self.state).mistakes.push(what);
+    }
+}
+
 /// `None` in all of these: the connection has ended.
 impl Shared {
     async fn talk(&self, mut stream: UnixStream) -> Option<()> {
         let fault = lock(&self.state).fault;
         match fault {
-            Fault::SaysNothing => std::future::pending().await,
+            Fault::SaysNothing => {
+                self.while_it_is(fault).await;
+                return None;
+            }
             Fault::DiesAtOnce => return None,
             Fault::TalksNonsense => {
                 stream.write_all(&[0xff; 64]).await.ok()?;
-                std::future::pending::<()>().await;
+                self.while_it_is(fault).await;
+                return None;
             }
             _ => {}
         }
@@ -209,7 +273,7 @@ impl Shared {
         let hello = {
             let state = lock(&self.state);
             Event::Hello {
-                protocol: PROTOCOL,
+                protocol: state.protocol,
                 formats: state.formats.clone(),
                 database: state.site.as_ref().map(|site| site.database),
                 revision: state.site.as_ref().map_or(0, |site| site.revision),
@@ -219,13 +283,17 @@ impl Shared {
         say(&mut stream, &hello).await?;
         match fault {
             Fault::DiesAfterHello => return None,
-            Fault::Freezes => std::future::pending().await,
+            Fault::Freezes => {
+                self.while_it_is(fault).await;
+                return None;
+            }
             _ => {}
         }
         let mut alive = interval(ALIVE_EVERY);
         let mut reader = Reader::<Order>::new();
         let mut buffer = vec![0; 4096];
         let mut held: Option<Event> = None;
+        let mut has_greeted = false;
         loop {
             tokio::select! {
                 _ = alive.tick() => say(&mut stream, &Event::Alive).await?,
@@ -237,11 +305,41 @@ impl Shared {
                 read = stream.read(&mut buffer) => {
                     let count = read.ok().filter(|count| *count > 0)?;
                     reader.add(&buffer[..count]);
-                    while let Some(order) = reader.next().expect("the server speaks clearly") {
-                        let order = order.expect("the server makes sense");
+                    while let Some(order) = self.read(&mut reader)? {
+                        // The same words can mean something else in another version.
+                        match &order {
+                            Order::Hello { protocol, .. } => {
+                                if *protocol != lock(&self.state).protocol {
+                                    return None;
+                                }
+                                has_greeted = true;
+                            }
+                            Order::Alive => {}
+                            early if !has_greeted => {
+                                self.mistake(format!("before its Hello: {early:?}"));
+                                return None;
+                            }
+                            _ => {}
+                        }
                         held = self.obey(order, &mut stream).await?.or(held);
                     }
                 }
+            }
+        }
+    }
+
+    /// `Some(None)`: there is nothing more yet.
+    fn read(&self, reader: &mut Reader<Order>) -> Option<Option<Order>> {
+        match reader.next() {
+            Ok(Some(Ok(order))) => Some(Some(order)),
+            Ok(None) => Some(None),
+            Ok(Some(Err(problem))) => {
+                self.mistake(format!("{problem:?}"));
+                None
+            }
+            Err(problem) => {
+                self.mistake(format!("{problem:?}"));
+                None
             }
         }
     }
@@ -303,6 +401,10 @@ impl State {
         if let Err(broken) = check(new) {
             return broken;
         }
+        if self.fault == Fault::IsBusy {
+            let rule = "The engine has too much to do to take it now. Send it again.";
+            return vec![problem("site", rule)];
+        }
         let rows = new.extensions.iter().flat_map(|extension| {
             let devices = extension.devices.iter();
             let devices = devices.map(|device| format!("device {}", device.id));
@@ -326,13 +428,11 @@ impl State {
         };
         let mut problems = Vec::new();
         if old.database != new.database && !allow.other_database {
-            problems.push(problem("site", "It is from another database."));
+            let rule = "This is the site of another database.";
+            problems.push(problem("site", rule));
         }
         if phones(old) > 0 && phones(new) == 0 && !allow.remove_all_phones {
-            problems.push(problem("site", "It would remove all phones."));
-        }
-        if old.database == new.database && old.revision > new.revision {
-            problems.push(problem("site", "It is older than the one here."));
+            problems.push(problem("site", "This would remove every phone."));
         }
         problems
     }

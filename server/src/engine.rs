@@ -13,7 +13,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use ::types::{DatabaseId, limits};
+use ::types::{
+    DatabaseId,
+    limits::{self, SERVER_USER},
+};
 use link::{Allow, Broken, Event, FrameError, Order, PROTOCOL, Reader, Unreadable};
 use thiserror::Error;
 use tokio::{
@@ -53,6 +56,8 @@ pub struct EngineTiming {
     pub silent_after: Duration,
     /// For the answer to a new site.
     pub answer_within: Duration,
+    /// When to send a site again that the engine uses, but could not save.
+    pub save_again: Duration,
 }
 
 impl Default for EngineTiming {
@@ -65,6 +70,7 @@ impl Default for EngineTiming {
             alive_every: limits::ALIVE_EVERY,
             silent_after: limits::SILENT_AFTER,
             answer_within: Duration::from_secs(10),
+            save_again: Duration::from_secs(5 * 60),
         }
     }
 }
@@ -78,6 +84,13 @@ enum Trouble {
     Unreachable(io::Error),
     #[error("it closed the connection")]
     Gone,
+    #[error(
+        "it closed the connection without a word. It takes only one server at a time, and only one \
+         that runs as the user {SERVER_USER}"
+    )]
+    NotLetIn,
+    #[error("it speaks version {0} of the messages, and this server version {PROTOCOL}")]
+    OtherVersion(u16),
     #[error("it says nothing")]
     Silent,
     #[error("it does not follow the protocol: {0}")]
@@ -105,10 +118,13 @@ impl Trouble {
             Self::Db(_) => "The database could not be read.",
             Self::Unreachable(_) | Self::Gone => "The call engine cannot be reached.",
             Self::Silent => "The call engine does not answer.",
+            Self::NotLetIn => {
+                "The call engine does not let this server in. The server's log has the details."
+            }
             Self::Nonsense(_) | Self::Write(_) => {
                 "Something went wrong. The server's log has the details."
             }
-            Self::Formats(_) => {
+            Self::OtherVersion(_) | Self::Formats(_) => {
                 "The call engine and this server do not understand each other. Update both to the \
                  same release."
             }
@@ -523,8 +539,8 @@ impl Worker {
             }
             return None;
         }
-        self.warn("the call engine cannot save the changes to its disk");
-        Some(Instant::now() + self.timing.retry_longest)
+        self.warn("the call engine uses the changes, but cannot save them to its disk");
+        Some(Instant::now() + self.timing.save_again)
     }
 
     /// Says how long to wait before the next try. When the engine names rows, the others can still
@@ -621,24 +637,24 @@ impl Wire {
     }
 
     async fn greeting(&mut self) -> Result<Greeting, Trouble> {
-        match self.next().await? {
+        let first = self.next().await.map_err(|trouble| match trouble {
+            Trouble::Gone => Trouble::NotLetIn,
+            other => other,
+        })?;
+        match first {
+            Ok(Event::Hello { protocol, .. }) if protocol != PROTOCOL => {
+                Err(Trouble::OtherVersion(protocol))
+            }
             Ok(Event::Hello {
-                protocol,
                 formats,
                 database,
                 revision,
                 ..
-            }) => {
-                if protocol != PROTOCOL {
-                    // Fields that one side does not know are ignored, so this can work.
-                    warn!(protocol, "the call engine is from another release");
-                }
-                Ok(Greeting {
-                    formats,
-                    database,
-                    revision,
-                })
-            }
+            }) => Ok(Greeting {
+                formats,
+                database,
+                revision,
+            }),
             _ => Err(Trouble::Nonsense("it did not begin with Hello".into())),
         }
     }
