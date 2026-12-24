@@ -47,6 +47,22 @@ fn two_phones_call_each_other_talk_and_hang_up() {
     assert!(!said.contains("ERROR") && !said.contains("WARN"), "{said}");
 }
 
+/// The engine believes that only of a local network. Other systems do not have this address.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_phone_can_have_its_sound_at_another_local_address() {
+    let site = small_site();
+    let running = Running::start(&site);
+    let [mut caller, mut other] = phones(&site);
+    other.sound = std::net::UdpSocket::bind(("127.0.0.2", 0)).unwrap();
+    other.sound.set_read_timeout(Some(support::LONG)).unwrap();
+    let call = connect(&mut caller, &mut other);
+    // The caller speaks first, so nothing has come from that address yet.
+    talk(&call, &caller, &other);
+    let (is_well, said) = running.stop(Signal::TERM);
+    assert!(is_well, "{said}");
+}
+
 /// As when a container is paused, or a whole machine. The engine looks after its threads, and must
 /// not take this for a thread that hangs.
 #[test]

@@ -134,9 +134,10 @@ impl Phone {
 
     /// The offer or the answer: G.711 A and u.
     pub fn sdp(&self) -> String {
-        let port = self.sound.local_addr().unwrap().port();
+        let sound = self.sound.local_addr().unwrap();
+        let (address, port) = (sound.ip(), sound.port());
         format!(
-            "v=0\r\no=- 1 1 IN IP4 {HERE}\r\ns=-\r\nc=IN IP4 {HERE}\r\nt=0 0\r\n\
+            "v=0\r\no=- 1 1 IN IP4 {HERE}\r\ns=-\r\nc=IN IP4 {address}\r\nt=0 0\r\n\
              m=audio {port} RTP/AVP 8 0\r\na=rtpmap:8 PCMA/8000\r\na=rtpmap:0 PCMU/8000\r\n"
         )
     }
