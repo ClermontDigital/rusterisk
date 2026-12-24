@@ -1,4 +1,7 @@
-# Built from the root of the repository, because the web pages are part of this image.
+# Built from the root of the repository, because the server is made of several crates and has the
+# web pages in it:
+#
+#   docker build --file server/Dockerfile .
 #
 # Images are named by digest too, so that a tag that moves cannot change what is built. To update
 # one, change the tag and the digest together.
@@ -17,25 +20,37 @@ ARG CARGO_BUILD_JOBS
 WORKDIR /src
 
 # Build the dependencies on their own first, so that a change to our code does not repeat it.
-COPY server/Cargo.toml server/Cargo.lock ./
-RUN mkdir src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs \
- && cargo build --release --locked && rm -r src
+COPY Cargo.toml Cargo.lock ./
+COPY crates/calls/Cargo.toml crates/calls/
+COPY crates/engine/Cargo.toml crates/engine/
+COPY crates/link/Cargo.toml crates/link/
+COPY crates/messages/Cargo.toml crates/messages/
+COPY crates/office/Cargo.toml crates/office/
+COPY crates/preface/Cargo.toml crates/preface/
+COPY crates/sip/Cargo.toml crates/sip/
+COPY crates/sound/Cargo.toml crates/sound/
+COPY crates/types/Cargo.toml crates/types/
+COPY server/Cargo.toml server/
+RUN for crate in crates/* server; do mkdir "$crate/src" && touch "$crate/src/lib.rs"; done \
+ && echo 'fn main() {}' | tee crates/engine/src/main.rs > server/src/main.rs \
+ && cargo build --release --locked --package rusterisk-server
 
-COPY server/build.rs ./
-COPY server/migrations ./migrations
-COPY server/src ./src
+COPY crates/link/src ./crates/link/src
+COPY crates/types/src ./crates/types/src
+COPY server/build.rs ./server/
+COPY server/migrations ./server/migrations
+COPY server/src ./server/src
 # Cargo goes by file times, and these files can be older than the placeholders above.
-RUN touch src/main.rs src/lib.rs && cargo build --release --locked
+RUN find crates server -name '*.rs' -exec touch {} + \
+ && cargo build --release --locked --package rusterisk-server
 
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
-# The volumes take their owner and mode from these. The group is shared with Asterisk, and the
-# extra bit on /generated gives new files that group.
-RUN install -d -o 10001 -g 10000 -m 0700 /data \
- && install -d -o 10001 -g 10000 -m 2750 /generated
+# A new volume takes over the owner and the mode of the folder that it is mounted at.
+RUN install -d -o 10001 -g 10001 -m 0700 /data
 COPY --from=build /src/target/release/rusterisk-server /usr/local/bin/
 COPY --from=web /src/dist /usr/share/rusterisk/web
-USER 10001:10000
+USER 10001:10001
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=1s \
   CMD ["rusterisk-server", "healthcheck"]

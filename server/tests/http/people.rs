@@ -16,9 +16,9 @@ pub const PASSWORD: &str = "correct horse battery";
 pub const SESSION: &str = "__Host-rusterisk";
 pub const BROWSER: &str = "__Host-rusterisk-browser";
 
-/// The service with the web GUI on. Asterisk is not needed for signing in.
+/// The service with the web GUI on. The call engine is not needed for signing in.
 pub async fn site() -> TestServer {
-    TestServer::without_asterisk(|config| config.url = Some(SITE.parse().unwrap())).await
+    TestServer::without_engine(|config| config.url = Some(SITE.parse().unwrap())).await
 }
 
 /// Keeps cookies and says which site it is on, like a real one.

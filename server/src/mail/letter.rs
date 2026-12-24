@@ -5,9 +5,10 @@ use std::fmt;
 use jiff::tz::TimeZone;
 
 use crate::{
-    db::Message,
+    db::{Message, Removed},
+    engine::{InUse, SetAside},
     time::{local_day, local_minute},
-    types::{DisplayName, ExtensionNumber, LinkKey},
+    types::{AccountName, DisplayName, ExtensionNumber, LinkKey, MailAddress},
 };
 
 pub struct Letter {
@@ -78,8 +79,7 @@ impl Writer {
             subject: format!("{count} more voicemail messages for {person}"),
             text: format!(
                 "There are {count} more voicemail messages for {person}. So many came in a short \
-                 time that there is no mail about each of them.\n\nListen to them in the app, or \
-                 call *97 from your phone.\n"
+                 time that there is no mail about each of them.\n\nListen to them in the app.\n"
             ),
             recording: None,
         }
@@ -107,22 +107,166 @@ impl Writer {
         }
     }
 
-    /// To the address from before, in case someone else has changed it.
-    pub fn moved(&self, person: Person<'_>) -> Letter {
-        Letter {
-            subject: format!("No more mail about voicemail for {person}"),
-            text: format!(
-                "Mail about voicemail messages for {person} no longer comes to this address, \
-                 because the settings were changed. If you did not expect that, ask whoever looks \
-                 after your phones.\n"
+    /// The key is behind the `#`, so browsers do not send it to any server.
+    fn link(&self, what: &str, key: &LinkKey) -> String {
+        format!("{}/voicemail#{what}={}", self.url, key.expose())
+    }
+}
+
+/// To the address from before, in case someone else has changed it.
+pub fn moved(person: Person<'_>) -> Letter {
+    Letter {
+        subject: format!("No more mail about voicemail for {person}"),
+        text: format!(
+            "Mail about voicemail messages for {person} no longer comes to this address, because \
+             the settings were changed. If you did not expect that, ask whoever looks after your \
+             phones.\n"
+        ),
+        recording: None,
+    }
+}
+
+fn one_a_line(removed: &[Removed]) -> String {
+    let line = |phone: &Removed| match &phone.extension {
+        Some(number) => format!("- {} of extension {number}\n", phone.device),
+        None => format!("- {}\n", phone.device),
+    };
+    removed.iter().map(line).collect()
+}
+
+/// Whoever looks after the site, and what a mail to them needs.
+#[derive(Debug, Clone)]
+pub struct Caretaker {
+    pub address: MailAddress,
+    /// Where the web pages are, if there are any.
+    pub url: Option<String>,
+    pub zone: TimeZone,
+}
+
+impl Caretaker {
+    /// The call engine does not use the newest site. These phones were removed and are signed in.
+    pub fn site_set_aside(&self, aside: SetAside, removed: &[Removed]) -> Letter {
+        let since = local_minute(aside.since, &self.zone);
+        let (subject, now) = match aside.in_use {
+            InUse::Previous => (
+                "The last change to the phones does not work",
+                "it uses what was set before. Phones and calls work, but a phone that was added \
+                 last does not, and one that was removed last may work again.",
             ),
+            InUse::EmergencyOnly => (
+                "No phone works",
+                "no phone is signed in, and nobody can call. For emergencies, use a mobile phone.",
+            ),
+        };
+        let (why, next) = match (aside.again_at, aside.in_use) {
+            (Some(_), _) => (
+                "The call engine keeps going back to an older configuration. It was given the \
+                 newest one more than once, and came back without it each time. Its disk may be \
+                 full or broken.",
+                "Rusterisk tries again by itself, at most once an hour.",
+            ),
+            (None, InUse::Previous) => (
+                "Rusterisk has failed with the last change at every start.",
+                "It stays like this until someone changes something or tries it again.",
+            ),
+            (None, InUse::EmergencyOnly) => (
+                "Rusterisk has failed with the phones and settings of this site at every start.",
+                "Rusterisk tries again by itself from time to time.",
+            ),
+        };
+        let mut text = format!("{why} Since {since} {now}\n\n{next}\n");
+        if !removed.is_empty() {
+            text += "\nThese phones were removed and are signed in again:\n";
+            text += &one_a_line(removed);
+        }
+        if let Some(url) = &self.url {
+            text += &format!("\nTo change something or to try again now: {url}\n");
+        }
+        Letter {
+            subject: subject.into(),
+            text,
             recording: None,
         }
     }
 
-    /// The key is behind the `#`, so browsers do not send it to any server.
-    fn link(&self, what: &str, key: &LinkKey) -> String {
-        format!("{}/voicemail#{what}={}", self.url, key.expose())
+    /// The first of them has signed in after the mail about the site.
+    pub fn phones_back(&self, removed: &[Removed]) -> Letter {
+        let mut text = format!(
+            "The call engine does not use the last change, so phones that were removed since then \
+             can sign in. These have done so:\n{}\n\
+             They can call until the engine takes a change again.\n",
+            one_a_line(removed)
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nTo change something or to try again now: {url}\n");
+        }
+        Letter {
+            subject: "A removed phone works again".into(),
+            text,
+            recording: None,
+        }
+    }
+
+    // Before the pages, name the command that ends this, once there is one: see "After a restore" in
+    // the contract.
+    pub fn older_copy(&self) -> Letter {
+        let mut text = String::from(
+            "The call engine knows a newer configuration than the database of the server. So an \
+             older copy of the database is in use, such as one from a backup.\n\n\
+             What was changed after that copy was made is gone. Phones and accounts that were \
+             removed since then may work again, and so may old passwords.\n\n\
+             Look through the phones and the accounts now, and remove what should not be there.\n",
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nThe pages: {url}\n");
+        }
+        Letter {
+            subject: "An older copy of the data is in use".into(),
+            text,
+            recording: None,
+        }
+    }
+
+    /// Somebody has the password of this account and guesses the second factor.
+    pub fn password_known(&self, account: &AccountName) -> Letter {
+        let mut text = format!(
+            "Somebody has entered the right password of the account {account} many times in the \
+             last 24 hours, and a wrong code from the authenticator app each time. They are not \
+             signed in.\n\n\
+             Ask the person with this account. If it was not them, somebody else knows the \
+             password. Then they should choose a new one now, which they use nowhere else. The \
+             recovery codes of the account stay valid. If somebody may have seen them, they \
+             should replace the authenticator as well, which gives them new codes.\n\n\
+             The page \"Activity\" says from where it came. This mail comes at most once a day \
+             for each account.\n"
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nThe pages: {url}\n");
+        }
+        Letter {
+            subject: "Somebody else may know a password".into(),
+            text,
+            recording: None,
+        }
+    }
+
+    pub fn journal_fails(&self) -> Letter {
+        let mut text = String::from(
+            "Phones and calls work, but the server cannot save what the call engine writes down \
+             about them. So nothing new is recorded, not even calls to emergency services. The \
+             most likely reasons are a full disk, and another program that has the database open, \
+             such as a copy that is being made of it. The server's log says which it is.\n\n\
+             Until this is repaired, the call engine keeps the newest calls, and nothing of those \
+             is lost. This mail comes once a day.\n",
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nHow it is now: {url}\n");
+        }
+        Letter {
+            subject: "Calls are not being recorded".into(),
+            text,
+            recording: None,
+        }
     }
 }
 
@@ -141,11 +285,14 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
-    use crate::types::{CallerNumber, MessageId};
+    use crate::{
+        random,
+        types::{CallerNumber, MessageId, new_device_id},
+    };
 
     fn message() -> Message {
         Message {
-            id: MessageId::generate(),
+            id: MessageId::generate(&mut random::System),
             // 09:31 in Melbourne.
             left_at: UNIX_EPOCH + Duration::from_secs(1_798_065_060),
             seconds: 42,
@@ -191,6 +338,82 @@ mod tests {
         assert_eq!(letter.text, "Left: 24 Dec 2026, 09:31\nLength: 3:00\n");
         let recording = letter.recording.unwrap();
         assert_eq!(recording.name, "voicemail-101-2026-12-24.wav");
+    }
+
+    #[test]
+    fn a_site_that_does_not_work() {
+        let since = UNIX_EPOCH + Duration::from_secs(1_798_065_060);
+        let caretaker = Caretaker {
+            address: MailAddress::parse("sam@office.example").unwrap(),
+            url: Some("https://pbx.example".into()),
+            zone: TimeZone::get("Australia/Melbourne").unwrap(),
+        };
+        let change_fails = "The last change to the phones does not work";
+        for (in_use, again_at, subject) in [
+            (InUse::Previous, None, change_fails),
+            (InUse::Previous, Some(since), change_fails),
+            (InUse::EmergencyOnly, None, "No phone works"),
+            (InUse::EmergencyOnly, Some(since), "No phone works"),
+        ] {
+            let aside = SetAside {
+                since,
+                in_use,
+                again_at,
+            };
+            let letter = caretaker.site_set_aside(aside, &[]);
+            assert_eq!(letter.subject, subject);
+            assert!(letter.text.contains(" Since 24 Dec 2026, 09:31 "));
+            assert!(letter.text.ends_with(" now: https://pbx.example\n"));
+            assert!(!letter.text.contains("signed in again"));
+            let goes_back = letter.text.contains("keeps going back to an older");
+            assert_eq!(goes_back, again_at.is_some());
+        }
+        let without_pages = Caretaker {
+            url: None,
+            ..caretaker
+        };
+        let aside = SetAside {
+            since,
+            in_use: InUse::Previous,
+            again_at: None,
+        };
+        let letter = without_pages.site_set_aside(aside, &[]);
+        assert!(letter.text.ends_with("tries it again.\n"));
+        let (known, unknown) = (new_device_id(), new_device_id());
+        let removed = [
+            Removed {
+                device: known.clone(),
+                extension: ExtensionNumber::parse("102").ok(),
+            },
+            Removed {
+                device: unknown.clone(),
+                extension: None,
+            },
+        ];
+        let letter = without_pages.site_set_aside(aside, &removed);
+        let phones = format!("signed in again:\n- {known} of extension 102\n- {unknown}\n");
+        assert!(letter.text.ends_with(&phones), "{}", letter.text);
+        let letter = without_pages.phones_back(&removed);
+        let phones = format!("have done so:\n- {known} of extension 102\n- {unknown}\n\n");
+        assert!(letter.text.contains(&phones), "{}", letter.text);
+    }
+
+    /// Whoever chooses a new password has to know what else may be known.
+    #[test]
+    fn a_password_that_is_known() {
+        let caretaker = Caretaker {
+            address: MailAddress::parse("sam@office.example").unwrap(),
+            url: None,
+            zone: TimeZone::UTC,
+        };
+        let letter = caretaker.password_known(&AccountName::parse("alice").unwrap());
+        for words in [
+            "the right password of the account alice many times",
+            "The recovery codes of the account stay valid.",
+            "should replace the authenticator as well",
+        ] {
+            assert!(letter.text.contains(words), "{words}: {}", letter.text);
+        }
     }
 
     #[test]

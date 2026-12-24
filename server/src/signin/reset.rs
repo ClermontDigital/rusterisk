@@ -11,7 +11,7 @@ use thiserror::Error;
 use super::SETUP_CODE_LIFE;
 use crate::{
     config::Config,
-    db::{DamagedAccount, Db, DbError},
+    db::{self, DamagedAccount, Db, DbError},
     time::rfc3339,
     types::{AccountName, SetupCode},
 };
@@ -41,7 +41,7 @@ pub async fn reset_account(
     name: &str,
     is_sure: impl FnOnce(&str) -> bool,
 ) -> Result<String, ResetError> {
-    let path = config.data_dir.join("rusterisk.db");
+    let path = config.data_dir.join(db::FILE);
     // Opening it would create it. An empty one looks as if all phones had been removed.
     if !Db::exists(&path).await? {
         return Err(ResetError::NoDatabase(path));

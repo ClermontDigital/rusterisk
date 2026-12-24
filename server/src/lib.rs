@@ -1,24 +1,26 @@
-//! Management service for Rusterisk: the API, the database, the files Asterisk reads, and the
-//! control connection that tells Asterisk to read them again.
+//! Management service for Rusterisk: the API, the database, voicemail by mail, and the connection
+//! that keeps the call engine in line with the database.
 //!
 //! Calls never depend on this service. `docs/ARCHITECTURE.md` is the contract it follows.
 
-pub mod ami;
 pub mod api;
-pub mod apply;
 mod backoff;
 mod complaints;
-mod conf;
 pub mod config;
 pub mod db;
+pub mod engine;
+/// The same stand-in that the tests of the whole service use.
+#[cfg(test)]
+#[path = "../tests/http/fake_engine.rs"]
+mod fake_engine;
 mod files;
-pub mod generated;
 pub mod http;
 pub mod mail;
 pub mod push;
 mod random;
 pub mod server;
 pub mod signin;
+pub mod site;
 #[cfg(test)]
 mod test_log;
 pub mod time;

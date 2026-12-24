@@ -28,6 +28,11 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
+exceptions = [
+    # Mozilla's list of certificates, which is data.
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "quoted_printable", allow = ["0BSD"] },
+]
 unused-allowed-license = "allow"
 
 [licenses.private]
@@ -37,9 +42,24 @@ ignore = false
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
-# C code is a way around everything that Rust checks. These two are forbidden everywhere. What the
-# engine is built from is listed in crates/engine/crates.txt, and each new name there is a decision.
+# C code is a way around everything that Rust checks. Only named libraries may bring any:
+#
+# - aws-lc-sys has the ciphers of TLS and of signing. cmake is only there to build it.
+# - libsqlite3-sys is the database.
+# - libfuzzer-sys looks for bugs in our own code. It is in no program that we ship.
+#
+# What the engine is built from is listed in crates/engine/crates.txt, and each new name there is a
+# decision.
 deny = [
+    { crate = "cc", wrappers = [
+        "aws-lc-sys",
+        "cmake",
+        "libfuzzer-sys",
+        "libsqlite3-sys",
+    ], reason = "it compiles C" },
+    { crate = "cmake", wrappers = ["aws-lc-sys"], reason = "it compiles C" },
+    { crate = "bindgen", reason = "whoever needs it calls C" },
+    { crate = "ring", reason = "aws-lc-rs has the same ciphers, and one of them is enough" },
     { crate = "openssl-sys", reason = "rustls does this" },
     { crate = "native-tls", reason = "rustls does this" },
 ]

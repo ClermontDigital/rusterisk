@@ -30,6 +30,12 @@ const TEXTS: Record<string, string> = {
   too_many_devices:
     "This extension has 10 phones, and that is the most it can have. Remove one that is no longer " +
     "used, then try again.",
+  site_full:
+    "This site has as many extensions or phones as it can have. Remove one that is no longer " +
+    "used, then try again.",
+  breaks_rule:
+    "Nothing was changed, because the phone system would refuse it. Load the page again and check " +
+    "what you entered. If that does not help, ask whoever runs the server to look at its log.",
   no_app_address:
     "Mobile phones cannot be paired yet, because the server does not know the address they should " +
     "connect to. Ask whoever runs the server to set RUSTERISK_WS_URL.",
@@ -74,6 +80,10 @@ const TEXTS: Record<string, string> = {
   internal:
     "Something went wrong on the server. Try again. If it keeps happening, ask whoever runs the " +
     "server to look at its log.",
+  database_held:
+    "Nothing was changed, because another program holds the server's database, for example to copy " +
+    "it. Try again in a minute. If that does not help, ask whoever runs the server to look at its " +
+    "log. Phones and calls carry on.",
   sign_in_off:
     "Nothing was changed. The server has a problem with a setting or a file that it needs to " +
     "check who you are. Ask whoever runs the server to look at its log and put that right.",
