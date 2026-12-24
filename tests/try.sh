@@ -116,8 +116,9 @@ $(extension 102 "$user2" "$password2")
   "emergency": []
 }
 END
-chmod 0755 "$files"
-chmod 0644 "$files/site.json" # the engine is another user in there
+# The engine is another user in there. Here, only its owner can look into the folder, because
+# whoever reads this file can sign in as one of the phones.
+chmod 0644 "$files/site.json"
 
 say "Starting it."
 # Another program can have the usual ports, such as a softphone that is already open.
