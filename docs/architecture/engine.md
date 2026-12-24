@@ -102,6 +102,7 @@ A round of offer and answer about sound has an ID as well, so an answer that com
 |---|---|
 | Who rings, and what a caller hears | `crates/calls/src/plan.rs`, then `call.rs` |
 | What counts as an emergency number | `crates/types/src/number.rs` |
+| Which country a number is in, and what is closed | `crates/types/src/numbering.rs` |
 | Any limit | `crates/types/src/limits.rs`. No other file repeats a limit |
 | What is refused before it is read | `crates/sip/src/gate.rs` |
 | How phones sign in | `crates/sip/src/auth.rs`, `registrar.rs` |
