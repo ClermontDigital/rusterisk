@@ -256,6 +256,8 @@ async function run() {
     const notices = () => page.locator(".notice h2").allInnerTexts();
     await sees("The server cannot wake iPhones yet", 20);
     const before = await notices();
+    // The server finds that an engine goes back to something older when it has done so twice.
+    compose("restart", "engine");
     compose("stop", "engine");
     await sees("Calls may not work", 25);
     compose("start", "engine");
