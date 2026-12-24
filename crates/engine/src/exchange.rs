@@ -255,7 +255,7 @@ mod tests {
     use crate::{
         memory::Meter,
         queue::{Crowd, queue},
-        test_support::{Diary, LANES, leg},
+        test_support::{Diary, LANES, leg, record},
     };
 
     /// Keeps what it is told, and lets the thread end after `most` of it.
@@ -593,9 +593,10 @@ mod tests {
                 }),
                 Output::Signal(SignalOrder::Call {
                     leg: called,
-                    to: types::Destination::Trunk {
-                        trunk: types::TrunkId(1),
-                        number: "1".into(),
+                    record: record(),
+                    to: types::Destination::Contact {
+                        device: types::DeviceId::parse("d00000000000000a1").unwrap(),
+                        contact: types::ContactId(1),
                     },
                     shown: types::Shown {
                         number: None,

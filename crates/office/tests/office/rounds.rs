@@ -468,7 +468,7 @@ fn a_phone_that_has_lost_the_call_ends_it() {
             let codes = replies(&office, who);
             assert!(codes.len() == 1 && codes[0] >= 400, "{codes:?}");
             let ends = office.journal.iter().filter_map(|(_, entry)| match entry {
-                Entry::Call { why, .. } => Some(*why),
+                Entry::Ended { why, .. } => Some(*why),
                 _ => None,
             });
             assert_eq!(ends.collect::<Vec<_>>(), [Cause::Broken]);

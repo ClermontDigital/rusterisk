@@ -25,6 +25,13 @@ pub const KEYLESS_CONNECTIONS_PER_ADDRESS: usize = 10;
 pub const KEYLESS_TIME: Duration = Duration::from_secs(10);
 pub const KEYLESS_HEADER_BYTES: usize = 8 * KB;
 
+// Pages in a browser. Each connection takes a ticket.
+
+/// One more pushes out the oldest one of that device.
+pub const TICKETS_PER_DEVICE: usize = 5;
+pub const TICKETS: usize = 500;
+pub const TICKET_TIME: Duration = MINUTE;
+
 // Signing in.
 
 pub const PASSWORD_CHARACTERS: usize = 32;
@@ -73,9 +80,21 @@ pub const STRANGER_CALLS: usize = 4;
 /// How often someone who has not signed in can end another call to free a trunk.
 pub const STRANGER_DISPLACES_EVERY: Duration = MINUTE;
 
+/// After this long without ringing, the lines of other offices are tried too.
+pub const OTHER_OFFICES_AFTER: Duration = Duration::from_secs(10);
+
 // Calls to the outside.
 
 pub const OUTSIDE_CALLS_PER_DEVICE: usize = 2;
+/// Without a reply of any kind for this long, the next line is tried.
+pub const GIVE_UP_LINE: Duration = Duration::from_secs(4);
+/// Never for a call to emergency services, or for one that has been transferred to them.
+pub const OUTSIDE_RINGS: Duration = Duration::from_secs(2 * 60);
+/// What an answered call counts at least, however short it is. A call to a 13 number costs the same
+/// after a second.
+pub const LEAST_MINUTES: u32 = 2;
+/// A request of ours that is larger would arrive in pieces, and some networks lose those.
+pub const OWN_REQUEST_BYTES: usize = 1300;
 /// Of a number that is sent to a trunk. A `+` in front is not counted.
 pub const SENT_DIGITS: usize = 20;
 
@@ -110,7 +129,8 @@ pub const RECORDINGS: usize = 20;
 pub const EXTENSIONS: usize = 500;
 pub const DEVICES: usize = 1000;
 pub const DEVICES_PER_EXTENSION: usize = 10;
-pub const TRUNKS: usize = 10;
+/// Two for each office.
+pub const TRUNKS: usize = 20;
 pub const NETWORKS_PER_TRUNK: usize = 50;
 /// The shortest prefix that a provider's network can have. A typing mistake such as `/0` would let
 /// everyone in.
@@ -120,10 +140,28 @@ pub const TRUNK_NETWORK_BITS: u8 = 8;
 pub const LOCAL_NETWORK_BITS: u8 = 8;
 /// Every call through a trunk needs a second leg for the phone.
 pub const CALLS_PER_TRUNK: u16 = 100;
+pub const OFFICES: usize = 10;
+pub const NETWORKS_PER_OFFICE: usize = 50;
+/// Of the public network.
+pub const NUMBERS: usize = 500;
+pub const GROUPS: usize = 50;
+pub const MEMBERS_PER_GROUP: usize = 32;
+/// How long a group rings.
+pub const GROUP_SECONDS: RangeInclusive<u8> = 5..=120;
+pub const SCHEDULES: usize = 50;
+/// Three for each day of a week.
+pub const OPENINGS_PER_WEEK: usize = 21;
+pub const OPENINGS_PER_DAY: usize = 3;
+pub const SPECIAL_DAYS: usize = 50;
+/// How many steps a call can go, from a number through hours and groups to a phone or an
+/// announcement.
+pub const TARGET_STEPS: usize = 5;
+/// Of pages that can open a connection.
+pub const ORIGINS: usize = 10;
 
 // The connection between the engine and the server.
 
-pub const APPLY_BYTES: usize = MB;
+pub const APPLY_BYTES: usize = 2 * MB;
 pub const MESSAGE_BYTES: usize = 256 * KB;
 pub const ALIVE_EVERY: Duration = Duration::from_secs(2);
 pub const SILENT_AFTER: Duration = Duration::from_secs(5);
@@ -131,6 +169,8 @@ pub const SILENT_AFTER: Duration = Duration::from_secs(5);
 pub const BROKEN_ROWS_TOLD: usize = 100;
 /// How many senders the status names that were dropped.
 pub const DROPPED_SENDERS_TOLD: usize = 10;
+/// How many addresses and how many numbers the status names for each line that are not in the site.
+pub const STRANGE_THINGS_TOLD: usize = 10;
 
 // The machine.
 
@@ -142,8 +182,8 @@ pub const QUEUE_MESSAGES: usize = 2048;
 pub const EMERGENCY_QUEUE_MESSAGES: usize = 512;
 
 pub const PHONE_PORT: u16 = 5060;
-/// Each trunk has a port of its own, from here up.
-pub const FIRST_TRUNK_PORT: u16 = 5062;
+/// Each trunk has one of its own as long as it exists.
+pub const TRUNK_PORTS: RangeInclusive<u16> = 5062..=5081;
 /// Two for each leg.
 pub const SOUND_PORTS: RangeInclusive<u16> = 10000..=10519;
 pub const APP_SOUND_PORT: u16 = 3478;
@@ -164,8 +204,9 @@ mod tests {
 
     #[test]
     fn ports_do_not_meet() {
-        let last_trunk = FIRST_TRUNK_PORT + u16::try_from(TRUNKS).unwrap();
-        assert!(PHONE_PORT < FIRST_TRUNK_PORT && last_trunk < *SOUND_PORTS.start());
+        assert_eq!(TRUNK_PORTS.len(), TRUNKS);
+        assert!(PHONE_PORT < *TRUNK_PORTS.start());
+        assert!(TRUNK_PORTS.end() < SOUND_PORTS.start());
         assert!(!SOUND_PORTS.contains(&APP_SOUND_PORT));
     }
 }

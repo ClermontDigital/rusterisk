@@ -26,6 +26,9 @@ const KNOWN_AFTER: Duration = Duration::from_secs(5);
 pub struct Settings {
     /// The address that desk phones send their sound to.
     pub office: IpAddr,
+    /// Where we are reached from outside, if that is another address. For trunks and apps, which do
+    /// not work yet.
+    pub public: Option<IpAddr>,
     /// Where desk phones may be.
     pub local: Vec<Net>,
     /// The even ones. The port after each of them is for its reports (RTCP).
@@ -45,7 +48,7 @@ pub struct Out {
 /// Each `Open` is followed by one `Close`. Until then a leg keeps its port, even if it has failed
 /// and is not in the table any more.
 pub struct Sound {
-    office: IpAddr,
+    settings: Settings,
     local: Arc<[Net]>,
     random: Box<dyn Random>,
     /// Behind a pointer, because each packet takes two of them out and puts them back.
@@ -58,13 +61,18 @@ pub struct Sound {
 impl Sound {
     pub fn new(settings: Settings, random: Box<dyn Random>) -> Self {
         Self {
-            office: settings.office,
-            local: settings.local.into(),
+            local: settings.local.as_slice().into(),
             ports: Ports::new(&settings.ports),
+            settings,
             random,
             legs: HashMap::new(),
             reports: BTreeSet::new(),
         }
+    }
+
+    /// Our address outside is another one now. Legs that are open keep the one that they have named.
+    pub fn public(&mut self, address: Option<IpAddr>) {
+        self.settings.public = address;
     }
 
     /// `port` is ours. The packet is changed in place.
@@ -189,7 +197,7 @@ impl Sound {
         let Some(port) = self.ports.take(id, now.since_start) else {
             return self.fail(id, "no port is free", out);
         };
-        let ours = (self.office, port);
+        let ours = (self.settings.office, port);
         let theirs = (signed_in_from, Arc::clone(&self.local));
         let leg = Leg::new(now.since_start, id, ours, theirs, &mut *self.random);
         self.reports.insert((leg.report_at, id));

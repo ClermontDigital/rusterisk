@@ -9,7 +9,8 @@ use std::{
 
 use types::{
     CallId, Caller, Cause, ContactId, Destination, DeviceId, DeviceKind, Dialled, ExtensionNumber,
-    Gone, Lane, LegId, OfferId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundOrder,
+    Gone, Lane, LegId, OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder,
+    SoundOrder,
 };
 
 use crate::{
@@ -35,9 +36,11 @@ const OURS: OfferId = OfferId { by: Side::Us, n: 0 };
 #[derive(Debug)]
 pub struct Arrival {
     pub leg: LegId,
+    pub record: RecordId,
     pub from: Caller,
     pub address: IpAddr,
     pub dialled: Dialled,
+    pub shown: Option<Shown>,
     pub sdp: Option<Sdp>,
 }
 
@@ -69,6 +72,7 @@ pub struct Call {
 #[derive(Debug)]
 struct Phone {
     party: Party,
+    extension: ExtensionNumber,
     device: DeviceId,
     contact: ContactId,
     call: CallId,
@@ -209,6 +213,7 @@ impl Call {
             });
             self.ringing.push(Phone {
                 party: Party::new(leg, 1),
+                extension: extension.number.clone(),
                 device: device.id.clone(),
                 contact: place.contact,
                 call,
@@ -241,8 +246,10 @@ impl Call {
             };
             let call = Some(phone.call);
             let shown = self.shown.clone();
+            let record = self.record.id;
             office.signal(SignalOrder::Call {
                 leg,
+                record,
                 to,
                 shown,
                 call,
@@ -349,7 +356,11 @@ impl Call {
             phone.party.has_agreed(OURS, None);
             self.caller.has_offer(THEIRS, tells, office.now);
         }
-        self.record.answered = Some((phone.device.clone(), office.now));
+        let by = link::Party::Extension {
+            number: phone.extension.clone(),
+            device: phone.device.clone(),
+        };
+        office.journal(self.record.answered(office.now, by));
         self.is_joined = true;
         self.ends = office.now.saturating_add(office.settings.longest_call);
         self.stop_ringing(Cause::AnsweredElsewhere, office);

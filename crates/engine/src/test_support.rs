@@ -14,7 +14,7 @@ use std::{
 };
 
 use link::{Event, Order, Reader, Site};
-use types::{Lane, LegId, Maker};
+use types::{Lane, LegId, Maker, RecordId, Repeatable};
 
 use crate::sound::Ports;
 
@@ -51,6 +51,10 @@ impl<T> Diary<T> {
 pub fn leg(lane: Lane, n: u64) -> LegId {
     let maker = Maker::Signalling;
     LegId { maker, lane, n }
+}
+
+pub fn record() -> RecordId {
+    RecordId::generate(&mut Repeatable::new(5))
 }
 
 /// Two phones, a trunk and a route for 000.
@@ -135,6 +139,7 @@ impl Server {
             journal: None,
             calls_seen: 0,
             emergency_seen: 0,
+            lines_seen: 0,
         });
     }
 

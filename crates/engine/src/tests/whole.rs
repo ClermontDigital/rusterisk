@@ -36,7 +36,9 @@ fn site(revision: u64, numbers: &[&str]) -> Site {
     });
     let site = serde_json::json!({
         "format": 1, "database": "5f0c6d1e2b3a49788796a5b4c3d2e1f0", "revision": revision,
-        "zone": "Australia/Brisbane", "trunks": [], "emergency": [],
+        "zone": "Australia/Brisbane", "trunks": [], "numbers": [], "emergency": [], "allowed": [],
+        "groups": [], "schedules": [], "origins": [],
+        "offices": [{ "id": 1, "name": "Office", "networks": [], "area_code": "07" }],
         "extensions": extensions.collect::<Vec<_>>()
     });
     serde_json::from_value(site).unwrap()
