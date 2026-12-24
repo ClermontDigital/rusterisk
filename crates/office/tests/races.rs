@@ -50,6 +50,7 @@ use office::{
     Office, Open, PhoneId, Setup, State, Way, Weather,
     message::Start,
     phone::{Change, Direction},
+    talk::ULAW,
 };
 
 // The other tests need more of it.
@@ -141,8 +142,8 @@ const YES: [Target; 4] = [
     target(Way::From(0), "ACK"),
 ];
 
-/// They are lost once, twice or four times, when a call begins and when it changes. The phone that
-/// moves its sound makes the office tell the other one as well, so each of the four has its turn.
+/// They are lost once, twice or four times, when a call begins and when it changes. A phone that
+/// wants another codec makes the office ask the other one, so each of the four has its turn.
 #[test]
 fn r5_a_message_is_lost_a_few_times() {
     for (n, lost) in YES.into_iter().enumerate() {
@@ -164,7 +165,8 @@ fn r5_a_message_is_lost_a_few_times() {
                 check_sound(&mut office, 0, 1, Weather::Fine);
 
                 let count = lose(&mut office, lost, copies);
-                wants(&mut office, 0, Change::Move);
+                office.phones[0].habits.codecs = vec![ULAW];
+                wants(&mut office, 0, Change::GoOn);
                 wait_for_replies(&mut office, 0, 16 * SECOND, &[200]);
                 office.run(8 * SECOND);
                 assert_eq!(count.get(), copies, "{lost:?} of the change");
@@ -191,7 +193,8 @@ fn r5_nobody_ever_confirms() {
             }
             let count = lose(&mut office, lost, u32::MAX);
             if is_change {
-                wants(&mut office, 0, Change::Move);
+                office.phones[0].habits.codecs = vec![ULAW];
+                wants(&mut office, 0, Change::GoOn);
             } else {
                 office.answer(1);
             }
