@@ -518,11 +518,10 @@ fn a_phone_takes_back_its_offer() {
 /// with something new in it.
 #[test]
 fn a_phone_takes_back_an_offer_that_was_the_same_again() {
+    type Begin = fn() -> Bench;
     let why = Rejection::NoReply;
-    let lanes: [(fn() -> Bench, LegId, LegId); 2] = [
-        (Bench::talking, A, B),
-        (emergency, urgent(A), urgent(B)),
-    ];
+    let lanes: [(Begin, LegId, LegId); 2] =
+        [(Bench::talking, A, B), (emergency, urgent(A), urgent(B))];
     for (talking, one, other) in lanes {
         for (leg, first, like, text) in [
             (one, 1, other, "offer of the caller"),
