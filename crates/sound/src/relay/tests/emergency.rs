@@ -1,5 +1,7 @@
 //! What is different in an emergency call.
 
+use std::ops::Range;
+
 use super::*;
 
 const CALLER: LegId = in_emergency(Maker::Signalling);
@@ -144,4 +146,51 @@ fn an_answer_that_nobody_can_send_is_not_agreed() {
     let events = bench.order(make(CALLER, their(2), None));
     assert_eq!(events, malformed(their(2)));
     assert!(bench.sound.legs[&CALLER].has_agreed());
+}
+
+/// How many of these legs get a port.
+fn open_all(bench: &mut Bench, lane: Lane, legs: Range<u64>) -> u64 {
+    let mut opened = 0;
+    for leg in legs.map(|n| numbered(lane, n)) {
+        if bench.order(open(leg, A_IP)).is_empty() {
+            opened += 1;
+        } else {
+            bench.close(leg);
+        }
+    }
+    opened
+}
+
+#[test]
+fn sixty_legs_of_emergency_calls_have_a_port_of_their_own() {
+    let (ordinary, emergency) = (Lane::Ordinary, Lane::Emergency);
+    for (ports, before, expected) in [
+        (260, 0, 200),
+        (70, 0, 10),
+        (70, 5, 10),
+        (70, 60, 10),
+        (61, 0, 1),
+    ] {
+        let mut bench = Bench::new((0..ports).map(|n| 10000 + 2 * n));
+        assert_eq!(open_all(&mut bench, emergency, 0..before), before);
+        assert_eq!(open_all(&mut bench, ordinary, 0..300), expected, "{ports}");
+        assert_eq!(open_all(&mut bench, emergency, before..100), 60 - before);
+        // Whoever goes makes room for one of the same kind.
+        bench.close(numbered(emergency, 0));
+        assert_eq!(open_all(&mut bench, ordinary, 300..400), 0);
+        assert_eq!(open_all(&mut bench, emergency, 100..200), 1);
+        bench.close(numbered(ordinary, 0));
+        assert_eq!(open_all(&mut bench, ordinary, 300..400), 1);
+    }
+}
+
+#[test]
+fn with_the_few_ports_of_a_test_all_calls_share_them() {
+    for ports in [2, 60] {
+        let mut bench = Bench::new((0..ports).map(|n| 10000 + 2 * n));
+        let opened = open_all(&mut bench, Lane::Ordinary, 0..100);
+        assert_eq!(opened, u64::from(ports));
+        bench.close(numbered(Lane::Ordinary, 0));
+        assert_eq!(open_all(&mut bench, Lane::Emergency, 0..100), 1);
+    }
 }
