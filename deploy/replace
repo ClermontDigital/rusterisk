@@ -1,5 +1,5 @@
 #!/bin/bash
-# NOT FOR USE YET: the server has no "trial" and no "restored", and this has never run with the real server and the real engine.
+# NOT FOR USE YET: this has never run with the real server and the real engine.
 # ./replace engine|phones|web|certificates NAME@sha256:...   As root. Going back is the same with the old image.
 set -Eeuo pipefail; umask 077; export LC_ALL=C; cd /etc/rusterisk; service=${1:-}; new=${2:-}
 next='Nothing was changed. Type: ./replace engine|phones|web|certificates NAME@sha256:...   For the server there is ./update-server'
