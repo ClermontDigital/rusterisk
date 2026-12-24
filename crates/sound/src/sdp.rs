@@ -355,7 +355,7 @@ impl<'a> Stream<'a> {
 
 /// Reads an offer or an answer.
 pub fn read(text: &str) -> Result<Theirs, Unusable> {
-    let lines = text.lines().map(str::trim_end);
+    let lines = text.lines().map(str::trim_ascii_end);
     let mut lines = lines.filter(|line| !line.is_empty());
     if lines.next() != Some("v=0") {
         return Err(Unusable::Malformed);
