@@ -22,8 +22,8 @@ pub enum InvalidSiteUrl {
 
 impl SiteUrl {
     /// Whether a request that changes something comes from a page of this site. Other sites can
-    /// send requests too, but cannot choose this header. The address the request was sent to is
-    /// not used, because a proxy can change what it says.
+    /// send requests too, but cannot choose this header. `Host` says nothing about that: their
+    /// requests have the right one as well.
     pub fn sent(&self, headers: &HeaderMap) -> bool {
         let is_json = single(headers, CONTENT_TYPE).is_some_and(|kind| {
             let kind = kind.split(';').next().unwrap_or_default();

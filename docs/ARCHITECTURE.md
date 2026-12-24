@@ -27,7 +27,7 @@ It is made of two programs. The **engine** makes the calls. The **server** has t
 | Apps and browsers | Cannot connect yet. Nothing can be signed in the name of a browser, and `Ticket` is answered with a `Done` that says so |
 | The journal | Works in the engine, for `Started`, `Began`, `Answered`, `Ended` and `Emergency`. The others come with what they are about. The server keeps all of them |
 | The server | Works with the link of the new engine: phones, the journal, waking phones, the status. That is tested against a stand-in for the engine. With the engine itself, only the start of both containers and one new extension are tested. The routes under "API" exist, and those under "Planned routes" do not. The status has no `certificate` yet |
-| The container of the server | In `compose.yaml` for development, beside the engine. Its port is not published |
+| The container of the server | In `compose.yaml` for development, beside the engine. It has no port, and until the proxy is there, nothing passes browsers on to it |
 | The proxy with its container, certificate and settings, installation, updates and backups | Not there. What this page says about them is not final, see "The proxy" and "Installation, updates and backups" |
 
 ## Principles
@@ -53,7 +53,7 @@ The first release has none of these: phones that ring in turn, calls to satellit
 | `crates/sip` | SIP, written from the RFCs |
 | `crates/sound` | SDP, RTP, and the way of the sound from one phone to the other |
 | `crates/messages` | Voicemail files and prompts |
-| `crates/preface` | The line in front of a connection that the proxy passes on, see "The proxy". Nothing uses it yet |
+| `crates/preface` | The line in front of a connection that the proxy passes on, see "The proxy". The server reads it |
 | `crates/engine` | The program `rusterisk-engine`: sockets, clock, threads and disk for the crates above |
 | `crates/office` | A whole office in one process, in fake time. Only for tests |
 | `server/` | The program `rusterisk-server`: API, sign-in, database, pushes and mail |
@@ -68,8 +68,8 @@ The mobile app lives in a separate repository.
 | Service | Network | User | Notes |
 |---|---|---|---|
 | `engine` | the host's | 10002 | Calls. The only one that phones and providers reach, apart from the proxy |
-| `server` | `server` | 10001 | Pages and API on 8080. Published only by the proxy |
-| `proxy` | `server` | 10003 | TLS on 443. Passes the pages to the server and the app to the engine |
+| `server` | `server` | 10001 | Pages, API, database, pushes and mail. It has no port: the proxy connects to `web.sock` |
+| `proxy` | its own | 10003 | **Planned.** TLS on 443. Passes the pages to the server and the app to the engine |
 
 The engine uses the host's network, because publishing hundreds of ports for sound through a bridge is slow and hides the addresses of callers.
 
@@ -81,12 +81,13 @@ All containers run without root, with a read-only file system, without capabilit
 | Data of the engine | `/var/lib/engine` | | |
 | Socket for the server | `/run/engine`, with `engine.sock` | read only | |
 | Socket for the app | read and write, with `ws.sock` | | read only |
+| Socket for the pages | | `/run/web`, with `web.sock` | read only |
 | Voicemail | `/voicemail` | `/voicemail`, read only | |
 | Certificate | | | `/data` |
 
-The socket for the server has to be in a volume in memory (`tmpfs`) that belongs to user 10002. If it were on the disk, a disk that hangs would hold up the engine as well.
+The socket for the server has to be in a volume in memory (`tmpfs`) that belongs to user 10002. If it were on the disk, a disk that hangs would hold up the engine as well. The socket for the pages is in such a volume too, which belongs to user 10001.
 
-Both sockets accept one user each, which the kernel vouches for: `engine.sock` the server, and `ws.sock` the proxy. **Planned:** `phones.sock` does the same for the proxy of desk phones.
+Each socket accepts only the users that it is for, which the kernel vouches for: `engine.sock` the server, `ws.sock` the proxy, and `web.sock` the proxy and the server itself, for its health check. **Planned:** `phones.sock` does the same for the proxy of desk phones.
 
 ## Inside the engine
 
@@ -450,13 +451,14 @@ None of these exists yet. A route moves into the table above together with the c
 ### Protecting the API
 
 - **Audit record.** Every change, sign-in, refusal and emergency attempt is recorded with who, what and from where. The record is kept in the database, apart from request logs, so that a flood of requests cannot push it out. The newest 10,000 changes, 10,000 entries about messages, 1,000 sign-ins, 1,000 refusals and 1,000 emergency attempts are kept, each counted on its own. A refusal is recorded once a minute for each address, a token that does not work once an hour, and all of them together at most 60 times a minute. A sign-in with the right password and a wrong second factor is recorded as `second_factor`, because someone else may know that password. The answer does not say so. Each one is recorded, because they count for the warning below. These and wrong confirmations have 60 a minute and 1,000 entries of their own, so that nobody without a password can hide them. The tenth `second_factor` of an account within 24 hours writes a line into the log and sends a mail, at most once a day for each account. A link from a mail that does not work is recorded as `voicemail_link`. The GUI shows the record on the page "Activity".
-- **The log has a limit for strangers.** Requests that came without a session or a token that works get 60 lines a minute together, and so do failures of the server. The next line says how many were left out. A request that is signed in always has its line.
+- **The log has a limit for strangers.** Requests that came without a session or a token that works get 60 lines a minute together, and so do failures of the server. The next line says how many were left out. A request that is signed in always has its line. A line has the address of the client, the route, the status and the code of the error, but never the path as it was sent. Connections that are closed because of a limit have another 60 lines a minute, with the address and the limit.
 - **What let someone in is checked again** when all of the request has arrived and its turn has come, because that can take half a minute, and a session, the admin token or a phone can be removed in that time. Changes made by people check it once more, inside the change itself.
 - **One change at a time.** That is how the database works. Whoever is not signed in gets no turn before their code or key was found by reading. The only thing that is written for a stranger is the record of a refusal, with the limits above. If one does not come to its end for a minute, the server says so in its log and ends, and whatever runs it has to start it again: nothing else can use its connection to the database, not even to remove a phone. If another program holds the database, a new start would not help. Then the server says so in its log, refuses changes with `503`, the code `database_held` and `Retry-After: 60`, also the playing of a message, because that is recorded, and goes on with everything else, such as the pages, pushes and the mail "Calls are not being recorded". Whoever is signed in can still look, unless the other program lets nobody read: then nobody can look, and sleeping apps are not woken either, because the server has to read who they are. While nothing can be saved, for this reason or because the disk is full, their use of the pages does not count, so they are signed out 30 minutes after the last use that was saved. Calls between phones that are awake need neither.
-- **Behind a proxy.** The forwarded client address is used only when the request comes from an address in `RUSTERISK_TRUSTED_PROXIES`. The limits for each address then apply to the client behind the proxy.
+- **Only through `web.sock`.** The server has no port. It takes connections from the proxy and from its own health check, and closes all others unread. The proxy writes one line in front of each connection, see "The proxy", and has a second for that. The address in this line is the client's, for the limits, the log and the audit record. What a request says about addresses, such as `X-Forwarded-For`, is never read. The health check writes such a line too, and gets nothing but `GET /healthz`.
+- **Only for its own name.** A request has exactly one `Host`, and that is `RUSTERISK_NAME`, with or without `:443`. For any other name it gets `421`. It gets `400` with no `Host` or with two, as HTTP/1.0, with a whole address in its first line, and for `CONNECT` or `*`. Both have the code `bad_request`, and end the connection. So does a request that says its length in two ways. Without a valid `RUSTERISK_NAME`, the server answers nobody, its health check fails, and the log says why. Phones go on as before.
 - **Guessing pairing codes and link keys.** After 10 failed attempts from one address in a minute, more get `429` with the code `too_many_attempts`. Attempts that work do not count.
 - **Encryption.** If `RUSTERISK_URL` is `https://`, every answer has `Strict-Transport-Security` for a year. The address given to mobile apps must be `wss://`. Plain `ws://` is accepted only for this machine, for development. The address is `RUSTERISK_WS_URL`. Without it, pairing gets `409` with the code `no_app_address`.
-- **Slow or many connections.** The server limits open connections and the time a client may take to send its headers. One address can have 32 of the 256 connections, unless it is a trusted proxy. When an address reaches that limit, the log says so, because it may be a proxy that `RUSTERISK_TRUSTED_PROXIES` does not name. One client can have 32 requests that are still arriving, also through a trusted proxy, and gets `429` with the code `too_many_requests` for one more. Admins, phones and pairing each have their own places for requests, and signing in and setup have places for checking passwords. A request takes one only when all of it has arrived.
+- **Slow or many connections.** The server has 264 places for connections. The proxy uses at most 256 of them and shares them out among its clients, so the health check always gets in. The head of a request has 10 seconds to arrive, and at most 16 KB and 64 headers. One that is larger gets `431`, and what is not HTTP gets `400`, both without a body. A client has to take more of its answer within 30 seconds, and all of it within 10 minutes. The kernel tells the server only in large steps how much a client has taken, so it can be a minute until such a connection is closed. The server asks the kernel to hold 64 KB for each connection, so that slow clients do not fill the memory. One client can have 32 requests that are still arriving, and gets `429` with the code `too_many_requests` for one more. Admins, phones and pairing each have their own places for requests, and signing in and setup have places for checking passwords. A request takes one only when all of it has arrived.
 - **The admin token** is for command-line use on the same machine, before the first account exists. It must never be entered in a browser.
 
 ### Signing in
@@ -471,7 +473,7 @@ People sign in to the web GUI with a named account, a password and a code from a
 - **Lost authenticator or password.** A recovery code replaces the authenticator code once. Recovery codes go on working after a change of the password. Nobody can sign in with them alone, and if they ended with it, whoever has them on paper would find that out on the day when they need one. Whoever thinks that somebody has seen them replaces the authenticator, which makes new ones. To replace the authenticator for good, a signed-in person uses the account page. Someone with access to the machine can also run `rusterisk-server reset-account <name>`. It keeps the name, cancels the password, authenticator, recovery codes and sessions, and prints a setup code that works for that name only. It can be repeated, it is audited, and it works while the server runs.
 - **Damaged accounts.** If the stored name or ID of an account makes no sense, nobody can sign in to it or reset it. The others still work, and such an account does not count when someone wants to delete the last one that can sign in. If all accounts are damaged, the way back in is `reset-account`, with any name. It shows their names, asks for a `yes`, and then removes them, which is audited. When the server starts the next time, it offers a setup code as it did the first time. Extensions and phones stay. This never happens by itself or over the network, because otherwise someone who can damage an account could make a new one.
 - **Cookie.** `__Host-rusterisk`, with `Secure`, `HttpOnly`, `SameSite=Strict` and `Path=/`. A session ends after 30 minutes without use, and after 12 hours in any case. One that was last used in the future ends too, because the clock was wrong. Requests that a page sends by itself carry `X-Rusterisk-Background: 1` and do not count as use, and neither does `GET /api/v1/session`. The session ID changes at every sign-in.
-- **Requests from other sites.** `RUSTERISK_URL` is the address of the site, `https://` except on this machine. Every changing request without a bearer token, including setup and sign-in, must have `Content-Type: application/json` and exactly that `Origin`. Anything else gets 403. `Host` and forwarded headers are never used for this, because a proxy can change them. Pairing is exempt, because the app sends no `Origin` and uses no cookie. Without the setting nobody can sign in.
+- **Requests from other sites.** `RUSTERISK_URL` is the address of the site, `https://` except on this machine. Every changing request without a bearer token, including setup and sign-in, must have `Content-Type: application/json` and exactly that `Origin`. Anything else gets 403. `Host` is not used for this, because requests that other sites cause have the right one too. Pairing is exempt, because the app sends no `Origin` and uses no cookie. Without the setting nobody can sign in.
 - **Confirmed routes** also need `confirm` in the body, with `{"password","totp"}` or `{"password","recovery_code"}`, however recent the sign-in is. A wrong confirmation counts as a wrong sign-in, and five of them end the session.
 - **Guessing.** A TOTP code works once, and only for the current half minute and its neighbours. Wrong attempts slow down further attempts for that name and for that address, up to a minute. An account is never locked. So that a stranger cannot keep the owner waiting either, a browser that has signed in before keeps a random `HttpOnly` cookie, stored hashed. It gives that browser its own delay and its own place for password hashing, and never any access. An unknown name is delayed in the same way and takes as long as a wrong password. Only a few password hashes run at once, with separate places for confirmations and for known browsers.
 - **Page protection.** The server sends the GUI with a content security policy that allows only its own files: no inline script or style, no other sites, no framing. Recordings are played from the memory of the page, for which it has `media-src blob:`. They are never in the browser's cache. No secret is kept in the browser's storage, in an address or in a log.
@@ -862,11 +864,10 @@ These are for tests only, and an engine in an office has none of them. If one is
 
 | Setting | Meaning |
 |---|---|
-| `RUSTERISK_NAME` | **Planned.** The one name of the site, such as `pbx.example`. The next two are made from it |
+| `RUSTERISK_NAME` | The one name of the site, such as `pbx.example`. The server answers only requests for this name, and without it nobody. **Planned:** the next two are made from it |
 | `RUSTERISK_URL` | The address people use for the web pages, such as `https://pbx.example`. Without it nobody can sign in |
 | `RUSTERISK_WS_URL` | The address that the app connects to, such as `wss://pbx.example/ws`. Without it no mobile phone can be paired |
 | `RUSTERISK_PHONES_NAME` | **Planned.** The name that desk phones connect to over TLS, such as `phones.pbx.example`. Never the same as `RUSTERISK_NAME`, so that the certificate of one is worth nothing for the other. Without it, port 5061 is not used |
-| `RUSTERISK_TRUSTED_PROXIES` | Addresses of the proxy in front of the API, so that limits apply to each client and not to the proxy. Name the proxy only, never its whole network |
 | `RUSTERISK_TIMEZONE` | The time zone of the site, such as `Australia/Brisbane` |
 | `RUSTERISK_EXTERNAL_ADDRESS` | The public address of the site. Empty if no phone is used outside and no line needs it |
 | `RUSTERISK_WARNING_MAIL` | Where warnings go: a change that does not work, an older copy of the data, a password that somebody else may know, and once a day that calls cannot be recorded. The first two follow from what the engine says, and are at most six mails a day together. **Planned:** limits that are nearly reached, confirmed changes, what connections do, a restored machine. Without it, no warnings are sent, and they are only in the log. It is a setting of the machine, so that nobody can turn the warnings off on a page |
@@ -874,15 +875,16 @@ These are for tests only, and an engine in an office has none of them. If one is
 | `RUSTERISK_CALLS_DAYS` | **Planned.** How long the history is kept, from 30 to 1,100. Default 400 |
 | `RUSTERISK_CERTIFICATE` | **Planned.** `automatic` (Let's Encrypt, over port 443 only) or `own` (`fullchain.pem` and `key.pem` in `/etc/rusterisk/certificate`) |
 | `RUSTERISK_PHONES_PER_ADDRESS` | **Planned.** Connections of apps from one address, for the proxy. Raise it if the router makes a whole office look like one address |
-| `RUSTERISK_BRIDGE` | **Planned.** First three numbers of the Docker network that the proxy and the server are on. Default `172.30.77` |
 
 The server does not stop when one of its settings is not valid. It logs the reason, carries on as if the setting were not there, and names it in `ignored_settings` of the status and on the web pages.
+
+For development, `RUSTERISK_LISTEN` takes connections over TCP in place of `web.sock`, for example at `127.0.0.1:8080`, without the line of the proxy. It can only be an address of this machine. With another one the server does not start.
 
 ### The proxy
 
 **Planned, and being designed anew.** A small program of our own in Rust takes the place of nginx. It runs twice, once for web pages and apps, and once for desk phones. It ends TLS and passes bytes on, to the engine for phones and to the server for pages. Its rules for desk phones are under "Desk phones over the internet". Until those for web pages are written down here, what this page says about a proxy, its settings and its volume is not final. What was built with nginx has been removed.
 
-**The first line** of each connection that it passes on says who the client is: `1 192.0.2.1 50000 1.3` and a line feed. That is the version of this form, an IPv4 address, a port and the version of TLS, `1.2` or `1.3`, in ASCII and in at most 64 bytes with the line feed. After it comes only what the client sends. `crates/preface` writes and reads it, and there is one way to write each line. The engine and the server believe it only from the user of the proxy, and only for limits, for records and to show it. There is one thing more: the sound of a call to 000 without a key goes to that address, see "Sound". An address in it is never a local one, chooses no office and proves nobody.
+**The first line** of each connection that it passes on says who the client is: `1 192.0.2.1 50000 1.3` and a line feed. That is the version of this form, an IPv4 address, a port and the version of TLS, `1.2` or `1.3`, in ASCII and in at most 64 bytes with the line feed. After it comes only what the client sends. `crates/preface` writes and reads it, and there is one way to write each line. The engine and the server believe it only from the user of the proxy, the server also from its own health check, and only for limits, for records and to show it. There is one thing more: the sound of a call to 000 without a key goes to that address, see "Sound". An address in it is never a local one, chooses no office and proves nobody.
 
 ## The app and the engine
 
@@ -1067,7 +1069,7 @@ The settings are then `RUSTERISK_APNS_KEY_FILE=/run/secrets/apns-key` and `RUSTE
 - **Planned:** a phone also says with `app` which app it is. If the server has no keys for that one, it gets `409 other_app`, and the pages say that nothing can wake this phone.
 - For pushes, the server connects only to Apple's and Google's fixed addresses, over TLS. It never follows a redirect. The only other address that it connects to is the mail server in its settings.
 
-**Pairing QR code:** `<server URL>/pair#code=<code>`. The code is after the `#`, so it is never sent in a web request or written to a proxy log. `ws_url` must be a `wss://` address that phones can reach.
+**Pairing QR code:** `<server URL>/pair#code=<code>`. The code is after the `#`, so it is never sent in a web request or written to a log. `ws_url` must be a `wss://` address that phones can reach.
 
 **Planned: pairing without a QR code.** The server of another system gets a code with its right `people` and hands it to its own app, where the user is signed in already. The address of our server is part of that app or comes from its own server, never from a message or a link.
 
