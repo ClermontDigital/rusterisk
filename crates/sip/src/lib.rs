@@ -38,7 +38,7 @@ use crate::{
     complaints::{Complaints, clean},
     dialog::tag_of_branch,
     gate::{Dropped, Gate},
-    leg::{Context, Leg, NewCall},
+    leg::{Context, Leg, NewCall, Party},
     legs::Legs,
     message::{ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response},
     registrar::{Change, Registrar},
@@ -275,7 +275,7 @@ impl Sip {
         match order {
             SignalOrder::Call {
                 leg,
-                record: _,
+                record,
                 to,
                 shown,
                 call,
@@ -285,6 +285,7 @@ impl Sip {
                     error!(?leg, "a leg cannot be called twice");
                 }
                 Destination::Contact { device, .. } => {
+                    let call = (record, call);
                     self.call(now, (leg, device), &shown, call, &sdp, out);
                 }
                 Destination::Trunk { .. } => {
@@ -765,8 +766,14 @@ impl Sip {
         if let Some(begun) = &mut self.begun {
             begun.instead.events.clone_from(&in_vain);
         }
-        let tag = self.new_tag();
-        let mut leg = Leg::received(now, id, tag, peer, path, request, &contact);
+        let party = Party {
+            id,
+            record,
+            tag: self.new_tag(),
+            peer,
+            path,
+        };
+        let mut leg = Leg::received(now, party, request, &contact);
         #[cfg(any(test, feature = "faults"))]
         {
             leg.faults = faults;
@@ -809,7 +816,7 @@ impl Sip {
         now: Duration,
         (id, device): (LegId, DeviceId),
         shown: &Shown,
-        call: Option<CallId>,
+        (record, call): (RecordId, Option<CallId>),
         sdp: &Sdp,
         out: &mut Out,
     ) {
@@ -827,15 +834,20 @@ impl Sip {
         let (target, path) = (contact.uri.clone(), contact.path);
         let office = self.settings.office;
         let host = host(office);
-        let call = NewCall {
+        let to = format!("<sip:{device}@{host}>");
+        let party = Party {
             id,
+            record,
             tag: self.new_tag(),
-            call_id: format!("{}@{host}", self.new_tag()).into(),
+            peer: Caller::Device(device),
             path,
+        };
+        let call = NewCall {
+            party,
+            call_id: format!("{}@{host}", self.new_tag()).into(),
             target,
             from: caller(shown, &host),
-            to: format!("<sip:{device}@{host}>"),
-            peer: Caller::Device(device),
+            to,
             call: call.map(|call| call.expose()),
             sdp,
         };

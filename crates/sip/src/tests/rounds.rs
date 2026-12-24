@@ -162,6 +162,22 @@ fn both() -> [(World, Talker); 2] {
     })
 }
 
+#[test]
+fn each_round_names_the_call() {
+    for (mut world, mut talker) in both() {
+        let invite = talker.is_offered(&mut world, 1, HOLD);
+        let name = invite.header("X-Rusterisk-Call");
+        assert_eq!(name.len(), 32);
+        talker.replies(&mut world, &invite, "200 OK", HELD);
+        world.got_one(talker.at, "ACK");
+        assert_eq!(world.event(), accepted(talker.leg, ours(1), HELD));
+        let id = talker.offers(&mut world, HOLD);
+        accept(&mut world, talker.leg, id, HELD);
+        let ok = world.got_one(talker.at, "200");
+        assert_eq!(ok.header("X-Rusterisk-Call"), name);
+    }
+}
+
 fn ours(n: u32) -> OfferId {
     let by = Side::Us;
     OfferId { by, n }
