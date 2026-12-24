@@ -52,8 +52,6 @@ export function triesAgain({ pending, set_aside: aside }: Status): boolean {
 export const SMALL_PROBLEMS: Record<string, string> = {
   "Shows its number:":
     "Other phones show its number, because its name is not valid. Give it a new name.",
-  "Has no voicemail:":
-    "Callers cannot leave a message, because its mailbox is not valid. Its phones work.",
   "Shown without its name": "It works, but these pages cannot show its name.",
   "Not woken:": "It does not ring while its app is closed. Keep the app open on it.",
 };
