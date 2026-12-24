@@ -141,7 +141,7 @@ impl Server {
         let timing = config.timing.push.clone();
         let pusher = Arc::new(Pusher::new(&push, timing, network));
         engine.set_reach(pusher.reach());
-        let sign_in = SignIn::start(&config, &db).await;
+        let sign_in = SignIn::start(&config, &db, gate.trial().await).await;
         let web = WebFiles::load(&config.web_dir).unwrap_or_else(|error| {
             let dir = config.web_dir.display();
             error!(%error, %dir, "the web GUI is off, because its files cannot be read");

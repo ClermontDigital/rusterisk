@@ -262,6 +262,30 @@ async fn nobody_changes_anything_while_an_update_is_being_tried() {
     assert!(remove().await.applied());
 }
 
+/// Only the database goes back with the release before.
+#[tokio::test]
+async fn no_file_beside_the_database_changes_while_an_update_is_being_tried() {
+    let mut test = TestServer::start().await;
+    let trial = test.path("trial/trial");
+    let secrets = ["admin-token", "setup-code", "totp-key"];
+    let secrets = secrets.map(|name| test.path("data").join(name));
+    test.stop().await;
+    let before = secrets.clone().map(|path| fs::read(path).unwrap());
+    fs::write(&trial, "").unwrap();
+    test.start_again().await;
+    test.stop().await;
+    for (path, before) in secrets.iter().zip(before) {
+        assert_eq!(fs::read(path).unwrap(), before, "{path:?}");
+        fs::remove_file(path).unwrap();
+    }
+    test.start_again().await;
+    test.stop().await;
+    assert!(secrets.iter().all(|path| !path.exists()));
+    fs::remove_file(&trial).unwrap();
+    test.start_again().await;
+    assert!(secrets.iter().all(|path| path.exists()));
+}
+
 #[tokio::test]
 async fn removing_the_last_extension_is_not_a_loss() {
     let mut test = TestServer::start().await;
