@@ -72,6 +72,10 @@ fn hears(office: &mut Office, weather: Weather, expected: [bool; 2]) -> bool {
     office.run(2 * SECOND);
     let after = heard(office);
     if !both_talk(office, 0, 1) {
+        // A phone that gets no ACK for its 200 hangs up after 32 seconds. In a storm, all of them
+        // can get lost. But it also happens when some arrive: Signalling keeps the ACK of the last
+        // round only, and says nothing more to a 200 of the round before (RFC 3261, 13.2.2.4
+        // wants an ACK for each). When that is repaired, fewer calls may end here.
         assert_eq!(weather, Weather::Storm, "the call has ended");
         return false;
     }
@@ -191,6 +195,7 @@ fn both_want_something_at_once() {
         let Some(mut office) = talking(setup, |_| {}) else {
             return false;
         };
+        office.offers_may_cross = true;
         wants(&mut office, 0, Change::Hold);
         office.run(delay);
         wants(&mut office, 1, Change::Move);
@@ -207,6 +212,23 @@ fn both_want_something_at_once() {
         close(office);
         is_good
     });
+}
+
+/// RFC 3264, 8 wants the number of a description to go up by one. We make an offer for a phone that
+/// has just made one itself, and count it although it never leaves. No phone is known that minds.
+#[test]
+fn an_offer_that_never_left_counts_as_well() {
+    let mut office = talking(Setup::default(), |_| {}).unwrap();
+    wants(&mut office, 1, Change::Move);
+    wants(&mut office, 0, Change::Hold);
+    office.run(5 * SECOND);
+    assert_eq!([0, 1].map(|who| replies(&office, who)), [[200], [200]]);
+    assert_eq!(office.phones[0].jumps.len(), 1);
+    assert_eq!(office.wrong(), office.phones[0].jumps);
+    // Nothing else is wrong.
+    office.offers_may_cross = true;
+    assert!(office.wrong().is_empty());
+    close(office);
 }
 
 /// What the phone that asked wants is between it and the office. So it gets that, also if the other
