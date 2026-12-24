@@ -499,20 +499,61 @@ fn it_says_when_a_setting_for_tests_was_left_behind() {
 }
 
 #[test]
-fn it_says_in_a_data_centre_when_its_own_network_is_in_the_list() {
-    for (place, expected) in [(Place::Office, false), (Place::Cloud, true)] {
+fn it_says_what_should_not_be_in_the_list_of_local_networks() {
+    let (own, public) = ("127.0.0.0/8", "203.0.113.0/24");
+    for (place, local, expected) in [
+        (Place::Office, &[own][..], None),
+        (Place::Office, &[own, public], Some("a public network.")),
+        (Place::Cloud, &[own], Some("the address of this machine.")),
+        (
+            Place::Cloud,
+            &[own, public],
+            Some("the address of this machine and a public network."),
+        ),
+    ] {
         let settings = Settings {
             place,
+            local: local.iter().map(|net| net.parse().unwrap()).collect(),
             ..settings()
         };
         let office = Office::open_with(settings, None, |exchange| exchange);
         let warnings = ask(&mut office.server().0).warnings;
-        let start = "RUSTERISK_LOCAL_NETS holds";
-        let told = warnings.iter().find(|it| it.starts_with(start));
-        assert_eq!(told.is_some(), expected, "{warnings:?}");
-        assert!(told.is_none_or(|it| it.ends_with("VPN")), "{warnings:?}");
+        let told = warnings.iter();
+        let mut told = told.filter_map(|it| it.strip_prefix("RUSTERISK_LOCAL_NETS has "));
+        let has = told.next();
+        assert_eq!(has.is_some(), expected.is_some(), "{warnings:?}");
+        assert!(has.is_none_or(|it| it.starts_with(expected.unwrap())));
+        assert_eq!(told.next(), None);
         office.close();
     }
+}
+
+#[test]
+fn it_says_in_a_data_centre_without_a_list_that_no_desk_phone_can_connect() {
+    let settings = Settings {
+        place: Place::Cloud,
+        local: Vec::new(),
+        ..settings()
+    };
+    let office = Office::open_with(settings, None, |exchange| exchange);
+    let mut server = office.server().0;
+    let is_told = |server: &mut Server| {
+        let warnings = ask(server).warnings;
+        let start = "No desk phone can connect, and none can call 000:";
+        warnings.iter().any(|it| it.starts_with(start))
+    };
+    assert!(!is_told(&mut server));
+    let answer = apply(&mut server, site(1, &["101"]), Allow::default());
+    assert_eq!(answer, applied(1));
+    assert!(is_told(&mut server));
+    let allow = Allow {
+        remove_all_phones: true,
+        ..Allow::default()
+    };
+    assert_eq!(apply(&mut server, site(2, &[]), allow), applied(2));
+    assert!(!is_told(&mut server));
+    drop(server);
+    office.close();
 }
 
 /// It was kept by a release with other rules. Every part has to live with that.
