@@ -281,11 +281,11 @@ impl<F: Files> Kept<F> {
         let mut kept = Self::open_uncounted(files, now);
         kept.counts = true;
         let before = kept.record.clone();
-        let is_saved = kept.look_at_mark();
+        let can_do_without = kept.look_at_mark();
         kept.leaves_out = kept.record.begin(machine.clone(), RELEASE, now.wall);
         // Before a site is read, because that can be what the engine fails with.
         kept.catch_up(Duration::ZERO);
-        if is_saved && kept.written.is_none() {
+        if can_do_without && kept.written.is_none() {
             // Nobody counts how often the engine fails with it, so once has to be enough.
             kept.record = before;
             kept.leaves_out = kept.record.begin(machine, RELEASE, now.wall);
@@ -300,14 +300,15 @@ impl<F: Files> Kept<F> {
         kept
     }
 
-    /// Whether there is one of a site that is saved.
+    /// Whether there is one of a site that is saved, and another one to begin with instead.
     fn look_at_mark(&mut self) -> bool {
         if !matches!(self.record.trying, Some(Trying::New(_))) {
             return false;
         }
         let [current, previous, small] = Place::ALL.map(|place| self.sum_of(place));
-        let has_other = current.or(previous).or(small).is_some();
-        self.record.look_at_mark(current, has_other)
+        let has_older = previous.or(small).is_some();
+        let has_other = has_older || current.is_some();
+        self.record.look_at_mark(current, has_other) && has_older
     }
 
     /// Only of its bytes. What they mean can be what the engine fails with. `None`: there is no
