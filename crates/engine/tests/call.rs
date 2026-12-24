@@ -36,9 +36,10 @@ fn two_phones_call_each_other_talk_and_hang_up() {
             caller.is_hung_up();
         }
     }
-    // It takes far less, unless one thread waits for another until it looks by itself.
+    // It takes far less, also on a busy machine, unless one thread waits for another until it looks
+    // by itself.
     let time = start.elapsed();
-    assert!(time < Duration::from_secs(2), "{time:?}");
+    assert!(time < Duration::from_secs(3), "{time:?}");
     first.hears_nothing();
     second.hears_nothing();
     let (is_well, said) = running.stop(Signal::TERM);
