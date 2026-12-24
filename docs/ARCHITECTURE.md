@@ -1169,6 +1169,15 @@ Mail also needs `RUSTERISK_URL`, for its links. `mail` in the status is `failing
 - **An update of the engine ends the calls that are up.** So it waits until there is none, while new calls still work. An update of the server touches no call.
 - **A backup counts once it has been restored.** Backups are locked, and the key is kept somewhere else.
 
+**Planned.** The first installations run with `docker compose`, a guide and three scripts: `update-server`, `back-server`, and `replace` for every other service. The scripts are in [`deploy/`](../deploy/README.md) and are tried with every change, but they are not for use yet, because the server does not have what they need: `check-database` and `calls` below, the file `trial` that shuts the pages, and `restored` (see "After a restore"). `replace` does not wait until there are no calls: it shows them, refuses while a call to 000 is up, and goes on only after a person has said yes. After a stop in the middle, the command that it has printed has to be typed, because until then the service may be down.
+
+| The scripts and the guide need from the server's image | Must |
+|---|---|
+| `rusterisk-server snapshot` | **Planned.** Write a whole copy of the database to `/data/snapshot/rusterisk.db` with mode 0600, in the place of one that is there, and save it to disk |
+| `rusterisk-server check-database` | **Planned.** Check the named copy in `/data`, bring it up to date in place, and read all of it. The copy is thrown away afterwards. Fail if it is damaged or has a migration that this release does not know |
+| `rusterisk-server calls` | **Planned.** Wait up to 30 seconds until the engine has the site of this server, then ask it for its status, and print the calls that are up and when the last one to 000 was. End with 9 while a call to 000 is up, with 10 if the engine does not have that site then, and with 1 if no such call is up and it has no site, or no engine answers |
+| `rusterisk-server check` | **Planned.** Print each problem as `PROBLEM: what`, and in the next line `  To do: what`. Fail if there is one |
+
 ## After a restore
 
 **An older database with a newer engine is noticed today.** The engine names the site that it uses, and the database knows the last one that it has given. If the engine names a newer one of the same database, an older copy of the database is in use, such as one from a backup. The server says so once in its log and by mail, and in the status from then on. No page can end that, because whoever would do it may have come back with the copy. **Planned:** the command `rusterisk-server restored` on the machine ends it. Until there is that command, nothing ends it. A copy that is made after the first notice has the mark in it. If that one is put back later, nobody is told again, neither in the log nor by mail, and `since` stays that of the first time. The engine gets what the copy has, so what was removed since the copy was made may work again until somebody removes it.

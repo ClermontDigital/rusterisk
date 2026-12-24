@@ -1,0 +1,58 @@
+# Scripts for the host
+
+Three scripts that replace one container of an installation that runs with `docker compose`. They
+lie in `/etc/rusterisk` beside `compose.yaml` and `.env`, and root types them.
+
+    ./update-server NAME@sha256:...    a new server, which is on trial first
+    ./back-server                      the server and the data from before, while the new one is on trial
+    ./back-server restore              the same, after the pages were open
+    ./replace engine|phones|web|certificates NAME@sha256:...
+
+Each stops at the first line that fails, says which line that was, and what to type next. An image
+is always a name with its digest.
+
+**They are not for use yet,** and each says so in its second line. That line stays until both of
+these are done:
+
+- The server has the commands that they call, and looks for the file that says that it is on
+  trial. "Installation, updates and backups" in [the contract](../docs/ARCHITECTURE.md) says what
+  each command has to do.
+- They have run with the real server and the real engine.
+
+## Trying them
+
+    deploy/try.sh           every way through the three scripts
+    deploy/try.sh breaks    takes each rule out once, in a copy, and expects the checks to notice
+
+`try.sh` needs bash and nothing else. It puts stand-ins for `docker`, `sync`, `ln` and `cp` in front
+of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is
+written. It stops each script after every line as a power cut would, lets each command fail, stops
+it by hand at every `sync`, and then goes the way that the script names. A line that begins with
+`WRONG` means that this way did not lead to a good end.
+
+All right there does not mean that the scripts may be used: the stand-ins only do what their
+authors expect of `docker`.
+
+## With the real docker
+
+    sudo deploy/real/run.sh update-server|back-server|replace|docker
+
+**Only on a machine that is thrown away afterwards.** It writes `/etc/rusterisk` and
+`/var/lib/rusterisk`, takes port 80, removes containers and restarts Docker. So it refuses
+everywhere but on a runner that GitHub hosts, where it runs with every change.
+
+There the three scripts run as they are, as root, with the real `docker`. The images are stand-ins,
+and so is the compose file: three services without a network, each with the health check of the
+server's image, and none of them waits for another. The run builds the images from `deploy/real/`:
+a small program that keeps a text file where the server has its database, and that answers `calls`
+and `check-database` as the run tells it. They come from a registry of the run's own, because the
+scripts take only a name with its digest.
+
+Each script is ended with KILL after every line, between that line and the next. Each of its
+`docker` commands fails once, and Ctrl-C comes while it waits for Docker. Then the run goes the way
+that the script or the guide names. The part `docker` looks at what Docker itself does at the
+places where the scripts count on it, and prints one line for each.
+
+This does not show that the real server and the real engine do what the stand-ins do, or that the
+compose file of an installation does what this one does. A real power cut is not shown either: in
+the run Docker goes on, and what was written stays.
