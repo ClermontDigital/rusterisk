@@ -109,6 +109,8 @@ impl LinkThread {
             clock: self.clock,
             desk: Arc::new(Desk {
                 journal,
+                clock: self.clock,
+                turned_away: Mutex::default(),
                 site: Mutex::new(site),
                 to_exchange: self.to_exchange,
                 memory: self.memory,
@@ -221,6 +223,10 @@ enum Over {
     Closed,
     #[error("it was silent for {} seconds", SILENT_AFTER.as_secs())]
     Silent,
+    #[error("it did not say which version of the messages it speaks")]
+    NoHello,
+    #[error("it speaks version {0} of the messages, and not {ours}", ours = PROTOCOL)]
+    OtherVersion(u16),
     #[error(transparent)]
     Broken(#[from] io::Error),
     #[error(transparent)]
@@ -230,6 +236,9 @@ enum Over {
 /// Answers the server.
 struct Desk {
     journal: JournalId,
+    clock: Clock,
+    /// Servers that cannot work with this engine. They may try again for hours.
+    turned_away: Mutex<Complaints>,
     site: Mutex<Option<Arc<Site>>>,
     to_exchange: Sender<Task>,
     memory: Memory,
@@ -240,6 +249,7 @@ struct Here<'a>(&'a Desk);
 
 impl<'a> Here<'a> {
     fn new(desk: &'a Desk) -> Self {
+        info!("the server has connected");
         desk.ask(Task::ServerHere(true));
         Self(desk)
     }
@@ -265,9 +275,16 @@ impl Desk {
     }
 
     async fn talk(self: Arc<Self>, stream: UnixStream) {
-        info!("the server has connected");
         let Err(why) = self.converse(stream).await;
-        info!(%why, "the server is gone");
+        if !matches!(why, Over::NoHello | Over::OtherVersion(_)) {
+            info!(%why, "the server is gone");
+            return;
+        }
+        let turned_away = self.turned_away.lock();
+        let mut turned_away = turned_away.unwrap_or_else(PoisonError::into_inner);
+        if let Some(unsaid) = turned_away.add(self.clock.now().since_start) {
+            warn!(unsaid, %why, "closed the connection of a server");
+        }
     }
 
     async fn converse(&self, mut stream: UnixStream) -> Result<Infallible, Over> {
@@ -292,10 +309,7 @@ impl Desk {
                     }
                     reader.add(bytes.get(..length).unwrap_or_default());
                     while let Some(order) = reader.next()? {
-                        if matches!(order, Ok(Order::Hello { .. })) && here.is_none() {
-                            here = Some(Here::new(self));
-                        }
-                        if let Some(answer) = self.answer(order).await {
+                        if let Some(answer) = self.answer(order, &mut here).await? {
                             say(&mut stream, &answer).await?;
                         }
                     }
@@ -323,19 +337,24 @@ impl Desk {
         }
     }
 
-    async fn answer(&self, order: Result<Order, Unreadable>) -> Option<Event> {
-        match order {
+    /// The same words can mean something else in another version, so nothing counts before `Hello`.
+    async fn answer<'a>(
+        &'a self,
+        order: Result<Order, Unreadable>,
+        here: &mut Option<Here<'a>>,
+    ) -> Result<Option<Event>, Over> {
+        let answer = match order {
+            Ok(Order::Alive) => None,
             Ok(Order::Hello { protocol, .. }) => {
                 if protocol != PROTOCOL {
-                    warn!(
-                        protocol,
-                        "the server speaks another version of these messages"
-                    );
+                    return Err(Over::OtherVersion(protocol));
                 }
+                here.get_or_insert_with(|| Here::new(self));
                 None
             }
+            _ if here.is_none() => return Err(Over::NoHello),
             // Nothing is kept yet that the server could confirm.
-            Ok(Order::Alive | Order::Seen { .. }) => None,
+            Ok(Order::Seen { .. }) => None,
             Ok(Order::Apply { site, allow }) => Some(self.apply(*site, allow).await),
             Ok(Order::Status) => self.status().await,
             Err(Unreadable::Site { revision, why }) => Some(refuse(revision, vec![rule(why)])),
@@ -345,7 +364,8 @@ impl Desk {
                 None
             }
             Err(Unreadable::Entry { .. }) => None,
-        }
+        };
+        Ok(answer)
     }
 
     async fn apply(&self, site: Site, allow: Allow) -> Event {
