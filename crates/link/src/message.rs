@@ -196,6 +196,10 @@ pub enum Entry {
         office: Option<OfficeId>,
         tried: Option<Tried>,
         connected: bool,
+        /// How many failed attempts of the same device were not written since its last entry, or of
+        /// the same address if nobody has signed in.
+        #[serde(default)]
+        more: u32,
     },
     Trunk {
         trunk: TrunkId,

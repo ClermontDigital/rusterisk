@@ -932,6 +932,7 @@ fn emergency_numbers_come_first() {
                     office: Some(OfficeId(1)),
                     tried: None,
                     connected: false,
+                    more: 0,
                 };
                 let expected = [
                     end(leg, Cause::NoTrunk),
