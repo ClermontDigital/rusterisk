@@ -617,10 +617,9 @@ test("voicemail and mail that do not work are said, and what still works", () =>
     voicemail: { state: "unreadable", bytes: 0, limit: 1 },
   };
   assert.deepEqual(ids(unreadable, true, [], NONE), ["voicemail-unreadable", "mail"]);
-  for (const { text } of notices(unreadable, true, [], NONE)) {
-    assert.match(text, /with \*97/);
-    assert.match(text, /Ask whoever runs the server/);
-  }
+  const [files, mail] = notices(unreadable, true, [], NONE);
+  assert.match(files?.text ?? "", /That does not mean that they were deleted\. Ask whoever runs/);
+  assert.match(mail?.text ?? "", /^The messages themselves are kept\. Ask whoever runs the server/);
   assert.deepEqual(ids(unreadable, false, [], NONE), ["server"], "may be over by now");
 });
 

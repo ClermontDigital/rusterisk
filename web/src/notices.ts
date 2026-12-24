@@ -542,9 +542,8 @@ function voicemail({ mail, voicemail: { state, bytes, limit } }: Status): Notice
       id: "voicemail-unreadable",
       title: "Voicemail messages may be missing here",
       text:
-        "The server cannot read all of them, and sends no mail about those. Ask whoever runs the " +
-        "server to look for the reason in its log. Until then, listen to messages on the phones, " +
-        "with *97.",
+        "The server cannot read all of them, and sends no mail about those. That does not mean " +
+        "that they were deleted. Ask whoever runs the server to look for the reason in its log.",
     });
   }
   if (mail === "failing") {
@@ -552,10 +551,9 @@ function voicemail({ mail, voicemail: { state, bytes, limit } }: Status): Notice
       id: "mail",
       title: "Mail about new messages may not arrive",
       text:
-        "The messages themselves are kept, and can be heard on the phones with *97. Ask whoever " +
-        "runs the server to look for the reason in its log, and to check the settings that begin " +
-        "with RUSTERISK_SMTP_ and RUSTERISK_MAIL_FROM. The server tries each mail again for 24 " +
-        "hours.",
+        "The messages themselves are kept. Ask whoever runs the server to look for the reason in " +
+        "its log, and to check the settings that begin with RUSTERISK_SMTP_ and " +
+        "RUSTERISK_MAIL_FROM. The server tries each mail again for 24 hours.",
     });
   }
   return list;

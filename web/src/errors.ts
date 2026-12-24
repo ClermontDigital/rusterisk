@@ -67,8 +67,8 @@ const TEXTS: Record<string, string> = {
     "The mail was NOT sent, because the mail server refused it or did not answer. Try again in a " +
     "few minutes. If that does not help, ask whoever runs the server to look at its log.",
   not_allowed:
-    "This site does not let people who sign in here play messages. They can be heard on the " +
-    "phones of the extension, with *97.",
+    "This site does not let people who sign in here play messages. They can be heard in the app, " +
+    "on the mobile phones of the extension.",
   message_not_found:
     "This message is not there any more. Someone may have deleted it, or its time was over.",
   recording_unavailable:
@@ -119,8 +119,8 @@ const TEXTS: Record<string, string> = {
     "The server did not answer, so this page cannot tell whether that worked. Check your network " +
     "connection, then enter the next code.",
   no_new_link:
-    "No new link can be sent now. If you have a phone of this extension, dial *97 on it to hear " +
-    "the message. Otherwise ask whoever looks after the phone system.",
+    "No new link can be sent now. If you have the Rusterisk app for this extension, you can hear " +
+    "the message there. Otherwise ask whoever looks after the phone system.",
   not_the_number:
     "This is not the number of the extension, so nothing was changed. Type the number to show " +
     "that you mean it.",

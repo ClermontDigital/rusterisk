@@ -23,7 +23,6 @@ const MESSAGE: Message = {
 const HEARD = { ...MESSAGE, heard: true };
 const VOICEMAIL: Voicemail = {
   on: true,
-  desk_listening: true,
   mail_to: null,
   mail_confirmed: false,
   mail_recording: false,
@@ -67,13 +66,12 @@ test("messages are counted, and the new ones among them", () => {
 test("one sentence says who else sees and hears the messages", () => {
   const start = "Everyone who can sign in here sees who left messages, and when";
   const cases: [Partial<Voicemail>, string][] = [
-    [{ can_play: false }, ", but only people with a phone of 101 can hear them."],
+    [{ can_play: false }, ", but only people with a mobile phone of 101 can hear them."],
+    [{ can_play: true }, ", and can play them, and so can people with a mobile phone of 101."],
     [
-      { can_play: false, desk_listening: false },
-      ", but only people with a mobile phone of 101 can hear them.",
+      {},
+      ", and can play them if the site allows that, and so can people with a mobile phone of 101.",
     ],
-    [{ can_play: true }, ", and can play them, and so can people with a phone of 101."],
-    [{}, ", and can play them if the site allows that, and so can people with a phone of 101."],
   ];
   for (const [settings, end] of cases) {
     assert.equal(whoElse("101", { ...VOICEMAIL, ...settings }), start + end);
@@ -84,10 +82,13 @@ test("whoever reads the mail counts too, but only once mail goes out", () => {
   const says = (settings: Partial<Voicemail>) =>
     whoElse("101", { ...MAILED, can_play: false, ...settings });
   for (const sound of [{ mail_link: true }, { mail_recording: true }]) {
-    assert.match(says(sound), /a phone of 101 or with the mail to anna@example\.com can hear them/);
+    assert.match(says(sound), /phone of 101 or with the mail to anna@example\.com can hear them/);
     assert.doesNotMatch(says({ ...sound, mail_confirmed: false }), /anna/);
   }
-  assert.match(says({}), /only people with a phone of 101 can hear them, and the mail to anna@/);
+  assert.match(
+    says({}),
+    /only people with a mobile phone of 101 can hear them, and the mail to anna@/,
+  );
 });
 
 const phone = (username: string, kind: "desk" | "mobile") => ({
@@ -107,7 +108,7 @@ const ANNA: Extension = {
 test("before a number goes to a new person, all that is lost is named", () => {
   const goes = plain(whatGoes(ANNA, { ...MAILED, messages: [MESSAGE, HEARD] }).join("\n"));
   assert.match(goes, /2 messages, 1 of them new\. Nobody has heard/);
-  assert.match(goes, /Greetings that Anna has recorded/);
+  assert.match(goes, /Recorded greetings, if there are any/);
   assert.match(goes, /anna@example\.com, and the links/);
   assert.match(goes, /All 2 mobile phones of Anna, and pairing codes/);
   // What is not known is named all the same.

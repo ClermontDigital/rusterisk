@@ -115,7 +115,7 @@ test("when a message could not be marked, the page says that", async () => {
   const refused = { ...WORKS, "PUT voicemail-link/heard": () => new Refused(500, "internal") };
   const page = open(`/voicemail#key=${KEY}`, server(refused));
   await page.click("Play the message from 0412345678");
-  await page.sees("could not mark the message as heard, so the phones may still show it as new");
+  await page.sees("could not mark the message as heard, so it may still be shown as new");
 });
 
 test("a recording that cannot be read right now is not said to be deleted", async () => {
@@ -152,7 +152,7 @@ test("someone with an expired link can have a new one", async () => {
   await page.sees("This link has expired");
   assert.deepEqual(page.changes, [], "only when someone asks for it");
   await page.click("Send a new link");
-  await page.sees("No new link can be sent now. If you have a phone of this extension, dial *97");
+  await page.sees("No new link can be sent now. If you have the Rusterisk app for this extension");
   why = new Refused(502, "mail_failed");
   await page.click("Send a new link");
   await page.sees("The mail was NOT sent");
@@ -192,7 +192,7 @@ test("a link that has ended says why, and how to hear messages all the same", as
   const answers = { "GET voicemail-link": () => new Refused(403, "invalid_link") };
   const page = open(`/voicemail#key=${KEY}`, server(answers));
   await page.sees("This link does not work any more");
-  assert.ok(page.says("dial *97"));
+  assert.ok(page.says("If you have the Rusterisk app for this extension, your messages are there"));
 });
 
 test("without the server, the page says so and tries again", async () => {

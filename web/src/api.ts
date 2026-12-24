@@ -33,8 +33,6 @@ export interface Message {
 
 export interface VoicemailSettings {
   on: boolean;
-  /** Whether desk phones may play the messages. Off for a desk that several people use. */
-  desk_listening: boolean;
   mail_to: string | null;
   mail_recording: boolean;
   mail_link: boolean;

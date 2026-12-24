@@ -19,7 +19,7 @@ const ENTRY: AuditEntry = {
 };
 const text = (entry: Partial<AuditEntry>) => describe({ ...ENTRY, ...entry }).text;
 
-test("every action that the server records has a sentence", () => {
+test("every action that the server records has a sentence, and no other", () => {
   const source = readFileSync(new URL("../../server/src/db/audit.rs", import.meta.url), "utf8");
   const names = (type: string) => {
     const start = source.indexOf(`impl ${type} {`);
@@ -35,6 +35,15 @@ test("every action that the server records has a sentence", () => {
     assert.doesNotMatch(text({ action, refused: true }), /^Something was refused/, action);
   }
   for (const action of calls) assert.equal(describe({ ...ENTRY, action }).kind, "emergency");
+
+  const here = readFileSync(new URL("audit.ts", import.meta.url), "utf8");
+  const sentences = [...here.matchAll(/case "([a-z]+(?:_[a-z]+)+)":/g)].map(([, name]) => name);
+  const recorded = [...changes, ...refusals, ...calls];
+  assert.ok(sentences.length >= 25);
+  assert.deepEqual(
+    sentences.filter((name) => name === undefined || !recorded.includes(name)),
+    [],
+  );
 });
 
 test("a change says who did what", () => {
@@ -118,10 +127,6 @@ test("the record says what was done with voicemail, and by whom", () => {
   assert.equal(
     text({ action: "mark_voicemail", who: { kind: "mail-link", name: null } }),
     "Someone with a link from a mail marked a voicemail message of extension 101 as heard",
-  );
-  assert.equal(
-    text({ action: "listen_voicemail", who: { kind: "device", name: "d1" } }),
-    "The phone d1 opened the voicemail of extension 101",
   );
   const unknown = { who: { kind: "unknown", name: null }, extension: null };
   assert.match(

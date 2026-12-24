@@ -30,7 +30,7 @@ export function SwitchOff({
     <Dialog title={`Stop taking messages for ${number}?`} onClose={onClose} busy={action.busy}>
       <form onSubmit={action.submit}>
         <p>
-          Callers cannot leave a message any more when nobody answers. Links to listen that were
+          After this, callers cannot leave a message when nobody answers. Links to listen that were
           mailed before stop working for good.
         </p>
         {voicemail.messages.length > 0 && (
@@ -181,8 +181,8 @@ export function DeleteMessage({ number, message, onDeleted, onClose }: DeletePro
           </p>
         )}
         <p>
-          It is gone for good, here and on the phones, and a link to it in a mail stops working. If
-          the recording was sent by mail, that copy stays in the mail account.
+          It is gone for good, here and in the app, and a link to it in a mail stops working. If the
+          recording was sent by mail, that copy stays in the mail account.
         </p>
         <p>If you keep it, it is deleted on {calendarDay(message.delete_on)} at the latest.</p>
         <FormError error={action.error} notRemoved="The message was NOT deleted." />

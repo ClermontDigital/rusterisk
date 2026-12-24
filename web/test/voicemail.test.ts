@@ -87,8 +87,8 @@ test("each message says who, when, how long, whether it is new and when it goes"
 test("the page says who else can see and hear the messages", async () => {
   const page = openPage(mailbox({ messages: [MESSAGE], can_play: false }).answers);
   await page.sees(
-    "Everyone who can sign in here sees who left messages, and when, but only people with a phone " +
-      "of 101 can hear them.",
+    "Everyone who can sign in here sees who left messages, and when, but only people with a " +
+      "mobile phone of 101 can hear them.",
   );
 });
 
@@ -105,7 +105,7 @@ test("where the site does not allow it, nothing can be played", async () => {
   await until("the title has the focus", () => words(document.activeElement) === "101 Reception");
   await press(page, "Play the message from 0412345678");
   await page.sees("This site does not let people who sign in here play messages.");
-  assert.ok(page.says("but only people with a phone of 101 can hear them"));
+  assert.ok(page.says("but only people with a mobile phone of 101 can hear them"));
   assert.ok(!button(page, "Play"));
   await focusOn("P");
 });
@@ -169,20 +169,21 @@ test("voicemail is switched off only after a question, and on again at once", as
   assert.deepEqual(box.sent, []);
   await page.click("Stop taking messages");
   await page.sees("Off. Callers cannot leave a message. Those that are here can still be heard.");
+  assert.ok(page.says("Taking messages is switched off."));
   await page.click("Switch on taking messages");
   await page.sees("Callers can leave a message from now on.");
   assert.deepEqual(box.sent, [{ on: false }, { on: true }]);
 });
 
 test("a change that the call engine may not use yet is neither done nor lost", async () => {
-  const { box, answers } = mailbox({});
+  const { box, answers } = mailbox({ on: false });
   box.applied = false;
   const page = openPage(answers);
-  await page.click("Switch off listening on desk phones");
+  await page.click("Switch on taking messages");
   await page.sees(
     "This is saved. If the call engine does not use this, the notices at the top of the page say why.",
   );
-  assert.ok(!page.says("Desk phones cannot play messages any more."));
+  assert.ok(!page.says("Callers can leave a message from now on."));
 });
 
 test("an address gets no message before it is confirmed, and the page says so", async () => {
@@ -272,8 +273,12 @@ test("where the server cannot send mail, the page says who can change that", asy
 test("where the call engine takes no messages yet, the page says so", async () => {
   const off = { ...FINE.voicemail, state: "off" };
   const status = { "GET status": () => ({ ...FINE, voicemail: off }) };
-  const page = openPage(mailbox({}, status).answers);
+  const page = openPage(mailbox({ on: false }, status).answers);
   await page.sees("The call engine does not take messages yet, so callers cannot leave any.");
+  await page.click("Switch on taking messages");
+  await page.sees("Callers can leave a message once the call engine takes messages.");
+  await page.sees("Callers can leave a message when nobody answers, once the call engine takes");
+  assert.ok(!page.says("from now on"));
 });
 
 test("a mailbox that is nearly full is seen before callers are turned away", async () => {

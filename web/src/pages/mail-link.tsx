@@ -150,9 +150,7 @@ function Linked({ linkKey, linked, onEnded }: LinkedProps) {
       </div>
       <div role="status">
         {isNotMarked && (
-          <p>
-            This page could not mark the message as heard, so the phones may still show it as new.
-          </p>
+          <p>This page could not mark the message as heard, so it may still be shown as new.</p>
         )}
       </div>
       <p>
@@ -221,7 +219,7 @@ function Ended() {
         of it.
       </p>
       <p>
-        If you have a phone of this extension, dial *97 on it to hear your messages. Otherwise ask
+        If you have the Rusterisk app for this extension, your messages are there. Otherwise ask
         whoever looks after the phone system.
       </p>
     </>
