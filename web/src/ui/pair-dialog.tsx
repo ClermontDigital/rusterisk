@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { ApiError, api, type Device, type Extension, type Pairing } from "../api.ts";
+import { serverNow } from "../clock.ts";
 import { APPS, takesPhone } from "../engine.ts";
 import { wakes } from "../notices.ts";
 import { pairingAddress } from "../route.ts";
@@ -22,7 +23,7 @@ interface Props {
 }
 
 interface Offer extends Pairing {
-  /** The phones that were there before the code was shown. */
+  /** The phones that were there before the first code was shown. */
   known: ReadonlySet<string>;
 }
 
@@ -69,9 +70,10 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
       abandon(number, shown);
       return;
     }
-    // After the code was made and before anyone sees it, so that only a new phone counts.
-    const devices = await phonesOf(number, false);
-    setOffer({ ...pairing, known: new Set(devices.map(({ username }) => username)) });
+    // After the first code was made and before anyone sees it, so that only a new phone counts. It
+    // is new whichever code of this dialog it came with.
+    const names = async () => (await phonesOf(number, false)).map(({ username }) => username);
+    setOffer({ ...pairing, known: offer?.known ?? new Set(await names()) });
   });
   const close = useAction(async () => {
     const code = shown.current;
@@ -220,6 +222,9 @@ function WhenItRings({ number, device }: PairedProps) {
   );
 }
 
+/** The page knows the server's clock to about a second, and a phone may just be on its way. */
+const SURELY_OVER = 2_000;
+
 interface CodeProps {
   number: string;
   offer: Offer;
@@ -231,11 +236,13 @@ function Code({ number, offer, onPaired, onAgain }: CodeProps) {
   const left = timeLeft(offer.expires_at, useServerNow(1000));
   const address = pairingAddress(location.origin, offer.code);
   const text = useLostFocus<HTMLParagraphElement>();
+  const [isUnused, setUnused] = useState(false);
   // Not a reason to start looking again: it is a new function each time the page is drawn.
   const found = useEffectEvent(onPaired);
 
   useEffect(() => {
     const looking = keepLooking(async (signal) => {
+      const isOver = timeLeft(offer.expires_at, serverNow() - SURELY_OVER) === null;
       try {
         const devices = await phonesOf(number, true, signal);
         const device = devices.find(
@@ -245,6 +252,7 @@ function Code({ number, offer, onPaired, onAgain }: CodeProps) {
           if (!signal.aborted) found(device);
           return null;
         }
+        if (isOver) setUnused(true);
       } catch {
         // The next look may work. The page itself says when the server does not answer.
       }
@@ -253,7 +261,7 @@ function Code({ number, offer, onPaired, onAgain }: CodeProps) {
     return looking.stop;
   }, [number, offer]);
 
-  if (left === null) return <TooOld onAgain={onAgain} />;
+  if (left === null) return <TooOld isUnused={isUnused} onAgain={onAgain} />;
   return (
     <>
       <p ref={text} tabIndex={-1}>
@@ -271,12 +279,18 @@ function Code({ number, offer, onPaired, onAgain }: CodeProps) {
   );
 }
 
-function TooOld({ onAgain }: { onAgain: () => void }) {
+interface TooOldProps {
+  /** A look after the end of the code has found no phone. */
+  isUnused: boolean;
+  onAgain: () => void;
+}
+
+function TooOld({ isUnused, onAgain }: TooOldProps) {
   const text = useLostFocus<HTMLParagraphElement>();
   return (
     <>
       <p role="alert" ref={text} tabIndex={-1}>
-        This code is too old. Nothing was paired with it.
+        This code is too old.{isUnused && " Nothing was paired with it."}
       </p>
       <div className="buttons">
         <Button look="main" onClick={onAgain}>

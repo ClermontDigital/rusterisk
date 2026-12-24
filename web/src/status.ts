@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, api, type Platform, type Status } from "./api.ts";
 import { goneForAMoment, isUnderstood, usesAllChanges } from "./engine.ts";
+import { isBusy, waitAfter } from "./errors.ts";
 import { mobilePlatforms } from "./notices.ts";
 import { type Removal, stillWaiting } from "./removals.ts";
 import { keepLooking, whileSeen } from "./seen.ts";
@@ -11,8 +12,10 @@ const SOON = 3_000;
 const USUAL = 15_000;
 /** What was known longer ago than between two looks says nothing about now. */
 const TOO_OLD = USUAL + SOON;
-/** How often the page asks itself whether that is so. An answer that takes longer is late. */
+/** How often the page asks itself whether that is so. */
 const CHECK = 1_000;
+/** An answer that takes longer is late. Nobody is to see an alarm because a server is slow. */
+const LATE = 3_000;
 /** Once can be a hiccup. */
 const NO_ANSWER = 2;
 
@@ -44,6 +47,8 @@ export function useStatus(): Watch {
     const isOld = () => ago(known) >= TOO_OLD;
     let asked = 0;
     let isWaiting = false;
+    /** When the page asks again after a look that got no answer. */
+    let again = 0;
     let failures = 0;
     /** Whether the page knows which kinds of phone are paired. */
     let isListed = false;
@@ -53,6 +58,7 @@ export function useStatus(): Watch {
       const at = performance.now();
       asked = began;
       isWaiting = true;
+      again = 0;
       let next = SOON;
       try {
         const now = await api.status(true, signal);
@@ -76,10 +82,12 @@ export function useStatus(): Watch {
           known = began;
           setStatus(null);
         }
-      } catch {
+      } catch (error) {
         if (signal.aborted) return next;
-        failures += 1;
+        next = Math.max(next, waitAfter(error));
+        if (!isBusy(error)) failures += 1;
         if (failures >= NO_ANSWER || isOld()) setAnswers(false);
+        again = Date.now() + next;
       }
       isWaiting = false;
       return next;
@@ -87,12 +95,10 @@ export function useStatus(): Watch {
     const stopChecking = whileSeen(() => {
       const timer = setInterval(() => {
         if (!isOld()) return;
-        if (isWaiting) {
-          if (ago(asked) >= CHECK) setAnswers(false);
-        } else if (ago(asked) >= USUAL) {
-          // The timer for the next look stops as well while a laptop sleeps.
-          looking.now();
-        }
+        // After a lost answer the next look may be about to tell that it was only a hiccup.
+        if (isWaiting ? ago(asked) >= LATE : again > Date.now() + CHECK) setAnswers(false);
+        // The timer for the next look stops as well while a laptop sleeps.
+        if (!isWaiting && ago(asked) >= USUAL) looking.now();
       }, CHECK);
       return () => clearInterval(timer);
     });
