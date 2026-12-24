@@ -15,5 +15,5 @@ pub const PROTOCOL: u16 = 1;
 /// The version of `Site`. The engine says in `Hello` which ones it reads.
 pub const FORMAT: u16 = 1;
 
-#[cfg(test)]
-mod sample;
+#[cfg(any(test, feature = "testing"))]
+pub mod sample;

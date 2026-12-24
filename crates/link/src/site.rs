@@ -144,7 +144,8 @@ pub enum NumberFormat {
     InternationalWithPlus,
 }
 
-/// Emergency services see the main number of the trunk.
+/// Emergency services see the main number of the trunk. Trunks without a route are tried after all
+/// that have one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmergencyRoute {
@@ -335,6 +336,8 @@ impl Site {
     /// What is left when the engine has failed with the whole site at each start: enough for calls
     /// to emergency services, and for calls back from them. No phone can sign in.
     ///
+    /// It has every trunk. One without a route is the last that such a call tries, but it is tried.
+    ///
     /// A site that follows the rules still does so afterwards. The revision is 0, so the server
     /// hears that its site is not in use.
     pub fn for_emergency(&self) -> Self {
@@ -347,14 +350,14 @@ impl Site {
             ..Self::empty(self.database)
         };
         for trunk in &self.trunks {
-            let Some(route) = self.emergency.iter().find(|it| it.trunk == trunk.id) else {
-                continue;
-            };
+            let route = self.emergency.iter().find(|it| it.trunk == trunk.id);
+            let closed = Target::Say(Prompt::Closed);
+            let target = route.map_or(closed, |it| Target::Extension(it.callback.clone()));
             small.trunks.push(trunk.clone());
             let mut numbers = self.numbers.iter();
             let main_number = numbers.find(|it| it.number == trunk.main_number);
             small.numbers.extend(main_number.map(|it| OutsideNumber {
-                target: Target::Extension(route.callback.clone()),
+                target,
                 ..it.clone()
             }));
         }

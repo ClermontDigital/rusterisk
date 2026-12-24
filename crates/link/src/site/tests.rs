@@ -147,28 +147,28 @@ fn what_is_kept_for_emergency_calls_follows_the_rules() {
         assert_eq!(check(&kept), Ok(()), "{site:?}");
         assert_eq!(kept.emergency, site.emergency);
         assert_eq!(kept.offices, site.offices);
-        let trunk = |site: &Site, id| {
-            let mut trunks = site.trunks.iter();
-            trunks.find(|trunk| trunk.id == id).cloned()
-        };
-        for route in &kept.emergency {
-            // All that a trunk needs, with its password.
-            let found = trunk(&kept, route.trunk).unwrap();
-            assert_eq!(Some(&found), trunk(&site, route.trunk).as_ref());
+        // All that a trunk needs, with its password. Also those without a route, because a wrong
+        // address is better than no call.
+        assert_eq!(kept.trunks, site.trunks);
+        for trunk in &kept.trunks {
             // A call back goes to whoever is rung, or else to the mobile that the number names.
             let number = |site: &Site| {
                 let mut numbers = site.numbers.iter();
-                numbers.find(|it| it.number == found.main_number).cloned()
+                numbers.find(|it| it.number == trunk.main_number).cloned()
+            };
+            let mut routes = site.emergency.iter();
+            let target = match routes.find(|route| route.trunk == trunk.id) {
+                Some(route) => Target::Extension(route.callback.clone()),
+                None => Target::Say(Prompt::Closed),
             };
             let expected = OutsideNumber {
-                target: Target::Extension(route.callback.clone()),
+                target,
                 ..number(&site).unwrap()
             };
             assert_eq!(number(&kept), Some(expected));
         }
         // Nothing else, and above all no password of a phone.
-        assert_eq!(kept.trunks.len(), kept.emergency.len());
-        assert_eq!(kept.numbers.len(), kept.emergency.len());
+        assert_eq!(kept.numbers.len(), kept.trunks.len());
         assert!(kept.extensions.len() <= kept.emergency.len());
         assert!(kept.extensions.iter().all(|it| it.devices.is_empty()));
         assert!(kept.groups.is_empty() && kept.schedules.is_empty() && kept.origins.is_empty());
