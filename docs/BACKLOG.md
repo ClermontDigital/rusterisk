@@ -48,7 +48,6 @@ Rusterisk is not ready for production. An office also needs these:
 
 ## Voicemail
 
-- Before the call engine takes messages, look again at what the pages say. The notice about mail says that messages can be heard with `*97`, also while voicemail is off. "Callers can leave a message from now on" is shown after switching it on for an extension, whether or not the engine takes any.
 - Tell the app of a new message with a push. Apple allows the pushes that wake a phone only for calls, so this needs a second token.
 - Greetings for a holiday that end by themselves.
 - Offer other voices and languages for the prompts.
