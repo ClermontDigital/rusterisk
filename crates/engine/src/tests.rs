@@ -374,7 +374,8 @@ impl Write for SlowOutput {
 
 #[test]
 fn the_last_words_are_out_however_the_main_thread_ends() {
-    let ends: [(fn(&Log) -> Result<(), EngineError>, &str); 3] = [
+    type Run = fn(&Log) -> Result<(), EngineError>;
+    let ends: [(Run, &str); 3] = [
         (
             |log| {
                 log.say("stopping");
