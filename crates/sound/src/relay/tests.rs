@@ -5,6 +5,8 @@ use types::{Clip, Lane, Maker, OfferId, Repeatable, Side, Timestamp, Unusable, l
 
 use super::*;
 
+mod ways;
+
 const OFFICE: &str = "192.168.1.10";
 const THEIRS: OfferId = their(0);
 const OURS: OfferId = our(0);
@@ -364,7 +366,7 @@ fn packets_are_as_long_as_the_other_phone_wants() {
 #[test]
 fn sound_goes_to_where_it_comes_from() {
     let mut bench = Bench::new([10000, 10002]);
-    // The address in the SDP does not matter, only the port.
+    // Of an SDP with an address on the internet, only the port matters.
     bench.open(A, A_IP);
     bench.take_offer(A, &sdp("8.8.8.8", 5004, "8"));
     bench.open(B, B_IP);
@@ -391,7 +393,7 @@ fn sound_goes_to_where_it_comes_from() {
     bench.heard(10002, first, &rtp(8, 1, 0, 1, b"1"));
     assert_eq!(to(&mut bench), first);
     // Someone else behind the same address can neither take the sound away nor talk into the call.
-    for from in [B_AT, "192.168.1.30:7002", "[::ffff:192.168.1.30]:7004"] {
+    for from in ["192.168.1.30:7002", "[::ffff:192.168.1.30]:7004"] {
         assert_eq!(bench.packet(10002, from, &rtp(8, 2, 0, 1, b"1")), []);
         assert_eq!(to(&mut bench), first, "{from}");
     }
@@ -438,7 +440,8 @@ fn packets_that_only_keep_the_way_open_show_where_the_phone_is() {
         let from = "192.168.1.30:7006";
         assert_eq!(bench.packet(10002, from, &packet), []);
         assert_eq!(bench.heard(10000, A_AT, &rtp(8, 1, 0, 1, b"1")).to, from);
-        assert_eq!(bench.packet(10002, B_AT, &rtp(8, 2, 0, 1, b"1")), []);
+        let other = "192.168.1.30:7008";
+        assert_eq!(bench.packet(10002, other, &rtp(8, 2, 0, 1, b"1")), []);
     }
 }
 
@@ -1140,8 +1143,9 @@ proptest! {
 /// What happens next in the rounds of a leg.
 #[derive(Debug, Clone, Copy)]
 enum Turn {
-    /// The phone offers something, or answers our offer. It names this port.
-    Good(u16),
+    /// The phone offers something, or answers our offer. It names this port, and a router makes
+    /// it look like the second one.
+    Good(u16, u16),
     /// The same, but we have no codec in common.
     Bad,
     /// We offer something, or answer the phone.
@@ -1153,8 +1157,8 @@ enum Turn {
 struct Model {
     leg: LegId,
     address: &'static str,
+    /// The ports that the phone sends from.
     agreed: u16,
-    /// With the port that the phone has named, if it has.
     open: Option<(OfferId, Option<u16>)>,
     rounds: u32,
 }
@@ -1162,14 +1166,14 @@ struct Model {
 impl Model {
     fn turn(&mut self, bench: &mut Bench, other: LegId, turn: Turn) {
         let text = match turn {
-            Turn::Good(port) => sdp(self.address, port, "8"),
+            Turn::Good(port, _) => sdp(self.address, port, "8"),
             _ => sdp(self.address, 7000, "18"),
         };
         let named = match turn {
-            Turn::Good(port) => Some(port),
+            Turn::Good(_, port) => Some(port),
             _ => None,
         };
-        let is_theirs = matches!(turn, Turn::Good(_) | Turn::Bad);
+        let is_theirs = matches!(turn, Turn::Good(..) | Turn::Bad);
         let id = self.open.map_or_else(
             || {
                 self.rounds += 1;
@@ -1222,7 +1226,8 @@ proptest! {
     /// Sound goes on in every moment, and always by what was agreed last.
     #[test]
     fn rounds_that_succeed_and_fail(turns in prop::collection::vec((any::<bool>(), prop_oneof![
-        3 => prop::sample::select(vec![7000, 7002, 7004]).prop_map(Turn::Good),
+        3 => (prop::sample::select(vec![7000, 7002, 7004]), prop::sample::select(vec![0, 1000]))
+            .prop_map(|(port, more)| Turn::Good(port, port + more)),
         1 => Just(Turn::Bad),
         3 => Just(Turn::Ours),
         1 => Just(Turn::Withdraw),
@@ -1237,6 +1242,8 @@ proptest! {
             } else {
                 b.turn(&mut bench, A, turn);
             }
+            // Before the first packet of a round nobody can know about the router.
+            bench.packet(10002, &format!("{B_IP}:{}", b.agreed), &rtp(8, 1, 0, 2, b""));
             bench.hear_each_other(a.agreed, b.agreed);
         }
     }

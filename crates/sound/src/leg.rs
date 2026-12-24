@@ -2,15 +2,17 @@
 
 use std::{
     net::{IpAddr, SocketAddr},
+    sync::Arc,
     time::Duration,
 };
 
-use types::{LegId, Now, OfferId, Random, Sdp, Side, Unusable, limits::SOUND_PACKET_BYTES};
+use types::{LegId, Net, Now, OfferId, Random, Sdp, Side, Unusable, limits::SOUND_PACKET_BYTES};
 
 use crate::{
     rtcp,
     rtp::{Frame, Header, Incoming, Outgoing},
     sdp::{self, Codec, Formats, Origin, Ours, Theirs},
+    way::Way,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +59,16 @@ impl Round {
     }
 }
 
+/// Where a phone wants its packets, and in which round it said so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Named {
+    round: OfferId,
+    /// Before that the phone may not know our port, so what comes there may not be its sound.
+    is_agreed: bool,
+    sound: SocketAddr,
+    reports: Option<SocketAddr>,
+}
+
 /// The port to send from, where to, and what.
 pub type Packet = (u16, SocketAddr, Vec<u8>);
 
@@ -70,6 +82,8 @@ pub struct Leg {
     port: u16,
     office: IpAddr,
     signed_in_from: IpAddr,
+    /// Where else a phone may be, if it says so.
+    local: Arc<[Net]>,
     session: u32,
     version: u32,
     /// The last thing that we said.
@@ -79,14 +93,9 @@ pub struct Leg {
     /// The one that was agreed before it. It counts until the newest one is agreed too, and again
     /// if that one fails.
     before: Option<Round>,
-    /// The round that sound follows, and the port that the phone named in it.
-    followed: Option<(OfferId, u16)>,
-    /// The port where the first sound of this round really came from. A router can change what the
-    /// phone said. It counts until the next round, so that nobody else at its address can take the
-    /// sound away.
-    sound_from: Option<u16>,
-    /// The same for its reports.
-    reports_from: Option<u16>,
+    named: Option<Named>,
+    sound: Way,
+    reports: Way,
     incoming: Incoming,
     outgoing: Outgoing,
     /// What we are called in our reports.
@@ -99,7 +108,7 @@ impl Leg {
         now: Duration,
         id: LegId,
         (office, port): (IpAddr, u16),
-        signed_in_from: IpAddr,
+        (signed_in_from, local): (IpAddr, Arc<[Net]>),
         random: &mut dyn Random,
     ) -> Self {
         Self {
@@ -109,14 +118,15 @@ impl Leg {
             port,
             office,
             signed_in_from: signed_in_from.to_canonical(),
+            local,
             session: u32::from_be_bytes(some(random)),
             version: 1,
             said: None,
             round: None,
             before: None,
-            followed: None,
-            sound_from: None,
-            reports_from: None,
+            named: None,
+            sound: Way::default(),
+            reports: Way::default(),
             incoming: Incoming::default(),
             outgoing: Outgoing::new(
                 now,
@@ -179,15 +189,24 @@ impl Leg {
         }
     }
 
-    /// Belongs behind everything that changes a round. The next packet shows again where the phone
-    /// is, also when it names the same port as before, because a router may have changed it.
+    /// Belongs behind everything that changes a round.
     pub fn follow(&mut self) {
-        let agreed = self.current().filter(|round| round.is_agreed());
-        let agreed = agreed.and_then(|round| Some((round.id, round.theirs.as_ref()?.port)));
-        if agreed != self.followed {
-            self.followed = agreed;
-            self.sound_from = None;
-            self.reports_from = None;
+        let named = self.current().and_then(|round| {
+            let theirs = round.theirs.as_ref()?;
+            let is_local = |ip: &IpAddr| self.local.iter().any(|net| net.contains(*ip));
+            let address = theirs.address.filter(is_local);
+            let at = |port| SocketAddr::new(address.unwrap_or(self.signed_in_from), port);
+            Some(Named {
+                round: round.id,
+                is_agreed: round.is_agreed(),
+                sound: at(theirs.port),
+                reports: theirs.reports_port.map(at),
+            })
+        });
+        if named != self.named {
+            self.named = named;
+            self.sound.begin(named.map(|named| named.sound));
+            self.reports.begin(named.and_then(|named| named.reports));
         }
     }
 
@@ -253,21 +272,21 @@ impl Leg {
         Ok(sdp)
     }
 
-    /// Sound goes to the address that a phone signed in from and comes from there, whatever its SDP
-    /// says.
-    fn is_from_phone(&self, from: SocketAddr, packet: &[u8]) -> bool {
-        from.ip().to_canonical() == self.signed_in_from
-            && from.port() != 0
-            && packet.len() <= SOUND_PACKET_BYTES
+    /// Sound comes from the address that a phone signed in from, or from the one in its SDP if that
+    /// is on a local network. Gives the usual form of the sender.
+    fn sender(&self, from: SocketAddr, packet: &[u8]) -> Option<SocketAddr> {
+        let address = from.ip().to_canonical();
+        let named = self.named.map(|named| named.sound.ip());
+        let is_known = address == self.signed_in_from || Some(address) == named;
+        let is_good = is_known && from.port() != 0 && packet.len() <= SOUND_PACKET_BYTES;
+        is_good.then(|| SocketAddr::new(address, from.port()))
     }
 
     /// Takes a packet from the network. `None` if nobody should hear it.
     pub fn take(&mut self, now: Duration, from: SocketAddr, packet: &[u8]) -> Option<Frame> {
-        if !self.is_from_phone(from, packet) {
-            return None;
-        }
+        let from = self.sender(from, packet)?;
         let (header, sound) = Header::read(packet)?;
-        if *self.sound_from.get_or_insert(from.port()) != from.port() {
+        if !self.sound.takes(from) {
             return None;
         }
         let codec = self.codec_of(header.number)?;
@@ -295,17 +314,19 @@ impl Leg {
     pub fn send(&mut self, now: Duration, frame: &Frame, packet: &mut [u8]) -> Option<Packet> {
         let theirs = self.theirs().filter(|it| it.direction.hears)?;
         let number = theirs.formats.number_of(frame.codec)?;
-        let port = self.sound_from.unwrap_or(theirs.port);
+        // It must not miss the beginning, so this does not wait for its first packet.
+        let at_first = SocketAddr::new(self.signed_in_from, theirs.port);
+        let to = self.sound.found().unwrap_or(at_first);
         let header = self.outgoing.pass(now, frame, number)?;
         let packet = header.write(packet, &frame.sound)?;
-        Some((self.port, self.address(port), packet))
+        Some((self.port, to, packet))
     }
 
     /// Takes a report from the network. It came to the port after ours.
     pub fn take_report(&mut self, now: Duration, from: SocketAddr, packet: &[u8]) {
-        if self.is_from_phone(from, packet)
+        if let Some(from) = self.sender(from, packet)
             && let Some(clock) = rtcp::read(packet)
-            && *self.reports_from.get_or_insert(from.port()) == from.port()
+            && self.reports.takes(from)
             && let Some(clock) = clock
         {
             self.incoming.take_clock(now, clock);
@@ -316,7 +337,10 @@ impl Leg {
     /// goodbye. `None` as long as there was no sound.
     pub fn report(&mut self, now: Now, is_last: bool) -> Option<Packet> {
         let theirs = self.theirs()?;
-        let port = self.reports_from.or(theirs.reports_port)?;
+        let sound = self.sound.found().map(|sound| sound.ip());
+        let address = sound.unwrap_or(self.signed_in_from);
+        let at_first = |port| SocketAddr::new(address, port);
+        let to = self.reports.found().or(theirs.reports_port.map(at_first))?;
         let sent = self.outgoing.report(now.since_start);
         let heard = self.incoming.report(now.since_start);
         let is_useful = match is_last {
@@ -330,11 +354,7 @@ impl Leg {
         self.has_reported = true;
         let us = (self.outgoing.source(), self.name);
         let packet = rtcp::write(now, us, sent, heard, is_last);
-        Some((self.port + 1, self.address(port), packet))
-    }
-
-    fn address(&self, port: u16) -> SocketAddr {
-        SocketAddr::new(self.signed_in_from, port)
+        Some((self.port + 1, to, packet))
     }
 }
 

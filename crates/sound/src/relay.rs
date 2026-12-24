@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     net::{IpAddr, SocketAddr},
+    sync::Arc,
     time::Duration,
 };
 
@@ -39,7 +40,8 @@ pub struct Out {
 /// Each `Open` is followed by one `Close`. Until then a leg keeps its port, even if it has failed
 /// and is not in the table any more.
 pub struct Sound {
-    settings: Settings,
+    office: IpAddr,
+    local: Arc<[Net]>,
     random: Box<dyn Random>,
     /// Behind a pointer, because each packet takes two of them out and puts them back.
     legs: HashMap<LegId, Box<Leg>>,
@@ -51,8 +53,9 @@ pub struct Sound {
 impl Sound {
     pub fn new(settings: Settings, random: Box<dyn Random>) -> Self {
         Self {
+            office: settings.office,
+            local: settings.local.into(),
             ports: Ports::new(&settings.ports),
-            settings,
             random,
             legs: HashMap::new(),
             reports: BTreeSet::new(),
@@ -181,8 +184,9 @@ impl Sound {
         let Some(port) = self.ports.take(id) else {
             return self.fail(id, "no port is free", out);
         };
-        let ours = (self.settings.office, port);
-        let leg = Leg::new(now.since_start, id, ours, signed_in_from, &mut *self.random);
+        let ours = (self.office, port);
+        let theirs = (signed_in_from, Arc::clone(&self.local));
+        let leg = Leg::new(now.since_start, id, ours, theirs, &mut *self.random);
         self.reports.insert((leg.report_at, id));
         self.legs.insert(id, Box::new(leg));
     }
