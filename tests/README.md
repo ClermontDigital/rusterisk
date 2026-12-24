@@ -129,12 +129,14 @@ someone starts them on GitHub:
 - `fuzz.yml` throws bytes at each parser for an hour. On every change it is five
   minutes. What it finds is encrypted, because it can be a hole that is still
   open. The same goes for whatever else tries things at random or on purpose, when it
-  fails on GitHub: `run.sh --hostile`, `crates/office` and the random tests of
-  `crates/calls`. See [`quietly.sh`](../.github/quietly.sh). To try a target
-  yourself, with cargo-fuzz and a nightly Rust:
+  fails on GitHub: `run.sh --hostile`, `crates/office`, and each test in `proptest!`,
+  which [`random-tests.sh`](../.github/random-tests.sh) finds by itself. See
+  [`quietly.sh`](../.github/quietly.sh). To try a target yourself, with cargo-fuzz and a
+  nightly Rust:
   `cargo fuzz run --fuzz-dir crates/sip/fuzz whole -- -len_control=0 -max_len=9000`
 - `storms.yml` runs `crates/office` with 20 times as many storms. For one test:
-  `OFFICE_TIMES=20 cargo test --package office <name>`
+  `OFFICE_TIMES=20 cargo test --package office <name>`. On GitHub each run has other
+  storms. To repeat one, take the `OFFICE_LUCK` that it says at the beginning.
 
 ## Adding a test
 
