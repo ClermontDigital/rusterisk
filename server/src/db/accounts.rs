@@ -254,7 +254,7 @@ impl Db {
         };
         let created_at = from_unix_seconds(row.try_get("created_at")?);
         let mut last_used_at = from_unix_seconds(row.try_get("last_used_at")?);
-        if used && now > last_used_at + USE_COUNTS_AFTER && self.keep_going(id, now).await? {
+        if used && now > last_used_at + USE_COUNTS_AFTER && self.keep_going(id, now).await {
             last_used_at = now;
         }
         Ok(Some(Session {
@@ -266,28 +266,34 @@ impl Db {
     }
 
     /// Says no if it cannot be saved. That is no reason to refuse somebody who only wants to look.
-    async fn keep_going(&self, id: &SecretHash, now: SystemTime) -> Result<bool, DbError> {
-        // Whoever had it before may have found out that nothing can be saved.
-        let mut connection = self.pool.acquire().await?;
+    async fn keep_going(&self, id: &SecretHash, now: SystemTime) -> bool {
         let unsaved = || {
             let last = self.use_unsaved.lock();
             last.unwrap_or_else(PoisonError::into_inner)
         };
+        let is_recent = |last: Instant| last.elapsed() < USE_COUNTS_AFTER;
         // Each try can take seconds, in which nobody else gets the connection.
-        if unsaved().is_some_and(|last| last.elapsed() < USE_COUNTS_AFTER) {
-            return Ok(false);
+        if unsaved().is_some_and(is_recent) {
+            return false;
         }
-        let saved = sqlx::query("UPDATE sessions SET last_used_at = ? WHERE id_hash = ?")
-            .bind(unix_seconds(now))
-            .bind(id.to_hex())
-            .execute(&mut *connection)
-            .await;
-        if let Err(error) = saved.map_err(DbError::from) {
+        let saved = async {
+            let mut tx = self.begin().await?;
+            sqlx::query("UPDATE sessions SET last_used_at = ? WHERE id_hash = ?")
+                .bind(unix_seconds(now))
+                .bind(id.to_hex())
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok::<_, DbError>(())
+        };
+        let Err(error) = saved.await else {
+            return true;
+        };
+        // Others may have tried at the same time.
+        if !unsaved().replace(Instant::now()).is_some_and(is_recent) {
             error!(%error, "sessions end early, because it cannot be saved that they are used");
-            *unsaved() = Some(Instant::now());
-            return Ok(false);
         }
-        Ok(true)
+        false
     }
 
     pub async fn end_session(&self, id: &SecretHash) -> Result<(), DbError> {

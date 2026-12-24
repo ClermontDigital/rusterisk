@@ -65,6 +65,12 @@ pub const FILE: &str = "rusterisk.db";
 /// What SQLite calls it when another program holds the file.
 const SQLITE_BUSY: u32 = 5;
 
+/// How a change begins while another program is known to hold the file. Nobody can look anything up
+/// while a change waits, so each one tries only for a moment. The one that gets in has the normal
+/// time again, which is the one in `options`.
+const BEGIN_BRIEFLY: &str =
+    "PRAGMA busy_timeout = 100; BEGIN IMMEDIATE; PRAGMA busy_timeout = 5000";
+
 /// Keeps one extension from ringing without end.
 const MAX_DEVICES_PER_EXTENSION: usize = ::types::limits::DEVICES_PER_EXTENSION;
 
@@ -95,7 +101,7 @@ pub enum DbError {
     Migrate(#[from] sqlx::migrate::MigrateError),
     #[error("the table {0} refers to rows that do not exist. Restore the database from a backup")]
     BrokenReferences(String),
-    /// SQLite has waited for it, for as long as `options` says.
+    /// SQLite has waited for it, for as long as `options` or `BEGIN_BRIEFLY` says.
     #[error(
         "another program holds the database file {}, so it cannot be read or changed. Look for a \
          copy that is being made of it, and for a tool that has it open",
@@ -218,6 +224,9 @@ pub struct Db {
     pool: SqlitePool,
     /// When somebody got the only connection the last time.
     handed_out: Arc<Mutex<Instant>>,
+    /// Whether another program held the file when the last change wanted to begin. Whoever wants to
+    /// begin one takes this first.
+    is_held: Arc<tokio::sync::Mutex<bool>>,
     /// When it could not be saved the last time that somebody uses their session.
     use_unsaved: Arc<Mutex<Option<Instant>>>,
     keep: Keep,
@@ -276,6 +285,7 @@ impl Db {
         Ok(Self {
             pool,
             handed_out,
+            is_held: Arc::default(),
             use_unsaved: Arc::default(),
             keep: Keep::default(),
         })
@@ -315,10 +325,20 @@ impl Db {
     /// On a task of its own, which comes to its end even if nobody waits for it any more. A change
     /// that has begun is always either finished or taken back, so that the next one can begin.
     async fn begin(&self) -> Result<Transaction<'static, Sqlite>, DbError> {
-        let pool = self.pool.clone();
-        let begun = tokio::spawn(async move { pool.begin_with("BEGIN IMMEDIATE").await });
+        let (pool, is_held) = (self.pool.clone(), self.is_held.clone());
+        let begun = tokio::spawn(async move {
+            let mut is_held = is_held.lock().await;
+            let begin = if *is_held {
+                BEGIN_BRIEFLY
+            } else {
+                "BEGIN IMMEDIATE"
+            };
+            let begun = pool.begin_with(begin).await.map_err(DbError::from);
+            *is_held = matches!(begun, Err(DbError::Held));
+            begun
+        });
         // The task ends without a result only if sqlx panics.
-        Ok(begun.await.map_err(|_| sqlx::Error::WorkerCrashed)??)
+        begun.await.map_err(|_| sqlx::Error::WorkerCrashed)?
     }
 
     /// Starts a change that someone asked for. What let them in was checked before their request
@@ -977,6 +997,35 @@ mod tests {
         let error = add(&db, "101").await.unwrap_err();
         assert!(matches!(error, DbError::Held), "{error}");
         assert!(error.to_string().contains(FILE), "{error}");
+    }
+
+    /// While a change waits, nobody can look anything up.
+    #[tokio::test]
+    async fn only_the_first_change_waits_long_for_another_program() {
+        let (dir, db) = open().await;
+        let file = dir.path().join("test.db");
+        let mut other = options(&file).connect().await.unwrap();
+        let mut sql = async |statement| {
+            let done = sqlx::raw_sql(statement).execute(&mut other);
+            done.await.unwrap();
+        };
+        sql("BEGIN IMMEDIATE").await;
+        assert!(matches!(add(&db, "101").await, Err(DbError::Held)));
+        let start = Instant::now();
+        for _ in 0..5 {
+            assert!(matches!(add(&db, "101").await, Err(DbError::Held)));
+        }
+        assert!(start.elapsed() < Duration::from_secs(4));
+        sql("ROLLBACK").await;
+        add(&db, "101").await.unwrap();
+        // From then on, each has the normal time again.
+        sql("BEGIN IMMEDIATE").await;
+        let release = async {
+            sleep(Duration::from_secs(1)).await;
+            sql("ROLLBACK").await;
+        };
+        let (added, ()) = tokio::join!(add(&db, "102"), release);
+        added.unwrap();
     }
 
     pub(super) async fn add(db: &Db, number: &str) -> Result<DeviceId, DbError> {
