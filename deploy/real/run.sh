@@ -409,8 +409,8 @@ if [ "$part" = update-server ]; then
   want 'it leads back' "$(state)" "$OLD"
   want 'the pages are open' "$(pages)" open
   has 'it says so' "$W/out" 'THE OLD SERVER RUNS, with the data from before the update.'
-  want 'and its last line says what the record does not have' "$(tail -n 1 "$W/out")" \
-    'Calls to 000 since the update are not in this record. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
+  want 'and its last line says what the data that is back does not have' "$(tail -n 1 "$W/out")" \
+    'Calls to 000 since the update are not in the data that is back now. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
   want 'the newer database is set aside' "$(tr '\n' ' ' < "$c/after.db")" 'migration 1 old-data migration 2 '
   want 'no server has started with open pages' "$(grep -c open "$seen/starts")" 0
 
@@ -437,7 +437,7 @@ if [ "$part" = update-server ]; then
   show 'back-server restore'
   want 'the data from before is back, and waits' "$(state) $(pages)" "${OLD}waits waits"
   has 'it says what comes next' "$W/out" 'Type: docker compose exec server rusterisk-server restored ACCOUNT'
-  has 'and what the record does not have' "$W/out" 'Calls to 000 since the update are not in this record.'
+  has 'and what that data does not have' "$W/out" 'Calls to 000 since the update are not in the data that is back now.'
   docker compose exec -T server rusterisk-server restored somebody < /dev/null > /dev/null 2>&1
   want 'that command opens the pages' "$(pages)" open
   back restore
@@ -504,6 +504,8 @@ if [ "$part" = update-server ]; then
   tell server journal stays
   update
   want 'a journal that is not empty' $? 1
+  has 'it says that the server did not end cleanly' "$W/out" \
+    'The server did not end cleanly: its database has a journal that is not empty.'
   forget
   by_word
   want 'then what it says' "$(state)" "$OLD"
@@ -719,6 +721,8 @@ if [ "$part" = back-server ]; then
   back
   want 'back with a trial that a person has made' "$? $(state)" "1 ${OLD}trial"
   has 'it names the way' "$W/out" './back-server restore'
+  want 'and the stop names the line that looks for the trial' \
+    "$(grep -c "^STOPPED at line $(line_of back-server '^ours || false$')\.\$" "$W/out")" 1
   for x in before.db image; do
     fresh
     update
@@ -814,6 +818,13 @@ if [ "$part" = back-server ]; then
   back restore
   want 'restore after an update that stopped at its check is that of the update before' \
     "$? $(state)" '0 yes l l [migration 1 last-month ] waits'
+  fresh
+  kill_after update-server "$(line_of update-server '^mv .*before.db')" "$N"
+  by_file
+  back restore
+  want 'restore after an update that had put its copy away and never started its server' \
+    "$? $(state)" "1 $OLD"
+  has 'it says so' "$W/out" 'The update never started its server, so there is nothing to put back'
 
   section 'A stop after each line of back-server'
   last=$(lines back-server)
@@ -1043,6 +1054,15 @@ if [ "$part" = replace ]; then
   want 'the server is away: nobody knows, and a person decides' "$? $(engine)" '0 yes f f'
   has 'it says so' "$W/out" 'Nobody knows'
 
+  section 'A compose file that names an image of its own'
+  fresh
+  printf 'services:\n  engine:\n    image: %s\n' "$E" > compose.override.yaml
+  swap yes engine "$F"
+  want 'replace does not keep the name of an image that Docker has not started' "$? $(engine)" '1 yes e e'
+  has 'it says so' "$W/out" 'Docker runs engine with another image. The compose file has to take the image from .env.'
+  has 'and that the old one runs' "$W/out" 'The old one runs again.'
+  rm compose.override.yaml
+
   section 'A new one that ends after 2 s'
   fresh
   began=$SECONDS
@@ -1233,6 +1253,12 @@ if [ "$part" = docker ]; then
   want 'with one, it waits until the check says healthy' "$5 $([ "$6" -ge 30 ] && echo waited)" '0 waited'
   echo "Docker: and Compose says then: $(said checked-ends)"
   want 'and it fails for a container that never gets there' "$7" 1
+  asks=$(sed -n "s/^is() { docker inspect --format '\(.*\)' \"\$id\"; }.*/\1/p" "$from/replace")
+  set -- $(how "$asks" plain) $(how "$asks" checked)
+  echo "Docker: replace asks for '$asks'. Of a container without a health check Docker says: $1 $2, its start, and $([ "$4" = "$X" ] && echo 'the image as .env names it' || echo "the image as $4"). Of one whose check says healthy: $5 $6."
+  want 'Docker says none where there is no health check, and names the image as .env does' \
+    "$1 $2 $([ "$4" = "$X" ] && echo same) $5 $6 $([ "$8" = "$E" ] && echo same)" \
+    'running none same running healthy same'
   tell phones health unwell
   set -- $(waited turns)
   echo "Docker: for a container whose health check says unhealthy, it ends with $1 after $(tenths "$2") s. Compose says then: $(said turns)"
@@ -1363,6 +1389,22 @@ if [ "$part" = docker ]; then
   want 'compose up for the old image takes a container that is being stopped as one that runs' \
     "$1 $2 $3$code $at_once$(made turns)" 'yes 130 h:running i:created 0 h:running h:exited '
   show 'compose up'
+  probe rm -sf turns > /dev/null 2>&1
+  probe up -d --wait turns > /dev/null 2>&1
+  health healthy
+  rm -f "$seen/asked"
+  interrupt INT "test -e $seen/asked" env --chdir="$W/probe" "TURNS=$I" docker compose up -d --no-deps \
+    --wait --wait-timeout 60 turns
+  set -- "$reached" "$code" "$(made turns)"
+  began=$(now)
+  TURNS=$I probe up -d --no-deps --wait --wait-timeout 60 turns > "$W/out" 2>&1
+  code=$?
+  took=$(($(now) - began))
+  at_once=$(made turns)
+  both=$(probe ps --quiet turns | grep -c .)
+  sleep 11
+  echo "Docker: the same \"compose up --wait\" with the new image comes again at once after such a SIGINT ($1, the first one ended with $2, and there was: $3). It ends with $code after $(tenths "$took") s. Then there is: ${at_once}and \"compose ps --quiet\" names $both. 11 s later: $(made turns)"
+  show 'compose up'
   forget
 
   section 'A service that has no container'
@@ -1391,6 +1433,14 @@ if [ "$part" = docker ]; then
 
   section 'After compose stop, and after a restart of the daemon'
   probe stop checked > /dev/null 2>&1
+  named() { # SERVICE: how many containers "compose ps --status running" names for it, and how it ends
+    local ids code=0
+    ids=$(probe ps --status running --quiet "$1" 2> /dev/null) || code=$?
+    echo "$(grep -c . <<< "$ids") $code"
+  }
+  set -- "$(named checked)" "$(named turns)" "$(named plain)"
+  echo "Docker: \"compose ps --status running --quiet\" names ${3% *} for a service that runs. For one that \"compose stop\" has stopped it names ${1% *} and ends with ${1#* }, and for one that has no container ${2% *} and ${2#* }."
+  want 'compose ps --status running names what runs, and nothing that was stopped' "$1, $3" '0 0, 1 0'
   before=$(how '{{.State.StartedAt}}' plain)
   restart_docker
   sleep 3
