@@ -268,6 +268,10 @@ jobs:
           done
           answer 10003 "POST /api/v1/extensions" '{"number":"109","name":"Reception"}' |
             jq --exit-status .applied
+          # What an update asks: the old server, and the new release with a copy of the data.
+          docker exec "$server" rusterisk-server calls
+          docker exec "$server" cp /data/rusterisk.db /data/before.new
+          docker compose run --rm --no-deps -T server check-database before.new
           # The user of the health check gets nothing else, and nobody else gets anything.
           answer 10001 "GET /api/v1/status" | jq --exit-status '.error.code == "forbidden"'
           [ -z "$(answer 0 "GET /healthz")" ]
@@ -287,6 +291,8 @@ jobs:
             grep "^tmpfs /run/web " /proc/mounts
           '
           [ -z "$(docker port "$server")" ]
+          # An update waits as long as this before it counts as failed.
+          [ "$(docker inspect --format '{{.Config.Healthcheck.StartPeriod}}' "$server")" = 3m0s ]
           how=$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.LogConfig.Config}}' "$server")
           echo "$how"
           [ "$how" = "unless-stopped map[max-file:3 max-size:10m mode:non-blocking]" ]
