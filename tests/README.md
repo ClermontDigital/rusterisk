@@ -77,7 +77,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | Together | The phones of another database do not take the place of those that the engine has, unless somebody has said so. An older copy does, and the server says so | `b6`, `b7`, `b8` |
 | Together | When the engine goes back to an older site, the server says which removed phones work again. It does not send the same site for ever | `d3`, `d8`, `b13` |
 | Together | A database that another program holds does not end the server. One that is stuck does, and Docker starts it again | `b9`, `b10` |
-| Journal | Each call gets into the database once, wherever either side is killed, and with a disk that is full, broken or an older copy | `d1`, `d2`, `d4`, `d5`, `d6`, `d8` |
+| Journal | Each call gets into the database once, wherever either side is killed, and with a disk that is full, broken or an older copy | `d1`, `d2`, `d4` to `d6`, `d8`, `d9` |
 | Others | Phones by other people can call, hold, change the codec and hang up, and nothing is left. They understand it when we ask them for a change | `t1` to `t9`. The last part: `t1`, `t2`, `t9` |
 
 The tests of the server itself have an engine that is made up. What only those show,

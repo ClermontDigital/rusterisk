@@ -43,6 +43,7 @@ def everything():
     run("d6", older_disk, office, ledger)
     run("d7", slow_disk, office)
     run("d8", closed_disk, office, ledger)
+    run("d9", two_names, office, ledger)
 
 
 def answers_again():
@@ -162,20 +163,22 @@ def full_disk(office, ledger):
         before = helps()
         stop("server")
         host("disk", "full")
-        callers.call(150)
-        got = help_needed.invite("000")  # there is no line, and nobody outside
-        check(got.status == 503, f"a call for help without a line gets {got}")
-        kill("engine")
-        start("engine")
-        answers_again()
-        callers.call(10)
-        start("server")
-        took = office.agree(AGAIN)
-        office.until_warned("The disk is full")
-        ledger.add(callers)
-        detail = ledger.balance()
-        check(helps() - before == 1, f"the call for help is there {helps() - before} times")
-        host("disk", "free")
+        try:
+            callers.call(150)
+            got = help_needed.invite("000")  # there is no line, and nobody outside
+            check(got.status == 503, f"a call for help without a line gets {got}")
+            kill("engine")
+            start("engine")
+            answers_again()
+            callers.call(10)
+            start("server")
+            took = office.agree(AGAIN)
+            office.until_warned("The disk is full")
+            ledger.add(callers)
+            detail = ledger.balance()
+            check(helps() - before == 1, f"the call for help is there {helps() - before} times")
+        finally:
+            host("disk", "free")
     return f"they agreed after {took:.1f} s\n{detail}"
 
 
@@ -272,12 +275,11 @@ def closed_disk(office, ledger):
             check(len(says["removed_phones"]) == 1, "it names another one")
             check(office.api("POST", "/engine/try-again")["applied"], "the engine did not take it")
             refuses(removed, "109")
-        # This run has a journal of its own, because it cannot write down any numbers.
+        # The journal of this run has a name of its own, because it cannot reserve any numbers.
         callers.call(20)
         finds_nobody(other)
         ledger.add(callers)
         ledger.balance()
-        # And with the server away, entries under two names wait at the same time.
         stop("server")
         callers.call(20)
         host("disk", "open")
@@ -295,3 +297,28 @@ def closed_disk(office, ledger):
             refuses(removed, "109")
     return (f"it got the site {kills} times, and then nobody sent it again by itself\n"
             f"with the disk back, they agreed after {took:.1f} s\n{detail}")
+
+
+def two_names(office, ledger):
+    """While the server is away, the engine starts again with a disk that takes nothing. So what it
+    has not sent yet is under one name, and what it writes down from then on is under the next one.
+    """
+    with Callers(office, CALLERS) as callers:
+        before = {journal for _, journal, _ in entries()}
+        stop("server")
+        callers.call(20)
+        host("disk", "closed")
+        try:
+            kill("engine")
+            start("engine")
+            answers_again()
+            callers.call(20)
+            start("server")
+            ledger.add(callers)
+            detail = ledger.balance()
+            names = {journal for _, journal, _ in entries()} - before
+            check(len(names) == 1, f"the calls came under {len(names)} new names, and not one")
+        finally:
+            host("disk", "open")
+        took = office.agree(SAVED_WITHIN)
+    return f"with the disk back, they agreed after {took:.1f} s\n{detail}"
