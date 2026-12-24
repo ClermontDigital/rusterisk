@@ -347,19 +347,22 @@ async fn about_the_connection() -> Answers {
     ]
 }
 
-/// The engine starts while another program copies the database.
+/// A change waits for the engine, which comes back while another program copies the database.
 async fn about_a_held_database() -> Value {
     let test = TestServer::start().await;
     test.create("101").await;
-    status(&test, |now| now["voicemail"]["state"] == "ready").await;
+    status(&test, |now| has_trouble(now, None)).await;
+    test.engine.stop();
+    until(async || get(&test, "status").await["engine"] == "unreachable").await;
+    assert!(!rename_101(&test, "Front desk").await);
     let mut other = people::database(&test).await;
     let begin = sqlx::raw_sql("BEGIN IMMEDIATE").execute(&mut other);
     begin.await.unwrap();
-    test.engine.stop();
     test.engine.start_again();
     status(&test, |now| {
         let reason = now["pending"]["reason"].as_str();
-        reason.is_some_and(|reason| reason.starts_with("Another program"))
+        let is_held = reason.is_some_and(|reason| reason.starts_with("Another program"));
+        is_held && has_trouble(now, None)
     })
     .await
 }
