@@ -254,6 +254,8 @@ struct Ledger {
     /// For a caller: the phones that have to ring from this step on, and those that do.
     wanted: BTreeSet<DeviceId>,
     rung: BTreeSet<DeviceId>,
+    /// For a caller: who rings from this step on, as the journal has it.
+    named: Vec<ExtensionId>,
     /// For a caller: why phones have stopped ringing.
     reasons: Vec<Cause>,
     /// For a caller: how long the phones ring once the first one says that it does, when they stop,
@@ -292,6 +294,12 @@ fn roundabout() -> Site {
 fn everyone() -> impl Iterator<Item = (&'static str, u8)> {
     let phones = |extension| (1..=PHONES_OF_EACH).map(move |n| (extension, n));
     PHONES.into_iter().chain(CROWD.into_iter().flat_map(phones))
+}
+
+/// The extension that has this phone.
+fn owner(phone: &DeviceId) -> ExtensionId {
+    let whose = everyone().find(|(extension, n)| device(extension, *n) == *phone);
+    id_of(whose.unwrap().0)
 }
 
 /// Those that have to ring if so many can: each time one of whoever has the fewest so far, and
@@ -1078,6 +1086,13 @@ impl Town {
                 assert_eq!(self.numbers.insert(*record, self.began), None);
                 assert!(self.journal.insert(self.began));
             }
+            Output::Journal(Store::Calls, Entry::Rings { record, extensions }) => {
+                let n = self.numbers[record];
+                assert!(self.journal.contains(&n));
+                let mut legs = self.ledger.values_mut();
+                let caller = legs.find(|leg| leg.call == n && leg.caller.is_none());
+                caller.unwrap().named.extend(extensions);
+            }
             Output::Journal(Store::Calls, Entry::Ended { record, .. }) => {
                 assert!(self.journal.remove(&self.numbers[record]));
             }
@@ -1297,6 +1312,10 @@ impl Town {
         for caller in self.ledger.values_mut() {
             let (wanted, rung) = (mem::take(&mut caller.wanted), mem::take(&mut caller.rung));
             assert!(has_broken || wanted == rung, "{context}: {wanted:?} ring");
+            let whose: BTreeSet<_> = rung.iter().map(owner).collect();
+            let mut named = mem::take(&mut caller.named);
+            named.sort();
+            assert!(whose.into_iter().eq(named), "{context}");
         }
 
         let pairs: Vec<_> = self.bench.exchange.pairs.keys().copied().collect();

@@ -465,6 +465,53 @@ fn one_after_the_other() -> Vec<IpAddr> {
     phones.collect()
 }
 
+/// What the journal says about who rings, in this order.
+fn written(out: &[Output]) -> Vec<(RecordId, Vec<ExtensionId>)> {
+    let entries = out.iter().filter_map(|output| match output {
+        Output::Journal(Store::Calls, Entry::Rings { record, extensions }) => {
+            Some((*record, extensions.clone()))
+        }
+        _ => None,
+    });
+    entries.collect()
+}
+
+/// Each time that phones begin to ring, and with everyone who has one of them, once.
+#[test]
+fn the_journal_says_who_rings() {
+    let entry = |who: &[&str]| {
+        let who = who.iter().map(|it| id_of(it));
+        vec![(record_of(A), who.collect::<Vec<_>>())]
+    };
+    // 911 is away, 104 has no phone, and 101 calls.
+    let mut bench = with_group(Some(to_extension("103")));
+    let out = bench.call("600");
+    assert_eq!(written(&out), entry(&["102", "103"]));
+    let is_entry = |output: &&Output| matches!(output, Output::Journal(..));
+    let first = out.iter().find(is_entry);
+    assert!(matches!(
+        first,
+        Some(Output::Journal(_, Entry::Began { .. }))
+    ));
+    // That they do ring is nothing new, and neither is that one of them does not want to.
+    ring(&mut bench);
+    assert_eq!(written(&bench.refuse(B, Refusal::Busy)), []);
+    assert_eq!(written(&bench.wait(10)), entry(&["103"]));
+
+    // Whoever is left out because there is no room does not ring.
+    let mut bench = with_a_large_group();
+    leave(&mut bench, 3);
+    let out = bench.call("600");
+    assert_eq!(written(&out), entry(&CROWD[..3]));
+
+    // Nobody rings.
+    for (number, free) in [("104", 3), ("102", 0)] {
+        let mut bench = Bench::new();
+        leave(&mut bench, free);
+        assert_eq!(written(&bench.call(number)), [], "{number}");
+    }
+}
+
 /// It leaves 40 legs to other calls, but a few of its phones ring as long as there is any room.
 #[test]
 fn how_many_phones_of_a_large_group_ring() {
