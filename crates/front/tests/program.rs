@@ -390,6 +390,8 @@ fn a_browser_that_has_ended_holds_nothing_behind_the_front() {
                 browser.send(&question);
                 if says_so {
                     browser.end();
+                    // It is told that this is the end, as TLS has it, and gets nothing more.
+                    assert_eq!(browser.rest(), (Vec::new(), true));
                 }
                 browser.local
             });

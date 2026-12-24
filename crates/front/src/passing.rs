@@ -244,6 +244,9 @@ impl Passing<'_> {
                                 // All that the client has sent has gone on. Behind pages its
                                 // place counts until the server's side is closed too, so that
                                 // side is closed now, both ways, and nothing more is waited for.
+                                // The client is told that this is the end, if the kernel takes
+                                // that now.
+                                let _ = Pin::new(&mut self.client).poll_shutdown(cx);
                                 return Some(End::Closed);
                             }
                             self.up = Up::Ending;
