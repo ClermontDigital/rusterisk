@@ -18,7 +18,7 @@ const NONE = "These phones cannot call emergency services.";
 const TRY = "Try the last change again";
 
 const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> = {
-  fine: { ids: ["warnings"], says: ["The call engine warns", "Nothing is kept on the disk yet."] },
+  fine: { ids: [], says: [] },
   busy: {
     ids: ["other-office", "warnings"],
     says: ["No phone line of office 2 answers.", "It refuses new calls, but not those for help"],
@@ -36,10 +36,10 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
   },
   other_version: {
     ids: ["engine", "warnings", "pending"],
-    says: ["update both to the same release"],
+    says: ["update both to the same release", "The engine has no site yet"],
   },
   other_database: {
-    ids: ["engine", "warnings", "pending"],
+    ids: ["engine", "pending"],
     says: ["The call engine has other phones than these pages"],
   },
   nonsense: {
@@ -48,25 +48,32 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
   },
   unsaved: {
     ids: ["warnings", "not-saved"],
-    says: ["All changes work, but the call engine has not saved them yet"],
+    says: [
+      "All changes work, but the call engine has not saved them yet",
+      "The engine cannot write to its disk, and tries again every 10 seconds.",
+    ],
   },
   older_copy: {
-    ids: ["older-copy", "warnings"],
+    ids: ["older-copy"],
     says: ["Phones and accounts that were removed may work again"],
   },
   left_out: {
-    ids: ["warnings", "problems"],
+    ids: ["problems"],
     says: [
       "Extension 103 does not work",
       "Extension 103: None of its phones can make or take calls. This engine does not like it.",
     ],
   },
   not_taken: {
-    ids: ["warnings", "pending", "problems"],
+    ids: ["pending", "problems"],
     says: [
       "because of extension 104: This engine does not like it. The server does not try this again",
       "Extension 103 does not work",
     ],
+  },
+  held: {
+    ids: ["pending"],
+    says: ["Another program holds the server's database, for example to copy it."],
   },
   previous: {
     ids: ["still-signed-in", "set-aside", "warnings"],
@@ -83,18 +90,18 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
     says: ["No phone works", "no phone is signed in"],
   },
   goes_back: {
-    ids: ["set-aside", "warnings"],
+    ids: ["set-aside"],
     says: ["The last change does not work", "The server tries again at"],
   },
   failing: {
-    ids: ["warnings", "journal", "settings", "push-failing", "voicemail-full", "mail"],
+    ids: ["journal", "settings", "push-failing", "voicemail-full", "mail"],
     says: ["correct RUSTERISK_WS_URL and", "The disk of the server is nearly full"],
   },
   unreadable: {
-    ids: ["warnings", "voicemail-unreadable"],
+    ids: ["voicemail-unreadable"],
     says: ["Voicemail messages may be missing here"],
   },
-  no_voicemail: { ids: ["warnings"], says: [] },
+  no_voicemail: { ids: [], says: [] },
 };
 
 for (const name of Object.keys(EXPECTED) as Name[]) {

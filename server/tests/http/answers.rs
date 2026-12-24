@@ -58,6 +58,12 @@ fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
             "password" | "setup_code" | "enrolment" | "totp_secret" | "totp_url"
             | "recovery_codes" => *text = "secret".into(),
             "delete_on" => *text = "2026-05-01".into(),
+            // The revision of a site goes by the time.
+            "warnings" => {
+                if let Some((start, _)) = text.split_once(" Its revision: ") {
+                    *text = format!("{start} Its revision: 1800000000");
+                }
+            }
             _ if text.len() == 20 && text.ends_with('Z') => *text = "2026-01-31T09:30:00Z".into(),
             _ => {}
         },
@@ -80,6 +86,7 @@ async fn answers() -> Value {
     all.push(("GET audit", about_calls_for_help().await));
     let mut statuses = about_the_engine().await;
     statuses.extend(about_the_connection().await);
+    statuses.push(("held", about_a_held_database().await));
     statuses.extend(about_failures_of_the_engine().await);
     statuses.push(("older_copy", about_an_older_copy().await));
     statuses.extend(about_the_server().await);
@@ -210,6 +217,8 @@ async fn about_calls_for_help() -> Value {
 async fn about_the_engine() -> Answers {
     let test = TestServer::with(|config| {
         config.url = SITE.parse().ok();
+        // What the engine warned of before is soon forgotten.
+        config.timing.engine.ask_every = Duration::from_millis(50);
         config.mail = MailSettings {
             is_wanted: true,
             server: "127.0.0.1:1".parse().ok(),
@@ -245,7 +254,10 @@ async fn about_the_engine() -> Answers {
     test.engine.dislikes(&["extension 103", "extension 104"]);
     test.engine.names(1);
     test.create("103").await;
-    let left_out = status(&test, |now| now["problems"][0].is_object()).await;
+    let left_out = status(&test, |now| {
+        now["problems"][0].is_object() && now["engine_status"]["warnings"] == json!([])
+    });
+    let left_out = left_out.await;
     assert_eq!(test.create("104").await["applied"], false);
     let not_taken = status(&test, |now| {
         let said = now["pending"]["reason"].as_str();
@@ -333,6 +345,23 @@ async fn about_the_connection() -> Answers {
         ("other_version", other_version),
         ("other_database", other_database),
     ]
+}
+
+/// The engine starts while another program copies the database.
+async fn about_a_held_database() -> Value {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    status(&test, |now| now["voicemail"]["state"] == "ready").await;
+    let mut other = people::database(&test).await;
+    let begin = sqlx::raw_sql("BEGIN IMMEDIATE").execute(&mut other);
+    begin.await.unwrap();
+    test.engine.stop();
+    test.engine.start_again();
+    status(&test, |now| {
+        let reason = now["pending"]["reason"].as_str();
+        reason.is_some_and(|reason| reason.starts_with("Another program"))
+    })
+    .await
 }
 
 /// As when somebody has put a backup back, and the engine still has its own disk.
