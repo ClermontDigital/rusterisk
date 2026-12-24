@@ -217,7 +217,10 @@ fn a_phone_changes_the_call() {
         accept(&mut world, leg, id, HELD);
         let ok = world.got_one(at, "200");
         assert_eq!(ok.body(), HELD);
-        assert_eq!((ok.header("From"), ok.header("To")), (&*phone.from, &*phone.to));
+        assert_eq!(
+            (ok.header("From"), ok.header("To")),
+            (&*phone.from, &*phone.to)
+        );
         assert_eq!(ok.header("Contact"), format!("<sip:rusterisk@{OFFICE}>"));
         world.send(at, &invite);
         assert_eq!(world.got_one(at, "200"), ok);
@@ -513,7 +516,10 @@ fn nobody_else_can_change_a_call() {
         world.got_one(elsewhere, "481");
         let invite = phone.is_offered(&mut world, 1, HOLD);
         world.send(elsewhere, &invite.reply("200 OK", "", HELD));
-        world.send(phone.at, &invite.reply("200 OK", "", HELD).replace(";tag=", ";tag=x"));
+        world.send(
+            phone.at,
+            &invite.reply("200 OK", "", HELD).replace(";tag=", ";tag=x"),
+        );
         world.nothing_went_out();
         world.no_event();
         phone.replies(&mut world, &invite, "200 OK", HELD);

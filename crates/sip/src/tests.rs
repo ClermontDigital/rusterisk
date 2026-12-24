@@ -13,8 +13,8 @@ use link::{Device, Extension, FORMAT, Site};
 use md5::{Digest, Md5};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionNumber,
-    Gone, Lane, LegId, Maker, Now, Repeatable, Sdp, Secret, Shown, SignalEvent, SignalOrder, SipDigest,
-    Timestamp,
+    Gone, Lane, LegId, Maker, Now, Repeatable, Sdp, Secret, Shown, SignalEvent, SignalOrder,
+    SipDigest, Timestamp,
 };
 
 use crate::{Out, Path, Settings, Sip};
