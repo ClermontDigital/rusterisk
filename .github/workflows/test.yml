@@ -112,6 +112,24 @@ jobs:
       - run: cargo test --locked --package engine --test container -- --ignored
         if: ${{ !cancelled() }}
 
+  service:
+    name: Server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      # The oldest version that Cargo.toml allows.
+      RUSTUP_TOOLCHAIN: "1.91"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --package rusterisk-server --check
+      - run: cargo clippy --locked --package rusterisk-server --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+      - run: cargo test --locked --package rusterisk-server --no-fail-fast
+        if: ${{ !cancelled() }}
+
   dependencies:
     name: Licences and advisories
     runs-on: ubuntu-24.04
@@ -133,10 +151,6 @@ jobs:
           echo "$SHA256  $RUNNER_TEMP/deny.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/deny.tar.gz" -C "$RUNNER_TEMP" --strip-components=1
       - run: '"$RUNNER_TEMP/cargo-deny" --locked check'
-      # Not in the workspace yet, so it has a list of dependencies of its own.
-      - run: >-
-          "$RUNNER_TEMP/cargo-deny" --manifest-path server/Cargo.toml
-          --config "$PWD/deny.toml" --locked check advisories
       # A part of libfuzzer-sys has the licence NCSA. That is fine for tests, and what we ship does
       # not have it. So only this check allows it.
       - run: |
