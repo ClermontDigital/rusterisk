@@ -16,6 +16,7 @@ import type {
   Status,
   Voicemail,
 } from "../src/api.ts";
+import { REAL } from "./answers.ts";
 
 const window = new Window({ url: "https://pbx.example/" });
 Object.assign(window, { isSecureContext: true, scrollTo() {} });
@@ -54,14 +55,11 @@ export const ANNA: Extract<SessionState, { state: "signed_in" }> = {
   account: { name: "anna" },
   expires_at: new Date(Date.now() + 1_800_000).toISOString(),
 };
+/** As the server says it, but with what wakes phones and sends mail. */
 export const FINE: Status = {
-  asterisk: "connected",
-  pending_changes: false,
-  pending: null,
+  ...(REAL["GET status"].fine as Status),
   push: { apns: "ready", fcm: "ready" },
   mail: "ready",
-  voicemail: { state: "ready", bytes: 12_000_000, limit: 2_000_000_000 },
-  ignored_settings: [],
 };
 export const RECEPTION: Extension = {
   number: "101",

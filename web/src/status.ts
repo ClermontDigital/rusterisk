@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, type Platform, type Status } from "./api.ts";
+import { usesAllChanges } from "./engine.ts";
 import { mobilePlatforms } from "./notices.ts";
 import { type Removal, stillWaiting } from "./removals.ts";
 
@@ -49,7 +50,7 @@ export function useStatus(): Watch {
           if (signal.aborted) return;
           setPaired(mobilePlatforms(extensions));
         }
-        if (now.asterisk === "connected" && !now.pending_changes) next = USUAL;
+        if (usesAllChanges(now)) next = USUAL;
       } catch {
         if (signal.aborted) return;
         setFailures((failures) => failures + 1);

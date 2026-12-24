@@ -18,7 +18,7 @@ import { FormError } from "./ui/form.tsx";
 import { useAction } from "./ui/hooks.ts";
 import { DoneIcon } from "./ui/icons.tsx";
 import { Link } from "./ui/navigation.tsx";
-import { NoPhoneLine, Notices } from "./ui/notices.tsx";
+import { EmergencyWarning, Notices } from "./ui/notices.tsx";
 
 interface Props {
   route: Route;
@@ -74,7 +74,10 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
       <a href="#main" className="skip" onClick={skip}>
         Skip to the page
       </a>
-      <NoPhoneLine status={status} />
+      {/* It can come while the page is open, and a screen reader has to say it then. */}
+      <div role="alert">
+        <EmergencyWarning status={status} />
+      </div>
       <header className="masthead">
         <div className="inside">
           <Link href="/" className="name">

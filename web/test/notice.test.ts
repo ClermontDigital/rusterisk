@@ -81,7 +81,7 @@ test("nobody is told that calls work when the server stops answering", async () 
     "/",
     server({
       "GET status": () =>
-        answers ? { ...FINE, asterisk: "unreachable" } : new Refused(502, "bad_gateway"),
+        answers ? { ...FINE, engine: "unreachable" } : new Refused(502, "bad_gateway"),
     }),
   );
   await later.sees("Calls may not work");
@@ -91,7 +91,8 @@ test("nobody is told that calls work when the server stops answering", async () 
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   await later.sees("This page cannot tell whether calls work. Try a call.");
-  assert.ok(later.says("When the server last answered, it could not reach Asterisk"));
+  assert.ok(later.says("This was so when the server last answered, and may have changed."));
+  assert.ok(later.says("Calls may not work"));
   assert.ok(beginsWithTheNotice());
 });
 
