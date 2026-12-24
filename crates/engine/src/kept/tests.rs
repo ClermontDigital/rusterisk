@@ -1513,8 +1513,8 @@ fn a_phone_that_was_removed_stays_out_of_every_site_from_the_disk() {
     assert_eq!(told(Some(site)), cut(2));
 }
 
-/// The engine can fail between any two steps, and the disk can be full. The new list is there before
-/// a start names the new site.
+/// The engine can fail between any two steps, and the disk can be full. The new list is there
+/// before a start names the new site.
 #[test]
 fn no_site_is_whole_once_the_disk_has_heard_of_a_newer_one() {
     let (files, mut kept) = two_with_another_phone();
