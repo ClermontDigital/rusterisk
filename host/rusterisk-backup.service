@@ -1,8 +1,0 @@
-[Unit]
-Description=Backup of Rusterisk
-Requires=docker.service
-After=docker.service rusterisk.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/rusterisk backup
