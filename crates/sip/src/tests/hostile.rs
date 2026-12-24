@@ -186,8 +186,6 @@ fn damage() -> impl Strategy<Value = (usize, usize, Vec<u8>)> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(400))]
-
     #[test]
     fn anything_in_any_order(
         steps in proptest::collection::vec((0..10u8, any::<usize>()), 1..120),

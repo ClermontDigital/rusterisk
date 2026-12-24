@@ -40,6 +40,8 @@ fn a_phone_signs_in() {
     assert_ne!(again.header("WWW-Authenticate"), header);
     world.no_event();
     assert_eq!(world.sip.next_due(), None);
+    // Someone could write another sender on a request, who then gets the reply.
+    assert!(challenge.text.len() < 2 * request.len());
 
     let contact = "Contact: \"Ben\" <sip:ben@192.168.1.12:5060;line=1;x=\u{25}41>;q=0.5\r\n";
     let ok = register(&mut world, &mut ben, contact);
@@ -293,7 +295,7 @@ fn a_challenge_is_good_for_one_address_and_five_minutes() {
     assert!(is_stale(&register(&mut world, &mut ben, &headers)));
 
     // One that we never made, although everything else is right.
-    ben.nonce = "0".repeat(56);
+    ben.nonce = format!("500.1.{}", "0".repeat(32));
     assert!(is_stale(&register(&mut world, &mut ben, &headers)));
     ben.nonce = "é".into();
     assert!(is_stale(&register(&mut world, &mut ben, &headers)));

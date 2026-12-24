@@ -191,9 +191,14 @@ impl World {
 
     /// Goes from one timer to the next, as the engine does.
     fn wait(&mut self, seconds: f64) {
+        self.wait_with_delay(seconds, 0.0);
+    }
+
+    /// The engine is busy, so every timer comes this much later.
+    fn wait_with_delay(&mut self, seconds: f64, delay: f64) {
         let end = self.now + Duration::from_secs_f64(seconds);
         while let Some(next) = self.sip.next_due().filter(|next| *next <= end) {
-            self.now = next;
+            self.now = next + Duration::from_secs_f64(delay);
             self.act(|sip, now, out| sip.due(now, out));
         }
         self.now = end;

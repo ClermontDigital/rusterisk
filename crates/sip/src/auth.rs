@@ -111,18 +111,19 @@ impl Auth {
     }
 
     fn nonce(&self, made_at: u32, serial: u64, address: IpAddr) -> String {
-        let proof = self.proof(b"challenge", |mac| {
+        let proof: [u8; 16] = self.proof(b"challenge", |mac| {
             mac.update(&made_at.to_be_bytes());
             mac.update(&serial.to_be_bytes());
             mac.update(address.to_canonical().to_string().as_bytes());
         });
-        format!("{made_at:08x}{serial:016x}{}", hex(&proof))
+        format!("{made_at:x}.{serial:x}.{}", hex(&proof))
     }
 
     /// `None` if it is not one of ours, too old, or was given to someone else.
     fn serial(&self, now: Duration, address: IpAddr, nonce: &str) -> Option<u64> {
-        let made_at = u32::from_str_radix(nonce.get(..8)?, 16).ok()?;
-        let serial = u64::from_str_radix(nonce.get(8..24)?, 16).ok()?;
+        let mut parts = nonce.split('.');
+        let made_at = u32::from_str_radix(parts.next()?, 16).ok()?;
+        let serial = u64::from_str_radix(parts.next()?, 16).ok()?;
         let expected = self.nonce(made_at, serial, address);
         let is_ours = bool::from(expected.as_bytes().ct_eq(nonce.as_bytes()));
         let age = whole_seconds(now).saturating_sub(made_at);
@@ -132,21 +133,26 @@ impl Auth {
 
     /// Our tag in a reply of which nothing is kept. When the request comes again, it is the same.
     pub fn tag(&self, echo: &Echo) -> String {
-        let proof = self.proof(b"tag", |mac| mac.update(echo.head().as_bytes()));
+        let proof: [u8; 8] = self.proof(b"tag", |mac| mac.update(echo.head().as_bytes()));
         hex(&proof)
     }
 
-    /// The first half of an HMAC, which is still far too long to guess.
-    fn proof(&self, what_for: &[u8], add: impl FnOnce(&mut Hmac<Sha256>)) -> [u8; 16] {
+    /// The beginning of an HMAC. Short, because a reply to a stranger should not be much longer than
+    /// what they sent.
+    fn proof<const N: usize>(
+        &self,
+        what_for: &[u8],
+        add: impl FnOnce(&mut Hmac<Sha256>),
+    ) -> [u8; N] {
         let mut mac = Hmac::<Sha256>::new(&self.key.into());
         mac.update(what_for);
         add(&mut mac);
         let whole: [u8; 32] = mac.finalize().into_bytes().into();
-        let mut half = [0; 16];
-        for (to, from) in half.iter_mut().zip(whole) {
+        let mut beginning = [0; N];
+        for (to, from) in beginning.iter_mut().zip(whole) {
             *to = from;
         }
-        half
+        beginning
     }
 }
 

@@ -15,6 +15,10 @@ use crate::{
 
 /// How many phones behind one address can answer the same call. All but the first are sent away.
 const MOST_ANSWERS: usize = 4;
+/// How long a phone rings at most when it cannot be told to stop, because every message to it gets
+/// lost. A little longer than the exchange lets it ring. Not for calls to the outside: someone there
+/// can take longer to answer.
+const RINGS_AT_MOST: Duration = Duration::from_secs(45);
 
 /// What a leg is given for one step.
 pub struct Context<'a> {
@@ -115,7 +119,8 @@ pub struct Leg {
     /// `BYE` and `CANCEL` that nobody has answered yet.
     requests: Vec<RequestSent>,
     branches: u32,
-    /// Only after the end.
+    /// After its end, a leg answers until then what the phone repeats. It stays for longer while
+    /// something of ours has no reply yet.
     keep_until: Duration,
 }
 
@@ -177,7 +182,8 @@ impl Leg {
         let mut draft = dialog
             .draft(&Method::Invite, &branch, FIRST, cx.office)
             .header("Contact", contact(cx.office))
-            .header("Allow", ALLOW);
+            .header("Allow", ALLOW)
+            .header("Expires", RINGS_AT_MOST.as_secs());
         if let Some(call) = call.call {
             draft = draft.header("X-PBX-Call-ID", call);
         }
@@ -317,17 +323,13 @@ impl Leg {
         if self.is_open {
             self.is_open = false;
             cx.out.events.extend(event);
-            self.keep(cx);
+            self.keep_until = cx.now.saturating_add(limits::ENDED_TIME);
         }
     }
 
     fn gone(&mut self, why: Gone, cx: &mut Context<'_>) {
         let leg = self.id;
         self.close(Some(SignalEvent::Gone { leg, why }), cx);
-    }
-
-    fn keep(&mut self, cx: &Context<'_>) {
-        self.keep_until = cx.now.saturating_add(limits::ENDED_TIME);
     }
 
     fn hang_up(&mut self, cx: &mut Context<'_>) {
@@ -346,7 +348,6 @@ impl Leg {
         let bytes = draft.finish(None);
         let request = RequestSent::new(cx.now, branch, method, self.path, bytes, cx.out);
         self.requests.push(request);
-        self.keep(cx);
     }
 
     fn next_branch(&mut self) -> Box<str> {
@@ -363,13 +364,16 @@ impl Leg {
         self.send_cancel(cx);
     }
 
-    /// Does nothing before the first reply. Until then the call is sent again, so that the phone
-    /// says something and can be told to stop.
+    /// Does nothing before the first reply, because RFC 3261 does not let us cancel earlier.
+    ///
+    /// Until then the `INVITE` goes on being repeated, although nobody wants the call any more. The
+    /// phone may be ringing, and only its reply was lost. It does not repeat that by itself, but it
+    /// replies to every repeated `INVITE`, and then we can tell it to stop.
     fn send_cancel(&mut self, cx: &mut Context<'_>) {
         let (Cancel::Wanted { reason }, Invite::Sent(invite)) = (self.cancel, &self.invite) else {
             return;
         };
-        if invite.is_calling() || invite.is_done() {
+        if invite.is_calling() {
             return;
         }
         let branch = invite.branch.clone();
@@ -445,13 +449,9 @@ impl Leg {
                 let leg = self.id;
                 cx.out.events.push(SignalEvent::Confirmed { leg });
             }
-            self.hang_up_if_wanted(cx);
-        }
-    }
-
-    fn hang_up_if_wanted(&mut self, cx: &mut Context<'_>) {
-        if std::mem::take(&mut self.hang_up_later) {
-            self.hang_up(cx);
+            if self.hang_up_later {
+                self.hang_up(cx);
+            }
         }
     }
 
@@ -483,7 +483,6 @@ impl Leg {
             Invite::Sent(invite) => !invite.is_done(),
         };
         self.gone(Gone::HungUp, cx);
-        self.hang_up_later = false;
         // Both sides have hung up at once, and ours has nothing more to say.
         self.requests.retain(|sent| sent.method != Method::Bye);
         if is_unanswered && self.cancel == Cancel::No {
@@ -591,7 +590,6 @@ impl Leg {
                 if invite.step(cx.now, self.path, cx.out) == Step::GiveUp && was_accepted {
                     // The phone never said that it knows of the answer.
                     self.gone(Gone::Lost, cx);
-                    self.hang_up_later = false;
                     self.hang_up(cx);
                 }
             }

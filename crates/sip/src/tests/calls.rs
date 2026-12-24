@@ -138,10 +138,23 @@ fn a_repeated_invite_gets_the_last_reply_again() {
     assert_eq!(world.got_one(ANNA_AT, "200"), ok);
     world.send(ANNA_AT, &caller.within("ACK", &ok, ""));
     assert_eq!(world.event(), SignalEvent::Confirmed { leg });
-    // One that was late. The phone has its answer.
+    // One that was late, and from another port. The phone has its answer.
+    world.send("192.168.1.11:999", &caller.invite);
     world.send(ANNA_AT, &caller.invite);
     world.nothing_went_out();
     world.no_event();
+}
+
+#[test]
+fn a_repeat_from_another_port_is_the_same_call() {
+    let mut world = World::new();
+    let caller = Caller::calls(&mut world, "102");
+    let port = "192.168.1.11:40001";
+    world.send(port, &caller.invite);
+    world.got_one(port, "100");
+    world.no_event();
+    answer(&mut world, caller.leg);
+    world.got_one(port, "200");
 }
 
 #[test]
@@ -229,6 +242,23 @@ fn the_end_before_an_ack_that_never_comes() {
     world.wait(0.1);
     world.got_one(ANNA_AT, "BYE");
     world.no_event();
+}
+
+#[test]
+fn timers_that_come_late_do_not_lose_the_bye() {
+    let mut world = World::new();
+    let caller = Caller::calls(&mut world, "102");
+    answer(&mut world, caller.leg);
+    world.end(caller.leg, Cause::HungUp);
+    world.wait_with_delay(32.05, 0.02);
+    // The time of the leg is over, and its last answer is still being repeated.
+    world.got(ANNA_AT);
+    world.send(ANNA_AT, &caller.invite);
+    world.got_one(ANNA_AT, "200");
+    world.wait_with_delay(0.2, 0.02);
+    world.got_one(ANNA_AT, "BYE");
+    world.wait_with_delay(40.0, 0.02);
+    world.no_leg_is_left();
 }
 
 #[test]
@@ -426,6 +456,7 @@ fn what_a_called_phone_is_sent() {
             .starts_with(&format!("SIP/2.0/UDP {OFFICE};rport;branch=z9hG4bK"))
     );
     assert_eq!(invite.header("Max-Forwards"), "70");
+    assert_eq!(invite.header("Expires"), "45");
     assert!(invite.all("Evil").is_empty());
 }
 
@@ -472,6 +503,22 @@ fn a_repeated_200_gets_the_ack_again() {
     world.got_one(BEN_AT, "BYE");
     world.send(BEN_AT, &ok);
     assert_eq!(world.got_one(BEN_AT, "ACK"), ack);
+}
+
+#[test]
+fn a_phone_that_says_yes_and_then_no() {
+    let mut world = World::new();
+    let (leg, invite) = ring_ben(&mut world, 1);
+    world.send(BEN_AT, &invite.reply("200 OK", "ben", ANSWER));
+    world.got_one(BEN_AT, "ACK");
+    world.event();
+    for status in ["486 Busy", "180 Ringing"] {
+        world.send(BEN_AT, &invite.reply(status, "ben", ""));
+        world.nothing_went_out();
+        world.no_event();
+    }
+    world.end(leg, Cause::HungUp);
+    world.got_one(BEN_AT, "BYE");
 }
 
 #[test]
@@ -713,6 +760,9 @@ fn both_sides_hang_up_at_once() {
     world.send(BEN_AT, &from_ben("BYE", &ack));
     world.got_one(BEN_AT, "200");
     world.no_event();
+    // Ours is not repeated, because the phone knows.
+    world.wait(5.0);
+    world.nothing_went_out();
     world.send(BEN_AT, &ours.reply("481 Gone", "", ""));
     world.wait(60.0);
     world.nothing_went_out();
@@ -788,9 +838,28 @@ fn a_phone_that_changes_its_address() {
 }
 
 #[test]
-fn another_phone_with_the_same_name_does_not_get_the_call() {
+fn a_phone_that_signs_in_only_during_the_call() {
     let mut world = World::new();
-    let (leg, _) = talk_to_ben(&mut world, 1);
+    let (caller, _) = Caller::talks(&mut world);
+    let moved = "192.168.1.11:40001";
+    Phone::new(ANNA, "anna's", moved).register(&mut world);
+    world.end(caller.leg, Cause::HungUp);
+    world.got_one(moved, "BYE");
+}
+
+#[test]
+fn another_phone_with_the_same_name_does_not_get_the_call() {
+    another_phone_signs_in(false);
+}
+
+#[test]
+fn a_phone_that_begins_anew_in_another_network() {
+    another_phone_signs_in(true);
+}
+
+fn another_phone_signs_in(knows_the_call: bool) {
+    let mut world = World::new();
+    let (leg, ack) = talk_to_ben(&mut world, 1);
     let elsewhere = "192.168.1.99:5060";
     let mut other = Phone::new(BEN, "ben's", elsewhere);
     let request = other.request("REGISTER", "sip:192.168.1.2", &format!("<sip:{BEN}@a>"), "");
@@ -810,8 +879,15 @@ fn another_phone_with_the_same_name_does_not_get_the_call() {
     );
     world.got_one(elsewhere, "200");
     world.event();
-    world.end(leg, Cause::HungUp);
-    world.got_one(BEN_AT, "BYE");
+    // Unless it knows the call. Then it is the same phone in another network.
+    if knows_the_call {
+        world.send(elsewhere, &from_ben("BYE", &ack));
+        world.got_one(elsewhere, "200");
+        assert_eq!(world.event(), gone(leg, Gone::HungUp));
+    } else {
+        world.end(leg, Cause::HungUp);
+        world.got_one(BEN_AT, "BYE");
+    }
 }
 
 #[test]
@@ -866,6 +942,7 @@ fn nobody_else_can_answer_a_call() {
     for wrong in [
         ok.replace(invite.header("Call-ID"), "another"),
         ok.replace("branch=z9hG4bK", "branch=z9hG4bKx"),
+        ok.replace("-0\r\n", "-1\r\n"),
         ok.replace("CSeq: 1 INVITE", "CSeq: 2 INVITE"),
         ok.replace("CSeq: 1 INVITE", "CSeq: 1 BYE"),
     ] {

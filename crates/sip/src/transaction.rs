@@ -401,4 +401,29 @@ mod tests {
         assert_eq!(repeat.step(hour), Step::Wait);
         assert_eq!(repeat.next, hour + Duration::from_secs(1));
     }
+
+    #[test]
+    fn replies_are_kept_for_a_while_and_not_too_many() {
+        let key = |cseq| Key {
+            from: Path::App { connection: 1 },
+            branch: "a".into(),
+            sent_by: "b".into(),
+            call_id: "c".into(),
+            from_tag: None,
+            cseq,
+            method: Method::Register,
+        };
+        let mut replies = Replies::default();
+        let most = u32::try_from(Replies::MOST).unwrap();
+        for n in 0..=most {
+            replies.keep(Duration::ZERO, key(n), n.to_be_bytes().to_vec());
+        }
+        assert_eq!(replies.replies.len(), Replies::MOST);
+        assert_eq!(replies.find(&key(0)), None);
+        assert_eq!(replies.find(&key(1)), Some(&1u32.to_be_bytes()[..]));
+        replies.forget(GIVE_UP - Duration::from_millis(1));
+        assert_eq!(replies.replies.len(), Replies::MOST);
+        replies.forget(GIVE_UP);
+        assert!(replies.replies.is_empty() && replies.order.is_empty());
+    }
 }
