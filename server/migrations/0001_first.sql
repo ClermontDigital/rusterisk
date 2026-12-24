@@ -25,8 +25,9 @@ CREATE TABLE set_aside (
     -- The site before it, or only what calls to emergency services need.
     in_use   TEXT    NOT NULL CHECK (in_use IN ('previous', 'emergency_only')),
     since    INTEGER NOT NULL,
-    -- Whether there is a mail about it.
-    told     INTEGER NOT NULL DEFAULT 0
+    -- 0: nobody has mail about it. 1: there is one. 2: it says which removed phones are signed in,
+    -- or one more does.
+    told     INTEGER NOT NULL DEFAULT 0 CHECK (told IN (0, 1, 2))
 ) STRICT;
 
 -- What the call engine has written down: calls, uses of lines, and calls to emergency services.

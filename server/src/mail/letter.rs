@@ -127,6 +127,14 @@ pub fn moved(person: Person<'_>) -> Letter {
     }
 }
 
+fn one_a_line(removed: &[Removed]) -> String {
+    let line = |phone: &Removed| match &phone.extension {
+        Some(number) => format!("- {} of extension {number}\n", phone.device),
+        None => format!("- {}\n", phone.device),
+    };
+    removed.iter().map(line).collect()
+}
+
 /// Whoever looks after the site, and what a mail to them needs.
 #[derive(Debug, Clone)]
 pub struct Caretaker {
@@ -153,7 +161,7 @@ impl Caretaker {
         };
         let (why, next) = match (aside.again_at, aside.in_use) {
             (Some(_), _) => (
-                "The call engine keeps going back to an older configuration. It has taken the \
+                "The call engine keeps going back to an older configuration. It was given the \
                  newest one more than once, and came back without it each time. Its disk may be \
                  full or broken.",
                 "Rusterisk tries again by itself, at most once an hour.",
@@ -170,18 +178,31 @@ impl Caretaker {
         let mut text = format!("{why} Since {since} {now}\n\n{next}\n");
         if !removed.is_empty() {
             text += "\nThese phones were removed and are signed in again:\n";
-        }
-        for phone in removed {
-            text += &match &phone.extension {
-                Some(number) => format!("- {} of extension {number}\n", phone.device),
-                None => format!("- {}\n", phone.device),
-            };
+            text += &one_a_line(removed);
         }
         if let Some(url) = &self.url {
             text += &format!("\nTo change something or to try again now: {url}\n");
         }
         Letter {
             subject: subject.into(),
+            text,
+            recording: None,
+        }
+    }
+
+    /// The first of them has signed in after the mail about the site.
+    pub fn phones_back(&self, removed: &[Removed]) -> Letter {
+        let mut text = format!(
+            "The call engine does not use the last change, so phones that were removed since then \
+             can sign in. These have done so:\n{}\n\
+             They can call until the engine takes a change again.\n",
+            one_a_line(removed)
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nTo change something or to try again now: {url}\n");
+        }
+        Letter {
+            subject: "A removed phone works again".into(),
             text,
             recording: None,
         }
@@ -368,6 +389,9 @@ mod tests {
         let letter = without_pages.site_set_aside(aside, &removed);
         let phones = format!("signed in again:\n- {known} of extension 102\n- {unknown}\n");
         assert!(letter.text.ends_with(&phones), "{}", letter.text);
+        let letter = without_pages.phones_back(&removed);
+        let phones = format!("have done so:\n- {known} of extension 102\n- {unknown}\n\n");
+        assert!(letter.text.contains(&phones), "{}", letter.text);
     }
 
     #[test]

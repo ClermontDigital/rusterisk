@@ -48,7 +48,7 @@ mod aside;
 mod heard;
 mod journal;
 
-pub use self::aside::{InUse, SetAside};
+pub use self::aside::{InUse, SetAside, Told};
 use self::{
     aside::{Relapses, Untold},
     journal::Incoming,
