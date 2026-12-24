@@ -1,15 +1,20 @@
 //! What is in a mail. Plain text only, and nothing in it that a caller could have chosen.
 
-use std::fmt;
+use std::{fmt, time::Duration};
 
 use jiff::tz::TimeZone;
 
 use crate::{
     db::{Message, Removed},
     engine::{InUse, SetAside},
-    time::{local_day, local_minute},
+    shut::{NO_FOLDER, Waits},
+    time::{local_date, local_day, local_minute},
     types::{AccountName, DisplayName, ExtensionNumber, LinkKey, MailAddress},
+    warnings::Warning,
 };
+
+/// The scripts for updates keep the data from before one for a week.
+const WAY_BACK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 pub struct Letter {
     pub subject: String,
@@ -211,21 +216,66 @@ impl Caretaker {
         }
     }
 
-    // Before the pages, name the command that ends this, once there is one: see "After a restore" in
-    // the contract.
-    pub fn older_copy(&self) -> Letter {
-        let mut text = String::from(
-            "The call engine knows a newer configuration than the database of the server. So an \
-             older copy of the database is in use, such as one from a backup.\n\n\
-             What was changed after that copy was made is gone. Phones and accounts that were \
-             removed since then may work again, and so may old passwords.\n\n\
-             Look through the phones and the accounts now, and remove what should not be there.\n",
-        );
-        if let Some(url) = &self.url {
-            text += &format!("\nThe pages: {url}\n");
-        }
+    /// What only somebody on the machine can repair.
+    pub fn warning(&self, warning: Warning) -> Letter {
+        let (subject, mut text) = match warning {
+            Warning::Trial { since, .. } => (
+                "An update is still on trial",
+                format!(
+                    "An update of the server is being tried since {}. Until that is over, nobody \
+                     can change anything on the web pages or in the app. Phones and calls carry \
+                     on.\n\n\
+                     Somebody on the machine has to end it: keep the new release if it works, or \
+                     go back to the one before. The way back goes on {}, because the copy of the \
+                     data that it needs is deleted then.\n\n",
+                    local_minute(since, &self.zone),
+                    local_date(since + WAY_BACK, &self.zone),
+                ),
+            ),
+            Warning::NoFolder => (
+                "Nobody can change anything, because a folder is missing",
+                format!(
+                    "{NO_FOLDER}\n\n\
+                     Until it is there, nobody can change anything on the web pages or in the app. \
+                     Phones and calls carry on.\n\n"
+                ),
+            ),
+            Warning::Waits(waits) => (
+                match waits {
+                    Waits::NoMachine => "The ID of this machine could not be read",
+                    Waits::OtherMachine | Waits::OlderCopy => {
+                        "The server waits, because its data may be an older copy"
+                    }
+                },
+                format!(
+                    "{}\n\n\
+                     Until then nobody can change anything, and nobody can call with the app or in \
+                     a browser. All other mails wait as well. Desk phones carry on, also those \
+                     that were removed after the copy was made.\n\n{}",
+                    waits.text(),
+                    match waits {
+                        Waits::NoMachine => "",
+                        Waits::OtherMachine | Waits::OlderCopy => {
+                            "Somebody on the machine runs the command \"rusterisk-server restored\" \
+                             in the container of the server, with the name of an account. It asks \
+                             which desk phones and mail addresses are gone.\n\n"
+                        }
+                    }
+                ),
+            ),
+            Warning::Disk(free) => (
+                "The disk with the server's data is nearly full",
+                format!(
+                    "Only {free} % of the disk with the server's data is free. When it is full, \
+                     nobody can change anything, and calls are not recorded. Phones and calls \
+                     carry on.\n\n\
+                     Make some room on it, or make it larger.\n\n"
+                ),
+            ),
+        };
+        text += "This mail comes once a day until then.\n";
         Letter {
-            subject: "An older copy of the data is in use".into(),
+            subject: subject.into(),
             text,
             recording: None,
         }
@@ -286,7 +336,7 @@ fn caller(message: &Message) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
 
     use super::*;
     use crate::{
