@@ -7,6 +7,7 @@ use std::{
     io::{self, Read},
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     ops::RangeInclusive,
+    os::fd::AsFd,
     path::{Path, PathBuf},
     str::FromStr,
     time::Duration,
@@ -14,7 +15,9 @@ use std::{
 
 use link::{Broken, Site};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use socket2::SockRef;
 use thiserror::Error;
+use tracing::warn;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use types::{Net, limits};
 
@@ -270,6 +273,26 @@ pub fn open_port(listen: Ipv4Addr, port: u16) -> Result<UdpSocket, StartError> {
     open().map_err(|error| StartError::Port { at, error })
 }
 
+/// For switches and routers on the way, so that calls come before downloads. These are the classes of
+/// RFC 4594, in the byte of the IP header that has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Mark {
+    /// Class selector 3.
+    Signalling = 24 << 2,
+    /// Expedited forwarding.
+    Sound = 46 << 2,
+}
+
+/// Calls work without it, so nothing ends if the system refuses.
+pub fn mark<'a, S: AsFd + 'a>(sockets: impl IntoIterator<Item = &'a S>, mark: Mark) {
+    let set = |socket: &S| SockRef::from(socket).set_tos_v4(mark as u32);
+    // If it refuses one, it refuses all.
+    if let Some(error) = sockets.into_iter().find_map(|socket| set(socket).err()) {
+        warn!(?mark, %error, "packets go out without a mark that would let them go first");
+    }
+}
+
 /// Every port is an open file. Some systems allow only 256 of them, unless a program asks.
 pub fn allow_open_files(ports: usize) -> Result<(), StartError> {
     /// For the log, the poll, the site and what comes later.
@@ -466,6 +489,17 @@ mod tests {
         assert_eq!(text(most).lines().count(), 1 + most);
         assert!(text(most).ends_with("extension 99: Wrong."));
         assert!(text(most + 5).ends_with("\n  and 5 more"));
+    }
+
+    #[test]
+    fn packets_are_marked() {
+        let [first, second] = [(); 2].map(|()| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+        for (kind, expected) in [(Mark::Signalling, 0x60), (Mark::Sound, 0xb8)] {
+            mark([&first, &second], kind);
+            for socket in [&first, &second] {
+                assert_eq!(SockRef::from(socket).tos_v4().unwrap(), expected);
+            }
+        }
     }
 
     #[test]
