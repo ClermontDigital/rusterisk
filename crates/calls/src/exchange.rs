@@ -7,8 +7,8 @@ use std::{
 
 use link::{Entry, Event, Site, Store};
 use types::{
-    Cause, DeviceId, Lane, LegId, Now, Random, Rejection, SignalEvent, SignalOrder, SoundEvent,
-    SoundOrder, Timestamp, limits,
+    Cause, DeviceId, Lane, LegId, Now, OfferId, Random, Rejection, SignalEvent, SignalOrder,
+    SoundEvent, SoundOrder, Timestamp, limits,
 };
 
 use crate::{
@@ -16,6 +16,7 @@ use crate::{
     leg::{Leg, Office, Place},
     plan::{EmergencyPlan, OrdinaryPlan, Plan, plan},
     record::Record,
+    round::Party,
 };
 
 /// How often signalling and sound are told which legs there are.
@@ -63,6 +64,28 @@ pub enum Output {
     Tell(Event),
 }
 
+/// A leg, and all that has to be known to end it, or to keep it, without its call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Known {
+    call: u64,
+    leg: Leg,
+    /// The offer of the phone that has no answer yet.
+    asks: Option<OfferId>,
+    /// The round that is open in sound.
+    opens: Option<OfferId>,
+}
+
+impl Known {
+    fn new(call: u64, party: &Party) -> Self {
+        Self {
+            call,
+            leg: party.leg.clone(),
+            asks: party.asks(),
+            opens: party.opens(),
+        }
+    }
+}
+
 /// Every call is in `calls`, except while it takes a step. Then it is taken out with its timer, and
 /// put back when the step is finished. A step that breaks ends its call and no other.
 pub struct Exchange {
@@ -75,10 +98,9 @@ pub struct Exchange {
     /// Emergency calls that have broken while two phones talked. Those stay connected until one of
     /// them hangs up, and nothing else can be done with them.
     pairs: BTreeMap<u64, Record>,
-    /// Every leg that exists, with the number of its call. While that takes a step, its legs stay
-    /// here as they were, so that they can be ended if the call breaks. How many there are is
-    /// always counted here.
-    legs: BTreeMap<LegId, (u64, Leg)>,
+    /// Every leg that exists. While its call takes a step, it stays here as it was, so that it can
+    /// be ended if the call breaks. How many there are is always counted here.
+    legs: BTreeMap<LegId, Known>,
     /// One for each call: when, and which.
     timers: BTreeSet<(Duration, u64)>,
     next_check: Duration,
@@ -116,7 +138,7 @@ impl Exchange {
             Input::Due => self.due(now, out),
             Input::Signal(event) => self.signal(now, event, out),
             Input::Sound(event) => self.sound(now, event, out),
-            Input::Site(site) => self.change_site(site),
+            Input::Site(site) => self.change_site(now, site, out),
             Input::Stop => self.stop(now, out),
             // For later stages.
             Input::ServerHere(_) | Input::Attempts(_) | Input::Drain(_) => {}
@@ -151,7 +173,7 @@ impl Exchange {
     fn check(&self, out: &mut Vec<Output>) {
         for lane in [Lane::Emergency, Lane::Ordinary] {
             let legs = |is_there: fn(&Leg) -> bool| {
-                let legs = self.legs.values().map(|(_, leg)| leg);
+                let legs = self.legs.values().map(|known| &known.leg);
                 let legs = legs.filter(|leg| leg.id.lane == lane && is_there(leg));
                 legs.map(|leg| leg.id).collect()
             };
@@ -222,20 +244,32 @@ impl Exchange {
             SignalEvent::Unregistered { device } => {
                 self.places.remove(&device);
             }
+            SignalEvent::Offered { leg, id, sdp } => {
+                if let Some(known) = self.legs.get_mut(&leg) {
+                    known.asks = Some(id);
+                }
+                self.leg(now, leg, out, |call, office| {
+                    call.offered(leg, id, sdp, office)
+                });
+                self.refuse_pair(leg, id, out);
+            }
+            SignalEvent::Accepted { leg, id, sdp } => {
+                self.leg(now, leg, out, |call, office| {
+                    call.accepted(leg, id, sdp, office)
+                });
+            }
+            SignalEvent::Rejected { leg, id, why } => {
+                self.leg(now, leg, out, |call, office| {
+                    call.rejected(leg, id, why, office)
+                });
+            }
             // For later stages. Until then a phone hears that it cannot have this, and its call
             // goes on.
-            SignalEvent::Offered { leg, id, .. } if self.legs.contains_key(&leg) => {
-                let why = Rejection::NotAcceptable;
-                out.push(Output::Signal(SignalOrder::Reject { leg, id, why }));
-            }
             SignalEvent::Transfer { leg, .. } if self.legs.contains_key(&leg) => {
                 let result = Err(Cause::NotAllowed);
                 out.push(Output::Signal(SignalOrder::TransferResult { leg, result }));
             }
             SignalEvent::Confirmed { .. }
-            | SignalEvent::Offered { .. }
-            | SignalEvent::Accepted { .. }
-            | SignalEvent::Rejected { .. }
             | SignalEvent::Contact { .. }
             | SignalEvent::Trunk { .. }
             | SignalEvent::Transfer { .. } => {}
@@ -249,10 +283,8 @@ impl Exchange {
                     call.ours(leg, id, sdp, office)
                 });
             }
-            SoundEvent::Unusable { leg, .. } => {
-                self.leg(now, leg, out, |call, office| {
-                    call.lost(leg, Cause::NoCodec, office)
-                });
+            SoundEvent::Unusable { leg, id, .. } => {
+                self.leg(now, leg, out, |call, office| call.unusable(leg, id, office));
             }
             SoundEvent::Failed { leg } => {
                 self.leg(now, leg, out, |call, office| {
@@ -335,10 +367,9 @@ impl Exchange {
         } = arrival;
         let record = Record::new(self.new_call(), from, dialled, now);
         out.push(Output::Journal(Store::Calls, record.began()));
-        let caller = Leg::of_caller(leg);
-        self.legs.insert(leg, (record.n, caller.clone()));
         let sound = (plan.kind, address);
-        let call = Call::new(record, caller, plan);
+        let call = Call::new(record, Leg::of_caller(leg), plan);
+        self.know(&call);
         self.step(now, call, out, |call, office| {
             call.begin(sound, sdp, office)
         });
@@ -359,11 +390,22 @@ impl Exchange {
         }
     }
 
-    fn change_site(&mut self, site: Arc<Site>) {
+    /// A phone that was removed is out of its calls at once, except out of an emergency call.
+    fn change_site(&mut self, now: Duration, site: Arc<Site>, out: &mut Vec<Output>) {
+        self.site = Arc::clone(&site);
         let devices = site.extensions.iter().flat_map(|e| &e.devices);
         let devices: BTreeSet<_> = devices.map(|device| &device.id).collect();
         self.places.retain(|device, _| devices.contains(device));
-        self.site = site;
+        let calls = self.calls.iter();
+        let calls = calls.filter(|(_, call)| call.lane() == Lane::Ordinary);
+        let calls: Vec<_> = calls.map(|(n, _)| *n).collect();
+        for n in calls {
+            if let Some(call) = self.take_out(n) {
+                self.step(now, call, out, |call, office| {
+                    call.keep_only(&devices, office)
+                });
+            }
+        }
     }
 
     /// How many more legs this lane can have.
@@ -375,9 +417,15 @@ impl Exchange {
         most.saturating_sub(self.legs.keys().filter(|leg| leg.lane == lane).count())
     }
 
+    fn know(&mut self, call: &Call) {
+        let n = call.record.n;
+        let legs = call.parties().map(|it| (it.leg.id, Known::new(n, it)));
+        self.legs.extend(legs);
+    }
+
     fn not_in_signalling(&mut self, leg: LegId) {
-        if let Some((_, leg)) = self.legs.get_mut(&leg) {
-            leg.in_signalling = false;
+        if let Some(known) = self.legs.get_mut(&leg) {
+            known.leg.in_signalling = false;
         }
     }
 
@@ -390,7 +438,7 @@ impl Exchange {
         out: &mut Vec<Output>,
         event: impl FnOnce(&mut Call, &mut Office) -> Outcome,
     ) {
-        let n = self.legs.get(&leg).map(|(n, _)| *n);
+        let n = self.legs.get(&leg).map(|known| known.call);
         if let Some(call) = n.and_then(|n| self.take_out(n)) {
             self.step(now, call, out, event);
         }
@@ -398,12 +446,12 @@ impl Exchange {
 
     fn take_out(&mut self, n: u64) -> Option<Call> {
         let call = self.calls.remove(&n)?;
-        self.timers.remove(&(call.until, n));
+        self.timers.remove(&(call.until(), n));
         Some(call)
     }
 
-    /// Lets a call that is not in the table take a step. What it wants to have done counts only when
-    /// the step has come to its end.
+    /// Lets a call that is not in the table take a step. What it wants to have done counts only
+    /// when the step has come to its end.
     fn step(
         &mut self,
         now: Duration,
@@ -439,18 +487,17 @@ impl Exchange {
             // Of the call, only its record is still good: a step hardly touches it.
             return self.broken(now, call.record, was_joined, out);
         };
-        self.legs.retain(|_, (owner, _)| *owner != n);
+        self.legs.retain(|_, known| known.call != n);
         out.append(&mut done);
         match outcome {
             Ok(()) => {
-                let legs = call.legs().map(|leg| (leg.id, (n, leg.clone())));
-                self.legs.extend(legs);
-                self.timers.insert((call.until, n));
+                self.know(&call);
+                self.timers.insert((call.until(), n));
                 self.calls.insert(n, call);
             }
             Err(why) => {
-                for leg in call.legs() {
-                    leg.clone().end(why, out);
+                for party in call.parties() {
+                    party.leg.clone().end(why, out);
                 }
                 let entry = call.record.ended(now, why);
                 out.push(Output::Journal(Store::Calls, entry));
@@ -461,20 +508,40 @@ impl Exchange {
     /// A step has panicked, and its call is lost. The legs are still known as they were before it.
     fn broken(&mut self, now: Duration, record: Record, was_joined: bool, out: &mut Vec<Output>) {
         let n = record.n;
-        let mut legs = self.legs.values().filter(|(owner, _)| *owner == n);
+        let mut legs = self.legs.values().filter(|known| known.call == n);
         let is_emergency = |leg: &Leg| leg.id.lane == Lane::Emergency && leg.in_signalling;
-        if was_joined && legs.all(|(_, leg)| is_emergency(leg)) {
-            tracing::error!(call = n, "a fault: two phones stay connected without their call");
-            self.pairs.insert(n, record);
-        } else {
+        if !was_joined || !legs.all(|known| is_emergency(&known.leg)) {
             tracing::error!(call = n, "a fault: the call ends");
-            self.end(now, &record, Cause::Broken, out);
+            return self.end(now, &record, Cause::Broken, out);
+        }
+        tracing::error!(call = n, "a fault: two phones stay connected without their call");
+        for known in self.legs.values_mut().filter(|known| known.call == n) {
+            let leg = known.leg.id;
+            if let Some(id) = known.asks.take() {
+                let why = Rejection::NotAcceptable;
+                out.push(Output::Signal(SignalOrder::Reject { leg, id, why }));
+            }
+            if let Some(id) = known.opens.take() {
+                out.push(Output::Sound(SoundOrder::Withdraw { leg, id }));
+            }
+        }
+        self.pairs.insert(n, record);
+    }
+
+    /// What two phones without a call have agreed on stays as it is.
+    fn refuse_pair(&mut self, leg: LegId, id: OfferId, out: &mut Vec<Output>) {
+        if let Some(known) = self.legs.get_mut(&leg)
+            && self.pairs.contains_key(&known.call)
+            && known.asks.take() == Some(id)
+        {
+            let why = Rejection::NotAcceptable;
+            out.push(Output::Signal(SignalOrder::Reject { leg, id, why }));
         }
     }
 
     /// Two phones that have outlived their call are over as soon as one of them is.
     fn end_pair(&mut self, now: Duration, leg: LegId, why: Cause, out: &mut Vec<Output>) {
-        let n = self.legs.get(&leg).map(|(n, _)| *n);
+        let n = self.legs.get(&leg).map(|known| known.call);
         if let Some(record) = n.and_then(|n| self.pairs.remove(&n)) {
             self.end(now, &record, why, out);
         }
@@ -482,9 +549,9 @@ impl Exchange {
 
     /// Ends all the legs of a call that is not in any table.
     fn end(&mut self, now: Duration, record: &Record, why: Cause, out: &mut Vec<Output>) {
-        let legs = self.legs.extract_if(.., |_, (owner, _)| *owner == record.n);
-        for (_, (_, leg)) in legs {
-            leg.end(why, out);
+        let legs = self.legs.extract_if(.., |_, known| known.call == record.n);
+        for (_, known) in legs {
+            known.leg.end(why, out);
         }
         out.push(Output::Journal(Store::Calls, record.ended(now, why)));
     }
