@@ -16,7 +16,7 @@ ours() { test "$trial" -ef "$copies/trial"; }                 # the file that up
 if test "$how" = restore && ! ours; then
   next="Nothing was changed. $gone"
   test -s "$copies/before.db"; test -s "$copies/image"
-  if grep -qxFf "$copies/image" .env; then false; fi            # a copy of an update that never started its server
+  if grep -qxFf "$copies/image" .env; then next='Nothing was changed. The update never started its server, so there is nothing to put back: .env names the old image, and the data is as it was. If the server is only stopped: docker compose restart --no-deps -t 30 server'; false; fi
   next='Nothing was changed.'
   read -rp "This puts back the data of $(date -r "$copies/before.db"), from before the last update. What people did since then is set aside. Type yes: " answer; test "$answer" = yes
   next=$again
@@ -25,7 +25,7 @@ if test "$how" = restore && ! ours; then
   touch "$copies/trial"; ln "$copies/trial" "$trial"; sync
 fi
 next="Nothing was changed. This is no trial that update-server made, or its copy has gone after a week. If the server works: rm -f $trial   If not: ./back-server restore"
-ours
+ours || false
 next="Nothing was changed. $gone"
 test -s "$copies/before.db" || test -e "$copies/after.db"; test -s "$copies/image"
 next=$again
@@ -46,4 +46,4 @@ test "$code" = 0 || test "$code" = 9                          # once they have m
 rm "${trial:?}"; sync
 echo 'THE OLD SERVER RUNS, with the data from before the update.'
 if test ! -e "$data/machine"; then echo 'The pages wait. Type: docker compose exec server rusterisk-server restored ACCOUNT'; fi
-echo 'Calls to 000 since the update are not in this record. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
+echo 'Calls to 000 since the update are not in the data that is back now. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'

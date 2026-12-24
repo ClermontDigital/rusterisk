@@ -20,7 +20,8 @@ if [ "${1:-}" = breaks ]; then
   broken 'any name counts as an image' update-server '/^\[\[/d'
   broken 'a second trial over the first' update-server '/^test ! -e "\$trial"/d'
   broken 'needs the registry for an image that is here' update-server 's/^docker image inspect.*|| //'
-  broken 'a journal that is not empty' update-server '/rusterisk.db-journal"$/d'
+  broken 'a journal that is not empty' update-server '/^if test -s "\$data\/rusterisk.db-journal"; then/d'
+  broken 'a journal that is not empty stops without a word about it' update-server 's/^\(if test -s "\$data\/rusterisk.db-journal"; then\) echo [^;]*;/\1/'
   broken 'a journal of the other kind' update-server '/db-wal/d'
   broken 'copies of last month stay' update-server 's/ "\${copies:?}"\/{before.db,after.db,after.db-journal,image,trial}$//'
   broken 'the older copies go before the check' update-server 's/^made=yes; rm -f "\${copies:?}\/next.db"/rm -f "${copies:?}"\/{before.db,after.db,after.db-journal,image,trial}; &/'
@@ -70,6 +71,8 @@ if [ "${1:-}" = breaks ]; then
   broken 'a variable of the shell counts' back-server '/^unset/d'
   broken 'the same advice for everything' back-server 's/^next=.*/next="Nothing is lost. Run the same command again."/; s/^gone=.*/gone="Nothing is lost. Run the same command again."/'
   broken 'a copy that no trial was made for' back-server '/^  if grep -qxFf/d'
+  broken 'a copy of an update that never started its server is said to have gone' back-server 's/^\(  if grep -qxFf "\$copies\/image" .env; then\) next=[^;]*;/\1/'
+  broken 'the stop for a trial that update-server did not make names another line' back-server 's/^ours || false$/ours/'
   broken 'nobody looks whether the engine has the site again' back-server '/^test "\$code"/d'
   broken 'the log is not named' back-server 's/   If this comes again: docker compose logs server"$/"/'
   broken 'a server that did not come up gets the advice of the line before' back-server '/^next="The old server did not come up/d'
@@ -259,7 +262,7 @@ for n in $(seq 3 "$(lines update-server)"); do fresh; part "$n" update-server "$
 for f in pull 'compose stop' check-database 'compose up' 'server calls'; do
   fresh; export FAIL=$f; update && want "update when '$f' fails" went-on stopped; again; by_word; want "update when '$f' fails, then what it says" "$(state)" "$OLD"; done
 for n in 1 2 3 4 5; do fresh; export STOP_AT=$n; update && want "update, stop at sync $n" went-on stopped; again; by_word; want "update, stopped by hand at sync $n, then what it says" "$(state)" "$OLD"; done
-fresh; echo 'of old-data' > "$d/rusterisk.db-journal"; update; want 'a journal that is not empty' $? 1; by_word; want 'and then what it says' "$(state)" "$OLD"
+fresh; echo 'of old-data' > "$d/rusterisk.db-journal"; update; want 'a journal that is not empty' $? 1; has 'and it says that the server did not end cleanly' "$W/out" 'The server did not end cleanly: its database has a journal that is not empty.'; by_word; want 'and then what it says' "$(state)" "$OLD"
 fresh; : > "$d/rusterisk.db-wal"; update; want 'a journal of the other kind' $? 1; has 'and it says that somebody has to be asked' "$W/out" 'ask before you try again'; by_word; want 'and then what it says' "$(state)" "$OLD"
 fresh; echo BAD > "$d/rusterisk.db"; update; want 'a damaged database' $? 1; want 'and there is no trial' "$(state)" 'no r/s r/s [BAD ] '
 for i in r/n:latest r/n "$N;x" "r/n@sha256:12" ''; do fresh; "$BASH" "$W/update-server" "$i" > "$W/out" 2>&1; want "update to '$i'" $? 1; want 'and nothing happened' "$(state)$(cat "$W/log")" "$OLD"; want 'and the line of the stop names no command' "$(grep -c '^STOPPED at line [0-9]*\.$' "$W/out")" 1; done
@@ -306,12 +309,12 @@ for how in '' restore; do
     fresh; update; rm "${W:?}/syncs"; if [ -n "$how" ]; then rm "${t:?}"; fi; export STOP_AT=$n; back $how && want "back $how, stop at sync $n" went-on stopped
     again; if [ -e "$t" ] || [ -n "$how" ]; then by_word; fi; want "back $how, stopped by hand at sync $n, then what it says" "$(state)" "$OLD${how:+waits}"; done; done
 fresh; update; rm "${t:?}"; want 'a good end' "$(state)" "$NEW"
-back; want 'back is refused then' $? 1; want 'and changes nothing' "$(state)" "$NEW"; has 'and names the way' "$W/out" './back-server restore'; want 'and says nothing about calls' "$(grep -c 'Calls to 000' "$W/out")" 0
+back; want 'back is refused then' $? 1; want 'and changes nothing' "$(state)" "$NEW"; has 'and names the way' "$W/out" './back-server restore'; want 'and the stop names the line that looks for the trial' "$(grep -c "^STOPPED at line $(grep -n '^ours || false$' "$from/back-server" | cut -d : -f 1)\.\$" "$W/out")" 1; want 'and says nothing about calls' "$(grep -c 'Calls to 000' "$W/out")" 0
 touch "$t"; back; want 'also with a trial made by hand' $? 1; want 'and changes nothing' "$(state)" "${NEW}trial"; has 'and names the way' "$W/out" './back-server restore'
-SAY=no back restore; want 'restore without yes changes nothing' "$? $(state)" "1 ${NEW}trial"; want 'and it does not say that the copy has gone' "$(tail -1 "$W/out")" 'Nothing was changed.'; back restore; want 'restore' $? 0; want 'and the data waits' "$(state)" "${OLD}waits"; has 'and says what comes next' "$W/out" 'restored ACCOUNT'; want 'and its last line says what the record does not have' "$(tail -1 "$W/out")" 'Calls to 000 since the update are not in this record. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
+SAY=no back restore; want 'restore without yes changes nothing' "$? $(state)" "1 ${NEW}trial"; want 'and it does not say that the copy has gone' "$(tail -1 "$W/out")" 'Nothing was changed.'; back restore; want 'restore' $? 0; want 'and the data waits' "$(state)" "${OLD}waits"; has 'and says what comes next' "$W/out" 'restored ACCOUNT'; want 'and its last line says what that data does not have' "$(tail -1 "$W/out")" 'Calls to 000 since the update are not in the data that is back now. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
 back restore; want 'a second restore is refused' $? 1; want 'and changes nothing' "$(state)" "${OLD}waits"; back; want 'and so is back' $? 1
 fresh; update; back restore; want 'restore during a trial shuts nothing' "$(state)" "$OLD"
-fresh; update; back; want 'back, and its last line says what the record does not have' "$? $(tail -1 "$W/out")" '0 Calls to 000 since the update are not in this record. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
+fresh; update; back; want 'back, and its last line says what the data that is back does not have' "$? $(tail -1 "$W/out")" '0 Calls to 000 since the update are not in the data that is back now. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
 back; want 'a second back is refused' $? 1; want 'and changes nothing' "$(state)" "$OLD"
 fresh; update; export FAIL='compose up'; back; want 'back when the old server does not come up' $? 1; has 'and it names the log' "$W/out" 'The old server did not come up. The reason is in the lines above or in: docker compose logs server'; has 'and the line that failed' "$W/out" 'STOPPED at line'
 fresh; update; rm "${d:?}/rusterisk.db" "${c:?}/before.db"; touch "$c/after.db"; back; want 'back without any database' $? 1; has 'and it names only the restore' "$W/out" 'What is left is a restore from the snapshot'; want 'and no command that does nothing there' "$(grep -c 'docker compose restart' "$W/out")" 0
@@ -324,6 +327,8 @@ fresh; export FAIL=check-database; update; again; by_word; echo since >> "$d/rus
 for n in $(seq 3 "$(lines update-server)"); do   # the same for every power cut before there was a trial, once the copy of last month is gone
   fresh; part "$n" update-server "$N"; if [ -e "$t" ] || [ -e "$c/after.db" ]; then continue; fi; docker compose restart --no-deps -t 30 server; echo since >> "$d/rusterisk.db"
   back restore; want "restore after an update with a power cut after line $n" "$? $(state)" '1 yes r/s r/s [old-data since ] '; done
+fresh; part "$(grep -n '^mv "$copies/next.db" "$copies/before.db"' "$from/update-server" | cut -d : -f 1)" update-server "$N"; docker compose restart --no-deps -t 30 server
+back restore; want 'restore after an update that had put its copy away and never started its server' "$? $(state)" "1 $OLD"; has 'and it says so' "$W/out" 'The update never started its server, so there is nothing to put back'; want 'and not that the copy has gone' "$(grep -c 'is not there any more' "$W/out")" 0
 for x in 1 10 11; do fresh; update; export CALLS=$x; back; want "back, and calls says $x" "$? $(state)" "1 ${OLD}trial"; has 'and it says why the pages stay shut' "$W/out" 'The engine is not there or does not have its site yet'; has 'and where to look' "$W/out" 'docker compose logs server'; again; by_word; want 'then what it says' "$(state)" "$OLD"; done
 fresh; update; export CALLS=9; back; want 'back during a call to 000' "$? $(state)" "0 $OLD"
 fresh; update; for x in restor -h now; do back "$x"; want "back-server $x" $? 1; want 'and nothing happened' "$(state)" "${NEW}trial"; done
