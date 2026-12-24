@@ -102,12 +102,33 @@ jobs:
     env:
       # The oldest version that Cargo.toml allows.
       RUSTUP_TOOLCHAIN: "1.91"
+      AT_RANDOM: "exchange::tests::random::"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-      - run: cargo test --locked --workspace --exclude rusterisk-server --no-fail-fast
+      - run: >-
+          cargo test --locked --workspace --exclude rusterisk-server --exclude office
+          --no-fail-fast -- --skip "$AT_RANDOM"
+      # These try things at random, and print everything that happened when they fail.
+      - if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked --package office --no-run
+          .github/quietly.sh cargo test --locked --package office --no-fail-fast
+      - if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          .github/quietly.sh cargo test --locked --package calls --lib "$AT_RANDOM" |
+            tee "$RUNNER_TEMP/random"
+          # Or else they have another name now, and have run above, where everyone can read along.
+          grep -q "^running [1-9]" "$RUNNER_TEMP/random"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: found-engine-tests
+          path: ${{ runner.temp }}/found.cms
+          if-no-files-found: ignore
 
   faults:
     name: Engine faults
@@ -301,7 +322,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck -x tests/run.sh tests/try.sh .github/encrypt.sh
+      - run: shellcheck -x tests/run.sh tests/try.sh .github/encrypt.sh .github/quietly.sh
+      - name: What fails quietly is only in the encrypted file
+        run: |
+          said=$RUNNER_TEMP/said
+          .github/quietly.sh echo "all is well" | grep "^all is well$"
+          if .github/quietly.sh sh -c 'echo a find; echo a find >&2; exit 3' > "$said" 2>&1; then
+            echo "::error::It hides that something has failed"
+            exit 1
+          fi
+          [ "$(cat "$said")" = "$(grep "^::error::It has failed" "$said")" ]
+          [ -s "$RUNNER_TEMP/found.cms" ]
+          if grep -a "a find" "$said" "$RUNNER_TEMP/found.cms"; then exit 1; fi
 
   calls:
     name: Calls between softphones
@@ -363,16 +395,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Everyone can read this log, so it does not say what went wrong.
-      - name: Try it
-        run: |
-          mkdir "$RUNNER_TEMP/found"
-          if ! tests/run.sh --hostile > "$RUNNER_TEMP/found/run.log" 2>&1; then
-            echo "::error::It has failed. Do not write about it in public before it is repaired."
-            .github/encrypt.sh
-            exit 1
-          fi
-          cat "$RUNNER_TEMP/found/run.log"
+      - run: .github/quietly.sh tests/run.sh --hostile
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
