@@ -99,6 +99,10 @@ impl Signalling for StandIn {
         Vec::new()
     }
 
+    fn legs(&self) -> usize {
+        0
+    }
+
     fn busy(&mut self, refuse_ordinary: bool) {
         self.refuses.store(refuse_ordinary, Ordering::SeqCst);
     }
