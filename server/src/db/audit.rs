@@ -7,8 +7,16 @@ use std::{net::IpAddr, time::SystemTime};
 
 use sqlx::{Row, SqliteConnection};
 
-use super::{Db, DbError, from_unix_seconds, unix_seconds};
-use crate::types::{AccountName, DeviceId, SecretHash};
+use super::{Db, DbError, from_unix_seconds, mail::insert_notice, unix_seconds};
+use crate::{
+    mail::Letter,
+    types::{AccountName, DeviceId, MailAddress, SecretHash},
+};
+
+/// In a day. One address is recorded once a minute, so somebody who mistypes a code never gets here.
+/// Whoever stays below needs about a hundred years to guess one.
+const GUESSES_WITH_THE_PASSWORD: u32 = 10;
+const DAY_SECONDS: i64 = 24 * 60 * 60;
 
 /// Who is asking, and from where.
 #[derive(Debug, Clone)]
@@ -181,6 +189,20 @@ impl Refusal {
             Self::MailLink => "voicemail_link",
         }
     }
+
+    /// Whether it takes a password or a session to get this far. A flood of what anyone can cause
+    /// must not hide these.
+    pub fn is_serious(self) -> bool {
+        matches!(self, Self::SecondFactor | Self::Confirm)
+    }
+
+    fn kind(self) -> &'static str {
+        if self.is_serious() {
+            SERIOUS_REFUSAL
+        } else {
+            REFUSAL
+        }
+    }
 }
 
 /// Someone tried to reach emergency services, as the engine says it.
@@ -220,6 +242,7 @@ impl Outcome {
 pub(super) struct Keep {
     pub changes: u32,
     pub refusals: u32,
+    pub serious_refusals: u32,
     pub emergencies: u32,
     pub sign_ins: u32,
     pub voicemail: u32,
@@ -235,6 +258,7 @@ impl Default for Keep {
         Self {
             changes: 10_000,
             refusals: 1_000,
+            serious_refusals: 1_000,
             emergencies: 1_000,
             sign_ins: 1_000,
             voicemail: 10_000,
@@ -247,6 +271,7 @@ impl Default for Keep {
 
 const CHANGE: &str = "change";
 const REFUSAL: &str = "refusal";
+const SERIOUS_REFUSAL: &str = "serious-refusal";
 const EMERGENCY: &str = "emergency";
 const SIGN_IN: &str = "sign-in";
 const VOICEMAIL: &str = "voicemail";
@@ -365,7 +390,7 @@ impl Db {
         account: Option<&AccountName>,
     ) -> Result<(), DbError> {
         let entry = Entry {
-            kind: REFUSAL,
+            kind: refusal.kind(),
             action: refusal.as_str(),
             who: Who::Unknown.kind_and_name(),
             address: Some(address),
@@ -376,6 +401,39 @@ impl Db {
         self.write(&mut tx, &entry).await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Puts this mail in line if somebody has had the right password for this account and a wrong
+    /// second factor many times today, and there was no such mail for a day. Says whether it did.
+    pub async fn warn_of_guesses(
+        &self,
+        account: &AccountName,
+        to: &MailAddress,
+        letter: &Letter,
+    ) -> Result<bool, DbError> {
+        let now = unix_seconds(SystemTime::now());
+        let mut tx = self.begin().await?;
+        let is_due = sqlx::query(
+            "UPDATE accounts SET warned_at = ?1 \
+             WHERE name = ?2 AND ifnull(warned_at, 0) NOT BETWEEN ?1 - ?3 AND ?1 \
+             AND (SELECT count(*) FROM audit WHERE kind = ?4 AND action = ?5 AND account = ?2 \
+                  AND at > ?1 - ?3) >= ?6",
+        )
+        .bind(now)
+        .bind(account.as_str())
+        .bind(DAY_SECONDS)
+        .bind(SERIOUS_REFUSAL)
+        .bind(Refusal::SecondFactor.as_str())
+        .bind(GUESSES_WITH_THE_PASSWORD)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if is_due {
+            insert_notice(&mut tx, to, letter).await?;
+            tx.commit().await?;
+        }
+        Ok(is_due)
     }
 
     /// The engine says afterwards what a phone has tried, so it may have been removed since.
@@ -452,7 +510,7 @@ impl Db {
             Ok(AuditEntry {
                 id: row.try_get("id")?,
                 at: from_unix_seconds(row.try_get("at")?),
-                refused: row.try_get::<&str, _>("kind")? == REFUSAL,
+                refused: [REFUSAL, SERIOUS_REFUSAL].contains(&row.try_get("kind")?),
                 action: row.try_get("action")?,
                 who_kind: row.try_get("who_kind")?,
                 who_name: row.try_get("who_name")?,
@@ -491,6 +549,7 @@ impl Db {
         .await?;
         let keep = match entry.kind {
             REFUSAL => self.keep.refusals,
+            SERIOUS_REFUSAL => self.keep.serious_refusals,
             EMERGENCY => self.keep.emergencies,
             SIGN_IN => self.keep.sign_ins,
             VOICEMAIL => self.keep.voicemail,
@@ -563,6 +622,7 @@ mod tests {
         db.keep = Keep {
             changes: 3,
             refusals: 2,
+            serious_refusals: 3,
             emergencies: 2,
             sign_ins: 2,
             voicemail: 2,
@@ -584,7 +644,9 @@ mod tests {
             tx.commit().await.unwrap();
         }
         let address = IpAddr::from([192, 0, 2, 9]);
-        for refusal in [Refusal::Pair, Refusal::AdminSignIn, Refusal::DeviceSignIn] {
+        let serious = [Refusal::SecondFactor, Refusal::Confirm];
+        let by_strangers = [Refusal::Pair, Refusal::AdminSignIn, Refusal::DeviceSignIn];
+        for refusal in serious.into_iter().chain(by_strangers) {
             for _ in 0..5 {
                 db.record_refusal(refusal, address, None).await.unwrap();
             }
@@ -600,6 +662,10 @@ mod tests {
         );
         let refusals = entries(&db, REFUSAL).await;
         assert_eq!(refusals, vec![("device_sign_in".to_owned(), None); 2]);
+        let refusals = entries(&db, SERIOUS_REFUSAL).await;
+        assert_eq!(refusals, vec![("confirm".to_owned(), None); 3]);
+        let (shown, _) = db.audit(None, 5).await.unwrap();
+        assert!(shown.iter().all(|entry| entry.refused), "{shown:?}");
         // And changes do not push out refusals.
         for _ in 0..5 {
             db.rename_extension(&Caller::admin(), &number("101"), &new_name())
@@ -609,6 +675,50 @@ mod tests {
         assert_eq!(entries(&db, REFUSAL).await.len(), 2);
         assert_eq!(entries(&db, CHANGE).await.len(), 3);
         assert_eq!(entries(&db, EMERGENCY).await.len(), 2);
+    }
+
+    /// Otherwise only somebody who reads the record would know that a password is in other hands.
+    #[tokio::test]
+    async fn guesses_with_the_right_password_are_mailed_once_a_day() {
+        let (_dir, db) = open().await;
+        let names = ["alice", "bob"].map(|name| AccountName::parse(name).unwrap());
+        for name in &names {
+            sqlx::query("INSERT INTO accounts (id, name, created_at) VALUES (?1, ?1, 0)")
+                .bind(name.as_str())
+                .execute(&db.pool)
+                .await
+                .unwrap();
+        }
+        let [alice, bob] = &names;
+        let letter = Letter {
+            subject: "Guesses".into(),
+            text: "Text".into(),
+            recording: None,
+        };
+        let to = MailAddress::parse("sam@office.example").unwrap();
+        let address = IpAddr::from([192, 0, 2, 9]);
+        let guess = async |refusal, account| {
+            let recorded = db.record_refusal(refusal, address, Some(account));
+            recorded.await.unwrap();
+            db.warn_of_guesses(account, &to, &letter).await.unwrap()
+        };
+        for _ in 0..20 {
+            assert!(!guess(Refusal::SignIn, alice).await, "no right password");
+        }
+        for day in 1..=2_i64 {
+            for guesses in 1..=25 {
+                let is_mailed = guess(Refusal::SecondFactor, alice).await;
+                assert_eq!(is_mailed, guesses == GUESSES_WITH_THE_PASSWORD, "{guesses}");
+            }
+            assert!(!guess(Refusal::SecondFactor, bob).await, "another account");
+            let mails = sqlx::query("SELECT id FROM mail_notices");
+            let mails = mails.fetch_all(&db.pool).await.unwrap();
+            assert_eq!(i64::try_from(mails.len()), Ok(day));
+            let a_day_goes_by = "UPDATE audit SET at = at - 86401; \
+                                 UPDATE accounts SET warned_at = warned_at - 86401";
+            let done = sqlx::raw_sql(a_day_goes_by).execute(&db.pool);
+            done.await.unwrap();
+        }
     }
 
     #[tokio::test]

@@ -143,7 +143,7 @@ impl Server {
             move || mailer.clone().run()
         };
         let mut side_parts = vec![tokio::spawn(keep_running("mail", START_AGAIN_AFTER, send))];
-        if let Some(caretaker) = caretaker {
+        if let Some(caretaker) = caretaker.clone() {
             let (engine, mailer) = (engine.clone(), mailer.clone());
             let timing = config.timing.engine.clone();
             let warn = move || {
@@ -182,6 +182,7 @@ impl Server {
             pusher,
             voicemail,
             mailer,
+            caretaker,
             db: db.clone(),
             engine,
             sign_in,

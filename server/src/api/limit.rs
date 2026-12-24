@@ -205,7 +205,8 @@ impl Drop for Counted {
 #[derive(Debug)]
 pub struct RefusalLimit {
     recorded: Mutex<HashMap<(Refusal, IpAddr), Instant>>,
-    together: Budget<()>,
+    /// One for the serious ones, and one for the others.
+    together: Budget<bool>,
 }
 
 impl RefusalLimit {
@@ -217,7 +218,7 @@ impl RefusalLimit {
     }
 
     /// Says yes once in a while for the same refusal of the same address, until there are too many
-    /// in all.
+    /// in all. Those that anyone can cause take no room from the serious ones.
     pub fn is_worth_recording(&self, refusal: Refusal, address: IpAddr, now: Instant) -> bool {
         let is_recent = |refusal: Refusal, then: Instant| {
             let quiet = match refusal {
@@ -240,7 +241,7 @@ impl RefusalLimit {
                 return false;
             }
         }
-        let yes = self.together.take(&(), now).is_ok();
+        let yes = self.together.take(&refusal.is_serious(), now).is_ok();
         if yes {
             recorded.insert(key, now);
         }
@@ -383,6 +384,23 @@ mod tests {
         // That was enough for all addresses together.
         assert!(!record(Refusal::Pair, "192.0.2.3", now));
         assert!(record(Refusal::Pair, "192.0.2.1", now + WINDOW));
+    }
+
+    #[test]
+    fn strangers_cannot_hide_a_serious_refusal() {
+        let limit = RefusalLimit::new(3);
+        let now = Instant::now();
+        let record = |refusal, n: u8| {
+            let address = IpAddr::from([192, 0, 2, n]);
+            limit.is_worth_recording(refusal, address, now)
+        };
+        assert!((0..3).all(|n| record(Refusal::SignIn, n)));
+        assert!(!record(Refusal::SignIn, 3));
+        for n in 0..3 {
+            let refusal = [Refusal::SecondFactor, Refusal::Confirm][usize::from(n % 2)];
+            assert!(record(refusal, n));
+        }
+        assert!(!record(Refusal::Confirm, 4), "they have a limit too");
     }
 
     /// Otherwise one forgotten script would push out everything else in 17 hours.

@@ -886,7 +886,7 @@ async fn wrong_setup_codes_slow_down_the_address() {
 
 /// The refusals of one kind, as the account that they name.
 async fn refused(test: &TestServer, action: &str) -> Vec<Option<String>> {
-    let sql = "SELECT account FROM audit WHERE kind = 'refusal' AND who_kind = 'unknown' \
+    let sql = "SELECT account FROM audit WHERE kind LIKE '%refusal' AND who_kind = 'unknown' \
                AND who_name IS NULL AND action = ? ORDER BY id";
     let rows = sqlx::query(sql).bind(action);
     let rows = rows.fetch_all(&mut database(test).await).await.unwrap();

@@ -188,6 +188,8 @@ CREATE TABLE accounts (
     totp_step       INTEGER NOT NULL DEFAULT 0,
     created_at      INTEGER NOT NULL,
     last_sign_in_at INTEGER,
+    -- When a mail said last that somebody else may know the password.
+    warned_at       INTEGER,
     CHECK ((password_hash IS NULL) = (totp_secret IS NULL))
 ) STRICT;
 
@@ -242,7 +244,7 @@ CREATE TABLE audit (
     -- The oldest entries are deleted when there are many. Each kind is counted on its own, so
     -- that a flood of one does not push out the others.
     kind      TEXT    NOT NULL CHECK (kind IN (
-        'change', 'refusal', 'emergency', 'sign-in', 'voicemail')),
+        'change', 'refusal', 'serious-refusal', 'emergency', 'sign-in', 'voicemail')),
     action    TEXT    NOT NULL,
     -- A kind and a name. Otherwise an account could be called like a device.
     who_kind  TEXT    NOT NULL CHECK (who_kind IN (
