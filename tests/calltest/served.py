@@ -23,8 +23,9 @@ REMOVED_WITHIN = 5  # seconds
 
 LEGS = 200
 # What 100 calls may cost. Each limit leaves room for a machine of GitHub that is busy with other
-# things, and no more. An engine that gets a little slower passes, one that gets five times slower
-# does not. Raise one only on purpose, and say why in the commit.
+# things. An engine that gets a little slower passes, and one that gets ten times slower does not.
+# Only the limit for 999 of 1,000 packets is looser, because that number swings the most. Raise one
+# only on purpose, and say why in the commit.
 MIDDLE = 0.0002  # seconds that half of all packets may take through the engine. Measured: 0.00005
 LATEST = 0.005  # and 999 of 1,000. Measured: 0.0009 at most, but this one swings the most
 ALL_AT_ONCE = 1  # seconds for 200 phones to sign in, and for 100 calls to begin. Measured: 0.2

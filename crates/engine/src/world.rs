@@ -1,7 +1,7 @@
 //! The real clock and real randomness, for the parts that have neither.
 
 use std::{
-    io,
+    fs, io,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -38,6 +38,18 @@ impl Clock {
     pub fn until(&self, due: Duration) -> Duration {
         due.saturating_sub(self.start.elapsed())
     }
+}
+
+/// Whether one of these is less than a day after the other. The clock can have been set since.
+pub fn is_within_a_day(one: Timestamp, other: Timestamp) -> bool {
+    one.duration_since(other).as_secs().unsigned_abs() < 24 * 60 * 60
+}
+
+/// Which start of the machine this is. All containers on it have the same one. `None`: this system
+/// does not say.
+pub fn machine() -> Option<Box<str>> {
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().into())
 }
 
 pub struct SystemRandom;

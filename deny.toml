@@ -37,7 +37,8 @@ ignore = false
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
-# C code is a way around everything that Rust checks. Only named libraries may bring any.
+# C code is a way around everything that Rust checks. These two are forbidden everywhere. What the
+# engine is built from is listed in crates/engine/crates.txt, and each new name there is a decision.
 deny = [
     { crate = "openssl-sys", reason = "rustls does this" },
     { crate = "native-tls", reason = "rustls does this" },

@@ -11,6 +11,7 @@ use std::{
     net::IpAddr,
     os::unix::fs::{FileTypeExt, PermissionsExt},
     path::{Path, PathBuf},
+    pin::pin,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -31,16 +32,18 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    JournalId, LegId, OfficeId,
+    JournalId, LegId, OfficeId, Timestamp,
     limits::{ALIVE_EVERY, SILENT_AFTER},
 };
 
 use crate::{
     complaints::Complaints,
+    disk::{self, Disk},
+    journal::{Each, Journal},
     memory::{self, Level, Memory},
     queue::{Message, Sender},
     watchdog::{self, Pulse},
-    world::Clock,
+    world::{self, Clock},
 };
 
 const TRY_AGAIN: Duration = Duration::from_secs(1);
@@ -87,7 +90,6 @@ pub struct Link {
     /// The kernel says who connects, and it has to be this one: `limits::SERVER_USER`, except in
     /// tests.
     pub user: u32,
-    pub journal: JournalId,
     /// The one in use. `None`: there is none yet.
     pub site: Option<Arc<Site>>,
 }
@@ -97,42 +99,41 @@ pub struct LinkThread {
     pub clock: Clock,
     pub to_exchange: Sender<Task>,
     pub memory: Memory,
+    pub disk: Disk,
+    pub journal: Journal,
 }
 
 impl LinkThread {
     /// Goes on until the other end of `end` is gone.
     pub fn run(self, runtime: &Runtime, end: oneshot::Receiver<()>, pulse: &Pulse) {
-        let Link {
-            path,
-            user,
-            journal,
-            site,
-        } = self.link;
+        let Link { path, user, site } = self.link;
         let door = Door {
             path,
             user,
             clock: self.clock,
             desk: Arc::new(Desk {
-                journal,
+                journal: self.journal,
                 clock: self.clock,
                 turned_away: Mutex::default(),
                 site: Mutex::new(site),
                 to_exchange: self.to_exchange,
                 memory: self.memory,
+                disk: self.disk,
+                changing: tokio::sync::Mutex::default(),
             }),
         };
         runtime.block_on(async {
             tokio::select! {
                 _ = end => {}
                 never = door.serve() => match never {},
+                never = door.desk.try_again() => match never {},
                 never = beat(pulse, &door.desk.memory) => match never {},
             }
         });
     }
 }
 
-/// Also says how much memory there is. The main thread, which looks at that, must not wait for
-/// whoever reads the log.
+/// Also says when there is not much memory left, and when there is enough again.
 async fn beat(pulse: &Pulse, memory: &Memory) -> Infallible {
     let mut told = Level::default();
     loop {
@@ -238,6 +239,8 @@ enum Over {
     Closed,
     #[error("it was silent for {} seconds", SILENT_AFTER.as_secs())]
     Silent,
+    #[error("it has to hear again which site is in use")]
+    News,
     #[error("it did not say which version of the messages it speaks")]
     NoHello,
     #[error("it speaks version {0} of the messages, and not {ours}", ours = PROTOCOL)]
@@ -250,13 +253,24 @@ enum Over {
 
 /// Answers the server.
 struct Desk {
-    journal: JournalId,
+    journal: Journal,
     clock: Clock,
     /// Servers that cannot work with this engine. They may try again for hours.
     turned_away: Mutex<Complaints>,
     site: Mutex<Option<Arc<Site>>>,
     to_exchange: Sender<Task>,
     memory: Memory,
+    disk: Disk,
+    /// Held while the other threads get a site, so that there is one at a time.
+    changing: tokio::sync::Mutex<()>,
+}
+
+/// What `Hello` says, as far as it can change without the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Known {
+    revision: u64,
+    set_aside: Option<u64>,
+    journal: JournalId,
 }
 
 /// While it exists, the exchange knows that the server is here. A panic drops it as well.
@@ -272,6 +286,7 @@ impl<'a> Here<'a> {
 
 impl Drop for Here<'_> {
     fn drop(&mut self) {
+        self.0.journal.hang_up();
         self.0.ask(Task::ServerHere(false));
     }
 }
@@ -284,7 +299,7 @@ impl Desk {
             .clone()
     }
 
-    /// There is one question at a time, so there is always room.
+    /// There are never more than two questions at a time, so there is always room.
     fn ask(&self, task: Task) {
         let _ = self.to_exchange.send(task);
     }
@@ -302,8 +317,9 @@ impl Desk {
         }
     }
 
-    async fn converse(&self, mut stream: UnixStream) -> Result<Infallible, Over> {
-        say(&mut stream, &self.hello()).await?;
+    async fn converse(self: &Arc<Self>, mut stream: UnixStream) -> Result<Infallible, Over> {
+        let mut known = self.known();
+        say(&mut stream, &self.hello(known)).await?;
         let mut here = None;
         let mut reader = Reader::<Order>::new();
         let mut bytes = vec![0; READ_BYTES];
@@ -313,10 +329,22 @@ impl Desk {
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut silence = Duration::ZERO;
         loop {
+            if self.journal.id() != known.journal {
+                return Err(Over::News);
+            }
+            while let Some(entry) = self.journal.next() {
+                send(&mut stream, &entry).await?;
+            }
             tokio::select! {
                 // What has come counts before the silence.
                 biased;
-                _ = alive.tick() => say(&mut stream, &Event::Alive).await?,
+                _ = alive.tick() => {
+                    // The server decides by what `Hello` says, and each connection has only one.
+                    if self.known() != known {
+                        return Err(Over::News);
+                    }
+                    say(&mut stream, &Event::Alive).await?;
+                }
                 length = stream.read(&mut bytes) => {
                     let length = length?;
                     if length == 0 {
@@ -324,13 +352,26 @@ impl Desk {
                     }
                     reader.add(bytes.get(..length).unwrap_or_default());
                     while let Some(order) = reader.next()? {
-                        if let Some(answer) = self.answer(order, &mut here).await? {
+                        let mut answer = pin!(self.answer(order, known.journal, &mut here));
+                        // The disk can take its time, and the server must not think that we are
+                        // gone.
+                        let answer = loop {
+                            tokio::select! {
+                                answer = &mut answer => break answer?,
+                                _ = alive.tick() => say(&mut stream, &Event::Alive).await?,
+                            }
+                        };
+                        if let Some(answer) = answer {
                             say(&mut stream, &answer).await?;
+                            if let Event::Applied { revision, .. } = answer {
+                                known.revision = revision;
+                            }
                         }
                     }
                     look.reset();
                     silence = Duration::ZERO;
                 }
+                () = self.journal.news() => {}
                 _ = look.tick() => {
                     silence = silence.saturating_add(LISTEN_EVERY);
                     if silence >= SILENT_AFTER {
@@ -341,38 +382,73 @@ impl Desk {
         }
     }
 
-    fn hello(&self) -> Event {
-        let site = self.site();
+    fn known(&self) -> Known {
+        Known {
+            revision: self.site().map_or(0, |site| site.revision),
+            set_aside: self.disk.report().failed_with,
+            journal: self.journal.id(),
+        }
+    }
+
+    fn hello(&self, known: Known) -> Event {
+        let Known {
+            revision,
+            set_aside,
+            journal,
+        } = known;
         Event::Hello {
             protocol: PROTOCOL,
             formats: vec![FORMAT],
-            database: site.as_ref().map(|site| site.database),
-            revision: site.map_or(0, |site| site.revision),
-            // Nothing is kept on the disk yet, so it cannot know.
-            set_aside: None,
-            journal: self.journal,
+            database: self.site().map(|site| site.database),
+            revision,
+            set_aside,
+            journal,
         }
     }
 
     /// The same words can mean something else in another version, so nothing counts before `Hello`.
+    /// `told` is the name of the journal that the server has heard.
     async fn answer<'a>(
-        &'a self,
+        self: &'a Arc<Self>,
         order: Result<Order, Unreadable>,
+        told: JournalId,
         here: &mut Option<Here<'a>>,
     ) -> Result<Option<Event>, Over> {
         let answer = match order {
             Ok(Order::Alive) => None,
-            Ok(Order::Hello { protocol, .. }) => {
+            Ok(Order::Hello {
+                protocol,
+                journal,
+                calls_seen: calls,
+                emergency_seen: emergency,
+                lines_seen: lines,
+            }) => {
                 if protocol != PROTOCOL {
                     return Err(Over::OtherVersion(protocol));
                 }
-                here.get_or_insert_with(|| Here::new(self));
+                // Only the first one says what the server has.
+                if here.is_none() {
+                    *here = Some(Here::new(self));
+                    let seen = Each {
+                        calls,
+                        emergency,
+                        lines,
+                    };
+                    self.journal.hello(told, journal, &seen);
+                }
                 None
             }
             _ if here.is_none() => return Err(Over::NoHello),
-            // Nothing is kept yet that the server could confirm.
-            Ok(Order::Seen { .. }) => None,
-            Ok(Order::Apply { site, allow }) => Some(self.apply(*site, allow).await),
+            Ok(Order::Seen { store, seq }) => {
+                self.journal.seen(store, seq);
+                None
+            }
+            Ok(Order::Apply { site, allow }) => {
+                let desk = Arc::clone(self);
+                // It goes on to its end, also if the server is gone by then.
+                let applied = tokio::spawn(async move { desk.apply(*site, allow).await });
+                Some(applied.await.map_err(io::Error::from)?)
+            }
             Ok(Order::Status) => self.status().await,
             Ok(Order::Ticket { request, .. }) => Some(Event::Done {
                 request,
@@ -391,42 +467,83 @@ impl Desk {
 
     async fn apply(&self, site: Site, allow: Allow) -> Event {
         let revision = site.revision;
+        let _alone = self.changing.lock().await;
         let accidents = || accidents(self.site().as_deref(), &site, allow);
         let broken = link::check(&site).map_or_else(|broken| broken, |()| accidents());
         if !broken.is_empty() {
             return refuse(revision, broken);
         }
         let site = Arc::new(site);
-        let (use_it, mut in_use) = mpsc::channel(USERS_OF_A_SITE);
-        self.ask(Task::Site(Arc::clone(&site), use_it));
-        // Without a deadline, here and in `status`. A thread that hangs ends the engine, and a "no"
-        // would be wrong if the others used the site a moment later.
-        for _ in 0..USERS_OF_A_SITE {
-            if in_use.recv().await.is_none() {
-                let why = "The engine has too much to do to take it now. Send it again.";
-                return refuse(revision, vec![rule(why)]);
-            }
+        self.disk.announce(Arc::clone(&site)).await;
+        if !self.hand_over(&site).await {
+            self.disk.take_back();
+            let why = "The engine has too much to do to take it now. Send it again.";
+            return refuse(revision, vec![rule(why)]);
         }
-        *self.site.lock().unwrap_or_else(PoisonError::into_inner) = Some(site);
         info!(revision, "using a new site");
-        // Nothing is kept on the disk yet.
-        let saved = false;
+        let saved = self.disk.uses(site).await;
         Event::Applied { revision, saved }
     }
 
-    /// `None` if the other threads have no time to answer. The server will ask again.
-    async fn status(&self) -> Option<Event> {
+    /// Whether all threads use it now.
+    async fn hand_over(&self, site: &Arc<Site>) -> bool {
+        let (use_it, mut in_use) = mpsc::channel(USERS_OF_A_SITE);
+        self.ask(Task::Site(Arc::clone(site), use_it));
+        // Without a deadline, here and in `look`. A thread that hangs ends the engine, and a "no"
+        // would be wrong if the others used the site a moment later.
+        for _ in 0..USERS_OF_A_SITE {
+            if in_use.recv().await.is_none() {
+                return false;
+            }
+        }
+        *self.site.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(site));
+        true
+    }
+
+    /// While the engine has no phones because it has failed with their site, that site may be worth
+    /// another try. It does not take a server, only a time without calls.
+    async fn try_again(&self) -> Infallible {
+        loop {
+            time::sleep(TRY_AGAIN).await;
+            if !self.disk.report().can_try {
+                continue;
+            }
+            let _alone = self.changing.lock().await;
+            let is_quiet = |seen: Seen| seen.legs == 0 && seen.emergency_legs == 0;
+            if !self.look().await.is_some_and(is_quiet) {
+                continue;
+            }
+            let Some(site) = self.disk.try_again().await else {
+                continue;
+            };
+            if self.hand_over(&site).await {
+                self.disk.uses(site).await;
+            } else {
+                self.disk.take_back();
+            }
+        }
+    }
+
+    /// `None` if the other threads have no time to answer.
+    async fn look(&self) -> Option<Seen> {
         let (say, seen) = oneshot::channel();
         self.ask(Task::Look(say));
-        let seen = seen.await.ok()?;
+        seen.await.ok()
+    }
+
+    /// `None`: the server has to ask again.
+    async fn status(&self) -> Option<Event> {
+        let seen = self.look().await?;
         let site = self.site();
         let offices = site.as_deref().map(offices);
-        let no_site = site.is_none().then_some(NO_SITE);
-        let warnings = no_site.into_iter().chain(self.memory.level().warning());
+        let disk = self.disk.report();
+        let is_on_disk = |site| disk.saved.as_ref().is_some_and(|it| Arc::ptr_eq(it, site));
+        let saved = site.as_ref().is_some_and(is_on_disk);
+        let warnings = self.warnings(site.is_some(), &disk);
         Some(Event::Status(Box::new(EngineStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             revision: site.map_or(0, |site| site.revision),
-            saved: false,
+            saved,
             legs: seen.legs.try_into().unwrap_or(u16::MAX),
             emergency_legs: seen.emergency_legs.try_into().unwrap_or(u16::MAX),
             memory_kb: used_kb(),
@@ -438,8 +555,35 @@ impl Desk {
             minutes: 0,
             overseas_minutes: 0,
             dropped: seen.dropped,
-            warnings: warnings.map(Into::into).collect(),
+            warnings,
         })))
+    }
+
+    /// Everything that somebody should look at.
+    fn warnings(&self, has_site: bool, disk: &disk::Report) -> Vec<Box<str>> {
+        let now = self.clock.now().wall;
+        let journal = self.journal.report(now);
+        let texts = [
+            (!has_site).then_some(NO_SITE),
+            self.memory.level().warning(),
+            disk.is_full.then_some(DISK_IS_FULL),
+            disk.is_behind.then_some(DISK_IS_BEHIND),
+            disk.is_slow.then_some(DISK_IS_SLOW),
+            disk.reads_nothing.then_some(READS_NOTHING),
+            journal.is_server_wrong.then_some(SERVER_IS_WRONG),
+        ];
+        let is_recent = |at: &&Timestamp| world::is_within_a_day(**at, now);
+        let failures = disk.failed_at.iter().filter(is_recent).count();
+        let breaks = disk.breaks.as_ref();
+        let more = [
+            (failures > 0).then(|| format!("{HAS_FAILED} {failures}")),
+            disk.failed_with.map(|it| format!("{SET_ASIDE} {it}")),
+            breaks.map(|it| format!("{BREAKS_A_RULE} {it}")),
+            (journal.lost > 0).then(|| format!("{JOURNAL_WAS_FULL} {}", journal.lost)),
+        ];
+        let texts = texts.into_iter().flatten().map(Into::into);
+        let more = more.into_iter().flatten().map(Into::into);
+        texts.chain(more).collect()
     }
 }
 
@@ -470,11 +614,40 @@ fn processor_ms() -> u64 {
 pub const NO_SITE: &str =
     "The engine has no site yet, so there are no phones. It waits for the server.";
 
+const DISK_IS_FULL: &str = "The disk is full, and the engine has no reserve left on it.";
+
+pub const DISK_IS_SLOW: &str =
+    "The disk does not answer. Until it does, the engine keeps nothing of what happens.";
+
+const DISK_IS_BEHIND: &str = "The engine cannot write to its disk, and tries again every 10 \
+     seconds. Until then, a new start would begin with what is older.";
+
+const READS_NOTHING: &str = "The engine has failed again and again while it was reading its disk, \
+     so it reads as little as it can.";
+
+const HAS_FAILED: &str =
+    "The engine has ended without being asked to. So often in the last 24 hours:";
+
+const SET_ASIDE: &str =
+    "The engine has failed with a site of the server, and goes on without it. Its revision:";
+
+/// Another release has kept it, and had other rules.
+const BREAKS_A_RULE: &str = "The site that the engine has kept breaks a rule:";
+
+const JOURNAL_WAS_FULL: &str =
+    "The server was away for so long that the journal had no room. So many entries are lost:";
+
+const SERVER_IS_WRONG: &str = "The server says that it has entries of the journal that the engine \
+     has never made. So it gets none of them.";
+
 const NO_BROWSERS: &str = "This engine cannot take calls from browsers yet.";
 
 async fn say(stream: &mut UnixStream, event: &Event) -> Result<(), Over> {
-    let bytes = link::write(event)?;
-    let sent = time::timeout(SILENT_AFTER, stream.write_all(&bytes)).await;
+    send(stream, &link::write(event)?).await
+}
+
+async fn send(stream: &mut UnixStream, message: &[u8]) -> Result<(), Over> {
+    let sent = time::timeout(SILENT_AFTER, stream.write_all(message)).await;
     sent.map_err(|_| Over::Silent)??;
     Ok(())
 }
