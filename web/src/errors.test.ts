@@ -71,6 +71,8 @@ test("what is gone already is not said to be still there", () => {
   const refused = (code: string, status: number) => isStillThere(new ApiError(code, "", status));
   assert.ok(refused("sign_in_off", 503));
   assert.ok(refused("database_held", 503));
+  assert.ok(refused("update_on_trial", 503));
+  assert.ok(refused("data_waits", 503));
   assert.ok(!refused("not_found", 404));
   assert.ok(!refused("message_not_found", 404));
 });
