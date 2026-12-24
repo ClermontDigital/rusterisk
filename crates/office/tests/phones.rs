@@ -775,6 +775,46 @@ fn a_phone_that_does_not_reply_to_a_change() {
     }
 }
 
+/// 12.2.1.2: the other phone does not know the call any more, or nobody has reached it.
+#[test]
+fn a_phone_that_has_lost_the_call() {
+    for code in [408, 481] {
+        let mut line = talking(Weather::Fine, 1);
+        line.phones[1].habits.takes_changes = TakesChanges::Never(code);
+        line.wants(0, Change::Hold);
+        line.run(SECOND);
+        assert_eq!(line.call(0).later_offers, [code]);
+        assert_eq!(ended(&line, 1), [End::NoReply, End::HungUpThere]);
+        line.close(1);
+    }
+}
+
+/// 12.2: an INVITE during a call and its answer say where the next request has to go.
+#[test]
+fn a_contact_that_moves() {
+    for (start, who) in [("INVITE", 1), ("SIP/2.0 200", 0)] {
+        let mut line = talking(Weather::Fine, 1);
+        line.change = Box::new(move |_, text| {
+            let is_it = text.starts_with(start);
+            Some(if is_it {
+                in_line(&text, "Contact: ", ">", ";moved>")
+            } else {
+                text
+            })
+        });
+        line.wants(0, Change::GoOn);
+        line.run(SECOND);
+        line.change = Box::new(|_, text| Some(text));
+        assert_eq!(line.complaints(), "");
+        line.hang_up(who);
+        line.run(SECOND);
+        // The phone has not moved, so it wonders.
+        let complaints = line.complaints();
+        assert!(complaints.contains("a BYE that is not to our contact"));
+        assert!(complaints.contains(";moved SIP/2.0"), "{complaints}");
+    }
+}
+
 /// 14.2: the answer is repeated until the ACK is there, and after 32 seconds the call is over.
 #[test]
 fn an_answer_during_a_call_that_nobody_confirms() {
