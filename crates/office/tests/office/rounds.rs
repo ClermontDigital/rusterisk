@@ -73,9 +73,7 @@ fn hears(office: &mut Office, weather: Weather, expected: [bool; 2]) -> bool {
     let after = heard(office);
     if !both_talk(office, 0, 1) {
         // A phone that gets no ACK for its 200 hangs up after 32 seconds. In a storm, all of them
-        // can get lost. But it also happens when some arrive: Signalling keeps the ACK of the last
-        // round only, and says nothing more to a 200 of the round before (RFC 3261, 13.2.2.4
-        // wants an ACK for each). When that is repaired, fewer calls may end here.
+        // can get lost.
         assert_eq!(weather, Weather::Storm, "the call has ended");
         return false;
     }
@@ -420,7 +418,6 @@ fn someone_hangs_up_during_a_change() {
         let Some(mut office) = talking(setup, |_| {}) else {
             return false;
         };
-        office.any_loss_can_be_the_last = true;
         wants(&mut office, who, change);
         office.run(delay);
         office.hang_up(ends);

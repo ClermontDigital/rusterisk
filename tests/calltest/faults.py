@@ -14,8 +14,8 @@ from .softphone import PhoneError, connect, end_call, talk
 from .tests import confirm
 
 NUMBERS = {"101": 1, "102": 1, "103": 1, "104": 1}
-# What the caller gets. None: nothing, which is not right yet, so this will change to 500.
-BREAKS_A_CALL = {"*990": 500, "*991": None, "*992": 500}
+# What the caller gets.
+BREAKS_A_CALL = {"*990": 500, "*991": 500, "*992": 500}
 STALLS = "*993"
 TIMES = 3
 PAUSE = 8  # seconds. After 5 without a word, the engine and the server give each other up.
