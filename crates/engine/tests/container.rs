@@ -22,8 +22,8 @@ const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../compose.yaml");
 /// could try anything.
 const NODE: &str =
     "node:24-alpine3.22@sha256:191c9f0080fcbbc6547a85dc0ff7988072214a355aabdc1d2ec55a7dae5eea8a";
-/// Says whom the folder belongs to, what happens to an attempt to remove the socket, and what it
-/// heard first.
+/// Says whom the folder belongs to, on what kind of disk it is, what happens to an attempt to remove
+/// the socket, and what it heard first.
 const VISIT: &str = r#"
 const fs = require("fs");
 const path = "/run/engine/engine.sock";
@@ -33,11 +33,15 @@ socket.on("data", (bytes) => { heard = bytes.subarray(4).toString(); socket.dest
 socket.on("error", (error) => { heard = error.code; });
 socket.on("close", () => {
   const { uid, mode } = fs.statSync("/run/engine");
+  const kind = fs.statfsSync("/run/engine").type.toString(16);
   let removal = "removed";
   try { fs.unlinkSync(path); } catch (error) { removal = error.code; }
-  console.log([uid, (mode & 0o7777).toString(8), removal, heard].join(" "));
+  console.log([uid, (mode & 0o7777).toString(8), kind, removal, heard].join(" "));
 });
 "#;
+
+/// What Linux calls a disk in memory.
+const IN_MEMORY: &str = "1021994";
 
 /// Fills the disk of the engine once that has its reserve, and stays.
 const FILL: &str = r#"
@@ -287,9 +291,10 @@ fn the_container_can_do_no_more_than_it_has_to() {
         phone.accept_refusal(&call, &refused);
     }
 
-    // A log that gets stuck holds up no call.
+    // Docker must not drop lines of the log, because it does not say so.
     let mode = "{{index .HostConfig.LogConfig.Config \"mode\"}}";
-    assert_eq!(well(&["inspect", "--format", mode, &name]), "non-blocking");
+    let mode = well(&["inspect", "--format", mode, &name]);
+    assert_ne!(mode, "non-blocking");
 
     // Without a network, there is no address that phones could be told. It waits for one.
     let alone = Alone::start(&container, &[]);
@@ -315,8 +320,8 @@ fn the_container_can_do_no_more_than_it_has_to() {
     a_disk_that_others_have_filled_still_takes_what_matters(&container);
 
     // The server gets in, and nobody else, not even root or the engine's own user. Nobody can take
-    // away the socket.
-    let of_the_engine = format!("{ENGINE_USER} 755 EROFS");
+    // away the socket, and it needs no disk.
+    let of_the_engine = format!("{ENGINE_USER} 755 {IN_MEMORY} EROFS");
     let hello = container.visit(SERVER_USER);
     let expected = format!("{of_the_engine} {{\"Hello\":");
     assert!(hello.starts_with(&expected), "{hello}");
@@ -325,7 +330,7 @@ fn the_container_can_do_no_more_than_it_has_to() {
         assert_eq!(said, format!("{of_the_engine} nothing"), "{other}");
     }
 
-    // The next engine finds the socket of this one, and replaces it. The journal goes on.
+    // The next engine lets the server in as well. The journal goes on.
     container.compose(&["restart"]);
     let said = container.wait(2);
     phone.sign_in();
