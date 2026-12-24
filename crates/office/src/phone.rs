@@ -1954,8 +1954,8 @@ fn is_later(invite: &Message) -> bool {
 }
 
 /// A description has the same origin as the one before it, and a higher number if anything in it is
-/// new (RFC 3264, 8). `missed` of them may have been lost in between. Says if the number is not
-/// the next one.
+/// new (RFC 3264, 8). `missed` of them may have been lost in between. Says if the number has gone
+/// up by more than that. Only then can there have been others that never left.
 fn check_number(last: &str, sdp: &str, missed: u64) -> Result<Option<String>, String> {
     if last.is_empty() || last == sdp {
         return Ok(None);
@@ -1975,11 +1975,12 @@ fn check_number(last: &str, sdp: &str, missed: u64) -> Result<Option<String>, St
     if origin != old_origin {
         return Err(format!("the origin {old_origin:?} became {origin:?}"));
     }
-    let went = format!("a new description, and its number went from {was} to {is}");
+    let kind = if old == new { "the same" } else { "a new" };
+    let went = format!("{kind} description, and its number went from {was} to {is}");
     if is <= was {
         return Err(went);
     }
-    if old == new && missed == 0 {
+    if old == new && missed == 0 && is == was + 1 {
         return Err(format!("the number {is} for what was said before"));
     }
     Ok((is > was + 1 + missed).then_some(went))

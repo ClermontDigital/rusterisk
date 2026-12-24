@@ -190,15 +190,19 @@ fn a_late_offer_in_the_first_invite() {
 fn both_want_something_at_once() {
     in_all_weathers(|setup| {
         let weather = setup.weather;
+        let seed = setup.seed as usize;
         // They meet in another place each time.
-        let delay = Duration::from_millis([0, 1, 2, 4, 7][setup.seed as usize % 5]);
+        let delay = Duration::from_millis([0, 1, 2, 4, 7][seed % 5]);
+        let holds = seed % 2;
         let Some(mut office) = talking(setup, |_| {}) else {
             return false;
         };
         office.offers_may_cross = true;
-        wants(&mut office, 0, Change::Hold);
+        let mut changes = [Change::Move; 2];
+        changes[holds] = Change::Hold;
+        wants(&mut office, 0, changes[0]);
         office.run(delay);
-        wants(&mut office, 1, Change::Move);
+        wants(&mut office, 1, changes[1]);
         for who in [0, 1] {
             settle(&mut office, who, 1, weather);
         }
@@ -206,8 +210,10 @@ fn both_want_something_at_once() {
         let mut is_good = both_talk(&office, 0, 1) && codes == [[200], [200]];
         assert!(is_good || weather == Weather::Storm, "{codes:?}");
         if is_good {
-            assert_eq!(ways(&office), [SENDS, BOTH]);
-            is_good = hears(&mut office, weather, [false, true]);
+            let mut expected = [BOTH; 2];
+            expected[holds] = SENDS;
+            assert_eq!(ways(&office), expected);
+            is_good = hears(&mut office, weather, [holds != 0, holds != 1]);
         }
         close(office);
         is_good
@@ -218,17 +224,24 @@ fn both_want_something_at_once() {
 /// has just made one itself, and count it although it never leaves. No phone is known that minds.
 #[test]
 fn an_offer_that_never_left_counts_as_well() {
-    let mut office = talking(Setup::default(), |_| {}).unwrap();
-    wants(&mut office, 1, Change::Move);
-    wants(&mut office, 0, Change::Hold);
-    office.run(5 * SECOND);
-    assert_eq!([0, 1].map(|who| replies(&office, who)), [[200], [200]]);
-    assert_eq!(office.phones[0].jumps.len(), 1);
-    assert_eq!(office.wrong(), office.phones[0].jumps);
-    // Nothing else is wrong.
-    office.offers_may_cross = true;
-    assert!(office.wrong().is_empty());
-    close(office);
+    for (first, second, kind) in [
+        (Change::Move, Change::Hold, "a new description"),
+        // Only the place of the phone is new, so our answer is what we have said before.
+        (Change::Hold, Change::Move, "the same description"),
+    ] {
+        let mut office = talking(Setup::default(), |_| {}).unwrap();
+        wants(&mut office, 1, first);
+        wants(&mut office, 0, second);
+        office.run(5 * SECOND);
+        assert_eq!([0, 1].map(|who| replies(&office, who)), [[200], [200]]);
+        let jumps = office.phones[0].jumps.clone();
+        assert!(jumps.len() == 1 && jumps[0].contains(kind), "{jumps:?}");
+        assert_eq!(office.wrong(), jumps);
+        // Nothing else is wrong.
+        office.offers_may_cross = true;
+        assert!(office.wrong().is_empty());
+        close(office);
+    }
 }
 
 /// What the phone that asked wants is between it and the office. So it gets that, also if the other

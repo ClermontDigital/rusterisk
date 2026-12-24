@@ -1025,25 +1025,29 @@ fn they_complain_about_a_wrong_change() {
 /// The office does that when offers cross, so a test can allow it. Nothing else changes.
 #[test]
 fn a_number_that_jumps_is_counted_on_its_own() {
-    for number in [0, 1, 2, 3, 9] {
-        let (is_good, is_jump) = (number > 1, number > 2);
+    // Something new has the number 2. What was said before still has the number 1.
+    let new = [0, 1, 2, 3, 9].map(|number| (Change::Hold, 2, number, number > 1));
+    let same = [0, 1, 2, 3, 9].map(|number| (Change::GoOn, 1, number, number % 2 == 1));
+    for (change, right, number, is_good) in new.into_iter().chain(same) {
         let mut line = talking(Weather::Fine, 1);
         line.change = Box::new(move |_, text| {
             let is_it = text.starts_with("INVITE");
-            let next = format!("o=- 7 {number} ");
+            let (from, to) = (format!("o=- 7 {right} "), format!("o=- 7 {number} "));
             Some(if is_it {
-                text.replacen("o=- 7 2 ", &next, 1)
+                text.replacen(&from, &to, 1)
             } else {
                 text
             })
         });
-        line.wants(0, Change::Hold);
+        line.wants(0, change);
         line.run(SECOND);
         let phone = &line.phones[1];
-        assert_eq!(phone.jumps.len(), usize::from(is_jump), "{number}");
-        assert_eq!(phone.complaints.is_empty(), is_good, "{number}");
-        let way = [Direction::BOTH, Direction::HEARS][usize::from(is_good)];
-        assert_eq!(line.call(1).terms.way, way, "{number}");
+        let what = format!("{change:?}, {number}");
+        assert_eq!(phone.jumps.len(), usize::from(number > 2), "{what}");
+        assert_eq!(phone.complaints.is_empty(), is_good, "{what}");
+        let holds = is_good && change == Change::Hold;
+        let way = [Direction::BOTH, Direction::HEARS][usize::from(holds)];
+        assert_eq!(line.call(1).terms.way, way, "{what}");
     }
 }
 
