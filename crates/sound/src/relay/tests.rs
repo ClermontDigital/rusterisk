@@ -363,10 +363,18 @@ fn each_phone_has_its_own_numbers() {
 fn an_answer_with_several_codecs() {
     let mut bench = Bench::new([10000, 10002]);
     let (_, answer) = bench.call("0 8", "8 0");
-    // B prefers A-law, so A sends that. B may send both, and A has offered both.
-    assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 8");
+    // B prefers A-law, so A sends that. But B may send both, and A has to know.
+    assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 8 0");
     assert_eq!(bench.heard(10002, B_AT, &rtp(8, 1, 0, 1, b"1")).number, 8);
     assert_eq!(bench.heard(10002, B_AT, &rtp(0, 2, 0, 1, b"2")).number, 0);
+
+    // B says that it does only one, and sends the other one all the same. A has offered that, but
+    // after our answer it need not listen for it any more.
+    let mut bench = Bench::new([10000, 10002]);
+    let (_, answer) = bench.call("0 8", "8");
+    assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 8");
+    assert_eq!(bench.heard(10002, B_AT, &rtp(8, 1, 0, 1, b"1")).number, 8);
+    assert_eq!(bench.packet(10002, B_AT, &rtp(0, 2, 0, 1, b"2")), []);
 }
 
 #[test]
@@ -616,13 +624,17 @@ fn an_answer_that_is_asked_for_twice() {
     let early = bench.make_answer(A, B);
     assert_eq!(line(&early, "m="), "m=audio 10000 RTP/AVP 0");
     assert_eq!(bench.make_answer(A, B), early);
-    // Another phone was faster. It prefers something else, but can do this too.
-    assert_eq!(bench.make_answer(A, C), early);
-    // And one that cannot. This is a new version.
-    let other = bench.make_answer(A, d);
-    assert_eq!(line(&other, "m="), "m=audio 10000 RTP/AVP 8");
+    // Another phone was faster. It prefers something else, but can do this too, so this stays the
+    // first one.
+    let second = bench.make_answer(A, C);
+    assert_eq!(line(&second, "m="), "m=audio 10000 RTP/AVP 0 8");
+    assert_eq!(bench.make_answer(A, C), second);
+    // And one that cannot. Each of them is a new version.
+    let third = bench.make_answer(A, d);
+    assert_eq!(line(&third, "m="), "m=audio 10000 RTP/AVP 8");
     let (session, before) = version(&early);
-    assert_eq!(version(&other), (session, before + 1));
+    assert_eq!(version(&second), (session.clone(), before + 1));
+    assert_eq!(version(&third), (session, before + 2));
 }
 
 #[test]

@@ -116,20 +116,24 @@ impl Formats {
         Self(numbered.collect())
     }
 
-    /// One codec for sound, so that both phones send the same, and digits if both have them. The
-    /// numbers stay those of the offer. `None` if there is no codec that both can do.
+    /// Everything that both phones can do, because the other one may send any of it, and a phone
+    /// need not listen for what its answer does not name (RFC 3264, 6.1 and 7). The numbers stay
+    /// those of the offer. `None` if there is no codec for sound among them.
     ///
-    /// `like` decides about the order, because that phone has probably begun to send its first one.
-    /// `before` is what we have answered already. It stays if it can.
+    /// Phones send the first one. `like` decides about the order, because that phone has probably
+    /// begun with its own first one. `before` is what we have answered already. It stays first if
+    /// it can.
     pub fn to_answer(offered: &Self, like: Option<&Self>, before: Option<&Self>) -> Option<Self> {
-        let both = |codec| offered.has(codec) && like.is_none_or(|like| like.has(codec));
+        let like = like.unwrap_or(offered);
         let before = before.into_iter().flat_map(Self::sounds);
-        let wanted = before.chain(like.unwrap_or(offered).sounds());
-        let sound = wanted.map(|(_, codec)| codec).find(|codec| both(*codec))?;
-        let digits = Some(Codec::Digits).filter(|codec| both(*codec));
-        let codecs = [Some(sound), digits].into_iter().flatten();
-        let numbered = codecs.filter_map(|codec| Some((offered.number_of(codec)?, codec)));
-        Some(Self(numbered.collect()))
+        let wanted = before.chain(like.sounds()).chain(like.0.iter().copied());
+        let mut both = Self::default();
+        for (_, codec) in wanted.filter(|(_, codec)| like.has(*codec)) {
+            if let Some(number) = offered.number_of(codec).filter(|_| !both.has(codec)) {
+                both.0.push((number, codec));
+            }
+        }
+        both.has_sound().then_some(both)
     }
 }
 

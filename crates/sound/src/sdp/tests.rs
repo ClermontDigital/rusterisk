@@ -235,14 +235,15 @@ fn an_answer_refuses_all_other_streams_in_their_places() {
         "m=video 0 RTP/AVP 99",
         "m=audio 0 RTP/SAVP 0",
         "m=audio 0 RTP/AVP 0",
-        "m=audio 10000 RTP/AVPF 8 96",
+        "m=audio 10000 RTP/AVPF 8 0 96",
         "m=audio 0 RTP/AVP 0",
         "m=image 0 udptl t38",
         "m=application 0 UDP/BFCP 0",
     ];
     assert_eq!(streams(&answer), expected);
-    let ours = "m=audio 10000 RTP/AVPF 8 96\r\n\
+    let ours = "m=audio 10000 RTP/AVPF 8 0 96\r\n\
         a=rtpmap:8 PCMA/8000\r\n\
+        a=rtpmap:0 PCMU/8000\r\n\
         a=rtpmap:96 telephone-event/8000\r\n\
         a=fmtp:96 0-15\r\n\
         a=ptime:20\r\n\
@@ -319,27 +320,30 @@ fn offers_have_only_what_the_other_phone_can_do() {
 }
 
 #[test]
-fn an_answer_has_one_codec_that_both_can_do() {
+fn an_answer_has_all_that_both_can_do() {
     let known = |list: &[(u8, Codec)]| Formats(list.to_vec());
     let offered = known(&[(0, PCMU), (97, PCMA), (96, DIGITS)]);
     let answer = |like: &[(u8, Codec)], before: Option<&Formats>| {
         Formats::to_answer(&offered, Some(&known(like)), before).map(|formats| formats.0)
     };
     let both = [(8, PCMA), (0, PCMU), (101, DIGITS)];
-    // The first one of the phone that answered, with the number of the one that called.
-    assert_eq!(answer(&both, None), Some(vec![(97, PCMA), (96, DIGITS)]));
+    // In the order of the phone that answered, with the numbers of the one that called.
+    let expected = vec![(97, PCMA), (0, PCMU), (96, DIGITS)];
+    assert_eq!(answer(&both, None), Some(expected));
     assert_eq!(answer(&[(0, PCMU)], None), Some(vec![(0, PCMU)]));
     assert_eq!(answer(&[(101, DIGITS)], None), None);
-    // What we have said already stays if it can.
+    // Sound comes first. Whoever takes the first one could not talk otherwise.
+    let expected = vec![(0, PCMU), (96, DIGITS)];
+    let answered = answer(&[(101, DIGITS), (0, PCMU)], None);
+    assert_eq!(answered, Some(expected));
+    // What we have said first stays there if it can.
     let before = known(&[(0, PCMU), (96, DIGITS)]);
-    assert_eq!(
-        answer(&both, Some(&before)),
-        Some(vec![(0, PCMU), (96, DIGITS)])
-    );
+    let expected = vec![(0, PCMU), (97, PCMA), (96, DIGITS)];
+    assert_eq!(answer(&both, Some(&before)), Some(expected.clone()));
     assert_eq!(answer(&[(8, PCMA)], Some(&before)), Some(vec![(97, PCMA)]));
     // Without another phone, the order of the offer counts.
     let alone = Formats::to_answer(&offered, None, None).unwrap().0;
-    assert_eq!(alone, [(0, PCMU), (96, DIGITS)]);
+    assert_eq!(alone, expected);
 }
 
 fn words() -> impl Strategy<Value = String> {
@@ -438,7 +442,7 @@ proptest! {
         };
         let formats = Formats::to_answer(&theirs.formats, None, None).unwrap();
         prop_assert!(formats.0.iter().all(|format| theirs.formats.0.contains(format)));
-        prop_assert_eq!(formats.sounds().count(), 1);
+        prop_assert_eq!(formats.0.len(), theirs.formats.0.len());
         let ours = Ours { formats, length: theirs.length };
         let answer = write(&origin(), &ours, Some(&theirs));
 
