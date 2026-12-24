@@ -199,8 +199,9 @@ impl Worker {
                 (told, _) => return Ok(told),
             };
             let (revision, to) = (untold.revision, &caretaker.address);
-            self.db.tell_set_aside(revision, told, to, &letter).await?;
-            Ok::<_, DbError>(told)
+            let is_told = self.db.tell_set_aside(revision, told, to, &letter).await?;
+            // If not, it is tried again the next time.
+            Ok::<_, DbError>(if is_told { told } else { untold.told })
         };
         let told = told.await.unwrap_or_else(|error| {
             self.complaints

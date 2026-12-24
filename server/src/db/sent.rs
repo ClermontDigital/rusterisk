@@ -4,9 +4,12 @@ use std::time::SystemTime;
 
 use ::types::limits::LAST_REVISION;
 use sqlx::Row;
+use tracing::warn;
 
 use super::{
-    Action, Caller, Db, DbError, from_unix_seconds, mail::insert_notice, text, unix_seconds,
+    Action, Caller, Db, DbError, from_unix_seconds,
+    mail::{News, insert_engine_notice},
+    text, unix_seconds,
 };
 use crate::{
     engine::{InUse, Told},
@@ -76,7 +79,8 @@ impl Db {
 
     /// Call this with the highest revision of this database that the engine names. If this database
     /// has never given it, it is an older copy, and what was removed since then is back. Says
-    /// whether that is news, and puts the mail about it in line.
+    /// whether that is news, and puts the mail about it in line. Until somebody has looked through
+    /// the copy, nothing else that the engine names is news.
     pub async fn notice_older_copy(
         &self,
         highest: u64,
@@ -84,22 +88,27 @@ impl Db {
     ) -> Result<bool, DbError> {
         let mut tx = self.begin().await?;
         // The next site gets a higher number than this.
-        let is_older = sqlx::query(
-            "UPDATE site SET older_since = ?1, revision = ?2, content = NULL WHERE revision < ?2",
-        )
-        .bind(unix_seconds(SystemTime::now()))
-        .bind(stored(highest)?)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-            > 0;
-        if is_older {
-            if let Some((to, letter)) = mail {
-                insert_notice(&mut tx, to, &letter).await?;
-            }
-            tx.commit().await?;
+        let older =
+            sqlx::query("UPDATE site SET revision = ?1, content = NULL WHERE revision < ?1")
+                .bind(stored(highest)?)
+                .execute(&mut *tx)
+                .await?;
+        if older.rows_affected() == 0 {
+            return Ok(false);
         }
-        Ok(is_older)
+        let news = sqlx::query("UPDATE site SET older_since = ? WHERE older_since IS NULL")
+            .bind(unix_seconds(SystemTime::now()))
+            .execute(&mut *tx)
+            .await?;
+        let is_news = news.rows_affected() > 0;
+        if is_news
+            && let Some((to, letter)) = mail
+            && !insert_engine_notice(&mut tx, News::OlderCopy, to, &letter).await?
+        {
+            warn!("there is no mail about an older copy of the data, because there were too many");
+        }
+        tx.commit().await?;
+        Ok(is_news)
     }
 
     /// Since when an older copy is in use that nobody has looked through.
@@ -177,28 +186,30 @@ impl Db {
         Ok(())
     }
 
-    /// Puts the mail about it in line, once.
+    /// Puts the mail about it in line, once. If it says no, there is no room for it now.
     pub async fn tell_set_aside(
         &self,
         revision: u64,
         told: Told,
         to: &MailAddress,
         letter: &Letter,
-    ) -> Result<(), DbError> {
+    ) -> Result<bool, DbError> {
         let told = match told {
             Told::Nothing => 0,
             Told::TheEvent => 1,
             Told::RemovedPhones => 2,
         };
         let mut tx = self.begin().await?;
+        if !insert_engine_notice(&mut tx, News::SetAside, to, letter).await? {
+            return Ok(false);
+        }
         sqlx::query("UPDATE set_aside SET told = ? WHERE revision = ?")
             .bind(told)
             .bind(stored(revision)?)
             .execute(&mut *tx)
             .await?;
-        insert_notice(&mut tx, to, letter).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
 
     /// Which of these phones were removed, and who had them, if the record still says so. With an
@@ -312,9 +323,16 @@ mod tests {
         let newer = last + 1_000_000;
         assert!(notice(newer).await);
         assert!(db.older_copy().await.unwrap().is_some());
-        assert!(!notice(newer).await);
-        // Also if it is the same as before, because the engine knows that number as something else.
-        assert_eq!(db.revision_of("a", newer, None).await.unwrap(), newer + 1);
+        let long_ago = sqlx::query("UPDATE site SET older_since = 1000").execute(&db.pool);
+        long_ago.await.unwrap();
+        for known in [newer, newer + 100] {
+            assert!(!notice(known).await, "{known}");
+            // Also if it is the same as before, because the engine knows that number as something
+            // else.
+            assert_eq!(db.revision_of("a", known, None).await.unwrap(), known + 1);
+        }
+        let since = db.older_copy().await.unwrap();
+        assert_eq!(since, Some(from_unix_seconds(1000)), "the first time");
         let by = Caller::admin();
         for _ in 0..2 {
             db.check_older_copy(&by).await.unwrap();
@@ -323,6 +341,88 @@ mod tests {
         let (audit, _) = db.audit(None, 10).await.unwrap();
         let actions: Vec<_> = audit.iter().map(|entry| &*entry.action).collect();
         assert_eq!(actions, ["check_older_copy"]);
+        assert!(
+            notice(newer + 1_000).await,
+            "somebody has looked in between"
+        );
+    }
+
+    /// Whatever the engine says.
+    #[tokio::test]
+    async fn there_are_few_mails_a_day_about_what_the_engine_says() {
+        let (_dir, db) = open().await;
+        let letter = |subject: &str| Letter {
+            subject: subject.into(),
+            text: "Text".into(),
+            recording: None,
+        };
+        let to = MailAddress::parse("sam@office.example").unwrap();
+        let sql = async |statement| {
+            let done = sqlx::raw_sql(statement).execute(&db.pool);
+            done.await.unwrap();
+        };
+        let subjects = async || {
+            let rows = sqlx::query("SELECT subject FROM mail_notices ORDER BY id");
+            let rows = rows.fetch_all(&db.pool).await.unwrap();
+            let subjects = rows.iter().map(|row| row.get::<String, _>("subject"));
+            subjects.collect::<Vec<_>>()
+        };
+        let by = Caller::admin();
+        let mut last = db.revision_of("a", 0, None).await.unwrap();
+        for _ in 0..2 {
+            for n in 0..20 {
+                let (nothing, event) = (Told::Nothing, Told::TheEvent);
+                let (_, told) = db.set_aside(n, InUse::Previous).await.unwrap();
+                assert_eq!(told, nothing);
+                let letter = letter("Set aside");
+                let is_told = db.tell_set_aside(n, event, &to, &letter).await.unwrap();
+                assert_eq!(is_told, n < 5, "{n}");
+                let (_, told) = db.set_aside(n, InUse::Previous).await.unwrap();
+                assert_eq!(told, if is_told { event } else { nothing }, "{n}");
+            }
+            for _ in 0..3 {
+                last += 1;
+                let mail = Some((&to, letter("Older copy")));
+                assert!(db.notice_older_copy(last, mail).await.unwrap());
+                db.check_older_copy(&by).await.unwrap();
+            }
+            let expected = [&["Set aside"; 5][..], &["Older copy"]].concat();
+            assert_eq!(subjects().await, expected);
+            // The mails have gone out, and a day goes by.
+            sql("DELETE FROM mail_notices; UPDATE engine_mails SET at = at - 86401").await;
+        }
+    }
+
+    #[tokio::test]
+    async fn what_the_engine_says_takes_the_place_of_no_other_warning() {
+        let (_dir, db) = open().await;
+        let to = MailAddress::parse("sam@office.example").unwrap();
+        let letter = || Letter {
+            subject: "News".into(),
+            text: "Text".into(),
+            recording: None,
+        };
+        let many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500) \
+                    INSERT INTO mail_notices (address, subject, text, created_at) \
+                    SELECT 'sam@office.example', 'A password', 'Text', unixepoch() FROM n";
+        sqlx::query(many).execute(&db.pool).await.unwrap();
+        let others = async || {
+            let row = sqlx::query("SELECT count(*) FROM mail_notices WHERE subject = 'A password'");
+            let row = row.fetch_one(&db.pool).await.unwrap();
+            row.get::<i64, _>(0)
+        };
+        let event = Told::TheEvent;
+        let tell = async || db.tell_set_aside(5, event, &to, &letter()).await.unwrap();
+        db.set_aside(5, InUse::Previous).await.unwrap();
+        assert!(!tell().await);
+        let mail = Some((&to, letter()));
+        assert!(db.notice_older_copy(7, mail).await.unwrap());
+        assert_eq!(others().await, 500);
+
+        let one = "DELETE FROM mail_notices WHERE id = (SELECT max(id) FROM mail_notices)";
+        sqlx::query(one).execute(&db.pool).await.unwrap();
+        assert!(tell().await);
+        assert_eq!(others().await, 499);
     }
 
     #[tokio::test]

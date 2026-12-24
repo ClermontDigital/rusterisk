@@ -707,7 +707,7 @@ These are for tests only, and an engine in an office has none of them:
 | `RUSTERISK_TRUSTED_PROXIES` | Addresses of the proxy in front of the API, so that limits apply to each client and not to the proxy. Name the proxy only, never its whole network |
 | `RUSTERISK_TIMEZONE` | The time zone of the site, such as `Australia/Brisbane` |
 | `RUSTERISK_EXTERNAL_ADDRESS` | The public address of the site. Empty if no phone is used outside and no line needs it |
-| `RUSTERISK_WARNING_MAIL` | Where warnings go: a change that does not work, a password that somebody else may know, and once a day that calls cannot be recorded. **Planned:** limits that are nearly reached, confirmed changes, what connections do, a restored machine. Without it, no warnings are sent, and they are only in the log. It is a setting of the machine, so that nobody can turn the warnings off on a page |
+| `RUSTERISK_WARNING_MAIL` | Where warnings go: a change that does not work, an older copy of the data, a password that somebody else may know, and once a day that calls cannot be recorded. The first two follow from what the engine says, and are at most six mails a day together. **Planned:** limits that are nearly reached, confirmed changes, what connections do, a restored machine. Without it, no warnings are sent, and they are only in the log. It is a setting of the machine, so that nobody can turn the warnings off on a page |
 | `RUSTERISK_MOST_MINUTES_A_DAY`, `RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY` | **Planned.** The highest limits that can be set on a page. Without the first, no line can be added. Without the second, it is 0 |
 | `RUSTERISK_CALLS_DAYS` | **Planned.** How long the history is kept, from 30 to 1,100. Default 400 |
 | `RUSTERISK_CERTIFICATE` | **Planned.** `automatic` (Let's Encrypt, over port 443 only) or `own` (`fullchain.pem` and `key.pem` in `/etc/rusterisk/certificate`) |
@@ -1006,6 +1006,8 @@ Mail also needs `RUSTERISK_URL`, for its links. `mail` in the status is `failing
 ## After a restore
 
 **An older database with a newer engine is noticed today.** The engine names the site that it uses, and the database knows the last one that it has given. If the engine names a newer one of the same database, an older copy of the database is in use, such as one from a backup. The server says so once in its log and by mail, and in the status until an administrator says that they have looked through phones and accounts. The engine gets what the copy has, so what was removed since then may work again until somebody removes it.
+
+**It is not noticed if only accounts have changed since the copy was made,** because the engine knows nothing of accounts. Then an account that was removed works again, and so does an old password, and nobody is told. The marks below will show it on another machine. They will not if somebody puts the file back by hand on the same machine. So whoever puts a copy back looks through the accounts in any case.
 
 **Planned: everything else.** The commands that this section names will change with the new installation, and what they have to do stays. An older copy of the data brings back what was removed after it was made: phones, accounts, mail addresses, secrets of connections. So a machine with restored data waits for a person, and desk phones, lines and 000 work at once.
 
