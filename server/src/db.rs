@@ -253,6 +253,19 @@ impl Db {
         Ok(tables.is_some())
     }
 
+    /// Writes a whole copy to this file, which is there and empty. Nobody can change anything
+    /// meanwhile.
+    pub async fn copy(from: &Path, to: &Path) -> Result<(), DbError> {
+        let to = to.to_str();
+        let to = to.ok_or_else(|| io::Error::other("the path to it is not text"))?;
+        let mut connection = options(from).create_if_missing(false).connect().await?;
+        let copy = sqlx::query("VACUUM INTO ?").bind(to);
+        let copied = copy.execute(&mut connection).await;
+        connection.close().await?;
+        copied?;
+        Ok(())
+    }
+
     /// Opens the database, creates it if needed, and brings its tables up to date.
     pub async fn open(path: &Path) -> Result<Self, DbError> {
         Self::open_with(path, &MIGRATIONS).await

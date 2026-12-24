@@ -814,11 +814,17 @@ async fn the_health_check_is_a_request_for_this_site() {
 
 /// A new release is asked before it takes the place of the old one.
 #[tokio::test]
-async fn a_copy_of_the_data_can_be_checked() {
+async fn a_copy_of_the_data_can_be_made_and_checked() {
     let test = TestServer::start().await;
     test.create("101").await;
+    let made = run(&test, &["snapshot"]).await;
+    assert!(made.status.success(), "{made:?}");
+    let snapshot = test.path("data/snapshot/rusterisk.db");
+    let said = String::from_utf8(made.stdout).unwrap();
+    assert_eq!(said.trim_end(), snapshot.display().to_string());
+    assert_eq!(mode(&snapshot), 0o600);
     let copy = test.path("data/before.new");
-    fs::copy(test.path("data/rusterisk.db"), &copy).unwrap();
+    fs::copy(&snapshot, &copy).unwrap();
     let good = run(&test, &["check-database", "before.new"]).await;
     assert!(good.status.success(), "{good:?}");
     assert!(good.stdout.starts_with(b"before.new is good."), "{good:?}");
