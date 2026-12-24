@@ -15,7 +15,7 @@ use crate::{
     kept::Kept,
     memory::Meter,
     queue::{Crowd, Receiver, queue},
-    test_support::{self, LONG, Server, own_user, signed_in, site},
+    test_support::{self, LONG, Server, log_of, own_user, signed_in, site},
 };
 
 /// The thread, and the test in place of the exchange and the network.
@@ -1054,7 +1054,24 @@ fn without_phones_it_tries_the_last_site_again_when_nobody_calls() {
 
 /// A server that has lost its phones could otherwise take away those that the disk still has.
 #[test]
-fn a_site_without_phones_waits_for_one_that_was_read_too_late() {
+fn a_site_without_phones_waits_while_nobody_knows_what_is_on_the_disk() {
+    let was_too_slow = |files: &MadeUp| {
+        let mut kept = Kept::open_somewhere(files.clone());
+        kept.uses(Duration::ZERO, Arc::new(site()));
+        kept.came_too_late(Duration::ZERO);
+        kept
+    };
+    // It has failed while it was reading, again and again.
+    let reads_nothing = |files: &MadeUp| {
+        let mut kept = Kept::open_somewhere(files.clone());
+        kept.uses(Duration::ZERO, Arc::new(site()));
+        for _ in 0..4 {
+            Kept::open_somewhere(files.clone());
+        }
+        let mut kept = Kept::open_somewhere(files.clone());
+        assert!(kept.choose().is_none() && kept.reads_nothing());
+        kept
+    };
     let mut empty = site();
     empty.database = types::DatabaseId::generate(&mut types::Repeatable::new(6));
     empty.extensions.iter_mut().for_each(|e| e.devices.clear());
@@ -1066,11 +1083,11 @@ fn a_site_without_phones_waits_for_one_that_was_read_too_late() {
         other_database: true,
         ..has_lost_them
     };
-    for (good, allow) in [(&empty, is_meant), (&site(), Allow::default())] {
+    let begins: [&dyn Fn(&MadeUp) -> Kept<MadeUp>; 2] = [&was_too_slow, &reads_nothing];
+    let goods = [(&empty, is_meant), (&site(), Allow::default())];
+    for (begin, (good, allow)) in begins.into_iter().flat_map(|it| goods.map(|good| (it, good))) {
         let files = MadeUp::default();
-        let mut kept = Kept::open_somewhere(files.clone());
-        kept.uses(Duration::ZERO, Arc::new(site()));
-        kept.came_too_late(Duration::ZERO);
+        let kept = begin(&files);
         let folder = TempDir::new().unwrap();
         let path = folder.path().join("engine.sock");
         let disk = (files, kept);
@@ -1133,4 +1150,44 @@ fn a_site_is_applied_to_the_end_although_the_server_has_gone() {
         };
         break;
     }
+}
+
+/// A server with a fault could otherwise push everything else out of the log.
+#[test]
+fn whatever_the_server_says_the_log_stays_short() {
+    let (to_exchange, _tasks) = queue(&Crowd::default(), || {});
+    let clock = Clock::start();
+    let (disk, _thread) = disk(Kept::open_somewhere(MadeUp::default()), clock);
+    let journal = test_support::journal(&disk);
+    let told = journal.id();
+    let desk = Arc::new(Desk {
+        journal,
+        clock,
+        turned_away: Mutex::default(),
+        not_used: Mutex::default(),
+        site: Mutex::default(),
+        settings: None,
+        to_exchange,
+        memory: Memory::default(),
+        disk,
+        changing: tokio::sync::Mutex::default(),
+    });
+    let mut here = Some(Here::new(&desk));
+    let runtime = crate::new_runtime().unwrap();
+    let said = log_of(|| {
+        for revision in 0..100 {
+            let why = || "it makes no sense".into();
+            let site = Unreadable::Site {
+                revision,
+                why: why(),
+            };
+            let answer = desk.answer(Err(site), told, &mut here);
+            let answer = runtime.block_on(answer).unwrap();
+            assert!(matches!(answer, Some(Event::Rejected { .. })));
+            let other = Unreadable::Other { why: why() };
+            let answer = desk.answer(Err(other), told, &mut here);
+            assert_eq!(runtime.block_on(answer).unwrap(), None);
+        }
+    });
+    assert_eq!(said.lines().count(), 1, "{said}");
 }
