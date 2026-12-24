@@ -82,8 +82,10 @@ fn a2_a_and_b_sound_both_ways() {
 /// one is given up.
 #[test]
 fn a2_both_dial_each_other_at_once() {
-    let state = |o: &Office, phone, call| o.phone(phone).calls.get(call).map(|it| it.state);
-    let is_over = |state| matches!(state, Some(State::Ended(_)));
+    fn state(office: &Office, phone: usize, call: usize) -> Option<State> {
+        office.phone(phone).calls.get(call).map(|it| it.state)
+    }
+    let is_over = |state: Option<State>| matches!(state, Some(State::Ended(_)));
     in_all_weathers(|setup| {
         let mut office = open(setup);
         let patience = office.patience();
