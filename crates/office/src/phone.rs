@@ -81,6 +81,8 @@ pub enum TakesChanges {
 pub enum Change {
     /// It goes on sending, such as music, and does not listen (RFC 3264, 8.4).
     Hold,
+    /// Neither to send nor to listen.
+    Pause,
     /// To send and to listen. If it does that already, it says the same as before.
     GoOn,
     /// To have its sound at another port (RFC 3264, 8.3.1).
@@ -584,7 +586,11 @@ impl Phone {
         let wishes = free.filter_map(|call| Some(self.calls.get(call)?.wish?.1));
         let calls = voices.chain(answers).chain(quiet).chain(wishes);
         let left = self.has_left.map(|(_, until)| until);
-        let all = sent.chain(got).chain(calls).chain(self.renew_at).chain(left);
+        let all = sent
+            .chain(got)
+            .chain(calls)
+            .chain(self.renew_at)
+            .chain(left);
         all.min().filter(|due| *due < Duration::MAX)
     }
 
@@ -842,8 +848,13 @@ impl Phone {
         }
         it.their_number = Some(number);
         it.target = address(message.need("Contact")).into();
+        let of_call = |got: &&Got| got.call == Some(call) && got.is_later;
+        // The answer to an offer of ours is not here yet. This one comes again after it, and is
+        // read then.
+        let mut others = self.got.iter().filter(of_call);
+        let is_open = others.any(|got| got.offer.is_some() && got.next.is_some());
         let missed = last.map_or(0, |last| number - last - 1);
-        let sound = (!message.body.is_empty())
+        let sound = (!is_open && !message.body.is_empty())
             .then(|| self.read_again(call, missed, &message.body))
             .transpose();
         let sound = match sound {
@@ -853,16 +864,12 @@ impl Phone {
                 return Err(why);
             }
         };
-        let of_call = |got: &&Got| got.call == Some(call) && got.is_later;
         let mut others = self.got.iter().filter(of_call);
         // Whoever sent it gives up after that time, and may try again.
         if others.any(|got| got.code == 0 && now + GIVE_UP < got.until) {
             self.reply_again(now, call, message, 500, None);
             return Err("an INVITE while the last one still waits".into());
         }
-        // The answer to an offer of ours is not here yet.
-        let mut others = self.got.iter().filter(of_call);
-        let is_open = others.any(|got| got.offer.is_some() && got.next.is_some());
         let code = match self.habits.takes_changes {
             TakesChanges::Silent => 0,
             _ if is_open || self.is_inviting(call) => 491,
@@ -1690,6 +1697,7 @@ impl Phone {
         };
         match change {
             Change::Hold => offer.way = Direction::SENDS,
+            Change::Pause => offer.way = Direction::NEITHER,
             Change::GoOn => offer.way = Direction::BOTH,
             Change::Move => self.moves_to = Some(self.sound_port + 1000),
             Change::Ask => offer.codecs.clear(),
@@ -1959,7 +1967,9 @@ fn check_number(last: &str, sdp: &str, missed: u64) -> Result<(), String> {
         return Err(format!("the origin {old_origin:?} became {origin:?}"));
     }
     if !(was + 1..=was + 1 + missed).contains(&is) {
-        return Err(format!("a new description, and its number went from {was} to {is}"));
+        return Err(format!(
+            "a new description, and its number went from {was} to {is}"
+        ));
     }
     if old == new && missed == 0 {
         return Err(format!("the number {is} for what was said before"));

@@ -529,7 +529,7 @@ fn check_changes(changes: &[(Change, Direction, Direction)]) {
 #[test]
 fn they_hold_the_call_and_go_on() {
     let (sends, hears) = (Direction::SENDS, Direction::HEARS);
-    let both = Direction::BOTH;
+    let (both, neither) = (Direction::BOTH, Direction::NEITHER);
     check_changes(&[
         (Change::Hold, sends, hears),
         (Change::GoOn, both, both),
@@ -537,6 +537,7 @@ fn they_hold_the_call_and_go_on() {
         (Change::GoOn, both, both),
         (Change::Hold, sends, hears),
         (Change::Hold, sends, hears),
+        (Change::Pause, neither, neither),
         (Change::GoOn, both, both),
     ]);
 }
@@ -837,7 +838,12 @@ fn with_number_one(text: &str) -> String {
 fn they_complain_about_a_wrong_change() {
     type Wrong = fn(&str) -> String;
     let cases: [(Change, &str, Wrong, &str); 19] = [
-        (Change::Hold, "INVITE", with_number_one, "CSeq is not higher"),
+        (
+            Change::Hold,
+            "INVITE",
+            with_number_one,
+            "CSeq is not higher",
+        ),
         (
             Change::Hold,
             "INVITE",
