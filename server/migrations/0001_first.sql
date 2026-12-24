@@ -1,13 +1,46 @@
 -- Migrations run with foreign keys off and are checked afterwards, so a later one can rebuild a
 -- table without deleting what refers to it.
 
+-- What the call engine needs to know which site it has.
+CREATE TABLE site (
+    one      INTEGER NOT NULL PRIMARY KEY CHECK (one = 1),
+    -- Made once. The engine refuses the site of another database, because that is an accident.
+    database TEXT    NOT NULL,
+    -- Goes up each time the site is sent.
+    revision INTEGER NOT NULL
+) STRICT;
+
+INSERT INTO site (one, database, revision) VALUES (1, lower(hex(randomblob(16))), 0);
+
+-- Every mailbox there has ever been. No number is used again, because the files of the one before
+-- could still be there. They are random, so that this also holds after a database was lost.
+CREATE TABLE mailboxes (
+    id    INTEGER NOT NULL PRIMARY KEY CHECK (id BETWEEN 1 AND 4294967295),
+    -- 'erase' when nobody has it any more, until the engine says that its files are gone.
+    state TEXT    NOT NULL DEFAULT 'used' CHECK (state IN ('used', 'erase', 'gone'))
+) STRICT;
+
 CREATE TABLE extensions (
-    -- Random and never used again. A number can be given to someone else, and voicemail kept under
-    -- this ID stays with the person it was left for.
-    id         TEXT    NOT NULL PRIMARY KEY,
-    number     TEXT    NOT NULL UNIQUE,
-    name       TEXT    NOT NULL,
-    created_at INTEGER NOT NULL
+    -- Random and never used again, because a number can be given to someone else.
+    id                  TEXT    NOT NULL PRIMARY KEY,
+    number              TEXT    NOT NULL UNIQUE,
+    name                TEXT    NOT NULL,
+    created_at          INTEGER NOT NULL,
+    -- It changes when the number goes to another person.
+    mailbox             INTEGER NOT NULL UNIQUE,
+    -- Whether it takes messages.
+    voicemail           INTEGER NOT NULL DEFAULT 1,
+    -- Whether the desk phones may listen. Not when several people share the desk.
+    desk_listening      INTEGER NOT NULL DEFAULT 1,
+    mail_to             TEXT,
+    -- Whether its owner has opened the link in the test mail. Nothing else is mailed before that.
+    mail_confirmed      INTEGER NOT NULL DEFAULT 0,
+    -- SHA-256 of the key in that link.
+    mail_key_hash       TEXT    UNIQUE,
+    mail_key_expires_at INTEGER,
+    -- Whether a mail has the recording, and whether it has a link to it.
+    mail_recording      INTEGER NOT NULL DEFAULT 0,
+    mail_link           INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 
 CREATE TABLE devices (
@@ -17,13 +50,20 @@ CREATE TABLE devices (
     name             TEXT,
     platform         TEXT    CHECK (platform IN ('ios', 'android')),
     digest           TEXT    NOT NULL,
+    -- SHA-256 of what an app shows when it opens its connection to the engine. It is always
+    -- replaced together with the password.
+    connection_key   TEXT    UNIQUE,
     -- SHA-256 of the token. Desk phones have none.
     token_hash       TEXT    UNIQUE,
     push_provider    TEXT    CHECK (push_provider IN ('apns', 'fcm')),
     push_token       TEXT,
     push_environment TEXT    CHECK (push_environment IN ('sandbox', 'production')),
+    -- When the phone sent its push token, in milliseconds. Apple says since when a token is dead,
+    -- and a token that was sent after that must be kept.
+    push_set_at      INTEGER NOT NULL DEFAULT 0,
     created_at       INTEGER NOT NULL,
     CHECK ((kind = 'mobile') = (token_hash IS NOT NULL)),
+    CHECK ((kind = 'mobile') = (connection_key IS NOT NULL)),
     CHECK ((push_token IS NULL) = (push_provider IS NULL)),
     CHECK ((push_token IS NULL) = (push_environment IS NULL))
 ) STRICT;
@@ -39,18 +79,141 @@ CREATE TABLE pairing_codes (
 
 CREATE INDEX pairing_codes_by_extension ON pairing_codes (extension_id);
 
--- Who changed what, and what was refused. The oldest entries are deleted when there are many.
--- Nothing here refers to another table, because the record outlives what it describes.
+-- The engine keeps the messages as files. This is what else is known about them.
+CREATE TABLE voicemail (
+    -- 32 random digits from the engine, which are also the name of the files.
+    id                TEXT    NOT NULL PRIMARY KEY,
+    extension_id      TEXT    NOT NULL REFERENCES extensions (id) ON DELETE CASCADE,
+    left_at           INTEGER NOT NULL,
+    -- What the steady clock said when the message was found. See the table below.
+    found_at          INTEGER NOT NULL,
+    seconds           INTEGER NOT NULL,
+    -- Null for a hidden number.
+    from_number       TEXT,
+    -- What the phone was called at that time, if it was one of our own.
+    from_name         TEXT,
+    -- As the file says it.
+    heard             INTEGER NOT NULL,
+    -- What the engine still has to do.
+    wanted            TEXT    CHECK (wanted IN ('heard', 'delete')),
+    -- One that was tried too often stays 'waiting', and is not tried any more.
+    mail              TEXT    NOT NULL CHECK (mail IN ('none', 'waiting', 'sent')),
+    -- Whether the mail that was sent had the recording.
+    mailed_recording  INTEGER NOT NULL DEFAULT 0,
+    tries             INTEGER NOT NULL DEFAULT 0,
+    -- How many of those got no answer. The mail may have arrived each time. One that is going out
+    -- now counts too, in case this service stops before the answer is there.
+    timeouts          INTEGER NOT NULL DEFAULT 0,
+    next_try_at       INTEGER,
+    -- SHA-256 of the key in the link.
+    link_hash         TEXT    UNIQUE,
+    link_expires_at   INTEGER
+) STRICT;
+
+CREATE INDEX voicemail_by_extension ON voicemail (extension_id);
+
+-- Counts the seconds that have really gone by, as far as that is known. A clock on the wall can be
+-- set to another year, and messages must not be deleted for that.
+CREATE TABLE steady_clock (
+    one     INTEGER NOT NULL PRIMARY KEY CHECK (one = 1),
+    seconds INTEGER NOT NULL,
+    -- What the clock on the wall said at that moment.
+    wall    INTEGER NOT NULL
+) STRICT;
+
+-- Whoever got the mail of an extension until now and has to be told that this has ended.
+CREATE TABLE mail_notices (
+    id          INTEGER NOT NULL PRIMARY KEY,
+    number      TEXT    NOT NULL,
+    name        TEXT    NOT NULL,
+    address     TEXT    NOT NULL,
+    created_at  INTEGER NOT NULL,
+    tries       INTEGER NOT NULL DEFAULT 0,
+    timeouts    INTEGER NOT NULL DEFAULT 0,
+    next_try_at INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE TABLE accounts (
+    -- Random and never used again. The authenticator secret is tied to it.
+    id              TEXT    NOT NULL PRIMARY KEY,
+    name            TEXT    NOT NULL UNIQUE,
+    -- Argon2id. Null after a reset, until someone has set the account up again.
+    password_hash   TEXT,
+    -- Encrypted with /data/totp-key.
+    totp_secret     BLOB,
+    -- The half minute of the last code that was used. That one and older ones no longer work.
+    totp_step       INTEGER NOT NULL DEFAULT 0,
+    created_at      INTEGER NOT NULL,
+    last_sign_in_at INTEGER,
+    CHECK ((password_hash IS NULL) = (totp_secret IS NULL))
+) STRICT;
+
+-- A code is deleted when it is used.
+CREATE TABLE recovery_codes (
+    account_id TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    code_hash  TEXT NOT NULL,
+    PRIMARY KEY (account_id, code_hash)
+) STRICT;
+
+CREATE TABLE sessions (
+    -- SHA-256 of what is in the cookie.
+    id_hash             TEXT    NOT NULL PRIMARY KEY,
+    account_id          TEXT    NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    created_at          INTEGER NOT NULL,
+    last_used_at        INTEGER NOT NULL,
+    wrong_confirmations INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE INDEX sessions_by_account ON sessions (account_id);
+
+-- Browsers that someone has signed in with before. This gives them a delay of their own after
+-- wrong attempts, and never any access.
+CREATE TABLE known_browsers (
+    browser_hash TEXT    NOT NULL,
+    account_id   TEXT    NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+    last_used_at INTEGER NOT NULL,
+    PRIMARY KEY (browser_hash, account_id)
+) STRICT;
+
+CREATE INDEX known_browsers_by_account ON known_browsers (account_id);
+
+-- A code is deleted when it is used, and with the account that made it.
+CREATE TABLE setup_codes (
+    code_hash   TEXT    NOT NULL PRIMARY KEY,
+    -- Null for the first code, and for one made on the machine itself.
+    made_by     TEXT    REFERENCES accounts (id) ON DELETE CASCADE,
+    -- The one account that this code sets up again. Null for a new account.
+    for_account TEXT    REFERENCES accounts (id) ON DELETE CASCADE,
+    -- Null for the first code, which does not expire.
+    expires_at  INTEGER
+) STRICT;
+
+CREATE INDEX setup_codes_by_maker ON setup_codes (made_by);
+CREATE INDEX setup_codes_by_account ON setup_codes (for_account);
+
+-- Who changed what, and what was refused. Nothing here refers to another table, because the record
+-- outlives what it describes.
 CREATE TABLE audit (
     id        INTEGER NOT NULL PRIMARY KEY,
     at        INTEGER NOT NULL,
-    refused   INTEGER NOT NULL CHECK (refused IN (0, 1)),
+    -- The oldest entries are deleted when there are many. Each kind is counted on its own, so
+    -- that a flood of one does not push out the others.
+    kind      TEXT    NOT NULL CHECK (kind IN (
+        'change', 'refusal', 'emergency', 'sign-in', 'voicemail')),
     action    TEXT    NOT NULL,
-    -- 'admin', the username of a device, 'pairing-code' or 'unknown'.
-    who       TEXT    NOT NULL,
-    address   TEXT    NOT NULL,
+    -- A kind and a name. Otherwise an account could be called like a device.
+    who_kind  TEXT    NOT NULL CHECK (who_kind IN (
+        'account', 'admin-token', 'device', 'pairing-code', 'mail-link', 'command', 'system',
+        'unknown')),
+    who_name  TEXT,
+    -- Null when it did not come over the network.
+    address   TEXT,
+    -- What it was about.
     extension TEXT,
-    device    TEXT
+    device    TEXT,
+    account   TEXT,
+    -- The emergency number that was called.
+    number    TEXT
 ) STRICT;
 
-CREATE INDEX audit_by_refused ON audit (refused, id);
+CREATE INDEX audit_by_kind ON audit (kind, id);
