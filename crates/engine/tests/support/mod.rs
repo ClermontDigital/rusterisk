@@ -1,6 +1,6 @@
 //! Starts and stops the program. Each file of tests uses a part of this.
 
-#![allow(dead_code, clippy::indexing_slicing)]
+#![allow(dead_code, clippy::indexing_slicing, clippy::disallowed_methods)]
 
 pub mod calls;
 pub mod phone;
