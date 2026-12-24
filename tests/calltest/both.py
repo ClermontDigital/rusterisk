@@ -315,15 +315,18 @@ def held_database(office):
         other.execute("BEGIN IMMEDIATE")
         started = time.monotonic()
         office.patience, usual = 10, office.patience  # the server waits 5 seconds for the other one
-        answer = office.api("POST", "/extensions", {"number": "146", "name": "Test 146"}, 503)
-        office.patience, answer = usual, answer["error"]
-        check(answer["code"] == "database_held", f"whoever changes something hears {answer}")
-        while time.monotonic() - started < STUCK + 12:
-            check(is_well(says := office.status()), f"the server says {says}")
-            time.sleep(1)
-        calls_work(anna, "with a database that cannot be changed")
-        other.execute("ROLLBACK")
-        other.close()
+        try:
+            answer = office.api("POST", "/extensions", {"number": "146", "name": "Test 146"}, 503)
+            answer = answer["error"]
+            check(answer["code"] == "database_held", f"whoever changes something hears {answer}")
+            while time.monotonic() - started < STUCK + 12:
+                check(is_well(says := office.status()), f"the server says {says}")
+                time.sleep(1)
+            calls_work(anna, "with a database that cannot be changed")
+        finally:
+            office.patience = usual
+            other.execute("ROLLBACK")
+            other.close()
         check(restarts("server") == before, "Docker had to start the server again")
         if "146" in office.listed():  # the server may have gone on after the end of the request
             office.remove("146")
