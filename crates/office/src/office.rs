@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::Display,
     net::{Ipv4Addr, SocketAddr},
     sync::Arc,
@@ -11,14 +11,15 @@ use link::{Device, Entry, Extension, FORMAT, Site, Store};
 use sip::{Path, Sip};
 use sound::Sound;
 use types::{
-    DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionNumber, Lane, LegId, Net, Now, Random,
-    Repeatable, Secret, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp,
+    DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionNumber, Lane, LegId, Maker, Net, Now,
+    Random, Repeatable, Secret, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundKind,
+    SoundOrder, Timestamp,
 };
 
 use crate::{
     message::Message,
     network::{Network, Packet, Weather},
-    phone::{Call, Login, Phone, Port, State},
+    phone::{Call, Login, Phone, State},
     referee::Referee,
 };
 
@@ -35,6 +36,26 @@ const EVERYTHING_IS_OVER_IN_A_STORM: Duration = Duration::from_secs(140);
 
 /// Which phone, counted from 0 in the order of `Setup::extensions`.
 pub type PhoneId = usize;
+
+/// Where a message of the signalling goes, seen from the office.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    From(PhoneId),
+    To(PhoneId),
+}
+
+/// How much of everything there is right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Open {
+    /// As the exchange counts them, and as follows from what the parts say to each other.
+    pub legs: [usize; 2],
+    /// Each of them has two ports.
+    pub with_sound: usize,
+    /// During a call, and without a result so far.
+    pub rounds: usize,
+}
+
+type Loses = Box<dyn FnMut(Way, &Message) -> bool>;
 
 pub struct Setup {
     /// Numbers, and how many phones each of them has.
@@ -99,6 +120,13 @@ pub struct Office {
     /// A test sets this before two phones want something at the same moment. Only then may the
     /// number of a description jump, see `Phone::jumps`.
     pub offers_may_cross: bool,
+    loses: Option<Loses>,
+    /// Each `INVITE` and `BYE` of which a storm or a test has lost a copy, a reply or the `ACK`.
+    /// See `Phone::unheard`.
+    lost: BTreeSet<String>,
+    /// Says that so also while every third packet is lost. Only for the known fault that
+    /// `r5_the_reply_to_a_change_is_lost_and_the_call_ends` shows, and it goes when that is repaired.
+    pub any_loss_can_be_the_last: bool,
 }
 
 impl Setup {
@@ -189,6 +217,9 @@ impl Setup {
             strangers: BTreeMap::new(),
             sent: Vec::new(),
             offers_may_cross: false,
+            loses: None,
+            lost: BTreeSet::new(),
+            any_loss_can_be_the_last: false,
         }
     }
 }
@@ -273,9 +304,19 @@ impl Office {
         }
     }
 
+    pub fn is_storm(&self) -> bool {
+        self.network.weather() == Weather::Storm
+    }
+
     pub fn weather(&mut self, weather: Weather) {
         self.say(format_args!("the weather is {weather:?}"));
         self.network.change(weather);
+    }
+
+    /// From now on, each message of the signalling gets lost of which this says so. Nothing else
+    /// about the weather changes.
+    pub fn lose(&mut self, which: impl FnMut(Way, &Message) -> bool + 'static) {
+        self.loses = Some(Box::new(which));
     }
 
     pub fn phone(&self, phone: PhoneId) -> &Phone {
@@ -335,6 +376,7 @@ impl Office {
             Weather::Storm => EVERYTHING_IS_OVER_IN_A_STORM,
             _ => EVERYTHING_IS_OVER,
         });
+        self.look_for_leftovers();
         let mut wrong = self.wrong();
         wrong.extend(self.referee.left());
         for phone in self.phones.iter().filter(|phone| !phone.is_idle()) {
@@ -348,18 +390,74 @@ impl Office {
         );
     }
 
+    /// The referee knows only what the parts say. This is what they have, as far as it shows from
+    /// outside.
+    fn look_for_leftovers(&mut self) {
+        for lane in [Lane::Ordinary, Lane::Emergency] {
+            let count = self.exchange.legs(lane);
+            if count > 0 {
+                self.astray.push(format!("calls still count {count} legs"));
+            }
+            // If it has one that is not in this list, it ends that one with a message to its phone.
+            let (mut out, legs) = (sip::Out::default(), Vec::new());
+            let order = SignalOrder::Check { lane, legs };
+            self.sip.order(self.moment(), order, &mut out);
+            for (_, bytes) in &out.packets {
+                let what = Message::read(bytes).map_or_else(|e| e, |m| m.summary());
+                self.astray.push(format!("sip still had a leg: {what}"));
+            }
+        }
+        // Each leg with sound has a report to send some time.
+        if let Some(at) = self.sound.next_due() {
+            self.astray.push(format!("sound still waits for {at:?}"));
+        }
+        let mut out = sound::Out::default();
+        for n in 0..self.sound_ports.len() as u64 {
+            let order = SoundOrder::Open {
+                leg: LegId {
+                    maker: Maker::Exchange,
+                    lane: Lane::Ordinary,
+                    n: u64::MAX - n,
+                },
+                kind: SoundKind::Desk {
+                    signed_in_from: OFFICE.into(),
+                },
+                wait: false,
+            };
+            self.sound.order(self.moment(), order, &mut out);
+        }
+        if !out.events.is_empty() {
+            let count = out.events.len();
+            self.astray
+                .push(format!("{count} ports are not free again"));
+        }
+    }
+
     /// Everything that anyone has complained about so far.
     pub fn wrong(&self) -> Vec<String> {
         let phones = self.phones.iter().flat_map(|phone| &phone.complaints);
         let jumps = self.phones.iter().flat_map(|phone| &phone.jumps);
         let jumps = jumps.filter(|_| !self.offers_may_cross);
+        let unheard = self.phones.iter().flat_map(|phone| &phone.unheard);
+        let unheard = unheard.filter(|(which, _)| !self.lost.contains(which));
         let all = phones.chain(&self.referee.fouls).chain(&self.astray);
-        all.chain(jumps).cloned().collect()
+        let all = all.chain(jumps).chain(unheard.map(|(_, what)| what));
+        all.cloned().collect()
     }
 
     /// Nothing is left open, although not everything is over yet.
     pub fn is_free(&self) -> bool {
         self.referee.left().is_empty()
+    }
+
+    pub fn open_now(&self) -> Open {
+        let [legs, with_sound, rounds] = self.referee.open();
+        let counted = [Lane::Ordinary, Lane::Emergency].map(|lane| self.exchange.legs(lane));
+        Open {
+            legs: [counted.iter().sum(), legs],
+            with_sound,
+            rounds,
+        }
     }
 
     // --- What happens ---
@@ -381,6 +479,7 @@ impl Office {
         };
         if at > self.now {
             (self.now, self.steps_now) = (at, 0);
+            self.referee.now = at;
         }
         self.steps_now += 1;
         assert!(
@@ -440,6 +539,9 @@ impl Office {
                 socket: 0,
                 remote: from,
             };
+            if let Ok(message) = Message::read(&packet.bytes) {
+                self.referee.engine_gets(&message);
+            }
             return self.with_sip(|sip, now, out| sip.received(now, path, &packet.bytes, out));
         }
         if to.ip() == OFFICE && self.sound_ports.contains(&(port & !1)) {
@@ -459,10 +561,7 @@ impl Office {
         if port == it.address.port() {
             self.do_with(phone, |it, now| it.received(now, from, &packet.bytes));
         } else if it.listens_on(port) {
-            let is_report = port % 2 == 1;
-            self.do_with(phone, |it, now| {
-                it.heard(now, from, is_report, &packet.bytes)
-            });
+            self.do_with(phone, |it, now| it.heard(now, from, port, &packet.bytes));
         } else {
             self.lost_its_way(&packet);
         }
@@ -582,14 +681,9 @@ impl Office {
         let Some(it) = self.phones.get_mut(phone) else {
             return;
         };
-        let (address, sound) = (it.address, it.sound_address());
+        let host = it.address.ip();
         for (port, to, bytes) in std::mem::take(&mut it.out) {
-            let from = match port {
-                Port::Sip => address,
-                Port::Sound => sound,
-                Port::Reports => SocketAddr::new(sound.ip(), sound.port() + 1),
-            };
-            self.send(from, to, bytes);
+            self.send(SocketAddr::new(host, port), to, bytes);
         }
     }
 
@@ -598,9 +692,25 @@ impl Office {
         if to == SocketAddr::from((OFFICE, SIP_PORT)) {
             self.sent.push(packet.bytes.clone());
         }
-        let arrivals = self.network.carry(&packet);
+        let mut arrivals = self.network.carry(&packet);
+        let is_chosen = self.is_lost(&packet);
+        if is_chosen {
+            arrivals.clear();
+        }
         if from.port() == SIP_PORT {
-            let what = Message::read(&packet.bytes).map_or_else(|e| e, |m| m.summary());
+            let message = Message::read(&packet.bytes);
+            let is_storm = self.network.weather() == Weather::Storm;
+            let can_be_the_last = is_chosen || is_storm || self.any_loss_can_be_the_last;
+            if arrivals.is_empty() && can_be_the_last {
+                self.lost
+                    .extend(message.iter().filter_map(Message::handshake));
+            }
+            if let Ok(message) = &message
+                && from.ip() == OFFICE
+            {
+                self.referee.engine_sends(message);
+            }
+            let what = message.map_or_else(|e| e, |m| m.summary());
             let fate = match arrivals.len() {
                 0 => " (lost)",
                 1 => "",
@@ -615,6 +725,19 @@ impl Office {
         for delay in arrivals {
             self.at(self.now + delay, Event::Arrives(packet.clone()));
         }
+    }
+
+    fn is_lost(&mut self, packet: &Packet) -> bool {
+        let Some(loses) = &mut self.loses else {
+            return false;
+        };
+        let phone = |at| self.phones.iter().position(|phone| phone.address == at);
+        let way = match (phone(packet.from), phone(packet.to)) {
+            (Some(phone), _) => Way::From(phone),
+            (_, Some(phone)) => Way::To(phone),
+            _ => return false,
+        };
+        Message::read(&packet.bytes).is_ok_and(|message| loses(way, &message))
     }
 
     fn at(&mut self, at: Duration, event: Event) {

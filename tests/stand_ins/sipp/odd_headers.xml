@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Short names, big and small letters, spaces, zeros, empty and unknown headers, text that looks
+     like something else, and a description with much that we do not know. All of it is allowed. -->
+<scenario name="A call in the oddest words">
+  <send retrans="500"><![CDATA[
+
+    INVITE sip:[service]@[remote_ip];user=phone SIP/2.0
+    v:SIP/2.0/UDP [local_ip]:[local_port];odd;branch=[branch] ;rport
+    mAx-FoRwArDs :   0070
+    f   :  "Odd \"name\" <sip:nobody@[remote_ip]>;tag=no" <sip:[me]@[remote_ip]> ; odd="a;b,c" ;tag=[pid]c[call_number]
+    T: "" <sip:[service]@[remote_ip];user=phone>
+    i:[call_id]
+    CSEQ:   0001   INVITE
+    X-Odd: é中, "unfinished
+    Subject:
+    m:"Odd, name"   <sip:[me]@[local_ip]:[local_port];transport=UDP;odd=%41>;q=0.5;+odd.instance="<urn:uuid:0>"
+    k: replaces , timer,odd
+    Allow: INVITE,ACK ,  CANCEL,BYE
+    Allow: UPDATE
+    c:APPLICATION/sdp;odd="1"
+    l:    [len]
+
+    v=0
+    o=odd 4294967296 18446744073709551615 IN IP4 odd.invalid
+    s=-
+    i=Something odd
+    c=IN IP4 [media_ip]
+    b=AS:64
+    t=0 0
+    a=odd
+    m=audio [media_port] RTP/AVP 97 13 8 101
+    a=rtpmap:97 odd/16000
+    a=RTPMAP:8 pcma/8000/1
+    a=rtpmap:101 telephone-event/8000
+    a=ptime:20
+    a=odd:8 9
+    m=video 0 RTP/AVP 96
+
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="401" auth="true"/>
+  <send><![CDATA[
+
+    ACK sip:[service]@[remote_ip];user=phone SIP/2.0
+    v:SIP/2.0/UDP [local_ip]:[local_port];odd;branch=[branch-3] ;rport
+    mAx-FoRwArDs :   0070
+    f   :  "Odd \"name\" <sip:nobody@[remote_ip]>;tag=no" <sip:[me]@[remote_ip]> ; odd="a;b,c" ;tag=[pid]c[call_number]
+    T: "" <sip:[service]@[remote_ip];user=phone>[peer_tag_param]
+    i:[call_id]
+    CSEQ:   0001   ACK
+    X-Odd: é中, "unfinished
+    Subject:
+    l:0
+
+  ]]></send>
+  <send retrans="500"><![CDATA[
+
+    INVITE sip:[service]@[remote_ip];user=phone SIP/2.0
+    v:SIP/2.0/UDP [local_ip]:[local_port];odd;branch=[branch] ;rport
+    mAx-FoRwArDs :   0070
+    f   :  "Odd \"name\" <sip:nobody@[remote_ip]>;tag=no" <sip:[me]@[remote_ip]> ; odd="a;b,c" ;tag=[pid]c[call_number]
+    T: "" <sip:[service]@[remote_ip];user=phone>
+    i:[call_id]
+    CSEQ:   0002   INVITE
+    X-Odd: é中, "unfinished
+    Subject:
+    [authentication]
+    m:"Odd, name"   <sip:[me]@[local_ip]:[local_port];transport=UDP;odd=%41>;q=0.5;+odd.instance="<urn:uuid:0>"
+    k: replaces , timer,odd
+    Allow: INVITE,ACK ,  CANCEL,BYE
+    Allow: UPDATE
+    c:APPLICATION/sdp;odd="1"
+    l:    [len]
+
+    v=0
+    o=odd 4294967296 18446744073709551615 IN IP4 odd.invalid
+    s=-
+    i=Something odd
+    c=IN IP4 [media_ip]
+    b=AS:64
+    t=0 0
+    a=odd
+    m=audio [media_port] RTP/AVP 97 13 8 101
+    a=rtpmap:97 odd/16000
+    a=RTPMAP:8 pcma/8000/1
+    a=rtpmap:101 telephone-event/8000
+    a=ptime:20
+    a=odd:8 9
+    m=video 0 RTP/AVP 96
+
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="180" optional="true"/>
+  <recv response="200" rrs="true">
+    <action>
+      <!-- Each m= of the offer needs one in the answer (RFC 3264, 6). -->
+      <ereg regexp="m=audio [0-9]+ RTP/AVP 8.*m=video 0 " search_in="msg" check_it="true" assign_to="answer"/>
+    </action>
+  </recv>
+  <Reference variables="answer"/>
+  <send><![CDATA[
+
+    ACK [next_url] SIP/2.0
+    v:SIP/2.0/UDP [local_ip]:[local_port];odd;branch=[branch] ;rport
+    mAx-FoRwArDs :   0070
+    f   :  "Odd \"name\" <sip:nobody@[remote_ip]>;tag=no" <sip:[me]@[remote_ip]> ; odd="a;b,c" ;tag=[pid]c[call_number]
+    T: "" <sip:[service]@[remote_ip];user=phone>[peer_tag_param]
+    i:[call_id]
+    CSEQ:   0002   ACK
+    X-Odd: é中, "unfinished
+    Subject:
+    l:0
+
+  ]]></send>
+  <pause milliseconds="3000"/>
+  <send retrans="500"><![CDATA[
+
+    BYE [next_url] SIP/2.0
+    v:SIP/2.0/UDP [local_ip]:[local_port];odd;branch=[branch] ;rport
+    mAx-FoRwArDs :   0070
+    f   :  "Odd \"name\" <sip:nobody@[remote_ip]>;tag=no" <sip:[me]@[remote_ip]> ; odd="a;b,c" ;tag=[pid]c[call_number]
+    T: "" <sip:[service]@[remote_ip];user=phone>[peer_tag_param]
+    i:[call_id]
+    CSEQ:   0003   BYE
+    X-Odd: é中, "unfinished
+    Subject:
+    l:0
+
+  ]]></send>
+  <recv response="200"/>
+</scenario>

@@ -206,6 +206,17 @@ impl Message {
         Some((number.parse().ok()?, method))
     }
 
+    /// The same for an `INVITE`, its replies and its `ACK`, and for a `BYE` and its reply.
+    pub fn handshake(&self) -> Option<String> {
+        let (number, method) = self.cseq()?;
+        let method = match method {
+            "ACK" => "INVITE",
+            "INVITE" | "BYE" => method,
+            _ => return None,
+        };
+        Some(format!("{method} {number} of {}", self.need("Call-ID")))
+    }
+
     pub fn branch(&self) -> Option<&str> {
         parameter(self.get("Via")?, "branch")
     }

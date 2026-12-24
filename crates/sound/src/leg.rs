@@ -89,6 +89,9 @@ pub struct Leg {
     pub joined: Option<LegId>,
     /// When the next report to this phone is due.
     pub report_at: Duration,
+    /// A test sets it, and then no report can be made.
+    #[cfg(test)]
+    pub is_faulty: bool,
     /// Ours. The one after it is for reports.
     port: u16,
     office: IpAddr,
@@ -135,6 +138,8 @@ impl Leg {
             id,
             joined: None,
             report_at: now + rtcp::wait(u16::from_be_bytes(some(random))),
+            #[cfg(test)]
+            is_faulty: false,
             port,
             office,
             signed_in_from: signed_in_from.to_canonical(),
@@ -436,6 +441,8 @@ impl Leg {
     /// Tells the phone how much of its sound came and how much we sent. The last one also says
     /// goodbye. `None` as long as there was no sound.
     pub fn report(&mut self, now: Now, is_last: bool) -> Option<Packet> {
+        #[cfg(test)]
+        assert!(!self.is_faulty, "on purpose");
         let theirs = self.theirs()?;
         let sound = self.sound.found().map(|sound| sound.ip());
         let address = sound.unwrap_or(self.signed_in_from);

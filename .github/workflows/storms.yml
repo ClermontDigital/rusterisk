@@ -1,0 +1,38 @@
+# The tests of the whole office with many more seeds than on every change, because some faults show
+# in one storm of a thousand.
+name: Storms
+
+on:
+  schedule:
+    - cron: "43 13 * * 6"
+  workflow_dispatch:
+    inputs:
+      times:
+        description: How many times as many seeds as on every change
+        type: number
+        default: 20
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  office:
+    name: The office in many storms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # The oldest version that Cargo.toml allows.
+      RUSTUP_TOOLCHAIN: "1.91"
+      # As in the tests on every change, but much faster.
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+      # Nothing sets it when a schedule has started this.
+      OFFICE_TIMES: ${{ inputs.times || 20 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      # A test that fails prints the weather, the seed and everything that happened.
+      - run: cargo test --locked --release --package office --no-fail-fast
