@@ -25,6 +25,16 @@ def engine():
     return socket.gethostbyname("engine")
 
 
+def has_a_way_out():
+    """Whether this network has a way to any other. Nothing is sent to find out."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))  # an address that belongs to nobody
+        except OSError:
+            return False
+    return True
+
+
 def check_lines(site, providers=PROVIDERS):
     """Nothing that a test calls may ring a real telephone. So a line leads to a stand-in for the
     provider that belongs to this very run, by its address, and is good only for those. Another

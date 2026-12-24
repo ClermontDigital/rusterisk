@@ -98,7 +98,7 @@ those of containers, which are gone after the run.
 and it stops before the engine starts if there is one. A site may have a line only to a
 stand-in for the provider that belongs to the same run (`check_lines` in
 [`site.py`](calltest/site.py)). No suite has one yet, and the real server knows no lines. The
-self-test shows that this check catches all others.
+self-test shows that this check catches all others, and that a way out would be noticed.
 
 **The front does not exist yet,** and the server lets in nobody else. So
 `calltest/front.py` stands in for it, as a user of its own, beside each server. It takes
