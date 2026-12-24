@@ -407,6 +407,44 @@ fn an_answer_that_comes_before_the_end_of_a_question_reaches_the_browser() {
     });
 }
 
+/// A client may ask for new keys at any time. The front then says before its next piece that
+/// it has new ones too, and that piece is whole all the same.
+#[test]
+fn a_client_that_asks_for_new_keys_gets_all_that_is_on_its_way() {
+    let answer = much(300_000);
+    for role in ["phones", "web"] {
+        let site = Site::new(role);
+        let behind = Behind::new(&site);
+        let front = Running::start(&site);
+        let mut client = Client::of(&site);
+        // So that the kernel is full while the answer is on its way, and takes it bit by bit.
+        client.keeps = Some(16 * 1024);
+        thread::scope(|scope| {
+            let mut asks = client.connect(front.at);
+            asks.send(ASKED);
+            let mut answers = behind.next();
+            assert_eq!(answers.receive(ASKED.len()), ASKED);
+            let sent = scope.spawn(|| {
+                answers.send(&answer);
+                answers
+            });
+            let mut came = Vec::new();
+            for _ in 0..20 {
+                asks.tls.conn.refresh_traffic_keys().unwrap();
+                asks.tls.flush().unwrap();
+                // The front has heard it before the next piece goes.
+                thread::sleep(Duration::from_millis(50));
+                came.extend(asks.receive(5_000));
+            }
+            came.extend(asks.receive(answer.len() - came.len()));
+            assert!(came == answer, "{role}");
+            // Whoever answered is still there, and so is the connection.
+            let _answers = sent.join().unwrap();
+            assert!(front.all_ended().is_empty(), "{:?}", front.all_ended());
+        });
+    }
+}
+
 /// Behind pages, a place counts until the server's side is closed too. So when a browser has
 /// ended, the front closes that side with it, both ways and at once.
 #[test]

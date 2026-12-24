@@ -315,7 +315,7 @@ impl Passing<'_> {
                         return None;
                     }
                     // A piece stands here only for the moment in which it goes into `rustls`.
-                    let mut space = [MaybeUninit::<u8>::uninit(); limits::WAITING];
+                    let mut space = [MaybeUninit::<u8>::uninit(); limits::PIECE];
                     let mut piece = ReadBuf::uninit(&mut space);
                     match Pin::new(&mut self.backend).poll_read(cx, &mut piece) {
                         Poll::Pending => return None,
@@ -334,7 +334,9 @@ impl Passing<'_> {
                             self.passed();
                         }
                         Poll::Ready(Err(_)) => return Some(End::Closed),
-                        // `rustls` had nothing waiting, so it takes a whole piece.
+                        // Nothing of an earlier piece waited in `rustls`, and a piece leaves
+                        // room for what `rustls` itself may put before it. So it takes a whole
+                        // piece, and anything else is a fault of ours.
                         _ => return Some(End::Fault),
                     }
                 }
