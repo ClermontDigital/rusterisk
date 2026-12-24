@@ -240,12 +240,20 @@ fn both_phones_want_something_at_once() {
     assert_eq!(out, [withdraw(B, u(1)), make_answer(A, t(1), B)]);
     second_offer(&mut bench);
 
-    // Our offer was under way to signalling, which has theirs.
-    let mut bench = Bench::told("hold");
-    assert_eq!(bench.offers(B, t(0), Some("hold as well")), []);
-    let out = bench.rejects(B, u(1), crossed(3000));
-    assert_eq!(out, [withdraw(B, u(1)), make_answer(A, t(1), B)]);
-    second_offer(&mut bench);
+    // Our offer was under way to signalling, which has theirs. Or the phone has turned ours away,
+    // and then its own comes.
+    for theirs_is_first in [true, false] {
+        let mut bench = Bench::told("hold");
+        if theirs_is_first {
+            assert_eq!(bench.offers(B, t(0), Some("hold as well")), []);
+        }
+        let out = bench.rejects(B, u(1), crossed(3000));
+        assert_eq!(out, [withdraw(B, u(1)), make_answer(A, t(1), B)]);
+        if !theirs_is_first {
+            assert_eq!(bench.offers(B, t(0), Some("hold as well")), []);
+        }
+        second_offer(&mut bench);
+    }
 }
 
 #[test]
