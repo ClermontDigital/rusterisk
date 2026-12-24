@@ -88,7 +88,7 @@ Every container runs without root and without extra rights, on a read-only file 
 
 ## Emergency calls are the exception
 
-000 has to work even when something is wrong with a phone. So a phone on a **local network** may call it even if its sign-in fails. To do so, it has to answer one challenge, which proves its address. The number of such calls is limited, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off.
+000 has to work even when something is wrong with a phone. So a phone on a **local network** may call it even if its sign-in fails. To do so, it has to answer one challenge, which proves its address. The number of such calls is limited, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off, except for the time in which the engine has only what emergency calls need, because no phone can sign in then.
 
 ## What this does not protect
 
