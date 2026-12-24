@@ -318,7 +318,7 @@ impl Exchange {
                 dialled,
                 count,
             } => {
-                if emergency(&from, &dialled).is_some() {
+                if emergency(&from, &dialled).is_ok() {
                     let attempt = Attempt {
                         record,
                         by: from,
@@ -379,9 +379,10 @@ impl Exchange {
             return;
         }
         // First and alone, so that nothing that breaks in the rest can end a call for help.
-        if let Some(plan) = emergency(&arrival.from, &arrival.dialled) {
-            return self.emergency(now, arrival, &plan, out);
-        }
+        let ordinary = match emergency(&arrival.from, &arrival.dialled) {
+            Ok(plan) => return self.emergency(now, arrival, &plan, out),
+            Err(ordinary) => ordinary,
+        };
         #[cfg(any(test, feature = "faults"))]
         if crate::plan::breaks_an_office(&arrival.dialled) {
             self.breaks_an_office = true;
@@ -389,7 +390,7 @@ impl Exchange {
         let mut from = party(&arrival, None);
         let plan = self.ask(|site| {
             from = party(&arrival, Some(site));
-            plan(site, &arrival.from, &arrival.dialled)
+            plan(site, ordinary)
         });
         match plan.unwrap_or(Err(Cause::Broken)) {
             _ if self.has_stopped => self.refuse(now, arrival, from, Cause::Full, out),
