@@ -7,15 +7,18 @@ use std::{
 
 use calls::{Exchange, Input, Output};
 use tracing::{error, info};
-use types::{
-    Cause, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
-};
+use types::{Cause, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
 
 use crate::{
     complaints::Complaints,
     queue::{Full, Message, Receiver, Sender},
+    watchdog::{self, Pulse},
     world::Clock,
 };
+
+/// Whoever dials this stops the exchange, to test that the watchdog notices it.
+#[cfg(any(test, feature = "faults"))]
+pub const STALL: &str = "*993";
 
 /// `calls::Exchange`, or what stands in for it in tests.
 pub trait Rules: Send + 'static {
@@ -53,13 +56,10 @@ impl Bell {
 }
 
 impl Rung {
-    fn wait(&self, most: Option<Duration>) {
+    fn wait(&self, most: Duration) {
         // After an error there is something to do as well: a timer is due, or nobody can ring any
         // more and the queues are over.
-        let _ = match most {
-            Some(most) => self.0.recv_timeout(most).is_ok(),
-            None => self.0.recv().is_ok(),
-        };
+        let _ = self.0.recv_timeout(most);
     }
 }
 
@@ -76,11 +76,12 @@ pub struct ExchangeThread<R> {
 impl<R: Rules> ExchangeThread<R> {
     /// Ends when the network or the sound has ended, or when it is asked to stop and there is no
     /// call to end.
-    pub fn run(mut self) {
+    pub fn run(mut self, pulse: &Pulse) {
         let mut out = Vec::new();
         let mut lost = Complaints::default();
         let mut sound_first = false;
         while !self.from_network.is_over() && !self.from_sound.is_over() {
+            pulse.beat();
             let due = self.rules.next_due();
             let is_due = due.is_some_and(|due| self.clock.until(due).is_zero());
             if is_due {
@@ -92,6 +93,8 @@ impl<R: Rules> ExchangeThread<R> {
             let is_idle = input.is_none() && !is_due;
             let stops = input == Some(Input::Stop);
             if let Some(input) = input {
+                #[cfg(any(test, feature = "faults"))]
+                stall_if_dialled(&input);
                 self.rules.handle(self.clock.now(), input, &mut out);
             }
             if stops && out.is_empty() {
@@ -99,7 +102,8 @@ impl<R: Rules> ExchangeThread<R> {
             }
             self.carry_out(&mut out, &mut lost);
             if is_idle {
-                self.rung.wait(due.map(|due| self.clock.until(due)));
+                let next = due.map(|due| self.clock.until(due));
+                self.rung.wait(watchdog::wait(next));
             }
         }
         // If it was the sound that failed, phones can still hear that their calls are over.
@@ -124,7 +128,11 @@ impl<R: Rules> ExchangeThread<R> {
             let losses: Vec<_> = orders.filter_map(|order| self.pass_on(order)).collect();
             for loss in losses {
                 if let Some(unsaid) = lost.add(self.clock.now().since_start) {
-                    error!(unsaid, ?loss, "a queue had no room for an order of the exchange");
+                    error!(
+                        unsaid,
+                        ?loss,
+                        "a queue had no room for an order of the exchange"
+                    );
                 }
                 self.rules.handle(self.clock.now(), loss, out);
             }
@@ -160,6 +168,18 @@ impl<R: Rules> ExchangeThread<R> {
                 info!(?event, "for the server");
                 None
             }
+        }
+    }
+}
+
+#[cfg(any(test, feature = "faults"))]
+fn stall_if_dialled(input: &Input) {
+    if let Input::Signal(SignalEvent::Called { dialled, .. }) = input
+        && dialled.as_str() == STALL
+    {
+        error!("someone has dialled {STALL}, so the exchange stalls");
+        loop {
+            std::thread::park();
         }
     }
 }
@@ -251,7 +271,7 @@ mod tests {
         /// Runs the thread to its end and gives what it was told before it had to stop.
         fn run(self) -> Vec<Input> {
             let told = self.thread.rules.told.clone();
-            self.thread.run();
+            self.thread.run(&Pulse::default());
             let told = told.take().into_iter().map(|(input, _)| input);
             let mut told: Vec<_> = told.collect();
             assert_eq!(told.pop(), Some(Input::Stop));
@@ -308,7 +328,7 @@ mod tests {
         let due = Duration::from_millis(40);
         let bench = Bench::new(1, Some(due));
         let told = bench.thread.rules.told.clone();
-        bench.thread.run();
+        bench.thread.run(&Pulse::default());
         let told = told.take();
         let (input, now) = &told[0];
         assert_eq!((told.len(), input), (2, &Input::Due));
@@ -332,7 +352,7 @@ mod tests {
                 Box::new(network)
             };
             let told = bench.thread.rules.told.clone();
-            bench.thread.run();
+            bench.thread.run(&Pulse::default());
             assert_eq!(told.take()[0].0, Input::Stop);
             assert_eq!(network_orders.next(), Some(end));
             assert!(network_orders.is_over());
@@ -370,7 +390,7 @@ mod tests {
             vec![Output::Sound(close.clone()), Output::Signal(end.clone())];
         bench.signal(Lane::Ordinary, 1);
         let (network, sound) = (bench.network, bench.sound);
-        bench.thread.run();
+        bench.thread.run(&Pulse::default());
         assert_eq!((network.next(), network.next()), (Some(end), None));
         assert_eq!((sound.next(), sound.next()), (Some(close), None));
         assert!(network.is_over() && sound.is_over());

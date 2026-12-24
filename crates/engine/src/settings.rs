@@ -237,7 +237,8 @@ pub fn read_site(file: &Path) -> Result<Site, StartError> {
     if json.len() > limits::APPLY_BYTES {
         return Err(cannot(format!("it is longer than {most} bytes")));
     }
-    let site: Site = serde_json::from_slice(&json).map_err(|error| cannot(link::explain(&error)))?;
+    let site: Site =
+        serde_json::from_slice(&json).map_err(|error| cannot(link::explain(&error)))?;
     link::check(&site).map_err(|broken| StartError::BrokenSite {
         file: file.into(),
         broken,

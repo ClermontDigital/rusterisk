@@ -19,6 +19,7 @@ use crate::{
     complaints::Complaints,
     queue::{Full, Message, Receiver, Sender},
     settings::{StartError, open_port},
+    watchdog::{self, Pulse},
     world::Clock,
 };
 
@@ -114,7 +115,7 @@ pub struct SoundThread<B> {
 
 impl<B: Bridge> SoundThread<B> {
     /// Ends when the exchange has ended.
-    pub fn run(mut self) -> io::Result<()> {
+    pub fn run(mut self, pulse: &Pulse) -> io::Result<()> {
         let mut events = Events::with_capacity(self.ports.sockets.len() + 1);
         let mut out = Out::default();
         let mut troubles = Troubles::default();
@@ -124,13 +125,14 @@ impl<B: Bridge> SoundThread<B> {
         // the end are kept here.
         let mut unread = BTreeSet::new();
         while !self.orders.is_over() {
+            pulse.beat();
             let due = self.bridge.next_due();
             let time = if unread.is_empty() {
-                due.map(|due| self.clock.until(due))
+                watchdog::wait(due.map(|due| self.clock.until(due)))
             } else {
-                Some(Duration::ZERO)
+                Duration::ZERO
             };
-            if let Err(error) = self.ports.poll.poll(&mut events, time)
+            if let Err(error) = self.ports.poll.poll(&mut events, Some(time))
                 && error.kind() != io::ErrorKind::Interrupted
             {
                 return Err(error);
@@ -332,7 +334,7 @@ mod tests {
         for length in [too_long, 1, too_long, 172, SOUND_PACKET_BYTES] {
             phone.send_to(&vec![b'x'; length], (HERE, second)).unwrap();
         }
-        bench.thread.run().unwrap();
+        bench.thread.run(&Pulse::default()).unwrap();
         let received = bench.told.take().into_iter();
         let received = received.filter(|told| matches!(told, Told::Received(..)));
         // What is too long is dropped whole, and does not come in cut off.
@@ -360,7 +362,7 @@ mod tests {
         }
         let (quiet, address) = phone();
         quiet.send_to(b"x", (HERE, second)).unwrap();
-        bench.thread.run().unwrap();
+        bench.thread.run(&Pulse::default()).unwrap();
         let told = bench.told.take();
         let place = |entry| told.iter().position(|told| *told == entry).unwrap();
         // A few rounds, because the last packet may still be on its way when the first is read.
@@ -396,7 +398,7 @@ mod tests {
         let mut bench = bench(2, usize::MAX);
         let orders = bench.thread.bridge.orders.take();
         let end = std::thread::spawn(move || drop(orders));
-        bench.thread.run().unwrap();
+        bench.thread.run(&Pulse::default()).unwrap();
         end.join().unwrap();
         assert!(bench.events.is_over());
     }

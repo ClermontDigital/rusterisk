@@ -7,19 +7,26 @@ use std::{
 
 use calls::{Input, Output};
 use sip::Path;
-use types::{Cause, Gone, Lane, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
+use types::{
+    Caller, Cause, Dialled, Gone, Lane, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
+};
 
 use super::*;
-use crate::test_support::{HERE, LONG, free_ports, hear, leg, phone};
+use crate::{
+    exchange::STALL,
+    test_support::{HERE, LONG, free_ports, hear, leg, phone},
+};
 
 /// Who fails when a message comes by.
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
     None,
     Exchange,
+    ExchangeHangs,
     Sound,
     SoundHangs,
     Network,
+    NetworkHangs,
 }
 
 /// A message goes from the network to the exchange, to the sound, back to the exchange and out
@@ -40,8 +47,14 @@ impl StandIn {
         }
     }
 
-    fn passes(&self, here: Fault) {
-        assert!(self.fault != here, "on purpose");
+    fn passes(&self, breaks: Fault, hangs: Fault) {
+        assert!(self.fault != breaks, "on purpose");
+        if self.fault == hangs {
+            self.hangs.store(true, Ordering::SeqCst);
+            loop {
+                thread::park();
+            }
+        }
     }
 }
 
@@ -49,11 +62,21 @@ impl Signalling for StandIn {
     fn received(&mut self, _: Now, path: Path, _: &[u8], out: &mut sip::Out) {
         self.asker = Some(path);
         let (leg, why) = (leg(Lane::Emergency, 1), Gone::HungUp);
-        out.events.push(SignalEvent::Gone { leg, why });
+        out.events.push(match self.fault {
+            // The exchange has a number for this.
+            Fault::ExchangeHangs => SignalEvent::Called {
+                leg,
+                from: Caller::Stranger,
+                address: HERE.into(),
+                dialled: Dialled::parse(STALL).unwrap(),
+                sdp: None,
+            },
+            _ => SignalEvent::Gone { leg, why },
+        });
     }
 
     fn order(&mut self, _: Now, _: SignalOrder, out: &mut sip::Out) {
-        self.passes(Fault::Network);
+        self.passes(Fault::Network, Fault::NetworkHangs);
         out.packets.push((self.asker.unwrap(), b"back".into()));
     }
 
@@ -72,7 +95,7 @@ impl Signalling for StandIn {
 
 impl Rules for StandIn {
     fn handle(&mut self, _: Now, input: Input, out: &mut Vec<Output>) {
-        self.passes(Fault::Exchange);
+        assert!(self.fault != Fault::Exchange, "on purpose");
         let leg = leg(Lane::Emergency, 1);
         out.push(match input {
             Input::Signal(_) => Output::Sound(SoundOrder::Close { leg }),
@@ -94,13 +117,7 @@ impl Bridge for StandIn {
     fn received(&mut self, _: Now, _: u16, _: SocketAddr, _: &mut [u8], _: &mut ::sound::Out) {}
 
     fn order(&mut self, _: Now, _: SoundOrder, out: &mut ::sound::Out) {
-        self.passes(Fault::Sound);
-        if self.fault == Fault::SoundHangs {
-            self.hangs.store(true, Ordering::SeqCst);
-            loop {
-                thread::park();
-            }
-        }
+        self.passes(Fault::Sound, Fault::SoundHangs);
         let leg = leg(Lane::Emergency, 1);
         out.events.push(SoundEvent::Failed { leg });
     }
@@ -114,6 +131,8 @@ impl Bridge for StandIn {
 
 /// The longest that the engine may take to end.
 const LONGEST: Duration = Duration::from_millis(500);
+/// Long enough for each thread to beat in between.
+const LOOK: Duration = Duration::from_millis(600);
 
 struct Running {
     address: SocketAddr,
@@ -139,7 +158,11 @@ fn start(fault: Fault) -> Running {
     let (ask, asked) = mpsc::channel(2);
     let engine = thread::spawn(move || {
         let threads = engine.start(runtime, LONG)?;
-        new_runtime()?.block_on(threads.watch(asked, LONGEST))
+        let patience = Patience {
+            look_every: LOOK,
+            longest_end: LONGEST,
+        };
+        new_runtime()?.block_on(threads.watch(asked, patience))
     });
     Running {
         address,
@@ -214,4 +237,32 @@ fn a_thread_that_hangs_cannot_keep_the_engine_from_ending() {
     let (end, time) = running.end();
     assert!(matches!(end, Err(EngineError::AskedTwice)), "{end:?}");
     assert!(time < LONGEST, "{time:?}");
+}
+
+#[test]
+fn a_thread_that_hangs_ends_the_engine_and_one_that_waits_does_not() {
+    let idle = start(Fault::None);
+    let hung = [
+        (Fault::ExchangeHangs, "exchange"),
+        (Fault::SoundHangs, "sound"),
+        (Fault::NetworkHangs, "network"),
+    ];
+    let (phone, _) = phone();
+    let hung = hung.map(|(fault, name)| {
+        let running = start(fault);
+        phone.send_to(b"x", running.address).unwrap();
+        (running, name)
+    });
+    for (running, name) in hung {
+        let (end, _) = running.end();
+        assert!(
+            matches!(end, Err(EngineError::Hung(thread)) if thread == name),
+            "{name}: {end:?}"
+        );
+    }
+    // All this time, nothing came for this one.
+    phone.send_to(b"x", idle.address).unwrap();
+    assert_eq!(hear(&phone), (b"back".into(), idle.address));
+    idle.ask.try_send(()).unwrap();
+    idle.end().0.unwrap();
 }
