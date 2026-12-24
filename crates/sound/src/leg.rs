@@ -15,7 +15,7 @@ use types::{
 };
 
 use crate::{
-    clip::{self, Playing},
+    clip::{self, Convert, Playing},
     rtcp,
     rtp::{Frame, HEADER, Header, Incoming, Outgoing},
     sdp::{self, Codec, Direction, Formats, Origin, Ours, Theirs},
@@ -297,7 +297,7 @@ impl Leg {
 
     /// The number and the converter of the first codec that both have agreed on and that clips can
     /// be heard in.
-    fn clip_format(&self) -> Option<(u8, fn(u8) -> u8)> {
+    fn clip_format(&self) -> Option<(u8, Convert)> {
         let agreed = self.current().filter(|round| round.is_agreed())?;
         let mut sounds = agreed.answer()?.sounds();
         sounds.find_map(|(number, codec)| Some((number, clip::converter(codec)?)))

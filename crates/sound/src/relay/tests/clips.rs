@@ -132,7 +132,10 @@ fn a_clip_waits_until_both_have_agreed() {
     assert_eq!(sound[4000..], expected[..4000]);
 
     // What the phone agrees to later does not begin with it again.
-    assert_eq!(bench.order(take_offer(A, their(1), &sdp(A_IP, 5004, "0"))), []);
+    assert_eq!(
+        bench.order(take_offer(A, their(1), &sdp(A_IP, 5004, "0"))),
+        []
+    );
     bench.ours(A, their(1), None);
     let heard = bench.listen(PACKET);
     let convert = converter(Codec::Pcmu).unwrap();
