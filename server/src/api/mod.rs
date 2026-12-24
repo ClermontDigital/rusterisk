@@ -90,7 +90,9 @@ pub struct Service {
     pub phones: Semaphore,
     pub pairings: Semaphore,
     pub links: Semaphore,
-    /// Requests of each client that are still arriving. They have no room yet.
+    /// Requests of each client, from the first look at who is asking until there is an answer.
+    pub at_once: AtOnce,
+    /// Those of them that are still arriving. They have no room yet.
     pub arriving: AtOnce,
     pub push_changes: Budget<DeviceId>,
     /// Who plays which message, once it is in the audit record.
@@ -626,6 +628,7 @@ mod tests {
             phones: Semaphore::new(64),
             pairings: Semaphore::new(16),
             links: Semaphore::new(16),
+            at_once: AtOnce::new(64),
             arriving: AtOnce::new(32),
             push_changes: Budget::new(10),
             playing: Recent::new(ONE_PLAY),

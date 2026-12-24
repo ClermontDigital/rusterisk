@@ -51,7 +51,9 @@ pub struct HttpLimits {
     /// How many of them the front can have. One more is closed, so that the health check always
     /// gets in.
     pub for_front: usize,
-    /// Requests of one client that are still arriving. One more is refused.
+    /// Requests of one client at the same time, and those of them that are still arriving. One more
+    /// is refused.
+    pub requests_per_address: usize,
     pub arriving_per_address: usize,
     /// For the line that says whose connection it is. The front writes it at once.
     pub first_line: Duration,
@@ -73,6 +75,7 @@ impl Default for HttpLimits {
         Self {
             connections: 264,
             for_front: 256,
+            requests_per_address: 64,
             arriving_per_address: 32,
             first_line: Duration::from_secs(1),
             head: Duration::from_secs(10),

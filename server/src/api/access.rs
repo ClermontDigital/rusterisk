@@ -22,6 +22,7 @@ use super::{
     AppState, cookie,
     door::{Client, Noted},
     error::ApiError,
+    limit::Counted,
 };
 use crate::{
     db::{Caller, Refusal, Session, Who},
@@ -122,7 +123,7 @@ async fn check(State(guard): State<Guard>, request: Request, next: Next) -> Resp
         noted.route(path);
     }
     match admit(&guard.state, access, request).await {
-        Ok((request, _room)) => {
+        Ok((request, _held)) => {
             if is_signed(&request) {
                 noted.is_signed();
             }
@@ -143,13 +144,15 @@ fn is_signed(request: &Request) -> bool {
     })
 }
 
-/// Lets a request in once all of it has arrived, or not. The permit is for as long as it takes to
-/// answer.
+/// What a request takes up for as long as it takes to answer.
+type Held<'a> = (Counted, Option<SemaphorePermit<'a>>);
+
+/// Lets a request in once all of it has arrived, or not.
 async fn admit(
     state: &AppState,
     access: Option<Access>,
     mut request: Request,
-) -> Result<(Request, Option<SemaphorePermit<'_>>), ApiError> {
+) -> Result<(Request, Held<'_>), ApiError> {
     let client = request.extensions().get::<Client>();
     let address = client.ok_or(ApiError::INTERNAL)?.address;
     let token = bearer(request.headers());
@@ -165,8 +168,11 @@ async fn admit(
         error!("refused a route that has no access rule");
         return Err(ApiError::NO_RULE);
     };
+    // Whoever is asking, finding that out is work for the database.
+    let counted = state.at_once.one_more(address);
+    let counted = counted.ok_or(ApiError::TOO_MANY_AT_ONCE)?;
     let room = match access {
-        Access::Anyone => return Ok((request, None)),
+        Access::Anyone => return Ok((request, (counted, None))),
         Access::PairingCode => Some(&state.pairings),
         // They wait for a place where it matters, which is when a password is hashed.
         Access::SetupCode | Access::SignIn => None,
@@ -180,13 +186,13 @@ async fn admit(
     // A slow sender takes no room.
     receive_body(state, address, &mut request).await?;
     let Some(room) = room else {
-        return Ok((request, None));
+        return Ok((request, (counted, None)));
     };
     let room = room.acquire().await.map_err(|_| ApiError::INTERNAL)?;
     // And again, because that can take half a minute. A session can have ended since, and many
     // guesses can have come this far together, of which the first have failed.
     identify(state, access, token.as_ref(), address, false, &mut request).await?;
-    Ok((request, Some(room)))
+    Ok((request, (counted, Some(room))))
 }
 
 /// Finds out who is asking and puts that with the request, or refuses. `used` says whether this
@@ -268,8 +274,8 @@ async fn identify(
     Ok(())
 }
 
-/// Waits until all of the request has arrived. Nothing else here keeps one client from having every
-/// connection with requests that it never finishes.
+/// Waits until all of the request has arrived. One client cannot have very many that it never
+/// finishes.
 async fn receive_body(
     state: &AppState,
     address: IpAddr,
