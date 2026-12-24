@@ -11,13 +11,16 @@
 //!
 //! When one side ends, what waits for the other one is still sent, for a while. So a server
 //! that answers before it has read a whole question, and ends, has its answer passed on. But a
-//! desk phone that the engine has closed gives its place back at once, and so does a browser
-//! that has ended: its connection to the server is closed with it, both ways.
+//! desk phone that the engine has closed gives its place back at once, whether it has taken
+//! what was sent to it or not, and a piece that waits for a desk phone has only so long. A
+//! browser that has ended gives its place back at once as well: its connection to the server is
+//! closed with it, both ways.
 
 use std::{
     future::poll_fn,
     io,
     mem::MaybeUninit,
+    os::fd::AsFd,
     pin::{Pin, pin},
     task::{Context, Poll},
 };
@@ -84,6 +87,8 @@ struct Passing<'a> {
     last: Instant,
     /// When it is over at the latest, once one side has ended.
     until: Option<Instant>,
+    /// Since when a piece waits for a desk phone that has not taken it.
+    waits: Option<Instant>,
     /// The clock has to be set anew.
     set: bool,
     /// How much went each way since this connection last let the others go on.
@@ -104,12 +109,33 @@ pub async fn pass(front: &Front, mark: &Mark, client: Client, backend: UnixStrea
         heard: false,
         last: now,
         until: None,
+        waits: None,
         set: false,
         went_up: 0,
         went_down: 0,
     };
     let mut clock = pin!(sleep_until(now + front.numbers.silence));
     poll_fn(|cx| passing.poll(cx, clock.as_mut())).await
+}
+
+/// Whether the other end of a socket has closed it, or takes and sends nothing more. The kernel
+/// is asked, and no byte is taken from the socket for it. So this serves for any socket of a
+/// connection, whatever waits in it.
+#[cfg(target_os = "linux")]
+fn has_ended(socket: &impl AsFd) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    let ended = PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR;
+    let mut asked = [PollFd::new(socket, PollFlags::RDHUP)];
+    // Without waiting.
+    let found = poll(&mut asked, Some(&Timespec::default()));
+    found.is_ok() && asked.iter().any(|one| one.revents().intersects(ended))
+}
+
+/// Other systems are not asked. There the end is seen when the socket is read the next time.
+#[cfg(not(target_os = "linux"))]
+fn has_ended(_: &impl AsFd) -> bool {
+    false
 }
 
 impl Passing<'_> {
@@ -141,9 +167,18 @@ impl Passing<'_> {
             if now >= silent {
                 return Poll::Ready(End::Silent);
             }
+            let mut next = self.until.map_or(silent, |until| until.min(silent));
+            if let Some(since) = self.waits {
+                // The piece has only so long. And the clock comes soon, so that the engine is
+                // asked again.
+                let taken_by = since + limits::TAKING;
+                if now >= taken_by {
+                    return Poll::Ready(End::TooSlow);
+                }
+                next = next.min(taken_by).min(now + limits::ASKING);
+            }
             // It is set anew only when it has run out, and not for every byte that passes.
             if self.set || clock.is_elapsed() {
-                let next = self.until.map_or(silent, |until| until.min(silent));
                 clock.as_mut().reset(next);
                 self.set = false;
             }
@@ -188,6 +223,26 @@ impl Passing<'_> {
             (_, Some(_)) => End::Closed,
             (end, None) => end,
         }
+    }
+
+    /// A piece waits for a client that has not taken it. Behind desk phones the engine decides
+    /// who stays. So the front asks whether the engine still holds the connection, each time
+    /// that it comes here and within a second in any case, and the piece has a time of its own.
+    fn piece_waits(&mut self, cx: &mut Context<'_>) -> Option<End> {
+        if self.front.role != Role::Phones {
+            return None;
+        }
+        if self.waits.is_none() {
+            self.waits = Some(Instant::now());
+            self.set = true;
+        }
+        // If nothing waits at the engine's end, the next thing that happens there calls this
+        // connection. If something waits there, the clock does.
+        let _ = self.backend.poll_read_ready(cx);
+        if has_ended(&self.backend) {
+            return self.backend_ended(cx);
+        }
+        None
     }
 
     /// The engine or the server has closed the connection, or takes nothing more.
@@ -305,12 +360,13 @@ impl Passing<'_> {
                     // The last piece first. No other one is taken while it waits.
                     if self.client.get_ref().1.wants_write() {
                         match Pin::new(&mut self.client).poll_flush(cx) {
-                            Poll::Pending => return None,
+                            Poll::Pending => return self.piece_waits(cx),
                             // The client has gone.
                             Poll::Ready(Err(_)) => return Some(End::Closed),
                             Poll::Ready(Ok(())) => {}
                         }
                     }
+                    self.waits = None;
                     if Self::rests(self.went_down, cx) {
                         return None;
                     }
@@ -385,6 +441,56 @@ mod tests {
         }
     }
 
+    /// Whether the other side has ended is seen without reading, and whatever waits to be
+    /// read. What waits is still there afterwards. It is so for both kinds of socket that a
+    /// connection has.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_end_of_the_other_side_is_seen_without_reading() {
+        use std::net::{Shutdown, TcpListener};
+
+        let waits = b"something that waits";
+        let (mut ours, mut theirs) = Behind::pair().unwrap();
+        assert!(!has_ended(&ours));
+        theirs.write_all(waits).unwrap();
+        assert!(!has_ended(&ours));
+        // It says that it sends nothing more.
+        theirs.shutdown(Shutdown::Write).unwrap();
+        assert!(has_ended(&ours));
+        let mut came = Vec::new();
+        ours.read_to_end(&mut came).unwrap();
+        assert_eq!(came, waits);
+
+        // It closes, once with nothing left to read and once with something.
+        for unread in [false, true] {
+            let (mut ours, mut theirs) = Behind::pair().unwrap();
+            theirs.write_all(waits).unwrap();
+            if unread {
+                ours.write_all(b"never read").unwrap();
+            }
+            assert!(!has_ended(&ours));
+            drop(theirs);
+            assert!(has_ended(&ours));
+            let mut came = vec![0; waits.len()];
+            ours.read_exact(&mut came).unwrap();
+            assert_eq!(came, waits);
+        }
+
+        // A connection to a client is asked in the same way.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (ours, _) = listener.accept().unwrap();
+        client.write_all(waits).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        assert!(!has_ended(&ours));
+        client.shutdown(Shutdown::Write).unwrap();
+        let began = std::time::Instant::now();
+        while !has_ended(&ours) {
+            assert!(began.elapsed() < LONG, "the end of a client is not seen");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// A client sends far more than one round takes, and all of it waits in the kernel. The
     /// connection passes on what a round allows, and asks to be called again.
     #[test]
@@ -436,6 +542,7 @@ mod tests {
                 heard: false,
                 last: now,
                 until: None,
+                waits: None,
                 set: false,
                 went_up: 0,
                 went_down: 0,

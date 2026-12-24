@@ -16,7 +16,7 @@ use std::{
 };
 
 use front::limits::{
-    HANDSHAKE_BYTES, LOG_LINES, PHONES, SETTLED, STORE, STORE_BACK, UNFINISHED, WEB,
+    HANDSHAKE_BYTES, LOG_LINES, PHONES, PIECE, SETTLED, STORE, STORE_BACK, UNFINISHED, WEB,
 };
 use preface::{Preface, Tls};
 use rustix::net::sockopt;
@@ -332,15 +332,18 @@ fn what_waits_is_still_sent_when_one_side_ends() {
             let mut phone = client.connect(front.at);
             phone.send(&question);
             phone.end();
-            (phone.rest(), phone.local)
+            let came = phone.receive(answer.len());
+            (came, phone)
         });
         let mut engine = behind.next();
         assert!(engine.rest() == question);
         engine.send(&answer);
+        let (came, mut phone) = phone.join().unwrap();
+        assert!(came == answer);
+        // The engine ends when the phone has all of it. The phone is told so, as TLS has it.
         drop(engine);
-        let ((came, as_tls_ends), phone) = phone.join().unwrap();
-        assert!(came == answer && as_tls_ends);
-        assert_eq!(line(&front.end_of(phone)), ("1.3", "closed"));
+        assert_eq!(phone.rest(), (Vec::new(), true));
+        assert_eq!(line(&front.end_of(phone.local)), ("1.3", "closed"));
     });
 
     // The server answers and ends, and the browser reads late. It gets all of it, and then the
@@ -521,6 +524,80 @@ fn a_phone_that_the_engine_has_closed_gives_its_place_back_at_once() {
     let ended = front.end_of(browser.local);
     assert_eq!(line(&ended), ("1.3", "closed"));
     assert!((9.5..13.0).contains(&ended.lasted), "{ended:?}");
+}
+
+/// The engine decides who stays, whatever the phone does with what was sent to it. Here the
+/// engine has said more than the kernel keeps for a phone, so a piece waits in the front.
+#[test]
+fn a_phone_gives_its_place_back_whether_it_has_taken_what_was_sent_or_not() {
+    let site = Site::new("phones");
+    let behind = Behind::new(&site);
+    let front = Running::start(&site);
+    let mut client = Client::of(&site);
+    client.keeps = Some(16 * 1024);
+    // One phone takes nothing, and one takes a byte now and then.
+    for takes_a_little in [false, true] {
+        let mut phone = client.connect(front.at);
+        phone.send(ASKED);
+        let mut engine = behind.next();
+        assert_eq!(engine.receive(ASKED.len()), ASKED);
+        let moment = Duration::from_millis(500);
+        engine.stream.set_write_timeout(Some(moment)).unwrap();
+        let sent = pour(&mut engine.stream);
+        assert!(sent > 3 * PIECE, "{sent} bytes");
+        let mut came = Vec::new();
+        if takes_a_little {
+            for _ in 0..2 {
+                came.extend(phone.receive(1));
+                thread::sleep(Duration::from_secs(1));
+            }
+        }
+        assert!(came == poured(came.len()));
+        assert_eq!(front.has_ended(phone.local), None);
+
+        let closed = Instant::now();
+        drop(engine);
+        let ended = front.end_of(phone.local);
+        let took = closed.elapsed();
+        assert_eq!(line(&ended), ("1.3", "closed"));
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+    // And their places are free.
+    let (well, said) = front.stop();
+    assert!(well, "{said}");
+    assert!(
+        said.contains("ends, and so do the connections that were open: 0"),
+        "{said}"
+    );
+}
+
+/// A piece that waits for a desk phone has ten seconds, also while the engine stays.
+#[test]
+fn a_piece_waits_ten_seconds_for_a_phone_and_no_longer() {
+    let site = Site::new("phones");
+    let behind = Behind::new(&site);
+    let front = Running::start(&site);
+    let mut client = Client::of(&site);
+    client.keeps = Some(16 * 1024);
+    let mut phone = client.connect(front.at);
+    phone.send(ASKED);
+    let mut engine = behind.next();
+    assert_eq!(engine.receive(ASKED.len()), ASKED);
+    let moment = Duration::from_millis(500);
+    engine.stream.set_write_timeout(Some(moment)).unwrap();
+    let sent = pour(&mut engine.stream);
+    assert!(sent > 3 * PIECE, "{sent} bytes");
+
+    // The phone takes nothing, and the engine does nothing about it.
+    thread::sleep(Duration::from_secs(8));
+    assert_eq!(front.has_ended(phone.local), None);
+    let ended = front.end_of(phone.local);
+    assert_eq!(line(&ended), ("1.3", "too_slow"));
+    assert!((9.5..13.0).contains(&ended.lasted), "{ended:?}");
+    // The engine sees that it is over.
+    let mut rest = Vec::new();
+    let _ = engine.stream.read_to_end(&mut rest);
+    assert_eq!(rest, b"");
 }
 
 #[test]

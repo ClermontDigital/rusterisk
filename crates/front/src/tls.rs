@@ -33,7 +33,7 @@ pub enum End {
     WrongName,
     /// No version, suite, curve or protocol that both sides have.
     NothingInCommon,
-    /// The handshake took too long.
+    /// The handshake took too long, or a desk phone took too long over what was sent to it.
     TooSlow,
     /// The client did not take our certificate.
     RefusedUs,
