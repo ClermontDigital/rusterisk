@@ -9,7 +9,8 @@ lie in `/etc/rusterisk` beside `compose.yaml` and `.env`, and root types them.
     ./replace engine|phones|web|certificates NAME@sha256:...
 
 Each stops at the first line that fails, says which line that was, and what to type next. An image
-is always a name with its digest.
+is always a name with its digest, without a port in the name. Each waits until Docker calls the new
+container healthy, so the image of every service that they replace needs a health check.
 
 **They are not for use yet,** and each says so in its second line. That line stays until both of
 these are done:
@@ -24,8 +25,8 @@ these are done:
     deploy/try.sh           every way through the three scripts
     deploy/try.sh breaks    takes each rule out once, in a copy, and expects the checks to notice
 
-`try.sh` needs bash and nothing else. It puts stand-ins for `docker`, `sync`, `ln` and `cp` in front
-of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is
+`try.sh` needs bash and nothing else. It puts stand-ins for `docker`, `sync`, `ln`, `cp` and `sleep`
+in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is
 written. It stops each script after every line as a power cut would, lets each command fail, stops
 it by hand at every `sync`, and then goes the way that the script names. A line that begins with
 `WRONG` means that this way did not lead to a good end.
@@ -37,8 +38,8 @@ authors expect of `docker`.
 
     sudo deploy/real/run.sh update-server|back-server|replace|docker
 
-**Only on a machine that is thrown away afterwards.** It writes `/etc/rusterisk` and
-`/var/lib/rusterisk`, takes port 80, removes containers and restarts Docker. So it refuses
+**Only on a machine that is thrown away afterwards.** It writes `/etc/rusterisk`,
+`/var/lib/rusterisk` and `/var/lib/rusterisk-told`, takes port 80, removes containers and restarts Docker. So it refuses
 everywhere but on a runner that GitHub hosts, where it runs with every change.
 
 There the three scripts run as they are, as root, with the real `docker`. The images are stand-ins,
@@ -50,8 +51,12 @@ scripts take only a name with its digest.
 
 Each script is ended with KILL after every line, between that line and the next. Each of its
 `docker` commands fails once, and Ctrl-C comes while it waits for Docker. Then the run goes the way
-that the script or the guide names. The part `docker` looks at what Docker itself does at the
-places where the scripts count on it, and prints one line for each.
+that the script or the guide names, at once where a person would type at once. The part `docker`
+looks at what Docker itself does at the places where the scripts count on it, and prints one line
+for each.
+
+`replace` waits 12 s before it looks once more at what it has started. The run lets these 12 s
+pass at once (`deploy/real/quick/sleep`), except in the cases that are about that wait.
 
 This does not show that the real server and the real engine do what the stand-ins do, or that the
 compose file of an installation does what this one does. A real power cut is not shown either: in
