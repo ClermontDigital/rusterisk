@@ -1119,6 +1119,74 @@ fn emergency_calls_have_a_lane_and_room_of_their_own() {
     }
 }
 
+/// How much memory the only leg takes up.
+#[track_caller]
+fn size(world: &World) -> usize {
+    let sizes: Vec<usize> = world.sip.legs.iter().map(|leg| leg.bytes()).collect();
+    let [size] = sizes[..] else {
+        panic!("{sizes:?}");
+    };
+    size
+}
+
+/// Ten values for `Record-Route`, as long as they can be.
+fn long_routes() -> String {
+    let route = format!("<sip:{}>", "r".repeat(690));
+    format!("Record-Route: {}\r\n", [&*route; 10].join(","))
+}
+
+#[test]
+fn a_leg_keeps_to_its_budget() {
+    let mut world = World::new();
+    let (_, invite) = ring_ben(&mut world, 1);
+    for n in 0..10 {
+        let ok = invite.reply("200 OK", &n.to_string(), ANSWER);
+        let ok = ok.replacen("Contact", &format!("{}Contact", long_routes()), 1);
+        assert!(ok.len() < types::limits::SIP_BYTES_UDP);
+        world.send(BEN_AT, &ok);
+    }
+    let size = size(&world);
+    assert!((50_000..=types::limits::LEG_BYTES).contains(&size), "{size}");
+}
+
+#[test]
+fn what_is_left_of_a_call_is_small() {
+    let most = types::limits::ENDED_BYTES;
+    let mut world = World::new();
+    let caller = Caller::calls(&mut world, "102");
+    answer(&mut world, caller.leg);
+    world.end(caller.leg, Cause::HungUp);
+    assert!(size(&world) <= most, "{}", size(&world));
+
+    let mut world = World::new();
+    let (leg, invite) = ring_ben(&mut world, 1);
+    for tag in ["ben", "eva", "ida", "tom"] {
+        world.send(BEN_AT, &invite.reply("200 OK", tag, ANSWER));
+    }
+    world.end(leg, Cause::HungUp);
+    assert!(size(&world) <= most, "{}", size(&world));
+    // Each of the four still hears that it is over.
+    world.got(BEN_AT);
+    assert_eq!(world.repeats(1.0, BEN_AT), each(&[0.5; 4], "BYE"));
+}
+
+#[test]
+fn a_call_with_very_long_messages_leaves_nothing() {
+    let mut world = World::new();
+    let more = format!("Contact: <sip:a@b>\r\n{}{}", long_routes(), with_body(OFFER));
+    let uri = "sip:102@192.168.1.2";
+    Phone::anna().signed(&mut world, "INVITE", uri, "<sip:102@a>", &more);
+    world.got_one(ANNA_AT, "100");
+    let SignalEvent::Called { leg, .. } = world.event() else {
+        panic!("no call");
+    };
+    assert!(size(&world) > types::limits::ENDED_BYTES);
+    world.end(leg, Cause::Busy);
+    world.got_one(ANNA_AT, "486");
+    world.no_leg_is_left();
+    assert_eq!(world.sip.next_due(), None);
+}
+
 #[test]
 fn what_is_left_of_calls_has_a_limit() {
     let mut world = World::new();

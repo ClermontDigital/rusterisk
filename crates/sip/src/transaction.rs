@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use sha2::{Digest, Sha256};
 use types::limits;
 
 use crate::{
@@ -66,33 +67,36 @@ impl Repeat {
 
 /// What makes a request the same one as before. The branch alone would do for phones that follow
 /// RFC 3261. The rest is for older ones, and for those that use a branch twice.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Key {
-    from: Path,
-    branch: Box<str>,
-    sent_by: Box<str>,
-    call_id: Box<str>,
-    from_tag: Option<Box<str>>,
-    cseq: u32,
-    method: Method,
-}
+///
+/// It is a digest of all that, so it never takes more room, whatever a phone sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Key([u8; 32]);
 
 impl Key {
     /// `ACK` and `CANCEL` name the `INVITE` that they are about.
     pub fn new(request: &Request, path: Path) -> Self {
         let method = match &request.method {
-            Method::Ack | Method::Cancel => Method::Invite,
-            method => method.clone(),
+            Method::Ack | Method::Cancel => &Method::Invite,
+            method => method,
         };
-        Self {
-            from: path.sender(),
-            branch: request.branch.clone(),
-            sent_by: request.sent_by.clone(),
-            call_id: request.call_id.clone(),
-            from_tag: request.from_tag.clone(),
-            cseq: request.cseq,
-            method,
+        let sender = format!("{:?}", path.sender());
+        let cseq = request.cseq.to_string();
+        let parts: [&str; 7] = [
+            &sender,
+            &request.branch,
+            &request.sent_by,
+            &request.call_id,
+            request.from_tag.as_deref().unwrap_or_default(),
+            &cseq,
+            method.as_str(),
+        ];
+        let mut digest = Sha256::new();
+        for part in parts {
+            // Its length comes first, so that a part cannot end somewhere else.
+            digest.update(part.len().to_be_bytes());
+            digest.update(part);
         }
+        Self(digest.finalize().into())
     }
 }
 
@@ -100,15 +104,15 @@ impl Key {
 #[derive(Debug, Clone)]
 pub struct InviteReceived {
     pub cseq: u32,
-    echo: Echo,
     /// The last one that was sent. It goes out again when the request comes again.
-    reply: Vec<u8>,
+    reply: Box<[u8]>,
     state: Received,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Received {
-    Waiting,
+    /// With what each reply repeats. The last one is written when this ends.
+    Waiting(Echo),
     Refused(Repeat),
     Accepted(Repeat),
     /// The `ACK` is here, or we have stopped waiting for it.
@@ -119,18 +123,25 @@ impl InviteReceived {
     pub fn new(request: &Request) -> Self {
         Self {
             cseq: request.cseq,
-            echo: request.echo.clone(),
-            reply: Vec::new(),
-            state: Received::Waiting,
+            reply: Box::default(),
+            state: Received::Waiting(request.echo.clone()),
         }
     }
 
-    pub fn echo(&self) -> &Echo {
-        &self.echo
+    /// What a reply needs. `None` after the last one.
+    pub fn echo(&self) -> Option<&Echo> {
+        match &self.state {
+            Received::Waiting(echo) => Some(echo),
+            Received::Refused(_) | Received::Accepted(_) | Received::Done => None,
+        }
     }
 
     pub fn is_waiting(&self) -> bool {
-        self.state == Received::Waiting
+        self.echo().is_some()
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.reply.len() + self.echo().map_or(0, Echo::bytes)
     }
 
     /// We have said 200 and do not know yet whether it arrived.
@@ -164,20 +175,20 @@ impl InviteReceived {
     }
 
     fn send(&mut self, path: Path, reply: Vec<u8>, out: &mut Out) {
-        out.packets.push((path, reply.clone()));
-        self.reply = reply;
+        self.reply = reply.as_slice().into();
+        out.packets.push((path, reply));
     }
 
     /// The same request again.
     pub fn came_again(&self, path: Path, out: &mut Out) {
         if self.state != Received::Done && !self.reply.is_empty() {
-            out.packets.push((path, self.reply.clone()));
+            out.packets.push((path, self.reply.to_vec()));
         }
     }
 
     pub fn finish(&mut self) {
         self.state = Received::Done;
-        self.reply = Vec::new();
+        self.reply = Box::default();
     }
 
     pub fn step(&mut self, now: Duration, path: Path, out: &mut Out) -> Step {
@@ -187,7 +198,7 @@ impl InviteReceived {
         let step = repeat.step(now);
         match step {
             Step::Wait => {}
-            Step::Again => out.packets.push((path, self.reply.clone())),
+            Step::Again => out.packets.push((path, self.reply.to_vec())),
             Step::GiveUp => self.finish(),
         }
         step
@@ -196,7 +207,7 @@ impl InviteReceived {
     pub fn next_due(&self) -> Option<Duration> {
         match &self.state {
             Received::Refused(repeat) | Received::Accepted(repeat) => Some(repeat.next),
-            Received::Waiting | Received::Done => None,
+            Received::Waiting(_) | Received::Done => None,
         }
     }
 }
@@ -206,7 +217,7 @@ impl InviteReceived {
 pub struct InviteSent {
     pub branch: Box<str>,
     pub cseq: u32,
-    request: Vec<u8>,
+    request: Box<[u8]>,
     state: Sent,
 }
 
@@ -227,13 +238,18 @@ impl InviteSent {
         request: Vec<u8>,
         out: &mut Out,
     ) -> Self {
-        out.packets.push((path, request.clone()));
+        let kept = request.as_slice().into();
+        out.packets.push((path, request));
         Self {
             branch,
             cseq,
-            request,
+            request: kept,
             state: Sent::Calling(Repeat::new(now, GIVE_UP)),
         }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.branch.len() + self.request.len()
     }
 
     /// Before the first reply, nothing may be sent that is about this request.
@@ -248,13 +264,13 @@ impl InviteSent {
     pub fn rings(&mut self) {
         if self.is_calling() {
             self.state = Sent::Ringing;
-            self.request = Vec::new();
+            self.request = Box::default();
         }
     }
 
     pub fn finish(&mut self) {
         self.state = Sent::Done;
-        self.request = Vec::new();
+        self.request = Box::default();
     }
 
     pub fn step(&mut self, now: Duration, path: Path, out: &mut Out) -> Step {
@@ -264,7 +280,7 @@ impl InviteSent {
         let step = repeat.step(now);
         match step {
             Step::Wait => {}
-            Step::Again => out.packets.push((path, self.request.clone())),
+            Step::Again => out.packets.push((path, self.request.to_vec())),
             Step::GiveUp => self.finish(),
         }
         step
@@ -283,7 +299,7 @@ impl InviteSent {
 pub struct RequestSent {
     pub branch: Box<str>,
     pub method: Method,
-    request: Vec<u8>,
+    request: Box<[u8]>,
     repeat: Repeat,
 }
 
@@ -296,19 +312,24 @@ impl RequestSent {
         request: Vec<u8>,
         out: &mut Out,
     ) -> Self {
-        out.packets.push((path, request.clone()));
+        let kept = request.as_slice().into();
+        out.packets.push((path, request));
         Self {
             branch,
             method,
-            request,
+            request: kept,
             repeat: Repeat::new(now, LONGEST_GAP),
         }
+    }
+
+    pub fn bytes(&self) -> usize {
+        size_of::<Self>() + self.branch.len() + self.request.len()
     }
 
     pub fn step(&mut self, now: Duration, path: Path, out: &mut Out) -> Step {
         let step = self.repeat.step(now);
         if step == Step::Again {
-            out.packets.push((path, self.request.clone()));
+            out.packets.push((path, self.request.to_vec()));
         }
         step
     }
@@ -343,7 +364,7 @@ impl Replies {
         {
             self.replies.remove(&oldest);
         }
-        self.replies.insert(key.clone(), reply);
+        self.replies.insert(key, reply);
         self.order.push_back((now.saturating_add(GIVE_UP), key));
     }
 
@@ -404,14 +425,10 @@ mod tests {
 
     #[test]
     fn replies_are_kept_for_a_while_and_not_too_many() {
-        let key = |cseq| Key {
-            from: Path::App { connection: 1 },
-            branch: "a".into(),
-            sent_by: "b".into(),
-            call_id: "c".into(),
-            from_tag: None,
-            cseq,
-            method: Method::Register,
+        let key = |n: u32| {
+            let mut key = [0; 32];
+            key[..4].copy_from_slice(&n.to_be_bytes());
+            Key(key)
         };
         let mut replies = Replies::default();
         let most = u32::try_from(Replies::MOST).unwrap();

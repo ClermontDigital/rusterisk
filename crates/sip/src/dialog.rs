@@ -45,7 +45,24 @@ struct Dialog {
     cseq: u32,
 }
 
+/// Our `ACK` for a 200. It goes out again when the 200 does.
+#[derive(Debug)]
+struct Ack {
+    /// Who sent the 200.
+    tag: Option<Box<str>>,
+    message: Box<[u8]>,
+}
+
 impl Dialog {
+    fn bytes(&self) -> usize {
+        let tags = [&self.their_tag, &self.answer_tag].into_iter().flatten();
+        let texts = [&self.call_id, &self.ours, &self.theirs, &self.target];
+        let texts = texts.into_iter().chain(tags).map(|text| text.len());
+        let routes = self.routes.iter();
+        let routes = routes.map(|route| size_of::<Box<str>>() + route.len());
+        texts.chain(routes).sum()
+    }
+
     fn draft(&self, method: &Method, branch: &str, cseq: u32, office: SocketAddr) -> Draft {
         let via = format_args!("SIP/2.0/UDP {office};rport;branch={branch}");
         let mut draft = Draft::request(method, &self.target).header("Via", via);
@@ -114,8 +131,7 @@ pub struct Leg {
     cancel: Cancel,
     /// Our `BYE` has to wait until the phone knows that the call was answered.
     hang_up_later: bool,
-    /// Our `ACK` for each 200, with the tag of who sent it. It goes out again when the 200 does.
-    acks: Vec<(Option<Box<str>>, Vec<u8>)>,
+    acks: Vec<Ack>,
     /// `BYE` and `CANCEL` that nobody has answered yet.
     requests: Vec<RequestSent>,
     branches: u32,
@@ -157,7 +173,7 @@ impl Leg {
             their_tag: request.from_tag.clone(),
             answer_tag: None,
             target: contact.into(),
-            routes: request.routes(),
+            routes: request.record_route.clone(),
             cseq: 0,
         };
         let invite = Invite::Received(InviteReceived::new(request));
@@ -238,8 +254,37 @@ impl Leg {
     }
 
     pub fn next_due(&self) -> Option<Duration> {
-        let end = (!self.is_open).then_some(self.keep_until);
-        self.next_repeat().or(end)
+        self.next_repeat().or(self.forgotten_at())
+    }
+
+    /// Only after its end.
+    pub fn forgotten_at(&self) -> Option<Duration> {
+        (!self.is_open).then_some(self.keep_until)
+    }
+
+    /// How much memory it takes up, with its places in `Legs`.
+    pub fn bytes(&self) -> usize {
+        let invite = match &self.invite {
+            Invite::Received(invite) => invite.bytes(),
+            Invite::Sent(invite) => invite.bytes(),
+        };
+        let ack = |ack: &Ack| {
+            size_of::<Ack>() + ack.message.len() + ack.tag.as_deref().map_or(0, str::len)
+        };
+        let acks: usize = self.acks.iter().map(ack).sum();
+        let requests: usize = self.requests.iter().map(RequestSent::bytes).sum();
+        size_of::<Self>() + 2 * self.tag.len() + self.dialog.bytes() + invite + acks + requests
+    }
+
+    /// Makes what is left after the end small enough to be kept. `false` if that cannot be done: the
+    /// phone wrote so much into its messages that ours, which repeat some of it, are too long. Then
+    /// it has got the last one once, and has to do with that.
+    pub fn shrink(&mut self) -> bool {
+        // An answer that comes again gets a BYE again, and that is enough to end it.
+        while self.bytes() > limits::ENDED_BYTES && !self.acks.is_empty() {
+            self.acks.remove(0);
+        }
+        self.bytes() <= limits::ENDED_BYTES
     }
 
     // What the exchange wants.
@@ -256,8 +301,10 @@ impl Leg {
     }
 
     fn progress_with(&mut self, code: u16, sdp: Option<&Sdp>, cx: &mut Context<'_>) {
-        if let Invite::Received(invite) = &mut self.invite {
-            let mut draft = invite.echo().reply(code, &self.tag);
+        if let Invite::Received(invite) = &mut self.invite
+            && let Some(echo) = invite.echo()
+        {
+            let mut draft = echo.reply(code, &self.tag);
             if code > 100 {
                 draft = draft.header("Contact", contact(cx.office));
             }
@@ -268,8 +315,9 @@ impl Leg {
     pub fn answer(&mut self, sdp: &Sdp, cx: &mut Context<'_>) {
         if let Invite::Received(invite) = &mut self.invite
             && self.is_open
+            && let Some(echo) = invite.echo()
         {
-            let draft = invite.echo().reply(200, &self.tag);
+            let draft = echo.reply(200, &self.tag);
             let draft = draft
                 .header("Contact", contact(cx.office))
                 .header("Allow", ALLOW);
@@ -300,8 +348,10 @@ impl Leg {
     /// The final reply to a call that came in, when it is not a yes.
     pub fn refuse(&mut self, code: u16, cx: &mut Context<'_>) {
         self.close(None, cx);
-        if let Invite::Received(invite) = &mut self.invite {
-            let mut draft = invite.echo().reply(code, &self.tag);
+        if let Invite::Received(invite) = &mut self.invite
+            && let Some(echo) = invite.echo()
+        {
+            let mut draft = echo.reply(code, &self.tag);
             if code == 415 {
                 draft = draft.header("Accept", "application/sdp");
             }
@@ -533,9 +583,9 @@ impl Leg {
     }
 
     fn answered(&mut self, response: &Response, cx: &mut Context<'_>) {
-        let known = self.acks.iter().find(|(tag, _)| *tag == response.to_tag);
-        if let Some((_, ack)) = known {
-            cx.out.packets.push((self.path, ack.clone()));
+        let known = self.acks.iter().find(|ack| ack.tag == response.to_tag);
+        if let Some(ack) = known {
+            cx.out.packets.push((self.path, ack.message.to_vec()));
             return;
         }
         if self.acks.len() >= MOST_ANSWERS {
@@ -550,8 +600,11 @@ impl Leg {
         invite.finish();
         let ack = dialog.draft(&Method::Ack, &branch, invite.cseq, cx.office);
         let ack = ack.finish(None);
-        cx.out.packets.push((self.path, ack.clone()));
-        self.acks.push((response.to_tag.clone(), ack));
+        self.acks.push(Ack {
+            tag: response.to_tag.clone(),
+            message: ack.as_slice().into(),
+        });
+        cx.out.packets.push((self.path, ack));
         if is_first {
             self.dialog = dialog;
             if self.is_open {
