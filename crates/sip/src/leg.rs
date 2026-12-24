@@ -62,6 +62,8 @@ pub struct Leg {
     /// Of the last `INVITE` that came from the phone.
     pub key: Option<Key>,
     pub began: Duration,
+    #[cfg(any(test, feature = "faults"))]
+    pub is_faulty: bool,
     is_open: bool,
     dialog: Dialog,
     /// The last one, whoever sent it. There is never a second one under way.
@@ -175,6 +177,8 @@ impl Leg {
             tag,
             key: None,
             began,
+            #[cfg(any(test, feature = "faults"))]
+            is_faulty: false,
             is_open: true,
             dialog,
             invite,
