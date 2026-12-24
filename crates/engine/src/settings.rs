@@ -309,9 +309,8 @@ fn net(address: Ipv4Addr, bits: u8) -> Net {
 /// network. Whoever opens others has to say here which of those are public.
 fn is_public(local: &Net) -> bool {
     let mut inside = PRIVATE.iter().chain(&OTHERS_INSIDE);
-    let is_inside = inside.any(|(address, bits)| {
-        *bits <= local.bits && net(*address, *bits).contains(local.address)
-    });
+    let is_inside = inside
+        .any(|(address, bits)| *bits <= local.bits && net(*address, *bits).contains(local.address));
     local.address.to_canonical().is_ipv4() && !is_inside
 }
 
