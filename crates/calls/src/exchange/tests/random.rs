@@ -445,11 +445,12 @@ impl Town {
             }
             Action::InVain { who, number, count } => {
                 self.last_leg += 1;
+                let number = number.get(&EMERGENCY_NUMBERS);
                 let event = SignalEvent::InVain {
                     record: record_of(theirs(self.last_leg)),
                     from: anyone(who),
                     address: place("101", 1).address,
-                    dialled: Dialled::parse(number.get(&EMERGENCY_NUMBERS)).unwrap(),
+                    dialled: Dialled::parse(number).unwrap(),
                     count,
                 };
                 self.sip.says[index(Lane::Emergency)].push_back(event);
