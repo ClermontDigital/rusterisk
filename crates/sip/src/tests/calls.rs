@@ -1,6 +1,7 @@
-use types::Refusal;
+use types::{Refusal, TrunkId};
 
 use super::*;
+use crate::leg::{Context, Leg, NewCall};
 
 #[test]
 fn a_whole_call() {
@@ -440,6 +441,36 @@ fn what_a_called_phone_is_sent() {
     assert_eq!(invite.header("Max-Forwards"), "70");
     assert_eq!(invite.header("Expires"), "45");
     assert!(invite.all("Evil").is_empty());
+}
+
+#[test]
+fn only_a_phone_is_told_how_long_to_ring() {
+    let phone = types::Caller::Device(DeviceId::parse(BEN).unwrap());
+    let trunk = types::Caller::Trunk(TrunkId(1));
+    for (peer, expected) in [(phone, vec!["45"]), (trunk, vec![])] {
+        let call = NewCall {
+            id: leg(1),
+            tag: "tag".into(),
+            peer,
+            path: path(BEN_AT),
+            call_id: "call".into(),
+            target: "sip:0400000000@192.168.1.12".into(),
+            from: "<sip:101@192.168.1.2>".into(),
+            to: "<sip:0400000000@192.168.1.12>".into(),
+            call: None,
+            sdp: &sdp(OFFER),
+        };
+        let mut out = Out::default();
+        let mut context = Context {
+            now: Duration::ZERO,
+            office: OFFICE.parse().unwrap(),
+            random: &mut Repeatable::new(1),
+            out: &mut out,
+        };
+        Leg::call(call, &mut context);
+        let text = String::from_utf8(out.packets.remove(0).1).unwrap();
+        assert_eq!(Got { text }.all("Expires"), expected);
+    }
 }
 
 #[test]

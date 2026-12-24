@@ -41,7 +41,7 @@ impl Legs {
 
     pub fn of_device(&mut self, device: &DeviceId) -> impl Iterator<Item = &mut Leg> {
         let legs = self.legs.values_mut();
-        legs.filter(move |leg| leg.device == *device)
+        legs.filter(move |leg| leg.device() == Some(device))
     }
 
     /// Its timer goes with it, so it cannot fire again and again.

@@ -277,7 +277,7 @@ impl Sip {
     /// everyone on the way, so it proves nothing.
     fn is_from_phone(&self, leg: &Leg, path: Path) -> bool {
         let is_here = |place: Path| place.sender() == path.sender();
-        let home = self.registrar.find(&leg.device);
+        let home = leg.device().and_then(|it| self.registrar.find(it));
         is_here(leg.path) || home.is_some_and(|home| is_here(home.path))
     }
 
@@ -291,8 +291,8 @@ impl Sip {
             self.reply(481, path, request, out);
             return;
         };
-        let (id, device) = (leg.id, leg.device.clone());
-        if request.method != Method::Bye && !self.auth.may_ask(now, &device) {
+        let (id, device) = (leg.id, leg.device().cloned());
+        if request.method != Method::Bye && device.is_some_and(|it| !self.auth.may_ask(now, &it)) {
             self.reply(500, path, request, out);
             return;
         }
@@ -418,8 +418,8 @@ impl Sip {
             lane,
             n: self.next(),
         };
-        let from = Caller::Device(device.clone());
-        let mut leg = Leg::received(id, self.new_tag(), device, path, request, contact);
+        let from = Caller::Device(device);
+        let mut leg = Leg::received(id, self.new_tag(), from.clone(), path, request, contact);
         let cx = &mut Context {
             now,
             office: self.settings.office,
@@ -480,7 +480,7 @@ impl Sip {
             target,
             from: caller(shown, &host),
             to: format!("<sip:{device}@{host}>"),
-            device,
+            peer: Caller::Device(device),
             call: call.map(|call| call.expose()),
             sdp,
         };
