@@ -328,9 +328,6 @@ impl Desk {
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut silence = Duration::ZERO;
         loop {
-            if self.journal.id() != known.journal {
-                return Err(Over::News);
-            }
             while let Some(entry) = self.journal.next() {
                 send(&mut stream, &entry).await?;
             }

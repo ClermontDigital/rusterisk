@@ -664,14 +664,14 @@ fn the_status_says_what_the_disk_does_not_take() {
 fn the_status_says_how_the_last_starts_have_ended() {
     let clock = Clock::start();
     let open = |files: &MadeUp| Kept::open(files.clone(), None, clock.now());
-    let warnings = |files: MadeUp| {
-        let mut kept = open(&files);
+    let warnings_with = |mut kept: Kept<MadeUp>, files: MadeUp| {
         let site = kept.choose();
         let folder = TempDir::new().unwrap();
         let path = folder.path().join("engine.sock");
         let bench = bench_on(folder, path, own_user(), site, (files, kept), clock);
         bench.status(&mut bench.server()).warnings
     };
+    let warnings = |files: MadeUp| warnings_with(open(&files), files);
     let files = MadeUp::default();
     let mut kept = open(&files);
     kept.uses(Duration::ZERO, Arc::new(site()));
@@ -688,6 +688,13 @@ fn the_status_says_how_the_last_starts_have_ended() {
     let failed = format!("{HAS_FAILED} 4");
     let expected = [NO_SITE.into(), READS_NOTHING.into(), failed.into()];
     assert_eq!(*warnings(files), expected);
+
+    // That start was long ago.
+    let files = MadeUp::default();
+    Kept::open_somewhere(files.clone());
+    let kept = Kept::open_somewhere(files.clone());
+    assert_eq!(kept.failed_at().len(), 1);
+    assert_eq!(*warnings_with(kept, files), [NO_SITE.into()]);
 }
 
 fn ended(n: u32) -> Entry {
@@ -756,6 +763,21 @@ fn a_server_can_be_as_quick_as_it_wants() {
     assert_eq!(bench.server_with(2_001, 1).entries(), []);
     let report = bench.journal.report(types::Timestamp::UNIX_EPOCH);
     assert!(!report.is_server_wrong && report.lost == 0);
+}
+
+/// Somebody may be trying to call for help.
+#[test]
+fn the_server_hears_of_an_entry_at_once() {
+    let bench = bench(own_user(), None);
+    let mut server = bench.first_server();
+    let start = Instant::now();
+    for n in 0..20 {
+        bench.add(n);
+        let expected = (Store::Calls, u64::from(n) + 2, ended(n));
+        assert_eq!(server.entry(), Some(expected));
+    }
+    // It takes far less, also on a busy machine, unless the thread looks only by itself.
+    assert!(start.elapsed() < LONG / 2, "{:?}", start.elapsed());
 }
 
 /// The server cannot use half an entry, but it can have got all of it before the engine knows.
