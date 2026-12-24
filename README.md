@@ -14,14 +14,14 @@ Desk phones, a mobile app, lines to the outside, voicemail by email, and web pag
 | How much the engine withstands | Hostile messages, lost packets, too much to do, and faults of its own: one that breaks a call ends that call and no other. Tested with 100 calls at once |
 | Transfer, music, voicemail, lines to the outside, emergency calls, desk phones outside the office | Designed, not built yet |
 | Server: accounts, extensions, pairing, mail, pushes | Works with the new engine, and both are tested together. Pushes are tested against a stand-in for the engine, which does not ask for them yet |
-| The program in front, which encrypts the web pages and the connections of desk phones outside the office | Works by itself, and is tested with stand-ins for the engine and the server behind it. Not joined with them yet |
+| The program in front, which encrypts the web pages and the connections of desk phones outside the office | Built, and tested by itself with stand-ins for the engine and the server behind it. Nothing starts it yet |
 | Web pages | Work, and are tested without a server |
 | Installation, updates and backups | Being designed anew, not built yet. What was written for an earlier design has been removed |
 | Mobile app and SDK | In a repository of their own, not public yet. The app cannot connect to the new engine yet |
 
 An earlier version of Rusterisk was a management service for Asterisk. This one replaces it, and uses nothing of Asterisk.
 
-The engine and the server are written in Rust. So will be the program in front of them, which encrypts the web pages and the connections of phones outside the office. The web pages are TypeScript, the database is SQLite, and the tests that place calls between softphones are Python.
+The engine, the server and the program in front of them, which encrypts the web pages and the connections of phones outside the office, are written in Rust. The web pages are TypeScript, the database is SQLite, and the tests that place calls between softphones are Python.
 
 ## Fast, secure, lightweight, and without faults
 
@@ -62,6 +62,8 @@ You need Rust 1.91 or later. The call tests need Docker as well.
 cargo test --workspace    # everything that needs no real phone, with a whole office in fake time
 tests/run.sh              # real calls between softphones, and what each side hears
 ```
+
+Whoever tries the program in front by hand: it takes the connection of a page as ended, both ways, as soon as the client says that it sends nothing more. A browser says that when it has its answer. A tool that reads a question from a pipe says it when the pipe is empty, and then gets no answer, so keep the pipe open until the answer has come. And the program asks itself from 127.0.0.1 whether it is well, and passes nothing on that comes from there. So it must not run where its clients seem to come from that address, as with the network of the host or behind a proxy on the same machine. Its log says so when that happens.
 
 | Folder | Contents |
 |---|---|
