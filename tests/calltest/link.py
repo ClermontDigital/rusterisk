@@ -137,9 +137,9 @@ class Server:
                   f"the engine did not close the connection within {timeout} s")
         return self.closed_at
 
-    def longest_silence(self, since=0):
-        """The longest time between two messages of the engine."""
-        times = [at for at, *_ in self.events[since:]]
+    def longest_silence(self, began):
+        """The longest time without a word of the engine, from this moment to its last message."""
+        times = [began] + [at for at, *_ in self.events if at > began]
         return max((b - a for a, b in zip(times, times[1:])), default=0)
 
     def _read(self):

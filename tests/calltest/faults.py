@@ -30,8 +30,9 @@ def everything():
             phone.wait_registered()
         run("f1", one_call_ends, site, server, first, second)
         run("f2", pause, server, first, second)
+        run("f4", still_connected, server)
     # The last one, because all calls and all phones are lost with it.
-    run("f3", stall, site, server)
+    run("f3", stall, site)
 
 
 def legs(server):
@@ -58,22 +59,31 @@ def one_call_ends(site, server, first, second):
 def pause(server, first, second):
     connect(first, second, "102")
     registered = server.status()["registered"]
-    since = server.mark()
+    began = time.monotonic()
     print(f"host: pause {PAUSE}", flush=True)
     time.sleep(PAUSE + 2)
-    silence = server.longest_silence(since)
+    silence = server.longest_silence(began)
     check(silence > PAUSE - 1, f"the engine was never silent for longer than {silence:.1f} s, "
                                "so nobody has paused it")
     talked = talk(3, first, second)
     sides = end_call(first, second, (TONE_A, TONE_B), talked)
-    status = server.status()
-    check(status["registered"] == registered,
-          f"signed in were {len(registered)} phones, and now {len(status['registered'])}")
-    return f"after {silence:.1f} s of silence, on the same connection\n{confirm(sides)}"
+    detail = confirm(sides)
+    if server.closed_at:  # see f4
+        server = Server.when_it_lets_us_in()
+    after = server.status()["registered"]
+    check(after == registered,
+          f"signed in were {len(registered)} phones, and now {len(after)}")
+    return f"the engine did not say a word for {silence:.1f} s\n{detail}"
 
 
-def stall(site, server):
-    with site.sip("103", register=True) as phone:
+def still_connected(server):
+    """What the server had said during the pause was there to be read."""
+    check(not server.closed_at, "the engine has closed the connection, as if the server had been "
+                                "silent")
+
+
+def stall(site):
+    with Server.when_it_lets_us_in() as server, site.sip("103", register=True) as phone:
         started = time.monotonic()
         # It gets a 100 and then nothing more, until the engine has gone.
         with phone.dialling(STALLS):

@@ -59,7 +59,7 @@ class Talkers:
         if failed:
             self.first.hangup()
             return
-        talk(0.5, self.first, self.second)
+        talk(2, self.first, self.second)  # too short a call says nothing about its sound
         talked = time.monotonic() - self.started
         self.heard = confirm(end_call(self.first, self.second, (TONE_A, TONE_B), talked))
 
