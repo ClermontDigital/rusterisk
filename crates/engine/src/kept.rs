@@ -26,8 +26,6 @@ mod record;
 /// A site is good once the engine has run with it for this long.
 const GOOD_AFTER: Duration = Duration::from_secs(60);
 const TRY_AGAIN: Duration = Duration::from_secs(10);
-/// So long can an engine come back that writes another format.
-const OTHER_FORMATS_STAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// So long can a person look at a site that was left out, once it is of no more use to the engine.
 /// It holds digests of phones that may have been removed.
 const ASIDES_STAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -177,8 +175,6 @@ pub struct Kept<F> {
     is_good: bool,
     /// Somebody has asked the engine to end. Whatever happens now is no fault of a site.
     is_ending: bool,
-    /// When a site of this format was first on the disk, until the others are gone.
-    first_saved: Option<Duration>,
     /// Whether there are files that were left out.
     has_asides: bool,
     /// When to do again what has failed.
@@ -242,7 +238,6 @@ impl<F: Files> Kept<F> {
             since: Duration::ZERO,
             is_good: false,
             is_ending: false,
-            first_saved: None,
             has_asides: false,
             again: None,
             try_at: None,
@@ -265,7 +260,6 @@ impl<F: Files> Kept<F> {
     pub fn choose(&mut self) -> Option<Arc<Site>> {
         self.in_use = self.find();
         self.plan(Duration::ZERO);
-        self.first_saved = self.has_phones.then_some(Duration::ZERO);
         self.has_asides = asides().iter().any(|path| self.has_file(path));
         self.record.is_reading = false;
         self.catch_up(Duration::ZERO);
@@ -508,8 +502,7 @@ impl<F: Files> Kept<F> {
         let about = self.about.take();
         let about = about.filter(|about| Arc::ptr_eq(&about.site, &site));
         let in_use = about.unwrap_or_else(|| InUse::new(site));
-        let is_new = in_use.unsaved.is_some();
-        if is_new {
+        if in_use.unsaved.is_some() {
             self.record.take(&in_use.sum);
         }
         self.in_use = Some(in_use);
@@ -520,9 +513,6 @@ impl<F: Files> Kept<F> {
         self.record.is_running = !self.is_ending;
         self.record.is_reading = false;
         self.plan(now);
-        if !is_new && self.has_phones {
-            self.first_saved.get_or_insert(now);
-        }
         self.catch_up(now);
     }
 
@@ -626,11 +616,9 @@ impl<F: Files> Kept<F> {
 
     /// When to call `due`, counted from the start.
     pub fn next_due(&self) -> Option<Duration> {
-        let first_saved = self.first_saved;
-        let others = first_saved.map(|first| first.saturating_add(OTHER_FORMATS_STAY));
         let try_at = self.try_at.filter(|_| !self.can_try);
         let asides = self.asides_go_at();
-        let all = [self.good_at(), others, asides, self.again, try_at];
+        let all = [self.good_at(), asides, self.again, try_at];
         all.into_iter().flatten().min()
     }
 
@@ -647,12 +635,6 @@ impl<F: Files> Kept<F> {
         if self.try_at.is_some_and(has_come) {
             self.can_try = true;
         }
-        if let Some(first) = self.first_saved
-            && has_come(first.saturating_add(OTHER_FORMATS_STAY))
-        {
-            self.first_saved = None;
-            self.remove_other_formats();
-        }
         if self.asides_go_at().is_some_and(has_come) {
             self.remove_asides();
             self.catch_up(now);
@@ -663,7 +645,7 @@ impl<F: Files> Kept<F> {
     fn catch_up(&mut self, now: Duration) {
         let results = [
             self.trust(),
-            self.save_site(now),
+            self.save_site(),
             self.save_small(),
             {
                 self.note_risk();
@@ -725,7 +707,7 @@ impl<F: Files> Kept<F> {
         Ok(())
     }
 
-    fn save_site(&mut self, now: Duration) -> io::Result<()> {
+    fn save_site(&mut self) -> io::Result<()> {
         let Some(in_use) = &mut self.in_use else {
             return Ok(());
         };
@@ -743,7 +725,6 @@ impl<F: Files> Kept<F> {
         }
         files::replace(&self.files, &current, json)?;
         in_use.unsaved = None;
-        self.first_saved.get_or_insert(now);
         Ok(())
     }
 
@@ -798,30 +779,6 @@ impl<F: Files> Kept<F> {
             }
             Err(error) => warn!(%error, "sites that the engine has once failed with stay"),
         }
-    }
-
-    fn remove_other_formats(&self) {
-        let folders = self.files.names(SITES).unwrap_or_default();
-        let is_other = |name: &&String| name.parse().is_ok_and(|format: u16| format != FORMAT);
-        for folder in folders.iter().filter(is_other) {
-            match self.remove_format(&format!("{SITES}/{folder}")) {
-                Ok(()) => info!(%folder, "removed the sites of another format"),
-                Err(error) => warn!(%folder, %error, "sites of another format stay"),
-            }
-        }
-    }
-
-    /// Nobody deletes what is not ours, so the folder stays if there is something else in it.
-    fn remove_format(&self, folder: &str) -> io::Result<()> {
-        for file in self.files.names(folder)? {
-            let name = file.strip_suffix(".new").unwrap_or(&file);
-            let name = name.strip_suffix(".json").unwrap_or_default();
-            let name = name.strip_suffix(".aside").unwrap_or(name);
-            if Place::WHOLE.iter().any(|place| place.name() == name) {
-                self.files.remove(&format!("{folder}/{file}"))?;
-            }
-        }
-        self.files.remove_folder(folder)
     }
 }
 

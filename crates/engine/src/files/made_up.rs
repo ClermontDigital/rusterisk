@@ -345,14 +345,4 @@ impl Files for MadeUp {
             false => state.add(path, Node::Folder),
         }
     }
-
-    fn remove_folder(&self, path: &str) -> io::Result<()> {
-        let mut state = self.state();
-        state.step()?;
-        if state.names.keys().any(|other| parent(other) == path) {
-            return Err(io::ErrorKind::DirectoryNotEmpty.into());
-        }
-        state.change(Change::Remove(path.into()));
-        Ok(())
-    }
 }
