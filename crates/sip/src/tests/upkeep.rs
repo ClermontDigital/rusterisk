@@ -254,8 +254,16 @@ fn only(event: SignalEvent) -> Out {
     }
 }
 
+/// As the engine does it: a leg that has broken gets its end at once, so that its phone hears of it.
+fn breaks_and_ends(world: &mut World, leg: LegId, act: impl FnOnce(&mut Sip, Now, &mut Out)) {
+    let out = breaks(world, Out::default(), act);
+    assert_eq!(out, only(gone(leg, Gone::Broken)));
+    world.end(leg, Cause::Broken);
+    world.no_event();
+}
+
 #[test]
-fn a_fault_ends_one_leg_and_leaves_nothing_of_it() {
+fn a_fault_ends_one_call_and_its_phone_hears_of_it() {
     for answers in [false, true] {
         let mut world = World::new();
         let (other, _) = talk_to_ben(&mut world, 1);
@@ -271,25 +279,135 @@ fn a_fault_ends_one_leg_and_leaves_nothing_of_it() {
                 why: Cause::NotFound,
             },
         };
-        let out = breaks(&mut world, Out::default(), |sip, now, out| {
-            sip.order(now, order, out);
-        });
-        assert_eq!(out, only(gone(leg, Gone::Broken)));
-
-        // Neither side finds it any more.
+        breaks_and_ends(&mut world, leg, |sip, now, out| sip.order(now, order, out));
+        let no = world.got_one(ANNA_AT, "500");
+        // It was on its way when the phone asked again.
+        world.send(ANNA_AT, &caller.invite);
+        assert_eq!(world.got_one(ANNA_AT, "500"), no);
+        assert_eq!(world.repeats(1.0, ANNA_AT), each(&[0.5], "500"));
+        world.send(ANNA_AT, &caller.about_invite("ACK", no.header("To")));
         answer(&mut world, leg);
+        world.wait(5.0);
         world.nothing_went_out();
-        world.send(ANNA_AT, &caller.cancel());
-        world.got_one(ANNA_AT, "481");
-        world.no_event();
         // The other call does not notice.
         world.end(other, Cause::HungUp);
         let bye = world.got_one(BEN_AT, "BYE");
         world.send(BEN_AT, &bye.reply("200 OK", "", ""));
         world.wait(60.0);
         world.nothing_went_out();
+        world.no_event();
         world.no_leg_is_left();
     }
+}
+
+/// Without a CANCEL it would ring on for nobody.
+#[test]
+fn a_fault_while_a_phone_rings() {
+    for knows_it in [false, true] {
+        let mut world = World::new();
+        let (leg, invite) = ring_ben(&mut world, 1);
+        let ringing = invite.reply("180 Ringing", "ben", "");
+        if knows_it {
+            world.send(BEN_AT, &ringing);
+            world.event();
+        }
+        next_steps_break(&mut world, leg, 1);
+        breaks_and_ends(&mut world, leg, |sip, now, out| {
+            sip.received(now, path(BEN_AT), ringing.as_bytes(), out);
+        });
+        if !knows_it {
+            // What broke has never been. But the phone says it again when it is asked again.
+            world.nothing_went_out();
+            world.wait(0.5);
+            world.got_one(BEN_AT, "INVITE");
+            world.send(BEN_AT, &ringing);
+        }
+        let cancel = world.got_one(BEN_AT, "CANCEL");
+        world.send(BEN_AT, &cancel.reply("200 OK", "ben", ""));
+        world.send(BEN_AT, &invite.reply("487 Ended", "ben", ""));
+        world.got_one(BEN_AT, "ACK");
+        world.wait(60.0);
+        world.nothing_went_out();
+        world.no_event();
+        world.no_leg_is_left();
+    }
+}
+
+#[test]
+fn a_fault_in_a_call_hangs_up() {
+    for method in ["OPTIONS", "INVITE", "BYE"] {
+        let mut world = World::new();
+        let (caller, ok) = Caller::talks(&mut world);
+        next_steps_break(&mut world, caller.leg, 1);
+        let request = caller.within(method, &ok, "");
+        breaks_and_ends(&mut world, caller.leg, |sip, now, out| {
+            sip.received(now, path(ANNA_AT), request.as_bytes(), out);
+        });
+        let bye = world.got_one(ANNA_AT, "BYE");
+        // Its own request had no reply, so it comes again.
+        world.send(ANNA_AT, &request);
+        world.got_one(ANNA_AT, if method == "INVITE" { "481" } else { "200" });
+        world.send(ANNA_AT, &bye.reply("200 OK", "", ""));
+        world.wait(60.0);
+        world.nothing_went_out();
+        world.no_event();
+        world.no_leg_is_left();
+    }
+}
+
+/// Whoever hears at once that it did not work can try another way.
+#[test]
+fn a_fault_before_a_call_for_help_is_answered() {
+    let mut world = World::new();
+    let leg = Caller::calls(&mut world, "000").leg;
+    assert_eq!(leg.lane, Lane::Emergency);
+    next_steps_break(&mut world, leg, 1);
+    breaks_and_ends(&mut world, leg, |sip, now, out| {
+        sip.order(now, SignalOrder::Progress { leg, early: None }, out);
+    });
+    world.got_one(ANNA_AT, "500");
+}
+
+/// Something that breaks every time must not go on for ever.
+#[test]
+fn a_leg_that_breaks_again_is_dropped() {
+    let mut world = World::new();
+    let caller = Caller::calls(&mut world, "102");
+    let leg = caller.leg;
+    next_steps_break(&mut world, leg, 2);
+    for (why, expected) in [
+        (Cause::Busy, only(gone(leg, Gone::Broken))),
+        // The exchange knows already.
+        (Cause::Broken, Out::default()),
+    ] {
+        let out = breaks(&mut world, Out::default(), |sip, now, out| {
+            sip.order(now, SignalOrder::End { leg, why }, out);
+        });
+        assert_eq!(out, expected);
+    }
+    world.no_leg_is_left();
+    // The phone asks again, and nobody lets it wait.
+    world.send(ANNA_AT, &caller.invite);
+    world.got_one(ANNA_AT, "401");
+
+    // The same while it says goodbye.
+    let caller = Caller::calls(&mut world, "102");
+    let leg = caller.leg;
+    next_steps_break(&mut world, leg, 1);
+    breaks_and_ends(&mut world, leg, |sip, now, out| {
+        sip.order(now, SignalOrder::Progress { leg, early: None }, out);
+    });
+    world.got_one(ANNA_AT, "500");
+    next_steps_break(&mut world, leg, 1);
+    assert_eq!(a_timer_breaks(&mut world), Out::default());
+    world.no_leg_is_left();
+    assert_eq!(world.sip.next_due(), None);
+}
+
+/// The next timer.
+fn a_timer_breaks(world: &mut World) -> Out {
+    world.now = world.sip.next_due().unwrap();
+    breaks(world, Out::default(), |sip, now, out| sip.due(now, out))
 }
 
 #[test]
@@ -331,12 +449,13 @@ fn a_fault_after_the_end_is_not_reported() {
     let (leg, _) = talk_to_ben(&mut world, 1);
     world.end(leg, Cause::HungUp);
     world.got_one(BEN_AT, "BYE");
-    every_step_breaks(&mut world, leg, true);
-    world.now = world.sip.next_due().unwrap();
-    let out = breaks(&mut world, Out::default(), |sip, now, out| {
-        sip.due(now, out)
-    });
-    assert_eq!(out, Out::default());
+    next_steps_break(&mut world, leg, 1);
+    assert_eq!(a_timer_breaks(&mut world), Out::default());
+    // The phone may not know yet.
+    world.act(|sip, now, out| sip.due(now, out));
+    world.got_one(BEN_AT, "BYE");
+    next_steps_break(&mut world, leg, 1);
+    assert_eq!(a_timer_breaks(&mut world), Out::default());
     world.no_leg_is_left();
 }
 
@@ -348,27 +467,28 @@ fn a_fault_in_a_timer_does_not_hold_up_the_others() {
         call(&mut world, leg(n), contact);
     }
     world.packets.clear();
-    every_step_breaks(&mut world, leg(2), true);
+    next_steps_break(&mut world, leg(2), 1);
 
-    world.now += Duration::from_millis(500);
-    let out = breaks(&mut world, Out::default(), |sip, now, out| {
-        sip.due(now, out)
-    });
+    let out = a_timer_breaks(&mut world);
     // The first one was done already, and it stays done.
     assert_eq!(out.packets.len(), 1);
     assert_eq!(out.events, [gone(leg(2), Gone::Broken)]);
-    // The last one is still due, and its fault does not come again.
+    // The others are still due, and the fault does not come again.
     assert_eq!(world.sip.next_due(), Some(world.now));
-    world.act(|sip, now, out| sip.due(now, out));
-    world.got_one(BEN_AT, "INVITE");
+    world.act(|sip, now, out| {
+        let (leg, why) = (leg(2), Cause::Broken);
+        sip.order(now, SignalOrder::End { leg, why }, out);
+        sip.due(now, out);
+    });
+    world.got_all(BEN_AT, &["INVITE", "INVITE"]);
     world.no_event();
-    assert_eq!(world.sip.legs.iter().count(), 2);
+    assert_eq!(world.sip.legs.iter().count(), 3);
 }
 
-/// Every step of this leg from now on.
-fn every_step_breaks(world: &mut World, leg: LegId, is_faulty: bool) {
+/// The next steps of this leg, this many of them.
+fn next_steps_break(world: &mut World, leg: LegId, faults: usize) {
     let mut leg = world.sip.legs.take(leg).unwrap();
-    leg.is_faulty = is_faulty;
+    leg.faults = faults;
     world.sip.legs.put(world.now, leg);
 }
 
@@ -377,7 +497,7 @@ fn a_connected_call_for_help_survives_a_fault() {
     let mut world = World::new();
     let (caller, ok) = Caller::talks_to(&mut world, "000");
     let leg = caller.leg;
-    every_step_breaks(&mut world, leg, true);
+    next_steps_break(&mut world, leg, 2);
 
     // Both sides hear that it did not work, and go on as before.
     let hold = caller.within("INVITE", &ok, &with_body(OFFER));
@@ -398,7 +518,6 @@ fn a_connected_call_for_help_survives_a_fault() {
     let why = Rejection::NotAcceptable;
     assert_eq!(out, only(SignalEvent::Rejected { leg, id, why }));
 
-    every_step_breaks(&mut world, leg, false);
     world.send(ANNA_AT, &hold);
     world.got_one(ANNA_AT, "100");
     assert!(matches!(world.event(), SignalEvent::Offered { .. }));
@@ -416,45 +535,26 @@ fn a_timer_that_breaks_a_call_for_help_rests() {
     let leg = Caller::calls(&mut world, "000").leg;
     answer(&mut world, leg);
     world.got_one(ANNA_AT, "200");
-    every_step_breaks(&mut world, leg, true);
+    next_steps_break(&mut world, leg, 3);
     for _ in 0..3 {
-        world.now = world.sip.next_due().unwrap();
-        let out = breaks(&mut world, Out::default(), |sip, now, out| {
-            sip.due(now, out)
-        });
-        assert_eq!(out, Out::default());
+        assert_eq!(a_timer_breaks(&mut world), Out::default());
         let next = world.now + Duration::from_secs(1);
         assert_eq!(world.sip.next_due(), Some(next));
     }
-    every_step_breaks(&mut world, leg, false);
     world.wait(1.0);
     world.got_one(ANNA_AT, "200");
     world.no_event();
 }
 
 #[test]
-fn a_fault_ends_a_call_that_cannot_or_need_not_go_on() {
-    for (number, is_answered, what) in [
-        ("000", true, "BYE"),
-        ("000", true, "End"),
-        ("000", true, "Check"),
-        ("000", false, "Progress"),
-        ("102", true, "OPTIONS"),
-    ] {
+fn a_fault_while_a_call_for_help_ends_does_not_keep_it() {
+    for what in ["BYE", "End", "Check"] {
         let mut world = World::new();
-        let caller = Caller::calls(&mut world, number);
+        let (caller, ok) = Caller::talks_to(&mut world, "000");
         let leg = caller.leg;
-        let mut request = String::new();
-        if is_answered {
-            answer(&mut world, leg);
-            let ok = world.got_one(ANNA_AT, "200");
-            world.send(ANNA_AT, &caller.within("ACK", &ok, ""));
-            assert_eq!(world.event(), SignalEvent::Confirmed { leg });
-            request = caller.within(what, &ok, "");
-        }
-        every_step_breaks(&mut world, leg, true);
+        next_steps_break(&mut world, leg, 1);
         world.now += Duration::from_secs(10);
-        let out = breaks(&mut world, Out::default(), |sip, now, out| {
+        breaks_and_ends(&mut world, leg, |sip, now, out| {
             let order = match what {
                 "End" => SignalOrder::End {
                     leg,
@@ -464,16 +564,15 @@ fn a_fault_ends_a_call_that_cannot_or_need_not_go_on() {
                     lane: Lane::Emergency,
                     legs: Vec::new(),
                 },
-                "Progress" => SignalOrder::Progress { leg, early: None },
                 _ => {
-                    sip.received(now, path(ANNA_AT), request.as_bytes(), out);
+                    let bye = caller.within("BYE", &ok, "");
+                    sip.received(now, path(ANNA_AT), bye.as_bytes(), out);
                     return;
                 }
             };
             sip.order(now, order, out);
         });
-        assert_eq!(out, only(gone(leg, Gone::Broken)), "{number} {what}");
-        world.no_leg_is_left();
+        world.got_one(ANNA_AT, "BYE");
     }
 }
 
@@ -508,13 +607,18 @@ fn a_fault_before_there_is_a_leg() {
         sip.order(now, order, out);
     });
     assert_eq!(out, only(gone(leg(1), Gone::Broken)));
-    // It has not heard of this one yet.
+    // It has not heard of this one yet, but the phone would wait.
     let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
     let invite = anna.request("INVITE", "sip:102@192.168.1.2", "<sip:102@a>", &more);
     let out = breaks(&mut world, Out::default(), |sip, now, out| {
         sip.received(now, path(ANNA_AT), invite.as_bytes(), out);
     });
-    assert_eq!(out, Out::default());
+    assert_eq!(out.events, []);
+    let [(to, reply)] = &out.packets[..] else {
+        panic!("{out:?}");
+    };
+    assert_eq!(*to, path(ANNA_AT));
+    assert!(reply.starts_with(b"SIP/2.0 500 "));
     assert_eq!(world.sip.legs.iter().count(), 1);
 
     // Everything goes on once that is over.

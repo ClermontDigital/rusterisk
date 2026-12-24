@@ -27,7 +27,8 @@ const MOST_ANSWERS: usize = 4;
 /// lost. A little longer than the exchange lets it ring. Not for calls to the outside: someone there
 /// can take longer to answer.
 const RINGS_AT_MOST: Duration = Duration::from_secs(45);
-/// How long the timers of a leg rest after a step that broke. It may have been one of them.
+/// How long the timers of a call rest that goes on after a step that broke. It may have been one of
+/// them.
 const REST: Duration = Duration::from_secs(1);
 
 /// What a leg is given for one step.
@@ -64,9 +65,13 @@ pub struct Leg {
     /// Of the last `INVITE` that came from the phone.
     pub key: Option<Key>,
     pub began: Duration,
+    /// How many of its next steps break on purpose.
     #[cfg(any(test, feature = "faults"))]
-    pub is_faulty: bool,
+    pub faults: usize,
     is_open: bool,
+    /// A step of it broke. The exchange has heard that it is gone, and it is here only to tell its
+    /// phone.
+    has_broken: bool,
     dialog: Dialog,
     /// The last one, whoever sent it. There is never a second one under way.
     invite: Invite,
@@ -181,8 +186,9 @@ impl Leg {
             key: None,
             began,
             #[cfg(any(test, feature = "faults"))]
-            is_faulty: false,
+            faults: 0,
             is_open: true,
+            has_broken: false,
             dialog,
             invite,
             rounds: Rounds::default(),
@@ -217,12 +223,30 @@ impl Leg {
         self.is_open && (is_answered || self.rounds.now.is_some())
     }
 
+    /// Whether the exchange has to hear of its end.
+    pub fn is_known(&self) -> bool {
+        self.is_open && !self.has_broken
+    }
+
     /// To go on with if the next step breaks.
     pub fn spare(&self, now: Duration) -> Self {
         Self {
+            #[cfg(any(test, feature = "faults"))]
+            faults: self.faults.saturating_sub(1),
             rests_until: now.saturating_add(REST),
             ..self.clone()
         }
+    }
+
+    /// To say goodbye with if the next step breaks. `None` if that is what this one is there for,
+    /// or something that always breaks would never end.
+    pub fn last(&self) -> Option<Self> {
+        (!self.has_broken).then(|| Self {
+            #[cfg(any(test, feature = "faults"))]
+            faults: self.faults.saturating_sub(1),
+            has_broken: true,
+            ..self.clone()
+        })
     }
 
     /// Whether anything is left to do or to wait for.

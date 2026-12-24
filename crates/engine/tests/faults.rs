@@ -26,13 +26,8 @@ fn a_fault_ends_one_call_and_no_other() {
     for _ in 0..3 {
         for number in ["*990", "*991", "*992"] {
             let broken = third.call(number);
-            if number == "*991" {
-                // With the leg, everything is gone that could still answer.
-                third.expect("SIP/2.0 100");
-            } else {
-                let refused = third.expect("SIP/2.0 500");
-                third.accept_refusal(&broken, &refused);
-            }
+            let refused = third.expect("SIP/2.0 500");
+            third.accept_refusal(&broken, &refused);
         }
     }
     talk(&call, &first, &second);
