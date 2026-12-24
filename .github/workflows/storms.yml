@@ -35,8 +35,14 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: cargo test --locked --release --package office --no-run
-      # A test that fails prints the weather, the seed and everything that happened.
-      - run: .github/quietly.sh cargo test --locked --release --package office --no-fail-fast
+      # A test that fails prints the weather, the seed and everything that happened. With seeds that
+      # everyone knows, anyone could repeat it. So this number is only in what the script keeps.
+      - run: |
+          .github/quietly.sh 45 bash -c '
+            OFFICE_LUCK=$(od -An -N4 -tu4 /dev/urandom | tr -d " ")
+            export OFFICE_LUCK
+            echo "OFFICE_LUCK=$OFFICE_LUCK"
+            cargo test --locked --release --package office --no-fail-fast'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
