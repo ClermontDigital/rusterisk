@@ -526,7 +526,7 @@ fn it_says_in_a_data_centre_without_a_list_that_no_desk_phone_can_connect() {
     let mut server = office.server().0;
     let is_told = |server: &mut Server| {
         let warnings = ask(server).warnings;
-        let start = "No desk phone can connect";
+        let start = "No desk phone can connect, and none can call 000:";
         warnings.iter().any(|it| it.starts_with(start))
     };
     assert!(!is_told(&mut server));

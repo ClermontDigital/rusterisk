@@ -742,8 +742,8 @@ pub fn no_way_in(is_shut: bool, site: Option<&Site>) -> Option<&'static str> {
     (is_shut && has_desk_phone).then_some(NO_WAY_IN)
 }
 
-const NO_WAY_IN: &str = "No desk phone can connect: RUSTERISK_PLACE is cloud, and \
-     RUSTERISK_LOCAL_NETS names no network.";
+const NO_WAY_IN: &str = "No desk phone can connect, and none can call 000: RUSTERISK_PLACE is \
+     cloud, and RUSTERISK_LOCAL_NETS names no network.";
 
 const NO_SITE: &str =
     "The engine has no site yet, so there are no phones. It waits for the server.";
