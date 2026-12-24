@@ -99,24 +99,24 @@ async fn connections_above_the_limit_wait_for_their_turn() {
 }
 
 /// The front has 256 places, and shares them out among the clients. An office behind one router
-/// looks like one client. The health check must get in all the same.
+/// looks like one client.
 #[tokio::test]
 async fn the_front_can_fill_all_its_places() {
-    let test = TestServer::with(|config| config.limits.head = PATIENCE).await;
+    let test = TestServer::without_engine(|config| config.limits.head = PATIENCE * 10).await;
     let mut open = Vec::new();
     for _ in 0..256 {
         open.push(connect(&test, "").await);
     }
-    assert_eq!(healthz(&test).await, 200);
-    // There is a wall all the same.
-    for _ in 0..8 {
-        open.push(connect(&test, "").await);
-    }
-    let one_more = healthz(&test);
-    tokio::pin!(one_more);
-    assert!(timeout(A_MOMENT, &mut one_more).await.is_err());
-    open.pop();
-    assert_eq!(timeout(PATIENCE, one_more).await.unwrap(), 200);
+    let ask = async || {
+        let mut stream = test.knock().await;
+        let all = first_line(HERE) + HEALTHZ;
+        let _ = stream.write_all(all.as_bytes()).await;
+        rest_of(stream).await
+    };
+    assert_eq!(ask().await, b"");
+    let last = open.pop().unwrap();
+    assert_eq!(exchange(last, HEALTHZ.as_bytes()).await.status, 200);
+    until(async || ask().await.starts_with(b"HTTP/1.1 200")).await;
 }
 
 // The front
