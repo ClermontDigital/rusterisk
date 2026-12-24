@@ -18,6 +18,8 @@ use sqlx::{
     },
 };
 use thiserror::Error;
+use tokio::time::{sleep, timeout};
+use tracing::error;
 
 use crate::{
     random, site,
@@ -93,6 +95,42 @@ pub enum DbError {
     Corrupt(&'static str),
     #[error("the engine names a site with a number that no later one can follow")]
     LastRevision,
+}
+
+impl DbError {
+    /// Whether another change is going on that does not come to its end.
+    fn is_held(&self) -> bool {
+        match self {
+            // It keeps the only connection, or was left open on it.
+            Self::Sql(sqlx::Error::PoolTimedOut | sqlx::Error::InvalidSavePointStatement) => true,
+            Self::Sql(sqlx::Error::Database(error)) => {
+                let code = error.code().and_then(|code| code.parse::<u32>().ok());
+                // SQLITE_BUSY. The higher bits say more about it.
+                code.is_some_and(|code| code & 0xff == 5)
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DbTiming {
+    /// How often to look whether a change can begin.
+    pub look_every: Duration,
+    /// How often while none can.
+    pub look_again: Duration,
+    /// After so long, something is wrong that does not get better by itself.
+    pub held_for: Duration,
+}
+
+impl Default for DbTiming {
+    fn default() -> Self {
+        Self {
+            look_every: Duration::from_secs(10),
+            look_again: Duration::from_secs(1),
+            held_for: Duration::from_secs(60),
+        }
+    }
 }
 
 pub struct NewDevice<'a> {
@@ -215,6 +253,13 @@ impl Db {
             // Changes take milliseconds, so nothing gains from more, and none has to wait for a
             // lock that another one holds.
             .max_connections(1)
+            // SQLite takes a change back by itself when the disk is full, but sqlx goes on
+            // believing that it has begun. Such a connection can never begin another, so a new one
+            // takes its place.
+            .before_acquire(|connection, _| {
+                let is_free = !connection.is_in_transaction();
+                Box::pin(async move { Ok(is_free) })
+            })
             .connect_with(options(path).foreign_keys(true))
             .await?;
         Ok(Self {
@@ -225,6 +270,29 @@ impl Db {
 
     pub async fn close(&self) {
         self.pool.close().await;
+    }
+
+    /// Ends when no change could begin for a long time, because another one does not come to its
+    /// end. A full disk or a file that cannot be written is something else: a restart would not
+    /// help.
+    pub async fn until_held(self, timing: DbTiming) {
+        loop {
+            let begins = async {
+                // One that has begun is taken back at once.
+                while self.begin().await.is_err_and(|error| error.is_held()) {
+                    sleep(timing.look_again).await;
+                }
+            };
+            if timeout(timing.held_for, begins).await.is_err() {
+                let seconds = timing.held_for.as_secs();
+                error!(
+                    seconds,
+                    "nothing could be changed, because something holds the database"
+                );
+                return;
+            }
+            sleep(timing.look_every).await;
+        }
     }
 
     /// Starts a change. It takes its place in the queue of writers at once: SQLite does not wait
@@ -417,6 +485,14 @@ impl Db {
         code: &SecretHash,
         mobile: NewMobile<'_>,
     ) -> Result<(ExtensionNumber, DisplayName), DbError> {
+        // Anyone can ask for this, and only one change can go on at a time. So a code has to be
+        // good before it holds up anybody.
+        sqlx::query("SELECT 1 FROM pairing_codes WHERE code_hash = ? AND expires_at > ?")
+            .bind(code.to_hex())
+            .bind(unix_seconds(SystemTime::now()))
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(DbError::NotFound)?;
         let mut change = self.begin_site_change(by).await?;
         let tx = &mut change.tx;
         // Finding the code and using it up is one statement, so only one request can have it.
@@ -752,11 +828,18 @@ fn from_unix_seconds(seconds: i64) -> SystemTime {
 }
 
 #[cfg(test)]
+impl Db {
+    /// Something begins a change, and never ends it.
+    pub async fn forget_a_change(&self) {
+        std::mem::forget(self.begin().await.unwrap());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::{future::poll_fn, pin::pin, task::Poll};
 
     use tempfile::TempDir;
-    use tokio::time::timeout;
 
     use super::*;
     use crate::types::{ConnectionKey, DeviceToken, PairingCode, new_device_id, new_password};
@@ -815,6 +898,74 @@ mod tests {
             let next = timeout(Duration::from_secs(10), add(&db, &next)).await;
             next.expect("in time").unwrap();
         }
+    }
+
+    const IMPATIENT: DbTiming = DbTiming {
+        look_every: Duration::from_millis(10),
+        look_again: Duration::from_millis(10),
+        held_for: Duration::from_millis(100),
+    };
+
+    #[tokio::test]
+    async fn a_change_that_nobody_ends_is_noticed() {
+        let (_dir, db) = open().await;
+        let watch = async || {
+            let wait = Duration::from_secs(1);
+            timeout(wait, db.clone().until_held(IMPATIENT)).await
+        };
+        assert!(watch().await.is_err(), "all is well");
+        db.forget_a_change().await;
+        watch().await.unwrap();
+    }
+
+    /// It does not end the service either, which would not make any room.
+    #[tokio::test]
+    async fn after_a_full_disk_everything_works_again() {
+        let (_dir, db) = open().await;
+        sqlx::query("PRAGMA max_page_count = 1")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let mut full = Ok(());
+        for number in 200..999 {
+            full = add(&db, &number.to_string()).await.map(|_| ());
+            if full.is_err() {
+                break;
+            }
+        }
+        let error = full.unwrap_err();
+        assert!(error.to_string().contains("full"), "{error}");
+        assert!(!error.is_held());
+        // Only the connection from before has no room.
+        add(&db, "101").await.unwrap();
+    }
+
+    /// Whoever only guesses gets no nearer to the place of the one that is changing something.
+    #[tokio::test]
+    async fn strangers_wait_for_no_change() {
+        let (dir, db) = open().await;
+        let file = dir.path().join("test.db");
+        let mut other = options(&file).connect().await.unwrap();
+        let begun = sqlx::raw_sql("BEGIN IMMEDIATE").execute(&mut other);
+        begun.await.unwrap();
+        let (key, phone) = (SecretHash::of("a guess"), Credentials::new());
+        let phone = NewMobile {
+            device: phone.device(),
+            name: &DeviceName::parse("Phone").unwrap(),
+            platform: Platform::Ios,
+            token_hash: &key,
+            connection_key: ConnectionKey::generate().hash(),
+        };
+        let paired = db.pair(&Caller::admin(), &key, phone).await;
+        assert!(matches!(paired, Err(DbError::NotFound)), "{paired:?}");
+        let confirmed = db.confirm_mail(&Caller::admin(), &key).await;
+        assert!(
+            matches!(confirmed, Err(DbError::InvalidLink)),
+            "{confirmed:?}"
+        );
+        // Another one does wait, and hears that it was in vain.
+        let error = add(&db, "101").await.unwrap_err();
+        assert!(error.is_held(), "{error}");
     }
 
     pub(super) async fn add(db: &Db, number: &str) -> Result<DeviceId, DbError> {
