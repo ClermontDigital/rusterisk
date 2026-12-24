@@ -54,7 +54,7 @@ def place_calls():
 
 
 def ran_without_fault(log):
-    faults = [line for line in log.splitlines() if re.search(r"panicked(?!=false)|thread failed", line)]
+    faults = re.findall(r"^.*(?:panicked(?!=false)|thread failed).*$", log, re.M)
     check(not faults, "its log has faults:\n" + "\n".join(faults[:5]))
     Ended().check()
     return "it stopped when it was told to, and its log has no faults"

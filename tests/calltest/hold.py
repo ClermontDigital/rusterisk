@@ -19,6 +19,7 @@ HARMLESS = {  # futex, restart_syscall, mmap, mprotect, munmap, brk, mremap, mad
     "aarch64": (98, 128, 222, 226, 215, 214, 216, 233),
 }[platform.machine()]
 IS_ENTRY = 1
+MARK_CALLS = 1  # or the system does not say at which call a thread has stopped
 
 
 def ptrace(what, thread, address=None, data=None):
@@ -50,7 +51,7 @@ def main():
     if not found:
         sys.exit(f"there is no thread {sys.argv[1]}")
     for thread in found:
-        ptrace(SEIZE, thread)
+        ptrace(SEIZE, thread, None, MARK_CALLS)
         ptrace(INTERRUPT, thread)
     print("held", flush=True)
     while True:  # those that have asked stay where they are, and all go on when this ends
