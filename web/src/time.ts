@@ -34,6 +34,18 @@ export function clockTime(at: string, zone?: string): string {
   }).format(new Date(at));
 }
 
+/** The same, with the date when it is not within half a day from now. */
+export function shortTime(at: string, zone?: string): string {
+  const isNear = Math.abs(Date.parse(at) - Date.now()) < DAY / 2;
+  return new Intl.DateTimeFormat(undefined, {
+    day: isNear ? undefined : "numeric",
+    month: isNear ? undefined : "long",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: zone,
+  }).format(new Date(at));
+}
+
 export function date(at: string): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(at));
 }

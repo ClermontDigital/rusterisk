@@ -4,6 +4,8 @@
 #   tests/run.sh             start the engine, place calls, and check what each side hears
 #   tests/run.sh --selftest  only prove that the check of the sound catches bad sound
 #   tests/run.sh --server    the engine with a server that comes, goes and makes mistakes
+#   tests/run.sh --both      the engine with the real server, and each of them stops and comes back
+#   tests/run.sh --disks     the same, with disks that are full, slow, broken or older copies
 #   tests/run.sh --hostile   messages that nobody should send, while two phones talk
 #   tests/run.sh --faults    an engine that breaks when someone dials *990 to *993
 #   tests/run.sh --stand-ins phones that other people have written
@@ -15,13 +17,16 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 run="rusterisk-test-$$"
 engine_image="rusterisk-test-engine:$$"
+server_image="rusterisk-test-server:$$"
 phones_image="rusterisk-test-calltest:$$"
 
 # Room for 40 legs. The tests place more calls than that, so a leg that is left behind shows.
 sound_ports=10000-10079
 ring_seconds=5
 site_file=/work/site/site.json
+site_name=pbx.example # what the server answers to. See calltest/office.py
 phones=phones # which part of tests/Dockerfile
+has_server=   # the real one
 
 case "${1:-}" in
   "" | --selftest) name=calls ;;
@@ -30,12 +35,14 @@ case "${1:-}" in
     sound_ports=10000-10519 # all that there are, for all calls that there can be
     site_file=              # the server brings it
     ;;
+  --both) name=both site_file='' has_server=yes ;;
+  --disks) name=disks site_file='' has_server=yes ;;
   --hostile) name=hostile ;;
   --faults) name=faults ;;
   --stand-ins) name=stand-ins phones=stand-ins ;;
   *)
-    echo "Unknown option $1. There are --selftest, --server, --hostile, --faults and" \
-      "--stand-ins." >&2
+    echo "Unknown option $1. There are --selftest, --server, --both, --disks, --hostile," \
+      "--faults and --stand-ins." >&2
     exit 1
     ;;
 esac
@@ -48,10 +55,12 @@ fi
 
 # shellcheck disable=SC2317,SC2329 # the trap calls it
 clean_up() {
-  docker rm --force "$run-engine" "$run-phones" >/dev/null 2>&1 || true
-  docker volume rm "$run-work" "$run-run" >/dev/null 2>&1 || true
+  docker rm --force "$run-engine" "$run-server" "$run-front" "$run-guest" "$run-guest-front" \
+    "$run-holder" "$run-phones" >/dev/null 2>&1 || true
+  docker volume rm "$run-work" "$run-run" "$run-disk" "$run-data" "$run-kept" "$run-web" \
+    "$run-guest-web" >/dev/null 2>&1 || true
   docker network rm "$run" >/dev/null 2>&1 || true
-  docker image rm "$engine_image" "$phones_image" >/dev/null 2>&1 || true
+  docker image rm "$engine_image" "$server_image" "$phones_image" >/dev/null 2>&1 || true
   rm -rf "$scratch"
 }
 scratch=$(mktemp -d)
@@ -66,17 +75,63 @@ if [ "${1:-}" = --selftest ]; then
   exit
 fi
 
-# One phase of calltest/suite.py. The volume keeps the results from one to the next.
+# One phase of calltest/suite.py. The volume keeps the results from one to the next. The disk of the
+# server belongs to the same user as the tests. That of the engine is only there because it is in
+# memory, and would be gone when nobody has it.
 suite() {
   docker run --rm --interactive --name "$run-phones" --init --read-only --cap-drop ALL \
     --security-opt no-new-privileges --network "$run" --volume "$run-work:/work" \
     --volume "$run-run:/run/engine:ro" \
+    ${has_server:+--volume "$run-data:/data" --volume "$run-disk:/disk:ro"} \
     --env RUSTERISK_TEST_RING_SECONDS="$ring_seconds" \
     --env RUSTERISK_TEST_SOUND_PORTS="$sound_ports" \
     --env RUSTERISK_TEST_ENGINE="${engine_state:-}" \
+    --env RUSTERISK_TEST_SERVER_RESTARTS="${server_restarts:-0}" \
     --env RUSTERISK_TEST_PROGRAM="${program:-}" \
     "$phones_image" python3 -m calltest.suite "$name" "$1"
 }
+
+# Like a disk, except that it is small enough to be filled.
+make_disk() {
+  docker volume create --opt type=tmpfs --opt device=tmpfs \
+    --opt "o=size=64m,mode=700,uid=$2,gid=$2" "$run-$1" >/dev/null
+}
+
+# Where a server of this user has its socket for the front.
+make_web() {
+  docker volume create --opt type=tmpfs --opt device=tmpfs \
+    --opt "o=size=64k,mode=755,uid=$2,gid=$2" "$run-$1" >/dev/null
+}
+
+# The way to a server, for whoever asks for this name. See calltest/front.py.
+start_front() {
+  docker run --detach --name "$run-$1" --network "$run" --network-alias "$1" --user 10003:10003 \
+    --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --volume "$run-$2:/run/web:ro,nocopy" "$phones_image" python3 -m calltest.front >/dev/null
+}
+
+# With the settings that come as arguments, such as RUSTERISK_START_EMPTY=yes.
+start_server() {
+  local settings=() setting
+  for setting in "$@"; do settings+=(--env "$setting"); done
+  docker run --detach --name "$run-server" --network "$run" \
+    --read-only --cap-drop ALL --security-opt no-new-privileges --memory 256m --memory-swap 256m \
+    --pids-limit 64 --ulimit core=0 --restart on-failure \
+    --volume "$run-run:/run/engine:ro" --volume "$run-data:/data" \
+    --volume "$run-web:/run/web:nocopy" --env RUSTERISK_NAME="$site_name" \
+    ${settings[@]+"${settings[@]}"} "$server_image" >/dev/null
+}
+
+build_server() {
+  docker build --quiet --tag "$server_image" --file "$root/server/Dockerfile" "$root" >/dev/null
+}
+
+if [ -n "$has_server" ]; then
+  echo "Building the server"
+  # Docker Hub sometimes refuses one of GitHub's machines for a moment.
+  { build_server || { sleep 30 && build_server; }; } &
+  server_build=$!
+fi
 
 echo "Building the engine"
 dockerfile=$root/crates/engine/Dockerfile
@@ -87,6 +142,12 @@ if [ "$name" = faults ]; then
   dockerfile=$scratch/Dockerfile
 fi
 docker build --quiet --tag "$engine_image" --file "$dockerfile" "$root" >/dev/null
+if [ -n "$has_server" ]; then
+  wait "$server_build"
+  make_disk disk 10002
+  make_disk data 10001
+  make_web web 10001
+fi
 docker network create "$run" >/dev/null
 docker volume create "$run-work" >/dev/null
 docker volume create --opt type=tmpfs --opt device=tmpfs \
@@ -99,6 +160,7 @@ docker run --detach --name "$run-engine" --network "$run" --network-alias engine
   --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --memory-swap 512m \
   --pids-limit 64 --ulimit core=0 --restart on-failure \
   --volume "$run-run:/run/engine" \
+  ${has_server:+--volume "$run-disk:/var/lib/engine"} \
   --volume "$run-work:/work:ro" ${site_file:+--env RUSTERISK_SITE_FILE="$site_file"} \
   --env RUSTERISK_TEST_RING_SECONDS="$ring_seconds" \
   --env RUSTERISK_TEST_SOUND_PORTS="$sound_ports" "$engine_image" >/dev/null
@@ -119,28 +181,162 @@ program="$program $(docker inspect --format '{{.State.StartedAt}}' "$run-engine"
 program="$program $(awk '/ready for calls/ { print $1; exit }' \
   <<<"$(docker logs --timestamps "$run-engine" 2>&1)")"
 
-# The phones cannot pause the engine themselves, so they ask for it with "host: pause 8".
-obey() {
-  while IFS= read -r line; do
-    printf '%s\n' "$line"
-    if [[ $line =~ ^host:\ pause\ ([0-9]+)$ ]]; then
-      docker pause "$run-engine" >/dev/null
-      sleep "${BASH_REMATCH[1]}"
-      docker unpause "$run-engine" >/dev/null
-    fi
-  done
+# How often Docker had to start this one again by itself. Docker begins at 0 after each "docker
+# start", so whoever starts one or removes it calls "remember" before.
+restarts() {
+  local now earlier=0
+  now=$(docker inspect --format '{{.RestartCount}}' "$run-$1") || return 1
+  if [ -f "$scratch/restarts-$1" ]; then earlier=$(<"$scratch/restarts-$1"); fi
+  echo $((earlier + now))
+}
+remember() {
+  local all
+  all=$(restarts "$1") && echo "$all" >"$scratch/restarts-$1"
 }
 
+# What the phones cannot do themselves. They ask for it with a line such as "host: kill server". See
+# calltest/host.py.
+carry_out() {
+  case $1 in
+    pause) docker pause "$run-engine" && sleep "$2" && docker unpause "$run-engine" ;;
+    freeze) docker pause "$run-$2" ;;
+    thaw) docker unpause "$run-$2" ;;
+    # It is not always over yet when Docker says that it has killed it.
+    kill) docker kill "$run-$2" && docker wait "$run-$2" ;;
+    stop) docker stop --timeout 10 "$run-$2" ;;
+    start) remember "$2" && docker start "$run-$2" ;;
+    state)
+      docker inspect --format '{{.State.Running}} {{.State.ExitCode}} {{.RestartCount}}' "$run-$2"
+      ;;
+    # Another container for the server, with other settings.
+    server)
+      docker logs "$run-server" >>"$scratch/server.log" 2>&1
+      remember server && docker rm --force "$run-server" && start_server "${@:2}"
+      ;;
+    guest) invite "$2" ;;
+    disk) change_disk "${@:2}" ;;
+    hold) hold "${@:2}" ;;
+    release) docker rm --force "$run-holder" ;;
+    *) echo "nobody knows how to do that" && return 1 ;;
+  esac
+}
+
+# One more server, which runs as this user. Says the token that lets the tests in.
+invite() {
+  docker rm --force "$run-guest" "$run-guest-front" >/dev/null 2>&1 || true
+  docker volume rm "$run-guest-web" >/dev/null 2>&1 || true
+  make_web guest-web "$1" || return 1
+  docker run --detach --name "$run-guest" --network "$run" \
+    --user "$1:$1" --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --volume "$run-run:/run/engine:ro" --tmpfs "/data:uid=$1,mode=700" \
+    --volume "$run-guest-web:/run/web:nocopy" --env RUSTERISK_NAME="$site_name" \
+    "$server_image" >/dev/null || return 1
+  start_front guest-front guest-web || return 1
+  for _ in $(seq 100); do
+    if docker exec "$run-guest" cat /data/admin-token 2>/dev/null; then return; fi
+    sleep 0.1
+  done
+  return 1
+}
+
+# What happens to the disk of the engine.
+change_disk() {
+  local how
+  case $1 in
+    full) how='! dd if=/dev/zero of=/disk/filler bs=64k 2>/dev/null' ;;
+    free) how='rm /disk/filler' ;;
+    # It can be read, and takes nothing.
+    closed) how='chmod -R u-w /disk && chown 0:0 /disk && chmod 555 /disk' ;;
+    open) how='chown 10002:10002 /disk && chmod 700 /disk && chmod -R u+w /disk' ;;
+    # An older copy takes its place.
+    keep) how='rm -rf /kept/* && cp -a /disk/. /kept/' ;;
+    back) how='find /disk -mindepth 1 -delete && cp -a /kept/. /disk/' ;;
+    empty) how='find /disk -mindepth 1 -delete' ;;
+    # Only looks, at how many calls for help are there.
+    helps) how='cat /disk/emergency/* 2>/dev/null | wc -l' ;;
+    # One byte of each of these files.
+    damage)
+      how="cd /disk; for f in ${*:2}; do printf '\\1' | dd of=\$f bs=1 seek=40 conv=notrunc; done"
+      ;;
+    # One of the last entries of the journal.
+    damage-entry)
+      how="f=\$(ls /disk/journal/* | tail -1); sed -i \$((\$(wc -l <\$f) - 5))s/^./x/ \$f"
+      ;;
+    *) return 1 ;;
+  esac
+  docker run --rm --user 0:0 --network none --volume "$run-disk:/disk" --volume "$run-kept:/kept" \
+    "$phones_image" sh -c "$how"
+}
+
+# Stops one thread of a program until "release", as a disk does that does not answer. See
+# calltest/hold.py.
+hold() {
+  docker rm --force "$run-holder" >/dev/null 2>&1 || true
+  docker run --detach --name "$run-holder" --user 0:0 --network none --pid "container:$run-$1" \
+    --cap-add SYS_PTRACE ${has_server:+--volume "$run-disk:/var/lib/engine:ro"} \
+    "$phones_image" python3 -m calltest.hold "${@:2}" >/dev/null || return 1
+  for _ in $(seq 100); do
+    if docker logs "$run-holder" 2>&1 | grep "^held$"; then return; fi
+    sleep 0.1
+  done
+  docker logs "$run-holder"
+  return 1
+}
+
+# Carries out what they ask for, and answers on channel 3.
+obey() {
+  local line answer
+  local -a order
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    [[ $line == "host: "* ]] || continue
+    read -r -a order <<<"${line#host: }"
+    if answer=$(carry_out "${order[@]}" 2>&1 </dev/null); then answer="done $answer"; fi
+    printf '%s\n' "${answer//$'\n'/ }" >&3
+  done
+}
+mkfifo "$scratch/answers"
+exec 3<>"$scratch/answers"
+
+if [ -n "$has_server" ]; then
+  start_server
+  start_front front web
+fi
 # If this stops half way, the summary names the tests that did not run, and fails.
-suite run </dev/null | obey || true
+suite run <&3 | obey || true
 
 was_running=$(docker inspect --format '{{.State.Running}}' "$run-engine")
 started=$SECONDS
 docker stop --timeout 10 "$run-engine" >/dev/null
 engine_state="$was_running $(docker inspect --format '{{.State.ExitCode}}' "$run-engine")"
 engine_state="$engine_state $((SECONDS - started))"
-engine_state="$engine_state $(docker inspect --format '{{.RestartCount}}' "$run-engine")"
-if docker logs "$run-engine" 2>&1 | suite summary; then exit 0; fi
-echo "The end of the engine's log:"
-docker logs --tail 40 "$run-engine"
+engine_state="$engine_state $(restarts engine)"
+if [ -n "$has_server" ]; then server_restarts=$(restarts server); fi
+logs() {
+  docker logs "$run-engine"
+  if [ -n "$has_server" ]; then
+    if [ -f "$scratch/server.log" ]; then cat "$scratch/server.log"; fi
+    docker logs "$run-server"
+  fi
+}
+# Tests of the crates that nobody runs yet, so that they are not forgotten.
+waiting() {
+  find "$root/crates" -name '*.rs' -exec awk '
+    /#\[ignore = "waits for/ { split($0, parts, "\""); why = parts[2] }
+    why && /fn / { sub(/.*fn /, ""); sub(/\(.*/, ""); print "  " $0 " " why; why = "" }' {} +
+}
+bad=0
+logs 2>&1 | suite summary || bad=1
+if [ "$name" = calls ]; then
+  echo "Tests in crates/ that wait for something, and do not run:"
+  waiting
+fi
+if [ "$bad" = 0 ]; then exit 0; fi
+# Everyone can read this. See masked in calltest/results.py.
+end_of_log() {
+  echo "The end of the $1's log:"
+  docker logs --tail 40 "$run-$1" 2>&1 | sed -E 's/d[0-9a-f]{16}/(a phone)/g'
+}
+end_of_log engine
+if [ -n "$has_server" ]; then end_of_log server; fi
 exit 1

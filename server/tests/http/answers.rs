@@ -1,0 +1,524 @@
+//! The answers that the web pages are tested with. They are in a file, so that those tests do not
+//! need this server. When an answer changes, the pages have to follow.
+
+use std::{cell::RefCell, fs, time::Duration};
+
+use ::types::{Caller, DeviceId, Dialled, FullNumber, OfficeId, RecordId, TrunkId};
+use link::{EmergencyState, EngineStatus, Entry, Event, OfficeStatus, Store, Tried};
+use rusterisk_server::{
+    config::Config,
+    mail::MailSettings,
+    types::{MailAddress, SecretHash},
+};
+use serde_json::{Value, json};
+
+use crate::{
+    fake_engine::Fault,
+    people::{self, Authenticator, Browser, Person, SITE, wait_for_the_next_code},
+    support::{Message, Response, TestServer, until},
+};
+
+const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/answers.json");
+
+/// When this fails, it has written the file anew. `npm run check` in `web/` then says what the
+/// pages do not know yet.
+#[tokio::test]
+async fn the_web_pages_are_tested_with_what_this_server_answers() {
+    let mut now = answers().await;
+    settle("", &mut now, &mut Vec::new());
+    let known = fs::read_to_string(FILE).unwrap_or_default();
+    if serde_json::from_str::<Value>(&known).ok() != Some(now.clone()) {
+        fs::write(FILE, format!("{now:#}\n")).unwrap();
+        panic!("tests/answers.json was not right. It is now:\n{now:#}");
+    }
+}
+
+/// Everything that differs each time becomes the same.
+fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
+    match value {
+        Value::Array(all) => {
+            for one in all {
+                settle(name, one, phones);
+            }
+        }
+        Value::Object(all) => {
+            for (name, one) in all {
+                settle(name, one, phones);
+            }
+        }
+        Value::String(text) => match name {
+            "username" | "device" => {
+                if !phones.contains(text) {
+                    phones.push(text.clone());
+                }
+                rename(text, phones);
+            }
+            // What a phone does is written down under its own name.
+            "name" => rename(text, phones),
+            "password" | "setup_code" | "enrolment" | "totp_secret" | "totp_url"
+            | "recovery_codes" => *text = "secret".into(),
+            "delete_on" => *text = "2026-05-01".into(),
+            // The revision of a site goes by the time.
+            "warnings" => {
+                if let Some((start, _)) = text.split_once(" Its revision: ") {
+                    *text = format!("{start} Its revision: 1800000000");
+                }
+            }
+            _ if text.len() == 20 && text.ends_with('Z') => *text = "2026-01-31T09:30:00Z".into(),
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+fn rename(phone: &mut String, phones: &[String]) {
+    if let Some(place) = phones.iter().position(|known| known == phone) {
+        *phone = format!("d{}", place + 1);
+    }
+}
+
+/// Each with the request that it is the answer to.
+type Answers = Vec<(&'static str, Value)>;
+
+async fn answers() -> Value {
+    let mut all = about_an_extension().await;
+    all.extend(about_accounts().await);
+    all.push(("GET audit", about_calls_for_help().await));
+    let mut statuses = about_the_engine().await;
+    statuses.extend(about_the_connection().await);
+    statuses.push(("held", about_a_held_database().await));
+    statuses.extend(about_failures_of_the_engine().await);
+    statuses.push(("older_copy", about_an_older_copy().await));
+    statuses.extend(about_the_server().await);
+    all.push(("GET status", Value::from_iter(statuses)));
+    Value::from_iter(all)
+}
+
+async fn about_an_extension() -> Answers {
+    let test = TestServer::start().await;
+    let added = test.create("101").await;
+    let mut pairing = post(&test, "extensions/101/pairing").await;
+    let paired = test.pair_with(pairing["code"].as_str().unwrap()).await;
+    assert_eq!(paired.status, 201);
+    pairing["code"] = "secret".into();
+    let list = get(&test, "extensions").await;
+    let phone = post(&test, "extensions/101/devices").await;
+    let device = format!("devices/{}", phone["device"]["username"].as_str().unwrap());
+
+    test.leave("101", &Message::new(1, 5)).await;
+    let voicemail = get(&test, "extensions/101/voicemail").await;
+    // As if it had been mailed.
+    let hash = SecretHash::of("the-key").to_hex();
+    let sql = "UPDATE voicemail SET link_expires_at = left_at + 604800, link_hash";
+    people::change(&test, &format!("{sql} = '{hash}'")).await;
+    let linked = test.call("GET", "/api/v1/voicemail-link", "the-key", Value::Null);
+    let linked = good(linked.await);
+    let unknown = test.admin("DELETE", "/api/v1/extensions/999", Value::Null);
+    let unknown = unknown.await;
+    assert_eq!(unknown.status, 404);
+
+    let mut all = vec![
+        ("POST extensions", added),
+        ("POST extensions/101/pairing", pairing),
+        ("GET extensions", list),
+        ("POST extensions/101/devices", phone),
+        ("GET extensions/101/voicemail", voicemail),
+        ("GET voicemail-link", linked),
+        ("error", unknown.json()),
+    ];
+    let settings = json!({"mail_link": false});
+    let person = json!({"name": "Kim"});
+    for (name, path, body) in [
+        ("PATCH extensions/101", None, json!({"name": "Office"})),
+        ("PATCH extensions/101/voicemail", None, settings),
+        ("DELETE devices/d1", Some(&device), Value::Null),
+        ("POST extensions/101/new-person", None, person),
+        ("DELETE extensions/101", None, Value::Null),
+        ("POST engine/try-again", None, Value::Null),
+    ] {
+        let (method, known) = name.split_once(' ').unwrap();
+        let path = format!("/api/v1/{}", path.map_or(known, String::as_str));
+        all.push((name, good(test.admin(method, &path, body).await)));
+    }
+    all
+}
+
+async fn about_accounts() -> Answers {
+    let off = TestServer::without_engine(|_| {}).await;
+    let off = session(&off, &mut Browser::default()).await;
+    let test = people::site().await;
+    let setup = session(&test, &mut Browser::default()).await;
+    let mut anna = Person::first(&test, "anna").await;
+    let signed_in = session(&test, &mut anna.browser).await;
+    let signed_out = session(&test, &mut Browser::default()).await;
+
+    let accounts = anna.call(&test, "GET", "/api/v1/accounts", Value::Null);
+    let accounts = good(accounts.await);
+    let body = json!({"confirm": anna.confirm()});
+    let invited = anna.call(&test, "POST", "/api/v1/accounts", body);
+    let invited = good(invited.await);
+    wait_for_the_next_code(&test).await;
+    let body = json!({"confirm": anna.confirm()});
+    let path = "/api/v1/account/authenticator/start";
+    let enrolment = good(anna.call(&test, "POST", path, body).await);
+    let totp = Authenticator::from(&enrolment).code();
+    let body = json!({"enrolment": enrolment["enrolment"], "totp": totp});
+    let path = "/api/v1/account/authenticator/finish";
+    let codes = good(anna.call(&test, "POST", path, body).await);
+
+    let sessions = json!({
+        "off": off,
+        "setup": setup,
+        "signed_in": signed_in,
+        "signed_out": signed_out,
+    });
+    vec![
+        ("GET session", sessions),
+        ("GET accounts", accounts),
+        ("POST accounts", invited),
+        ("POST account/authenticator/start", enrolment),
+        ("POST account/authenticator/finish", codes),
+    ]
+}
+
+/// Every way in which a call to emergency services can end, and one that this server cannot read.
+async fn about_calls_for_help() -> Value {
+    let test = TestServer::start().await;
+    let phone = username(&test.create("101").await);
+    let line = Tried {
+        trunk: TrunkId(1),
+        shown: FullNumber::parse("+61733334444").unwrap(),
+    };
+    for (by, tried, connected) in [
+        (Caller::Device(phone.clone()), Some(line.clone()), false),
+        (Caller::Device(phone), Some(line), true),
+        (Caller::Stranger, None, false),
+    ] {
+        let call = Entry::Emergency {
+            record: RecordId::parse(&"a".repeat(32)).unwrap(),
+            by,
+            address: [192, 0, 2, 7].into(),
+            dialled: Dialled::parse("000").unwrap(),
+            office: Some(OfficeId(1)),
+            tried,
+            connected,
+            more: 0,
+            more_tried: 0,
+        };
+        test.engine.writes(Store::Emergency, call);
+    }
+    test.engine
+        .writes_something_new(Store::Emergency, r#"{"New":{}}"#);
+    until(async || test.engine.unconfirmed() == 0).await;
+    get(&test, "audit").await
+}
+
+/// How it can be, and what can keep a change from it.
+async fn about_the_engine() -> Answers {
+    let test = TestServer::with(|config| {
+        config.url = SITE.parse().ok();
+        // What the engine warned of before is soon forgotten.
+        config.timing.engine.ask_every = Duration::from_millis(50);
+        config.mail = MailSettings {
+            is_wanted: true,
+            server: "127.0.0.1:1".parse().ok(),
+            from: MailAddress::parse("voicemail@office.example").ok(),
+            ..MailSettings::default()
+        };
+    })
+    .await;
+    test.create("101").await;
+    let fine = status(&test, |now| now["voicemail"]["state"] == "ready").await;
+    let short = short_of_memory(test.engine.site().unwrap().revision);
+    let busy = status(&test, |now| {
+        test.engine.says(&short);
+        now["emergency"][3].is_object()
+    });
+    let busy = busy.await;
+
+    test.engine.stop();
+    until(async || get(&test, "status").await["engine"] == "unreachable").await;
+    assert!(!rename_101(&test, "Front desk").await);
+    let unreachable = get(&test, "status").await;
+    // The engine lets in only one user, and that is not the one who runs this.
+    test.engine.goes_wrong(Fault::DiesAtOnce);
+    test.engine.start_again();
+    let wrong_user = status(&test, |now| has_trouble(now, Some("wrong_user"))).await;
+    test.engine.goes_wrong(Fault::CannotSave);
+    let unsaved = status(&test, |now| now["pending"]["state"] == "not_saved").await;
+    test.engine.goes_wrong(Fault::None);
+    assert!(rename_101(&test, "Reception").await);
+    test.until_status("connected", false).await;
+
+    // It does not like either, and says so of one at a time.
+    test.engine.dislikes(&["extension 103", "extension 104"]);
+    test.engine.names(1);
+    test.create("103").await;
+    let left_out = status(&test, |now| {
+        now["problems"][0].is_object() && now["engine_status"]["warnings"] == json!([])
+    });
+    let left_out = left_out.await;
+    assert_eq!(test.create("104").await["applied"], false);
+    let not_taken = status(&test, |now| {
+        let said = now["pending"]["reason"].as_str();
+        said.is_some_and(|said| said.contains("refused the changes"))
+    });
+    let not_taken = not_taken.await;
+    vec![
+        ("fine", fine),
+        ("busy", busy),
+        ("unreachable", unreachable),
+        ("wrong_user", wrong_user),
+        ("unsaved", unsaved),
+        ("left_out", left_out),
+        ("not_taken", not_taken),
+    ]
+}
+
+/// With an office for everything that it can say about calls for help, and the words of the real
+/// one.
+fn short_of_memory(revision: u64) -> Event {
+    let states = [
+        EmergencyState::LineAnswers,
+        EmergencyState::OtherOffice,
+        EmergencyState::NoTrunkAnswers,
+        EmergencyState::NoRoute,
+    ];
+    let offices = states.into_iter().zip(1..);
+    let warning = "The engine is short of memory. It refuses new calls, but not those for help, \
+                   and starts again as soon as it can.";
+    Event::Status(Box::new(EngineStatus {
+        version: "0.1.0".into(),
+        revision,
+        saved: true,
+        legs: 2,
+        emergency_legs: 0,
+        memory_kb: 300_000,
+        processor_ms: 5_000,
+        phones: Vec::new(),
+        lines: Vec::new(),
+        offices: offices
+            .map(|(emergency, office)| OfficeStatus {
+                office: OfficeId(office),
+                emergency,
+            })
+            .collect(),
+        minutes: 0,
+        overseas_minutes: 0,
+        dropped: Vec::new(),
+        warnings: vec![warning.into()],
+    }))
+}
+
+/// What can be wrong between the two while the engine runs.
+async fn about_the_connection() -> Answers {
+    let mut test = TestServer::without_engine(|config| {
+        config.timing.engine.silent_after = Duration::from_secs(2);
+    })
+    .await;
+    test.stop().await;
+    test.engine.goes_wrong(Fault::SaysNothing);
+    test.engine.start_again();
+    test.start_again().await;
+    let not_known_yet = status(&test, |now| has_trouble(now, None)).await;
+    let silent = status(&test, |now| has_trouble(now, Some("silent"))).await;
+    test.engine.goes_wrong(Fault::TalksNonsense);
+    test.engine.start_again();
+    let nonsense = status(&test, |now| has_trouble(now, Some("unknown"))).await;
+
+    // These two are connected all the same.
+    test.engine.goes_wrong(Fault::None);
+    test.engine.reads(&[]);
+    test.engine.start_again();
+    let other_version = status(&test, |now| has_trouble(now, Some("other_version"))).await;
+    let another = TestServer::start().await;
+    another.create("101").await;
+    let test = TestServer::start().await;
+    test.engine.stop();
+    test.engine.has(another.engine.site());
+    test.engine.start_again();
+    let other_database = status(&test, |now| has_trouble(now, Some("other_database"))).await;
+    vec![
+        ("not_known_yet", not_known_yet),
+        ("silent", silent),
+        ("nonsense", nonsense),
+        ("other_version", other_version),
+        ("other_database", other_database),
+    ]
+}
+
+/// A change waits for the engine, which comes back while another program copies the database.
+async fn about_a_held_database() -> Value {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    status(&test, |now| has_trouble(now, None)).await;
+    test.engine.stop();
+    until(async || get(&test, "status").await["engine"] == "unreachable").await;
+    assert!(!rename_101(&test, "Front desk").await);
+    let mut other = people::database(&test).await;
+    let begin = sqlx::raw_sql("BEGIN IMMEDIATE").execute(&mut other);
+    begin.await.unwrap();
+    test.engine.start_again();
+    status(&test, |now| {
+        let reason = now["pending"]["reason"].as_str();
+        let is_held = reason.is_some_and(|reason| reason.starts_with("Another program"));
+        is_held && has_trouble(now, None)
+    })
+    .await
+}
+
+/// As when somebody has put a backup back, and the engine still has its own disk.
+async fn about_an_older_copy() -> Value {
+    let mut test = TestServer::start().await;
+    test.create("101").await;
+    test.stop().await;
+    let (database, copy) = (test.path("data/rusterisk.db"), test.path("copy.db"));
+    fs::copy(&database, &copy).unwrap();
+    test.start_again().await;
+    test.create("102").await;
+    test.stop().await;
+    fs::copy(&copy, &database).unwrap();
+    test.start_again().await;
+    test.until_status("connected", false).await;
+    let now = status(&test, |now| has_trouble(now, None)).await;
+    assert!(now["older_copy"].is_object());
+    now
+}
+
+async fn about_failures_of_the_engine() -> Answers {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    let stolen = ["102", "103"];
+    let mut phones = Vec::new();
+    for number in stolen {
+        phones.push(username(&test.create(number).await));
+    }
+    let before = test.engine.site().unwrap();
+    test.engine.has_signed_in(&phones);
+    for number in stolen {
+        let path = format!("/api/v1/extensions/{number}");
+        assert!(test.admin("DELETE", &path, Value::Null).await.applied());
+    }
+    // As when the record has become too long.
+    people::change(&test, "DELETE FROM audit WHERE extension = '103'").await;
+    test.engine.sets_its_site_aside(before);
+    test.engine.start_again();
+    let previous = status(&test, |now| {
+        now["removed_phones"][1].is_object() && now["set_aside"].is_object()
+    });
+    let previous = previous.await;
+    test.engine.has_signed_in(&[]);
+    assert_eq!(post(&test, "engine/try-again").await["applied"], true);
+
+    let small = test.engine.site().unwrap().for_emergency();
+    test.engine.sets_its_site_aside(small);
+    test.engine.start_again();
+    let emergency_only = status(&test, |now| now["set_aside"].is_object()).await;
+
+    let test = TestServer::start().await;
+    test.create("101").await;
+    let before = test.engine.site().unwrap();
+    test.create("102").await;
+    for _ in 0..2 {
+        test.engine.until(|site| *site != before).await;
+        test.until_status("connected", false).await;
+        test.engine.stop();
+        test.engine.has(Some(before.clone()));
+        test.engine.start_again();
+    }
+    let goes_back = status(&test, |now| now["set_aside"].is_object()).await;
+    vec![
+        ("previous", previous),
+        ("emergency_only", emergency_only),
+        ("goes_back", goes_back),
+    ]
+}
+
+/// With everything wrong that has nothing to do with the engine.
+async fn about_the_server() -> Answers {
+    let test = TestServer::with(|config| {
+        config.push.apns_key_id = Some("ABC123DEFG".into());
+        config.push.fcm_key_file = Some("/does/not/exist".into());
+        config.mail.is_wanted = true;
+        config.voicemail.free_to_record = u64::MAX;
+        let settings = Config::from_lookup(|name| {
+            let is_wrong = name == "RUSTERISK_WS_URL";
+            is_wrong.then(|| "http://pbx.example/ws".to_owned())
+        });
+        config.ignored = settings.unwrap().ignored;
+    })
+    .await;
+    let no_room = "CREATE TRIGGER no_room BEFORE INSERT ON journal \
+                   BEGIN SELECT RAISE(ABORT, 'no room'); END";
+    let mut database = people::database(&test).await;
+    sqlx::query(no_room).execute(&mut database).await.unwrap();
+    test.engine.writes(Store::Lines, Entry::Started);
+    let failing = status(&test, |now| {
+        now["journal"] == "failing" && now["voicemail"]["state"] == "full"
+    });
+    let failing = failing.await;
+
+    let test = TestServer::with(|config| {
+        config.voicemail.dir = config.data_dir.join("not-mounted");
+    })
+    .await;
+    let unreadable = status(&test, |now| now["voicemail"]["state"] == "unreadable").await;
+    let test = TestServer::with(|config| config.voicemail.is_available = false).await;
+    let no_voicemail = status(&test, |now| now["voicemail"]["state"] == "off").await;
+    vec![
+        ("failing", failing),
+        ("unreadable", unreadable),
+        ("no_voicemail", no_voicemail),
+    ]
+}
+
+fn username(answer: &Value) -> DeviceId {
+    DeviceId::parse(answer["device"]["username"].as_str().unwrap()).unwrap()
+}
+
+/// Whether this is wrong with the connection, once the server has looked at its voicemail too.
+fn has_trouble(now: &Value, kind: Option<&str>) -> bool {
+    let has_looked = now["voicemail"]["state"] == "ready";
+    has_looked && now["engine_trouble"]["kind"].as_str() == kind
+}
+
+/// Whether the engine has the new name now.
+async fn rename_101(test: &TestServer, name: &str) -> bool {
+    let body = json!({"name": name});
+    let renamed = test.admin("PATCH", "/api/v1/extensions/101", body).await;
+    renamed.applied()
+}
+
+async fn session(test: &TestServer, browser: &mut Browser) -> Value {
+    let session = browser.call(test, "GET", "/api/v1/session", Value::Null);
+    good(session.await)
+}
+
+fn good(response: Response) -> Value {
+    assert!(matches!(response.status, 200 | 201), "{response:?}");
+    response.json()
+}
+
+async fn get(test: &TestServer, path: &str) -> Value {
+    let path = format!("/api/v1/{path}");
+    good(test.admin("GET", &path, Value::Null).await)
+}
+
+async fn post(test: &TestServer, path: &str) -> Value {
+    let path = format!("/api/v1/{path}");
+    good(test.admin("POST", &path, Value::Null).await)
+}
+
+/// The first one that is like this, once the engine has said how it is.
+async fn status(test: &TestServer, is_so: impl Fn(&Value) -> bool) -> Value {
+    let found = RefCell::default();
+    until(async || {
+        let now = get(test, "status").await;
+        let is_known = now["engine"] == "unreachable" || now["engine_status"].is_object();
+        let is_it = is_known && is_so(&now);
+        found.replace(now);
+        is_it
+    })
+    .await;
+    found.into_inner()
+}

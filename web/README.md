@@ -8,25 +8,40 @@ npm run lint     # Biome: formatting and rules. "npm run format" repairs what it
 npm run check    # types
 npm test         # the logic, and what the pages show, with Node's own test runner
 npm run build    # into dist/
+node test/built.ts  # after the build: whether the server can send it, and its size
 npm run dev      # http://localhost:5173, with the server at http://localhost:8080
 ```
 
-`npm run dev` needs a running server, such as the development copy from the main README. Set `RUSTERISK_DEV_SERVER` if it has another address, exactly as in its `RUSTERISK_URL`.
+`npm run dev` needs a running server. The one that `compose.yaml` starts with `--profile server` cannot be reached from a browser, because its port is not published. Start the server from this repository with `RUSTERISK_URL=http://localhost:8080`, or set `RUSTERISK_DEV_SERVER` to its address, exactly as in its `RUSTERISK_URL`.
 
 ## Rules
 
 - **Only files of our own.** The server sends a policy that blocks everything else: no script or style inside the page, no other sites, no `data:` addresses. The build is set up for that in `vite.config.ts`.
 - **Few dependencies.** React shows the pages and `uqr` draws QR codes. Everything else is only for building and testing.
-- **Secrets stay on the page.** Passwords, codes and keys are never put into the browser's storage, into an address or into a log. The key of a link from a mail comes in the address, and `src/pages/mail-link.tsx` takes it out before it shows anything.
+- **Secrets stay on the page.** Passwords, codes and keys are never put into the browser's storage, into an address or into a log. The key of a link from an email comes in the address, and `src/pages/mail-link.tsx` takes it out before it shows anything.
 - **Recordings stay out of the cache.** `src/ui/recording.tsx` fetches them with `no-store` and plays them from memory. Only one is there at a time, and it goes with the page. That is why the policy needs `media-src blob:` and nothing more.
-- **Requests that nobody asked for** carry `background: true` in `src/api.ts`. Otherwise a page that is left open would keep its session going for ever.
+- **Requests that nobody asked for** carry `background: true` in `src/api.ts`. Otherwise a page that is left open would keep its session going for ever. They are made only while the page is seen, with the helpers in `src/seen.ts`.
 - **What is shown once is never lost.** The password of a phone, a setup code and recovery codes go through `useShowOnce` in `src/ui/once.tsx`. They stay on the screen until someone says that they are safe.
 - **Playing is not hearing.** A message counts as heard for someone with a link once there is sound. An administrator who plays one leaves it new, unless they say otherwise, because the person that it is for would miss it.
-- **The first words of every page** say that these phones cannot call emergency services. That includes pages that are loading or have a fault, and `test/notice.test.ts` checks them all.
-- **Never say that calls work** when the page does not know. It knows only what the server said last.
+- **The first words of every page** say that these phones cannot call emergency services, and that people have to call from a mobile phone. That includes pages that are loading or have a fault, and `test/notice.test.ts` checks them all. The words go only when the server says that a phone line answers for every office. On `/pair` and `/voicemail` they speak of the office's desk phones, because whoever opens those pages holds a phone that can call for help.
+- **No app can connect to the call engine yet.** `APPS` in `src/engine.ts` says so, in one place. Until it changes, no page may say that a mobile phone rings.
+- **Never say that calls work** when the page does not know. It knows only what the server said last, and that counts for no longer than `TOO_OLD` in `src/status.ts`. When there is something in the status that it cannot read, it says so.
 - **Never say that something was done, or was not,** when the answer is not known. `knowsAllEndings` in `src/api.ts` tells the page that people see after a sign-out. A change names in `shownBy` what has to be loaded to see how it ended. Without that, a lost answer stays unknown.
 - **The focus goes somewhere** when a button disappears that had it, because the keyboard and a screen reader would start again at the top. `src/ui/navigation.tsx` has the helpers for that.
 - **Every error says what happened and what to do next**, in `src/errors.ts`. A test fails when the server has an error that is missing there.
+- **One word for one thing.** It is "email", and "try a call to another extension". `test/words.test.ts` has the words that no page may use.
+- **The tests know what the server really answers.** A test of the server writes its answers into `server/tests/answers.json` and fails when they were different, so nobody edits that file by hand. `test/answers.ts` compares them with the types in `src/api.ts`, and `npm run check` fails when a name differs. It also fails for a name that the types do not know. What the pages leave out on purpose is listed there with the reason. A new route is not noticed by itself: it has to be added to `server/tests/http/answers.rs`. The call engine behind these answers is a stand-in.
+
+## Not seen yet
+
+Since the pages moved to the new call engine, nobody has opened any of them in a real browser. Somebody has to, before they are given to an office. These first:
+
+- **The dialog with the password of a new phone, on a small screen and with a screen reader.** Is what it says about the call engine seen, and is it read out when it changes? It points to the notices at the top of the page. They are behind the dialog, and a screen reader does not reach them while it is open.
+- **The real call engine, stopped and started again,** with a page open and with one that was just loaded. What is seen in the first 3 seconds, and does a short restart stay quiet?
+- **A notice that comes and goes, with VoiceOver and with NVDA.** Only the new one should be read out, once, and with its button.
+- **A laptop that wakes from sleep.** What was so before has to be gone about a second after the page runs again, unless the server answers by then.
+- **The band about emergency services with four notices below it, on a narrow phone.** How much of the page is left? Does the band stand out from the notices, in light and in dark?
+- **Playing a recording, also in Safari,** from the server itself and not from `npm run dev`, which does not send the policy.
 
 ## Where things are
 

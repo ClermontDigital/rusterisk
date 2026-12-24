@@ -1,7 +1,9 @@
 """The list of tests, and how their results are kept and shown."""
 
+import itertools
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -35,6 +37,36 @@ SERVER = {
     "s6": "100 calls at once, and no more: sound is not late, and memory stays in its limit",
     "s7": "The engine is small, and ready for calls within half a second",
 }
+BOTH = {
+    "0b": "Both programs run through all of this without a fault, and the engine stops when told",
+    "b1": "The engine lets the server in, and neither a second one nor another user",
+    "b2": "A phone that is added in the server signs in and calls at once",
+    "b3": "A phone that is removed in the server is out of its calls, and rings no more",
+    "b4": "The server is killed or stopped, also during a change. Calls go on, and both agree again",
+    "b5": "The engine is killed. Phones can call again, without the server too, and both agree again",
+    "b6": "An older copy of the database: both agree on it, and the server says that it is one",
+    "b7": "Another database is refused, and calls go on with the phones that the engine has",
+    "b8": "With RUSTERISK_START_EMPTY=yes, the engine takes the other database",
+    "b9": "Another program holds the database for over a minute. The server says so and goes on",
+    "b10": "The server's own database is stuck. It ends, Docker starts it again, and both agree",
+    "b11": "The engine stands still. The server says so, and both agree once it goes on",
+    "b12": "Several changes while the engine is away. It has them soon after it is back",
+    "b13": "The engine fails with a change again and again. It gets it three times and no more",
+}
+DISKS = {
+    "0d": "Both programs run through all of this without a fault, and the engine stops when told",
+    "d1": "The engine is killed 3 times while people call, and each call is there once",
+    "d2": "The database is held for 10 seconds while 300 entries come, and each is there once",
+    "d3": "The engine sets a site aside. The server says so, and the next change ends it for good",
+    "d4": "The server is killed 8 times while people call, and each call is there once",
+    "d5": "The engine's disk is full and the server is away: calls wait, and those for help stay",
+    "d6": "The engine's disk is an older copy, and each call is there once",
+    "d7": "The engine's disk does not answer, and a change is in use all the same",
+    "d8": "The engine's disk takes nothing. The server says so, and all is well once it does",
+    "d9": "The journal goes on under another name before the server has seen the last one",
+    "d10": "Files on the engine's disk are damaged or gone, and that costs only what was in them",
+    "d11": "The engine is killed with a new site and has no older one. The next change ends that",
+}
 FAULTS = {
     "0f": "The log says what broke and nothing else, and Docker had to start the engine once",
     "f1": "A fault in the exchange, SIP or the sound ends one call, and nothing is left of it",
@@ -42,8 +74,8 @@ FAULTS = {
     "f3": "A part stalls. The engine is back within 10 seconds, and phones can call",
     "f4": "The pause does not cost the server its connection",
 }
-# Faults of the engine that are known and not repaired yet. These tests fail because of them. Once
-# one passes, the run fails until its line is gone from here.
+# Faults of the engine or the server that are known and not repaired yet. These tests fail because of
+# them. Once one passes, the run fails until its line is gone from here.
 KNOWN_FAULTS = set()
 HOSTILE = {
     "0h": "The engine starts, runs through all of this without a fault, and stops when told",
@@ -63,9 +95,9 @@ STAND_INS = {
     "t8": "Nothing is left of all these calls",
     "t9": "Two phones made of rsipstack, and each has to agree when the other changes the codec",
 }
-SUITES = {"calls": CALLS, "server": SERVER, "faults": FAULTS, "hostile": HOSTILE,
-          "stand-ins": STAND_INS}
-TESTS = CALLS | SERVER | FAULTS | HOSTILE | STAND_INS
+SUITES = {"calls": CALLS, "server": SERVER, "both": BOTH, "disks": DISKS, "faults": FAULTS,
+          "hostile": HOSTILE, "stand-ins": STAND_INS}
+TESTS = CALLS | SERVER | BOTH | DISKS | FAULTS | HOSTILE | STAND_INS
 
 # These need something that the engine cannot do yet. They are not run, and the summary says so.
 LATER = {
@@ -125,21 +157,27 @@ def check(condition, message):
 
 class Ended:
     """What run.sh saw of the engine: whether it was running at the end, its exit code, how long it
-    took to stop, and how often Docker had to start it again."""
+    took to stop, and how often Docker had to start it again. Of the server, only the last."""
 
     def __init__(self):
         was_running, code, seconds, restarts = os.environ["RUSTERISK_TEST_ENGINE"].split()
         self.was_running = was_running == "true"
         self.code, self.seconds, self.restarts = int(code), int(seconds), int(restarts)
+        self.server_restarts = int(os.environ["RUSTERISK_TEST_SERVER_RESTARTS"])
 
-    def check(self, restarts=0):
+    def check(self, restarts=0, of_server=0):
+        """of_server: the most that may be."""
         check(self.was_running, f"it was not running any more. It ended with code {self.code}")
         check(self.restarts == restarts,
               f"Docker has started it again {self.restarts} times, not {restarts}")
+        check(self.server_restarts <= of_server,
+              f"Docker has started the server again {self.server_restarts} times. "
+              f"At most {of_server} would be right")
         check(self.code == 0, f"when it was told to stop, it ended with code {self.code}")
         check(self.seconds < 5, f"it took {self.seconds} s to stop")
 
 
+LINES = 200  # of the log for each test that has failed
 IMAGE_MB = 5  # everything that is in the image, which is the program. Measured: 3.9
 READY = 0.5  # seconds from the start of the container until phones can call. Measured: 0.06 to 0.15
 
@@ -166,27 +204,53 @@ def wait_until(condition, timeout, what):
 _output = threading.Lock()
 
 
+def masked(text):
+    """Without the usernames of phones, because everyone can read the log of a run."""
+    return re.sub(r"\bd[0-9a-f]{16}\b", "(a phone)", text)
+
+
+def say(text):
+    """In one piece, because two phases can run at the same time."""
+    with _output:
+        print(f"{masked(text)}\n", end="", flush=True)
+
+
 def run(test, function, *args):
     """Run one test, print the result and save it for the summary."""
-    started = time.monotonic()
+    started, began = time.monotonic(), time.time()
     try:
         ok, detail = True, function(*args) or ""
     except Exception as e:  # any error is a failed test, not a stopped run
         ok, detail = False, str(e) if isinstance(e, Failed) else f"{type(e).__name__}: {e}"
     result = {"test": test, "ok": ok, "detail": detail,
-              "seconds": round(time.monotonic() - started, 1)}
-    with _output:
-        with open(RESULTS, "a") as f:
-            f.write(json.dumps(result) + "\n")
-        # In one piece, because two phases can run at the same time.
-        verdict = "PASS" if ok else "KNOWN" if test in KNOWN_FAULTS else "FAIL"
-        lines = [f"{verdict:<5} {test:<3} {TESTS[test]} ({result['seconds']} s)"]
-        lines += [f"          {line}" for line in detail.splitlines()]
-        print("\n".join(lines) + "\n", end="", flush=True)
+              "seconds": round(time.monotonic() - started, 1), "began": began, "ended": time.time()}
+    with _output, open(RESULTS, "a") as f:
+        f.write(json.dumps(result) + "\n")
+    verdict = "PASS" if ok else "KNOWN" if test in KNOWN_FAULTS else "FAIL"
+    lines = [f"{verdict:<5} {test:<3} {TESTS[test]} ({result['seconds']} s)"]
+    say("\n".join(lines + [f"          {line}" for line in detail.splitlines()]))
     return ok
 
 
-def summary(suite):
+def said_during(log, result):
+    """What the programs said while this test ran, in the order of time. Of lines that differ only
+    in their numbers, only the last.
+    """
+    lines = []
+    for line in log.splitlines():
+        found = re.match(r"(\d{4}-\d\d-\d\dT\S+Z) ", line)
+        if not found or "::door:" in line:  # a line for each request
+            continue
+        at = datetime.fromisoformat(found[1]).timestamp()
+        if result["began"] - 1 < at < result["ended"] + 1:
+            lines.append(masked(line))
+    alike = itertools.groupby(sorted(lines), lambda line: re.sub(r"\d+", "", line))
+    for _, them in alike:
+        *others, last = them
+        yield last + (f" (and {len(others)} before it)" if others else "")
+
+
+def summary(suite, log):
     """Whether every test of this run has passed. The others belong to another run."""
     wanted = SUITES[suite]
     results = {}
@@ -213,8 +277,12 @@ def summary(suite):
         print("\nNot run, because the engine cannot do this yet")
     for test, name in later.items():
         print(f"  {'later':<12} {test:<3} {name}")
+    failed = [r for test, r in results.items() if not r["ok"] and test not in KNOWN_FAULTS]
+    for result in failed[:3]:  # those after it often fail because of it
+        print(f"\nWhat the programs said during {result['test']}")
+        print("\n".join(list(said_during(log, result))[-LINES:]))
     known = len(KNOWN_FAULTS & set(wanted))
     print(f"\n{good} of {len(wanted)} are as expected" +
-          (f", {known} of them a known fault of the engine" if known else "") +
+          (f", {known} of them a known fault" if known else "") +
           (f". {len(later)} more wait for a later stage" if later else ""))
     return 0 if good == len(wanted) and not unknown else 1
