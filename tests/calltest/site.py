@@ -46,6 +46,7 @@ class Site:
     def __init__(self):
         # number to {"desk": login, "desk2": login, "mobile": login}
         self.devices = {}
+        self.database, self.revision = secrets.token_hex(16), 1
 
     def add(self, number, phones=1):
         """An extension with this many desk phones. The engine has to start after that."""
@@ -69,13 +70,20 @@ class Site:
                     "digest": hashlib.md5(secret.encode()).hexdigest(),
                     "connection_key": None, "can_wake": False, "may_listen": False}
         return {
-            "format": 1, "database": secrets.token_hex(16), "revision": 1,
+            "format": 1, "database": self.database, "revision": self.revision,
             "zone": "Australia/Brisbane",
             "extensions": [{"number": number, "name": f"Test {number}", "mailbox": None,
                             "devices": [device(login) for login in logins.values()]}
                            for number, logins in self.devices.items()],
             "trunks": [], "emergency": [],
         }
+
+    def after(self, change):
+        """The next version of the site for the engine. The phones of the tests stay as they are."""
+        self.revision += 1
+        site = self.for_engine()
+        change(site)
+        return site
 
     def save(self):
         with open(f"{STATE}.new", "w") as f:
