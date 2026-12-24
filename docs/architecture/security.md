@@ -88,7 +88,7 @@ Every container runs without root and without extra rights, on a read-only file 
 
 ## Emergency calls are the exception
 
-000 has to work even when something is wrong with a phone. So a phone on a **local network** may call it even if its sign-in fails. To do so, it has to answer one challenge, which proves its address. The number of such calls is limited, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off, except for the time in which the engine has only what emergency calls need and no list of phones, because no phone can sign in then. In that state a phone from another network cannot call 000 at all, not even one with an encrypted connection: the engine cannot tell it from a stranger.
+000 has to work even when something is wrong with a phone. So a phone on a **local network** may call it even if its sign-in fails. To do so, it has to answer one challenge, which proves its address. The number of such calls is limited, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off. **Planned:** while `devices.json` is missing or cannot be read and the site is from the disk, they always can, because no phone can sign in then. In that state a phone from another network cannot call 000 at all, not even one with an encrypted connection: the engine cannot tell it from a stranger.
 
 ## What this does not protect
 

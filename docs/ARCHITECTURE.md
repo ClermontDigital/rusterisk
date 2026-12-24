@@ -19,6 +19,7 @@ It is made of two programs. The **engine** makes the calls. The **server** has t
 | Calls between desk phones, groups, where a call goes that nobody takes, changes to a call, what happens when a part fails | Work. If such a call is to go to a number outside, the step behind that is next. At messages, a sentence or hours it ends, because the engine cannot do these yet. So nobody rings without an end or hears silence |
 | The link: `Hello`, `Alive`, `Apply`, `Status` | Works. A new site is checked and in use at once, and the engine keeps it on its disk. `saved` says whether that has gone well |
 | The site and its rules, all messages of the link, all entries of the journal, the form of numbers, the table of prefixes | Can be written, read and checked. Both sides can be built against them |
+| Which phones of a kept site count | Not in the engine yet. With an older kept site, phones that were removed since and old passwords work again until the server has sent its site. So would apps, once they can connect. This ends when `devices.json` is built, see "What the engine keeps on its disk" |
 | Offices, lines, outside numbers, hours and limits | The engine takes a site that has them, and does nothing with them yet. An outside number gets 404. A call to 000 gets 503 and is written down, and the status says for each office `NoTrunkAnswers`, or `NoRoute` if the site has no route |
 | Emergency calls | Each one from a phone that is signed in gets 503 at once and is written down. Room for them is kept free. The rest of the section "Emergency calls" is not built. A phone whose sign-in fails gets 401 and nothing is written down, and `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` has no effect yet |
 | G.722, the exchange between the two kinds of G.711, the limit for calls that a device starts, what happens to a call without sound | Not in the engine yet |
@@ -221,7 +222,7 @@ The server saves an entry and its number in one database transaction and then co
 | `emergency.json` | A small site with only what 000 needs: offices, lines, their main numbers, which lead to the extension for calls back, and no phones. Written when a site that has a line has run for a minute, or at once if there is none yet |
 | `*.aside.json` | What the engine has failed with. A day after it is of no more use, it goes, because it holds digests of phones that may have been removed. A new start does not make it stay any longer |
 | `reserve` | 8 MB that are there only to be given up |
-| `registrations.json` | Where the desk phones are, and for how many seconds that is still good. Not until when, because the clock can be wrong after a power cut. A place can be good for up to an hour, so a start takes off the time that the engine was gone |
+| `registrations.json` | Where the desk phones are, and for how many seconds that is still good. Not until when, because the clock can be wrong after a power cut. A place can be good for up to an hour, so a start takes off the time that the engine was gone. **Planned:** if nobody can know how long that was, a place counts for 5 minutes at most |
 | `journal/`, `emergency/`, `lines/` | The three stores `Calls`, `Emergency` and `Lines`, in files of up to 1,000 entries. Each line begins with its checksum, so a fault costs one entry and not the others |
 | `journal-id` | The ID of the journal, or several if the server does not have everything of the first yet. Up to which numbers may have been given, and up to which the server has them |
 | `minutes.json` | How many minutes to the outside there were in the last 24 hours |
@@ -239,8 +240,9 @@ The server saves an entry and its number in one database transaction and then co
 
 - **Only the SHA-256 decides.** Revisions are never compared, because after a restore of the database the older of two sites can have the higher one, or both the same. So it does not matter which of the two files is newer.
 - **Only a site from the server writes the list,** never one from the disk or from a file. The list is written first and then the site. `saved` in `Applied` is true only when both are there. If the list cannot be written, the site is used all the same, and the page says that the removal of a phone, an app or a browser is not safe yet: it could come back after a power cut.
-- **A desk phone that belongs to somebody else by now** goes to its new extension. Until the server has sent its site, all phones of that one can call colleagues and 000, and nobody else outside. For this, its limit is 0 minutes a day.
+- **A desk phone that belongs to somebody else by now** goes to its new extension. Until the server has sent its site, all phones of that one can call colleagues and emergency services, and nobody else outside. For this, its limit is 0 minutes a day.
 - **A site that was cut is not that revision any more.** `Hello` and `Status` say 0 until the server has sent its site, or it would send nothing and the apps would stay out. What was cut is never written to the disk.
+- **The list refuses fields that it does not know,** on purpose. So whoever adds one later has to know: after going back to an older engine, no phone counts until the server has sent its site.
 
 This accepts one case. If the disk took neither the new list nor the new site, or if somebody puts a whole old volume back, both files fit each other, and an app that was removed works until the server has sent its site. The server is on the same machine.
 
@@ -380,6 +382,8 @@ The GUI is one page that shows what belongs to its address. Anyone may load it, 
 
 In `GET /api/v1/status`, `since` is when the oldest change that is still waiting was made, and `reason` is a sentence for the admin.
 
+**Where a phone is.** The engine tells the server the address of each phone. For an app outside the office, that is where somebody lives. So `address` is for administrators only: never for a connection of another system, not in an event, and not in the database.
+
 In a message, `left_at` is UTC, and `delete_on` is the day on which the message will be deleted, in the time zone of the site, such as `2027-03-24`. `number` is null when the caller hid it, and can be faked by a caller from outside. `name` is null unless one of our own phones called.
 
 ### Planned routes
@@ -472,7 +476,7 @@ Nothing else is a number, and the phone gets 404.
 
 **When nobody takes a call.** Extensions, groups and numbers outside each have `seconds`, how long they ring, and `then`, where the call goes after that.
 
-- **`then`** holds when nobody answers, when everyone is busy or declines, when no phone can be reached, and when somebody is `away`. If nothing has led to a person, the caller hears the reason that says most: busy before no answer.
+- **`then`** holds when nobody answers, when everyone is busy or declines, when no phone can be reached, and when somebody is `away`. If nothing has led to a person, the caller hears the reason that says most: busy before no answer. If somebody could have answered for the whole time, everything before that no longer counts.
 - **`seconds`** begin when the first phone rings, and at the latest 15 seconds after the phones were called.
 - **`away`** means that the phones of this person do not ring, also not in a group. **Planned:** no push goes out either. Only the person, their app or a connection switches it, over the API: once in 10 seconds and 100 times a day at most, with an event and an entry in the audit record. A site that differs only in `away` does not begin its minute anew, or somebody could keep every site from becoming a good one.
 - **In a group,** all phones of all members ring at once, up to 32, for the `seconds` of the group. The `then` of a member does not count there. If all members are away, the `then` of the group is next at once.
@@ -553,7 +557,7 @@ The owner pays for whatever is dialled, also after a break-in. An answered call 
 | Limit | Set |
 |---|---|
 | Minutes for the site, and for each line | When a line is added. There is no default |
-| Minutes for each extension | The same. An extension can have a limit of its own, which can be higher than that of the others. It belongs to the ID of the extension, so a new number does not begin a new share. With 0 it calls nobody outside but 000 |
+| Minutes for each extension | The same. An extension can have a limit of its own, which can be higher than that of the others. It belongs to the ID of the extension, so a new number does not begin a new share. With 0 it calls nobody outside but emergency services |
 | Minutes overseas | 0 until an administrator opens a country |
 
 - All of them count the last 24 hours, by a clock that nobody sets while the engine runs.
@@ -602,12 +606,13 @@ A wrong address is better than no call, because the person at 000 asks.
 
 **Planned: every attempt leaves a record,** connected or not, on the disk of the engine and then in the audit record of the server. Writing it never delays the call. An attempt that went out on a line or was answered is always written whole. Of the others, each device has 5 in 10 minutes that are written whole, and so has each address from which nobody has signed in. After that one a minute is written, and its `more` says how many were not since the last one. So there is always room for the attempts of everybody else.
 
-**Planned: when 000 calls back.** For 24 hours after an attempt that went out on a line, every call to the number that it showed rings the phone that dialled, the extension in `callback` and whatever the number leads to, whatever the hours and also if somebody is `away`. They ring for up to 2 minutes, and no `then` counts. If none of them can be reached or none has answered by then, `if_unreachable` holds. That call does not ask which numbers the site allows, or a limit set in a hurry could cut off the way back. It goes only to the one number that the owner has set, is counted for its line, and is written down. After that the number goes its normal way. An attempt that never reached a line begins nothing. The journal keeps this over a restart, and such a call comes in even when memory is short.
+**Planned: when 000 calls back.** For 24 hours after an attempt that went out on a line, every call to the number that it showed rings the phone that dialled, the extension in `callback` and whatever the number leads to, whatever the hours and also if somebody is `away`. They ring for up to 2 minutes, and no `then` counts. If none of them can be reached or none has answered by then, `if_unreachable` holds. That call does not ask which numbers the site allows, or a limit set in a hurry could cut off the way back. It goes only to the one number that the owner has set, and is written down. No limit refuses or ends that call. Its minutes are added to those of the line and of the site all the same, because the provider charges them. After that the number goes its normal way. An attempt that never reached a line begins nothing. The journal keeps this over a restart, and such a call comes in even when memory is short.
 
 | | Minutes | The 4 hours | When 000 needs the line |
 |---|---|---|---|
 | A call to 000, and a leg while it is joined to one | Not counted, never refused, never ended | None | Never ended |
-| A possible call back, and its `if_unreachable` | The same | None | Goes last |
+| A possible call back | The same | None | Goes last |
+| The `if_unreachable` of a possible call back | Counted, never refused, never ended | None | Goes last |
 | After somebody has transferred it | A new leg to the outside is an ordinary one, of whoever transferred | Begin with the transfer | The leg from outside still goes last |
 | Every other call | Counted | From the answer on | The newest goes first |
 
@@ -706,7 +711,7 @@ If the office address does not exist yet when the engine starts, it tries again 
 | `RUSTERISK_ADDRESS` | The office address: the one that phones know, written into messages. By default the address of the default route |
 | `RUSTERISK_LISTEN` | The address to listen on, if it is not the office address, for example behind Docker's own network |
 | `RUSTERISK_LOCAL_NETS` | The networks that desk phones can be on, separated by commas, each `/8` or smaller. By default all private ranges: `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` |
-| `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` | **Planned.** `yes` or `no`. Whether phones on local networks can call emergency services when their sign-in fails. By default `yes`. While `emergency.json` is in use without `devices.json`, no phone can sign in, so they always can |
+| `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` | **Planned.** `yes` or `no`. Whether phones on local networks can call emergency services when their sign-in fails. By default `yes`. While `devices.json` is missing or cannot be read and the site is from the disk, they always can, because no phone can sign in then |
 | `RUSTERISK_EXTERNAL_ADDRESS` | **Planned.** The public address, which goes into messages to lines and to phones outside. An IPv4 address, or a name that is looked up every minute, where the last good answer stays. Without it, lines are told the office address, and the status warns |
 | `RUSTERISK_PLACE` | **Planned.** `office`, or `cloud` for a machine in a data centre. With `cloud`, there are no local networks unless `RUSTERISK_LOCAL_NETS` names them, or every machine in the same private network would count as a desk phone. By default `office` |
 | `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out, and not for a machine with a server. Without it, a new engine has no phones until the server sends a site. If the file is missing or wrong, the engine does not start |

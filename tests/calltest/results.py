@@ -140,8 +140,8 @@ class Ended:
         check(self.seconds < 5, f"it took {self.seconds} s to stop")
 
 
-IMAGE_MB = 5  # everything that is in the image, which is the program. Measured: 3.4
-READY = 0.5  # seconds from the start of the container until phones can call. Measured: 0.12
+IMAGE_MB = 5  # everything that is in the image, which is the program. Measured: 3.9
+READY = 0.5  # seconds from the start of the container until phones can call. Measured: 0.06 to 0.15
 
 
 def small_and_quick():

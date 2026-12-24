@@ -36,7 +36,7 @@ KEPT_KB = 2048  # more than before, once all calls are over. Measured: 1,190
 LEAK_KB = 150
 FORGOTTEN = 35  # seconds after a call until nothing of it is kept. SIP itself asks for 32
 TALK = 10  # seconds
-WORK_MS = 5_000  # of the processor in that time. Measured: 1,850 at most
+WORK_MS = 5_000  # of the processor in that time. Measured: 725 to 2,161, 21 times
 CROWD = [str(1000 + n) for n in range(LEGS)]
 
 
