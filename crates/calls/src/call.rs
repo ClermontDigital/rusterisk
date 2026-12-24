@@ -259,7 +259,7 @@ impl Call {
             return Err(Cause::Offline);
         }
         // Phones that reply come before all others. Among those, each person has one that rings
-        // before anybody has two, and the same among the others.
+        // before anybody has two.
         phones.sort_by_key(|(n, place, ..)| (place.seems_gone, *n));
         phones.truncate(most_phones(office.room));
         if phones.is_empty() {

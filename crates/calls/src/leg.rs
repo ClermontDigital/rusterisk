@@ -15,7 +15,9 @@ use crate::{Output, Settings};
 pub struct Place {
     pub contact: ContactId,
     pub address: IpAddr,
-    /// It has not replied to our last question, and it did before that.
+    /// It has not replied to our last question, and it did before that. This can be old. If the word
+    /// that the phone is back was lost, it comes last until it signs in again, and when few places
+    /// are free it is not called.
     pub seems_gone: bool,
 }
 
