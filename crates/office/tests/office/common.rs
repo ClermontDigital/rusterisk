@@ -45,31 +45,13 @@ pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
             broken.is_empty(),
             "{weather:?}: seeds {broken:?} of {seeds}"
         );
+        // In a long run the storms are others each time. That does not make this fail by chance: of
+        // 2,000 storms, at least 1,866 went well with each of these tests.
         assert!(
-            is_enough(good, seeds, percent, luck),
+            good * 100 >= seeds * percent,
             "{weather:?}: only {good} of {seeds} went well"
         );
     }
-}
-
-/// With other storms each time, the share is never quite the same. So with any luck there may be
-/// fewer, by four standard deviations. Without luck the storms are always the same ones.
-fn is_enough(good: u64, seeds: u64, percent: u64, luck: u64) -> bool {
-    let hundredths = match luck {
-        0 => 0,
-        _ => 4 * (seeds * percent * (100 - percent)).isqrt(),
-    };
-    good * 100 + hundredths >= seeds * percent
-}
-
-#[test]
-fn chance_explains_a_few_failures_and_not_many() {
-    assert!(is_enough(90, 100, 90, 0));
-    assert!(!is_enough(89, 100, 90, 0));
-    assert!(is_enough(1747, 2000, 90, 1));
-    assert!(!is_enough(1746, 2000, 90, 1));
-    // What must always go well has no share that could vary.
-    assert!(!is_enough(1999, 2000, 100, 1));
 }
 
 pub fn is(office: &Office, phone: PhoneId, state: State) -> bool {
