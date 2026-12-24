@@ -52,6 +52,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'the advice may touch a second service' update-server 's/restart --no-deps/restart/'
   broken 'the server gets less than 30 s to end' update-server 's/^docker compose stop -t 30 /docker compose stop /'
   broken 'the advice gives the server less than 30 s to end' update-server 's/restart --no-deps -t 30 server/restart --no-deps server/'
+  broken 'the advice does not wait until the server has ended' update-server '/^made=yes/,$!s/^\(next=.The old server is stopped or is being stopped, its data is as it was. Type: \)docker compose restart --no-deps -t 30 server/\1docker compose start server/'
   broken 'the wait for a healthy server has no end' update-server 's/ --wait-timeout 180//'
   broken 'nobody waits for a healthy server' update-server 's/ --wait --wait-timeout/ --wait-timeout/'
   broken 'any trial counts' back-server 's/^ours() .*/ours() { test -e "$trial"; }/'
@@ -73,6 +74,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'the log is not named' back-server 's/   If this comes again: docker compose logs server"$/"/'
   broken 'a server that did not come up gets the advice of the line before' back-server '/^next="The old server did not come up/d'
   broken 'without a database it names a command that does nothing' back-server 's/^next=.The server has no database any more[^;]*;/next=$gone;/'
+  broken 'nobody says what the record does not have' back-server '/^echo .Calls to 000 since the update/d'
   broken 'the pages open before the engine has the site again' back-server 's/^code=0;/rm -f "${trial:?}"; &/; s/^rm "/rm -f "/'
   broken 'a call to 000 stops going back' back-server 's/ || test "\$code" = 9 .*//'
   broken 'calls takes what is typed' back-server 's/ < \/dev\/null || code/ || code/'
@@ -167,7 +169,8 @@ case "$*" in
     if [ "$4" = server ]; then up=$(cat "$W/running"); image=$(cat "$W/image"); n=0; else up=$(cat "$W/$4.up"); image=$(cat "$W/$4"); n=$(wc -l < "$W/$4.starts" | tr -d ' '); fi
     status=running; if [ "$up" = no ]; then status=exited; fi
     health=healthy; if [[ $image == r/f* ]] && [ -n "${SICK:-}" ]; then health=starting; fi
-    if [[ $3 == *StartedAt* ]]; then echo "$status $health T$n"; else echo "$health"; fi ;;
+    f=$3; f=${f//'{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'/$health}; f=${f//'{{.State.Health.Status}}'/$health}
+    f=${f//'{{.State.Status}}'/$status}; echo "${f//'{{.State.StartedAt}}'/T$n}" ;;   # what was asked for, in its order
 esac
 END
 cat > "$top/bin/sync" <<'END'
@@ -222,7 +225,7 @@ later() { sleep later; }                                                        
 by_file() { if [ -e "$t" ]; then back; else docker compose restart --no-deps -t 30 server; fi; }   # after a power cut, by the guide
 by_word() {   # does what the last line says
   case "$(tail -1 "$W/out")" in
-    *': docker compose restart '*) eval "$(tail -1 "$W/out" | sed 's/.*: \(docker compose restart.* server\)   .*/\1/')" ;;   # as it is printed
+    *': docker compose restart '*|*': docker compose start '*) eval "$(tail -1 "$W/out" | sed 's/.*: \(docker compose [a-z]*start.* server\)   .*/\1/')" ;;   # as it is printed
     *'same command again: ./back-server restore'*) back restore ;; *'./back-server'*) back ;;
     *'Nothing was changed.'*) ;; *) echo nothing-named >> "$d/rusterisk.db" ;; esac
 }
@@ -292,12 +295,13 @@ for how in '' restore; do
     fresh; update; rm "${W:?}/syncs"; if [ -n "$how" ]; then rm "${t:?}"; fi; export STOP_AT=$n; back $how && want "back $how, stop at sync $n" went-on stopped
     again; if [ -e "$t" ] || [ -n "$how" ]; then by_word; fi; want "back $how, stopped by hand at sync $n, then what it says" "$(state)" "$OLD${how:+waits}"; done; done
 fresh; update; rm "${t:?}"; want 'a good end' "$(state)" "$NEW"
-back; want 'back is refused then' $? 1; want 'and changes nothing' "$(state)" "$NEW"; has 'and names the way' "$W/out" './back-server restore'
+back; want 'back is refused then' $? 1; want 'and changes nothing' "$(state)" "$NEW"; has 'and names the way' "$W/out" './back-server restore'; want 'and says nothing about calls' "$(grep -c 'Calls to 000' "$W/out")" 0
 touch "$t"; back; want 'also with a trial made by hand' $? 1; want 'and changes nothing' "$(state)" "${NEW}trial"; has 'and names the way' "$W/out" './back-server restore'
-SAY=no back restore; want 'restore without yes changes nothing' "$? $(state)" "1 ${NEW}trial"; want 'and it does not say that the copy has gone' "$(tail -1 "$W/out")" 'Nothing was changed.'; back restore; want 'restore' $? 0; want 'and the data waits' "$(state)" "${OLD}waits"; has 'and says what comes next' "$W/out" 'restored ACCOUNT'
+SAY=no back restore; want 'restore without yes changes nothing' "$? $(state)" "1 ${NEW}trial"; want 'and it does not say that the copy has gone' "$(tail -1 "$W/out")" 'Nothing was changed.'; back restore; want 'restore' $? 0; want 'and the data waits' "$(state)" "${OLD}waits"; has 'and says what comes next' "$W/out" 'restored ACCOUNT'; want 'and its last line says what the record does not have' "$(tail -1 "$W/out")" 'Calls to 000 since the update are not in this record. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
 back restore; want 'a second restore is refused' $? 1; want 'and changes nothing' "$(state)" "${OLD}waits"; back; want 'and so is back' $? 1
 fresh; update; back restore; want 'restore during a trial shuts nothing' "$(state)" "$OLD"
-fresh; update; back; back; want 'a second back is refused' $? 1; want 'and changes nothing' "$(state)" "$OLD"
+fresh; update; back; want 'back, and its last line says what the record does not have' "$? $(tail -1 "$W/out")" '0 Calls to 000 since the update are not in this record. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
+back; want 'a second back is refused' $? 1; want 'and changes nothing' "$(state)" "$OLD"
 fresh; update; export FAIL='compose up'; back; want 'back when the old server does not come up' $? 1; has 'and it names the log' "$W/out" 'The old server did not come up. The reason is in the lines above or in: docker compose logs server'; has 'and the line that failed' "$W/out" 'STOPPED at line'
 fresh; update; rm "${d:?}/rusterisk.db" "${c:?}/before.db"; touch "$c/after.db"; back; want 'back without any database' $? 1; has 'and it names only the restore' "$W/out" 'What is left is a restore from the snapshot'; want 'and no command that does nothing there' "$(grep -c 'docker compose restart' "$W/out")" 0
 fresh; touch "$t"; back; want 'the copy of last month' $? 1; want 'and changes nothing' "$(state)" "${OLD}trial"
