@@ -262,7 +262,10 @@ mod tests {
         for (used, level, is_crowded) in steps {
             meter.used = used;
             meter.look();
-            assert_eq!((meter.memory.level(), meter.crowd.is_here()), (level, is_crowded));
+            assert_eq!(
+                (meter.memory.level(), meter.crowd.is_here()),
+                (level, is_crowded)
+            );
             assert_eq!(level.warning().is_some(), level != Level::Fine);
         }
     }

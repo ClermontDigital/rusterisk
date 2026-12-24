@@ -441,7 +441,10 @@ fn the_status_warns_of_a_lack_of_memory() {
     let Some(Event::Status(status)) = server.hear() else {
         panic!("not a status");
     };
-    assert_eq!(*status.warnings, [memory::Level::Short.warning().unwrap().into()]);
+    assert_eq!(
+        *status.warnings,
+        [memory::Level::Short.warning().unwrap().into()]
+    );
 }
 
 #[test]
