@@ -345,6 +345,13 @@ fn where_a_group_leads_to() {
     bench.call("600");
     assert_eq!(who_rings(&mut bench), all_of_103());
 
+    let mut bench = with_group(None);
+    change_site(&mut bench, |site| {
+        site.groups[0].members = vec![id_of("911")];
+    });
+    let out = bench.call("600");
+    assert_eq!(end_of(&bench, &out), Cause::NoAnswer);
+
     // A group in the way of somebody.
     let mut bench = with_group(None);
     change_site(&mut bench, |site| {

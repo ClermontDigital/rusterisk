@@ -187,6 +187,7 @@ fn a_list_that_makes_no_sense() {
     let same_number: Vec<_> = (0..20).map(|n| another(n, 101)).collect();
     let same_extension: Vec<_> = (0..20).map(|n| another(1, 200 + n)).collect();
     let too_many: Vec<_> = (0..3_000).map(|n| another(n, 1_000 + n)).collect();
+    let too_many_phones: Vec<_> = (0..1_500).map(|n| another(n / 5, 1_000 + n / 5)).collect();
     let the_highest: Vec<_> = (0..20).map(|n| another(n, 999_999 - n / 2)).collect();
     for (phones, kept, renumbered) in [
         (vec![phone.clone(); 20], 1, 0),
@@ -195,6 +196,7 @@ fn a_list_that_makes_no_sense() {
         (same_extension, limits::DEVICES_PER_EXTENSION, 0),
         // The reception is one of the 500.
         (too_many, limits::EXTENSIONS - 1, 0),
+        (too_many_phones, limits::DEVICES, 0),
         (the_highest, 20, 10),
     ] {
         let (site, changed) = small().for_emergency().with_desk_phones(&phones);

@@ -944,6 +944,32 @@ fn emergency_numbers_come_first() {
     }
 }
 
+/// Someone calls for help, and the journal names this office.
+fn office_of_help(bench: &mut Bench, from: Caller, address: [u8; 4]) -> Option<OfficeId> {
+    let leg = LegId {
+        lane: Lane::Emergency,
+        ..A
+    };
+    let out = bench.signal(SignalEvent::Called {
+        leg,
+        record: record_of(leg),
+        from,
+        address: address.into(),
+        dialled: Dialled::parse("000").unwrap(),
+        unknown: None,
+        shown: None,
+        sdp: None,
+    });
+    let [
+        _,
+        Output::Journal(Store::Emergency, Entry::Emergency { office, .. }),
+    ] = &out[..]
+    else {
+        panic!("{out:?}");
+    };
+    *office
+}
+
 /// Whoever comes to help has to know where that is.
 #[test]
 fn the_journal_says_from_which_office_someone_has_called_for_help() {
@@ -957,6 +983,7 @@ fn the_journal_says_from_which_office_someone_has_called_for_help() {
     site.extensions[2].devices[0].office = Some(OfficeId(9));
     bench.handle(Input::Site(Arc::new(site)));
     let phone = |extension| Caller::Device(device(extension, 1));
+    let elsewhere = [203, 0, 113, 9];
     for (from, address, expected) in [
         // The network decides, whoever it is.
         (phone("101"), [192, 168, 2, 9], 2),
@@ -964,51 +991,31 @@ fn the_journal_says_from_which_office_someone_has_called_for_help() {
         (Caller::Stranger, [192, 168, 3, 9], 3),
         (Caller::Device(device("102", 2)), [192, 168, 1, 9], 1),
         // From somewhere else, what the phone says.
-        (Caller::Device(device("102", 2)), [203, 0, 113, 9], 2),
+        (Caller::Device(device("102", 2)), elsewhere, 2),
         // Or else the number that this person shows.
-        (phone("102"), [203, 0, 113, 9], 3),
+        (phone("102"), elsewhere, 3),
         // Nobody knows.
-        (phone("101"), [203, 0, 113, 9], 1),
-        (phone("103"), [203, 0, 113, 9], 1),
-        (phone("999"), [203, 0, 113, 9], 1),
-        (Caller::Stranger, [203, 0, 113, 9], 1),
+        (phone("101"), elsewhere, 1),
+        (phone("103"), elsewhere, 1),
+        (phone("999"), elsewhere, 1),
+        (Caller::Stranger, elsewhere, 1),
     ] {
-        let leg = LegId {
-            lane: Lane::Emergency,
-            ..A
-        };
-        let out = bench.signal(SignalEvent::Called {
-            leg,
-            record: record_of(leg),
-            from: from.clone(),
-            address: address.into(),
-            dialled: Dialled::parse("000").unwrap(),
-            unknown: None,
-            shown: None,
-            sdp: None,
-        });
-        let [
-            _,
-            Output::Journal(Store::Emergency, Entry::Emergency { office, .. }),
-        ] = &out[..]
-        else {
-            panic!("{out:?}");
-        };
-        assert_eq!(*office, Some(OfficeId(expected)), "{from:?} {address:?}");
+        let office = office_of_help(&mut bench, from.clone(), address);
+        assert_eq!(office, Some(OfficeId(expected)), "{from:?} {address:?}");
     }
+
+    // The office of the trunk is gone as well.
+    let mut site = site_with_a_trunk();
+    site.trunks[0].office = OfficeId(9);
+    bench.handle(Input::Site(Arc::new(site)));
+    let office = office_of_help(&mut bench, phone("102"), elsewhere);
+    assert_eq!(office, Some(OfficeId(1)));
 
     // The engine has no site yet.
     let empty = Site::empty(DatabaseId::generate(&mut Repeatable::new(1)));
     bench.handle(Input::Site(Arc::new(empty)));
-    let leg = LegId {
-        lane: Lane::Emergency,
-        ..A
-    };
-    let out = bench.call_from(leg, Caller::Stranger, "000");
-    assert!(matches!(
-        &out[..],
-        [_, Output::Journal(_, Entry::Emergency { office: None, .. })]
-    ));
+    let office = office_of_help(&mut bench, Caller::Stranger, elsewhere);
+    assert_eq!(office, None);
 }
 
 /// Three offices. 102 shows the number of the only trunk, which belongs to the third one.
