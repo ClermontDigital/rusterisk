@@ -85,8 +85,13 @@ export function LoadState({ loaded: { data, error, reload } }: { loaded: Loaded<
   );
 }
 
+interface TryAgainProps {
+  onAgain: () => void;
+  children?: string;
+}
+
 /** It goes when it is pressed, and also when there is nothing to try again any more. */
-export function TryAgain({ onAgain, busy = false }: { onAgain: () => void; busy?: boolean }) {
+export function TryAgain({ onAgain, children = "Try again" }: TryAgainProps) {
   const buttons = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = buttons.current;
@@ -96,9 +101,7 @@ export function TryAgain({ onAgain, busy = false }: { onAgain: () => void; busy?
   }, []);
   return (
     <div className="buttons" ref={buttons}>
-      <Button onClick={onAgain} aria-disabled={busy}>
-        {busy ? "Trying" : "Try again"}
-      </Button>
+      <Button onClick={onAgain}>{children}</Button>
     </div>
   );
 }

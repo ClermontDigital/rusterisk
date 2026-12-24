@@ -311,6 +311,7 @@ main.inside > h2 {
  * they would not. Out of the flow, they leave no gap.
  */
 main > [role]:empty,
+.notices:empty,
 .rows li > [role]:empty,
 .buttons > [role]:empty,
 form > [role]:empty,
@@ -357,12 +358,8 @@ dialog > [role]:empty {
   padding-left: 1.25rem;
   list-style: disc;
 }
-.notice .error,
 .notice .buttons {
   margin-top: 0.5rem;
-}
-.notice .error {
-  color: inherit;
 }
 .notice :focus-visible {
   outline-color: var(--on-signal);
