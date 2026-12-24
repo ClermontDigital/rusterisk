@@ -676,6 +676,17 @@ fn left(files: &MadeUp) -> usize {
     all.iter().filter(|path| path.contains(".aside.")).count()
 }
 
+/// It has failed with the last site, and now it uses the one before.
+fn without_the_last() -> (MadeUp, Kept<MadeUp>) {
+    let files = two_sites();
+    loop {
+        let (kept, _) = start_on("this", &files);
+        if kept.failed_with().is_some() {
+            return (files, kept);
+        }
+    }
+}
+
 /// They hold digests of phones that may have been removed since.
 #[test]
 fn what_was_left_out_goes_a_day_after_it_was_of_use() {
@@ -694,13 +705,7 @@ fn what_was_left_out_goes_a_day_after_it_was_of_use() {
     assert_eq!(found(&files), whole(3));
 
     // This one may still get another try.
-    let files = two_sites();
-    let mut kept = loop {
-        let (kept, _) = start_on("this", &files);
-        if kept.failed_with().is_some() {
-            break kept;
-        }
-    };
+    let (files, mut kept) = without_the_last();
     kept.due(at(60));
     kept.due(at(3 * DAY));
     assert_eq!((left(&files), kept.next_due()), (1, None));
@@ -730,9 +735,7 @@ fn a_new_start_does_not_keep_what_was_left_out_any_longer() {
         kept
     };
     let with_one = || {
-        let files = two_sites();
-        while start_on("this", &files).0.failed_with().is_none() {}
-        let (mut kept, _) = start_on("this", &files);
+        let (files, mut kept) = without_the_last();
         kept.uses(at(100), numbered(3));
         kept.due(at(160));
         kept.end(at(200));
@@ -765,7 +768,7 @@ fn a_new_start_does_not_keep_what_was_left_out_any_longer() {
 /// A site that the engine fails with only after an hour is never set aside.
 #[test]
 fn for_a_day_it_knows_how_often_it_has_failed() {
-    let files = two_sites();
+    let files = MadeUp::default();
     let start_at = |machine: &str, seconds: u64| {
         let now = Now {
             since_start: at(0),
