@@ -232,10 +232,17 @@ jobs:
       - name: The server as compose.yaml describes it, beside the call engine
         env:
           COMPOSE_PROFILES: server
-          RUSTERISK_SITE_FILE: ${{ github.workspace }}/crates/link/testdata/site.json
+          RUSTERISK_SITE_FILE: ${{ runner.temp }}/site.json
           RUSTERISK_START_EMPTY: "yes"
           RUSTERISK_NAME: pbx.example
         run: |
+          # One phone and no line, because these containers have a way to the internet.
+          PYTHONPATH=tests python3 -c '
+          import json
+          from calltest.site import Site
+          site = Site()
+          site.add("101")
+          print(json.dumps(site.for_engine()))' > "$RUSTERISK_SITE_FILE"
           docker compose up --detach
           server=$(docker compose ps --quiet server)
           folder=$(docker volume inspect --format '{{.Mountpoint}}' rusterisk_web)
@@ -564,12 +571,29 @@ jobs:
           # Sections of an RFC, and how somebody names their own computer.
           good="$good|RFC [0-9]+, [0-9.]+|=== [0-9.]+|--network [0-9.]+"
           name="[\"']server\\\\?[\"']\]? *[:=] *\\\\?[\"'][^\"']*[A-Za-z][^\"']*\.[^\"']*"
-          git grep -nI "" -- tests crates/engine/tests > "$RUNNER_TEMP/lines"
+          # The one test that needs bad ones, to see that they are refused. No engine gets them.
+          one=no_site_of_a_test_has_a_line_that_somebody_could_have
+          git grep -nI "" -- tests crates/engine/tests |
+            awk -v one="fn $one" 'index($0, one) { skip = 1 }
+              !skip
+              /^[^:]*:[0-9]*:}$/ { skip = 0 }' > "$RUNNER_TEMP/lines"
+          [ -s "$RUNNER_TEMP/lines" ]
           bad=0
           sed -E "s/(^|[^0-9])($good)/\1/g" "$RUNNER_TEMP/lines" | grep -E "$address" && bad=1
           grep -E "$name" "$RUNNER_TEMP/lines" && bad=1
+          grep -E "Ipv4Addr::(new|from)" "$RUNNER_TEMP/lines" && bad=1
           if [ "$bad" = 1 ]; then
-            echo "::error::Take an address of RFC 5737, such as 192.0.2.1"
+            echo "::error::Take an address of RFC 5737, such as 192.0.2.1, and write it with dots"
+            exit 1
+          fi
+      # The largest site of the tests has names in its lines. Whoever teaches the engine to look names
+      # up gives that test a container first, and then takes this step away.
+      - name: The engine looks up no names yet
+        run: |
+          found=0
+          git grep -nE "lookup_host|ToSocketAddrs|to_socket_addrs" -- "crates/*/src/*" || found=$?
+          if [ "$found" -ne 1 ]; then
+            echo "::error::First, it_starts_with_the_site_that_it_has_kept in crates/engine/tests/program.rs has to move into a container without a network"
             exit 1
           fi
       - name: No em dashes and no co-authors in commits
