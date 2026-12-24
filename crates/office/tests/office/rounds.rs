@@ -79,9 +79,11 @@ fn hears(office: &mut Office, weather: Weather, expected: [bool; 2]) -> bool {
         assert_eq!(weather, Weather::Storm, "the call has ended");
         return false;
     }
+    // A storm lets about 51 of 100 packets through, and fewer than 12 once in 10^13 times.
+    let least = if weather == Weather::Storm { 12 } else { 25 };
     let hears = [0, 1].map(|phone| match after[phone] - before[phone] {
         0 => false,
-        25.. => true,
+        count if count >= least => true,
         few => panic!("phone {phone} has heard {few} packets"),
     });
     assert_eq!(hears, expected);
