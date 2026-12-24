@@ -5,7 +5,7 @@
 
 use std::time::SystemTime;
 
-use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
+use sqlx::{Row, SqliteConnection, SqliteExecutor, sqlite::SqliteRow};
 
 use super::{
     Action, Caller, Db, DbError, add_mailbox, from_unix_seconds, mail::add_notice, mailbox_from,
@@ -444,17 +444,11 @@ impl Db {
     }
 
     pub async fn confirm_mail(&self, by: &Caller, key: &SecretHash) -> Result<(), DbError> {
+        // Anyone can ask for this, and only one change can go on at a time. So a key has to be good
+        // before it holds up anybody.
+        extension_with_mail_key(&self.pool, key).await?;
         let mut tx = self.begin_for(by).await?;
-        let row = sqlx::query(
-            "SELECT id, number, mail_key_expires_at FROM extensions WHERE mail_key_hash = ?",
-        )
-        .bind(key.to_hex())
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(DbError::InvalidLink)?;
-        if row.try_get::<i64, _>("mail_key_expires_at")? <= unix_seconds(SystemTime::now()) {
-            return Err(DbError::LinkExpired);
-        }
+        let row = extension_with_mail_key(&mut *tx, key).await?;
         sqlx::query(
             "UPDATE extensions SET mail_confirmed = 1, mail_key_hash = NULL, \
              mail_key_expires_at = NULL WHERE id = ?",
@@ -476,6 +470,23 @@ impl Db {
             .await?;
         Ok(row.is_some())
     }
+}
+
+async fn extension_with_mail_key(
+    executor: impl SqliteExecutor<'_>,
+    key: &SecretHash,
+) -> Result<SqliteRow, DbError> {
+    let row = sqlx::query(
+        "SELECT id, number, mail_key_expires_at FROM extensions WHERE mail_key_hash = ?",
+    )
+    .bind(key.to_hex())
+    .fetch_optional(executor)
+    .await?
+    .ok_or(DbError::InvalidLink)?;
+    if row.try_get::<i64, _>("mail_key_expires_at")? <= unix_seconds(SystemTime::now()) {
+        return Err(DbError::LinkExpired);
+    }
+    Ok(row)
 }
 
 async fn end_links(connection: &mut SqliteConnection, extension_id: &str) -> Result<(), DbError> {

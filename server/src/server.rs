@@ -59,6 +59,8 @@ pub struct Server {
     http: JoinHandle<()>,
     engine: JoinHandle<()>,
     calls: JoinHandle<()>,
+    /// Ends when nothing can be changed any more.
+    database: JoinHandle<()>,
     /// Voicemail and mail. They start again by themselves, and never end the service.
     side_parts: Vec<JoinHandle<()>>,
     db: Db,
@@ -211,6 +213,7 @@ impl Server {
         let addr = listener.local_addr().map_err(listen_error)?;
         info!(%addr, "listening");
 
+        let database = tokio::spawn(db.clone().until_held(config.timing.database.clone()));
         let (stop, stopped) = watch::channel(false);
         let limits = config.limits.clone();
         let proxies = config.trusted_proxies.clone();
@@ -222,6 +225,7 @@ impl Server {
             http,
             engine: engine_task,
             calls: calls_task,
+            database,
             side_parts,
             db,
             config,
@@ -241,6 +245,7 @@ impl Server {
             ended = &mut self.http => ("http", ended),
             ended = &mut self.engine => ("engine", ended),
             ended = &mut self.calls => ("calls", ended),
+            ended = &mut self.database => ("database", ended),
         };
         // A panic has already been printed, with its place in the code.
         let panicked = ended.is_err_and(|error| error.is_panic());
@@ -266,7 +271,12 @@ impl Server {
         }
         self.engine.abort();
         self.calls.abort();
-        self.db.close().await;
+        self.database.abort();
+        // Something that holds the database does not keep the service from being started again.
+        let closed = timeout(self.config.timing.shutdown, self.db.close());
+        if closed.await.is_err() {
+            warn!("the database could not be closed in time");
+        }
         info!("stopped");
     }
 }
@@ -287,6 +297,7 @@ mod tests {
     use super::*;
     use crate::{
         config::Timing,
+        db::DbTiming,
         engine::EngineTiming,
         fake_engine::FakeEngine,
         mail::{MailSettings, fake::FakeServer},
@@ -373,6 +384,52 @@ mod tests {
         sleep(every * 2).await;
         assert_eq!(mails.received().len(), count, "all is well again");
         server.shutdown().await;
+    }
+
+    /// Whatever runs the service starts it again. Otherwise no stolen phone could be removed until
+    /// somebody notices, and phones can call all the same.
+    #[tokio::test]
+    async fn a_database_that_is_held_ends_the_service() {
+        let held_for = Duration::from_secs(2);
+        for by_another_program in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = Config {
+                timing: Timing {
+                    database: DbTiming {
+                        look_every: Duration::from_millis(10),
+                        look_again: Duration::from_millis(10),
+                        held_for,
+                    },
+                    shutdown: Duration::from_millis(200),
+                    ..Timing::default()
+                },
+                ..config(dir.path())
+            };
+            let mut server = Server::start(config).await.unwrap();
+            let file = dir.path().join("data/rusterisk.db");
+            let other = SqliteConnectOptions::new().filename(file);
+            let mut other = other.connect().await.unwrap();
+            let mut sql = async |statement| {
+                let done = sqlx::raw_sql(statement).execute(&mut other);
+                done.await.unwrap();
+            };
+            // Such as somebody who makes a copy.
+            sql("BEGIN IMMEDIATE").await;
+            sleep(held_for / 10).await;
+            sql("ROLLBACK").await;
+            assert!(timeout(held_for, server.failed()).await.is_err());
+
+            let start = Instant::now();
+            if by_another_program {
+                sql("BEGIN IMMEDIATE").await;
+            } else {
+                server.db.forget_a_change().await;
+            }
+            let failed = timeout(held_for * 10, server.failed()).await;
+            assert_eq!(failed.unwrap(), "database");
+            assert!(start.elapsed() > held_for / 2);
+            timeout(held_for * 10, server.shutdown()).await.unwrap();
+        }
     }
 
     /// Calls need neither of them, so the service carries on.

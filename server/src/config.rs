@@ -15,6 +15,7 @@ use tracing_subscriber::filter::{LevelFilter, Targets};
 
 use crate::{
     api::client::TrustedProxies,
+    db::DbTiming,
     engine::EngineTiming,
     http::HttpLimits,
     mail::{self, MailSettings, MailTiming},
@@ -63,6 +64,7 @@ pub struct Config {
 
 #[derive(Debug, Clone)]
 pub struct Timing {
+    pub database: DbTiming,
     pub engine: EngineTiming,
     pub push: PushTiming,
     pub voicemail: VoicemailTiming,
@@ -76,6 +78,7 @@ pub struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Self {
+            database: DbTiming::default(),
             engine: EngineTiming::default(),
             push: PushTiming::default(),
             voicemail: VoicemailTiming::default(),
