@@ -108,6 +108,8 @@ pub(super) enum Action {
     DeleteVoicemail,
     /// The engine was given a site again with which it had failed.
     TrySiteAgain,
+    /// Whatever lets somebody in was taken out of an older copy.
+    Restored,
 }
 
 impl Action {
@@ -137,6 +139,7 @@ impl Action {
             Self::MarkVoicemail => "mark_voicemail",
             Self::DeleteVoicemail => "delete_voicemail",
             Self::TrySiteAgain => "try_site_again",
+            Self::Restored => "restored",
         }
     }
 

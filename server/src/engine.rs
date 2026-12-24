@@ -38,8 +38,9 @@ use crate::{
     db::{Db, DbError},
     mail::Caretaker,
     push::Reach,
+    shut::{Gate, NO_FOLDER, Trial, Waits},
     site::{Facts, Numbers, describe, format_for},
-    types::{DeviceId, ExtensionNumber},
+    types::{DeviceId, DeviceKind, ExtensionNumber},
     wake::WakeEvent,
 };
 
@@ -151,6 +152,10 @@ enum Trouble {
     GoesBack(InUse, Instant),
     #[error("it has to send its journal again, because that could not be saved")]
     JournalNotSaved,
+    #[error("it knows a newer site than this database, and gets none. {NO_FOLDER}")]
+    NoFolder,
+    #[error("it knows a newer site than this database, so that is an older copy, and waits")]
+    OlderCopy,
 }
 
 impl From<FrameError> for Trouble {
@@ -175,7 +180,9 @@ impl Trouble {
             | Self::Write(_)
             | Self::SetAside(_)
             | Self::GoesBack(..)
-            | Self::JournalNotSaved => return None,
+            | Self::JournalNotSaved
+            | Self::NoFolder
+            | Self::OlderCopy => return None,
         })
     }
 
@@ -217,8 +224,10 @@ impl Trouble {
                  something, or try it again."
             }
             Self::SetAside(InUse::EmergencyOnly) => {
-                "The call engine has failed with this site at every start, so no phone is signed \
-                 in. It tries again by itself. Change something, or have it tried again now."
+                "The call engine has failed with this site at every start, so it works with only \
+                 a part of what was set before. Nobody can make or take calls in the app or in a \
+                 browser, and desk phones may not work. It may not try again by itself. Change \
+                 something, or have it tried again now."
             }
             Self::GoesBack(InUse::Previous, _) => {
                 "The call engine keeps going back to an older configuration, so a phone that was \
@@ -226,10 +235,18 @@ impl Trouble {
                  it gets the newest one again. Change something, or try it again now."
             }
             Self::GoesBack(InUse::EmergencyOnly, _) => {
-                "The call engine keeps going back to an older configuration, so no phone is signed \
-                 in. Its disk may be full or broken. After a while it gets the newest one again. \
-                 Change something, or try it again now."
+                "The call engine keeps going back to an older configuration, and works with only a \
+                 part of that. Nobody can make or take calls in the app or in a browser, and desk \
+                 phones may not work. Its disk may be full or broken. After a while it gets the \
+                 newest one again. Change something, or try it again now."
             }
+            Self::NoFolder => {
+                return format!(
+                    "The call engine knows newer changes than this server. {NO_FOLDER}"
+                )
+                .into();
+            }
+            Self::OlderCopy => Waits::OlderCopy.text(),
             Self::Refused(Broken { row, rule }) => {
                 return format!("The call engine refused the changes, because of {row}: {rule}")
                     .into();
@@ -321,6 +338,7 @@ pub struct EngineSettings {
     pub start_empty: bool,
     /// Who gets a mail when phones do not work as they should.
     pub caretaker: Option<Caretaker>,
+    pub gate: Gate,
 }
 
 /// Asks for changes to be applied. All copies talk to the same loop.
@@ -864,16 +882,28 @@ impl Worker {
         let highest = to.revision.max(to.set_aside.unwrap_or_default());
         // One that no other can follow says only that the data of the engine is damaged.
         if to.database == Some(database) && highest < limits::LAST_REVISION {
-            self.notice_older_copy(highest).await?;
+            self.take_over(highest).await?;
         }
-        let stored = self.db.extensions().await?;
+        let waits = self.settings.gate.waits().is_some();
+        if !waits && self.db.older_copy().await?.is_some() {
+            self.settings.gate.older_copy_found();
+            return Err(Trouble::OlderCopy);
+        }
+        let mut stored = self.db.extensions().await?;
+        if waits {
+            // Desk phones have to reach emergency services. An app could be anywhere by now.
+            for extension in &mut stored.extensions {
+                extension.devices.retain(|it| it.kind == DeviceKind::Desk);
+            }
+        }
         let facts = Facts {
             reach: self.progress.borrow().reach,
             ..self.settings.facts.clone()
         };
         let allow = Allow {
-            // Somebody has removed them all. If they were only left out, it is an accident.
-            remove_all_phones: start_empty || !stored.has_phones,
+            // Somebody has removed them all, or they wait. If they were only left out, it is an
+            // accident.
+            remove_all_phones: start_empty || waits || !stored.has_phones,
             other_database: start_empty,
             remove_emergency: start_empty,
         };
@@ -906,16 +936,19 @@ impl Worker {
         Ok(Step::Send(id, Order::Apply { site, allow }))
     }
 
-    async fn notice_older_copy(&self, highest: u64) -> Result<(), DbError> {
-        let caretaker = self.settings.caretaker.as_ref();
-        let mail = caretaker.map(|caretaker| (&caretaker.address, caretaker.older_copy()));
-        if self.db.notice_older_copy(highest, mail).await? {
-            warn!(
-                "an older copy of the data is in use, because the call engine knows a newer site \
-                 than this database. Removed phones and accounts may work again"
-            );
+    /// If this database has never given the highest revision that the engine names, it is an older
+    /// copy, and what was removed since then is back. While an update is being tried, nobody has
+    /// removed anything.
+    async fn take_over(&self, highest: u64) -> Result<(), Trouble> {
+        if self.db.has_given(highest).await? {
+            return Ok(());
         }
-        Ok(())
+        let is_older_copy = match self.settings.gate.trial().await {
+            Trial::Off => true,
+            Trial::On(_) => false,
+            Trial::NoFolder => return Err(Trouble::NoFolder),
+        };
+        Ok(self.db.take_over(highest, is_older_copy).await?)
     }
 
     fn tell_problems(&self, problems: Vec<Broken>) {

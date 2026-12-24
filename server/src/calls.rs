@@ -45,6 +45,9 @@ pub struct Answer {
     pub reason: Option<String>,
     pub legs: Option<Legs>,
     pub last_emergency: LastEmergency,
+    /// Nothing newer came when the command asked for it. The server does not say this.
+    #[serde(skip)]
+    pub is_old: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,10 +82,13 @@ pub async fn look(engine: &Engine, db: &Db) -> Answer {
             emergency: legs.emergency,
         }),
         last_emergency: match last {
+            // The newest one may be missing in the record.
+            _ if !engine.saves_journal() => LastEmergency::Unknown,
             Ok(Ok(Some(at))) => LastEmergency::At(at),
             Ok(Ok(None)) => LastEmergency::Never,
             Ok(Err(_)) | Err(_) => LastEmergency::Unknown,
         },
+        is_old: false,
     }
 }
 
@@ -94,60 +100,104 @@ fn milliseconds(time: Duration) -> u64 {
 /// about calls is then as new as it can be.
 pub async fn wait(mut ask: impl AsyncFnMut() -> io::Result<Answer>) -> io::Result<Answer> {
     let start = Instant::now();
+    let mut last = None;
     loop {
-        let answer = ask().await?;
+        let answer = match ask().await {
+            Ok(answer) => answer,
+            Err(error) if is_worth_another(&error, start) => {
+                sleep(EVERY).await;
+                continue;
+            }
+            Err(error) => return last.and_then(still_counts).ok_or(error),
+        };
         let waited = start.elapsed();
         let is_over = match answer.away_ms {
             None => answer.has_site || waited >= WAIT,
             Some(away) => (away >= milliseconds(WAIT) && waited >= TRIES) || waited >= LONGEST,
         };
         if !is_over {
+            last = Some((answer, Instant::now()));
             sleep(EVERY).await;
             continue;
         }
         let was_there = answer.away_ms.is_none();
-        let newest = newest(&mut ask, answer).await?;
+        let newest = newest(&mut ask, answer, start).await?;
         // Gone just now, for example because it is being replaced.
         if was_there && newest.away_ms.is_some() && waited < LONGEST {
+            last = None;
             continue;
         }
         return Ok(newest);
     }
 }
 
-/// The same with calls that the engine was asked for from now on, if it says so soon.
+/// The same with calls that the engine was asked for from now on. If nobody says so soon, what was
+/// said before counts only if it names a call to emergency services.
 async fn newest(
     ask: &mut impl AsyncFnMut() -> io::Result<Answer>,
     first: Answer,
+    start: Instant,
 ) -> io::Result<Answer> {
     let now = Instant::now();
-    let mut newest = first.clone();
-    while newest.away_ms.is_none() && now.elapsed() < FRESH {
+    let had_site = first.has_site;
+    let mut newest = (first, now);
+    let mut answers_since = now;
+    while newest.0.away_ms.is_none() && answers_since.elapsed() < FRESH {
         sleep(FRESH_EVERY).await;
         let since = milliseconds(now.elapsed());
-        newest = ask().await?;
+        let mut answer = match ask().await {
+            Ok(answer) => answer,
+            Err(error) => {
+                if let Some(old) = still_counts(newest.clone()) {
+                    return Ok(old);
+                }
+                if !is_worth_another(&error, start) {
+                    return Err(error);
+                }
+                // The engine had no chance to say anything in that time.
+                answers_since = Instant::now();
+                continue;
+            }
+        };
         // A change of this moment is on its way.
-        newest.has_site |= first.has_site && newest.away_ms.is_none();
-        if newest
-            .legs
-            .as_ref()
-            .is_some_and(|legs| legs.age_ms <= since)
-        {
-            break;
+        answer.has_site |= had_site && answer.away_ms.is_none();
+        let legs = answer.legs.as_ref();
+        if legs.is_some_and(|legs| legs.age_ms <= since) {
+            return Ok(answer);
         }
+        newest = (answer, Instant::now());
     }
-    Ok(newest)
+    let nobody_knows = Answer {
+        legs: None,
+        ..newest.0.clone()
+    };
+    Ok(still_counts(newest).unwrap_or(nobody_knows))
+}
+
+/// The server was only slow, which says nothing about calls.
+fn is_worth_another(error: &io::Error, start: Instant) -> bool {
+    error.kind() == io::ErrorKind::TimedOut && start.elapsed() < WAIT
+}
+
+/// An answer from then, if it names a call to emergency services.
+fn still_counts((mut answer, then): (Answer, Instant)) -> Option<Answer> {
+    let legs = answer.legs.as_mut().filter(|legs| legs.emergency > 0)?;
+    legs.age_ms = legs.age_ms.saturating_add(milliseconds(then.elapsed()));
+    answer.is_old = true;
+    Some(answer)
 }
 
 impl Answer {
-    /// The number that the command ends with. The scripts of an update know these four.
+    /// The number that the command ends with. The scripts of an update know these five. After `wait`,
+    /// a 0 and an 11 are never from an old answer. That no call is up is only known for now.
     pub fn code(&self) -> u8 {
         let is_emergency = self.legs.as_ref().map(|legs| legs.emergency > 0);
         match (self.has_site, is_emergency) {
             (true, Some(false)) => 0,
             (true, Some(true)) => 9,
             (false, Some(true)) => 10,
-            (_, None) | (false, Some(false)) => 1,
+            (false, Some(false)) => 11,
+            (_, None) => 1,
         }
     }
 
@@ -170,10 +220,17 @@ impl Answer {
         if self.legs.as_ref().is_some_and(|legs| legs.emergency > 0) {
             lines.push("A CALL TO 000 IS UP. Do not replace anything now.".into());
         }
+        if let Some(legs) = self.legs.as_ref().filter(|_| self.is_old) {
+            lines.push(format!(
+                "There was no newer answer just now. This is from {} seconds ago.",
+                legs.age_ms / 1000
+            ));
+        }
         lines.push(match self.last_emergency {
             LastEmergency::Never => "LAST CALL TO 000: there is none in the record.".into(),
             LastEmergency::Unknown => {
-                "LAST CALL TO 000: nobody knows, because the server cannot read its record.".into()
+                "LAST CALL TO 000: nobody knows, because the server cannot read or save its record."
+                    .into()
             }
             LastEmergency::At(at) => {
                 let at = at.into();
@@ -251,6 +308,7 @@ mod tests {
                 reason: None,
                 legs: legs.filter(|_| away.is_none()),
                 last_emergency: LastEmergency::Never,
+                is_old: false,
             }
         }
 
@@ -277,7 +335,7 @@ mod tests {
         // The call began while this was waiting.
         let (code, took) = ends(|now| (None, now > 20.0, u16::from(now > 19.0))).await;
         assert!(code == 9 && (20.0..22.0).contains(&took), "{code} {took}");
-        for (emergency, wanted) in [(0, 1), (1, 10)] {
+        for (emergency, wanted) in [(0, 11), (1, 10)] {
             let (code, took) = ends(|_| (None, false, emergency)).await;
             assert!(
                 code == wanted && (30.0..32.0).contains(&took),
@@ -315,19 +373,119 @@ mod tests {
         assert_eq!(code, 0);
     }
 
-    /// What it has said last is better than nothing.
+    /// What it has said last counts only if there was a call to emergency services.
     #[tokio::test(start_paused = true)]
     async fn an_engine_that_does_not_say_how_it_is_keeps_nobody_waiting() {
-        let mut mute = Engine::new(|now| (None, now > 0.5, 1));
-        mute.is_mute = true;
-        let (code, took) = mute.wait().await;
-        assert!(code == 9 && (4.0..5.0).contains(&took), "{code} {took}");
-        let nothing = wait(async || {
-            let mut answer = Engine::new(|_| (None, true, 0)).ask();
-            answer.legs = None;
-            Ok(answer)
-        });
-        assert_eq!(nothing.await.unwrap().code(), 1);
+        for (has_site, emergency, wanted, seconds) in [
+            (true, 1, 9, 4),
+            (true, 0, 1, 4),
+            (false, 1, 10, 33),
+            (false, 0, 1, 33),
+        ] {
+            let mut mute = Engine::new(|now| (None, has_site && now > 0.5, emergency));
+            mute.is_mute = true;
+            let start = Instant::now();
+            let answer = wait(async || Ok(mute.ask())).await.unwrap();
+            assert_eq!(answer.code(), wanted);
+            assert_eq!(start.elapsed().as_secs(), seconds);
+            let text = answer.say(SystemTime::now(), &TimeZone::UTC);
+            let nobody_knows = text.contains("Nobody knows whether calls are up.");
+            assert_eq!(nobody_knows, emergency == 0, "{text}");
+            let old = format!("There was no newer answer just now. This is from {seconds} ");
+            assert_eq!(text.contains(&old), emergency == 1, "{text}");
+        }
+        for has_site in [true, false] {
+            let nothing = wait(async || {
+                let mut answer = Engine::new(|_| (None, has_site, 0)).ask();
+                answer.legs = None;
+                Ok(answer)
+            });
+            assert_eq!(nothing.await.unwrap().code(), 1);
+        }
+    }
+
+    /// What the command ends with, and after how many seconds, if the questions with these numbers
+    /// go wrong. A late one takes the 3 seconds that each has.
+    async fn with_errors(
+        state: State,
+        kind: io::ErrorKind,
+        goes_wrong: impl Fn(u32) -> bool,
+    ) -> (Option<u8>, f64) {
+        let mut engine = Engine::new(|_| state);
+        let start = engine.start;
+        let mut number = 0;
+        let answer = wait(async || {
+            number += 1;
+            if !goes_wrong(number) {
+                let answer = engine.ask();
+                sleep(Duration::from_millis(10)).await;
+                return Ok(answer);
+            }
+            if kind == io::ErrorKind::TimedOut {
+                sleep(Duration::from_secs(3)).await;
+            }
+            Err(kind.into())
+        })
+        .await;
+        let code = answer.map(|answer| answer.code()).ok();
+        (code, start.elapsed().as_secs_f64())
+    }
+
+    /// Three seconds are not much for a small machine, and a script goes by the number.
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_is_slow_is_asked_again() {
+        let late = io::ErrorKind::TimedOut;
+        for (has_site, emergency, wanted) in
+            [(true, 0, 0), (true, 1, 9), (false, 1, 10), (false, 0, 11)]
+        {
+            let state = (None, has_site, emergency);
+            for last_late in 1..=3 {
+                let (code, _) = with_errors(state, late, |number| number <= last_late).await;
+                assert_eq!(code, Some(wanted), "{state:?} after {last_late}");
+            }
+        }
+        // Also between the question that wakes the engine and the one that hears from it.
+        let quiet = (None, true, 0);
+        let (code, _) = with_errors(quiet, late, |number| [2, 3, 5].contains(&number)).await;
+        assert_eq!(code, Some(0));
+        for (first_late, wanted) in [(1, None), (2, None), (3, None), (4, Some(0))] {
+            let (code, took) = with_errors(quiet, late, |number| number >= first_late).await;
+            assert_eq!(code, wanted, "{first_late}");
+            assert!(code.is_some() || (30.0..35.0).contains(&took), "{took}");
+        }
+        // The 31st question ends the wait for the site. The two after it are about calls.
+        for (first_late, wanted) in [
+            (1, None),
+            (20, None),
+            (31, None),
+            (33, None),
+            (34, Some(11)),
+        ] {
+            let other_site = (None, false, 0);
+            let (code, _) = with_errors(other_site, late, |number| number >= first_late).await;
+            assert_eq!(code, wanted, "{first_late}");
+        }
+    }
+
+    /// A call that was heard of counts until somebody says that it is over.
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_never_comes_hides_no_call_to_emergency_services() {
+        for (has_site, wanted, longest) in [(true, 9, 5.0), (false, 10, 35.0)] {
+            for kind in [io::ErrorKind::TimedOut, io::ErrorKind::NotFound] {
+                // The first answer has nothing about calls yet.
+                let state = (None, has_site, 1);
+                let (code, took) = with_errors(state, kind, |number| number >= 3).await;
+                assert_eq!(code, Some(wanted), "{kind} {has_site}");
+                assert!(took < longest, "{kind}: {took}");
+            }
+        }
+        // Without one, there is nothing to wait for if the server is gone.
+        for first in 1..=2 {
+            let quiet = (None, false, 0);
+            let gone = io::ErrorKind::NotFound;
+            let (code, took) = with_errors(quiet, gone, |number| number >= first).await;
+            assert!(code.is_none() && took < 2.0, "{code:?} after {took}");
+        }
     }
 
     #[test]
@@ -343,6 +501,7 @@ mod tests {
                 emergency: 0,
             }),
             last_emergency: LastEmergency::Never,
+            is_old: false,
         };
         let zone = TimeZone::get("Australia/Melbourne").unwrap();
         let say = |answer: &Answer| answer.say(now.into(), &zone);
@@ -372,9 +531,20 @@ mod tests {
         let last = "LAST CALL TO 000: 5 days ago, on 20 Dec 2026, 14:03.";
         assert_eq!(say(&answer).lines().last(), Some(last));
 
-        answer.away_ms = Some(35_200);
         answer.has_site = false;
+        answer.legs = Some(Legs {
+            age_ms: 0,
+            ordinary: 0,
+            emergency: 0,
+        });
+        assert_eq!(answer.code(), 11);
+        let other_site = "The call engine does not have the site of this server.\n\
+                          No ordinary call is up.\nLAST CALL TO 000: ";
+        assert!(say(&answer).starts_with(other_site), "{}", say(&answer));
+
+        answer.away_ms = Some(35_200);
         answer.legs = None;
+        assert_eq!(answer.code(), 1);
         answer.last_emergency = LastEmergency::Unknown;
         let text = say(&answer);
         for wanted in [
