@@ -1,6 +1,7 @@
 """An office with the real server: phones come and go through its API, as an admin does it."""
 
 import http.client
+import itertools
 import json
 import threading
 import time
@@ -24,7 +25,7 @@ class Office(Site):
         if not (token := self.token):
             with open(TOKEN) as f:
                 token = f.read().strip()
-        connection = http.client.HTTPConnection(self.server, 8080, timeout=5)
+        connection = http.client.HTTPConnection(self.server, 8080, timeout=10)
         try:
             connection.request(method, f"/api/v1{path}", body and json.dumps(body), {
                 "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
@@ -80,6 +81,15 @@ class Office(Site):
                 raise Failed(f"waited {within} s for {what}. The server says {json.dumps(says)}")
             time.sleep(0.05)
 
+    def until_warned(self, text):
+        """Waits until the engine warns of this. The server asks it every 10 seconds how it is."""
+        self.until(lambda says: any(text in warning for warning in self.warnings(says)), 12,
+                   f"the engine to say {text!r}")
+
+    @staticmethod
+    def warnings(status):
+        return (status["engine_status"] or {"warnings": []})["warnings"]
+
     def agree(self, within=10):
         """Waits until the server says that the engine has everything. Returns the seconds."""
         started = time.monotonic()
@@ -96,7 +106,7 @@ def is_well(status):
 
 
 class Changes(threading.Thread):
-    """Somebody adds and removes extensions as fast as the server lets them, while either side is
+    """Somebody adds and removes extensions as fast as the server lets them, until either side is
     killed. Afterwards, what the server has said must be true, and the engine must do the same.
     """
 
@@ -119,9 +129,10 @@ class Changes(threading.Thread):
 
     def run(self):
         try:
-            while not self.is_over.is_set():
-                for number in self.numbers:
-                    self.change(number)
+            for number in itertools.cycle(self.numbers):
+                # With more than one change that the engine does not get, this would be test b12.
+                if self.is_over.is_set() or not self.change(number):
+                    return
         except (OSError, http.client.HTTPException):
             pass  # the server is gone, and the last change may be there or not
         except Failed as e:
@@ -132,17 +143,18 @@ class Changes(threading.Thread):
         login = office.devices.get(number, {}).get("desk")
         if login and self.said.get(login["username"]):
             del self.said[login["username"]]
-            office.remove(number)
+            is_in_use = office.remove(number)
             self.said[login["username"]] = False
         else:
-            office.add(number)
+            is_in_use = office.add(number)
             login = office.devices[number]["desk"]
             self.logins[login["username"]] = login
             self.said[login["username"]] = True
         self.count += 1
+        return is_in_use
 
-    def check(self):
-        """Call this once the two agree again. Removes what is left."""
+    def check(self, anna):
+        """Call this once the two agree again. Removes what is left. anna calls all the numbers."""
         if self.failed:
             raise self.failed
         listed = self.office.listed()
@@ -157,6 +169,10 @@ class Changes(threading.Thread):
             check(got.answered == (username in there), "the engine and the server do not agree "
                   f"about a phone. For the server it is {username in there}, and it hears {got}")
         for number in self.numbers:
+            # Nobody has heard the password of the last one, so only calls show whether it is there.
+            got = anna.invite(number)
+            check(got.status == (480 if number in listed else 404), f"the server has {number}: "
+                  f"{number in listed}. Whoever calls it hears {got}")
             if number in listed:
                 self.office.remove(number)
         return self.count

@@ -168,6 +168,8 @@ program="$program $(awk '/ready for calls/ { print $1; exit }' \
 carry_out() {
   case $1 in
     pause) docker pause "$run-engine" && sleep "$2" && docker unpause "$run-engine" ;;
+    freeze) docker pause "$run-$2" ;;
+    thaw) docker unpause "$run-$2" ;;
     # It is not always over yet when Docker says that it has killed it.
     kill) docker kill "$run-$2" && docker wait "$run-$2" ;;
     stop) docker stop --timeout 10 "$run-$2" ;;

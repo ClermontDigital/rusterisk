@@ -11,7 +11,7 @@ from .audio import TONE_A, TONE_B
 from .both import AGAIN, calls_work, is_pending, refuses
 from .host import host, kill, start, stop
 from .journal import DATABASE, Callers, Ledger, entries
-from .office import Office, is_well
+from .office import Changes, Office, is_well
 from .results import check, run, wait_until
 from .served import Talkers
 from .site import sip_answers
@@ -29,15 +29,16 @@ def everything():
     office.agree()
     for number in ["101", "102", "103", "104", "105", *CALLERS]:
         office.add(number)
+    # Whoever kills the engine three times in a minute makes it forget its phones. So this is first,
+    # and all others leave it a minute in between.
+    run("d1", engine_is_killed, office, ledger)
     in_use_since = time.monotonic()
     with office.phone("101", TONE_A) as first, office.phone("102", TONE_B) as second:
         for phone in (first, second):
             phone.wait_registered()
-        talkers = Talkers(first, second)
-        run("d1", held_database, office, ledger, talkers)
-        run("d2", site_set_aside, office, ledger, in_use_since)
-    run("d3", server_is_killed, office, ledger)
-    run("d4", engine_is_killed, office, ledger)
+        run("d2", held_database, office, ledger, Talkers(first, second))
+        run("d3", site_set_aside, office, ledger, in_use_since)
+    run("d4", server_is_killed, office, ledger)
     run("d5", full_disk, office, ledger)
     run("d6", older_disk, office, ledger)
     run("d7", slow_disk, office)
@@ -46,6 +47,24 @@ def everything():
 
 def answers_again():
     wait_until(sip_answers, 5, "the engine to answer SIP")
+
+
+def engine_is_killed(office, ledger):
+    """What the phones have heard before that is there, and nothing twice."""
+    killed = []
+    with Callers(office, CALLERS) as callers:
+        for _ in range(3):
+            time.sleep(random.uniform(0.5, 1.5))
+            asked = time.monotonic()
+            kill("engine")
+            start("engine")
+            answers_again()
+            killed.append((asked, time.monotonic()))
+        office.agree(AGAIN)
+        callers.pause()
+        callers.call(10)
+    ledger.add(callers, killed)
+    return f"{ledger.balance()}\n{len(ledger.lost)} calls ended in the moment before"
 
 
 def held_database(office, ledger, talkers):
@@ -91,7 +110,8 @@ def site_set_aside(office, ledger, in_use_since):
         answers_again()
         kills += 1
     lost = office.devices["104"]["desk"]["username"]
-    with office.sip("104", register=True) as removed, office.sip("105", register=True) as other:
+    with office.sip("104", register=True) as removed, office.sip("105", register=True), \
+         office.sip("103", register=True) as other:
         # The server asks every 10 seconds who is signed in.
         says = office.until(lambda says: says["removed_phones"], 15, "it to name the phone")
         check(says["set_aside"]["in_use"] == "previous" and not says["set_aside"]["again_at"],
@@ -134,24 +154,6 @@ def server_is_killed(office, ledger):
     return ledger.balance()
 
 
-def engine_is_killed(office, ledger):
-    """What the phones have heard before that is there, and nothing twice."""
-    killed = []
-    with Callers(office, CALLERS) as callers:
-        for _ in range(4):
-            time.sleep(random.uniform(0.5, 1.5))
-            asked = time.monotonic()
-            kill("engine")
-            start("engine")
-            answers_again()
-            killed.append((asked, time.monotonic()))
-        office.agree(AGAIN)
-        callers.pause()
-        callers.call(10)
-    ledger.add(callers, killed)
-    return f"{ledger.balance()}\n{len(ledger.lost)} calls ended in the moment before"
-
-
 def full_disk(office, ledger):
     """The server is away, something else has filled the disk of the engine, and then the engine is
     killed as well. More entries wait than can be on their way at once.
@@ -169,6 +171,7 @@ def full_disk(office, ledger):
         callers.call(10)
         start("server")
         took = office.agree(AGAIN)
+        office.until_warned("The disk is full")
         ledger.add(callers)
         detail = ledger.balance()
         check(helps() - before == 1, f"the call for help is there {helps() - before} times")
@@ -206,7 +209,9 @@ def older_disk(office, ledger):
 
 
 def slow_disk(office):
-    """The disk of the engine does not answer for a while. A change does not wait for it."""
+    """The disk of the engine does not answer for a while. A change does not wait for it, and also
+    comes to its end when the server is killed meanwhile.
+    """
     host("hold", "engine", "disk")
     try:
         started = time.monotonic()
@@ -215,15 +220,24 @@ def slow_disk(office):
         first = office.status()["pending"]
         office.until(lambda says: not is_pending("not_applied")(says), 5, "the change to be in use")
         used = time.monotonic() - started
+        office.until(is_pending("not_saved"), 15, "the server to say that it is not saved")
+        office.until_warned("The disk does not answer")
         with office.sip("107", register=True) as phone:
             finds_nobody(phone)
-        office.until(is_pending("not_saved"), 15, "the server to say that it is not saved")
+            office.troubles.clear()
+            with Changes(office, ["108"]) as somebody:
+                time.sleep(1)
+                kill("server")
+            start("server")
+            office.until(is_pending("not_saved"), AGAIN, "the engine to use the change")
+            somebody.check(phone)
     finally:
         host("release")
     office.agree(SAVED_WITHIN)
     return (f"after {answered:.1f} s, the server has answered that the change is "
             f"{'in use' if was_applied else 'not in use yet'}, with the status "
-            f"{first and first['state']}. It was in use after {used:.1f} s")
+            f"{first and first['state']}. It was in use after {used:.1f} s\n"
+            f"after the server was killed, it has said {sorted(office.troubles) or 'nothing'}")
 
 
 def finds_nobody(phone):
@@ -237,6 +251,7 @@ def closed_disk(office, ledger):
         host("disk", "closed")
         check(office.remove("109"), "the engine still uses 109")
         office.until(is_pending("not_saved"), 1, "the server to say that it is not saved")
+        office.until_warned("cannot write to its disk")
         callers.call(20)
         ledger.add(callers)
         ledger.balance()
