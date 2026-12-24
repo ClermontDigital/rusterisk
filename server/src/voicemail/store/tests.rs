@@ -14,10 +14,8 @@ use std::{
 use tempfile::TempDir;
 
 use super::*;
-use crate::voicemail::office::{Sample, message_id, recording};
+use crate::voicemail::office::{Sample, extension_id, message_id, recording};
 
-const MAILBOX: MailboxId = MailboxId(7);
-const OTHER: MailboxId = MailboxId(4_294_967_295);
 const LEFT: u64 = 1_766_570_000;
 
 struct Setup {
@@ -34,13 +32,13 @@ impl Setup {
         Self { dir, store }
     }
 
-    fn mailbox(&self, mailbox: MailboxId) -> PathBuf {
-        self.dir.path().join("volume").join(mailbox.0.to_string())
+    fn mailbox(&self, extension: ExtensionId) -> PathBuf {
+        self.dir.path().join("volume").join(extension.to_string())
     }
 
     fn put(&self, n: u32) -> Sample {
         let sample = Sample::new(LEFT + u64::from(n), n);
-        sample.put(&self.mailbox(MAILBOX));
+        sample.put(&self.mailbox(ours()));
         sample
     }
 
@@ -49,15 +47,23 @@ impl Setup {
     }
 
     async fn messages(&self) -> Vec<MessageId> {
-        let found = self.scan().await.found.mailboxes.remove(&MAILBOX);
+        let found = self.scan().await.found.mailboxes.remove(&ours());
         let mut ids: Vec<_> = found.unwrap().into_iter().map(|m| m.id).collect();
         ids.sort();
         ids
     }
 
     async fn open(&self, sample: &Sample) -> Result<Recording, StoreError> {
-        self.store.open(MAILBOX, sample.id).await
+        self.store.open(ours(), sample.id).await
     }
+}
+
+fn ours() -> ExtensionId {
+    extension_id(7)
+}
+
+fn other() -> ExtensionId {
+    extension_id(8)
 }
 
 fn len(bytes: usize) -> u64 {
@@ -79,22 +85,20 @@ async fn everything_is_found() {
         ..Sample::new(LEFT + 2, 2)
     };
     for sample in [&new, &heard] {
-        sample.put(&setup.mailbox(MAILBOX));
+        sample.put(&setup.mailbox(ours()));
     }
-    fs::write(setup.mailbox(MAILBOX).join("greeting.wav"), recording(1)).unwrap();
+    fs::write(setup.mailbox(ours()).join("greeting.wav"), recording(1)).unwrap();
     // Someone has begun to leave one more.
     fs::write(
-        setup
-            .mailbox(MAILBOX)
-            .join(format!("{}.wav", message_id(3))),
+        setup.mailbox(ours()).join(format!("{}.wav", message_id(3))),
         recording(1),
     )
     .unwrap();
     // The folder of a mailbox stays when its last message goes.
-    fs::create_dir(setup.mailbox(OTHER)).unwrap();
+    fs::create_dir(setup.mailbox(other())).unwrap();
 
     let mut scan = setup.scan().await;
-    let mut messages = scan.found.mailboxes.remove(&MAILBOX).unwrap();
+    let mut messages = scan.found.mailboxes.remove(&ours()).unwrap();
     messages.sort_by_key(|message| message.left_at);
     let left_at = |n| SystemTime::UNIX_EPOCH + Duration::from_secs(LEFT + n);
     assert_eq!(
@@ -132,7 +136,7 @@ async fn everything_is_found() {
 async fn a_sheet_can_hold_anything() {
     let setup = Setup::new();
     let sample = setup.put(1);
-    let path = setup.mailbox(MAILBOX).join(format!("{}.json", sample.id));
+    let path = setup.mailbox(ours()).join(format!("{}.json", sample.id));
     let put = |text: &str| fs::write(&path, text).unwrap();
     // The message stays, without what makes no sense.
     for number in ["\"x\\n[evil]\"", "\"\"", "\"0412 345 678\"", "null"] {
@@ -141,7 +145,7 @@ async fn a_sheet_can_hold_anything() {
              \"device\":\"../../x\",\"heard\":false,\"more\":[1]}}"
         ));
         let scan = setup.scan().await;
-        let message = &scan.found.mailboxes[&MAILBOX][0];
+        let message = &scan.found.mailboxes[&ours()][0];
         assert_eq!((&message.number, &message.device), (&None, &None));
         assert_eq!(message.seconds, 4);
         assert!(scan.found.unknown_messages.is_empty());
@@ -151,9 +155,9 @@ async fn a_sheet_can_hold_anything() {
     for text in ["", "{}", "[]", "\u{0}", "{\"left_at\":\"tomorrow\"}", &long] {
         put(text);
         let scan = setup.scan().await;
-        assert!(scan.found.mailboxes[&MAILBOX].is_empty(), "{text:.40}");
+        assert!(scan.found.mailboxes[&ours()].is_empty(), "{text:.40}");
         assert_eq!(scan.found.unknown_messages, HashSet::from([sample.id]));
-        let problem = "the mailbox 7 has 1 messages that make no sense";
+        let problem = format!("the mailbox {} has 1 messages that make no sense", ours());
         assert_eq!(scan.problems, [problem]);
         assert!(!scan.is_unreadable, "it is no trouble with the disk");
     }
@@ -163,7 +167,7 @@ async fn a_sheet_can_hold_anything() {
 async fn a_recording_without_a_text_is_no_message() {
     let setup = Setup::new();
     let sample = setup.put(1);
-    let text = setup.mailbox(MAILBOX).join(format!("{}.json", sample.id));
+    let text = setup.mailbox(ours()).join(format!("{}.json", sample.id));
     fs::remove_file(text).unwrap();
     assert_eq!(setup.messages().await, []);
 }
@@ -181,7 +185,7 @@ async fn a_volume_that_is_not_there_is_not_an_empty_one() {
     assert!(matches!(found, Err(StoreError::Empty)), "{found:?}");
     assert!(setup.store.scan(false).await.is_ok());
     // The folder of a mailbox stays when its last message goes.
-    fs::create_dir(setup.mailbox(OTHER)).unwrap();
+    fs::create_dir(setup.mailbox(other())).unwrap();
     assert!(setup.store.scan(true).await.is_ok());
 }
 
@@ -189,18 +193,18 @@ async fn a_volume_that_is_not_there_is_not_an_empty_one() {
 async fn a_mailbox_that_cannot_be_read_does_not_hide_the_others() {
     let setup = Setup::new();
     let sample = setup.put(1);
-    let other = setup.mailbox(OTHER);
-    Sample::new(LEFT, 9).put(&other);
-    fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).unwrap();
+    let folder = setup.mailbox(other());
+    Sample::new(LEFT, 9).put(&folder);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
     // Whoever may read everything anyway cannot try this.
-    if fs::read_dir(&other).is_err() {
+    if fs::read_dir(&folder).is_err() {
         assert_eq!(setup.messages().await, [sample.id]);
         let scan = setup.scan().await;
-        assert_eq!(scan.found.unknown, HashSet::from([OTHER]));
+        assert_eq!(scan.found.unknown, HashSet::from([other()]));
         assert_eq!(scan.problems.len(), 1);
         assert!(scan.is_unreadable);
     }
-    fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(setup.scan().await.found.mailboxes.len(), 2);
 }
 
@@ -213,20 +217,20 @@ async fn no_link_is_followed() {
     sample.put(&secret);
 
     // First a whole mailbox.
-    symlink(&secret, setup.mailbox(MAILBOX)).unwrap();
+    symlink(&secret, setup.mailbox(ours())).unwrap();
     let scan = setup.scan().await;
-    assert_eq!(scan.found.unknown, HashSet::from([MAILBOX]));
+    assert_eq!(scan.found.unknown, HashSet::from([ours()]));
     assert!(setup.open(&sample).await.is_err());
-    fs::remove_file(setup.mailbox(MAILBOX)).unwrap();
+    fs::remove_file(setup.mailbox(ours())).unwrap();
 
     // Then its files.
-    fs::create_dir(setup.mailbox(MAILBOX)).unwrap();
+    fs::create_dir(setup.mailbox(ours())).unwrap();
     let names = ["json", "wav"].map(|kind| format!("{}.{kind}", sample.id));
     for name in &names {
-        symlink(secret.join(name), setup.mailbox(MAILBOX).join(name)).unwrap();
+        symlink(secret.join(name), setup.mailbox(ours()).join(name)).unwrap();
     }
     let scan = setup.scan().await;
-    assert!(scan.found.mailboxes[&MAILBOX].is_empty());
+    assert!(scan.found.mailboxes[&ours()].is_empty());
     assert_eq!(scan.found.unknown_messages, HashSet::from([sample.id]));
     assert_eq!(scan.bytes, 0);
     let opened = setup.open(&sample).await;
@@ -238,7 +242,7 @@ async fn no_link_is_followed() {
 async fn whatever_is_no_file_is_no_message() {
     let setup = Setup::new();
     let good = setup.put(1);
-    let mailbox = setup.mailbox(MAILBOX);
+    let mailbox = setup.mailbox(ours());
     fs::create_dir(mailbox.join(format!("{}.json", message_id(2)))).unwrap();
     let pipe = Sample::new(LEFT, 3);
     for kind in ["json", "wav"] {
@@ -257,13 +261,15 @@ async fn whatever_is_no_file_is_no_message() {
 async fn only_names_that_the_engine_gives_count() {
     let setup = Setup::new();
     let sample = setup.put(1);
-    let mailbox = setup.mailbox(MAILBOX);
+    let mailbox = setup.mailbox(ours());
     let long = format!("{}0.json", message_id(2));
     let upper = format!("{}.json", "A".repeat(32));
     for name in ["1.json", ".json", "new", &long, &upper, "x.json"] {
         fs::write(mailbox.join(name), sample.text()).unwrap();
     }
-    for name in ["0", "07", "+7", "4294967296", "e7", "lost+found"] {
+    let id = other().to_string();
+    let names = [&id[1..], &format!("0{id}"), &format!("+{}", &id[1..]), "8"];
+    for name in names.into_iter().chain([&*"A".repeat(32), "lost+found"]) {
         let folder = setup.dir.path().join("volume").join(name);
         Sample::new(LEFT, 4).put(&folder);
     }
@@ -285,7 +291,7 @@ async fn a_recording_is_read_in_parts() {
     assert_eq!(part, whole[20_000..30_000]);
     assert!(opened.read(opened.len() - 1, 2).await.is_err());
     // It is the same recording, also when the message is gone.
-    fs::remove_dir_all(setup.mailbox(MAILBOX)).unwrap();
+    fs::remove_dir_all(setup.mailbox(ours())).unwrap();
     assert_eq!(opened.read(0, 44).await.unwrap(), whole[..44]);
     assert!(matches!(setup.open(&sample).await, Err(StoreError::Gone)));
 }
@@ -294,7 +300,7 @@ async fn a_recording_is_read_in_parts() {
 async fn a_recording_that_is_far_too_large_is_refused() {
     let setup = Setup::new();
     let sample = setup.put(1);
-    let sound = setup.mailbox(MAILBOX).join(format!("{}.wav", sample.id));
+    let sound = setup.mailbox(ours()).join(format!("{}.wav", sample.id));
     // Takes no space: nothing is written.
     let file = fs::File::create(sound).unwrap();
     file.set_len(LARGEST_RECORDING).unwrap();

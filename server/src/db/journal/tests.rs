@@ -43,6 +43,8 @@ fn emergency(seq: u64, by: ::types::Caller, tried: Option<Tried>, connected: boo
             office: Some(OfficeId(1)),
             tried,
             connected,
+            more: 0,
+            more_tried: 0,
         }),
         ..entry(Store::Emergency, seq)
     }

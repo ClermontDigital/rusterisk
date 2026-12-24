@@ -37,7 +37,7 @@ use crate::{
     db::{Db, DbError},
     mail::Caretaker,
     push::Reach,
-    site::{Facts, describe, format_for},
+    site::{Facts, Numbers, describe, format_for},
     types::{DeviceId, ExtensionNumber},
     wake::WakeEvent,
 };
@@ -345,6 +345,7 @@ impl Engine {
             wakes,
             in_use: None,
             refused: Vec::new(),
+            numbers: Numbers::default(),
             untold: None,
             relapses: Relapses::default(),
             settles: None,
@@ -473,6 +474,8 @@ struct Worker {
     in_use: Option<SiteId>,
     /// Rows that the engine did not take, since the last change.
     refused: Vec<Broken>,
+    /// Of the extensions in the last site.
+    numbers: Numbers,
     untold: Option<Untold>,
     relapses: Relapses,
     /// When the site that is in use has worked for long enough.
@@ -811,6 +814,7 @@ impl Worker {
         let revision = self.db.revision_of(&content, to.revision, to.set_aside);
         let revision = revision.await?;
         described.leave_out(&self.refused);
+        self.numbers = described.numbers;
         self.tell_problems(described.left_out);
         let id = SiteId { database, revision };
         if to.set_aside == Some(revision) {
@@ -950,7 +954,7 @@ impl Worker {
             self.refused = why;
             return Some(Instant::now());
         }
-        let wait = self.failed(target, &Trouble::Refused(first));
+        let wait = self.failed(target, &Trouble::Refused(self.numbers.name(first)));
         // It may only have had no time. To a row it would say no again.
         is_about_all.then(|| Instant::now() + wait)
     }

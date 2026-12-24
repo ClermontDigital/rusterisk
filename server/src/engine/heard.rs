@@ -109,7 +109,7 @@ pub(super) fn limited(message: Result<Event, Unreadable>) -> Result<Event, Unrea
 
 fn limit_status(status: &mut EngineStatus) {
     limit(&mut status.version);
-    status.registered.truncate(DEVICES);
+    status.phones.truncate(DEVICES);
     status.offices.truncate(OFFICES);
     status.dropped.truncate(DROPPED_SENDERS_TOLD);
     status.warnings.truncate(WARNINGS);
@@ -137,13 +137,15 @@ mod tests {
     use std::net::IpAddr;
 
     use ::types::{
-        Dialled, ExtensionNumber, JournalId, OfficeId, RecordId, RequestId, Timestamp, TrunkId,
-        TrunkState,
+        Dialled, JournalId, OfficeId, RecordId, RequestId, Timestamp, TrunkId, TrunkState,
     };
     use link::{EmergencyState, Entry, LineStatus, OfficeStatus, Store};
 
     use super::*;
-    use crate::types::new_device_id;
+    use crate::{
+        fake_engine::phone,
+        types::{new_device_id, new_extension_id},
+    };
 
     /// What an engine can say at most in one text, with what would begin a line in the log.
     fn text() -> Box<str> {
@@ -186,8 +188,9 @@ mod tests {
             saved: true,
             legs: 0,
             emergency_legs: 0,
-            memory_mb: 0,
-            registered: vec![new_device_id(); 13_000],
+            memory_kb: 0,
+            processor_ms: 0,
+            phones: vec![phone(&new_device_id()); 13_000],
             lines: vec![line; 1_000],
             offices: vec![office; 1_000],
             minutes: 0,
@@ -199,7 +202,7 @@ mod tests {
             panic!("it is still a status");
         };
         assert_is_limited(&status.version);
-        assert_eq!(status.registered.len(), DEVICES);
+        assert_eq!(status.phones.len(), DEVICES);
         assert_eq!(status.offices.len(), OFFICES);
         assert_eq!(status.dropped.len(), DROPPED_SENDERS_TOLD);
         assert_eq!(status.warnings.len(), WARNINGS);
@@ -273,13 +276,13 @@ mod tests {
         let record = RecordId::parse(&"a".repeat(32)).unwrap();
         let normal = entry(Entry::Rings {
             record,
-            extensions: vec![ExtensionNumber::parse("101").unwrap(); 32],
+            extensions: vec![new_extension_id(); 32],
         });
         assert_eq!(limited(Ok(normal.clone())), Ok(normal));
 
         let rings = Entry::Rings {
             record,
-            extensions: vec![ExtensionNumber::parse("101").unwrap(); 30_000],
+            extensions: vec![new_extension_id(); 6_000],
         };
         let limit = Entry::LimitReached {
             limit: text(),

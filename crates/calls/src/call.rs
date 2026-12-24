@@ -1,16 +1,12 @@
 //! One call, from the first message to the last.
 
-use std::{
-    collections::{BTreeSet, VecDeque},
-    iter, mem,
-    net::IpAddr,
-    time::Duration,
-};
+use std::{collections::BTreeSet, iter, mem, net::IpAddr, time::Duration};
 
+use link::{Extension, Site, Target};
 use types::{
-    CallId, Caller, Cause, ContactId, Destination, DeviceId, DeviceKind, Dialled, ExtensionNumber,
-    Gone, Lane, LegId, OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder,
-    SoundOrder,
+    CallId, Caller, Cause, ContactId, Destination, DeviceId, DeviceKind, Dialled, ExtensionId,
+    ExtensionNumber, Gone, GroupId, Lane, LegId, OfferId, RecordId, Refusal, Rejection, Sdp, Shown,
+    Side, SignalOrder, SoundOrder, limits,
 };
 
 use crate::{
@@ -51,9 +47,14 @@ pub struct Call {
     caller: Party,
     /// If not, it wants our offer.
     has_offered: bool,
-    /// What is still to come if nobody answers.
-    steps: VecDeque<Step>,
+    /// Where it goes if nobody answers.
+    next: Option<Step>,
+    /// How many more it can take. The rules allow no longer way, but a site from the disk is used
+    /// even if it does not follow them, and nobody may ring in a circle.
+    steps: usize,
     ringing: Vec<Phone>,
+    /// How long they ring, until the first one of them does.
+    ring_for: Option<Duration>,
     ring_until: Duration,
     /// Why no phone has answered that has stopped ringing. The reason that says most.
     unanswered: Cause,
@@ -72,7 +73,9 @@ pub struct Call {
 #[derive(Debug)]
 struct Phone {
     party: Party,
-    extension: ExtensionNumber,
+    extension: ExtensionId,
+    /// That of the extension, as it was when this began to ring.
+    number: ExtensionNumber,
     device: DeviceId,
     contact: ContactId,
     call: CallId,
@@ -98,8 +101,10 @@ impl Call {
             shown: plan.shown,
             caller: Party::new(caller, 0),
             has_offered: false,
-            steps: plan.steps,
+            next: Some(plan.first),
+            steps: limits::TARGET_STEPS,
             ringing: Vec::new(),
+            ring_for: None,
             ring_until: Duration::ZERO,
             unanswered: Cause::Offline,
             hears_ringing: false,
@@ -125,7 +130,7 @@ impl Call {
                 sdp,
             });
         }
-        self.next(office)
+        self.go_on(office)
     }
 
     pub fn parties(&self) -> impl Iterator<Item = &Party> {
@@ -159,11 +164,24 @@ impl Call {
         self.is_joined
     }
 
-    /// Takes the next step of the plan. Without one, the call is over.
-    fn next(&mut self, office: &mut Office) -> Outcome {
-        while let Some(step) = self.steps.pop_front() {
-            let begun = match step {
-                Step::Ring { extension } => self.ring(&extension, office),
+    /// Takes the next step. Without one the call is over, and this says why nobody has answered.
+    fn go_on(&mut self, office: &mut Office) -> Outcome {
+        while let Some(step) = self.next.take() {
+            let Some(steps) = self.steps.checked_sub(1) else {
+                break;
+            };
+            self.steps = steps;
+            let rings = match step {
+                Step::To(Target::Extension(id)) => self.ring_extension(id, office),
+                Step::To(Target::Group(id)) => self.ring_group(id, office),
+                Step::To(Target::Outside { then, .. }) => {
+                    // No call can go out yet.
+                    self.next = then.map(|then| Step::To(*then));
+                    continue;
+                }
+                // Nothing can speak, take a message or look at the hours yet. To ring without an
+                // end or to stay silent would be worse than to hang up.
+                Step::To(Target::Messages(_) | Target::Say(_) | Target::ByHours { .. }) => break,
                 #[cfg(any(test, feature = "faults"))]
                 Step::Break => panic!("the fault that someone has dialled"),
                 #[cfg(any(test, feature = "faults"))]
@@ -171,39 +189,67 @@ impl Call {
                     let (leg, clips) = (self.caller.leg.id, Vec::new());
                     let repeat = false;
                     office.sound(SoundOrder::Play { leg, clips, repeat });
-                    self.ring_until = office.now.saturating_add(office.settings.ring);
+                    self.ring_until = office.now.saturating_add(limits::RINGS_WITHIN);
                     Ok(())
                 }
             };
-            match begun {
+            match rings {
                 Ok(()) => return Ok(()),
-                Err(why) => self.unanswered = why,
+                Err(why) => self.nobody_there(why),
             }
         }
         Err(self.unanswered)
     }
 
-    fn ring(&mut self, extension: &ExtensionNumber, office: &mut Office) -> Result<(), Cause> {
-        let (site, places, from) = (office.site, office.places, &self.record.from);
-        let mut extensions = site.extensions.iter();
-        let extension = extensions
-            .find(|known| known.number == *extension)
-            .ok_or(Cause::NotFound)?;
-        let phones: Vec<_> = extension
-            .devices
-            .iter()
-            // Someone who dials their own number is looking for their other phones.
-            .filter(|device| !matches!(from, Caller::Device(id) if *id == device.id))
-            .filter_map(|device| Some((device, places.get(&device.id)?)))
-            .collect();
+    /// Keeps the reason that says most.
+    fn nobody_there(&mut self, why: Cause) {
+        if says(why) > says(self.unanswered) {
+            self.unanswered = why;
+        }
+    }
+
+    fn ring_extension(&mut self, id: ExtensionId, office: &mut Office) -> Outcome {
+        let extension = extension(office.site, id).ok_or(Cause::NotFound)?;
+        self.next = extension.then.clone().map(Step::To);
+        if extension.away {
+            return Err(Cause::NoAnswer);
+        }
+        self.ring(&[extension], extension.seconds, office)
+    }
+
+    fn ring_group(&mut self, id: GroupId, office: &mut Office) -> Outcome {
+        let site = office.site;
+        let mut groups = site.groups.iter();
+        let group = groups.find(|it| it.id == id).ok_or(Cause::NotFound)?;
+        self.next = group.then.clone().map(Step::To);
+        let members = group.members.iter().filter_map(|id| extension(site, *id));
+        let members: Vec<_> = members.filter(|member| !member.away).collect();
+        if members.is_empty() {
+            return Err(Cause::NoAnswer);
+        }
+        self.ring(&members, group.seconds, office)
+    }
+
+    /// Rings all their phones at once, except the one that calls.
+    fn ring(&mut self, extensions: &[&Extension], seconds: u8, office: &mut Office) -> Outcome {
+        let mut phones = Vec::new();
+        for extension in extensions {
+            // This tells the phones of one person that it is the same call.
+            let call = CallId::generate(office.random);
+            for device in &extension.devices {
+                let is_caller = matches!(&self.record.from, Caller::Device(id) if *id == device.id);
+                let place = office.places.get(&device.id).filter(|_| !is_caller);
+                phones.extend(place.map(|place| (*extension, device, *place, call)));
+            }
+        }
+        phones.truncate(limits::PHONES_PER_CALL);
         if phones.is_empty() {
             return Err(Cause::Offline);
         }
         if phones.len() > office.room {
             return Err(Cause::Full);
         }
-        let call = CallId::generate(office.random);
-        for (device, place) in phones {
+        for (extension, device, place, call) in phones {
             let mut leg = Leg::of_called(self.lane(), office);
             leg.open(device.kind, place.address, office);
             office.sound(SoundOrder::MakeOffer {
@@ -213,7 +259,8 @@ impl Call {
             });
             self.ringing.push(Phone {
                 party: Party::new(leg, 1),
-                extension: extension.number.clone(),
+                extension: extension.id,
+                number: extension.number.clone(),
                 device: device.id.clone(),
                 contact: place.contact,
                 call,
@@ -221,8 +268,11 @@ impl Call {
                 answer: None,
             });
         }
-        self.unanswered = Cause::Offline;
-        self.ring_until = office.now.saturating_add(office.settings.ring);
+        let site_says = Duration::from_secs(seconds.into());
+        let time = office.settings.ring.unwrap_or(site_says);
+        let begins = office.now.saturating_add(limits::RINGS_WITHIN);
+        self.ring_for = Some(time);
+        self.ring_until = begins.saturating_add(time);
         Ok(())
     }
 
@@ -267,6 +317,9 @@ impl Call {
     pub fn rings(&mut self, leg: LegId, early: Option<Sdp>, office: &mut Office) -> Outcome {
         if let Some(phone) = self.phone(leg) {
             phone.early = early.or(phone.early.take());
+            if let Some(time) = self.ring_for.take() {
+                self.ring_until = self.ring_until.min(office.now.saturating_add(time));
+            }
             if !self.hears_ringing {
                 self.hears_ringing = true;
                 office.signal(SignalOrder::Progress {
@@ -357,7 +410,8 @@ impl Call {
             self.caller.has_offer(THEIRS, tells, office.now);
         }
         let by = link::Party::Extension {
-            number: phone.extension.clone(),
+            id: phone.extension,
+            number: phone.number.clone(),
             device: phone.device.clone(),
         };
         office.journal(self.record.answered(office.now, by));
@@ -398,11 +452,9 @@ impl Call {
         if let Some(phone) = phone.or_else(|| self.first.take()) {
             office.end(phone.party.leg, why);
         }
-        if says(why) > says(self.unanswered) {
-            self.unanswered = why;
-        }
+        self.nobody_there(why);
         if self.ringing.is_empty() && self.first.is_none() {
-            return self.next(office);
+            return self.go_on(office);
         }
         // If someone else has answered, that one has its turn when sound has made its reply.
         Ok(())
@@ -440,7 +492,7 @@ impl Call {
         }
         self.stop_ringing(Cause::NoAnswer, office);
         self.unanswered = Cause::NoAnswer;
-        self.next(office)
+        self.go_on(office)
     }
 
     // Rounds after the first one.
@@ -550,6 +602,10 @@ impl Call {
     }
 }
 
+fn extension(site: &Site, id: ExtensionId) -> Option<&Extension> {
+    site.extensions.iter().find(|it| it.id == id)
+}
+
 pub fn cause_of(gone: Gone) -> Cause {
     match gone {
         Gone::HungUp | Gone::Cancelled => Cause::HungUp,
@@ -560,9 +616,10 @@ pub fn cause_of(gone: Gone) -> Cause {
 /// How much a reason tells the caller when several phones had different ones.
 fn says(why: Cause) -> u8 {
     match why {
-        Cause::Busy => 3,
-        Cause::NoCodec => 2,
-        Cause::Broken | Cause::HungUp => 1,
+        Cause::Busy => 4,
+        Cause::NoCodec => 3,
+        Cause::Broken | Cause::HungUp => 2,
+        Cause::NoAnswer | Cause::Full => 1,
         _ => 0,
     }
 }

@@ -60,6 +60,9 @@ pub const ROUNDS_WAITING: usize = 20;
 /// `BYE` and `CANCEL` are not counted.
 pub const REQUESTS_PER_SECOND: usize = 20;
 pub const PHONES_PER_CALL: usize = 32;
+/// The time for ringing begins when the first phone rings, but not later than this. A push needs a
+/// while to wake an app.
+pub const RINGS_WITHIN: Duration = Duration::from_secs(15);
 pub const CALLS_STARTED_PER_DEVICE: usize = 4;
 pub const LONGEST_CALL: Duration = Duration::from_secs(4 * 60 * 60);
 /// After this long without sound, the engine asks the phone whether it is still there.
@@ -130,6 +133,8 @@ pub const RECORDINGS: usize = 20;
 pub const EXTENSIONS: usize = 500;
 pub const DEVICES: usize = 1000;
 pub const DEVICES_PER_EXTENSION: usize = 10;
+/// Of what a phone says about itself.
+pub const MODEL_CHARACTERS: usize = 60;
 /// Two for each office.
 pub const TRUNKS: usize = 20;
 pub const NETWORKS_PER_TRUNK: usize = 50;
@@ -147,8 +152,8 @@ pub const NETWORKS_PER_OFFICE: usize = 50;
 pub const NUMBERS: usize = 500;
 pub const GROUPS: usize = 50;
 pub const MEMBERS_PER_GROUP: usize = 32;
-/// How long a group rings.
-pub const GROUP_SECONDS: RangeInclusive<u8> = 5..=120;
+/// How long an extension, a group or a number outside rings.
+pub const RING_SECONDS: RangeInclusive<u8> = 5..=120;
 pub const SCHEDULES: usize = 50;
 /// Three for each day of a week.
 pub const OPENINGS_PER_WEEK: usize = 21;
@@ -164,7 +169,9 @@ pub const LAST_REVISION: u64 = 1 << 53;
 
 // The connection between the engine and the server.
 
-pub const APPLY_BYTES: usize = 2 * MB;
+/// The largest site takes 2.4 MB: 1.0 for 500 numbers that each go five steps, 0.8 for 500 extensions
+/// with 1,000 devices, 0.4 for 50 schedules, and 0.2 for groups, trunks and all the rest.
+pub const APPLY_BYTES: usize = 3 * MB;
 pub const MESSAGE_BYTES: usize = 256 * KB;
 pub const ALIVE_EVERY: Duration = Duration::from_secs(2);
 pub const SILENT_AFTER: Duration = Duration::from_secs(5);

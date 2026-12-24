@@ -184,7 +184,8 @@ impl Worker {
             return;
         };
         let status = self.progress.borrow().status.clone();
-        let signed_in = status.map(|status| status.registered).unwrap_or_default();
+        let phones = status.map(|status| status.phones).unwrap_or_default();
+        let signed_in: Vec<_> = phones.into_iter().map(|phone| phone.device).collect();
         let told = async {
             let removed = self.db.removed_among(&signed_in).await?;
             let (told, letter) = match (untold.told, removed.is_empty()) {

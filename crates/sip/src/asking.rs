@@ -87,6 +87,15 @@ impl Asking {
         self.habit == Habit::Replies
     }
 
+    /// For people. `None`: it has not replied yet, or not since it was silent.
+    pub fn still_replies(&self) -> Option<bool> {
+        match self.habit {
+            Habit::Unknown => None,
+            Habit::Replies => Some(true),
+            Habit::Silent => Some(false),
+        }
+    }
+
     pub fn is_reply(&self, response: &Response) -> bool {
         let open = self.open.as_ref();
         open.is_some_and(|open| open.branch == response.branch && open.method == response.method)

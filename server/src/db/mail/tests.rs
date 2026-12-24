@@ -3,7 +3,7 @@ use super::{
         Caller, VoicemailChange, Wanted,
         tests::{add, open},
         voicemail::tests::{
-            DAY, PATIENCE, SAM, address, ago, change, confirm, entry, look, mail_to, mailbox,
+            DAY, PATIENCE, SAM, address, ago, change, confirm, entry, id_of, look, mail_to,
             message, message_id, new_link, number, record, want,
         },
     },
@@ -37,10 +37,10 @@ async fn nothing_is_mailed_before_the_address_is_confirmed() {
     let now = SystemTime::now();
     let notices = db.due_notices(now, PATIENCE).await.unwrap();
     assert!(notices.is_empty(), "nobody had the messages before");
-    let box_101 = mailbox(&db, "101").await;
+    let id_101 = id_of(&db, "101").await;
     let since = ago(DAY);
     let first = message(1, false, since);
-    assert!(!look(&db, box_101, vec![first.clone()]).await);
+    assert!(!look(&db, id_101, vec![first.clone()]).await);
 
     let expired = NewLink {
         expires_at: ago(Duration::from_secs(1)),
@@ -63,7 +63,7 @@ async fn nothing_is_mailed_before_the_address_is_confirmed() {
 
     // Only what came after that is mailed.
     let second = message(2, false, since);
-    assert!(look(&db, box_101, vec![first, second]).await);
+    assert!(look(&db, id_101, vec![first, second]).await);
     assert_eq!(due(&db, now).await, [(message_id(2), 0)]);
 }
 
@@ -75,7 +75,7 @@ async fn four_mails(db: &Db) -> [MessageId; 4] {
     let mut on_disk: Vec<_> = (1..=4).map(|n| message(n, false, since)).collect();
     // This one is from before the server was away for a long time.
     on_disk.push(message(5, false, ago(4 * DAY)));
-    look(db, mailbox(db, "101").await, on_disk).await;
+    look(db, id_of(db, "101").await, on_disk).await;
     [1, 2, 3, 4].map(message_id)
 }
 

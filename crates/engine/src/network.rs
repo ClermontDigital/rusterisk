@@ -11,7 +11,7 @@ use std::{
 };
 
 use calls::Input;
-use link::Site;
+use link::{PhoneStatus, Site};
 use sip::{Out, Path, Sip};
 use tokio::{
     net::UdpSocket,
@@ -82,6 +82,8 @@ pub trait Signalling: Send + 'static {
     fn due(&mut self, now: Now, out: &mut Out);
     fn next_due(&self) -> Option<Duration>;
     /// The phones that have signed in.
+    fn phones(&self, now: Now) -> Vec<PhoneStatus>;
+    /// The same phones, with all that the next engine needs to call them.
     fn registrations(&self, now: Now) -> Vec<Registration>;
     /// What an earlier engine has said about its phones.
     fn restore(&mut self, now: Now, kept: Vec<Registration>, out: &mut Out);
@@ -116,6 +118,10 @@ impl Signalling for Sip {
 
     fn next_due(&self) -> Option<Duration> {
         Sip::next_due(self)
+    }
+
+    fn phones(&self, now: Now) -> Vec<PhoneStatus> {
+        Sip::phones(self, now)
     }
 
     fn registrations(&self, now: Now) -> Vec<Registration> {
@@ -265,8 +271,7 @@ impl<S: Signalling> NetworkThread<S> {
                 }
             }
             Order::Look(mut seen, say) => {
-                let phones = self.signalling.registrations(self.clock.now());
-                seen.registered = phones.into_iter().map(|phone| phone.device).collect();
+                seen.phones = self.signalling.phones(self.clock.now());
                 seen.dropped = self.signalling.dropped();
                 let _ = say.send(seen);
             }
@@ -446,7 +451,7 @@ mod tests {
         files::made_up::MadeUp,
         kept::Kept,
         queue::queue,
-        test_support::{Diary, HERE, LANES, LONG, hear, leg, phone, record},
+        test_support::{Diary, HERE, LANES, LONG, hear, leg, phone, record, signed_in},
     };
 
     #[derive(Debug, PartialEq, Eq)]
@@ -510,6 +515,10 @@ mod tests {
         fn site(&mut self, _: Now, site: Arc<Site>, _: &mut Out) {
             self.told.add(Told::Site(site.revision));
             assert!(site.revision != u64::from(BROKEN), "on purpose");
+        }
+
+        fn phones(&self, _: Now) -> Vec<PhoneStatus> {
+            vec![signed_in(device(1))]
         }
 
         fn registrations(&self, _: Now) -> Vec<Registration> {
@@ -949,7 +958,7 @@ mod tests {
         let expected = Seen {
             legs: 3,
             emergency_legs: 0,
-            registered: vec![device(1)],
+            phones: vec![signed_in(device(1))],
             dropped: vec![(HERE.into(), 5)],
         };
         assert_eq!(seen.await, Ok(expected));

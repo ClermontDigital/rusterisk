@@ -11,6 +11,7 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use crate::{
     EMERGENCY_NUMBERS, Random,
     ids::{from_hex, write_hex},
+    limits::MODEL_CHARACTERS,
 };
 
 /// Why a value was refused. The text is safe to show to whoever sent it.
@@ -292,6 +293,43 @@ impl Serialize for KeyHash {
 
 read_with_parse!(KeyHash);
 
+/// The SHA-256 of a whole file, which says whether it is the one that is meant.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileSum([u8; 32]);
+
+impl FileSum {
+    pub fn of(file: &[u8]) -> Self {
+        Self(Sha256::digest(file).into())
+    }
+
+    pub fn parse(value: &str) -> Result<Self, Invalid> {
+        from_hex(value).map(Self).ok_or(Invalid {
+            code: "invalid_sum",
+            message: "This is not the sum of a file.",
+        })
+    }
+}
+
+impl fmt::Display for FileSum {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_hex(&self.0, f)
+    }
+}
+
+impl fmt::Debug for FileSum {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FileSum({self})")
+    }
+}
+
+impl Serialize for FileSum {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+read_with_parse!(FileSum);
+
 text_type! {
     /// Where a page is from, as a browser writes it in `Origin`: `https://`, a name, and a port if it
     /// is not 443.
@@ -331,6 +369,32 @@ impl Origin {
                           nothing else.",
             })
         }
+    }
+}
+
+text_type! {
+    /// What a phone says about itself, such as its make and its version. Anybody can write anything
+    /// there, so it is only for people to read and decides nothing.
+    PhoneModel
+}
+
+impl PhoneModel {
+    /// Leaves out what does not print as one byte, and whatever is too long. `None`: nothing is left.
+    pub fn of(text: &str) -> Option<Self> {
+        // A message writes these two with a backslash in front, so they would take two bytes.
+        let is_plain = |c: &char| matches!(*c, ' '..='~') && !matches!(*c, '"' | '\\');
+        let text: String = text.chars().filter(is_plain).collect();
+        let text: String = text.trim().chars().take(MODEL_CHARACTERS).collect();
+        let text = text.trim_end();
+        (!text.is_empty()).then(|| Self(text.into()))
+    }
+
+    pub fn parse(value: &str) -> Result<Self, Invalid> {
+        let model = Self::of(value).filter(|model| model.as_str() == value);
+        model.ok_or(Invalid {
+            code: "invalid_model",
+            message: "The model of a phone is 1 to 60 plain characters.",
+        })
     }
 }
 
@@ -579,11 +643,60 @@ mod tests {
     }
 
     #[test]
+    fn files_have_a_known_sum() {
+        let sum = FileSum::of(b"abc");
+        let hex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(FileSum::parse(hex), Ok(sum));
+        assert_ne!(sum, FileSum::of(b"abd"));
+        let json = serde_json::to_string(&sum).unwrap();
+        assert_eq!(json, format!("\"{hex}\""));
+        assert_eq!(serde_json::from_str::<FileSum>(&json).unwrap(), sum);
+        // Nobody can write one that says nothing.
+        for bad in ["", &hex[1..], &hex.to_uppercase()] {
+            assert!(FileSum::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn secrets_do_not_print() {
         let password = Secret::parse("example").unwrap();
         let digest = SipDigest::new(&DeviceId::generate(&mut Repeatable::new(1)), &password);
         let printed = format!("{password:?} {digest:?} {:?}", KeyHash::of("a"));
         assert_eq!(printed, "Secret(hidden) SipDigest(hidden) KeyHash(hidden)");
+    }
+
+    #[test]
+    fn models_of_phones() {
+        for (said, kept) in [
+            (
+                "Yealink SIP-T54W 96.86.0.100",
+                "Yealink SIP-T54W 96.86.0.100",
+            ),
+            ("  Snom/D785  ", "Snom/D785"),
+            ("a\r\nVia: b\0\u{1b}[31m", "aVia: b[31m"),
+            ("a\"b\\c", "abc"),
+            ("Zo\u{eb}\u{202e} phone", "Zo phone"),
+            ("<b>'x'&", "<b>'x'&"),
+        ] {
+            assert_eq!(PhoneModel::of(said).unwrap().as_str(), kept);
+        }
+        for nothing in ["", "   ", "\u{202e}\n", "\"\\"] {
+            assert_eq!(PhoneModel::of(nothing), None);
+        }
+        let of = |text: String| PhoneModel::of(&text).unwrap();
+        let longest = "a".repeat(60);
+        assert_eq!(of("a".repeat(5000)).as_str(), longest);
+        // A space is no good end.
+        assert_eq!(of("a".repeat(59) + " b").as_str(), "a".repeat(59));
+        // What takes the most room in a message takes one byte for each character.
+        let json = serde_json::to_string(&of((' '..='~').rev().collect())).unwrap();
+        assert_eq!(json.len(), 62);
+
+        assert_eq!(PhoneModel::parse(&longest).unwrap().as_str(), longest);
+        for bad in ["", " a", "a ", "a\"b", "a\nb", "\u{e9}", &"a".repeat(61)] {
+            assert!(PhoneModel::parse(bad).is_err(), "{bad:?}");
+            assert!(serde_json::from_value::<PhoneModel>(bad.into()).is_err());
+        }
     }
 
     #[test]
@@ -605,6 +718,7 @@ mod tests {
         let hash = KeyHash::of("abc");
         round(&hash, &format!("\"{}\"", hash.to_hex()));
         round(&DeviceKind::App, "\"App\"");
+        round(&PhoneModel::of("Snom").unwrap(), "\"Snom\"");
 
         assert!(serde_json::from_str::<ExtensionNumber>("\"0101\"").is_err());
         assert!(serde_json::from_str::<ExtensionNumber>("101").is_err());

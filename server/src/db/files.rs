@@ -9,10 +9,10 @@ use std::{
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
 use super::{
-    Action, Db, DbError, mailbox_from, text, unix_seconds,
+    Action, Db, DbError, extension_id_from, text, unix_seconds,
     voicemail::{Wanted, id_from, wanted_from},
 };
-use crate::types::{CallerNumber, DeviceId, MailboxId, MessageId};
+use crate::types::{CallerNumber, DeviceId, ExtensionId, MessageId};
 
 /// A mailbox has room for 50 heard messages. With more than this, the oldest go.
 const HEARD_KEPT: usize = 40;
@@ -40,9 +40,9 @@ pub struct FoundMessage {
 #[derive(Debug, Default)]
 pub struct Found {
     /// Without those that have no files at all.
-    pub mailboxes: HashMap<MailboxId, Vec<FoundMessage>>,
+    pub mailboxes: HashMap<ExtensionId, Vec<FoundMessage>>,
     /// Those that could not be read. Nothing is known about their messages.
-    pub unknown: HashSet<MailboxId>,
+    pub unknown: HashSet<ExtensionId>,
     /// Messages that are there and could not be read.
     pub unknown_messages: HashSet<MessageId>,
 }
@@ -54,15 +54,17 @@ pub struct Followed {
     pub is_mail_due: bool,
     /// Messages that are in the mailbox of someone else too. Only the first place counts.
     pub doubles: usize,
+    /// Messages that were marked or are gone, although nobody has asked for that.
+    pub unasked: usize,
 }
 
 /// Something that only the engine can do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Task {
-    MarkHeard(MailboxId, MessageId),
-    Delete(MailboxId, MessageId),
-    /// Everything in the mailbox.
-    Erase(MailboxId),
+    MarkHeard(ExtensionId, MessageId),
+    Delete(ExtensionId, MessageId),
+    /// Every message of an extension that is no more.
+    Erase(ExtensionId),
 }
 
 impl Db {
@@ -84,7 +86,7 @@ impl Db {
         };
         erase_again(&mut tx, disk).await?;
         let extensions = sqlx::query(
-            "SELECT id, number, mailbox, \
+            "SELECT id, number, \
              (voicemail AND mail_confirmed AND mail_to IS NOT NULL) AS mails FROM extensions",
         )
         .fetch_all(&mut *tx)
@@ -104,18 +106,18 @@ impl Db {
         for row in &extensions {
             let id: &[u8] = row.try_get("id")?;
             let known = known.remove(id).unwrap_or_default();
-            let Some(mailbox) = mailbox_from(row)? else {
+            let Some(id) = extension_id_from(row, "id")? else {
                 continue;
             };
-            if disk.unknown.contains(&mailbox) {
+            if disk.unknown.contains(&id) {
                 continue;
             }
             let extension = Extension {
-                id: String::from_utf8_lossy(id).into_owned(),
+                id: id.to_string(),
                 number: String::from_utf8_lossy(row.try_get("number")?).into_owned(),
                 mails: row.try_get("mails")?,
             };
-            let on_disk = disk.mailboxes.get(&mailbox);
+            let on_disk = disk.mailboxes.get(&id);
             let on_disk = on_disk.map(Vec::as_slice).unwrap_or_default();
             // What cannot be read is still there.
             let is_there = |known: &Known| {
@@ -138,7 +140,6 @@ impl Db {
         time: &Time,
         followed: &mut Followed,
     ) -> Result<(), DbError> {
-        let mut changed_by_phone = false;
         let mut known: HashMap<String, Known> = known
             .into_iter()
             .map(|known| (known.id.clone(), known))
@@ -158,7 +159,9 @@ impl Db {
             if row.heard != message.heard || (row.heard && row.wanted == Some(Wanted::Heard)) {
                 // With a wish of any kind, it may be the engine that has done what was asked
                 // first. Whoever marks a message and then deletes it is quicker than this.
-                changed_by_phone |= row.heard != message.heard && row.wanted.is_none();
+                if row.heard != message.heard && row.wanted.is_none() {
+                    followed.unasked += 1;
+                }
                 sqlx::query(
                     "UPDATE voicemail SET heard = ?1, \
                      wanted = CASE WHEN ?1 AND wanted = 'heard' THEN NULL ELSE wanted END, \
@@ -177,14 +180,12 @@ impl Db {
             left.push((message, row));
         }
         for gone in known.into_values() {
-            changed_by_phone |= gone.wanted != Some(Wanted::Delete);
+            if gone.wanted != Some(Wanted::Delete) {
+                followed.unasked += 1;
+            }
             sqlx::query("DELETE FROM voicemail WHERE id = ?")
                 .bind(&gone.id)
                 .execute(&mut *connection)
-                .await?;
-        }
-        if changed_by_phone {
-            self.record_here(connection, Action::ListenVoicemail, &extension.number, None)
                 .await?;
         }
 
@@ -214,36 +215,39 @@ impl Db {
     /// messages, oldest first.
     pub async fn tasks(&self) -> Result<Vec<Task>, DbError> {
         let mut tx = self.pool.begin().await?;
-        let erase = "SELECT id AS mailbox FROM mailboxes WHERE state = 'erase' ORDER BY id";
+        let erase = "SELECT extension_id FROM old_mailboxes WHERE state = 'erase' \
+                     ORDER BY extension_id";
         let erase = sqlx::query(erase).fetch_all(&mut *tx).await?;
         let wanted = sqlx::query(
-            "SELECT v.id, v.wanted, e.mailbox FROM voicemail v \
-             JOIN extensions e ON e.id = v.extension_id WHERE v.wanted IS NOT NULL \
-             ORDER BY v.left_at, v.id",
+            "SELECT id, wanted, extension_id FROM voicemail WHERE wanted IS NOT NULL \
+             ORDER BY left_at, id",
         )
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
         let erase = erase
             .iter()
-            .filter_map(|row| Some(Task::Erase(mailbox_from(row).ok()??)));
+            .filter_map(|row| Some(Task::Erase(extension_id_from(row, "extension_id").ok()??)));
         // One bad row must not keep the others from being done.
         let wanted = wanted.iter().filter_map(|row| {
-            let (mailbox, message) = (mailbox_from(row).ok()??, id_from(row).ok()?);
+            let extension = extension_id_from(row, "extension_id").ok()??;
+            let message = id_from(row).ok()?;
             Some(match wanted_from(row).ok()?? {
-                Wanted::Heard => Task::MarkHeard(mailbox, message),
-                Wanted::Delete => Task::Delete(mailbox, message),
+                Wanted::Heard => Task::MarkHeard(extension, message),
+                Wanted::Delete => Task::Delete(extension, message),
             })
         });
         Ok(erase.chain(wanted).collect())
     }
 
     /// Call this only when the engine has said that all files are gone.
-    pub async fn mailbox_erased(&self, mailbox: MailboxId) -> Result<(), DbError> {
-        sqlx::query("UPDATE mailboxes SET state = 'gone' WHERE id = ? AND state = 'erase'")
-            .bind(mailbox.0)
-            .execute(&self.pool)
-            .await?;
+    pub async fn mailbox_erased(&self, extension: ExtensionId) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE old_mailboxes SET state = 'gone' WHERE extension_id = ? AND state = 'erase'",
+        )
+        .bind(extension.to_string())
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 }
@@ -280,15 +284,16 @@ async fn steady_clock(
 
 /// A mailbox that was erased is back, for example with a volume from a backup.
 async fn erase_again(connection: &mut SqliteConnection, disk: &Found) -> Result<(), DbError> {
-    let gone = sqlx::query("SELECT id AS mailbox FROM mailboxes WHERE state = 'gone'")
+    let gone = sqlx::query("SELECT extension_id FROM old_mailboxes WHERE state = 'gone'")
         .fetch_all(&mut *connection)
         .await?;
     for row in &gone {
-        let Some(mailbox) = mailbox_from(row)?.filter(|id| disk.mailboxes.contains_key(id)) else {
+        let id = extension_id_from(row, "extension_id")?;
+        let Some(id) = id.filter(|id| disk.mailboxes.contains_key(id)) else {
             continue;
         };
-        sqlx::query("UPDATE mailboxes SET state = 'erase' WHERE id = ?")
-            .bind(mailbox.0)
+        sqlx::query("UPDATE old_mailboxes SET state = 'erase' WHERE extension_id = ?")
+            .bind(id.to_string())
             .execute(&mut *connection)
             .await?;
     }

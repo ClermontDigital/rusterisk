@@ -79,8 +79,7 @@ impl Writer {
             subject: format!("{count} more voicemail messages for {person}"),
             text: format!(
                 "There are {count} more voicemail messages for {person}. So many came in a short \
-                 time that there is no mail about each of them.\n\nListen to them in the app, or \
-                 call *97 from your phone.\n"
+                 time that there is no mail about each of them.\n\nListen to them in the app.\n"
             ),
             recording: None,
         }

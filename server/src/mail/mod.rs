@@ -49,15 +49,15 @@ use crate::{
     complaints::Complaints,
     db::{Claim, Db, DbError, DueMail, DueNotice, NewLink, Patience},
     signin::site::SiteUrl,
-    types::{ExtensionNumber, LinkKey, MailAddress, MailboxId, MessageId, SecretHash},
+    types::{ExtensionId, ExtensionNumber, LinkKey, MailAddress, MessageId, SecretHash},
     voicemail::Voicemail,
 };
 
 /// How many mails about messages may go out in an hour.
-const PER_MAILBOX: usize = 10;
+const PER_EXTENSION: usize = 10;
 const PER_SITE: usize = 100;
 /// The same for what someone asks for. It does not take anything from the others.
-const ASKED_PER_MAILBOX: usize = 10;
+const ASKED_PER_EXTENSION: usize = 10;
 const ASKED_PER_SITE: usize = 50;
 
 /// How long a link works.
@@ -130,7 +130,7 @@ enum Provider {
 enum Job {
     Notice(DueNotice),
     One(Box<DueMail>),
-    /// More than may go out one by one. They are all for the same mailbox.
+    /// More than may go out one by one. They are all for the same extension.
     Many(Vec<DueMail>),
 }
 
@@ -254,8 +254,8 @@ impl Mailer {
             voicemail,
             due,
             timing,
-            messages: Hourly::new(PER_MAILBOX, PER_SITE),
-            asked: Hourly::new(ASKED_PER_MAILBOX, ASKED_PER_SITE),
+            messages: Hourly::new(PER_EXTENSION, PER_SITE),
+            asked: Hourly::new(ASKED_PER_EXTENSION, ASKED_PER_SITE),
             renewing: tokio::sync::Mutex::default(),
             complaints: Mutex::default(),
         }
@@ -345,22 +345,22 @@ impl Mailer {
 
     fn choose(&self, due: Vec<DueMail>) -> Option<Job> {
         let now = Instant::now();
-        let mut groups: Vec<(MailboxId, Vec<DueMail>)> = Vec::new();
+        let mut groups: Vec<(ExtensionId, Vec<DueMail>)> = Vec::new();
         for mail in due {
-            let mailbox = mail.place.mailbox;
-            match groups.iter_mut().find(|(of, _)| *of == mailbox) {
+            let extension = mail.place.extension;
+            match groups.iter_mut().find(|(of, _)| *of == extension) {
                 Some((_, group)) => group.push(mail),
-                None => groups.push((mailbox, vec![mail])),
+                None => groups.push((extension, vec![mail])),
             }
         }
-        groups.into_iter().find_map(|(mailbox, mut mails)| {
-            let job = match self.messages.left(mailbox, now) {
+        groups.into_iter().find_map(|(extension, mut mails)| {
+            let job = match self.messages.left(extension, now) {
                 0 => return None,
                 // The last one that may go out says how many others there are.
                 1 if mails.len() > 1 => Job::Many(mails),
                 _ => Job::One(Box::new(mails.swap_remove(0))),
             };
-            self.messages.count(mailbox, now);
+            self.messages.count(extension, now);
             Some(job)
         })
     }
@@ -406,7 +406,7 @@ impl Mailer {
             .await
     }
 
-    /// One mail about messages that are all for the same mailbox.
+    /// One mail about messages that are all for the same extension.
     async fn send_many(&self, sender: &Sender, mails: &[DueMail]) -> Result<Outcome, DbError> {
         let claimed = self.claim(mails, false, None).await?;
         let Some(first) = mails.first().filter(|_| !claimed.is_empty()) else {
@@ -440,7 +440,7 @@ impl Mailer {
         });
         let claimed = claimed.await;
         if claimed.as_ref().map_or(true, Vec::is_empty) {
-            self.messages.give_back(first.place.mailbox);
+            self.messages.give_back(first.place.extension);
         }
         claimed
     }
@@ -461,7 +461,7 @@ impl Mailer {
             Err(MailError::TimedOut) => {}
             Err(error) => {
                 if error != MailError::Broken {
-                    self.messages.give_back(mail.place.mailbox);
+                    self.messages.give_back(mail.place.extension);
                 }
                 let next_try = self.after_failure(mail.tries);
                 self.db.mail_refused(claimed, next_try).await?;
@@ -534,7 +534,7 @@ impl Mailer {
         let target = self.db.confirm_target(number).await?;
         let to = target.to.ok_or(MailTrouble::NoAddress)?;
         let sender = self.sender()?;
-        self.ask(target.mailbox)?;
+        self.ask(target.extension)?;
         let person = Person {
             name: &target.name,
             number,
@@ -552,8 +552,8 @@ impl Mailer {
         self.send_now(sender, &to, letter).await
     }
 
-    /// Mails a new link in the place of this one, to the address that mail about this mailbox goes
-    /// to now. The old one works until then.
+    /// Mails a new link in the place of this one, to the address that now gets mail about this
+    /// extension. The old one works until then.
     pub async fn renew(&self, key: &SecretHash) -> Result<(), MailTrouble> {
         let linked = self.db.linked_message(key, true).await?;
         let (to, _) = linked.mail.ok_or(MailTrouble::NoAddress)?;
@@ -561,7 +561,7 @@ impl Mailer {
         let Ok(_renewing) = self.renewing.try_lock() else {
             return Err(MailTrouble::TooMany(self.timing.send_now));
         };
-        self.ask(linked.place.mailbox)?;
+        self.ask(linked.place.extension)?;
         let person = Person {
             name: &linked.name,
             number: &linked.number,
@@ -591,8 +591,8 @@ impl Mailer {
         }
     }
 
-    fn ask(&self, mailbox: MailboxId) -> Result<(), MailTrouble> {
-        let taken = self.asked.take(mailbox, Instant::now());
+    fn ask(&self, extension: ExtensionId) -> Result<(), MailTrouble> {
+        let taken = self.asked.take(extension, Instant::now());
         taken.map_err(MailTrouble::TooMany)
     }
 
