@@ -277,6 +277,10 @@ async fn only_names_that_the_engine_gives_count() {
     let scan = setup.scan().await;
     assert_eq!(scan.found.mailboxes.len(), 1);
     assert!(scan.found.unknown_messages.is_empty());
+    // Without the real one, this is not the volume of the engine.
+    fs::remove_dir_all(mailbox).unwrap();
+    let found = setup.store.scan(true).await;
+    assert!(matches!(found, Err(StoreError::Empty)), "{found:?}");
 }
 
 #[tokio::test]
