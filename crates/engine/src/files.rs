@@ -156,7 +156,8 @@ impl Files for Folder {
             // What is not UTF-8 is not ours.
             let found = found?;
             let name = found.file_name().to_str().ok();
-            names.extend(name.filter(|name| ![".", ".."].contains(name)).map(Into::into));
+            let name = name.filter(|name| ![".", ".."].contains(name));
+            names.extend(name.map(Into::into));
         }
         Ok(names)
     }
@@ -245,8 +246,8 @@ pub fn read(files: &impl Files, path: &str, most: usize) -> io::Result<Option<Ve
     let Some(mut bytes) = files.read(path, most.saturating_add(SUM_BYTES))? else {
         return Ok(None);
     };
-    let whole = bytes.split_at_checked(SUM_BYTES);
-    if !whole.is_some_and(|(written, content)| sum(content).as_bytes() == written) {
+    let parts = bytes.split_at_checked(SUM_BYTES);
+    if parts.is_none_or(|(written, content)| sum(content).as_bytes() != written) {
         return Err(io::Error::other("it is damaged"));
     }
     bytes.drain(..SUM_BYTES);

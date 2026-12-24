@@ -227,7 +227,11 @@ impl Files for MadeUp {
         let mut state = self.state();
         let step = state.step();
         // As when there is no more space.
-        let written = if step.is_ok() { bytes } else { &bytes[..bytes.len() / 2] };
+        let written = if step.is_ok() {
+            bytes
+        } else {
+            &bytes[..bytes.len() / 2]
+        };
         state.content(path)?.bytes.extend(written);
         step
     }
