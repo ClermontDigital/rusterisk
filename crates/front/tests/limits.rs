@@ -48,14 +48,15 @@ const WEB_MEMORY: [usize; 3] = [4 * 1024, 8 * 1024, 14 * 1024];
 /// memory and what the kernel holds for its connections, in kilobytes. For desk phones, and for
 /// pages.
 ///
-/// The plan says 50 MB and 60 MB, and the front does not hold that: it takes 77 MB for desk
-/// phones. The plan counted 16 KB for each of the kernel's four buffers of a connection. Linux
-/// keeps about twice what it is asked for, and `rustls` keeps the bytes that it has read
-/// beside the piece that it has made of them. Asking the kernel for half would bring desk
-/// phones to 49 MB. For desk phones this is one and a half times what was measured, so that
-/// it does not grow unseen. For pages nothing was measured yet, and this is what the same
-/// count gives, with room.
-const NOBODY_READS: (usize, usize) = (115_000, 160_000);
+/// It has four parts: the front's own memory, what the kernel holds for the clients, what is on
+/// the way behind the front, and what is on the way back. The front asks the kernel for half of
+/// what it is to hold, because Linux keeps about twice what it is asked for. Of its own, a full
+/// connection takes about 48 KB and not 32: `rustls` keeps the bytes that it has read beside
+/// the piece that it has made of them.
+///
+/// Not measured yet with what the kernel is asked for now. These are what the count gives, and
+/// a fifth more.
+const NOBODY_READS: (usize, usize) = (60 * 1024, 63 * 1024);
 /// What 100,000 connections may leave behind, in kilobytes.
 const LEFT_BEHIND: usize = 2 * 1024;
 /// From the start of the program until its first client is passed on.
