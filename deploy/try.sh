@@ -10,7 +10,7 @@ exec < /dev/null; top=$(mktemp -d "${TMPDIR:-/tmp}/try.XXXXXX") || exit 1; test 
 if [ "${1:-}" = breaks ]; then
   n=0
   broken() {   # WHAT SCRIPT SED
-    n=$((n+1)); c=$top/b$n; mkdir "$c"; cp "$here/update-server" "$here/back-server" "$here/replace" "$c"
+    n=$((n+1)); c=$top/b$n; mkdir -p "$c/real"; cp "$here/update-server" "$here/back-server" "$here/replace" "$c"; cp "$here/real/run.sh" "$c/real"
     sed -e "$3" "$here/$2" > "$c/$2"
     if cmp -s "$here/$2" "$c/$2"; then echo "WRONG  nothing was broken: $1"; bad=1; return; fi
     if ! "$BASH" -n "$c/$2"; then echo "WRONG  does not run: $1"; bad=1; return; fi
@@ -137,6 +137,11 @@ if [ "${1:-}" = breaks ]; then
   broken 'a call to 000 refuses a swap that cuts nothing' replace 's/case \$code in 9|10) runs ;;/case $code in 9|10) ;;/'
   broken 'nobody looks again' replace 's/ && stays; }$/; }/'
   broken 'it looks again at once' replace 's/^stays() { sleep 12; /stays() { /'
+  broken 'the run with the real docker fills a disk without a look at it' real/run.sh 's/^  small "\$c" && dd /  dd /'
+  broken 'it fills a disk without an end' real/run.sh 's/ bs=4k count=16 / bs=4k /'
+  broken 'nobody looks at that disk before the first file is written there' real/run.sh '/^  small "\$c" || {$/,/^  }$/d'
+  broken 'a folder on the disk of its parent counts as a disk of its own' real/run.sh 's/ \[ "\$own" != "\$above" \] &&//'
+  broken 'a large disk counts as a small one' real/run.sh 's/ && \[ "\$kb" -le 1024 \]$//'
   echo "$n breaks, bash $BASH_VERSION"; exit $bad
 fi
 
@@ -264,6 +269,14 @@ for s in update-server back-server replace; do
   want "$s touches no second service" "$(grep -cE 'docker compose (up|run|restart) ' "$from/$s")" "$(grep -cE 'docker compose (up|run|restart) .*--no-deps ' "$from/$s")"
   want "$s waits for health, and not for ever" "$(grep -c 'docker compose up ' "$from/$s")" "$(grep -cE 'docker compose up .*--wait .*--wait-timeout (180|60) ' "$from/$s")"
   want "$s asks Docker itself what it has started" "$(grep -c 'docker compose up ' "$from/$s")" "$(grep -A1 'docker compose up ' "$from/$s" | grep -cE '^healthy server \|\| false$|&& was=\$\(is\) && good && stays; \}$')"; done
+# The run with the real docker fills a disk in one step. These stand-ins say on which disk a folder lies, and how much that disk holds.
+mkdir "$top/disk"; printf '%s\n' '#!/bin/bash' '[ -z "${NO_STAT:-}" ] || exit 1' 'case $3 in */..) echo "$ABOVE" ;; *) echo "$OWN" ;; esac' > "$top/disk/stat"
+printf '%s\n' '#!/bin/bash' '[ "$KB" != none ] || exit 1' 'printf "1K-blocks\n%8s\n" "$KB"' > "$top/disk/df"; chmod +x "$top/disk/stat" "$top/disk/df"
+eval "$(sed -n '/^small() {$/,/^}$/p' "$from/real/run.sh")"
+disk() { ( export OWN=$1 ABOVE=$2 KB=$3 NO_STAT=${4:-} PATH="$top/disk:$PATH"; if small "$top"; then echo small; else echo no; fi ); }
+want 'the run with the real docker takes a folder for a small disk of its own when it lies on another disk than its parent and holds 1 MiB at most' "$(disk 7 1 64) $(disk 7 1 1024)" 'small small'
+want 'and not when it lies on the disk of its parent, when that disk is larger, or when nobody can say' "$(disk 1 1 64) $(disk 7 1 1025) $(disk 7 1 480000000) $(disk 7 1 64 yes) $(disk 7 1 none)" 'no no no no no'
+want 'it fills a disk only after that look, with no more than a small disk holds, and writes nothing there before' "$(grep -c 'dd if=' "$from/real/run.sh") $(grep -c '^  small "\$c" && dd if=/dev/zero of="\$c/filler" bs=4k count=16 > /dev/null 2>&1$' "$from/real/run.sh") $(grep -A1 '^  mount -t tmpfs -o size=64k,mode=0700 tmpfs "\$c"$' "$from/real/run.sh" | grep -c '^  small "\$c" || {$')" '1 1 1'
 want 'update-server gives the server 30 s to end, each time' "$(grep -cE 'docker compose (stop|restart) ' "$from/update-server")" "$(grep -cE 'docker compose (stop -t 30|restart --no-deps -t 30) server' "$from/update-server")"
 
 if only update-server; then

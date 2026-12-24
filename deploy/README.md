@@ -41,7 +41,9 @@ authors expect of `docker`.
 
 **Only on a machine that is thrown away afterwards.** It writes `/etc/rusterisk`,
 `/var/lib/rusterisk` and `/var/lib/rusterisk-told`, takes port 80, removes containers and restarts Docker. So it refuses
-everywhere but on a runner that GitHub hosts, where it runs with every change.
+everywhere but on a runner that GitHub hosts, where it runs with every change. One step fills a
+disk: only a file system of its own that holds 1 MiB at most, and with no more than that. `try.sh`
+holds both.
 
 There the three scripts run as they are, as root, with the real `docker`. The images are stand-ins,
 and so is the compose file: three services without a network, `server`, `engine` and `phones`, each

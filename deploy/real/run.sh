@@ -257,6 +257,14 @@ fresh() { # an old server that runs, and what an update of last month left behin
   chown 10001:10001 "$c/before.db" "$c/after.db"
   chmod 0600 "$c"/*
 }
+# FOLDER: whether it is a file system of its own and a small one, 1 MiB at most. A step that fills a
+# disk asks this first: without its mount, the same folder lies on the disk of the machine.
+small() {
+  local own above kb
+  own=$(stat --format '%d' "$1" 2> /dev/null) && above=$(stat --format '%d' "$1/.." 2> /dev/null) &&
+    kb=$(df --output=size -k "$1" 2> /dev/null | tail -n 1 | tr -d ' ') || return 1
+  [ -n "$own" ] && [ -n "$above" ] && [ "$own" != "$above" ] && [ "${kb:-0}" -gt 0 ] 2> /dev/null && [ "$kb" -le 1024 ]
+}
 OLD='yes o o [migration 1 old-data ] '
 NEW='yes n n [migration 1 old-data migration 2 ] '
 SINCE='yes n n [migration 1 old-data migration 2 since ] '
@@ -582,13 +590,18 @@ if [ "$part" = update-server ]; then
   section 'A full disk'
   fresh
   mount -t tmpfs -o size=64k,mode=0700 tmpfs "$c"
+  small "$c" || {
+    echo "This step fills a disk, and $c is not a small file system of its own. It is not done."
+    exit 1
+  }
   printf 'migration 1\nlast-month\n' > "$c/before.db"
   echo older > "$c/after.db"
   echo "SERVER_IMAGE=$L" > "$c/image"
   touch "$c/trial"
   chown 10001:10001 "$c/before.db" "$c/after.db"
   chmod 0600 "$c"/*
-  dd if=/dev/zero of="$c/filler" bs=4k > /dev/null 2>&1
+  # Never more than that small disk holds, and never without the look at it.
+  small "$c" && dd if=/dev/zero of="$c/filler" bs=4k count=16 > /dev/null 2>&1
   update
   want 'no room for the copy' "$? $(state)" '1 no o o [migration 1 old-data ] '
   want 'nothing of the update is left, and the copy of last month is there' \
