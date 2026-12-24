@@ -13,6 +13,9 @@ use proptest::{prelude::*, sample::Index};
 use types::EMERGENCY_NUMBERS;
 
 use super::*;
+use stand_ins::{Lanes, Reply, Sip, Sound, State, lane, speaks};
+
+mod stand_ins;
 
 /// Everyone who could call or be called. The last one belongs to no site.
 const PHONES: [(&str, u8); 7] = [
@@ -27,13 +30,25 @@ const PHONES: [(&str, u8); 7] = [
 const NUMBERS: [&str; 9] = [
     "101", "102", "103", "103", "103", "104", "555", "000", "911",
 ];
+/// How long sound can take to look at an answer, and a phone to answer an offer.
+const PATIENCE: Duration = Duration::from_secs(100);
 
 #[derive(Debug, Clone)]
 enum Action {
     Dial {
         who: Index,
         number: Index,
-        offers: bool,
+        /// In the lane of calls to emergency services, whatever the number is.
+        is_urgent: bool,
+        /// `None`: it wants our offer.
+        can: Option<&'static str>,
+    },
+    /// The same, but someone answers at once.
+    Talk {
+        who: Index,
+        number: Index,
+        is_urgent: bool,
+        can: Option<&'static str>,
     },
     /// Someone does something with a phone in a call.
     Touch {
@@ -54,28 +69,48 @@ enum Action {
     Site {
         large: bool,
     },
-    /// The first message of one queue arrives. Sound cannot always do what it is asked.
+    /// The first message of one queue arrives.
     Arrives {
         queue: Index,
-        works: bool,
     },
     /// Everything that is under way arrives.
     Settle,
+    /// The phones answer everything, until nobody waits for anything.
+    Rest,
     Wait {
-        seconds: u64,
+        milliseconds: u64,
     },
     /// Without a reason.
     Due,
+    /// A step breaks when so much more has been done.
+    Break {
+        after: u32,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Does {
-    Ring { early: bool },
-    Answer { sdp: bool },
+    Ring {
+        early: Option<&'static str>,
+    },
+    Answer {
+        can: Option<&'static str>,
+    },
     Refuse(Refusal),
     End(Gone),
-    Offer,
+    /// Something new, or the same `again`.
+    Offer {
+        can: Option<&'static str>,
+        again: bool,
+    },
+    Reply(Reply),
+    TakeBack,
     Transfer,
+}
+
+/// What a phone can do. Most of them can do the same.
+fn can() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec!["80", "80", "80", "08", "8", "0", "809", "9", "?"])
 }
 
 fn does() -> impl Strategy<Value = Does> {
@@ -92,62 +127,92 @@ fn does() -> impl Strategy<Value = Does> {
         Gone::Lost,
         Gone::Broken,
     ]);
+    let reply = prop_oneof![
+        8 => (can(), any::<bool>()).prop_map(|(can, all)| Reply::Yes { can, all }),
+        1 => Just(Reply::No),
+        1 => Just(Reply::Cross),
+        1 => Just(Reply::Silent),
+    ];
+    let some = || prop::option::weighted(0.8, can());
     prop_oneof![
-        3 => any::<bool>().prop_map(|early| Does::Ring { early }),
-        6 => prop::bool::weighted(0.8).prop_map(|sdp| Does::Answer { sdp }),
-        3 => refusal.prop_map(Does::Refuse),
+        3 => prop::option::of(can()).prop_map(|early| Does::Ring { early }),
+        6 => some().prop_map(|can| Does::Answer { can }),
+        2 => refusal.prop_map(Does::Refuse),
         2 => gone.prop_map(Does::End),
-        1 => Just(Does::Offer),
+        6 => (some(), prop::bool::weighted(0.2))
+            .prop_map(|(can, again)| Does::Offer { can, again }),
+        12 => reply.prop_map(Does::Reply),
+        1 => Just(Does::TakeBack),
         1 => Just(Does::Transfer),
     ]
 }
 
 fn action() -> impl Strategy<Value = Action> {
     let index = any::<Index>;
+    let call = || {
+        let is_urgent = prop::bool::weighted(0.3);
+        let can = prop::option::weighted(0.8, can());
+        (index(), index(), is_urgent, can)
+    };
     prop_oneof![
-        6 => (index(), index(), prop::bool::weighted(0.95))
-            .prop_map(|(who, number, offers)| Action::Dial { who, number, offers }),
-        24 => (index(), does()).prop_map(|(leg, does)| Action::Touch { leg, does }),
+        4 => call().prop_map(|(who, number, is_urgent, can)| {
+            Action::Dial { who, number, is_urgent, can }
+        }),
+        3 => call().prop_map(|(who, number, is_urgent, can)| {
+            Action::Talk { who, number, is_urgent, can }
+        }),
+        30 => (index(), does()).prop_map(|(leg, does)| Action::Touch { leg, does }),
         1 => index().prop_map(|leg| Action::SoundFails { leg }),
         2 => (index(), 0..1000_u64)
             .prop_map(|(phone, contact)| Action::Register { phone, contact }),
         1 => index().prop_map(|phone| Action::Unregister { phone }),
         1 => any::<bool>().prop_map(|large| Action::Site { large }),
-        40 => (index(), prop::bool::weighted(0.8))
-            .prop_map(|(queue, works)| Action::Arrives { queue, works }),
-        8 => Just(Action::Settle),
-        2 => (0..20_u64).prop_map(|seconds| Action::Wait { seconds }),
+        40 => index().prop_map(|queue| Action::Arrives { queue }),
+        6 => Just(Action::Settle),
+        2 => Just(Action::Rest),
+        3 => (0..20_000_u64).prop_map(|milliseconds| Action::Wait { milliseconds }),
         1 => Just(Action::Due),
+        2 => (0..60_u32).prop_map(|after| Action::Break { after }),
     ]
 }
 
 /// What a leg is to the outside.
 #[derive(Debug, Default)]
 struct Ledger {
+    /// The number of its call in the journal.
+    call: u64,
     /// Whether the exchange has told sip about it, or the other way round, and nobody its end.
     in_signalling: bool,
     in_sound: bool,
     /// For a phone that is called: who calls.
     caller: Option<LegId>,
-    /// The sound that sip has to be told.
-    offer: Option<Sdp>,
+    device: Option<DeviceId>,
+    /// What sound has made and what the phone has said, in each round.
+    made: BTreeMap<OfferId, Sdp>,
+    said: BTreeMap<OfferId, Sdp>,
+    /// Its offer that has had no answer.
+    asks: Option<OfferId>,
+    /// What it said while it rang.
     early: Option<Sdp>,
+    /// What it said when it answered.
+    answer: Option<Sdp>,
     rings: bool,
-    /// The phone was the first to answer, or the caller has been told that someone did.
-    is_answered: bool,
+    /// Its answer is looked at, and the caller will be told if it is of use.
+    is_tried: bool,
+    /// For a caller: sound makes what it will be told.
+    is_asked: bool,
+    /// For a caller: it knows that someone has answered.
+    is_told: bool,
     is_joined: bool,
+    /// Still connected, but without a call.
+    is_pair: bool,
+    /// It cannot go on, so it has to be gone after this step.
+    is_lost: bool,
     /// For a caller: why phones have stopped ringing.
     reasons: Vec<Cause>,
-    /// For a caller: when the time is up.
-    until: Duration,
-}
-
-/// A leg as sip has it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SipLeg {
-    Calls,
-    IsCalled,
-    Talks,
+    /// For a caller: when the phones stop ringing, and when it is over after an answer.
+    rings_until: Duration,
+    ends: Duration,
 }
 
 struct Town {
@@ -159,17 +224,15 @@ struct Town {
     /// Numbers of calls that have begun and not ended.
     journal: BTreeSet<u64>,
     began: u64,
-
-    sip: BTreeMap<LegId, SipLeg>,
-    sound: BTreeSet<LegId>,
-    last_leg: u64,
-    offers: u32,
     has_stopped: bool,
-    /// Emergency legs first, because they have queues of their own.
-    from_sip: [VecDeque<SignalEvent>; 2],
-    from_sound: VecDeque<SoundEvent>,
-    to_sip: [VecDeque<SignalOrder>; 2],
-    to_sound: VecDeque<SoundOrder>,
+    last_leg: u64,
+    sip: Sip,
+    sound: Sound,
+    to_sip: Lanes<SignalOrder>,
+    to_sound: Lanes<SoundOrder>,
+    /// The last thing that these phones have said was of no use, or came too late. So they do not
+    /// think what sound thinks.
+    are_wrong: BTreeSet<LegId>,
 }
 
 impl Town {
@@ -186,15 +249,13 @@ impl Town {
             ledger: BTreeMap::new(),
             journal: BTreeSet::new(),
             began: 0,
-            sip: BTreeMap::new(),
-            sound: BTreeSet::new(),
-            last_leg: 0,
-            offers: 0,
             has_stopped: false,
-            from_sip: Default::default(),
-            from_sound: VecDeque::new(),
-            to_sip: Default::default(),
-            to_sound: VecDeque::new(),
+            last_leg: 0,
+            sip: Sip::default(),
+            sound: Sound::default(),
+            to_sip: Lanes::default(),
+            to_sound: Lanes::default(),
+            are_wrong: BTreeSet::new(),
         }
     }
 
@@ -203,24 +264,53 @@ impl Town {
             Action::Dial {
                 who,
                 number,
-                offers,
-            } => self.dial(who, number, offers),
+                is_urgent,
+                can,
+            } => {
+                let from = match who.index(20) {
+                    0 => Caller::Stranger,
+                    1 => Caller::Trunk(TrunkId(1)),
+                    n => {
+                        let (extension, n) = PHONES[(n - 2) % PHONES.len()];
+                        Caller::Device(device(extension, n))
+                    }
+                };
+                let number = number.get(&NUMBERS);
+                self.dial(from, number, is_urgent, can);
+            }
+            Action::Talk {
+                who,
+                number,
+                is_urgent,
+                can,
+            } => {
+                let (extension, n) = *who.get(&PHONES[..5]);
+                let from = Caller::Device(device(extension, n));
+                let number = number.get(&NUMBERS[..3]);
+                self.dial(from, number, is_urgent, can);
+                self.settle();
+                let mut legs = self.sip.legs.iter();
+                let called = legs.find(|(_, leg)| leg.state == State::IsCalled);
+                if let Some(leg) = called.map(|(leg, _)| *leg) {
+                    self.touch(leg, Does::Answer { can: Some("80") });
+                }
+                self.settle();
+            }
             Action::Touch { leg, does } => {
-                let legs: Vec<_> = self.sip.keys().copied().collect();
+                let legs: Vec<_> = self.sip.legs.keys().copied().collect();
                 if !legs.is_empty() {
                     self.touch(*leg.get(&legs), does);
                 }
             }
             Action::SoundFails { leg } => {
-                let legs: Vec<_> = self.sound.iter().copied().collect();
+                let legs: Vec<_> = self.sound.legs.keys().copied().collect();
                 if !legs.is_empty() {
-                    let leg = *leg.get(&legs);
-                    self.from_sound.push_back(SoundEvent::Failed { leg });
+                    self.sound.fails(*leg.get(&legs));
                 }
             }
             Action::Register { phone, contact } => {
                 let (extension, n) = *phone.get(&PHONES);
-                self.from_sip[1].push_back(SignalEvent::Registered {
+                self.sip.says[1].push_back(SignalEvent::Registered {
                     device: device(extension, n),
                     contact: ContactId(contact),
                     address: place(extension, n).address,
@@ -229,138 +319,119 @@ impl Town {
             Action::Unregister { phone } => {
                 let (extension, n) = *phone.get(&PHONES);
                 let device = device(extension, n);
-                self.from_sip[1].push_back(SignalEvent::Unregistered { device });
+                self.sip.says[1].push_back(SignalEvent::Unregistered { device });
             }
             Action::Site { large } => {
                 self.site = if large { &self.large } else { &self.small }.clone();
                 let site = self.site.clone();
-                assert_eq!(self.step(Input::Site(site)), []);
+                self.step(Input::Site(site));
             }
-            Action::Arrives { queue, works } => {
-                self.arrives(queue.index(6), works);
+            Action::Arrives { queue } => {
+                self.arrives(queue.index(8));
             }
             Action::Settle => self.settle(),
-            Action::Wait { seconds } => {
-                self.bench.now += Duration::from_secs(seconds);
-                self.due();
-            }
+            Action::Rest => self.rest(),
+            Action::Wait { milliseconds } => self.wait(Duration::from_millis(milliseconds)),
             Action::Due => self.due(),
+            Action::Break { after } => self.bench.exchange.fuse = Some(after),
         }
     }
 
     /// Calls come in with everything that sip lets through, and also with what it should not.
-    fn dial(&mut self, who: Index, number: Index, offers: bool) {
-        let from = match who.index(20) {
-            0 => Caller::Stranger,
-            1 => Caller::Trunk(TrunkId(1)),
-            n => {
-                let (extension, n) = PHONES[(n - 2) % PHONES.len()];
-                Caller::Device(device(extension, n))
-            }
-        };
-        let dialled = Dialled::parse(NUMBERS[number.index(NUMBERS.len())]).unwrap();
+    fn dial(&mut self, from: Caller, number: &str, is_urgent: bool, can: Option<&str>) {
         self.last_leg += 1;
-        let is_emergency = EMERGENCY_NUMBERS.contains(&dialled.as_str());
-        let (queue, lane) = if is_emergency {
-            (0, Lane::Emergency)
+        let lane = if is_urgent || EMERGENCY_NUMBERS.contains(&number) {
+            Lane::Emergency
         } else {
-            (1, Lane::Ordinary)
+            Lane::Ordinary
         };
         let leg = LegId {
             lane,
             ..theirs(self.last_leg)
         };
-        self.sip.insert(leg, SipLeg::Calls);
-        self.from_sip[queue].push_back(SignalEvent::Called {
-            leg,
-            from,
-            address: place("101", 1).address,
-            dialled,
-            sdp: offers.then(|| sdp(&format!("offer of {}", leg.n))),
-        });
+        let dialled = Dialled::parse(number).unwrap();
+        self.sip.call(leg, from, dialled, can);
     }
 
     fn touch(&mut self, leg: LegId, does: Does) {
-        let state = self.sip[&leg];
-        let text = |what: &str| sdp(&format!("{what} of {}", leg.n));
-        let event = match (does, state) {
-            (Does::Ring { early }, SipLeg::IsCalled) => {
-                let early = early.then(|| text("early sound"));
-                SignalEvent::Rings { leg, early }
+        let it = &self.sip.legs[&leg];
+        let is_free = it.round.is_none();
+        match (does, it.state) {
+            (Does::Ring { early }, State::IsCalled) => self.sip.ring(leg, early),
+            (Does::Answer { can }, State::IsCalled) => self.sip.answer(leg, can),
+            (Does::Refuse(why), State::IsCalled) => {
+                let code = 0;
+                self.sip.end(leg, SignalEvent::Refused { leg, code, why });
             }
-            (Does::Answer { sdp }, SipLeg::IsCalled) => {
-                self.sip.insert(leg, SipLeg::Talks);
-                let sdp = sdp.then(|| text("answer"));
-                SignalEvent::Answered { leg, sdp }
+            (Does::End(why), _) => self.sip.end(leg, SignalEvent::Gone { leg, why }),
+            (Does::Offer { can, again }, State::Talks) if is_free => {
+                self.sip.offer(leg, can, again);
             }
-            (Does::Refuse(why), SipLeg::IsCalled) => {
-                self.sip.remove(&leg);
-                SignalEvent::Refused { leg, code: 0, why }
+            (Does::Reply(reply), State::Talks) => {
+                self.sip.reply(leg, reply);
             }
-            (Does::End(why), _) => {
-                self.sip.remove(&leg);
-                SignalEvent::Gone { leg, why }
-            }
-            (Does::Offer, SipLeg::Talks) => {
-                self.offers += 1;
-                let (by, n) = (Side::Them, self.offers);
-                let id = OfferId { by, n };
-                let sdp = Some(text("another offer"));
-                SignalEvent::Offered { leg, id, sdp }
-            }
-            (Does::Transfer, SipLeg::Talks) => SignalEvent::Transfer {
-                leg,
-                to: Dialled::parse("103").unwrap(),
-                joining: None,
-            },
-            _ => return,
-        };
-        let queue = usize::from(leg.lane == Lane::Ordinary);
-        self.from_sip[queue].push_back(event);
+            (Does::TakeBack, State::Talks) => self.sip.take_back(leg),
+            (Does::Transfer, State::Talks) => self.sip.transfer(leg),
+            _ => {}
+        }
+    }
+
+    fn wait(&mut self, time: Duration) {
+        self.bench.now += time;
+        self.due();
     }
 
     fn due(&mut self) {
-        let is_due = self
-            .bench
-            .exchange
-            .next_due()
-            .is_some_and(|due| due <= self.bench.now);
+        let now = self.bench.now;
+        let exchange = &self.bench.exchange;
+        let is_due = exchange.next_due().is_some_and(|due| due <= now);
+        let may_break = exchange.fuse.is_some();
         let out = self.step(Input::Due);
-        assert_eq!(is_due, !out.is_empty());
+        assert!(is_due || out.is_empty(), "nothing was due");
+        assert!(!is_due || may_break || !out.is_empty(), "due for nothing");
         let next = self.bench.exchange.next_due();
-        assert!(next.is_none_or(|next| next > self.bench.now));
+        assert!(next.is_none_or(|next| next > now));
     }
 
     fn settle(&mut self) {
-        while (0..6).any(|queue| self.arrives(queue, true)) {}
+        while (0..8).any(|queue| self.arrives(queue)) {}
     }
 
     /// Says whether there was anything in the queue.
-    fn arrives(&mut self, queue: usize, works: bool) -> bool {
-        match queue {
-            0 | 1 => {
-                let Some(event) = self.from_sip[queue].pop_front() else {
+    fn arrives(&mut self, queue: usize) -> bool {
+        let lane = queue % 2;
+        match queue / 2 {
+            0 => {
+                let Some(event) = self.sip.says[lane].pop_front() else {
                     return false;
                 };
                 self.step(Input::Signal(event));
             }
-            2 => {
-                let Some(event) = self.from_sound.pop_front() else {
+            1 => {
+                let Some(event) = self.sound.says[lane].pop_front() else {
                     return false;
                 };
                 self.step(Input::Sound(event));
             }
-            3 | 4 => {
-                let Some(order) = self.to_sip[queue - 3].pop_front() else {
+            2 => {
+                let Some(order) = self.to_sip[lane].pop_front() else {
                     return false;
                 };
-                self.sip_does(order);
+                self.sip.does(order);
             }
             _ => {
-                let Some(order) = self.to_sound.pop_front() else {
+                let Some(order) = self.to_sound[lane].pop_front() else {
                     return false;
                 };
-                self.sound_does(order, works);
+                let answers = match &order {
+                    SoundOrder::TakeAnswer { leg, .. } => Some(*leg),
+                    _ => None,
+                };
+                let is_good = self.sound.does(order);
+                if let Some(leg) = answers {
+                    self.are_wrong.remove(&leg);
+                    self.are_wrong.extend((!is_good).then_some(leg));
+                }
             }
         }
         true
@@ -372,70 +443,129 @@ impl Town {
         assert!(self.bench.is_empty());
     }
 
-    fn sip_does(&mut self, order: SignalOrder) {
-        match order {
-            SignalOrder::Call { leg, .. } => {
-                assert_eq!(self.sip.insert(leg, SipLeg::IsCalled), None);
+    /// Those that talk in a call: who called, and who answered.
+    fn talking(&self) -> Vec<(LegId, LegId)> {
+        let talks = |leg: &Ledger| leg.in_sound && leg.is_joined && !leg.is_pair;
+        let legs = self.ledger.iter().filter(|(_, leg)| talks(leg));
+        legs.filter_map(|(id, leg)| Some((leg.caller?, *id)))
+            .collect()
+    }
+
+    fn calm(&mut self) {
+        let can_all = Reply::Yes {
+            can: "80",
+            all: true,
+        };
+        for _ in 0..100 {
+            self.settle();
+            let legs: Vec<_> = self.sip.legs.keys().copied().collect();
+            let mut has_replied = false;
+            for leg in legs {
+                has_replied |= self.sip.reply(leg, can_all);
             }
-            // Its own news about the end of this leg may be on the way.
-            SignalOrder::End { leg, .. } => {
-                self.sip.remove(&leg);
+            if has_replied {
+                continue;
             }
-            SignalOrder::Answer { leg, .. } => {
-                if let Some(state) = self.sip.get_mut(&leg) {
-                    *state = SipLeg::Talks;
-                    self.from_sip[1].push_back(SignalEvent::Confirmed { leg });
-                }
+            let calls = self.bench.exchange.calls.values();
+            let mut calls = calls.filter(|call| call.is_joined());
+            if calls.all(|call| call.until() == self.ends_of(call.record.n)) {
+                return;
             }
-            _ => {}
+            // Some have to wait before they can try again.
+            self.wait(Duration::from_secs(4));
+        }
+        panic!("they never agree");
+    }
+
+    /// When a call of two phones that talk is over.
+    fn ends_of(&self, n: u64) -> Duration {
+        let mut legs = self.ledger.values();
+        let caller = legs.find(|leg| leg.call == n && leg.caller.is_none());
+        caller.unwrap().ends
+    }
+
+    /// Each call comes to rest. After that, one of the two wants something new, and gets it, and
+    /// they hear each other, whatever has happened before.
+    fn rest(&mut self) {
+        self.calm();
+        self.check_rest();
+        let mut wanted = BTreeMap::new();
+        for (caller, phone) in self.talking() {
+            let leg = if self.last_leg.is_multiple_of(2) {
+                caller
+            } else {
+                phone
+            };
+            self.sip.offer(leg, Some("80"), false);
+            let round = self.sip.legs[&leg].round.as_ref();
+            wanted.insert(leg, round.unwrap().theirs());
+        }
+        self.calm();
+        let talking = self.talking();
+        for (caller, phone) in &talking {
+            for leg in [caller, phone] {
+                self.are_wrong.remove(leg);
+                let agreed = self.sip.legs[leg].agreed.as_ref();
+                let theirs = agreed.map(|(_, theirs, _)| theirs.clone());
+                assert!(wanted.get(leg).is_none_or(|wanted| *wanted == theirs));
+            }
+        }
+        self.check_rest();
+        for (caller, phone) in talking {
+            let [one, other] = [caller, phone].map(|leg| {
+                let agreed = self.sound.legs[&leg].agreed();
+                speaks(&agreed.unwrap())
+            });
+            let hears = |a: &(String, String), b: &(String, String)| a.1.contains(&b.0);
+            assert!(hears(&one, &other), "{one:?} and {other:?}");
+            assert!(hears(&other, &one), "{one:?} and {other:?}");
         }
     }
 
-    fn sound_does(&mut self, order: SoundOrder, works: bool) {
-        let (leg, id, is_ours) = match order {
-            SoundOrder::Open { leg, .. } => {
-                assert!(self.sound.insert(leg));
-                return;
+    /// Nothing is open, and each phone thinks what sound thinks.
+    fn check_rest(&self) {
+        for (caller, phone) in self.talking() {
+            for (leg, other) in [(caller, phone), (phone, caller)] {
+                let known = &self.bench.exchange.legs[&leg];
+                assert_eq!((known.asks, known.opens), (None, None));
+                let (sip, sound) = (&self.sip.legs[&leg], &self.sound.legs[&leg]);
+                assert!(sip.round.is_none(), "{sip:?}");
+                assert_eq!(sound.joined, Some(other));
+                if !self.are_wrong.contains(&leg) {
+                    assert_eq!(sip.agreed, sound.agreed(), "{leg:?}");
+                }
             }
-            SoundOrder::Close { leg } => {
-                assert!(self.sound.remove(&leg));
-                return;
-            }
-            SoundOrder::MakeOffer { leg, id, .. } | SoundOrder::MakeAnswer { leg, id, .. } => {
-                (leg, id, true)
-            }
-            SoundOrder::TakeOffer { leg, id, .. } | SoundOrder::TakeAnswer { leg, id, .. } => {
-                (leg, id, false)
-            }
-            _ => return,
-        };
-        if !works {
-            let why = Unusable::NoCommonCodec;
-            self.from_sound
-                .push_back(SoundEvent::Unusable { leg, id, why });
-        } else if is_ours {
-            let sdp = sdp(&format!("sound for {leg:?}"));
-            self.from_sound.push_back(SoundEvent::Ours { leg, id, sdp });
         }
     }
 
     /// Hands one thing to the exchange, and checks what it does and what it has afterwards.
     fn step(&mut self, input: Input) -> Vec<Output> {
+        let is_armed = self.bench.exchange.fuse.is_some();
         let must = self.record(&input);
         let out = self.bench.handle(input.clone());
+        let has_broken = is_armed && self.bench.exchange.fuse.is_none();
         for output in &out {
-            self.follow(output, &must);
+            self.follow(output);
         }
-        self.check_must(&input, &must, &out);
+        if matches!(input, Input::Due) {
+            // Its round has taken too long, and the phone may still answer.
+            let withdrawn = out.iter().filter_map(|output| match output {
+                Output::Sound(SoundOrder::Withdraw { leg, .. }) => Some(*leg),
+                _ => None,
+            });
+            self.are_wrong.extend(withdrawn);
+        }
+        self.check(&input, &must, &out, has_broken);
         self.compare();
         for output in out.clone() {
             match output {
                 Output::Signal(order) => {
-                    let is_emergency = matches!(order, SignalOrder::End { leg, .. }
-                        if leg.lane == Lane::Emergency);
-                    self.to_sip[usize::from(!is_emergency)].push_back(order);
+                    if let SignalOrder::Check { lane, .. } = order {
+                        self.sip.is_checked(lane);
+                    }
+                    self.to_sip[lane_of_signal(&order)].push_back(order);
                 }
-                Output::Sound(order) => self.to_sound.push_back(order),
+                Output::Sound(order) => self.to_sound[lane_of_sound(&order)].push_back(order),
                 Output::Journal(..) => {}
                 Output::Tell(event) => panic!("nothing to tell yet: {event:?}"),
             }
@@ -445,9 +575,13 @@ impl Town {
 
     /// Writes down an event, unless its leg is dead, and says what it has to lead to.
     fn record(&mut self, input: &Input) -> Must {
-        match input {
-            Input::Due => self.expected_of_due(),
-            Input::Stop => Must::FinishAll,
+        let leg = match input {
+            Input::Due => return self.expected_of_due(),
+            Input::Stop => {
+                let all = self.journal.iter().map(|n| (*n, Cause::HungUp));
+                return Must::End(all.collect());
+            }
+            Input::Site(_) => return self.expected_of_site(),
             Input::Signal(SignalEvent::Called {
                 leg,
                 from,
@@ -455,73 +589,60 @@ impl Town {
                 sdp,
                 ..
             }) => {
-                let new = Ledger {
+                let must = self.expected_of(from, dialled);
+                let mut new = Ledger {
                     in_signalling: true,
                     ..Ledger::default()
                 };
-                assert!(self.ledger.insert(*leg, new).is_none());
-                let must = self.expected_of(from, dialled, sdp.is_some());
-                if let Must::Ring { .. } = must {
-                    let until = self.bench.now + Settings::default().ring;
-                    self.ledger.get_mut(leg).unwrap().until = until;
+                if let (Must::Ring(_), Caller::Device(device)) = (&must, from) {
+                    new.call = self.began + 1;
+                    new.device = Some(device.clone());
+                    new.said.extend(sdp.clone().map(|sdp| (T0, sdp)));
+                    new.rings_until = self.bench.now + Settings::default().ring;
                 }
-                must
+                assert!(self.ledger.insert(*leg, new).is_none());
+                return must;
             }
-            Input::Signal(SignalEvent::Rings { leg, early }) if self.is_ringing(*leg) => {
-                let leg = self.ledger.get_mut(leg).unwrap();
-                leg.rings = true;
-                leg.early = early.clone().or(leg.early.take());
-                Must::GoOn
+            Input::Signal(event) => match leg_of(event) {
+                Some(leg) => leg,
+                None => return Must::Nothing,
+            },
+            Input::Sound(
+                SoundEvent::Ours { leg, .. }
+                | SoundEvent::Unusable { leg, .. }
+                | SoundEvent::Failed { leg },
+            ) => *leg,
+            other => panic!("{other:?}"),
+        };
+        if !self.is_alive(leg) {
+            return Must::Nothing;
+        }
+        let known = self.ledger.get_mut(&leg).unwrap();
+        let is_pair = known.is_pair;
+        let why = match input {
+            Input::Signal(event) => match known.hears(event) {
+                Heard::Reply => return Must::Reply,
+                Heard::Offer if is_pair => return Must::Reply,
+                Heard::Offer | Heard::GoesOn => None,
+                Heard::Ends(why) => Some(why),
+            },
+            Input::Sound(SoundEvent::Ours { id, sdp, .. }) => {
+                known.made.insert(*id, sdp.clone());
+                known.is_asked &= *id != T0;
+                None
             }
-            Input::Signal(SignalEvent::Answered { leg, sdp }) if self.is_ringing(*leg) => {
-                let known = self.ledger.get_mut(leg).unwrap();
-                let Some(sdp) = sdp.clone().or(known.early.take()) else {
-                    return self.lost(*leg, Cause::NoCodec);
-                };
-                known.is_answered = true;
-                let caller = known.caller.unwrap();
-                let until = self.bench.now + limits::LONGEST_CALL;
-                self.ledger.get_mut(&caller).unwrap().until = until;
-                Must::Take { leg: *leg, sdp }
-            }
-            Input::Signal(SignalEvent::Refused { leg, why, .. }) if self.is_alive(*leg) => {
-                self.ledger.get_mut(leg).unwrap().in_signalling = false;
-                let why = match why {
-                    Refusal::Busy | Refusal::Declined => Cause::Busy,
-                    Refusal::NoCodec => Cause::NoCodec,
-                    _ => Cause::Offline,
-                };
-                self.lost(*leg, why)
-            }
-            Input::Signal(SignalEvent::Gone { leg, why }) if self.is_alive(*leg) => {
-                self.ledger.get_mut(leg).unwrap().in_signalling = false;
-                let why = match why {
-                    Gone::HungUp | Gone::Cancelled => Cause::HungUp,
-                    Gone::Lost | Gone::Broken => Cause::Broken,
-                };
-                self.lost(*leg, why)
-            }
-            Input::Sound(SoundEvent::Unusable { leg, .. }) if self.is_alive(*leg) => {
-                self.lost(*leg, Cause::NoCodec)
-            }
-            Input::Sound(SoundEvent::Failed { leg }) if self.is_alive(*leg) => {
-                self.lost(*leg, Cause::Broken)
-            }
-            Input::Sound(SoundEvent::Ours { leg, sdp, .. }) if self.is_alive(*leg) => {
-                let known = self.ledger.get_mut(leg).unwrap();
-                known.offer = Some(sdp.clone());
-                Must::Say { leg: *leg }
-            }
-            Input::Signal(SignalEvent::Offered { leg, .. } | SignalEvent::Transfer { leg, .. })
-                if self.is_alive(*leg) =>
-            {
-                Must::Reply
-            }
-            _ => Must::Nothing,
+            Input::Sound(SoundEvent::Failed { .. }) => Some(Cause::Broken),
+            // What was agreed before still counts, if anything was.
+            _ => (!known.is_joined).then_some(Cause::NoCodec),
+        };
+        match why {
+            Some(why) => Must::End(self.lost(leg, why).into_iter().collect()),
+            None if is_pair => Must::Nothing,
+            None => Must::End(BTreeMap::new()),
         }
     }
 
-    fn expected_of(&self, from: &Caller, dialled: &Dialled, offers: bool) -> Must {
+    fn expected_of(&self, from: &Caller, dialled: &Dialled) -> Must {
         if EMERGENCY_NUMBERS.contains(&dialled.as_str()) {
             return Must::Emergency;
         }
@@ -539,78 +660,109 @@ impl Town {
         let Some(called) = extensions.find(|e| e.number.as_str() == dialled.as_str()) else {
             return Must::Refuse(Cause::NotFound);
         };
-        if !offers {
-            return Must::Refuse(Cause::NoCodec);
-        }
         let places = &self.bench.exchange.places;
         let others = called.devices.iter().map(|device| &device.id);
         let phones = others.filter(|other| *other != id && places.contains_key(other));
-        match phones.count() {
-            0 => Must::Refuse(Cause::Offline),
-            count => Must::Ring { count },
-        }
+        Must::Ring(phones.count())
     }
 
     fn expected_of_due(&self) -> Must {
-        let is_due = |leg: &LegId| self.ledger[leg].until <= self.bench.now;
-        let (answered, unanswered): (Vec<_>, Vec<_>) =
-            self.callers().filter(is_due).partition(|caller| {
-                let mut phones = self.phones_of(*caller);
-                phones.any(|phone| self.ledger[&phone].is_answered)
-            });
-        Must::Due {
-            unanswered: unanswered.len(),
-            too_long: answered.len(),
+        let due = self.callers().filter_map(|caller| {
+            let leg = &self.ledger[&caller];
+            let is_tried = self.phones_of(caller).any(|(_, phone)| phone.is_tried);
+            let (until, why) = match (leg.is_joined, is_tried) {
+                (true, _) => (leg.ends, Cause::TooLong),
+                (false, true) => (leg.ends, Cause::Broken),
+                (false, false) => (leg.rings_until, Cause::NoAnswer),
+            };
+            (until <= self.bench.now).then_some((leg.call, why))
+        });
+        Must::End(due.collect())
+    }
+
+    /// Everyone without a place in the new site is out of their calls, except in the lane of calls
+    /// to emergency services.
+    fn expected_of_site(&mut self) -> Must {
+        let devices = self.site.extensions.iter().flat_map(|e| &e.devices);
+        let devices: BTreeSet<_> = devices.map(|device| device.id.clone()).collect();
+        let is_removed = |leg: &Ledger| {
+            let device = leg.device.as_ref();
+            device.is_some_and(|device| !devices.contains(device))
+        };
+        let callers = self.callers().filter(|leg| leg.lane == Lane::Ordinary);
+        let callers: Vec<_> = callers.collect();
+        let mut ends = BTreeMap::new();
+        for caller in callers {
+            let phones = self.phones_of(caller);
+            let phones = phones.filter(|(_, phone)| is_removed(phone));
+            let mut removed: Vec<_> = phones.map(|(id, _)| id).collect();
+            if is_removed(&self.ledger[&caller]) {
+                removed = vec![caller];
+            }
+            for leg in removed {
+                ends.extend(self.lost(leg, Cause::DeviceRemoved));
+            }
         }
+        Must::End(ends)
     }
 
     /// Those that wait or talk.
     fn callers(&self) -> impl Iterator<Item = LegId> {
-        let is_caller = |leg: &Ledger| leg.in_sound && leg.caller.is_none();
+        let is_caller = |leg: &Ledger| leg.in_sound && leg.caller.is_none() && !leg.is_pair;
         let legs = self.ledger.iter().filter(move |(_, leg)| is_caller(leg));
         legs.map(|(id, _)| *id)
     }
 
-    fn lost(&mut self, leg: LegId, why: Cause) -> Must {
-        let caller = self.ledger[&leg].caller;
-        let Some(caller) = caller.filter(|_| !self.ledger[&leg].is_answered) else {
-            return Must::Finish(why);
+    /// This one cannot go on. Gives the end of the call if that is over too.
+    fn lost(&mut self, leg: LegId, why: Cause) -> Option<(u64, Cause)> {
+        let known = self.ledger.get_mut(&leg).unwrap();
+        known.is_lost = true;
+        let n = known.call;
+        let Some(caller) = known.caller.filter(|_| !known.is_joined) else {
+            return Some((n, why));
         };
         self.ledger.get_mut(&caller).unwrap().reasons.push(why);
-        let others = self.phones_of(caller).filter(|other| *other != leg);
-        if others.count() > 0 {
-            return Must::Drop(leg);
+        if self.phones_of(caller).any(|(_, phone)| !phone.is_lost) {
+            return None;
         }
+        // The reason that says most to the caller, and the first one of those.
         let reasons = &self.ledger[&caller].reasons;
-        let order = [Cause::Busy, Cause::NoCodec, Cause::Broken];
-        let mut best = order.into_iter().filter(|why| reasons.contains(why));
-        Must::Finish(best.next().unwrap_or(Cause::Offline))
+        let order: [&[Cause]; 3] = [
+            &[Cause::Busy],
+            &[Cause::NoCodec],
+            &[Cause::Broken, Cause::HungUp],
+        ];
+        let first = |whys: &&[Cause]| reasons.iter().copied().find(|why| whys.contains(why));
+        Some((n, order.iter().find_map(first).unwrap_or(Cause::Offline)))
     }
 
     fn is_alive(&self, leg: LegId) -> bool {
         self.ledger.get(&leg).is_some_and(|leg| leg.in_sound)
     }
 
-    fn is_ringing(&self, leg: LegId) -> bool {
-        self.is_alive(leg) && {
-            let leg = &self.ledger[&leg];
-            leg.caller.is_some() && !leg.is_answered
-        }
+    /// Those that still ring or talk.
+    fn phones_of(&self, caller: LegId) -> impl Iterator<Item = (LegId, &Ledger)> {
+        let of_this = move |leg: &Ledger| leg.caller == Some(caller) && leg.in_sound;
+        let legs = self.ledger.iter().filter(move |(_, leg)| of_this(leg));
+        legs.map(|(id, leg)| (*id, leg))
     }
 
-    /// Those that still ring or talk.
-    fn phones_of(&self, caller: LegId) -> impl Iterator<Item = LegId> {
-        let is_alive = |leg: &Ledger| leg.in_sound || leg.in_signalling;
-        let of_this = move |leg: &Ledger| leg.caller == Some(caller) && is_alive(leg);
-        let legs = self.ledger.iter().filter(move |(_, leg)| of_this(leg));
-        legs.map(|(id, _)| *id)
+    /// The one whose answer has to be looked at now.
+    fn next_to_try(&self, caller: LegId) -> Option<LegId> {
+        let is_tried = self.phones_of(caller).any(|(_, phone)| phone.is_tried);
+        if is_tried || self.ledger[&caller].is_asked {
+            return None;
+        }
+        let mut phones = self.phones_of(caller);
+        let next = phones.find(|(_, phone)| phone.answer.is_some());
+        next.map(|(id, _)| id)
     }
 
     /// Follows one order, and refuses those that the others could not carry out.
-    fn follow(&mut self, output: &Output, must: &Must) {
+    fn follow(&mut self, output: &Output) {
         match output {
             Output::Signal(order) => self.follow_signal(order),
-            Output::Sound(order) => self.follow_sound(order, must),
+            Output::Sound(order) => self.follow_sound(order),
             Output::Journal(Store::Calls, Entry::Began { n, .. }) => {
                 assert_eq!(*n, self.began + 1);
                 self.began = *n;
@@ -624,253 +776,468 @@ impl Town {
         }
     }
 
+    /// A leg that sip has.
+    fn in_signalling(&mut self, leg: LegId) -> &mut Ledger {
+        let known = self.ledger.get_mut(&leg).unwrap();
+        assert!(known.in_signalling, "sip does not have {leg:?}");
+        known
+    }
+
     fn follow_signal(&mut self, order: &SignalOrder) {
         match order {
-            SignalOrder::Call { leg, sdp, .. } => {
+            SignalOrder::Call { leg, to, sdp, .. } => {
                 let known = self.ledger.get_mut(leg).unwrap();
                 assert!(known.in_sound && !known.in_signalling);
-                assert_eq!(known.offer.as_ref(), Some(sdp));
+                assert_eq!(known.made.get(&U0), Some(sdp));
                 known.in_signalling = true;
+                let Destination::Contact { device, .. } = to else {
+                    panic!("{to:?}");
+                };
+                assert_eq!(known.device.as_ref(), Some(device));
             }
             SignalOrder::Progress { leg, .. } => {
-                let known = self.ledger.get_mut(leg).unwrap();
-                assert!(known.in_signalling && !known.is_answered && !known.rings);
+                let known = self.in_signalling(*leg);
+                assert!(!known.is_told && !known.rings);
                 known.rings = true;
             }
             SignalOrder::Answer { leg, sdp } => {
-                let known = self.ledger.get_mut(leg).unwrap();
-                assert!(known.in_signalling && !known.is_answered);
-                assert_eq!(known.offer.as_ref(), Some(sdp));
-                known.is_answered = true;
+                let known = self.in_signalling(*leg);
+                assert!(!known.is_told && !known.is_asked);
+                assert_eq!(known.made.get(&T0), Some(sdp));
+                known.is_told = true;
             }
-            SignalOrder::End { leg, .. } => {
-                let known = self.ledger.get_mut(leg).unwrap();
-                assert!(known.in_signalling, "{leg:?} was over already");
-                known.in_signalling = false;
+            SignalOrder::End { leg, .. } => self.in_signalling(*leg).in_signalling = false,
+            SignalOrder::Offer { leg, id, sdp } => {
+                let known = self.in_signalling(*leg);
+                assert!(known.is_joined && id.by == Side::Us);
+                assert_eq!(known.made.get(id), Some(sdp));
             }
-            SignalOrder::Reject { leg, .. } | SignalOrder::TransferResult { leg, .. } => {
-                assert!(self.ledger[leg].in_signalling);
+            SignalOrder::Accept { leg, id, sdp } => {
+                let known = self.in_signalling(*leg);
+                assert_eq!(known.asks.take(), Some(*id));
+                assert_eq!(known.made.get(id), Some(sdp));
             }
-            other => panic!("{other:?}"),
+            SignalOrder::Reject { leg, id, .. } => {
+                assert_eq!(self.in_signalling(*leg).asks.take(), Some(*id));
+            }
+            SignalOrder::TransferResult { leg, .. } => {
+                self.in_signalling(*leg);
+            }
+            SignalOrder::Check { lane, legs } => {
+                let known = self.ledger.iter().filter(|(_, leg)| leg.in_signalling);
+                let known = known.map(|(id, _)| id).filter(|leg| leg.lane == *lane);
+                assert!(legs.iter().eq(known));
+            }
         }
     }
 
-    fn follow_sound(&mut self, order: &SoundOrder, must: &Must) {
+    fn follow_sound(&mut self, order: &SoundOrder) {
         match order {
-            SoundOrder::Open { leg, .. } => {
+            SoundOrder::Open { leg, kind, .. } => {
                 let known = self.ledger.entry(*leg).or_default();
                 assert!(!known.in_sound);
                 // A phone is opened before sip knows it, and a caller after.
                 assert_eq!(known.in_signalling, leg.maker == Maker::Signalling);
                 known.in_sound = true;
+                if leg.maker == Maker::Exchange {
+                    let mut phones = PHONES.iter();
+                    let phone = phones.find(|(extension, n)| {
+                        let signed_in_from = place(extension, *n).address;
+                        *kind == SoundKind::Desk { signed_in_from }
+                    });
+                    let (extension, n) = phone.unwrap();
+                    known.device = Some(device(extension, *n));
+                }
             }
             SoundOrder::Close { leg } => {
                 let known = self.ledger.get_mut(leg).unwrap();
                 assert!(known.in_sound, "{leg:?} was closed already");
                 known.in_sound = false;
             }
-            SoundOrder::MakeOffer { leg, like, .. } => {
-                let caller = like.unwrap();
-                assert!(self.is_alive(caller) && self.is_alive(*leg));
-                self.ledger.get_mut(leg).unwrap().caller = Some(caller);
+            SoundOrder::MakeOffer { leg, id, like } => {
+                let like = like.unwrap();
+                assert!(self.is_alive(*leg) && self.is_alive(like));
+                if leg.maker == Maker::Exchange && *id == U0 {
+                    let call = self.ledger[&like].call;
+                    let known = self.ledger.get_mut(leg).unwrap();
+                    assert!(known.caller.is_none() && known.made.is_empty());
+                    known.caller = Some(like);
+                    known.call = call;
+                } else {
+                    self.follow_ours(*leg, *id, like, false);
+                }
             }
-            SoundOrder::TakeOffer { leg, .. } => assert!(self.is_alive(*leg)),
-            SoundOrder::TakeAnswer { leg, sdp, .. } => {
+            SoundOrder::MakeAnswer { leg, id, like } => {
+                let like = like.unwrap();
+                assert!(self.is_alive(*leg) && self.is_alive(like));
+                self.follow_ours(*leg, *id, like, true);
+            }
+            SoundOrder::TakeOffer { leg, id, sdp } => {
                 assert!(self.is_alive(*leg));
-                let expected = Must::Take {
-                    leg: *leg,
-                    sdp: sdp.clone(),
-                };
-                assert_eq!(*must, expected);
+                let known = &self.ledger[leg];
+                assert_eq!(known.said.get(id), Some(sdp));
+                assert!(known.is_joined || *id == T0);
             }
-            SoundOrder::MakeAnswer { leg, like, .. } => {
-                let phone = like.unwrap();
-                assert!(self.is_alive(*leg) && self.is_alive(phone));
-                assert_eq!(self.ledger[&phone].caller, Some(*leg));
+            SoundOrder::TakeAnswer { leg, id, sdp } => {
+                assert!(self.is_alive(*leg));
+                let known = &self.ledger[leg];
+                if known.is_joined {
+                    assert_eq!(known.said.get(id), Some(sdp));
+                    return;
+                }
+                assert_eq!((*id, Some(sdp)), (U0, known.answer.as_ref()));
+                let caller = known.caller.unwrap();
+                assert_eq!(self.next_to_try(caller), Some(*leg));
+                self.ledger.get_mut(leg).unwrap().is_tried = true;
+                self.ledger.get_mut(&caller).unwrap().ends = self.bench.now + PATIENCE;
             }
+            SoundOrder::Withdraw { leg, .. } => assert!(self.is_alive(*leg)),
             SoundOrder::Join { a, b } => {
                 assert_eq!(self.ledger[b].caller, Some(*a));
+                assert!(self.ledger[a].is_told && self.ledger[b].is_tried);
+                self.ledger.get_mut(a).unwrap().ends = self.bench.now + limits::LONGEST_CALL;
                 for leg in [a, b] {
-                    let leg = self.ledger.get_mut(leg).unwrap();
-                    assert!(leg.in_sound && leg.in_signalling);
-                    assert!(leg.is_answered && !leg.is_joined);
+                    let leg = self.in_signalling(*leg);
+                    assert!(leg.in_sound && !leg.is_joined);
                     leg.is_joined = true;
                 }
+            }
+            SoundOrder::Check { lane, legs } => {
+                let known = self.ledger.iter().filter(|(_, leg)| leg.in_sound);
+                let known = known.map(|(id, _)| id).filter(|leg| leg.lane == *lane);
+                assert!(legs.iter().eq(known));
             }
             other => panic!("{other:?}"),
         }
     }
 
-    fn check_must(&self, input: &Input, must: &Must, out: &[Output]) {
-        let whys: Vec<_> = out
-            .iter()
-            .filter_map(|output| match output {
-                Output::Journal(_, Entry::Call { why, .. }) => Some(*why),
-                _ => None,
-            })
-            .collect();
-        let calls = |order: fn(&SoundOrder) -> bool| {
-            let sound = |output: &&Output| matches!(output, Output::Sound(o) if order(o));
-            out.iter().filter(sound).count()
-        };
+    /// Sound makes something for a phone that fits what the other one can do.
+    fn follow_ours(&mut self, leg: LegId, id: OfferId, like: LegId, is_answer: bool) {
+        let other = &self.ledger[&like];
+        let known = &self.ledger[&leg];
+        if known.is_joined {
+            assert!(other.is_joined);
+            assert!(known.caller == Some(like) || other.caller == Some(leg));
+            return;
+        }
+        // It is for the caller, about the one that has answered.
+        assert_eq!((id, other.caller), (T0, Some(leg)));
+        assert!(other.is_tried && !known.is_asked && !known.is_told);
+        assert_eq!(known.said.contains_key(&T0), is_answer);
+        self.ledger.get_mut(&leg).unwrap().is_asked = true;
+    }
+
+    fn check(&mut self, input: &Input, must: &Must, out: &[Output], has_broken: bool) {
         let context = format!("{input:?} has to lead to {must:?} and not to {out:?}");
-        match must {
-            Must::Nothing => assert!(out.is_empty(), "{context}"),
-            Must::GoOn => assert!(whys.is_empty(), "{context}"),
-            Must::Reply => assert!(
+        let ends = out.iter().filter_map(|output| match output {
+            Output::Journal(_, Entry::Call { n, why, .. }) => Some((*n, *why)),
+            _ => None,
+        });
+        let ends: BTreeMap<_, _> = ends.collect();
+        let mut expected = BTreeMap::new();
+        let mut can_break = false;
+        let is_right = match must {
+            Must::Nothing => out.is_empty(),
+            Must::Reply => {
+                let [Output::Signal(order)] = out else {
+                    panic!("{context}");
+                };
                 matches!(
-                    out,
-                    [Output::Signal(
-                        SignalOrder::Reject { .. } | SignalOrder::TransferResult { .. }
-                    )]
-                ),
-                "{context}"
-            ),
+                    order,
+                    SignalOrder::Reject { .. } | SignalOrder::TransferResult { .. }
+                )
+            }
             Must::Emergency => {
-                let [
-                    Output::Signal(SignalOrder::End { why, .. }),
-                    Output::Journal(Store::Emergency, _),
-                ] = out
-                else {
+                let [Output::Signal(order), Output::Journal(Store::Emergency, _)] = out else {
                     panic!("{context}");
                 };
-                assert_eq!(*why, Cause::NoTrunk);
+                let why = Cause::NoTrunk;
+                matches!(order, SignalOrder::End { why: told, .. } if *told == why)
             }
-            Must::Refuse(why) | Must::Finish(why) => assert_eq!(whys, [*why], "{context}"),
-            Must::Ring { count } => {
-                assert!(whys.is_empty(), "{context}");
-                let offers = calls(|order| matches!(order, SoundOrder::MakeOffer { .. }));
-                assert_eq!(offers, *count, "{context}");
+            Must::Refuse(why) => {
+                expected.insert(self.began, *why);
+                matches!(&out[0], Output::Signal(SignalOrder::End { why: told, .. }) if told == why)
             }
-            Must::Take { .. } => {
-                assert!(whys.is_empty(), "{context}");
-                let takes = calls(|order| matches!(order, SoundOrder::TakeAnswer { .. }));
-                let makes = calls(|order| matches!(order, SoundOrder::MakeAnswer { .. }));
-                assert_eq!((takes, makes), (1, 1), "{context}");
+            Must::Ring(count) => {
+                can_break = true;
+                expected.extend((*count == 0).then_some((self.began, Cause::Offline)));
+                let offers = out
+                    .iter()
+                    .filter(|output| matches!(output, Output::Sound(SoundOrder::MakeOffer { .. })));
+                offers.count() == *count || has_broken
             }
-            Must::Say { leg } => {
-                let Some(Output::Signal(first)) = out.first() else {
-                    panic!("{context}");
+            Must::End(ends) => {
+                can_break = true;
+                expected = ends.clone();
+                true
+            }
+        };
+        assert!(is_right && (can_break || !has_broken), "{context}");
+
+        let pairs: Vec<_> = self.bench.exchange.pairs.keys().copied().collect();
+        let mut others: BTreeSet<_> = expected.keys().chain(ends.keys()).copied().collect();
+        others.retain(|n| expected.get(n) != ends.get(n));
+        // Two phones talk, and only now it is certain that one of them has never said anything
+        // useful.
+        others.retain(|n| {
+            let is_silent = ends.get(n) == Some(&Cause::NoCodec) && self.is_silent(*n);
+            expected.contains_key(n) || !is_silent
+        });
+        assert!(others.len() <= usize::from(has_broken), "{context}");
+        for n in others.iter().filter(|n| !pairs.contains(n)) {
+            assert_eq!(ends.get(n), Some(&Cause::Broken), "{context}");
+            // Two that could go on may not lose an emergency call because of a fault.
+            let told = out.iter().filter(|output| {
+                let Output::Signal(SignalOrder::End { leg, .. }) = output else {
+                    return false;
                 };
-                let is_right = match first {
-                    SignalOrder::Call { leg: called, .. } => called == leg,
-                    SignalOrder::Answer { leg: caller, .. } => {
-                        caller == leg && matches!(out[1], Output::Sound(SoundOrder::Join { .. }))
-                    }
-                    _ => false,
-                };
-                assert!(is_right, "{context}");
-            }
-            Must::Drop(leg) => {
-                assert_eq!(out.last(), Some(&close(*leg)), "{context}");
-                assert!(out.len() <= 2, "{context}");
-            }
-            Must::FinishAll => {
-                assert!(whys.iter().all(|why| *why == Cause::HungUp), "{context}");
-            }
-            Must::Due {
-                unanswered,
-                too_long,
-            } => {
-                let count = |why| whys.iter().filter(|known| **known == why).count();
-                assert_eq!(count(Cause::NoAnswer), *unanswered, "{context}");
-                assert_eq!(count(Cause::TooLong), *too_long, "{context}");
-                assert_eq!(whys.len(), unanswered + too_long, "{context}");
+                let known = &self.ledger[leg];
+                known.call == *n && known.is_joined && leg.lane == Lane::Emergency
+            });
+            assert!(told.count() < 2, "{context}");
+        }
+        for (id, leg) in &mut self.ledger {
+            if leg.in_sound && !leg.is_pair && pairs.contains(&leg.call) {
+                assert!(
+                    has_broken && leg.is_joined && leg.in_signalling,
+                    "{context}"
+                );
+                assert_eq!(id.lane, Lane::Emergency);
+                leg.is_pair = true;
             }
         }
+    }
+
+    fn is_silent(&self, n: u64) -> bool {
+        let legs = self.ledger.iter().filter(|(_, leg)| leg.call == n);
+        let mut legs = legs.filter(|(_, leg)| leg.is_joined);
+        legs.any(|(id, _)| !self.sound.legs[id].has_agreed())
     }
 
     /// What the exchange has is what the ledger says.
     fn compare(&self) {
         let Exchange {
             calls,
+            pairs,
             legs,
             timers,
+            next_check,
             ..
         } = &self.bench.exchange;
 
         let mut seen = BTreeSet::new();
         for (n, call) in calls {
-            for leg in call.legs() {
-                assert!(seen.insert(leg.id), "{:?} is in two calls", leg.id);
-                assert_eq!(legs.get(&leg.id), Some(n));
-                let known = &self.ledger[&leg.id];
-                assert_eq!(known.in_signalling, leg.in_signalling);
-                assert!(known.in_sound);
+            for party in call.parties() {
+                let leg = party.leg.id;
+                assert!(seen.insert(leg), "{leg:?} is in two calls");
+                assert_eq!(legs[&leg], Known::new(*n, party));
+                assert_eq!(self.ledger[&leg].is_joined, call.is_joined());
             }
         }
-        assert!(seen.iter().eq(legs.keys()));
+        for (id, known) in legs {
+            let leg = &self.ledger[id];
+            assert_eq!(leg.is_pair, pairs.contains_key(&known.call));
+            assert_eq!(leg.is_pair, !seen.contains(id));
+            assert_eq!(known.call, leg.call);
+            assert_eq!(known.leg.in_signalling, leg.in_signalling);
+            assert!(known.leg.in_sound);
+            assert_eq!(known.asks, leg.asks);
+        }
         let alive = self.ledger.iter().filter(|(_, leg)| leg.in_sound);
-        assert!(seen.iter().eq(alive.map(|(id, _)| id)));
+        assert!(alive.map(|(id, _)| id).eq(legs.keys()));
+        let open: BTreeSet<_> = calls.keys().chain(pairs.keys()).copied().collect();
+        assert_eq!(self.journal, open);
 
-        let expected: BTreeSet<_> = calls.iter().map(|(n, call)| (call.until, *n)).collect();
+        let expected: BTreeSet<_> = calls.iter().map(|(n, call)| (call.until(), *n)).collect();
         assert_eq!(*timers, expected);
-        let first = self.callers().map(|caller| self.ledger[&caller].until);
-        assert_eq!(self.bench.exchange.next_due(), first.min());
-        assert!(self.journal.iter().eq(calls.keys()));
+        let first = expected.iter().map(|(until, _)| *until);
+        let check = (!self.has_stopped).then_some(*next_check);
+        assert_eq!(self.bench.exchange.next_due(), first.chain(check).min());
+        assert!(*next_check <= self.bench.now + CHECK_EVERY);
 
         for (id, leg) in &self.ledger {
             if !leg.in_sound {
                 assert!(!leg.in_signalling, "{id:?} still rings or talks");
-                continue;
-            }
-            if let Some(caller) = leg.caller {
+            } else if let Some(caller) = leg.caller {
                 assert!(self.is_alive(caller), "{id:?} rings for nobody");
-                assert_eq!(legs[id], legs[&caller]);
+                assert_eq!(leg.call, self.ledger[&caller].call);
                 assert!(!leg.rings || self.ledger[&caller].rings);
-                continue;
+                assert!(!leg.is_lost);
+                let is_ready = leg.made.contains_key(&U0);
+                assert!(leg.in_signalling || !is_ready, "{id:?} does not ring");
+            } else {
+                self.compare_caller(*id, leg);
             }
-            let phones: Vec<_> = self.phones_of(*id).collect();
-            assert!(!phones.is_empty(), "{id:?} waits for nobody");
-            let is_answered = |phone: &&LegId| self.ledger[phone].is_answered;
-            if phones.iter().any(|phone| is_answered(&phone)) {
-                assert_eq!(phones.len(), 1, "one talks and others ring");
+        }
+    }
+
+    fn compare_caller(&self, id: LegId, leg: &Ledger) {
+        assert!(!leg.is_lost);
+        let phones: Vec<_> = self.phones_of(id).collect();
+        assert!(!phones.is_empty(), "{id:?} waits for nobody");
+        if leg.is_joined {
+            assert_eq!(phones.len(), 1, "one talks and others ring");
+        } else {
+            assert_eq!(self.next_to_try(id), None, "it waits for nothing");
+        }
+        if leg.is_pair {
+            return;
+        }
+        let until = self.bench.exchange.calls[&leg.call].until();
+        let is_tried = phones.iter().any(|(_, phone)| phone.is_tried);
+        match (leg.is_joined, is_tried) {
+            (true, _) => {
+                assert!(until <= leg.ends);
+                let is_open = leg.asks.is_some() || phones[0].1.asks.is_some();
+                assert!(!is_open || until <= self.bench.now + PATIENCE);
             }
+            (false, true) => {
+                assert!(leg.is_asked, "{id:?} has to be told");
+                assert_eq!(until, leg.ends);
+            }
+            (false, false) => assert_eq!(until, leg.rings_until),
         }
     }
 
     /// Nothing is left, neither here nor there.
     fn check_empty(&self) {
         assert!(self.bench.is_empty());
-        assert_eq!(self.bench.exchange.next_due(), None);
-        assert!(self.sip.is_empty(), "{:?}", self.sip);
-        assert!(self.sound.is_empty(), "{:?}", self.sound);
+        assert!(self.sip.legs.is_empty(), "{:?}", self.sip.legs);
+        assert!(self.sound.legs.is_empty(), "{:?}", self.sound.legs);
         assert!(self.journal.is_empty());
         let mut legs = self.ledger.values();
         assert!(legs.all(|leg| !leg.in_sound && !leg.in_signalling));
     }
 }
 
+/// What it means that a phone has done something.
+enum Heard {
+    GoesOn,
+    Offer,
+    /// It wants something that needs an answer at once.
+    Reply,
+    Ends(Cause),
+}
+
+impl Ledger {
+    fn hears(&mut self, event: &SignalEvent) -> Heard {
+        match event {
+            SignalEvent::Rings { early, .. } => {
+                assert!(self.caller.is_some() && !self.is_tried);
+                self.rings = true;
+                self.early = early.clone().or(self.early.take());
+            }
+            SignalEvent::Answered { sdp, .. } => {
+                assert!(self.caller.is_some() && !self.is_tried);
+                self.answer = sdp.clone().or(self.early.take());
+                if self.answer.is_none() {
+                    return Heard::Ends(Cause::NoCodec);
+                }
+            }
+            SignalEvent::Refused { why, .. } => {
+                self.in_signalling = false;
+                return Heard::Ends(match why {
+                    Refusal::Busy | Refusal::Declined => Cause::Busy,
+                    Refusal::NoCodec => Cause::NoCodec,
+                    _ => Cause::Offline,
+                });
+            }
+            SignalEvent::Gone { why, .. } => {
+                self.in_signalling = false;
+                return Heard::Ends(match why {
+                    Gone::HungUp | Gone::Cancelled => Cause::HungUp,
+                    Gone::Lost | Gone::Broken => Cause::Broken,
+                });
+            }
+            SignalEvent::Offered { id, sdp, .. } => {
+                assert_eq!(self.asks.replace(*id), None);
+                self.said.extend(sdp.clone().map(|sdp| (*id, sdp)));
+                return Heard::Offer;
+            }
+            SignalEvent::Accepted { id, sdp, .. } => {
+                self.said.insert(*id, sdp.clone());
+            }
+            SignalEvent::Rejected { leg, id, why } => {
+                if self.asks == Some(*id) {
+                    self.asks = None;
+                }
+                let is_silent = *why == Rejection::NoReply && id.by == Side::Us;
+                if is_silent && leg.lane == Lane::Ordinary {
+                    return Heard::Ends(Cause::Broken);
+                }
+            }
+            SignalEvent::Transfer { .. } => return Heard::Reply,
+            other => panic!("{other:?}"),
+        }
+        Heard::GoesOn
+    }
+}
+
 /// What an event has to lead to.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Must {
     Nothing,
-    GoOn,
     /// The phone hears that it cannot have that.
     Reply,
     Emergency,
     Refuse(Cause),
-    Ring {
-        count: usize,
-    },
-    /// This phone wins, with this sound.
-    Take {
-        leg: LegId,
-        sdp: Sdp,
-    },
-    /// Sip is told what sound has made.
-    Say {
-        leg: LegId,
-    },
-    /// This phone stops, and the others go on.
-    Drop(LegId),
-    Finish(Cause),
-    FinishAll,
-    /// So many calls end for each of the two reasons.
-    Due {
-        unanswered: usize,
-        too_long: usize,
-    },
+    /// So many phones. Without any, the call is over.
+    Ring(usize),
+    /// These calls end, and no other one.
+    End(BTreeMap<u64, Cause>),
+}
+
+/// The leg that something in a call is about.
+fn leg_of(event: &SignalEvent) -> Option<LegId> {
+    match event {
+        SignalEvent::Rings { leg, .. }
+        | SignalEvent::Answered { leg, .. }
+        | SignalEvent::Refused { leg, .. }
+        | SignalEvent::Gone { leg, .. }
+        | SignalEvent::Offered { leg, .. }
+        | SignalEvent::Accepted { leg, .. }
+        | SignalEvent::Rejected { leg, .. }
+        | SignalEvent::Transfer { leg, .. } => Some(*leg),
+        SignalEvent::Called { .. }
+        | SignalEvent::Confirmed { .. }
+        | SignalEvent::Registered { .. }
+        | SignalEvent::Unregistered { .. }
+        | SignalEvent::Contact { .. }
+        | SignalEvent::Trunk { .. } => None,
+    }
+}
+
+fn lane_of_signal(order: &SignalOrder) -> usize {
+    match order {
+        SignalOrder::Check { lane, .. } => usize::from(*lane == Lane::Ordinary),
+        SignalOrder::Call { leg, .. }
+        | SignalOrder::Progress { leg, .. }
+        | SignalOrder::Answer { leg, .. }
+        | SignalOrder::End { leg, .. }
+        | SignalOrder::Offer { leg, .. }
+        | SignalOrder::Accept { leg, .. }
+        | SignalOrder::Reject { leg, .. }
+        | SignalOrder::TransferResult { leg, .. } => lane(*leg),
+    }
+}
+
+/// All legs of a call are in the same lane.
+fn lane_of_sound(order: &SoundOrder) -> usize {
+    match order {
+        SoundOrder::Check { lane, .. } => usize::from(*lane == Lane::Ordinary),
+        SoundOrder::Open { leg, .. }
+        | SoundOrder::MakeOffer { leg, .. }
+        | SoundOrder::MakeAnswer { leg, .. }
+        | SoundOrder::TakeOffer { leg, .. }
+        | SoundOrder::TakeAnswer { leg, .. }
+        | SoundOrder::Join { a: leg, .. }
+        | SoundOrder::Close { leg }
+        | SoundOrder::Withdraw { leg, .. }
+        | SoundOrder::Play { leg, .. }
+        | SoundOrder::Silence { leg }
+        | SoundOrder::Apart { leg }
+        | SoundOrder::Start { leg } => lane(*leg),
+    }
 }
 
 /// How a day ends. Nothing may be left after any of them.
@@ -914,23 +1281,23 @@ proptest! {
             town.act(action);
         }
         town.settle();
-        match evening {
+        if let Evening::TimePasses = evening {
+            for longest in [Settings::default().ring, PATIENCE, limits::LONGEST_CALL] {
+                town.wait(longest);
+                town.settle();
+            }
+            // Only phones without a call can still talk.
+            assert!(town.bench.exchange.calls.is_empty());
+        }
+        if stop.is_none() {
             // Also those who hear only now that they have been called.
-            Evening::EveryoneHangsUp => while !town.sip.is_empty() {
-                let legs: Vec<_> = town.sip.keys().copied().collect();
+            while !town.sip.legs.is_empty() {
+                let legs: Vec<_> = town.sip.legs.keys().copied().collect();
                 for leg in legs {
                     town.touch(leg, Does::End(Gone::HungUp));
                 }
                 town.settle();
-            },
-            Evening::TimePasses => {
-                for longest in [Settings::default().ring, limits::LONGEST_CALL] {
-                    town.bench.now += longest;
-                    town.due();
-                    town.settle();
-                }
             }
-            Evening::Stop { .. } => {}
         }
         town.check_empty();
     }

@@ -263,6 +263,36 @@ fn the_codec_stays_in_later_rounds() {
     assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 0");
 }
 
+/// A has offered two codecs, and one of them was agreed. The other one counts no more, unless A
+/// agrees to it.
+#[test]
+fn a_codec_that_the_other_phone_has_refused_is_no_answer() {
+    let [a, b] = [(A, A_IP, 5004), (B, B_IP, 6000)];
+    for ((one, address, port), (other, its_address, its_port)) in [(a, b), (b, a)] {
+        for agrees in [false, true] {
+            let mut bench = Bench::new([10000, 10002]);
+            bench.call("8 0", "8");
+            let offer = sdp(address, port, "0");
+            assert_eq!(bench.order(take_offer(one, their(1), &offer)), []);
+            let asked = bench.ours(other, our(1), Some(one));
+            assert!(line(&asked, "m=").ends_with(" RTP/AVP 0"));
+            if agrees {
+                let yes = sdp(its_address, its_port, "0");
+                assert_eq!(bench.order(take_answer(other, our(1), &yes)), []);
+                let answer = bench.ours(one, their(1), Some(other));
+                assert!(line(&answer, "m=").ends_with(" RTP/AVP 0"));
+            } else {
+                let (leg, id) = (other, our(1));
+                assert_eq!(bench.order(SoundOrder::Withdraw { leg, id }), []);
+                let events = bench.order(make(one, their(1), Some(other)));
+                let no_codec = unusable(one, their(1), Unusable::NoCommonCodec);
+                assert_eq!(events, no_codec);
+                bench.hear_each_other(5004, 6000);
+            }
+        }
+    }
+}
+
 #[test]
 fn on_hold_and_back() {
     let mut bench = Bench::new([10000, 10002]);

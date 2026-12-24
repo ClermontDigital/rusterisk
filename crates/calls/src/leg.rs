@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
-use link::{Entry, Site, Store};
+use link::Site;
 use types::{
     Cause, ContactId, DeviceId, DeviceKind, Lane, LegId, Maker, Random, SignalOrder, SoundKind,
     SoundOrder,
@@ -27,73 +27,104 @@ pub struct Office<'a> {
     pub room: usize,
     pub last_leg: &'a mut u64,
     pub out: &'a mut Vec<Output>,
+    /// How much more a step can do before it breaks.
+    #[cfg(test)]
+    pub fuse: &'a mut Option<u32>,
 }
 
 impl Office<'_> {
     pub fn signal(&mut self, order: SignalOrder) {
+        #[cfg(test)]
+        self.burn();
         self.out.push(Output::Signal(order));
     }
 
     pub fn sound(&mut self, order: SoundOrder) {
+        #[cfg(test)]
+        self.burn();
         self.out.push(Output::Sound(order));
     }
 
-    pub fn journal(&mut self, entry: Entry) {
-        self.out.push(Output::Journal(Store::Calls, entry));
+    pub fn end(&mut self, leg: Leg, why: Cause) {
+        #[cfg(test)]
+        self.burn();
+        leg.end(why, self.out);
+    }
+
+    /// Lets a test break a step at any place where it does something.
+    #[cfg(test)]
+    pub fn burn(&mut self) {
+        match self.fuse {
+            Some(0) => {
+                *self.fuse = None;
+                // Like a panic, but nothing is printed.
+                std::panic::resume_unwind(Box::new("the fuse has burnt down"));
+            }
+            Some(left) => *left -= 1,
+            None => {}
+        }
     }
 }
 
-/// Has a place in `crates/sound` from the beginning to the end. `end` takes it, so nothing can end
-/// twice or be used afterwards.
-#[derive(Debug)]
+/// What the others have of a phone. The exchange keeps a copy apart from the call, to end it if the
+/// call breaks.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Leg {
     pub id: LegId,
-    /// Whether `crates/sip` has it. Not before `Call`, and not after `Gone` or `Refused`.
+    /// Not before `Call`, and not after `Gone` or `Refused`.
     pub in_signalling: bool,
+    pub in_sound: bool,
 }
 
 impl Leg {
     /// Of a phone that calls us.
-    pub fn of_caller(id: LegId, kind: DeviceKind, address: IpAddr, office: &mut Office) -> Self {
-        Self::open(id, true, kind, address, office)
+    pub fn of_caller(id: LegId) -> Self {
+        Self {
+            id,
+            in_signalling: true,
+            in_sound: false,
+        }
     }
 
     /// Of a phone that we are going to call.
-    pub fn of_called(lane: Lane, kind: DeviceKind, address: IpAddr, office: &mut Office) -> Self {
+    pub fn of_called(lane: Lane, office: &mut Office) -> Self {
         *office.last_leg += 1;
         let id = LegId {
             maker: Maker::Exchange,
             lane,
             n: *office.last_leg,
         };
-        Self::open(id, false, kind, address, office)
+        Self {
+            id,
+            in_signalling: false,
+            in_sound: false,
+        }
     }
 
-    fn open(
-        id: LegId,
-        in_signalling: bool,
-        kind: DeviceKind,
-        address: IpAddr,
-        office: &mut Office,
-    ) -> Self {
+    pub fn open(&mut self, kind: DeviceKind, address: IpAddr, office: &mut Office) {
         let kind = match kind {
             DeviceKind::Desk => SoundKind::Desk {
                 signed_in_from: address,
             },
             DeviceKind::App => SoundKind::App,
         };
+        self.in_sound = true;
         office.sound(SoundOrder::Open {
-            leg: id,
+            leg: self.id,
             kind,
             wait: false,
         });
-        Self { id, in_signalling }
     }
 
-    pub fn end(self, why: Cause, office: &mut Office) {
+    /// Tells everyone who has it that it is over. It takes the leg, so nothing can end twice or be
+    /// used afterwards.
+    pub fn end(self, why: Cause, out: &mut Vec<Output>) {
+        let leg = self.id;
         if self.in_signalling {
-            office.signal(SignalOrder::End { leg: self.id, why });
+            out.push(Output::Signal(SignalOrder::End { leg, why }));
         }
-        office.sound(SoundOrder::Close { leg: self.id });
+        if self.in_sound {
+            out.push(Output::Sound(SoundOrder::Close { leg }));
+        }
     }
 }

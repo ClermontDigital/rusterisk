@@ -191,7 +191,7 @@ fn a_name_in_an_older_character_set() {
         world
             .got_one(ANNA_AT, "200")
             .header("From")
-            .contains("\u{fffd} phone")
+            .contains("\"? phone\"")
     );
 }
 
@@ -289,6 +289,33 @@ fn questions_outside_of_a_call() {
     }
     world.no_event();
     assert_eq!(world.sip.next_due(), None);
+}
+
+#[test]
+fn a_message_can_pass_ten_machines() {
+    let with = |name: &'static str, values: usize| {
+        let value = match name {
+            "Via" => "SIP/2.0/UDP a",
+            _ => "<sip:a;lr>",
+        };
+        let line = format!("{name}: {}\r\nMax-Forwards", vec![value; values].join(","));
+        move |message: &str| message.replacen("Max-Forwards", &line, 1)
+    };
+    // The phone is the first in `Via`.
+    assert_eq!(is_a_call(with("Via", 9)).all("Via").len(), 10);
+    is_refused(with("Via", 10), None);
+    is_a_call(with("Record-Route", 10));
+    is_refused(with("Record-Route", 11), Some("400"));
+    // The same for the answer to a call of ours.
+    for (values, is_good) in [(10, true), (11, false)] {
+        let mut world = World::new();
+        let (_, invite) = ring_ben(&mut world, 1);
+        let ok = invite.reply("200 OK", "ben", ANSWER);
+        let routes = vec!["<sip:a;lr>"; values].join(",");
+        let ok = ok.replacen("Contact", &format!("Record-Route: {routes}\r\nContact"), 1);
+        world.send(BEN_AT, &ok);
+        assert_eq!(world.events.len(), usize::from(is_good));
+    }
 }
 
 // Wrong.
@@ -405,11 +432,21 @@ fn mistakes_that_get_a_reply() {
     ] {
         is_refused(replaced(from, to), Some(code));
     }
-    // [sdp01] A late offer.
-    is_refused(
-        |invite| invite.split_once("Content-Type").unwrap().0.to_owned() + "\r\n",
-        Some("488"),
-    );
+}
+
+#[test]
+fn a_call_without_an_offer() {
+    // [sdp01] The phone wants ours first.
+    let without = |invite: &str| {
+        let (head, _) = invite.split_once("Content-Type").unwrap();
+        format!("{head}\r\n")
+    };
+    let (mut world, got) = invite_with(without);
+    assert_eq!(got[0].what(), "100");
+    assert!(matches!(
+        world.event(),
+        SignalEvent::Called { sdp: None, .. }
+    ));
 }
 
 #[test]
@@ -442,6 +479,8 @@ fn mistakes_that_get_none() {
         ("Max-Forwards: 70", "Max Forwards: 70"),
         ("Max-Forwards: 70\r\n", "Max-Forwards: 70\n"),
         ("Max-Forwards: 70\r\n", "Max-Forwards: 70\r"),
+        ("Max-Forwards: 70", "Max-Forwards: 7\n0"),
+        ("Max-Forwards: 70", "Max-Forwards: 7\r0"),
         (
             START,
             "INVITE sip:102@192.168.1.2 SIP/2.0\r\n Evil: yes\r\n",

@@ -5,6 +5,8 @@ mod calls;
 mod hostile;
 mod odd;
 mod registering;
+mod rounds;
+mod upkeep;
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
@@ -12,8 +14,8 @@ use link::{Device, Extension, FORMAT, Site};
 use md5::{Digest, Md5};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionNumber,
-    Lane, LegId, Maker, Now, Repeatable, Sdp, Secret, Shown, SignalEvent, SignalOrder, SipDigest,
-    Timestamp,
+    Gone, Lane, LegId, Maker, Now, Repeatable, Sdp, Secret, Shown, SignalEvent, SignalOrder,
+    SipDigest, Timestamp,
 };
 
 use crate::{Out, Path, Settings, Sip};
@@ -170,6 +172,9 @@ impl World {
         assert!(out.close.is_empty());
         for (path, bytes) in out.packets {
             let text = String::from_utf8(bytes).unwrap();
+            let head = text.split("\r\n\r\n").next().unwrap();
+            let is_whole = !head.replace("\r\n", "").contains(['\r', '\n']);
+            assert!(is_whole, "half an end of a line in {text:?}");
             self.packets.push_back((path, Got { text }));
         }
         self.events.extend(out.events);
@@ -191,9 +196,14 @@ impl World {
 
     /// Goes from one timer to the next, as the engine does.
     fn wait(&mut self, seconds: f64) {
+        self.wait_with_delay(seconds, 0.0);
+    }
+
+    /// The engine is busy, so every timer comes this much later.
+    fn wait_with_delay(&mut self, seconds: f64, delay: f64) {
         let end = self.now + Duration::from_secs_f64(seconds);
         while let Some(next) = self.sip.next_due().filter(|next| *next <= end) {
-            self.now = next;
+            self.now = next + Duration::from_secs_f64(delay);
             self.act(|sip, now, out| sip.due(now, out));
         }
         self.now = end;
@@ -221,6 +231,14 @@ impl World {
     }
 
     #[track_caller]
+    fn got_all(&mut self, at: &str, what: &[&str]) -> Vec<Got> {
+        let got = self.got(at);
+        let all: Vec<&str> = got.iter().map(Got::what).collect();
+        assert_eq!(all, what);
+        got
+    }
+
+    #[track_caller]
     fn nothing_went_out(&mut self) {
         assert_eq!(self.packets.drain(..).collect::<Vec<_>>(), []);
     }
@@ -230,6 +248,12 @@ impl World {
         let event = self.events.pop_front().expect("an event");
         assert_eq!(self.events, [], "one at a time");
         event
+    }
+
+    #[track_caller]
+    fn events(&mut self, expected: &[SignalEvent]) {
+        let events: Vec<SignalEvent> = self.events.drain(..).collect();
+        assert_eq!(events, expected);
     }
 
     #[track_caller]
@@ -419,7 +443,11 @@ impl Caller {
 
     /// Calls, is answered, and says that it knows.
     fn talks(world: &mut World) -> (Self, Got) {
-        let caller = Self::calls(world, "102");
+        Self::talks_to(world, "102")
+    }
+
+    fn talks_to(world: &mut World, number: &str) -> (Self, Got) {
+        let caller = Self::calls(world, number);
         let leg = caller.leg;
         let sdp = sdp(ANSWER);
         world.order(SignalOrder::Answer { leg, sdp });
@@ -468,6 +496,40 @@ impl Caller {
     }
 }
 
+/// When a message is sent again, if it is one that has at most 4 seconds between two times.
+const OFTEN: [f64; 10] = [0.5, 1.5, 3.5, 7.5, 11.5, 15.5, 19.5, 23.5, 27.5, 31.5];
+/// The same for a call to a phone.
+const SELDOM: [f64; 6] = [0.5, 1.5, 3.5, 7.5, 15.5, 31.5];
+
+fn each(times: &[f64], what: &str) -> Vec<(f64, String)> {
+    times.iter().map(|time| (*time, what.to_owned())).collect()
+}
+
+fn gone(leg: LegId, why: Gone) -> SignalEvent {
+    SignalEvent::Gone { leg, why }
+}
+
+fn answer(world: &mut World, leg: LegId) {
+    let sdp = sdp(ANSWER);
+    world.order(SignalOrder::Answer { leg, sdp });
+}
+
+/// How much memory the only leg takes up.
+#[track_caller]
+fn size(world: &World) -> usize {
+    let sizes: Vec<usize> = world.sip.legs.iter().map(|leg| leg.bytes()).collect();
+    let [size] = sizes[..] else {
+        panic!("{sizes:?}");
+    };
+    size
+}
+
+/// Ten values for `Record-Route`, as long as they can be.
+fn long_routes() -> String {
+    let route = format!("<sip:{}>", "r".repeat(690));
+    format!("Record-Route: {}\r\n", [&*route; 10].join(","))
+}
+
 fn leg(n: u64) -> LegId {
     LegId {
         maker: Maker::Exchange,
@@ -483,10 +545,15 @@ fn ring_ben(world: &mut World, n: u64) -> (LegId, Got) {
     (leg(n), world.got_one(BEN_AT, "INVITE"))
 }
 
+fn bens_phone(contact: ContactId) -> Destination {
+    let device = DeviceId::parse(BEN).unwrap();
+    Destination::Contact { device, contact }
+}
+
 fn call(world: &mut World, leg: LegId, contact: ContactId) {
     world.order(SignalOrder::Call {
         leg,
-        to: Destination::Contact(contact),
+        to: bens_phone(contact),
         shown: Shown {
             number: Some("101".into()),
             name: Some("Anna \"A\" O'Brien".into()),
