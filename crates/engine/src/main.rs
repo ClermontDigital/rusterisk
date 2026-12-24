@@ -59,7 +59,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
-use types::{DatabaseId, JournalId, limits::SERVER_USER};
+use types::{DatabaseId, JournalId, Registration, limits::SERVER_USER};
 
 /// How the program ends if another engine has the same volume.
 const OTHER_ENGINE: u8 = 3;
@@ -224,6 +224,7 @@ struct Engine<R, S, B> {
     socket: UdpSocket,
     ports: Ports,
     link: Link,
+    phones: Vec<Registration>,
     kept: Kept<Folder>,
     used: Used,
 }
@@ -247,6 +248,7 @@ impl Engine<Exchange, Sip, Sound> {
             Some(site) => Some(Arc::new(site)),
             None => kept.choose(),
         };
+        let phones = kept.read_phones(clock.now().wall);
         let site = match &in_use {
             Some(site) => Arc::clone(site),
             None => {
@@ -294,6 +296,7 @@ impl Engine<Exchange, Sip, Sound> {
                 journal: JournalId::generate(&mut random()?),
                 site: in_use,
             },
+            phones,
             kept,
             used: memory::used,
         })
@@ -339,6 +342,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             orders: sound_orders,
             to_exchange: sound_to_exchange,
         };
+        let (disk, disk_thread) = disk(self.kept, self.clock);
         let network = NetworkThread {
             signalling: self.signalling,
             clock: self.clock,
@@ -348,9 +352,10 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             to_exchange,
             crowd: crowd.clone(),
             goodbye,
+            were_here: self.phones,
+            disk: disk.clone(),
             state: network::State::default(),
         };
-        let (disk, disk_thread) = disk(self.kept, self.clock);
         let link = LinkThread {
             link: self.link,
             clock: self.clock,

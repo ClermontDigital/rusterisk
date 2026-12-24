@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use super::Place;
 
-/// From the fourth failure in a row, each one costs a site.
-const FAILURES_WITH_ONE_SITE: u32 = 3;
+/// So many failures in a row cost what the engine knows about its phones, and each further one costs
+/// a site.
+const FAILURES_WITH_ALL: u32 = 3;
 /// There is room for two sites that were left out. More than that nobody could find any more.
 const LEFT_OUT: usize = 4;
 
@@ -25,6 +26,8 @@ pub struct Named {
 pub enum LeavesOut {
     #[default]
     Nothing,
+    /// Where they are. They sign in again.
+    ThePhones,
     /// The best site that is left.
     TheBest,
     /// All of them, because the engine fails while it reads them.
@@ -88,12 +91,12 @@ impl Record {
             Some(Trying::Again(place)) if !has_failed => self.trying = Some(Trying::Again(place)),
             None if has_failed => {
                 self.failures = self.failures.saturating_add(1);
-                if self.failures > FAILURES_WITH_ONE_SITE {
-                    return match was_reading {
-                        true => LeavesOut::Everything,
-                        false => LeavesOut::TheBest,
-                    };
-                }
+                return match self.failures {
+                    ..FAILURES_WITH_ALL => LeavesOut::Nothing,
+                    FAILURES_WITH_ALL => LeavesOut::ThePhones,
+                    _ if was_reading => LeavesOut::Everything,
+                    _ => LeavesOut::TheBest,
+                };
             }
             _ => {}
         }

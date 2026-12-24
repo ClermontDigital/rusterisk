@@ -11,7 +11,7 @@ use std::{
 use calls::{Input, Output};
 use sip::Path;
 use types::{
-    Caller, Cause, DeviceId, Dialled, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent,
+    Caller, Cause, Dialled, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent,
     SoundOrder,
 };
 
@@ -99,9 +99,11 @@ impl Signalling for StandIn {
 
     fn site(&mut self, _: Now, _: Arc<Site>, _: &mut sip::Out) {}
 
-    fn registered(&self, _: Now) -> Vec<DeviceId> {
+    fn registrations(&self, _: Now) -> Vec<Registration> {
         Vec::new()
     }
+
+    fn restore(&mut self, _: Now, _: Vec<Registration>, _: &mut sip::Out) {}
 
     fn dropped(&self) -> Vec<(IpAddr, u32)> {
         Vec::new()
@@ -201,6 +203,7 @@ fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
             journal: JournalId::generate(&mut types::Repeatable::new(1)),
             site: None,
         },
+        phones: Vec::new(),
         kept: Kept::open(Folder::open(folder.path()).unwrap(), None),
         used,
     };

@@ -1,6 +1,6 @@
-//! What the engine keeps of its sites: the one in use, the one before it, and a small one that is
-//! enough for calls to emergency services. With which of them it begins depends on how the last
-//! starts have ended.
+//! What the engine keeps for its next start: the site in use, the one before it, a small one that is
+//! enough for calls to emergency services, and where the phones are. What of it the next start uses
+//! depends on how the last ones have ended.
 
 use std::{
     io, mem,
@@ -12,11 +12,15 @@ use std::{
 use link::{Broken, FORMAT, Site};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
-use types::limits;
+use types::{Now, Registration, Timestamp, limits};
 
-use self::record::{LeavesOut, Named, Record, Trying};
+use self::{
+    phones::Phones,
+    record::{LeavesOut, Named, Record, Trying},
+};
 use crate::files::{self, Files};
 
+mod phones;
 mod record;
 
 /// A site is good once the engine has run with it for this long.
@@ -129,6 +133,9 @@ pub struct Kept<F> {
     /// When a site that was left out gets another try.
     try_at: Option<Duration>,
     can_try: bool,
+    phones: Phones,
+    /// Without a site there are no phones, and that says nothing about where they are.
+    has_phones: bool,
 }
 
 impl<F: Files> Kept<F> {
@@ -156,9 +163,17 @@ impl<F: Files> Kept<F> {
             again: None,
             try_at: None,
             can_try: false,
+            phones: Phones::default(),
+            has_phones: true,
         };
         // Before anything else is read, because that can be what the engine fails with.
         kept.catch_up(Duration::ZERO);
+        if leaves_out != LeavesOut::Nothing {
+            warn!("the engine has failed again and again, so its phones have to sign in again");
+            if let Err(error) = Phones::leave_out(&kept.files) {
+                warn!(%error, "what is known about the phones stays where it is");
+            }
+        }
         kept
     }
 
@@ -170,6 +185,7 @@ impl<F: Files> Kept<F> {
         self.note_risk();
         let source = self.in_use.as_ref().map(|in_use| in_use.source);
         if matches!(source, None | Some(Source::Small)) {
+            self.has_phones = false;
             let has_tried = self.record.has_tried;
             let first = if has_tried { NEXT_TRIES } else { FIRST_TRY };
             self.try_at = (!self.record.left_out.is_empty()).then_some(first);
@@ -191,7 +207,7 @@ impl<F: Files> Kept<F> {
                 continue;
             };
             if !self.record.is_left_out(&found.sum) {
-                if mem::take(&mut self.leaves_out) == LeavesOut::Nothing {
+                if mem::take(&mut self.leaves_out) != LeavesOut::TheBest {
                     return Some(found);
                 }
                 self.record.set_aside(found.named());
@@ -215,7 +231,7 @@ impl<F: Files> Kept<F> {
             );
             return Some(found);
         }
-        if mem::take(&mut self.leaves_out) != LeavesOut::Nothing {
+        if mem::take(&mut self.leaves_out) == LeavesOut::TheBest {
             warn!("the engine has failed with the small site too, and goes on without any");
             self.set_aside(EMERGENCY, EMERGENCY_ASIDE);
         }
@@ -323,6 +339,7 @@ impl<F: Files> Kept<F> {
         self.in_use = Some(in_use);
         self.since = now;
         self.is_good = false;
+        self.has_phones = true;
         self.try_at = None;
         self.can_try = false;
         // The note about a new one goes, also if it could not be saved. A site that works must not
@@ -339,6 +356,24 @@ impl<F: Files> Kept<F> {
             Some(Source::Aside(place)) => Some(Trying::Again(place)),
             _ => None,
         };
+    }
+
+    /// Where the last engine has seen phones.
+    pub fn read_phones(&self, now: Timestamp) -> Vec<Registration> {
+        Phones::read(&self.files, now).unwrap_or_else(|error| {
+            warn!(%error, "nobody knows where the phones are, so they have to sign in again");
+            Vec::new()
+        })
+    }
+
+    /// Where the phones are now.
+    pub fn set_phones(&mut self, now: Now, phones: Vec<Registration>) {
+        if self.has_phones {
+            self.phones.set(now, phones, self.is_ending);
+        }
+        if self.phones.has_unsaved() && self.again.is_none() {
+            self.catch_up(now.since_start);
+        }
     }
 
     pub fn end(&mut self, now: Duration) {
@@ -408,6 +443,7 @@ impl<F: Files> Kept<F> {
             self.save_site(now),
             self.save_small(),
             self.save_record(),
+            self.phones.save(&self.files),
         ];
         let failed = results.into_iter().find_map(Result::err);
         match &failed {

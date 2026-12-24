@@ -371,10 +371,32 @@ fn two_sites() -> MadeUp {
     files
 }
 
+const PHONES: &str = "registrations.json";
+
+fn phones(count: usize) -> Vec<Registration> {
+    let phone = Registration {
+        device: types::DeviceId::parse("d0000000000000101").unwrap(),
+        contact: "sip:phone@192.168.1.5".into(),
+        address: ([192, 168, 1, 5], 5060).into(),
+        seconds_left: 3000,
+    };
+    vec![phone; count]
+}
+
+fn now(seconds: u64) -> Now {
+    Now {
+        since_start: at(seconds),
+        wall: Timestamp::UNIX_EPOCH + at(seconds),
+    }
+}
+
 /// Whatever it is that the engine fails with right after each start, it gets past it.
 #[test]
 fn one_failure_after_the_other_leaves_out_more() {
     let files = two_sites();
+    let (mut kept, _) = start_on("this", &files);
+    kept.set_phones(now(5), phones(2));
+    kept.end(at(6));
     let starts = [
         (whole(2), None),
         (whole(2), None),
@@ -388,13 +410,15 @@ fn one_failure_after_the_other_leaves_out_more() {
     for (n, expected) in starts.into_iter().enumerate() {
         let (kept, site) = start_on("this", &files);
         assert_eq!((told(site), kept.failed_with()), expected, "{n}");
+        let known = kept.read_phones(now(5).wall).len();
+        assert_eq!(known, if n < 3 { 2 } else { 0 }, "{n}");
         // Nothing more goes when it was the power.
         let (kept, site) = start(&copy(&files));
         assert_eq!((told(site), kept.failed_with()), expected, "{n}");
     }
     // All of them are still there for a person who wants to look at them.
     let has = |path: &str| files.all().iter().any(|file| file == path);
-    for path in [CURRENT, PREVIOUS, EMERGENCY] {
+    for path in [CURRENT, PREVIOUS, EMERGENCY, PHONES] {
         assert!(!has(path) && has(&path.replace(".json", ".aside.json")));
     }
 
@@ -728,4 +752,39 @@ fn whatever_the_server_sends_the_engine_goes_on() {
             assert_eq!(kept.failed_with(), set_aside, "seed {seed}");
         }
     }
+}
+
+/// Without a site, no phone can sign in. When it works again, they are still where they were.
+#[test]
+fn an_engine_without_phones_does_not_forget_where_they_are() {
+    let files = without_phones();
+    let known = |files: &MadeUp| start(&copy(files)).0.read_phones(now(5).wall).len();
+    let mut before = Phones::default();
+    before.set(now(5), phones(2), false);
+    before.save(&files).unwrap();
+    let (mut kept, _) = start(&files);
+    kept.set_phones(now(5), phones(0));
+    kept.end(at(6));
+    kept.set_phones(now(7), phones(0));
+    assert_eq!(known(&files), 2);
+    // A site of the server has phones again, and those that are gone are gone.
+    kept.uses(at(10), numbered(3));
+    kept.set_phones(now(15), phones(0));
+    assert_eq!(known(&files), 0);
+}
+
+#[test]
+fn where_the_phones_are_is_written_when_the_disk_has_room_again() {
+    let files = two_sites();
+    let (mut kept, _) = start(&files);
+    files.fail(0..usize::MAX);
+    kept.set_phones(now(5), phones(1));
+    assert_eq!(kept.next_due(), Some(at(15)));
+    // The disk gets its rest although there is news.
+    let steps = files.steps();
+    kept.set_phones(now(10), phones(2));
+    assert_eq!(files.steps(), steps);
+    files.fail(0..0);
+    kept.due(at(15));
+    assert_eq!(start(&copy(&files)).0.read_phones(now(10).wall).len(), 2);
 }
