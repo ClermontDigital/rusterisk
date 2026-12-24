@@ -20,7 +20,7 @@ use crate::{
     exchange::STALL,
     files::made_up::MadeUp,
     kept::Kept,
-    test_support::{self, HERE, LONG, free_ports, hear, leg, own_user, phone, record},
+    test_support::{self, HERE, LONG, RELEASE, free_ports, hear, leg, own_user, phone, record},
 };
 
 /// Who fails when a message comes by.
@@ -421,7 +421,7 @@ fn the_next_start_knows_that_somebody_has_asked_it_to_stop() {
         let (disk, opening, at_start) = disk::begin(LONG);
         let on_it = files.clone();
         let run = move || {
-            let opened = opening.run(|| Ok(on_it));
+            let opened = opening.run(|| Ok(on_it), || RELEASE.into());
             opened.map_err(|InUse| io::Error::other("in use"))
         };
         threads.start_unwatched("disk", run).unwrap();

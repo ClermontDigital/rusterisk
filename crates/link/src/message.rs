@@ -272,6 +272,11 @@ pub struct EngineStatus {
     pub version: Box<str>,
     pub revision: u64,
     pub saved: bool,
+    /// Whether it lets apps connect. An engine that says nothing about it takes none. This is for
+    /// showing, never for deciding: an app can be connected all the same. So one that is removed
+    /// loses its connection and its password, whatever this says.
+    #[serde(default)]
+    pub takes_apps: bool,
     pub legs: u16,
     pub emergency_legs: u16,
     pub memory_kb: u32,

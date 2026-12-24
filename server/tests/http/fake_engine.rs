@@ -683,6 +683,7 @@ impl State {
             version: "0.1.0".into(),
             revision: site.map_or(0, |site| site.revision),
             saved: self.is_saved,
+            takes_apps: false,
             legs: self.legs,
             emergency_legs: self.emergency_legs,
             memory_kb: 40_000,
