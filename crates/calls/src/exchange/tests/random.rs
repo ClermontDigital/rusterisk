@@ -551,9 +551,7 @@ impl Town {
                 let agreed = self.sound.legs[&leg].agreed();
                 speaks(&agreed.unwrap())
             });
-            let hears = |a: &(String, String), b: &(String, String)| a.1.contains(&b.0);
-            assert!(hears(&one, &other), "{one:?} and {other:?}");
-            assert!(hears(&other, &one), "{one:?} and {other:?}");
+            assert_eq!(one, other);
         }
     }
 
@@ -644,6 +642,7 @@ impl Town {
             },
             Input::Sound(
                 SoundEvent::Ours { leg, .. }
+                | SoundEvent::NoNews { leg, .. }
                 | SoundEvent::Unusable { leg, .. }
                 | SoundEvent::Failed { leg },
             ) => *leg,
@@ -664,6 +663,10 @@ impl Town {
             Input::Sound(SoundEvent::Ours { id, sdp, .. }) => {
                 known.made.insert(*id, sdp.clone());
                 known.is_asked &= *id != T0;
+                None
+            }
+            Input::Sound(SoundEvent::NoNews { .. }) => {
+                assert!(known.is_joined, "{leg:?} has agreed on nothing yet");
                 None
             }
             Input::Sound(SoundEvent::Failed { .. }) => Some(Cause::Broken),

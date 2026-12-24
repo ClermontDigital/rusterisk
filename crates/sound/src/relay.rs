@@ -256,6 +256,7 @@ impl Sound {
         match done {
             Ok(Some(sdp)) => out.events.push(SoundEvent::Ours { leg, id, sdp }),
             Ok(None) => {}
+            Err(Problem::NoNews) => out.events.push(SoundEvent::NoNews { leg, id }),
             Err(Problem::Unusable(why)) => out.events.push(SoundEvent::Unusable { leg, id, why }),
             Err(Problem::OutOfOrder) => return self.fail(leg, "the round does not fit", out),
         }

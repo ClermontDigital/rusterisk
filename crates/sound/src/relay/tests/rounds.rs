@@ -2,6 +2,10 @@
 
 use super::*;
 
+fn no_news(leg: LegId, id: OfferId) -> [SoundEvent; 1] {
+    [SoundEvent::NoNews { leg, id }]
+}
+
 #[test]
 fn a_new_round_counts_when_both_have_agreed() {
     let mut bench = Bench::new([10000, 10002]);
@@ -47,7 +51,7 @@ fn a_round_that_fails_leaves_what_was_agreed() {
     let no_codec = |leg, id| unusable(leg, id, Unusable::NoCommonCodec);
     let withdraw = |leg, id| SoundOrder::Withdraw { leg, id };
     let good = sdp(A_IP, 7000, "8");
-    for how in 0..10 {
+    for how in 0..11 {
         let mut bench = Bench::new([10000, 10002]);
         bench.call("8", "8 0");
         bench.hear_each_other(5004, 6000);
@@ -66,7 +70,7 @@ fn a_round_that_fails_leaves_what_was_agreed() {
                     assert_eq!(bench.order(withdraw(A, theirs)), []);
                 }
                 2 => {
-                    bench.ours(A, ours, Some(B));
+                    bench.ours(A, ours, None);
                     assert_eq!(bench.order(withdraw(A, ours)), []);
                 }
                 3 => {
@@ -81,12 +85,12 @@ fn a_round_that_fails_leaves_what_was_agreed() {
                     assert_eq!(events, no_codec(A, theirs));
                 }
                 5 => {
-                    bench.ours(A, ours, Some(B));
+                    bench.ours(A, ours, None);
                     let events = bench.order(take_answer(A, ours, "hello"));
                     assert_eq!(events, malformed(A, ours));
                 }
                 6 => {
-                    bench.ours(A, ours, Some(B));
+                    bench.ours(A, ours, None);
                     let events = bench.order(take_answer(A, ours, &sdp(A_IP, 7000, "18")));
                     assert_eq!(events, no_codec(A, ours));
                 }
@@ -101,7 +105,9 @@ fn a_round_that_fails_leaves_what_was_agreed() {
                     assert_eq!(bench.order(withdraw(A, theirs)), []);
                 }
                 // There was never such a round.
-                _ => assert_eq!(bench.order(withdraw(A, theirs)), []),
+                9 => assert_eq!(bench.order(withdraw(A, theirs)), []),
+                // It has begun, but A need not hear of it.
+                _ => assert_eq!(bench.order(make(A, ours, Some(B))), no_news(A, ours)),
             }
             bench.hear_each_other(5004, 6000);
         }
@@ -127,7 +133,7 @@ fn an_offer_that_is_taken_back_during_the_next_round() {
         assert_eq!(bench.order(take_offer(A, their(1), &offer)), []);
         bench.ours(A, their(1), Some(B));
         bench.hear_each_other(7000, 6000);
-        bench.ours(A, our(1), Some(B));
+        bench.ours(A, our(1), None);
         bench.hear_each_other(7000, 6000);
         bench
     };
@@ -170,7 +176,7 @@ fn an_offer_that_is_taken_back_during_the_next_round() {
         assert_eq!(bench.order(take_answer(A, our(1), &answer)), []);
         for n in 2..5 {
             bench.hear_each_other(7002, 6000);
-            bench.ours(A, our(n), Some(B));
+            bench.ours(A, our(n), None);
             bench.hear_each_other(7002, 6000);
             withdraw(&mut bench, our(n));
         }
@@ -184,7 +190,7 @@ fn an_offer_that_is_taken_back_during_the_next_round() {
     withdraw(&mut bench, our(1));
     for n in 2..5 {
         bench.hear_each_other(7000, 6000);
-        bench.ours(A, our(n), Some(B));
+        bench.ours(A, our(n), None);
         bench.hear_each_other(7000, 6000);
         withdraw(&mut bench, our(n));
     }
@@ -196,7 +202,7 @@ fn an_offer_that_is_taken_back_during_the_next_round() {
     let hold = sdp(A_IP, 5004, "8") + "a=sendonly\r\n";
     bench.order(take_offer(A, their(1), &hold));
     bench.ours(A, their(1), Some(B));
-    bench.ours(A, our(1), Some(B));
+    bench.ours(A, our(1), None);
     let (leg, id) = (A, their(1));
     let events = bench.order(SoundOrder::Withdraw { leg, id });
     assert_eq!(events, [direction(A, true, true)]);
@@ -318,6 +324,75 @@ fn sound_can_be_faster_than_the_answer() {
     assert_eq!(bench.heard(10000, A_AT, &key(1003)).number, 101);
 }
 
+/// What B hears of a new offer of A. Often that is nothing, because B can go on as it does.
+#[test]
+fn a_phone_is_asked_only_if_something_changes_for_it() {
+    for (more, port, formats, expected) in [
+        // The same again, on hold, without any sound, at another port, in another order.
+        ("", 5004, "8 0 101", None),
+        ("a=sendonly\r\n", 5004, "8 0 101", None),
+        ("a=inactive\r\n", 5004, "8 0 101", None),
+        ("", 5006, "8 0 101", None),
+        ("", 5004, "101 0 8", None),
+        // Something that B may send is gone, or its packets do not fit any more.
+        ("", 5004, "0 101", Some("0 101")),
+        ("", 5004, "8 0", Some("8 0")),
+        ("a=ptime:30\r\n", 5004, "8 0 101", Some("8 0 101")),
+    ] {
+        for [(one, address), (other, _)] in [[(A, A_IP), (B, B_IP)], [(B, B_IP), (A, A_IP)]] {
+            let mut bench = Bench::new([10000, 10002]);
+            bench.call("8 0 101", "8 0 101");
+            let offer = sdp(address, port, formats) + more;
+            // Again and again. A phone that does not want what it hears is asked again.
+            for n in 1..4 {
+                assert_eq!(bench.order(take_offer(one, their(n), &offer)), []);
+                if let Some(expected) = expected {
+                    let asked = bench.ours(other, our(n), Some(one));
+                    let is_right = line(&asked, "m=").ends_with(&format!(" RTP/AVP {expected}"));
+                    assert!(is_right, "{asked}");
+                    let (leg, id) = (other, our(n));
+                    assert_eq!(bench.order(SoundOrder::Withdraw { leg, id }), []);
+                } else {
+                    let events = bench.order(make(other, our(n), Some(one)));
+                    assert_eq!(events, no_news(other, our(n)), "{formats} {more}");
+                }
+                bench.ours(one, their(n), Some(other));
+            }
+        }
+    }
+}
+
+/// Then both send and understand the same, whoever began.
+#[test]
+fn two_phones_agree_on_the_same_in_the_end() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8 0", "8 0");
+    let answers = |bench: &mut Bench, n, formats| {
+        bench.ours(B, our(n), None);
+        let answer = sdp(B_IP, 6000, formats);
+        assert_eq!(bench.order(take_answer(B, our(n), &answer)), []);
+    };
+    // B agrees to less than A knows of, and later to more.
+    answers(&mut bench, 1, "8");
+    let offer = bench.ours(A, our(1), Some(B));
+    assert_eq!(line(&offer, "m="), "m=audio 10000 RTP/AVP 8");
+    let answer = sdp(A_IP, 5004, "8");
+    assert_eq!(bench.order(take_answer(A, our(1), &answer)), []);
+    assert_eq!(bench.order(make(B, our(2), Some(A))), no_news(B, our(2)));
+    answers(&mut bench, 3, "0 8");
+    let offer = bench.ours(A, our(2), Some(B));
+    assert_eq!(line(&offer, "m="), "m=audio 10000 RTP/AVP 0 8");
+
+    // B offers all that it can do each time. But A has agreed to one codec, and that is enough.
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8 0", "8");
+    let offer = sdp(B_IP, 6000, "8 0");
+    assert_eq!(bench.order(take_offer(B, their(1), &offer)), []);
+    assert_eq!(bench.order(make(A, our(1), Some(B))), no_news(A, our(1)));
+    let answer = bench.ours(B, their(1), Some(A));
+    assert_eq!(line(&answer, "m="), "m=audio 10002 RTP/AVP 8");
+}
+
 #[test]
 fn what_we_say_has_a_new_version_when_it_changes() {
     let mut bench = Bench::new([10000, 10002]);
@@ -338,10 +413,11 @@ fn what_we_say_has_a_new_version_when_it_changes() {
     let (session, one) = version(&first);
     assert_eq!(version(&hold), (session.clone(), one + 1));
     assert_eq!(version(&back), (session.clone(), one + 2));
-    // Our own offer counts as well, also if nothing comes of it.
-    let offer = bench.ours(A, our(0), Some(B));
+    // Our own offer counts as well, also if nothing comes of it, but not one that we do not make.
+    assert_eq!(bench.order(make(A, our(0), Some(B))), no_news(A, our(0)));
+    let offer = bench.ours(A, our(1), None);
     assert_eq!(version(&offer), (session.clone(), one + 3));
-    bench.order(SoundOrder::Withdraw { leg: A, id: our(0) });
+    bench.order(SoundOrder::Withdraw { leg: A, id: our(1) });
     assert_eq!(version(&answer(&mut bench, "")), (session, one + 4));
 }
 
@@ -413,7 +489,7 @@ fn on_hold_and_back() {
         assert_eq!(events[1..], [direction(A, true, false)]);
         assert!(!hears(&mut bench));
 
-        bench.ours(A, our(n), Some(B));
+        bench.ours(A, our(n), None);
         let events = bench.order(take_answer(A, our(n), &back));
         assert_eq!(events, [direction(A, true, true)]);
         bench.hear_each_other(5004, 6000);
@@ -441,6 +517,8 @@ enum Turn {
     Bad,
     /// We offer something, or answer the phone.
     Ours,
+    /// We would offer what the phone knows already, or we answer it.
+    NoNews,
     /// The same, but the phone has asked for our offer.
     Late,
     Withdraw,
@@ -479,11 +557,13 @@ impl Model {
         let (leg, like) = (self.leg, Some(other));
         let order = match (turn, self.open) {
             (Turn::Withdraw, _) => SoundOrder::Withdraw { leg, id },
-            (Turn::Ours | Turn::Late, None) => SoundOrder::MakeOffer { leg, id, like },
+            // Whatever the other phone has said, there is always something new in this one.
+            (Turn::Ours, None) => make(leg, id, None),
+            (Turn::NoNews | Turn::Late, None) => SoundOrder::MakeOffer { leg, id, like },
             (_, None) => take_offer(leg, id, &text),
             // Only one of the two can be next in a round.
             (_, Some((_, Some(_)))) => SoundOrder::MakeAnswer { leg, id, like },
-            (Turn::Ours | Turn::Late, Some(_)) => return,
+            (Turn::Ours | Turn::NoNews | Turn::Late, Some(_)) => return,
             (_, Some(_)) => take_answer(leg, id, &text),
         };
         let events = bench.order(order.clone());
@@ -491,6 +571,9 @@ impl Model {
             SoundOrder::Withdraw { .. } => {
                 assert_eq!(events, []);
                 self.open = None;
+            }
+            SoundOrder::MakeOffer { .. } if matches!(turn, Turn::NoNews) => {
+                assert_eq!(events, no_news(leg, id));
             }
             SoundOrder::MakeOffer { .. } => {
                 assert!(matches!(events[..], [SoundEvent::Ours { .. }]));
@@ -525,6 +608,7 @@ proptest! {
             .prop_map(|(port, more)| Turn::Good(port, port + more)),
         1 => Just(Turn::Bad),
         2 => Just(Turn::Ours),
+        1 => Just(Turn::NoNews),
         1 => Just(Turn::Late),
         1 => Just(Turn::Withdraw),
     ]), 1..60)) {

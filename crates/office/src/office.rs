@@ -704,6 +704,7 @@ fn lane_of_sound(order: &SoundOrder) -> Lane {
 fn lane_of_sound_event(event: &SoundEvent) -> Lane {
     match event {
         SoundEvent::Ours { leg, .. }
+        | SoundEvent::NoNews { leg, .. }
         | SoundEvent::Unusable { leg, .. }
         | SoundEvent::Failed { leg }
         | SoundEvent::Direction { leg, .. }

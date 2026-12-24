@@ -4,7 +4,8 @@
 //! What a phone offers concerns the other phone as well. So that one is told first, with an offer
 //! of ours, and then the first one gets its answer. Nobody remembers here what was sent and what
 //! has to follow. Each phone only knows which words of the other one it has been told, and as long
-//! as those are not the newest ones, it is told again.
+//! as those are not the newest ones, it is told again. Often they change nothing for it, as when
+//! the other one holds the call. Sound says so, and then nobody asks the phone.
 
 use std::time::Duration;
 
@@ -26,12 +27,8 @@ pub struct Party {
     words: Option<OfferId>,
     /// The same before that. Counts again if the last round fails after all.
     before: Option<OfferId>,
-    /// The last thing that it has said.
-    text: Option<Sdp>,
-    /// Sound has worked with that. Then it can have an answer at once if it says the same again.
-    /// Says nothing while a round is open.
-    is_good: bool,
-    /// Which words of the other phone it was told, whether it liked them or not.
+    /// Which words of the other phone it was told, whether it liked them or not. Those that change
+    /// nothing for it count as well.
     knows: Option<OfferId>,
     /// Which ones we have tried to tell it in vain.
     tried: Option<OfferId>,
@@ -54,8 +51,6 @@ struct Round {
     stage: Stage,
     /// The words of the other phone that this one hears in it.
     tells: Option<OfferId>,
-    /// The phone has offered something that it has not said before.
-    is_new: bool,
     until: Duration,
 }
 
@@ -63,7 +58,6 @@ struct Round {
 #[derive(Debug)]
 struct Answered {
     id: OfferId,
-    is_new: bool,
     /// Which words of the other phone it knew before.
     knew: Option<OfferId>,
 }
@@ -87,8 +81,6 @@ impl Party {
             leg,
             words: None,
             before: None,
-            text: None,
-            is_good: false,
             knows: None,
             tried: None,
             crossed: 0,
@@ -103,10 +95,8 @@ impl Party {
     // The first round, which is a part of calling and answering.
 
     /// It has said this in the first round, and was told what the other phone has said in `knows`.
-    pub fn has_agreed(&mut self, id: OfferId, text: Sdp, knows: Option<OfferId>) {
+    pub fn has_agreed(&mut self, id: OfferId, knows: Option<OfferId>) {
         self.words = Some(id);
-        self.text = Some(text);
-        self.is_good = true;
         self.told(knows);
     }
 
@@ -116,7 +106,6 @@ impl Party {
             id,
             stage: Stage::Offered,
             tells,
-            is_new: false,
             until: now.saturating_add(ROUND_TIME),
         });
     }
@@ -184,40 +173,39 @@ impl Party {
                 });
             }
             (Stage::Answering, _) => {
-                let (tells, is_new) = (round.tells, round.is_new);
+                let tells = round.tells;
                 self.round = None;
                 office.signal(SignalOrder::Accept { leg, id, sdp });
                 let knew = self.knows;
-                self.answered = Some(Answered { id, is_new, knew });
+                self.answered = Some(Answered { id, knew });
                 self.told(tells);
-                self.is_good = true;
-                if is_new {
-                    self.say(id);
-                }
+                self.say(id);
             }
             (Stage::Offered | Stage::Asked, _) => {}
         }
     }
 
+    /// Sound makes no offer, because what the other phone has said changes nothing for this one.
+    pub fn no_news(&mut self, id: OfferId) {
+        let is_this = |round: &mut Round| round.id == id && round.stage == Stage::Offering;
+        if let Some(round) = self.round.take_if(is_this) {
+            self.told(round.tells);
+        }
+    }
+
     /// The phone has answered our offer.
-    pub fn accepted(&mut self, other: &Self, id: OfferId, sdp: Sdp, office: &mut Office) {
+    pub fn accepted(&mut self, id: OfferId, sdp: Sdp, office: &mut Office) {
         let is_this = |round: &mut Round| round.id == id && round.stage == Stage::Offered;
         let Some(round) = self.round.take_if(is_this) else {
             return;
         };
-        let is_new = self.text.as_ref() != Some(&sdp);
-        self.text = Some(sdp.clone());
-        self.is_good = false;
         self.told(round.tells);
         let leg = self.leg.id;
         office.sound(SoundOrder::TakeAnswer { leg, id, sdp });
-        // Usually the other phone began, and hears of this in the answer to its offer. If it has
-        // that already, it is told. But an answer to an answer is no news, or this would never end.
-        let is_news = match id.by {
-            Side::Them => true,
-            Side::Us => !other.is_asking() && round.tells.is_some_and(|it| it.by == Side::Them),
-        };
-        if is_new && is_news {
+        // The other phone hears of this in the answer to its offer. If it has that already, it gets
+        // an offer. But an answer to an answer is no news, or this would never end.
+        let has_begun = |id: OfferId| id.by == Side::Them;
+        if has_begun(id) || round.tells.is_some_and(has_begun) {
             self.say(id);
         }
     }
@@ -244,12 +232,16 @@ impl Party {
             }
         } else if let Some(answered) = self.answered.take_if(|answered| answered.id == id) {
             // It did that while our answer was on its way. So it goes by what was agreed before,
-            // also if it had only said the same again, or if we have begun the next round. What was
-            // agreed when the call began is never here, because a no cannot take that away.
+            // also if we have begun the next round. What was agreed when the call began is never
+            // here, because a no cannot take that away.
             office.sound(SoundOrder::Withdraw { leg, id });
             self.knows = answered.knew;
-            if answered.is_new {
-                self.unsay();
+            self.unsay(id);
+            // Sound may have worked on our next offer before it hears of that, so it has to do that
+            // again.
+            let is_in_sound = |round: &&mut Round| round.stage == Stage::Offering;
+            if let Some(round) = self.round.as_mut().filter(is_in_sound) {
+                round.tells = answered.knew;
             }
         }
     }
@@ -259,10 +251,8 @@ impl Party {
         if let Some(round) = self.round.take_if(|round| round.id == id) {
             self.reject(&round, Rejection::NotAcceptable, office);
             self.failed(&round);
-        } else if self.words == Some(id) {
-            self.unsay();
         } else {
-            self.text = None;
+            self.unsay(id);
         }
     }
 
@@ -321,13 +311,10 @@ impl Party {
         let Some(sdp) = sdp else {
             return self.offer(id, other, office);
         };
-        let is_new = !self.is_good || self.text.as_ref() != Some(&sdp);
-        self.text = Some(sdp.clone());
         self.round = Some(Round {
             id,
             stage: Stage::Asked,
             tells: None,
-            is_new,
             until: office.now.saturating_add(ROUND_TIME),
         });
         let leg = self.leg.id;
@@ -339,7 +326,6 @@ impl Party {
             id,
             stage: Stage::Offering,
             tells: other.now(),
-            is_new: false,
             until: office.now.saturating_add(ROUND_TIME),
         });
         office.sound(SoundOrder::MakeOffer {
@@ -351,8 +337,9 @@ impl Party {
 
     /// What it says, also if that is not agreed yet.
     fn now(&self) -> Option<OfferId> {
-        let offer = self.round.as_ref().filter(|round| round.is_new);
-        offer.map(|round| round.id).or(self.words)
+        let has_offered = |round: &&Round| matches!(round.stage, Stage::Asked | Stage::Answering);
+        let round = self.round.as_ref().filter(has_offered);
+        round.map(|round| round.id).or(self.words)
     }
 
     /// It was told these words, or cannot be told now.
@@ -366,12 +353,6 @@ impl Party {
         round.is_some_and(|round| round.id.by == Side::Them)
     }
 
-    /// It will get an answer that says what the other phone can do.
-    fn is_asking(&self) -> bool {
-        let round = self.round.as_ref();
-        round.is_some_and(|round| round.stage == Stage::Asked)
-    }
-
     fn told(&mut self, words: Option<OfferId>) {
         self.knows = words;
         self.crossed = 0;
@@ -381,9 +362,11 @@ impl Party {
         self.before = self.words.replace(id);
     }
 
-    fn unsay(&mut self) {
-        self.words = self.before.take();
-        self.text = None;
+    /// What it has said in this round does not count.
+    fn unsay(&mut self, id: OfferId) {
+        if self.words == Some(id) {
+            self.words = self.before.take();
+        }
     }
 
     /// The phone waits for an answer to its offer, and does not get a good one.
@@ -396,9 +379,8 @@ impl Party {
 
     /// What was agreed before still counts. It is not told the same again.
     fn failed(&mut self, round: &Round) {
-        match round.id.by {
-            Side::Us => self.told(round.tells),
-            Side::Them => self.text = None,
+        if round.id.by == Side::Us {
+            self.told(round.tells);
         }
     }
 }

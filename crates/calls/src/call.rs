@@ -46,8 +46,8 @@ pub struct Call {
     pub record: Record,
     shown: Shown,
     caller: Party,
-    /// What the caller has offered, until the first round is over. `None`: it wants our offer.
-    offer: Option<Sdp>,
+    /// If not, it wants our offer.
+    has_offered: bool,
     /// What is still to come if nobody answers.
     steps: VecDeque<Step>,
     ringing: Vec<Phone>,
@@ -93,7 +93,7 @@ impl Call {
             record,
             shown: plan.shown,
             caller: Party::new(caller, 0),
-            offer: None,
+            has_offered: false,
             steps: plan.steps,
             ringing: Vec::new(),
             ring_until: Duration::ZERO,
@@ -114,7 +114,7 @@ impl Call {
     ) -> Outcome {
         self.caller.leg.open(kind, address, office);
         if let Some(sdp) = sdp {
-            self.offer = Some(sdp.clone());
+            self.has_offered = true;
             office.sound(SoundOrder::TakeOffer {
                 leg: self.caller.leg.id,
                 id: THEIRS,
@@ -252,6 +252,11 @@ impl Call {
         Ok(())
     }
 
+    /// Sound makes no offer for a phone in a call, because the phone can go on as it does.
+    pub fn no_news(&mut self, leg: LegId, id: OfferId, office: &mut Office) -> Outcome {
+        self.round(leg, office, |party, _, _| party.no_news(id))
+    }
+
     pub fn rings(&mut self, leg: LegId, early: Option<Sdp>, office: &mut Office) -> Outcome {
         if let Some(phone) = self.phone(leg) {
             phone.early = early.or(phone.early.take());
@@ -290,9 +295,9 @@ impl Call {
         let Some(place) = place.filter(|_| is_free) else {
             return Ok(());
         };
-        let phone = self.ringing.remove(place);
+        let mut phone = self.ringing.remove(place);
         let like = phone.party.leg.id;
-        if let Some(sdp) = phone.answer.clone() {
+        if let Some(sdp) = phone.answer.take() {
             let (leg, id) = (like, OURS);
             office.sound(SoundOrder::TakeAnswer { leg, id, sdp });
         }
@@ -302,9 +307,10 @@ impl Call {
             return self.connect(sdp, None, office);
         }
         let (leg, id, like) = (self.caller.leg.id, THEIRS, Some(like));
-        office.sound(match self.offer {
-            Some(_) => SoundOrder::MakeAnswer { leg, id, like },
-            None => SoundOrder::MakeOffer { leg, id, like },
+        office.sound(if self.has_offered {
+            SoundOrder::MakeAnswer { leg, id, like }
+        } else {
+            SoundOrder::MakeOffer { leg, id, like }
         });
         Ok(())
     }
@@ -317,7 +323,7 @@ impl Call {
         if self.first.is_some() {
             return self.connect(sdp, Some(OURS), office);
         }
-        if self.offer.is_none() {
+        if !self.has_offered {
             self.reply = Reply::Offer(sdp);
         }
         self.try_next(office)
@@ -336,13 +342,12 @@ impl Call {
             b: phone.party.leg.id,
         });
         office.signal(SignalOrder::Answer { leg, sdp });
-        let knows = self.offer.is_some().then_some(THEIRS);
-        if let Some(text) = phone.answer.take() {
-            phone.party.has_agreed(OURS, text, knows);
-        }
-        match self.offer.take() {
-            Some(text) => self.caller.has_agreed(THEIRS, text, Some(OURS)),
-            None => self.caller.has_offer(THEIRS, tells, office.now),
+        if self.has_offered {
+            phone.party.has_agreed(OURS, Some(THEIRS));
+            self.caller.has_agreed(THEIRS, Some(OURS));
+        } else {
+            phone.party.has_agreed(OURS, None);
+            self.caller.has_offer(THEIRS, tells, office.now);
         }
         self.record.answered = Some((phone.device.clone(), office.now));
         self.is_joined = true;
@@ -444,8 +449,8 @@ impl Call {
     }
 
     pub fn accepted(&mut self, leg: LegId, id: OfferId, sdp: Sdp, office: &mut Office) -> Outcome {
-        self.round(leg, office, |party, other, office| {
-            party.accepted(other, id, sdp, office);
+        self.round(leg, office, |party, _, office| {
+            party.accepted(id, sdp, office);
         })
     }
 

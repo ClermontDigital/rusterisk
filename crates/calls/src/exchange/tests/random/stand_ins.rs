@@ -372,6 +372,13 @@ impl Heard {
     fn is_agreed(&self) -> bool {
         self.ours.is_some() && self.theirs.is_some()
     }
+
+    fn answer(&self) -> Option<&Sdp> {
+        match self.offer_by {
+            Side::Us => self.theirs.as_ref(),
+            Side::Them => self.ours.as_ref(),
+        }
+    }
 }
 
 impl SoundLeg {
@@ -401,8 +408,12 @@ impl SoundLeg {
     }
 
     pub fn has_agreed(&self) -> bool {
+        self.agreed_last().is_some()
+    }
+
+    fn agreed_last(&self) -> Option<&Heard> {
         let mut rounds = self.round.iter().chain(&self.before);
-        rounds.any(Heard::is_agreed)
+        rounds.find(|round| round.is_agreed())
     }
 
     fn withdraw(&mut self, id: OfferId) {
@@ -420,6 +431,28 @@ impl SoundLeg {
         let mut rounds = self.round.iter().chain(&self.before);
         let theirs = rounds.find_map(|round| round.theirs.as_ref());
         theirs.map(|sdp| codecs(sdp).to_owned())
+    }
+
+    /// What both can do, as the last answer says. Before that, what the phone has said.
+    fn takes(&self) -> Option<String> {
+        let answer = self.agreed_last().and_then(Heard::answer);
+        let answer = answer.map(|sdp| codecs(sdp).to_owned());
+        answer.or_else(|| self.can())
+    }
+
+    /// Whether the phone need not hear what the other one has said.
+    fn suits(&self, other: &Self) -> bool {
+        let is_in = |one: &str, other: &str| one.chars().all(|it| other.contains(it));
+        let (Some(_), Some(takes)) = (self.agreed_last(), self.takes()) else {
+            return false;
+        };
+        let is_waiting = other.round.as_ref().is_some_and(|it| it.ours.is_none());
+        if is_waiting {
+            other.can().is_some_and(|can| is_in(&takes, &can))
+        } else {
+            let known = other.takes();
+            known.is_some_and(|known| is_in(&takes, &known) && is_in(&known, &takes))
+        }
     }
 
     /// Ours, theirs, and who has offered.
@@ -507,43 +540,53 @@ impl Sound {
             Ok(Some(sdp)) => SoundEvent::Ours { leg, id, sdp },
             Err(why) => {
                 self.legs.get_mut(&leg).unwrap().withdraw(id);
-                SoundEvent::Unusable { leg, id, why }
+                match why {
+                    Some(why) => SoundEvent::Unusable { leg, id, why },
+                    None => SoundEvent::NoNews { leg, id },
+                }
             }
         };
         self.says[lane(leg)].push_back(event);
         is_good
     }
 
+    /// `Err`: the round is over. Without a reason, there was no need for it.
     fn round(
         &mut self,
         leg: LegId,
         id: OfferId,
         order: SoundOrder,
-    ) -> Result<Option<Sdp>, Unusable> {
-        let can = |like: Option<LegId>| {
-            let like = self.legs.get(&like?).filter(|it| !it.has_failed)?;
-            like.can()
+    ) -> Result<Option<Sdp>, Option<Unusable>> {
+        let other = |like: Option<LegId>| {
+            let like = self.legs.get(&like?);
+            like.filter(|it| !it.has_failed)
         };
         let is_useless = |sdp: &Sdp| codecs(sdp).contains('?');
         match order {
             SoundOrder::MakeOffer { like, .. } => {
-                let text = can(like).unwrap_or_else(|| ALL.to_owned());
-                let text = self.text(&text);
+                let like = other(like);
+                let is_idle = like.is_some_and(|like| self.legs[&leg].suits(like));
+                let text = like.and_then(SoundLeg::can);
+                let text = self.text(&text.unwrap_or_else(|| ALL.to_owned()));
                 let it = self.legs.get_mut(&leg).unwrap();
-                it.begin(id, Side::Us).ours = Some(text.clone());
+                let round = it.begin(id, Side::Us);
+                if is_idle && id.by == Side::Us {
+                    return Err(None);
+                }
+                round.ours = Some(text.clone());
                 Ok(Some(text))
             }
             SoundOrder::TakeOffer { sdp, .. } => {
                 let it = self.legs.get_mut(&leg).unwrap();
                 let round = it.begin(id, Side::Them);
                 if is_useless(&sdp) {
-                    return Err(Unusable::Malformed);
+                    return Err(Some(Unusable::Malformed));
                 }
                 round.theirs = Some(sdp);
                 Ok(None)
             }
             SoundOrder::MakeAnswer { like, .. } => {
-                let like = can(like);
+                let like = other(like).and_then(SoundLeg::takes);
                 let it = self.legs.get_mut(&leg).unwrap();
                 let round = it.go_on(id, Side::Them);
                 let offered = codecs(round.theirs.as_ref().unwrap()).to_owned();
@@ -552,16 +595,21 @@ impl Sound {
                 if before.is_none()
                     && let Some(last) = &it.before
                 {
-                    before = match last.offer_by {
-                        Side::Us => last.theirs.clone(),
-                        Side::Them => last.ours.clone(),
-                    };
+                    before = last.answer().cloned();
                 }
                 let before = before.map_or(String::new(), |sdp| codecs(&sdp).to_owned());
-                let wanted = before.chars().chain(like.chars());
-                let both = both(&both(&wanted.collect::<String>(), &offered), &like);
-                let codec = both.get(..1).ok_or(Unusable::NoCommonCodec)?;
-                let text = self.text(codec);
+                // All that both can do, and first what they do already.
+                let both = both(&both(&before, &like), &offered) + &both(&like, &offered);
+                let mut text = String::new();
+                for codec in both.chars() {
+                    if !text.contains(codec) {
+                        text.push(codec);
+                    }
+                }
+                if text.is_empty() {
+                    return Err(Some(Unusable::NoCommonCodec));
+                }
+                let text = self.text(&text);
                 let it = self.legs.get_mut(&leg).unwrap();
                 it.go_on(id, Side::Them).ours = Some(text.clone());
                 Ok(Some(text))
@@ -572,7 +620,7 @@ impl Sound {
                 let ours = round.ours.as_ref().expect("we have offered nothing");
                 assert!(round.theirs.is_none(), "it has answered {id:?} before");
                 if is_useless(&sdp) || both(codecs(&sdp), codecs(ours)).is_empty() {
-                    return Err(Unusable::Malformed);
+                    return Err(Some(Unusable::Malformed));
                 }
                 round.theirs = Some(sdp);
                 Ok(None)
@@ -582,12 +630,11 @@ impl Sound {
     }
 }
 
-/// The codec in which a phone speaks, and those that it understands.
-pub fn speaks((ours, theirs, offer_by): &(Sdp, Sdp, Side)) -> (String, String) {
+/// The codecs that a phone may send, which are also all that it has to understand.
+pub fn speaks((ours, theirs, offer_by): &(Sdp, Sdp, Side)) -> BTreeSet<char> {
     let answer = match offer_by {
         Side::Us => theirs,
         Side::Them => ours,
     };
-    let first = codecs(answer).get(..1).unwrap().to_owned();
-    (first, codecs(theirs).to_owned())
+    codecs(answer).chars().collect()
 }
