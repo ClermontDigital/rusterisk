@@ -2,19 +2,16 @@ use std::{
     env,
     error::Error,
     io,
-    net::{Ipv4Addr, SocketAddrV4},
     process::ExitCode,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
-use preface::{Preface, Tls};
-use rusterisk_server::{config::Config, server::Server, signin::reset};
+use rusterisk_server::{
+    calls, check::check_database, config::Config, own, server::Server, signin::reset,
+};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::UnixStream,
     runtime::{Builder, Runtime},
     signal::unix::{SignalKind, signal},
-    time::timeout,
 };
 use tracing::{error, info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -32,9 +29,17 @@ fn main() -> ExitCode {
     match arguments[..] {
         [] => serve(config),
         ["healthcheck"] => finish(healthcheck(&config)),
+        ["calls"] => say_calls(&config).unwrap_or_else(|error| {
+            eprintln!("Nobody knows whether calls are up: {error}");
+            ExitCode::FAILURE
+        }),
+        ["check-database", copy] => finish(check(&config, copy)),
         ["reset-account", name] => finish(reset_account(&config, name)),
         _ => {
-            eprintln!("usage: rusterisk-server [healthcheck | reset-account <name>]");
+            eprintln!(
+                "usage: rusterisk-server [healthcheck | calls | check-database <copy> | \
+                 reset-account <name>]"
+            );
             ExitCode::FAILURE
         }
     }
@@ -48,6 +53,12 @@ fn finish<E: std::fmt::Display>(result: Result<(), E>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn check(config: &Config, copy: &str) -> Result<(), Box<dyn Error>> {
+    let runtime = Runtime::new()?;
+    println!("{}", runtime.block_on(check_database(config, copy))?);
+    Ok(())
 }
 
 fn reset_account(config: &Config, name: &str) -> Result<(), Box<dyn Error>> {
@@ -131,28 +142,24 @@ async fn run(config: Config) -> Result<(), Box<dyn Error>> {
 
 /// Lets the container check itself without a shell or an HTTP client in the image.
 fn healthcheck(config: &Config) -> Result<(), Box<dyn Error>> {
-    let runtime = Builder::new_current_thread().enable_all().build()?;
-    let name = config.name.as_ref();
-    let name = name.ok_or("there is no valid RUSTERISK_NAME, so nobody gets to the web pages")?;
-    // It comes for nobody else.
-    let nobody = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
-    let mut request = preface::write(Preface {
-        client: nobody,
-        tls: Tls::V1_3,
-    });
-    request.push_str("GET /healthz HTTP/1.1\r\nConnection: close\r\n");
-    request.push_str(&format!("Host: {name}\r\n\r\n"));
-    let answer = async {
-        let mut stream = UnixStream::connect(&config.web_socket).await?;
-        stream.write_all(request.as_bytes()).await?;
-        let mut status = [0; 12];
-        stream.read_exact(&mut status).await?;
-        Ok::<_, io::Error>(status)
-    };
-    let answer = runtime.block_on(async { timeout(Duration::from_secs(3), answer).await })??;
-    if &answer == b"HTTP/1.1 200" {
-        Ok(())
-    } else {
-        Err("the server did not answer 200".into())
+    if config.name.is_none() {
+        return Err("there is no valid RUSTERISK_NAME, so nobody gets to the web pages".into());
     }
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    match runtime.block_on(own::get(config, "/healthz"))? {
+        (200, _) => Ok(()),
+        _ => Err("the server did not answer 200".into()),
+    }
+}
+
+/// Ends with 0, 9, 10 or 1. See `calls::Answer::code`.
+fn say_calls(config: &Config) -> Result<ExitCode, Box<dyn Error>> {
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    let ask = async || match own::get(config, "/calls").await? {
+        (200, answer) => serde_json::from_str(&answer).map_err(io::Error::from),
+        (status, _) => Err(io::Error::other(format!("the server answered {status}"))),
+    };
+    let answer = runtime.block_on(calls::wait(ask))?;
+    println!("{}", answer.say(SystemTime::now(), &config.voicemail.zone));
+    Ok(answer.code().into())
 }
