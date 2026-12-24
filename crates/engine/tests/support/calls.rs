@@ -41,7 +41,7 @@ pub fn small_site() -> Site {
 
 pub fn phone(site: &Site, number: &str) -> Phone {
     assert!(!site.never_dials, "this test has said that it never dials");
-    let mut phone = Phone::new(number, (HERE, site.phone_port).into());
+    let mut phone = Phone::new(number, (HERE, site.phone_port()).into());
     phone.sign_in();
     phone
 }
