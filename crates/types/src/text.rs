@@ -1,6 +1,6 @@
 //! Pieces of text with rules.
 
-use std::fmt;
+use std::{fmt, io};
 
 use md5::{Digest, Md5};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -300,6 +300,24 @@ pub struct FileSum([u8; 32]);
 impl FileSum {
     pub fn of(file: &[u8]) -> Self {
         Self(Sha256::digest(file).into())
+    }
+
+    /// The same for a file that is too long to be in memory at once.
+    pub fn read(mut file: impl io::Read) -> io::Result<Self> {
+        let mut sum = Sha256::new();
+        let mut part = [0; 16 * 1024];
+        loop {
+            match file.read(&mut part) {
+                Ok(0) => return Ok(Self(sum.finalize().into())),
+                Ok(length) => {
+                    let read = part.get(..length);
+                    let too_much = || io::Error::other("more than there is room for");
+                    sum.update(read.ok_or_else(too_much)?);
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     pub fn parse(value: &str) -> Result<Self, Invalid> {
@@ -655,6 +673,69 @@ mod tests {
         for bad in ["", &hex[1..], &hex.to_uppercase()] {
             assert!(FileSum::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    /// Gives a file in parts of any length, and is interrupted before each of them.
+    struct InParts<'a> {
+        file: &'a [u8],
+        next: usize,
+        is_interrupted: bool,
+        fails_at_the_end: bool,
+    }
+
+    impl io::Read for InParts<'_> {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            self.is_interrupted = !self.is_interrupted;
+            if self.is_interrupted {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.file.is_empty() && self.fails_at_the_end {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            self.next = self.next * 7 % 20_011;
+            let length = self.next.min(into.len()).min(self.file.len());
+            let (part, rest) = self.file.split_at(length);
+            into[..length].copy_from_slice(part);
+            self.file = rest;
+            Ok(length)
+        }
+    }
+
+    #[test]
+    fn a_file_has_the_same_sum_in_parts() {
+        let file: Vec<u8> = (0..100_000_u32).map(|n| (n % 251) as u8).collect();
+        let in_parts = |file, fails_at_the_end| {
+            FileSum::read(InParts {
+                file,
+                next: 1,
+                is_interrupted: false,
+                fails_at_the_end,
+            })
+        };
+        let part = 16 * 1024;
+        for length in [0, 1, part - 1, part, part + 1, file.len()] {
+            let file = &file[..length];
+            assert_eq!(FileSum::read(file).unwrap(), FileSum::of(file), "{length}");
+            assert_eq!(in_parts(file, false).unwrap(), FileSum::of(file));
+            // Half of a file has no sum.
+            let error = in_parts(file, true).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    /// Says once that it has read more than there is room for.
+    struct SaysTooMuch(bool);
+
+    impl io::Read for SaysTooMuch {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            let is_first = std::mem::take(&mut self.0);
+            Ok(if is_first { into.len() + 1 } else { 0 })
+        }
+    }
+
+    #[test]
+    fn a_reader_that_says_too_much_gives_no_sum() {
+        assert!(FileSum::read(SaysTooMuch(true)).is_err());
     }
 
     #[test]

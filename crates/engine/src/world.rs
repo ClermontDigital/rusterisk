@@ -1,11 +1,13 @@
 //! The real clock and real randomness, for the parts that have neither.
 
 use std::{
-    fs, io,
+    fs::{self, File},
+    io,
     time::{Duration, Instant, SystemTime},
 };
 
-use types::{Now, Random, Timestamp};
+use tracing::warn;
+use types::{FileSum, Now, Random, Timestamp};
 
 /// Every thread has a copy of the same one, so that all of them count from the same start.
 #[derive(Debug, Clone, Copy)]
@@ -52,6 +54,31 @@ pub fn machine() -> Option<Box<str>> {
     Some(id.trim().into())
 }
 
+/// So much of the sum of a program says which one it is.
+const OF_SUM: usize = 12;
+
+/// The version of this engine and the beginning of the sum of its program, such as
+/// `0.1.0 3f9c0a17b2de`, because two programs can have the same version. It says which repairs are
+/// missing, so it stays on this machine: no phone hears it, and no stranger.
+pub fn release() -> Box<str> {
+    // The one that runs, also if there is another one in its place by now.
+    release_of("/proc/self/exe")
+}
+
+fn release_of(program: &str) -> Box<str> {
+    let version = env!("CARGO_PKG_VERSION");
+    match File::open(program).and_then(FileSum::read) {
+        Ok(sum) => {
+            let sum: String = sum.to_string().chars().take(OF_SUM).collect();
+            format!("{version} {sum}").into()
+        }
+        Err(error) => {
+            warn!(%error, "the engine cannot read its own program, so only its version counts");
+            version.into()
+        }
+    }
+}
+
 pub struct SystemRandom;
 
 impl SystemRandom {
@@ -66,5 +93,25 @@ impl Random for SystemRandom {
     fn fill(&mut self, bytes: &mut [u8]) {
         // A secret that can be guessed is worse than an end.
         getrandom::fill(bytes).expect("the system gives random bytes");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn a_program_that_cannot_be_read_has_only_a_version() {
+        let folder = TempDir::new().unwrap();
+        let release_of = |path: &str| release_of(folder.path().join(path).to_str().unwrap());
+        fs::write(folder.path().join("program"), "abc").unwrap();
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(*release_of("program"), format!("{version} ba7816bf8f01"));
+        // The folder can be opened, and still not be read.
+        for path in ["another", ""] {
+            assert_eq!(&*release_of(path), version);
+        }
     }
 }

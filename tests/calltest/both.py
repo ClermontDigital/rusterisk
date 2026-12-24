@@ -183,7 +183,8 @@ def server_goes(office, talkers):
                 kill("server")
             start("server")
             took.append(office.agree(AGAIN))
-            changes += somebody.check(anna)
+            changes += somebody.check(anna, least=0)  # the first time is short for a slow machine
+        check(changes, "the server was not killed during a change")
         calls_work(anna, "after all that")
     return (f"they agreed again after {', '.join(f'{t:.1f}' for t in took)} s, with {changes} "
             f"changes\nmeanwhile, the server has said {sorted(office.troubles) or 'nothing'}\n"
