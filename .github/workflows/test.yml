@@ -333,7 +333,7 @@ jobs:
       # A number that falls means that somebody has taken a check out, so it fails too.
       - shell: bash
         run: |
-          sudo --preserve-env=GITHUB_ACTIONS deploy/real/run.sh "$PART" 2>&1 | tee "$RUNNER_TEMP/real"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT deploy/real/run.sh "$PART" 2>&1 | tee "$RUNNER_TEMP/real"
           right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, .*/\1/p' "$RUNNER_TEMP/real")
           if [ "${right:-0}" -lt "$LEAST" ]; then
             echo "::error::There were $LEAST checks, and all of them were right"

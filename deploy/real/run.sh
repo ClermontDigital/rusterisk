@@ -3,9 +3,9 @@
 #
 #   sudo deploy/real/run.sh update-server|back-server|replace|docker
 #
-# ONLY on a machine that was made for this run and is thrown away after it, such as a runner of
-# GitHub. It writes /etc/rusterisk and /var/lib/rusterisk, takes port 80 for a registry, removes
-# containers and restarts Docker. Everywhere else it refuses.
+# ONLY on a machine that was made for this run and is thrown away after it, such as a runner that
+# GitHub hosts. It writes /etc/rusterisk and /var/lib/rusterisk, takes port 80 for a registry,
+# removes containers and restarts Docker. Everywhere else it refuses.
 #
 # It says WRONG if a script does not do what it says, or if the way that it names does not lead to
 # a good end. A line that begins with "Docker:" says what the real docker did at a place where the
@@ -24,9 +24,10 @@ case $part in
     exit 2
     ;;
 esac
-if [ "${GITHUB_ACTIONS:-}" != true ] || [ "$(id -u)" != 0 ] || [ -e /etc/rusterisk ] ||
-  [ -e /var/lib/rusterisk ]; then
-  echo 'Only as root on a runner of GitHub, where nothing of an installation is.'
+# GITHUB_ACTIONS alone is also true on a runner that somebody has set up for themselves.
+if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] ||
+  [ "$(id -u)" != 0 ] || [ -e /etc/rusterisk ] || [ -e /var/lib/rusterisk ]; then
+  echo 'Only as root on a runner that GitHub hosts, where nothing of an installation is.'
   exit 2
 fi
 
