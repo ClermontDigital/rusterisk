@@ -545,10 +545,7 @@ fn a_trunk_is_told_less_than_a_phone() {
     let phone = types::Caller::Device(DeviceId::parse(BEN).unwrap());
     let trunk = types::Caller::Trunk(TrunkId(1));
     let name = record().to_string();
-    for (peer, rings, names) in [
-        (phone, vec!["45"], vec![&*name]),
-        (trunk, vec![], vec![]),
-    ] {
+    for (peer, rings, names) in [(phone, vec!["45"], vec![&*name]), (trunk, vec![], vec![])] {
         let party = Party {
             id: leg(1),
             record: record(),
