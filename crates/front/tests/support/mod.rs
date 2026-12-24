@@ -577,6 +577,11 @@ impl Passed {
         bytes
     }
 
+    /// Whether the front takes nothing from this side any more.
+    pub fn takes_nothing(&mut self) -> bool {
+        self.stream.write_all(b"late").is_err()
+    }
+
     /// Everything that still comes, until the front says that the client has ended.
     pub fn rest(&mut self) -> Vec<u8> {
         let mut bytes = Vec::new();

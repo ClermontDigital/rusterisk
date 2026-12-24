@@ -318,33 +318,38 @@ fn a_client_waits_a_moment_for_the_engine_and_no_longer() {
 
 #[test]
 fn what_waits_is_still_sent_when_one_side_ends() {
-    let site = Site::new("web");
+    let (question, answer) = (much(300_000), much(200_000));
+
+    // The phone sends much and ends. The engine gets all of it, and may still answer.
+    let site = Site::new("phones");
     let behind = Behind::new(&site);
     let front = Running::start(&site);
     let mut client = Client::of(&site);
     // So that the kernel does not take all of it at once.
     client.keeps = Some(16 * 1024);
-    let (question, answer) = (much(300_000), much(200_000));
-
-    // The browser sends much and ends. The server gets all of it, and may still answer.
     thread::scope(|scope| {
-        let browser = scope.spawn(|| {
-            let mut browser = client.connect(front.at);
-            browser.send(&question);
-            browser.end();
-            (browser.rest(), browser.local)
+        let phone = scope.spawn(|| {
+            let mut phone = client.connect(front.at);
+            phone.send(&question);
+            phone.end();
+            (phone.rest(), phone.local)
         });
-        let mut server = behind.next();
-        assert!(server.rest() == question);
-        server.send(&answer);
-        drop(server);
-        let ((came, as_tls_ends), browser) = browser.join().unwrap();
+        let mut engine = behind.next();
+        assert!(engine.rest() == question);
+        engine.send(&answer);
+        drop(engine);
+        let ((came, as_tls_ends), phone) = phone.join().unwrap();
         assert!(came == answer && as_tls_ends);
-        assert_eq!(line(&front.end_of(browser)), ("1.3", "closed"));
+        assert_eq!(line(&front.end_of(phone)), ("1.3", "closed"));
     });
 
     // The server answers and ends, and the browser reads late. It gets all of it, and then the
     // end as TLS has it.
+    let site = Site::new("web");
+    let behind = Behind::new(&site);
+    let front = Running::start(&site);
+    let mut client = Client::of(&site);
+    client.keeps = Some(16 * 1024);
     thread::scope(|scope| {
         let mut browser = client.connect(front.at);
         browser.send(ASKED);
@@ -364,6 +369,46 @@ fn what_waits_is_still_sent_when_one_side_ends() {
         drop(browser);
         assert_eq!(line(&front.end_of(browser_address)), ("1.3", "closed"));
     });
+}
+
+/// Behind pages, a place counts until the server's side is closed too. So when a browser has
+/// ended, the front closes that side with it, both ways and at once.
+#[test]
+fn a_browser_that_has_ended_holds_nothing_behind_the_front() {
+    let site = Site::new("web");
+    let behind = Behind::new(&site);
+    let front = Running::start(&site);
+    let mut client = Client::of(&site);
+    // So that the kernel does not take all of it at once.
+    client.keeps = Some(16 * 1024);
+    let question = much(300_000);
+    // One says that it ends, as TLS has it, and one just goes.
+    for says_so in [true, false] {
+        thread::scope(|scope| {
+            let browser = scope.spawn(|| {
+                let mut browser = client.connect(front.at);
+                browser.send(&question);
+                if says_so {
+                    browser.end();
+                }
+                browser.local
+            });
+            // The server gets all that was sent, then the end, and can send nothing more.
+            let mut server = behind.next();
+            assert!(server.rest() == question);
+            assert!(server.takes_nothing());
+            let ended = front.end_of(browser.join().unwrap());
+            assert_eq!(line(&ended), ("1.3", "closed"));
+            assert!(ended.lasted < 5.0, "{ended:?}");
+        });
+    }
+    // And their places are free.
+    let (well, said) = front.stop();
+    assert!(well, "{said}");
+    assert!(
+        said.contains("ends, and so do the connections that were open: 0"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -607,6 +652,10 @@ fn behind_the_handshake_pages_give_way_to_a_new_one() {
         line(&front.end_of(browsers[1].local)),
         ("1.3", "pushed_out")
     );
+    // What it held behind the front is closed, both ways.
+    let mut gone = kept.take(browsers[1].local);
+    assert_eq!(gone.rest(), b"");
+    assert!(gone.takes_nothing());
     thread::sleep(Duration::from_millis(100));
     let closed: Vec<usize> = (0..places)
         .filter(|number| is_closed(&browsers[*number].tls.sock))

@@ -21,6 +21,9 @@ pub const AWAY_PAUSE: Duration = Duration::from_millis(100);
 
 /// Places for connections whose handshake has not ended.
 pub const UNFINISHED: usize = 100;
+/// A connection for which somebody else gives a place up waits until that one has ended, which
+/// takes one round, and never longer than this.
+pub const GIVING_WAY: Duration = Duration::from_secs(5);
 /// Handshakes that one address has in store.
 pub const STORE: u64 = 64;
 /// How many of them come back in a second.

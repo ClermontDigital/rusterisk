@@ -8,6 +8,11 @@
 //! After the handshake, the engine decides which desk phone stays, so the places there are a wall
 //! that it does not reach. Pages have nobody behind them who decides, so there the address that
 //! holds the most gives one up as well.
+//!
+//! A place behind the handshake counts until its holder has closed what it held, to the client
+//! and to the server. So one that gives its place up keeps it until its connection has ended,
+//! and the new one waits for that. The server never has more connections of the front than the
+//! front has places.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -47,10 +52,22 @@ impl Mark {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooMany;
 
+/// What a connection is told that asks for a place behind its handshake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finished {
+    /// It has the place.
+    Now,
+    /// Somebody gives a place up for it, and holds it until its own connection has ended. The
+    /// new one asks again.
+    Soon,
+}
+
 struct Held {
     address: Ipv4Addr,
     /// Whether its handshake has ended.
     finished: bool,
+    /// It has given its place up, and holds it until its connection has ended.
+    leaving: bool,
     mark: Arc<Mark>,
     /// Ends the connection. A test has none.
     task: Option<AbortHandle>,
@@ -80,6 +97,8 @@ struct Table {
     held: BTreeMap<u64, Held>,
     unfinished: usize,
     finished: usize,
+    /// How many of those have given their place up and are still there.
+    leaving: usize,
     stores: Vec<Store>,
     asked: u64,
 }
@@ -131,32 +150,46 @@ impl Table {
             &mut self.unfinished
         };
         *count = count.saturating_sub(1);
+        if held.leaving {
+            self.leaving = self.leaving.saturating_sub(1);
+        }
         Some(held)
     }
 
-    /// Takes the place away, and ends the connection.
+    /// Ends the connection, because its place goes to somebody else. Before the end of its
+    /// handshake it holds nothing behind the front, and the place is free at once. After it,
+    /// the place counts until the connection has ended and gives it back itself.
     fn push_out(&mut self, id: u64) {
-        if let Some(held) = self.remove(id) {
-            held.mark.pushed_out.store(true, Ordering::Relaxed);
-            if let Some(task) = held.task {
-                task.abort();
-            }
+        let Some(held) = self.held.get_mut(&id) else {
+            return;
+        };
+        held.mark.pushed_out.store(true, Ordering::Relaxed);
+        if let Some(task) = &held.task {
+            task.abort();
+        }
+        if !held.finished {
+            self.remove(id);
+        } else if !held.leaving {
+            held.leaving = true;
+            self.leaving += 1;
         }
     }
 
     /// Who gives up a place: of the address that holds the most, the oldest one before the end of
     /// the handshake, and after it the one on which nothing has passed for the longest time. If
     /// several addresses hold the most, it is the oldest or the most silent of all of them.
+    /// One that has given its place up already is not asked again.
     fn who_goes(&self, finished: bool) -> Option<u64> {
+        let asked = |held: &Held| held.finished == finished && !held.leaving;
         let mut holds: HashMap<Ipv4Addr, usize> = HashMap::new();
         for held in self.held.values() {
-            if held.finished == finished {
+            if asked(held) {
                 *holds.entry(held.address).or_default() += 1;
             }
         }
         let most = holds.values().copied().max()?;
-        let mut of_those = self.held.iter().filter(|(_, held)| {
-            held.finished == finished && holds.get(&held.address) == Some(&most)
+        let mut of_those = self.held.iter().filter(|&(_, held)| {
+            asked(held) && holds.get(&held.address) == Some(&most)
         });
         if finished {
             of_those
@@ -216,6 +249,7 @@ impl Places {
         let held = Held {
             address,
             finished: false,
+            leaving: false,
             mark: Arc::clone(&mark),
             task: None,
         };
@@ -234,8 +268,9 @@ impl Places {
     }
 
     /// The handshake has ended, at this time. There is no place behind it if the connection has
-    /// lost its own already, or if all are taken and nobody gives way.
-    pub fn finish(&self, id: u64, at: u64) -> Result<(), TooMany> {
+    /// lost its own already, or if all are taken and nobody gives way. Where somebody gives way,
+    /// the place is there when that one has left, and the connection asks again then.
+    pub fn finish(&self, id: u64, at: u64) -> Result<Finished, TooMany> {
         let mut table = self.table();
         if table.held.get(&id).is_none_or(|held| held.finished) {
             return Err(TooMany);
@@ -244,9 +279,14 @@ impl Places {
             if !self.gives_way {
                 return Err(TooMany);
             }
-            if let Some(other) = table.who_goes(true) {
+            // One at a time. Whoever asks first when that one has left gets its place, and
+            // for the next one who asks, the next one goes.
+            if table.leaving == 0
+                && let Some(other) = table.who_goes(true)
+            {
                 table.push_out(other);
             }
+            return Ok(Finished::Soon);
         }
         if let Some(held) = table.held.get_mut(&id) {
             held.finished = true;
@@ -254,7 +294,7 @@ impl Places {
             table.unfinished = table.unfinished.saturating_sub(1);
             table.finished += 1;
         }
-        Ok(())
+        Ok(Finished::Now)
     }
 
     /// Gives the place back. Does nothing if it was taken away before.
@@ -402,7 +442,7 @@ mod tests {
             held.push(places.enter(A, now).unwrap());
         }
         for (id, _) in &held[..3] {
-            assert_eq!(places.finish(*id, 0), Ok(()));
+            assert_eq!(places.finish(*id, 0), Ok(Finished::Now));
         }
         assert_eq!(places.taken(), (1, 3));
         // Nobody goes for the fourth one. It keeps the place that it had until it leaves.
@@ -415,7 +455,7 @@ mod tests {
         places.leave(held[0].0);
         assert_eq!(places.taken(), (0, 2));
         let (id, _) = places.enter(B, now).unwrap();
-        assert_eq!(places.finish(id, 0), Ok(()));
+        assert_eq!(places.finish(id, 0), Ok(Finished::Now));
         assert_eq!(places.taken(), (0, 3));
     }
 
@@ -425,15 +465,28 @@ mod tests {
         let now = Instant::now();
         let finished = |address, at| {
             let (id, mark) = places.enter(address, now).unwrap();
-            places.finish(id, at).unwrap();
+            assert_eq!(places.finish(id, at), Ok(Finished::Now));
             (id, mark)
         };
         // One address holds three, and the second of them was silent for the longest time.
         let first = [finished(A, 30), finished(A, 10), finished(A, 20)];
         let second = finished(B, 5);
         assert_eq!(places.taken(), (0, 4));
-        let third = finished(C, 40);
-        assert_eq!(places.taken(), (0, 4));
+        // One more comes, and this one has to go for it. Its place counts until it has left,
+        // however often the new one asks.
+        let pushes = |address, at, goes: &(u64, Arc<Mark>)| {
+            let (id, mark) = places.enter(address, now).unwrap();
+            assert_eq!(places.finish(id, at), Ok(Finished::Soon));
+            assert!(goes.1.pushed_out());
+            assert_eq!(places.finish(id, at), Ok(Finished::Soon));
+            assert_eq!(places.taken(), (1, 4));
+            places.leave(goes.0);
+            assert_eq!(places.taken(), (1, 3));
+            assert_eq!(places.finish(id, at), Ok(Finished::Now));
+            assert_eq!(places.taken(), (0, 4));
+            (id, mark)
+        };
+        let third = pushes(C, 40, &first[1]);
         let gone = |held: &[(u64, Arc<Mark>)]| -> Vec<bool> {
             held.iter().map(|(_, mark)| mark.pushed_out()).collect()
         };
@@ -441,19 +494,55 @@ mod tests {
         assert!(!second.1.pushed_out() && !third.1.pushed_out());
         // A byte passes on the one that would go next, so the other one goes.
         first[2].1.passes(50);
-        finished(other(1), 60);
+        pushes(other(1), 60, &first[0]);
         assert_eq!(gone(&first), [true, true, false]);
         assert!(!second.1.pushed_out() && !third.1.pushed_out());
         // Now every address holds one, and the most silent of all of them goes.
-        finished(other(2), 70);
-        assert!(second.1.pushed_out() && !third.1.pushed_out());
+        pushes(other(2), 70, &second);
+        assert!(!third.1.pushed_out());
         assert_eq!(gone(&first), [true, true, false]);
-        assert_eq!(places.taken(), (0, 4));
         // One that was pushed out has no place to end its handshake in.
         let (id, mark) = places.enter(A, now).unwrap();
         places.table().push_out(id);
         assert!(mark.pushed_out());
         assert_eq!(places.finish(id, 80), Err(TooMany));
         assert_eq!(places.taken(), (0, 4));
+    }
+
+    #[test]
+    fn a_place_that_is_given_up_counts_until_its_holder_has_left() {
+        let places = Places::new(2, true);
+        let now = Instant::now();
+        let enter = |address| places.enter(address, now).unwrap();
+        let (silent, busy) = (enter(A), enter(A));
+        assert_eq!(places.finish(silent.0, 1), Ok(Finished::Now));
+        assert_eq!(places.finish(busy.0, 2), Ok(Finished::Now));
+        // Two come at once. One place is given up at a time, and both wait for it.
+        let (one, two) = (enter(B), enter(C));
+        assert_eq!(places.finish(one.0, 3), Ok(Finished::Soon));
+        assert_eq!(places.finish(two.0, 4), Ok(Finished::Soon));
+        assert!(silent.1.pushed_out() && !busy.1.pushed_out());
+        assert_eq!(places.taken(), (2, 2));
+        // Whoever asks first when it has left gets the place. For the other one, the next goes.
+        places.leave(silent.0);
+        assert_eq!(places.finish(two.0, 4), Ok(Finished::Now));
+        assert!(!busy.1.pushed_out());
+        assert_eq!(places.finish(one.0, 3), Ok(Finished::Soon));
+        assert!(busy.1.pushed_out() && !two.1.pushed_out());
+        assert_eq!(places.taken(), (1, 2));
+        // One that leaves by itself makes room as well. The one that goes still leaves, and
+        // nobody else is asked to.
+        places.leave(two.0);
+        assert_eq!(places.finish(one.0, 3), Ok(Finished::Now));
+        assert_eq!(places.taken(), (0, 2));
+        places.leave(busy.0);
+        assert_eq!(places.taken(), (0, 1));
+        assert!(!one.1.pushed_out());
+        // Before the end of a handshake nothing is held behind the front, so a place there is
+        // free at once.
+        let waits = enter(B);
+        places.table().push_out(waits.0);
+        assert!(waits.1.pushed_out());
+        assert_eq!(places.taken(), (0, 1));
     }
 }
