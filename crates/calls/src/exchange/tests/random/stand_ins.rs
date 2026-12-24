@@ -355,6 +355,8 @@ pub struct SoundLeg {
     next: [u32; 2],
     round: Option<Heard>,
     before: Option<Heard>,
+    /// The one before that. It counts again if the phone did not get our last answer.
+    earlier: Option<Heard>,
     pub joined: Option<LegId>,
 }
 
@@ -382,6 +384,7 @@ impl SoundLeg {
             "{id:?} begins before the last one is over"
         );
         assert!(id.by == Side::Them || offer_by == Side::Us);
+        self.earlier = self.before.take();
         self.before = self.round.take();
         self.round.insert(Heard {
             id,
@@ -403,8 +406,12 @@ impl SoundLeg {
     }
 
     fn withdraw(&mut self, id: OfferId) {
-        if self.round.as_ref().is_some_and(|round| round.id == id) {
+        let is_this = |round: &Heard| round.id == id;
+        if self.round.as_ref().is_some_and(is_this) {
             self.round = self.before.take();
+            self.before = self.earlier.take();
+        } else if self.before.as_ref().is_some_and(is_this) {
+            self.before = self.earlier.take();
         }
     }
 
