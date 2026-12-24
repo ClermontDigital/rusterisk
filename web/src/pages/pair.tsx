@@ -5,7 +5,7 @@ import { PageTitle } from "../ui/navigation.tsx";
 
 /**
  * Where a pairing QR code leads on a phone without the app. The code itself is of no use here, and
- * is taken out of the address so that it does not stay in the browser's history.
+ * is taken out of the address, so that nobody sees or shares it, and Back does not lead to it.
  */
 export function PairPage() {
   useEffect(() => {

@@ -4,8 +4,12 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 
-/** Bytes, a little above what it is today. Whoever plays one message waits for all of it. */
-const MOST: Record<string, number> = { js: 380_000, css: 15_000, woff2: 90_000 };
+/**
+ * Bytes, a little above what it is today. "js" is what every page begins with, and "later" counts
+ * for each script that comes after it. README.md says what to do when something reaches its limit.
+ */
+const MOST = { js: 270_000, later: 100_000, css: 15_000, woff2: 90_000 };
+const DEPENDENCIES = ["react", "react-dom", "uqr"];
 
 const dist = new URL("../dist/", import.meta.url);
 const problems: string[] = [];
@@ -29,11 +33,24 @@ function look(name: string, text: string, forbidden: [string, RegExp][]): void {
     if (words.test(text)) problems.push(`${name} has ${what}. It would not work on the server.`);
   }
 }
-look("index.html", readFileSync(new URL("index.html", dist), "utf8"), IN_PAGE);
+
+const page = readFileSync(new URL("index.html", dist), "utf8");
+look("index.html", page, IN_PAGE);
+
+const { dependencies } = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+);
+if (Object.keys(dependencies).join() !== DEPENDENCIES.join()) {
+  problems.push(`package.json may name only ${DEPENDENCIES.join(", ")} as "dependencies".`);
+}
 
 const server = readFileSync(new URL("../../server/src/api/web.rs", import.meta.url), "utf8");
 const served = [...server.matchAll(/Some\("(\w+)"\) => "/g)].map(([, kind]) => kind);
-const sizes: Record<string, { bytes: number; packed: number }> = {};
+/** Those that are named in the page are one, because it needs them all. */
+const sizes = new Map<string, { bytes: number; packed: number; most: number }>();
+for (const kind of ["js", "css", "woff2"] as const) {
+  sizes.set(kind, { bytes: 0, packed: 0, most: MOST[kind] });
+}
 for (const name of readdirSync(new URL("assets/", dist))) {
   const kind = name.split(".").at(-1) ?? "";
   if (!served.includes(kind)) {
@@ -41,18 +58,20 @@ for (const name of readdirSync(new URL("assets/", dist))) {
   }
   const contents = readFileSync(new URL(`assets/${name}`, dist));
   if (kind === "css") look(`assets/${name}`, contents.toString(), IN_STYLES);
-  const { bytes, packed } = sizes[kind] ?? { bytes: 0, packed: 0 };
-  sizes[kind] = {
+  const isLater = kind === "js" && !page.includes(`/assets/${name}"`);
+  const part = isLater ? name : kind;
+  const { bytes, packed, most } = sizes.get(part) ?? { bytes: 0, packed: 0, most: MOST.later };
+  sizes.set(part, {
     bytes: bytes + contents.length,
     packed: packed + gzipSync(contents).length,
-  };
+    most,
+  });
 }
 
-for (const [kind, most] of Object.entries(MOST)) {
-  const { bytes, packed } = sizes[kind] ?? { bytes: 0, packed: 0 };
-  console.log(`${kind}: ${bytes} bytes, ${packed} with gzip. At most ${most}.`);
-  if (bytes === 0) problems.push(`There is no ${kind}.`);
-  if (bytes > most) problems.push(`The ${kind} has become too large.`);
+for (const [part, { bytes, packed, most }] of sizes) {
+  console.log(`${part}: ${bytes} bytes, ${packed} with gzip. At most ${most}.`);
+  if (bytes === 0) problems.push(`There is no ${part}.`);
+  if (bytes > most) problems.push(`${part} has become too large. README.md says what to do then.`);
 }
 
 for (const problem of problems) console.error(problem);

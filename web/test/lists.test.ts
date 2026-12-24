@@ -1,6 +1,7 @@
 // What the pages show has to be what the server has, and people have to find their way.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import type { Device, Extension, SessionState, Status } from "../src/api.ts";
@@ -13,8 +14,10 @@ import {
   NO_ANSWER,
   open,
   type Page,
+  pass,
   RECEPTION,
   Refused,
+  type Server,
   server,
   until,
   VOICEMAIL,
@@ -49,6 +52,22 @@ test("a change whose answer was lost shows in the list, whether it was made or n
   page.type("Name", "Kitchen");
   await page.click("Add extension");
   await page.sees("102 Kitchen");
+});
+
+test("what a name may hold is said before a name is refused", async () => {
+  const RULE = "Up to 40 letters, digits, spaces, dots, apostrophes and hyphens.";
+  for (const [path, button] of [
+    ["/", "Add extension"],
+    ["/extensions/101", "Rename"],
+    ["/extensions/101", "New person"],
+  ] as const) {
+    const page = open(path, server());
+    await page.click(button);
+    await until(`the rule after ${button}`, () => words(page.dialog()).includes(RULE));
+    page.close();
+  }
+  const source = readFileSync(new URL("../../crates/types/src/text.rs", import.meta.url), "utf8");
+  assert.match(source, /A name is 1 to 40 letters, digits, spaces, dots, apostrophes or hyphens,/);
 });
 
 test("what others changed shows when someone comes back to the page", async () => {
@@ -132,10 +151,12 @@ test("when a removal was refused, the page says that the phone is still there", 
 
 test("a stolen phone can be removed as soon as nothing holds the database any more", async () => {
   let isHeld = true;
+  let status: Status = FINE;
   const page = open(
     "/extensions/101",
     server({
       "GET extensions": () => [isHeld ? TWO_PHONES : RECEPTION],
+      "GET status": () => status,
       "DELETE devices/d-lost": () =>
         isHeld ? new Refused(503, "database_held", 60) : { applied: true },
     }),
@@ -150,6 +171,13 @@ test("a stolen phone can be removed as soon as nothing holds the database any mo
   await page.click("Remove phone");
   await until("it is closed", () => !page.dialog());
   assert.deepEqual(page.changes, ["DELETE devices/d-lost", "DELETE devices/d-lost"]);
+  // The call engine has just said so. What is wrong later can be the opposite.
+  const DONE = "username d-lost, cannot sign in any more.";
+  await page.sees(DONE);
+  status = { ...FINE, journal: "failing" };
+  await page.later();
+  await page.sees("The page Activity may miss");
+  await until("the old message has gone", () => !page.says(DONE));
 });
 
 const NOT_DONE = "If you were changing something, it was not done.";
@@ -329,6 +357,31 @@ test("a page that could not be loaded has a button to try again", async () => {
   }
 });
 
+test("what a busy server refuses is loaded as soon as it can be, without a click", async (t) => {
+  hurry(t);
+  const BUSY = "Too many requests came from your network at the same time.";
+  const busy = new Refused(429, "too_many_requests", 1);
+  let works = false;
+  const right = server();
+  const later = (route: string): Server => ({
+    ...right,
+    [route]: (...asked) => (works ? right[route]?.(...asked) : busy),
+  });
+  const list = open("/", later("GET extensions"));
+  await list.sees(BUSY);
+  works = true;
+  await list.sees("Reception");
+  assert.ok(!list.says(BUSY));
+
+  works = false;
+  const visitor = open("/", later("GET session"));
+  await visitor.sees("The Rusterisk server is busy");
+  await visitor.sees(BUSY);
+  works = true;
+  await visitor.click("Try again");
+  await visitor.sees("Reception");
+});
+
 test("newer activity does not leave a gap above older entries", async () => {
   const entry = (id: number) => ({
     id,
@@ -373,10 +426,14 @@ test("this tab notices when another one signed in as someone else, or out", asyn
   page.comeBack();
   await until("the new name", () => words(document.querySelector(".who-name")) === "ben");
   assert.ok(!page.dialog(), "what anna had begun is not left for ben");
+  // Two windows side by side are both visible all the time.
+  session = { ...ANNA, account: { name: "carla" } };
+  dispatchEvent(new Event("focus"));
+  await until("the name", () => words(document.querySelector(".who-name")) === "carla");
   session = { state: "signed_out" };
   page.comeBack();
-  await page.sees("You were signed out");
-  assert.ok(page.says("and when the server could not save anything for 30 minutes."));
+  await page.sees("You were signed out. That happens when you sign out in another tab,");
+  assert.ok(page.says("and after the server's data was put back from a copy."));
 });
 
 test("a sign-in that cannot go on for longer says so, whatever the reason is", async () => {
@@ -462,7 +519,7 @@ test("what was done is news only once, and goes when something is wrong", async 
   status = { ...FINE, journal: "failing" };
   await page.later();
   await page.sees("The page Activity may miss calls to emergency services");
-  assert.ok(!page.says(DONE));
+  await until("the old message has gone", () => !page.says(DONE));
 
   await rename();
   await page.later();
@@ -471,6 +528,64 @@ test("what was done is news only once, and goes when something is wrong", async 
   await page.later();
   await until("it is over", () => !page.says("The page Activity may miss"));
   assert.ok(page.says(DONE), "what is over takes nothing away");
+});
+
+test("only what says that a change is in use goes when a notice comes", async () => {
+  const reason = "The call engine is being told now.";
+  const pending = { since: "2026-01-31T09:30:00Z", reason, state: "not_applied" as const };
+  const ways: [string, string, (page: Page) => Promise<void>][] = [
+    [
+      "PATCH extensions/101",
+      "Extension 101 is now called Front desk.",
+      async (page) => {
+        await page.click("Rename");
+        page.type("Name", "Front desk");
+        await page.click("Rename");
+      },
+    ],
+    [
+      "POST extensions/101/new-person",
+      "101 is now for Ben, with an empty mailbox.",
+      async (page) => {
+        await page.click("New person");
+        await until("the question", () => page.dialog());
+        page.type("Name of the new person", "Ben");
+        page.type("Type 101 to show that you mean it", "101");
+        await page.click("Delete all this and change the name");
+      },
+    ],
+    [
+      "DELETE extensions/101",
+      "Extension 101 was deleted.",
+      async (page) => {
+        await page.click("Delete extension");
+        await page.click("Delete extension 101");
+      },
+    ],
+  ];
+  for (const [change, DONE, act] of ways) {
+    for (const applied of [true, false]) {
+      let status: Status = FINE;
+      const page = open(
+        "/extensions/101",
+        server({
+          "GET extensions": () => [{ ...RECEPTION, devices: [] }],
+          "GET status": () => status,
+          [change]: () => {
+            if (!applied) status = { ...FINE, pending_changes: true, pending };
+            return { applied };
+          },
+        }),
+      );
+      await act(page);
+      await page.sees(DONE);
+      if (applied) status = { ...FINE, journal: "failing" };
+      await page.later();
+      await page.sees(applied ? "The page Activity may miss" : "Changes are waiting");
+      if (applied) await until(`the message of ${change} has gone`, () => !page.says(DONE));
+      else assert.ok(page.says(DONE), `what ${change} says is still true`);
+    }
+  }
 });
 
 test("every right password with a wrong code is an entry of its own", async () => {
@@ -517,6 +632,93 @@ test("signing in does not seem to do nothing when the server goes away", async (
   await page.sees("Reception");
 });
 
+const CODE = "Code from your authenticator";
+const RECOVERY = "Recovery code";
+const CODES = { [CODE]: "123456", [RECOVERY]: "first-code" };
+/** What the server refuses for a while, and the codes that can be sent again after it. */
+const PUT_OFF: [Refused, string[]][] = [
+  [new Refused(429, "too_many_requests", 1), [CODE, RECOVERY]],
+  [new Refused(429, "too_many_attempts", 40), [RECOVERY]],
+  [new Refused(503, "database_held", 60), [RECOVERY]],
+  [new Refused(503, "update_on_trial", 60), [RECOVERY]],
+  // It may have been done, and the code is used up then.
+  [new Refused(503, "too_slow"), []],
+];
+
+test("when a sign-in is put off, a code stays only while it is still good", async (t) => {
+  hurry(t);
+  for (const [refusal, good] of PUT_OFF) {
+    for (const [field, code] of Object.entries(CODES)) {
+      const when = `${field} after ${refusal.code}`;
+      let isIn = false;
+      let isPutOff = true;
+      const page = open(
+        "/",
+        server({
+          "GET session": () => (isIn ? ANNA : { state: "signed_out" }),
+          "POST session": ({ totp, recovery_code }) => {
+            if (isPutOff) return refusal;
+            isIn = (totp ?? recovery_code) === code;
+            return undefined;
+          },
+        }),
+      );
+      await page.sees("I cannot sign in");
+      page.type("Name", "anna");
+      page.type("Password", "correct horse battery");
+      if (field === RECOVERY) await page.click("Use a recovery code instead");
+      page.type(field, code);
+      await page.click("Sign in");
+      await until(`${when} is explained`, () => document.querySelector("form .error"));
+      assert.equal(page.field(field).value, good.includes(field) ? code : "", when);
+      assert.equal(page.field("Name").value, "anna", when);
+      assert.equal(page.field("Password").value, "correct horse battery", when);
+      isPutOff = false;
+      pass(60_000);
+      if (!good.includes(field)) page.type(field, code);
+      await page.click("Sign in");
+      await page.sees("Reception");
+    }
+  }
+});
+
+test("what is put off signs nobody out, and a dialog keeps a code while it is good", async (t) => {
+  hurry(t);
+  const invitation = { setup_code: "the-setup-code", expires_at: "2026-02-01T09:30:00Z" };
+  for (const [refusal, good] of PUT_OFF) {
+    for (const [field, code] of Object.entries(CODES)) {
+      const when = `${field} after ${refusal.code}`;
+      let isPutOff = true;
+      let asked = 0;
+      const page = open(
+        "/account",
+        server({
+          "GET session": () => {
+            asked += 1;
+            return asked > 1 && isPutOff ? refusal : ANNA;
+          },
+          "POST accounts": () => (isPutOff ? refusal : invitation),
+        }),
+      );
+      await page.click("Invite another person");
+      await page.confirm();
+      if (field === RECOVERY) await page.click("Use a recovery code instead");
+      page.type(field, code);
+      await page.click("Make a setup code");
+      await until(`${when} is explained`, () => page.dialog()?.querySelector(".error"));
+      assert.equal(page.field(field).value, good.includes(field) ? code : "", when);
+      assert.equal(page.field("Your password").value, "correct horse battery", when);
+      page.comeBack();
+      await until("the page has asked who is signed in", () => asked > 1);
+      isPutOff = false;
+      pass(60_000);
+      if (!good.includes(field)) page.type(field, code);
+      await page.click("Make a setup code");
+      await page.sees("the-setup-code");
+    }
+  }
+});
+
 test("a wrong recovery code does not send anyone to the authenticator that they lost", async () => {
   const page = open(
     "/",
@@ -532,6 +734,7 @@ test("a wrong recovery code does not send anyone to the authenticator that they 
   page.type("Code from your authenticator", "123456");
   await page.click("Sign in");
   await page.sees("wait until your authenticator shows the next one");
+  assert.equal(page.field(CODE).value, "", "it works once");
   await page.click("Use a recovery code instead");
   page.type("Recovery code", "abcd");
   await page.click("Sign in");

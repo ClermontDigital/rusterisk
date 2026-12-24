@@ -151,6 +151,73 @@ fn a_new_site_that_breaks_a_call_ends_it() {
     }
 }
 
+/// Something breaks before anybody rings. Whoever has dialled hears of it at once, and everybody
+/// else notices nothing.
+#[test]
+fn a_plan_that_breaks_ends_one_call() {
+    let known = party("101", 1);
+    // Before anything was found in the site, after all of it, and in the middle.
+    for (place, number, who) in [
+        (Some(0), "103", &link::Party::Stranger),
+        (Some(1), "103", &known),
+        (None, "*994", &known),
+    ] {
+        let mut bench = Bench::talking();
+        bench.exchange.fuse = place;
+        let out = bench.call_from(A2, caller(), number);
+        assert_eq!(bench.exchange.fuse, None);
+        let [
+            ended,
+            Output::Journal(Store::Calls, began),
+            Output::Journal(Store::Calls, Entry::Ended { record, why, .. }),
+        ] = &out[..]
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(*ended, end(A2, Cause::Broken));
+        let expected = Entry::Began {
+            record: record_of(A2),
+            from: who.clone(),
+            dialled: Dialled::parse(number).unwrap(),
+        };
+        assert_eq!(*began, expected);
+        assert_eq!((*record, *why), (record_of(A2), Cause::Broken));
+
+        // The two talk on, and the next call is as good as any.
+        assert_eq!(bench.exchange.legs.len(), 2);
+        let out = bench.call_from(theirs(3), caller(), "103");
+        assert_eq!(orders(out).len(), 8);
+        assert_eq!(orders(bench.gone(A, Gone::HungUp)).len(), 3);
+        bench.gone(theirs(3), Gone::Cancelled);
+        assert!(bench.is_empty());
+    }
+}
+
+/// Whoever calls for help is not told that something has broken. Only the journal lacks the office.
+#[test]
+fn a_call_for_help_goes_on_when_nobody_finds_its_office() {
+    let faults: [fn(&mut Bench); 3] = [
+        |bench| bench.exchange.fuse = Some(0),
+        |bench| bench.exchange.fuse = Some(1),
+        |bench| {
+            let out = bench.call_from(A2, caller(), "*995");
+            assert_eq!(orders(out), [end(A2, Cause::NotFound)]);
+        },
+    ];
+    for fault in faults {
+        let mut bench = Bench::talking();
+        fault(&mut bench);
+        let address = [192, 168, 1, 1];
+        assert_eq!(office_of_help(&mut bench, caller(), address), None);
+        let office = office_of_help(&mut bench, caller(), address);
+        assert_eq!(office, Some(OfficeId(1)));
+        // The others talk on.
+        assert_eq!(bench.exchange.legs.len(), 2);
+        assert_eq!(orders(bench.gone(A, Gone::HungUp)).len(), 3);
+        assert!(bench.is_empty());
+    }
+}
+
 #[test]
 fn a_number_that_breaks_the_exchange() {
     let mut bench = Bench::talking();

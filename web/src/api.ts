@@ -201,7 +201,7 @@ export type SecondFactor = { totp: string } | { recovery_code: string };
 
 export type Confirmation = { password: string } & SecondFactor;
 
-/** Why something did not work. `code` is the server's, or one of the two below. */
+/** Why something did not work. `code` is the server's, or one of the first two below. */
 export class ApiError extends Error {
   readonly code: string;
   readonly status: number;
@@ -221,6 +221,13 @@ export class ApiError extends Error {
 export const UNREACHABLE = "unreachable";
 /** An answer that this page does not understand. */
 export const UNEXPECTED = "unexpected";
+/** Too many requests at once. The server has not begun with one that it refuses for this. */
+export const BUSY = "too_many_requests";
+/** The same for a change, after the last time that it was asked for. */
+export const NOT_BEGUN = "not_begun";
+
+/** How long a request waits in all for a busy server. With more, the status would count as late. */
+const PATIENCE = 2_000;
 
 const TIMEOUT = 30_000;
 /**
@@ -244,11 +251,13 @@ export function knowsAllEndings(): boolean {
   return underWay === 0 && lost.length === 0;
 }
 
+/** The server says no with these, although the status is 5xx. With the last two it is shut. */
+const CLEAR = ["sign_in_off", "mail_failed", "database_held", "update_on_trial", "data_waits"];
+
 /** Whether the server itself said no. After any other error, a change may have been made. */
 export function isRefusal(error: unknown): error is ApiError {
   if (!(error instanceof ApiError) || error.code === UNEXPECTED) return false;
-  const isClear = ["sign_in_off", "mail_failed", "database_held"].includes(error.code);
-  return (error.status >= 400 && error.status < 500) || isClear;
+  return (error.status >= 400 && error.status < 500) || CLEAR.includes(error.code);
 }
 
 let whenSignedOut: () => void = () => {};
@@ -328,7 +337,29 @@ async function change<T>(method: string, path: string, options: Options): Promis
   }
 }
 
-async function send<T>(method: string, path: string, options: Options): Promise<T> {
+/** Nobody has to hear that the server was busy for a moment. A change can be sent again as well. */
+async function send<T>(
+  method: string,
+  path: string,
+  options: Options,
+  patience = PATIENCE,
+): Promise<T> {
+  let wait: number;
+  try {
+    return await sendOnce<T>(method, path, options);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.code !== BUSY) throw error;
+    wait = Math.max(1, error.retryAfter ?? 1) * 1000;
+    if (wait > patience) {
+      if (method === "GET") throw error;
+      throw new ApiError(NOT_BEGUN, error.message, error.status, error.retryAfter);
+    }
+  }
+  await new Promise((resolve) => setTimeout(resolve, wait));
+  return send<T>(method, path, options, patience - wait);
+}
+
+async function sendOnce<T>(method: string, path: string, options: Options): Promise<T> {
   const headers: Record<string, string> = {};
   // Changes need it even without a body: it keeps other sites from sending them.
   if (method !== "GET") headers["Content-Type"] = "application/json";

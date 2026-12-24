@@ -1,10 +1,10 @@
 import { useState } from "react";
 
 import { api } from "../api.ts";
-import type { Farewell } from "../app.tsx";
 import {
   Field,
   FormError,
+  isStillGood,
   NO_CODE,
   PasswordField,
   SecondFactorField,
@@ -16,11 +16,13 @@ import { useAction } from "../ui/hooks.ts";
 import { WarningIcon } from "../ui/icons.tsx";
 import { Link, PageTitle } from "../ui/navigation.tsx";
 import { NotEncrypted } from "../ui/not-encrypted.tsx";
+import type { Farewell } from "../visitor.tsx";
 
 const ENDED =
-  "You were signed out. That happens after 30 minutes without use, after 12 hours, after five " +
-  "wrong confirmations, when your account was changed somewhere else, and when the server could " +
-  "not save anything for 30 minutes.";
+  "You were signed out. That happens when you sign out in another tab, after 30 minutes without " +
+  "use, after 12 hours, after five wrong confirmations, when your account was changed somewhere " +
+  "else, when the server could not save anything for 30 minutes, and after the server's data was " +
+  "put back from a copy.";
 
 const FAREWELLS: Record<Farewell, string> = {
   ended: `${ENDED} If you were changing something, it was not done. Sign in to go on.`,
@@ -52,9 +54,14 @@ export function SignInPage({ farewell, onDone }: Props) {
   const [password, setPassword] = useState("");
   const [code, setCode] = useState(NO_CODE);
   const action = useAction(async () => {
-    // The code is used up, whatever happens next.
+    // Each code works once.
     setCode({ ...code, text: "" });
-    await api.signIn(name.trim().toLowerCase(), { password, ...secondFactor(code) });
+    try {
+      await api.signIn(name.trim().toLowerCase(), { password, ...secondFactor(code) });
+    } catch (error) {
+      if (isStillGood(code, error)) setCode(code);
+      throw error;
+    }
     await onDone();
   });
 
@@ -101,6 +108,10 @@ export function SignInPage({ farewell, onDone }: Props) {
           <strong>Forgot your password, or have no recovery codes left?</strong> Whoever runs the
           server can reset your account with <code>rusterisk-server reset-account</code> and your
           name. That gives you a setup code, and with it you start again under the same name.
+        </p>
+        <p>
+          <strong>After the server's data was put back from a copy,</strong> every password is gone.
+          Whoever runs the server gives you a setup code.
         </p>
       </details>
       <p>
