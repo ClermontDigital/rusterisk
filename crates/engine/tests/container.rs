@@ -290,7 +290,7 @@ fn in_a_data_centre_it_warns_of_its_own_network(container: &Container) {
     how.push("rusterisk-engine");
     let name = format!("{}-warned", container.project);
     let engine = Alone::run(name, "bridge", &how);
-    engine.wait_until("RUSTERISK_LOCAL_NETS holds");
+    engine.wait_until("RUSTERISK_LOCAL_NETS has the address of this machine");
 }
 
 fn in_a_data_centre_it_answers_only_networks_in_the_list(container: &Container) {
@@ -336,7 +336,8 @@ fn in_a_data_centre_it_answers_only_networks_in_the_list(container: &Container) 
     let list = format!("RUSTERISK_LOCAL_NETS={own}, 127.0.0.0/8");
     let (heard, said) = visit(&["RUSTERISK_PLACE=cloud", &list]);
     assert_eq!(heard, everything, "{said}");
-    assert!(said.contains("RUSTERISK_LOCAL_NETS holds"), "{said}");
+    let own_address = "RUSTERISK_LOCAL_NETS has the address of this machine";
+    assert!(said.contains(own_address), "{said}");
     let expected = format!("place=Cloud local=[\"{own}\", \"127.0.0.0/8\"]");
     assert!(said.contains(&expected), "{said}");
     assert!(!said.contains(no_way_in), "{said}");
