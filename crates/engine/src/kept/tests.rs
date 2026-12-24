@@ -660,11 +660,18 @@ fn a_site_that_was_read_too_late_is_used_if_there_is_no_other() {
     kept.came_too_late(at(100));
     assert!(!kept.can_try());
 
-    // Nobody can read it a second time.
+    // Nobody can read it a second time, nor the next one.
     let (files, mut kept) = begin();
-    break_file(&files, CURRENT);
-    assert!(kept.try_again(at(101)).is_none());
-    kept.take_back(at(102));
+    for (path, next) in [(CURRENT, cut(1)), (PREVIOUS, only_small(2))] {
+        break_file(&files, path);
+        assert_eq!(told_of(kept.try_again(at(101)).as_ref()), next);
+        assert_eq!(found(&files), next);
+        kept.take_back(at(102));
+        assert!(kept.can_try());
+    }
+    break_file(&files, EMERGENCY);
+    assert!(kept.try_again(at(103)).is_none());
+    kept.take_back(at(104));
     assert!(!kept.can_try());
 }
 

@@ -596,11 +596,14 @@ impl<F: Files> Kept<F> {
         if !mem::take(&mut self.can_try) {
             return None;
         }
-        // What counts of it depends on what the server has sent until now.
-        if let Some(late) = self.late.and_then(|late| self.read_site(late)) {
-            return Some(self.offer(late));
+        if let Some(late) = self.late {
+            // What counts of it depends on what the server has sent until now. If nobody can read
+            // it any more, the engine takes what a new start would take.
+            if let Some(found) = self.read_site(late).or_else(|| self.find()) {
+                return Some(self.offer(found));
+            }
+            self.late = None;
         }
-        self.late = None;
         let has_none = self.in_use.is_none();
         let is_first = self.has_small_again() && !self.record.has_tried_small;
         self.record.has_tried_small |= has_none;
