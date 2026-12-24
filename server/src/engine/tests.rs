@@ -29,7 +29,6 @@ const QUICK: EngineTiming = EngineTiming {
     alive_every: Duration::from_millis(20),
     silent_after: Duration::from_millis(500),
     answer_within: Duration::from_millis(500),
-    save_again: Duration::from_millis(300),
     ask_every: Duration::from_millis(20),
     settled_after: Duration::from_secs(60),
     relapse_first: Duration::from_secs(60),
@@ -557,19 +556,33 @@ async fn all_phones_go_only_when_someone_removes_them() {
     assert!(allow.remove_all_phones && !allow.other_database && !allow.remove_emergency);
 }
 
-/// The change is in use, so there is no hurry.
+/// The change is in use, and the engine goes on trying to save it.
 #[tokio::test]
-async fn an_engine_that_cannot_save_is_asked_again_later() {
+async fn the_engine_says_whether_the_changes_are_saved() {
     let setup = Setup::new().await;
     setup.fake.goes_wrong(Fault::CannotSave);
-    let (asked, started) = (setup.fake.asked().len(), Instant::now());
+    let asked = setup.fake.asked().len();
     assert!(setup.add("102").await);
-    assert_eq!(setup.reason(), NOT_SAVED);
-    until(|| async { (setup.fake.asked().len() > asked + 1).then_some(()) }).await;
-    assert!(started.elapsed() >= QUICK.save_again);
-    assert_eq!(setup.reason(), NOT_SAVED);
+    let unsaved = setup.engine.pending().unwrap();
+    assert_eq!(unsaved.reason, NOT_SAVED);
+    // Another connection to the same engine changes nothing.
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    setup.fake.start_again();
+    setup.until_connected(true).await;
+    setup.wait_in_vain().await;
+    assert_eq!(setup.engine.pending(), Some(unsaved));
     setup.fake.goes_wrong(Fault::None);
     setup.until_nothing_waits().await;
+    assert_eq!(setup.fake.asked().len(), asked + 1);
+
+    // It can also lose what it had saved.
+    setup.fake.goes_wrong(Fault::CannotSave);
+    setup.fake.has(setup.fake.site());
+    setup.until_reason(NOT_SAVED).await;
+    setup.fake.goes_wrong(Fault::None);
+    setup.until_nothing_waits().await;
+    assert_eq!(setup.fake.asked().len(), asked + 1);
 }
 
 /// That would end the calls that work with the site before it.
@@ -769,7 +782,6 @@ async fn an_engine_without_any_site_gets_one_at_once() {
 async fn a_site_that_has_worked_for_long_does_not_wait() {
     let timing = EngineTiming {
         relapse_later: Duration::from_millis(400),
-        save_again: Duration::from_millis(20),
         ..QUICK
     };
     let setup = Setup::with(timing, false).await;

@@ -128,7 +128,7 @@ The engine listens on `/run/engine/engine.sock` and accepts user 10001 only. Whi
 |---|---|
 | `Hello` | The version of the messages, the formats of a site that it reads, the site that it uses, the one that it has set aside, and its journal |
 | `Alive` | |
-| `Applied` | The site is in use. `saved` says whether it is on the disk as well |
+| `Applied` | The site is in use. `saved` says whether it is on the disk as well. If it is not, the engine goes on trying, and `saved` in each `Status` says whether it is there now |
 | `Rejected` | The site broke a rule, with up to 100 of the rows that did. The one before stays in use |
 | `Status` | Phones that are signed in, legs, memory, how each line is, what a call to 000 would find from each office, minutes to the outside, who was dropped, and warnings |
 | `Done` | A request was carried out, such as `Ticket` or a change of a message, or why not |
