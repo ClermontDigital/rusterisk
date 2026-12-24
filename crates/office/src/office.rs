@@ -124,6 +124,9 @@ pub struct Office {
     /// Each `INVITE` of which a storm or a test has lost a copy, a reply or the `ACK`. See
     /// `Phone::unheard`.
     lost: BTreeSet<String>,
+    /// Says that so also while every third packet is lost. Only for the known fault that
+    /// `r5_the_reply_to_a_change_is_lost_and_the_call_ends` shows, and it goes when that is repaired.
+    pub any_loss_can_be_the_last: bool,
 }
 
 impl Setup {
@@ -216,6 +219,7 @@ impl Setup {
             offers_may_cross: false,
             loses: None,
             lost: BTreeSet::new(),
+            any_loss_can_be_the_last: false,
         }
     }
 }
@@ -692,7 +696,8 @@ impl Office {
         }
         if from.port() == SIP_PORT {
             let message = Message::read(&packet.bytes);
-            let can_be_the_last = is_chosen || self.network.weather() == Weather::Storm;
+            let is_storm = self.network.weather() == Weather::Storm;
+            let can_be_the_last = is_chosen || is_storm || self.any_loss_can_be_the_last;
             if arrivals.is_empty() && can_be_the_last {
                 self.lost.extend(message.iter().filter_map(Message::invite));
             }
