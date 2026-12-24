@@ -405,7 +405,9 @@ fn whoever_guesses_gets_one_answer_in_five_seconds() {
         let mut guesser = Phone::new(id, "wrong", BEN_AT);
         let answers = |world: &mut World, guesser: &mut Phone, times: usize| {
             let tries = (0..times).map(|_| try_password(world, guesser, "wrong"));
-            tries.filter(|got| got.iter().any(|got| got.what() == "401")).count()
+            tries
+                .filter(|got| got.iter().any(|got| got.what() == "401"))
+                .count()
         };
         assert_eq!(answers(&mut world, &mut guesser, 30), 10);
         for _ in 0..20 {
