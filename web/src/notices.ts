@@ -346,13 +346,18 @@ function warnings({ engine_status: said }: Status): Notice[] {
 export function whoIsCalling(status: Status | null): string {
   const said = status !== null && isUnderstood(status) ? status.engine_status : null;
   if (said === null) return "This page does not know whether anybody is on the phone.";
-  const { legs: ordinary, emergency_legs: urgent } = said;
-  const all = ordinary + urgent;
-  if (all === 0) return "Nobody is on the phone now.";
-  const isOne = all === 1;
-  const calls = isOne ? "1 phone is in a call now" : `${all} phones are in calls now`;
-  if (urgent === 0) return `${calls}.`;
-  return `${calls}, ${isOne ? "" : `${urgent} of them `}to emergency services.`;
+  const { legs: others, emergency_legs: urgent } = said;
+  if (urgent === 0) {
+    if (others === 0) return "Nobody is on the phone now.";
+    return others === 1 ? "1 phone is in a call now." : `${others} phones are in calls now.`;
+  }
+  // This comes first, because it decides.
+  const forHelp =
+    urgent === 1
+      ? "1 phone is in a call to emergency services now"
+      : `${urgent} phones are in calls to emergency services now`;
+  if (others === 0) return `${forHelp}.`;
+  return `${forHelp}, and ${others === 1 ? "1 other is in a call" : `${others} others are in calls`}.`;
 }
 
 const KEEPS_TRYING = "The server keeps trying.";
