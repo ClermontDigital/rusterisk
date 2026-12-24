@@ -472,8 +472,8 @@ jobs:
           deploy/try.sh > "$RUNNER_TEMP/checks" || { cat "$RUNNER_TEMP/checks"; exit 1; }
           tail -n 1 "$RUNNER_TEMP/checks"
           right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, bash 5\..*/\1/p' "$RUNNER_TEMP/checks")
-          if [ "${right:-0}" -ne 663 ]; then
-            echo "::error::Not all of the 663 checks ran and were right, or there are more now"
+          if [ "${right:-0}" -ne 755 ]; then
+            echo "::error::Not all of the 755 checks ran and were right, or there are more now"
             exit 1
           fi
       - name: Each rule is taken out once, and a check notices
@@ -483,8 +483,8 @@ jobs:
           cat "$RUNNER_TEMP/breaks"
           breaks=$(sed -n '$s/^\([0-9]*\) breaks, bash 5\..*/\1/p' "$RUNNER_TEMP/breaks")
           noticed=$(grep -c '^noticed ' "$RUNNER_TEMP/breaks")
-          if [ "${breaks:-0}" -ne 109 ] || [ "$noticed" != "$breaks" ]; then
-            echo "::error::Not each of the 109 breaks ran and was noticed, or there are more now"
+          if [ "${breaks:-0}" -ne 132 ] || [ "$noticed" != "$breaks" ]; then
+            echo "::error::Not each of the 132 breaks ran and was noticed, or there are more now"
             exit 1
           fi
 
@@ -514,7 +514,7 @@ jobs:
           fi
         env:
           PART: ${{ matrix.part }}
-          CHECKS: ${{ fromJSON('{"update-server":205,"back-server":215,"replace":214,"docker":52}')[matrix.part] }}
+          CHECKS: ${{ fromJSON('{"update-server":210,"back-server":222,"replace":251,"docker":54}')[matrix.part] }}
 
   calls:
     name: Calls between softphones
