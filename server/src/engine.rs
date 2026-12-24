@@ -45,6 +45,7 @@ use crate::{
 };
 
 mod aside;
+mod heard;
 mod journal;
 
 pub use self::aside::{InUse, SetAside};
@@ -986,10 +987,15 @@ impl Wire {
         self.send(&Order::Alive)
     }
 
+    /// Every message comes through here.
+    fn read_next(&mut self) -> Result<Option<Result<Event, Unreadable>>, FrameError> {
+        Ok(self.reader.next()?.map(heard::limited))
+    }
+
     /// Whether `next` has one at once.
     fn has_message(&mut self) -> Result<bool, FrameError> {
         if self.waiting.is_none() {
-            self.waiting = self.reader.next()?;
+            self.waiting = self.read_next()?;
         }
         Ok(self.waiting.is_some())
     }
@@ -1027,7 +1033,7 @@ impl Wire {
             return Ok(message);
         }
         loop {
-            if let Some(message) = self.reader.next()? {
+            if let Some(message) = self.read_next()? {
                 return Ok(message);
             }
             tokio::select! {

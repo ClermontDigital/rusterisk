@@ -137,6 +137,8 @@ The engine listens on `/run/engine/engine.sock` and accepts user 10001 only. Whi
 
 There is no order to dial, to run something or to read a file.
 
+**The server does not trust the engine,** which reads what strangers send. Before it uses a message, it cuts what is too long: lists to the numbers in "Limits", texts to 200 characters without anything that begins a new line or turns the direction of the text, and entries of the journal to 2,000 bytes.
+
 ### The site
 
 The server always sends everything the engine has to know at once: offices, extensions with their phones, lines, outside numbers and where calls to them go, the routes for emergency calls, and what may be called how much. [`crates/link/testdata/site.json`](../crates/link/testdata/site.json) is a small one with every field.
@@ -188,7 +190,7 @@ Each call has one name, its `record`: 32 random hex digits that are the same in 
 | `Emergency` | A call to 000, with the office where the phone was. Once for each line when it is tried, and again when it answers. Once if there was no line to try |
 | `Trunk`, `LimitReached`, `Spent`, `RanAlone` | A line has changed, a limit was reached, 80, 100 or 120 percent of some minutes are used up, the server was away |
 
-The server saves an entry and its number in one database transaction and then confirms it with `Seen`. An entry that it cannot read, for example from a newer engine, is kept as it is and confirmed, so that it cannot block the others. If the engine has lost its disk, its journal has a new ID, and the server starts counting again. It keeps what it has seen for each ID, because an engine that cannot write to its disk takes an ID for that run only.
+The server saves an entry and its number in one database transaction and then confirms it with `Seen`. An entry that it cannot read, for example from a newer engine, is kept as it is and confirmed, so that it cannot block the others. Of one that is longer than 2,000 bytes, only the beginning is kept. If the engine has lost its disk, its journal has a new ID, and the server starts counting again. It keeps what it has seen for each ID, because an engine that cannot write to its disk takes an ID for that run only.
 
 **Planned.** An entry is sent at once, and goes to the engine's disk at the same time. So a full or slow disk keeps nothing from the server. No number is used twice, because the engine reserves them on its disk before it gives them. So there can be gaps, and nobody waits for a number that is missing. What is confirmed is deleted, except calls to 000 from the last 24 hours.
 

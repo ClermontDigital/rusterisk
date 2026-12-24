@@ -1014,6 +1014,25 @@ async fn the_engine_says_how_it_is() {
     assert_eq!(setup.engine.status(), None);
 }
 
+/// It reads what strangers send, so one day somebody else may speak for it.
+#[tokio::test]
+async fn what_the_engine_says_has_a_limit() {
+    let timing = EngineTiming {
+        ask_every: Duration::from_secs(60 * 60),
+        ..QUICK
+    };
+    let setup = Setup::with(timing, false).await;
+    setup.fake.start_again();
+    let mut status = until(|| async { setup.engine.status() }).await;
+    status.registered = vec![new_device_id(); limits::DEVICES + 1];
+    status.version = "1\n".repeat(500).into();
+    setup.fake.says(&Event::Status(status));
+    let said = || async { setup.engine.status().filter(|now| &*now.version != "0.1.0") };
+    let status = until(said).await;
+    assert_eq!(status.registered.len(), limits::DEVICES);
+    assert_eq!(*status.version, "1 ".repeat(100));
+}
+
 #[tokio::test]
 async fn the_engine_says_when_phones_have_to_be_woken() {
     let mut setup = Setup::new().await;

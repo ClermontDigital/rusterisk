@@ -22,6 +22,12 @@ pub struct Removed {
     pub extension: Option<ExtensionNumber>,
 }
 
+/// The engine can name very many phones, so this must be quick for each of them.
+const REMOVED_AMONG: &str = "\
+    SELECT value AS device, \
+           (SELECT extension FROM audit WHERE device = value ORDER BY id DESC LIMIT 1) AS extension \
+    FROM json_each(?) WHERE value NOT IN (SELECT username FROM devices)";
+
 impl Db {
     /// The name of this database, which it keeps for ever.
     pub async fn name(&self) -> Result<DatabaseId, DbError> {
@@ -191,15 +197,10 @@ impl Db {
     /// older site, the engine can have let one in again.
     pub async fn removed_among(&self, phones: &[DeviceId]) -> Result<Vec<Removed>, DbError> {
         let ids: Vec<&str> = phones.iter().map(DeviceId::as_str).collect();
-        let rows = sqlx::query(
-            "SELECT value AS device, \
-             (SELECT extension FROM audit WHERE device = value ORDER BY id DESC LIMIT 1) \
-             AS extension \
-             FROM json_each(?) WHERE value NOT IN (SELECT username FROM devices)",
-        )
-        .bind(serde_json::json!(ids).to_string())
-        .fetch_all(&self.pool)
-        .await?;
+        let rows = sqlx::query(REMOVED_AMONG)
+            .bind(serde_json::json!(ids).to_string())
+            .fetch_all(&self.pool)
+            .await?;
         let removed = rows.iter().filter_map(|row| {
             let device = text(row, "device").ok()??;
             let extension = text(row, "extension").ok()?;
@@ -390,5 +391,20 @@ mod tests {
         ];
         assert_eq!(db.removed_among(&among).await.unwrap(), expected);
         assert_eq!(db.removed_among(&[]).await.unwrap(), []);
+    }
+
+    /// While this goes on, nothing else can use the database.
+    #[tokio::test]
+    async fn the_record_is_not_read_through_for_each_phone() {
+        let (_dir, db) = open().await;
+        let plan = format!("EXPLAIN QUERY PLAN {REMOVED_AMONG}");
+        let plan = sqlx::query(&plan).bind("[]").fetch_all(&db.pool);
+        let steps: Vec<String> = plan.await.unwrap().iter().map(|r| r.get("detail")).collect();
+        assert!(
+            steps.iter().any(|step| step.contains("audit_by_device")),
+            "{steps:?}"
+        );
+        let reads_all = |step: &String| step.starts_with("SCAN audit");
+        assert!(!steps.iter().any(reads_all), "{steps:?}");
     }
 }
