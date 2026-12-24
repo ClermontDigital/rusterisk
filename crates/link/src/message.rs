@@ -73,8 +73,9 @@ pub enum Event {
         formats: Vec<u16>,
         database: Option<DatabaseId>,
         revision: u64,
-        /// The revision of a newer site that is not in use, because the engine has failed with it at
-        /// each start. The server does not send that one again by itself.
+        /// The revision of a site that is not in use, because the engine has failed with it. The
+        /// server never sends that one again by itself. This stays until that site or one that came
+        /// after it has run for a minute, also when either of the two programs starts again.
         set_aside: Option<u64>,
         journal: JournalId,
     },
@@ -142,6 +143,8 @@ pub enum Entry {
     Answered {
         record: RecordId,
         by: Party,
+        /// Who has left the call for that. `None` for the first answer.
+        instead_of: Option<Party>,
     },
     /// The two calls of whoever has transferred are one now, and `into` is its name.
     Joined {
@@ -178,6 +181,8 @@ pub enum Entry {
         /// Whether any sound has come from outside.
         heard: bool,
         why: Cause,
+        /// The number in the provider's reply if it has refused, such as 403.
+        code: Option<u16>,
     },
     /// Someone tried to reach emergency services. Once for each trunk when it is tried, and again
     /// for the one that has answered. If no trunk could be tried, once.
@@ -304,6 +309,7 @@ pub enum EmergencyState {
     /// Only a trunk of another office, so the address would be the wrong one.
     OtherOffice,
     NoTrunkAnswers,
-    /// The site has none at all.
+    /// No trunk of the site has a route. Those that it has are tried all the same, but nobody has
+    /// thought about their address, or about who is rung when emergency services call back.
     NoRoute,
 }

@@ -497,7 +497,7 @@ fn whoever_guesses_gets_one_answer_in_five_seconds() {
 #[test]
 fn phones_with_a_mistake_do_not_fill_the_log() {
     let lines = Arc::new(AtomicUsize::new(0));
-    tracing::subscriber::with_default(Log(Arc::clone(&lines)), || {
+    with_log(&lines, || {
         let mut world = World::new();
         let expect = |count: usize| assert_eq!(lines.load(Ordering::Relaxed), count);
         // Each address has tries of its own, so the brake does not stop these.
@@ -744,7 +744,7 @@ fn a_device_of_another_kind_has_to_sign_in_again() {
 fn nothing_can_be_signed_in_the_name_of_a_page() {
     let tries = |site: Arc<Site>, digest: Option<&'static str>| {
         let lines = Arc::new(AtomicUsize::new(0));
-        let answers = tracing::subscriber::with_default(Log(Arc::clone(&lines)), || {
+        let answers = with_log(&lines, || {
             let mut world = World::with(site);
             let mut page = Phone::new(PAGE, "", BEN_AT);
             page.digest = digest;

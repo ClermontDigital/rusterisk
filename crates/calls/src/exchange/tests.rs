@@ -183,7 +183,7 @@ impl Bench {
             )
         };
         for output in out.extract_if(.., is_answer) {
-            if let Output::Journal(_, Entry::Answered { record, by }) = output {
+            if let Output::Journal(_, Entry::Answered { record, by, .. }) = output {
                 assert_eq!(self.answered.insert(record, by), None);
             }
         }
@@ -1593,12 +1593,20 @@ impl tracing::Subscriber for Log {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
+/// Runs this with a log that counts its lines.
+fn with_log<T>(lines: &Arc<AtomicUsize>, run: impl FnOnce() -> T) -> T {
+    // While there is only one log, `tracing` asks the thread that comes to a line first whether
+    // anybody reads it. In a test without a log that is a no, and it counts for good and for all.
+    let _ = tracing::subscriber::set_global_default(Log(Arc::default()));
+    tracing::subscriber::with_default(Log(Arc::clone(lines)), run)
+}
+
 /// The log has room for only so much. A phone that dials 000 again and again must not push out what
 /// else is in it.
 #[test]
 fn emergency_calls_do_not_fill_the_log() {
     let lines = Arc::new(AtomicUsize::new(0));
-    tracing::subscriber::with_default(Log(Arc::clone(&lines)), || {
+    with_log(&lines, || {
         let mut bench = Bench::new();
         let mut dial = |n, pause| {
             bench.now += Duration::from_millis(pause);

@@ -158,6 +158,8 @@ pub const SPECIAL_DAYS: usize = 50;
 pub const TARGET_STEPS: usize = 5;
 /// Of pages that can open a connection.
 pub const ORIGINS: usize = 10;
+/// Of a site. After the highest number there is, no change could get to the engine any more.
+pub const LAST_REVISION: u64 = 1 << 53;
 
 // The connection between the engine and the server.
 
