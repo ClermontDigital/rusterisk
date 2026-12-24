@@ -287,7 +287,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck deploy/update-server deploy/back-server deploy/replace deploy/try.sh
+      - run: >-
+          shellcheck deploy/update-server deploy/back-server deploy/replace deploy/try.sh
+          deploy/real/run.sh deploy/real/rusterisk-server deploy/real/stop-after
+          deploy/real/failing/docker
       # They were written with bash 3.2, and a machine that runs them has bash 5.
       - run: '[ "${BASH_VERSINFO[0]}" -ge 5 ]'
       # A number that falls means that somebody has taken a check out, so it fails too.
@@ -311,6 +314,25 @@ jobs:
             echo "::error::There were 71 breaks, and each of them was noticed"
             exit 1
           fi
+
+  # The same scripts with the real docker, on a machine of GitHub that is thrown away afterwards.
+  # The images are stand-ins that the job builds. Four jobs, so that none of them takes long.
+  real:
+    name: Scripts for the host with the real docker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      # What one part finds says nothing about the others.
+      fail-fast: false
+      matrix:
+        part: [update-server, back-server, replace, docker]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo --preserve-env=GITHUB_ACTIONS deploy/real/run.sh "$PART"
+        env:
+          PART: ${{ matrix.part }}
 
   calls:
     name: Calls between softphones

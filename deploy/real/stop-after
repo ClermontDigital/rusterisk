@@ -1,0 +1,7 @@
+# shellcheck shell=bash
+# Read by bash before it runs a script, when BASH_ENV names this file. It ends the script as a power
+# cut would, as soon as line $STOP_AFTER is done. So the script itself stays as it is.
+unset BASH_ENV
+if [ -n "${STOP_AFTER:-}" ]; then
+  trap '[ "$LINENO" -le "$STOP_AFTER" ] || kill -KILL $$' DEBUG
+fi
