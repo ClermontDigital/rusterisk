@@ -13,7 +13,7 @@ import {
   takesPhone,
   triesAgain,
 } from "./engine.ts";
-import { emergencyWarning, mobilePlatforms, notices, TROUBLES } from "./notices.ts";
+import { emergencyWarning, mobilePlatforms, notices, TROUBLES, whoIsCalling } from "./notices.ts";
 import { stillWaiting } from "./removals.ts";
 
 const NO_PUSH: Status["push"] = { apns: "not_configured", fcm: "not_configured" };
@@ -21,7 +21,7 @@ const NO_PUSH: Status["push"] = { apns: "not_configured", fcm: "not_configured" 
 const FINE: Status = {
   engine: "connected",
   engine_trouble: null,
-  engine_status: { version: "0.1.0", warnings: [] },
+  engine_status: { version: "0.1.0", legs: 0, emergency_legs: 0, warnings: [] },
   emergency: [{ office: 1, state: "line_answers" }],
   pending_changes: false,
   pending: null,
@@ -96,9 +96,12 @@ test("what the server does not say, or says in new words, is never taken for goo
   }
   const again_at = "soon";
   for (const change of [
-    { engine_status: { version: "0.1.0" } },
-    { engine_status: { version: "0.1.0", warnings: [null] } },
-    { engine_status: { version: "0.1.0", warnings: [{ text: "It is short of memory." }] } },
+    { engine_status: { ...FINE.engine_status, version: undefined } },
+    { engine_status: { ...FINE.engine_status, legs: undefined } },
+    { engine_status: { ...FINE.engine_status, emergency_legs: "1" } },
+    { engine_status: { ...FINE.engine_status, warnings: undefined } },
+    { engine_status: { ...FINE.engine_status, warnings: [null] } },
+    { engine_status: { ...FINE.engine_status, warnings: [{ text: "It is short of memory." }] } },
     { removed_phones: [null] },
     { removed_phones: [{ extension: "101" }] },
     { removed_phones: [{ username: "d1" }] },
@@ -287,11 +290,30 @@ test("the reason is said beside a removed phone and a change that was set aside"
 
 test("what the call engine warns of is shown in its own words", () => {
   const warnings = ["The engine is short of memory. It refuses new calls.", "Another."];
-  const status = { ...FINE, engine_status: { version: "0.1.0", warnings } };
+  const engine_status = { version: "0.1.0", legs: 0, emergency_legs: 0, warnings };
+  const status = { ...FINE, engine_status };
   const [notice, ...others] = notices(status, true, [], NONE);
   assert.deepEqual(others, []);
   assert.equal(notice?.title, "The call engine warns");
   assert.deepEqual(notice?.items, warnings);
+});
+
+test("whoever can end all calls hears how many phones are in one", () => {
+  const says = (legs: number, emergency_legs: number) =>
+    whoIsCalling({
+      ...FINE,
+      engine_status: { version: "0.1.0", legs, emergency_legs, warnings: [] },
+    });
+  assert.equal(says(0, 0), "Nobody is on the phone now.");
+  assert.equal(says(1, 0), "1 phone is in a call now.");
+  assert.equal(says(3, 0), "3 phones are in calls now.");
+  assert.equal(says(1, 1), "1 phone is in a call now, to emergency services.");
+  assert.equal(says(3, 1), "3 phones are in calls now, 1 of them to emergency services.");
+  const nobodyKnows = "This page does not know whether anybody is on the phone.";
+  const newer = { ...FINE, engine: "new" } as unknown as Status;
+  for (const status of [null, { ...FINE, engine_status: null }, newer]) {
+    assert.equal(whoIsCalling(status), nobodyKnows);
+  }
 });
 
 test("nobody is told that calls work when the server does not answer", () => {
