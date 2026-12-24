@@ -1,19 +1,14 @@
-"""The phone system under test: its extensions, and phones that use them.
-
-Site is the engine alone, which reads its extensions from a file. ServedSite is
-for tests that need the server as well. They return when the two are connected.
+"""The phone system under test: its extensions, and phones that use them. The engine reads the
+extensions from a file.
 """
 
 import hashlib
 import json
 import os
-import re
 import secrets
 import socket
-from concurrent.futures import ThreadPoolExecutor
 
-from . import api
-from .results import GENERATED, WORK, check, wait_until
+from .results import WORK, check
 from .sip import AppPhone, SipPhone, answer, ring
 from .softphone import MobilePhone, Softphone
 
@@ -33,13 +28,6 @@ def sip_answers():
             return bool(phone.options(timeout=1))
     except OSError:
         return False
-
-
-def says_wake(username):
-    """Whether the dialplan is told that a push can wake this device."""
-    with open(f"{GENERATED}/directory.conf") as f:
-        section = re.search(rf"^\[{username}\]\n([^\[]*)", f.read(), re.M)
-    return bool(section) and "wake=yes" in section[1].splitlines()
 
 
 class Site:
@@ -130,69 +118,3 @@ class Site:
         result = phone.register()
         check(result.answered, f"a mobile of {number} could not register: {result}")
         return phone
-
-
-class ServedSite(Site):
-
-    def api(self, method, path, body=None, expect=200, timeout=5):
-        with open(f"{WORK}/admin-token") as f:
-            return api.call(method, path, f.read().strip(), body, expect, timeout)
-
-    def wait_until_ready(self):
-        wait_until(api.is_up, 60, "the server's health check")
-        wait_until(sip_answers, 60, "Asterisk to answer SIP")
-        wait_until(lambda: self.api("GET", "/api/v1/status")["asterisk"] == "connected",
-                   30, "the server to connect to Asterisk")
-
-    def create(self, number, mobiles=(), can_wake=False, voicemail=False):
-        """Without voicemail, a caller hears how a call ended, and most tests are about that."""
-        made = self.api("POST", "/api/v1/extensions",
-                        {"number": number, "name": f"Test {number}"}, 201)
-        check(made.get("applied") is True, f"extension {number} was saved but not applied")
-        if not voicemail:  # it is on for new extensions
-            changed = self.api("PATCH", f"/api/v1/extensions/{number}/voicemail", {"on": False})
-            check(changed["applied"] is True, f"voicemail of {number} was not switched off")
-        logins = self.devices[number] = {"desk": made["device"]}
-        for mobile in mobiles:
-            logins[mobile] = self.pair(number)
-        for login in logins.values():
-            check(login["realm"] == "rusterisk", f"the realm is {login['realm']}")
-        if can_wake:
-            for mobile in mobiles:
-                self.allow_push(logins[mobile])
-
-    def allow_push(self, login):
-        """Send a push token, as the app does, so that the server can wake this phone.
-
-        The server really tries. In the tests, the names of Apple and Google lead
-        nowhere: see compose.test.yaml. Tests that depend on it call needs_wake.
-        """
-        api.call("PUT", "/api/v1/device/push", login["token"], {
-            "provider": "apns", "token": secrets.token_hex(32),
-            "environment": "production"}, 204)
-
-    def needs_wake(self, number, mobile="mobile"):
-        """Fail unless Asterisk waits for this mobile to register again.
-
-        Without wake=yes it rings the mobile at once, on any registration.
-        """
-        username = self.devices[number][mobile]["username"]
-        wait_until(lambda: says_wake(username), 5,
-                   f"the server to write wake=yes for the {mobile} of {number} in directory.conf")
-
-    def pair(self, number):
-        code = self.api("POST", f"/api/v1/extensions/{number}/pairing", expect=201)["code"]
-        paired = api.call("POST", "/api/v1/pair", None, {
-            "code": code, "device_name": "Test phone", "platform": "ios"}, 201)
-        check(paired.get("applied") is True, f"a phone of {number} was paired but not applied")
-        address = paired["sip"]["ws_url"]
-        check(address.startswith("wss://"), f"the app was given the address {address!r}")
-        return paired["sip"] | {"token": paired["device_token"]}
-
-    def delete(self, what):
-        gone = self.api("DELETE", f"/api/v1/{what}")
-        check(gone["applied"] is True, f"{what} was deleted, but the change was not applied")
-
-    def create_all(self, numbers):
-        with ThreadPoolExecutor(4) as pool:
-            list(pool.map(self.create, numbers))
