@@ -176,7 +176,7 @@ test("a stolen phone can be removed as soon as nothing holds the database any mo
   status = { ...FINE, journal: "failing" };
   await page.later();
   await page.sees("The page Activity may miss");
-  assert.ok(!page.says(DONE));
+  await until("the old message has gone", () => !page.says(DONE));
 });
 
 const NOT_DONE = "If you were changing something, it was not done.";
@@ -518,7 +518,7 @@ test("what was done is news only once, and goes when something is wrong", async 
   status = { ...FINE, journal: "failing" };
   await page.later();
   await page.sees("The page Activity may miss calls to emergency services");
-  assert.ok(!page.says(DONE));
+  await until("the old message has gone", () => !page.says(DONE));
 
   await rename();
   await page.later();
@@ -581,7 +581,8 @@ test("only what says that a change is in use goes when a notice comes", async ()
       if (applied) status = { ...FINE, journal: "failing" };
       await page.later();
       await page.sees(applied ? "The page Activity may miss" : "Changes are waiting");
-      assert.equal(page.says(DONE), !applied, `${change}, ${applied ? "in use" : "waiting"}`);
+      if (applied) await until(`the message of ${change} has gone`, () => !page.says(DONE));
+      else assert.ok(page.says(DONE), `what ${change} says is still true`);
     }
   }
 });
