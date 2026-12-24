@@ -46,9 +46,11 @@ const ACCEPT_AGAIN_AFTER: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone)]
 pub struct HttpLimits {
-    /// Connections open at once. The front never has more than 256, so the health check always gets
-    /// in. The next one waits until another is closed.
+    /// Connections open at once. The next one waits until another is closed.
     pub connections: usize,
+    /// How many of them the front can have. One more is closed, so that the health check always
+    /// gets in.
+    pub for_front: usize,
     /// Requests of one client that are still arriving. One more is refused.
     pub arriving_per_address: usize,
     /// For the line that says whose connection it is. The front writes it at once.
@@ -70,6 +72,7 @@ impl Default for HttpLimits {
     fn default() -> Self {
         Self {
             connections: 264,
+            for_front: 256,
             arriving_per_address: 32,
             first_line: Duration::from_secs(1),
             head: Duration::from_secs(10),
@@ -90,8 +93,10 @@ pub async fn serve<L: Listener>(
     stop: impl Future<Output = ()>,
 ) {
     let places = Arc::new(Semaphore::new(limits.connections));
+    let for_front = Arc::new(Semaphore::new(limits.for_front));
     let talk = Arc::new(Talk::new(app, limits));
-    let (mut failed, mut strangers, mut full) = <(Complaints, Complaints, Complaints)>::default();
+    let (mut failed, mut strangers) = <(Complaints, Complaints)>::default();
+    let (mut crowded, mut full) = <(Complaints, Complaints)>::default();
     let connections = GracefulShutdown::new();
     let mut stop = pin!(stop);
     loop {
@@ -113,13 +118,18 @@ pub async fn serve<L: Listener>(
                 .add("closed a connection of a user that is neither the front nor this server");
             continue;
         }
+        let of_front = (peer == Peer::Front).then(|| for_front.clone().try_acquire_owned());
+        let Ok(of_front) = of_front.transpose() else {
+            crowded.add("closed a connection from the front, which has all of its places already");
+            continue;
+        };
         if places.available_permits() == 0 {
             full.add("every place for a connection is taken, so the next one has to wait");
         }
         let connection = talk.clone().with(stream, peer, connections.watcher());
         tokio::spawn(async move {
             connection.await;
-            drop(place);
+            drop((place, of_front));
         });
     }
     // Refuse new connections while the last requests are finished.
