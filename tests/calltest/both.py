@@ -72,14 +72,25 @@ def first_contact(office):
         with Server() as second:  # of the same user, but not the server
             second.wait_closed(1)
             check(not second.events, f"the engine has told the second one {second.events}")
-    for user, kind in (("10001", "another_server"), ("10003", "wrong_user")):
-        guest = Office("guest", host("guest", user))
-        guest.until(lambda says: (says["engine_trouble"] or {}).get("kind") == kind, 5,
-                    f"a real server of the user {user} to say {kind}")
-        guest.until(is_pending("not_applied"), 1, "it to say that the engine has nothing of it")
-        check(is_well(office.status()), "that disturbs the first one")
-        kill("guest")
+    is_kept_out("10001", "another_server")
+    check(is_well(office.status()), "that disturbs the first one")
+    # The place is free, so only the user is wrong.
+    stop("server")
+    is_kept_out("10003", "wrong_user")
+    start("server")
+    office.agree()
     return f"they agreed after {took:.1f} s, and two more servers were kept out"
+
+
+def is_kept_out(user, kind):
+    """A real server with a database of its own that runs as this user."""
+    guest = Office("guest", host("guest", user))
+    for _ in range(20):  # it tries again and again
+        says = guest.until(lambda says: says["engine_trouble"], 5, "it to say what is wrong")
+        check(says["engine_trouble"]["kind"] == kind and is_pending("not_applied")(says),
+              f"a server of the user {user} does not say {kind}: {says}")
+        time.sleep(0.05)
+    kill("guest")
 
 
 def phones_come(office):
@@ -370,28 +381,13 @@ def fails_with_a_change(office):
     down which one that is. So the server has to notice, and must not try that for ever.
     """
     host("hold", "engine", "disk")
-    change = threading.Thread(target=office.remove, args=("101",))
-    change.start()
-    sent = 1
-    while True:
-        # An engine that waits for its disk with a change says nothing else meanwhile.
-        office.until(lambda says: says["set_aside"] or says["engine"] == "connected" and
-                     (sent == 1 or not says["engine_status"]), AGAIN,
-                     "the engine to have the change, or the server to keep it")
-        time.sleep(0.5)
-        if (says := office.status())["set_aside"]:
-            break
-        check(sent < 6, f"the engine has got the same change {sent} times: {says}")
-        check(is_pending("not_applied")(says), f"the engine is too fast for this test: {says}")
-        host("freeze", "server")
-        kill("engine")
-        start("engine")
-        wait_until(sip_answers, 5, "the engine to answer SIP")
-        host("hold", "engine", "disk")
-        host("thaw", "server")
-        sent += 1
-    change.join()
-    host("release")
+    try:
+        change = threading.Thread(target=office.remove, args=("101",))
+        change.start()
+        sent, says = fails_until_it_is_kept(office)
+        change.join()
+    finally:
+        host("release")
     check(says["set_aside"]["in_use"] == "previous" and says["set_aside"]["again_at"],
           f"{says['set_aside']}")
     with office.sip("101", register=True) as removed:
@@ -400,8 +396,30 @@ def fails_with_a_change(office):
         check(office.api("POST", "/engine/try-again")["applied"], "the engine did not take it")
         refuses(removed, "101")
     check(is_well(office.status()), f"{office.status()}")
-    check(sent - 1 == 3, f"the engine got it {sent - 1} times")
+    check(sent == 3, f"the engine got it {sent} times")
     return "it got the change three times, and the fourth time somebody had to ask for it"
+
+
+def fails_until_it_is_kept(office):
+    """Returns how often the engine got the change, and the status after that."""
+    for sent in range(1, 7):
+        # An engine that waits for its disk with a change says nothing else meanwhile.
+        office.until(lambda says: says["set_aside"] or says["engine"] == "connected" and
+                     (sent == 1 or not says["engine_status"]), AGAIN,
+                     "the engine to have the change, or the server to keep it")
+        time.sleep(0.5)
+        if (says := office.status())["set_aside"]:
+            return sent - 1, says
+        check(is_pending("not_applied")(says), f"the engine is too fast for this test: {says}")
+        host("freeze", "server")
+        try:
+            kill("engine")
+            start("engine")
+            wait_until(sip_answers, 5, "the engine to answer SIP")
+            host("hold", "engine", "disk")
+        finally:
+            host("thaw", "server")
+    raise Failed(f"the engine has got the same change {sent} times: {says}")
 
 
 def several_changes(office):
