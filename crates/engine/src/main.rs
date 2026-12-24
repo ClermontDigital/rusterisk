@@ -524,7 +524,7 @@ impl Threads {
     fn start_disk(&mut self, folder: PathBuf) -> Result<(Disk, AtStart), StartError> {
         let (disk, opening, at_start) = disk::begin(LONGEST_READ);
         self.start_unwatched("disk", move || {
-            let opened = opening.run(|| Folder::open(&folder));
+            let opened = opening.run(|| Folder::open(&folder), world::release);
             opened.map_err(|InUse| io::Error::other("another engine has the same folder"))
         })?;
         Ok((disk, at_start))

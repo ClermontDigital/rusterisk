@@ -5,7 +5,10 @@
 #[allow(dead_code)]
 mod phone;
 
-use std::net::UdpSocket as Socket;
+use std::{
+    net::UdpSocket as Socket,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
 use ::link::{Allow, EngineStatus, Entry, Event, Order, Store};
 use tempfile::TempDir;
@@ -14,7 +17,7 @@ use types::{DatabaseId, DeviceId, Secret, SipDigest};
 use self::phone::{Dialog, Phone, id_of, password_of};
 use super::*;
 use crate::{
-    files::made_up::MadeUp,
+    files::{Files, made_up::MadeUp},
     journal::Each,
     kept::Kept,
     test_support::{Server, sent},
@@ -121,6 +124,7 @@ impl Office {
         change: impl FnOnce(Exchange) -> R + Send + 'static,
     ) -> Self {
         let site_file = site.map(|site| {
+            has_no_line(&site);
             let file = folder.path().join("site.json");
             std::fs::write(&file, serde_json::to_vec(&site).unwrap()).unwrap();
             file
@@ -180,7 +184,20 @@ impl Office {
     }
 }
 
+/// The engine here is a real one, in the network of whoever runs the tests, and phones call 000. So
+/// no site may lead anywhere.
+fn has_no_line(site: &Site) {
+    assert!(site.trunks.is_empty(), "this site has a line");
+}
+
+/// An engine that begins on this disk finds this site.
+fn keep<F: Files>(kept: &mut Kept<F>, site: Site) {
+    has_no_line(&site);
+    kept.uses(Duration::ZERO, sent(Arc::new(site)));
+}
+
 fn apply(server: &mut Server, site: Site, allow: Allow) -> Option<Event> {
+    has_no_line(&site);
     let site = Box::new(site);
     server.say(&Order::Apply { site, allow });
     server.hear()
@@ -225,6 +242,27 @@ fn status(server: &mut Server) -> (Vec<String>, usize) {
     let mut phones: Vec<_> = phones.collect();
     phones.sort();
     (phones, status.warnings.len())
+}
+
+#[test]
+fn no_engine_here_gets_a_line() {
+    let why = |run: &mut dyn FnMut()| {
+        let panic = catch_unwind(AssertUnwindSafe(run)).unwrap_err();
+        *panic.downcast::<&str>().unwrap()
+    };
+    let mut open = || drop(Office::open(Some(test_support::site())));
+    assert_eq!(why(&mut open), "this site has a line");
+    let mut kept = Kept::open_somewhere(MadeUp::default());
+    let mut put_there = || keep(&mut kept, test_support::site());
+    assert_eq!(why(&mut put_there), "this site has a line");
+    let office = Office::open(None);
+    let (mut server, _) = office.server();
+    let mut send = || {
+        apply(&mut server, test_support::site(), Allow::default());
+    };
+    assert_eq!(why(&mut send), "this site has a line");
+    drop(server);
+    office.close();
 }
 
 #[test]
@@ -364,14 +402,14 @@ fn the_server_gets_every_entry_once_also_after_a_restart() {
 fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
     let start = |files: &MadeUp, patience| {
         let mut kept = Kept::open_somewhere(files.clone());
-        kept.uses(Duration::ZERO, sent(Arc::new(site(3, &["101"]))));
+        keep(&mut kept, site(3, &["101"]));
         kept.end(Duration::ZERO);
         let (disk, opening, at_start) = disk::begin(patience);
         let (mut threads, files) = (Threads::default(), files.clone());
         let hangs = Box::leak(Box::new(files.clone())).hang();
         let run = move || {
             opening
-                .run(|| Ok(files))
+                .run(|| Ok(files), || RELEASE.into())
                 .map_err(|InUse| io::Error::other("in use"))
         };
         threads.start_unwatched("disk", run).unwrap();
@@ -473,8 +511,8 @@ fn a_kept_site_that_breaks_many_rules_still_has_phones() {
     let data = folder.path().join("data");
     std::fs::create_dir(&data).unwrap();
     let files = Folder::open(&data).unwrap();
-    let mut kept = Kept::open(files, world::machine(), Clock::start().now());
-    kept.uses(Duration::ZERO, sent(Arc::new(broken)));
+    let mut kept = Kept::open(files, world::machine(), RELEASE, Clock::start().now());
+    keep(&mut kept, broken);
     kept.end(Duration::ZERO);
     drop(kept);
 
@@ -495,14 +533,15 @@ fn without_phones_it_tries_the_last_site_again_by_itself() {
     let folder = TempDir::new().unwrap();
     let data = folder.path().join("data");
     std::fs::create_dir(&data).unwrap();
+    let release = world::release();
     let begin = || {
         let files = Folder::open(&data).unwrap();
-        let mut kept = Kept::open(files, world::machine(), Clock::start().now());
+        let mut kept = Kept::open(files, world::machine(), &release, Clock::start().now());
         let site = kept.choose();
         (kept, site)
     };
     let (mut kept, _) = begin();
-    kept.uses(Duration::ZERO, sent(Arc::new(site(3, &["101"]))));
+    keep(&mut kept, site(3, &["101"]));
     drop(kept);
     assert!((0..20).any(|_| begin().1.is_none()), "it always has a site");
 

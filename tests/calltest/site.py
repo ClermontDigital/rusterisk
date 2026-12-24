@@ -23,6 +23,18 @@ def engine():
     return socket.gethostbyname("engine")
 
 
+def check_lines(site, stand_ins=(), network=None):
+    """Nothing that a test calls may ring a real telephone. So a line leads to a stand-in for the
+    provider that belongs to this very run, by its address. Another address in here is not enough:
+    it can be the machine that this runs on. No suite has a stand-in yet, and so no line.
+    """
+    for line in site["trunks"]:
+        check(line["server"] in stand_ins,
+              f"a line goes to {line['server']}, which is no stand-in of this run")
+        check(line["networks"] == [network],
+              f"a line is good for {line['networks']}, and not only for {network}")
+
+
 def sip_answers():
     try:
         with SipPhone(engine()) as phone:
@@ -46,9 +58,11 @@ class Site:
 
     def write(self):
         """The file for the engine, and one for the phones."""
+        site = self.for_engine()
+        check_lines(site)
         os.makedirs(os.path.dirname(FOR_ENGINE), exist_ok=True)
         with open(FOR_ENGINE, "w") as f:
-            json.dump(self.for_engine(), f)
+            json.dump(site, f)
         self.save()
 
     def for_engine(self):

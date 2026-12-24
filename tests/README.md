@@ -4,6 +4,11 @@ These tests start a private copy of the engine, place real calls between
 softphones, and check what happens. Where people talk, the tests measure the
 sound that arrives at each end, and pass only if both hear the right tone.
 
+**Never dial 000 or another emergency number to try something,** also not when your site
+has no line. A mobile, or a phone with a second account, can call it by another way. The
+tests in [`crates/office`](../crates/office) do that without a phone, in fake time and
+without a network.
+
     tests/run.sh             calls with the engine alone
     tests/run.sh --server    the engine with a server that comes, goes and makes mistakes
     tests/run.sh --both      the engine with the real server, and each of them stops and comes back
@@ -11,7 +16,7 @@ sound that arrives at each end, and pass only if both hear the right tone.
     tests/run.sh --hostile   messages that nobody should send, while two phones talk
     tests/run.sh --faults    an engine that is broken on purpose
     tests/run.sh --stand-ins phones that other people have written
-    tests/run.sh --selftest  only prove that the check of the sound catches bad sound
+    tests/run.sh --selftest  only prove that the checks of the sound and of the lines work
     tests/try.sh             start the engine with two phones, to call by hand
 
 You need Docker, and nothing else. `run.sh` publishes nothing on your computer,
@@ -90,6 +95,12 @@ When a test fails, its message and the logs of both programs are printed, and ev
 can read them. The usernames of phones are left out. Addresses are not, but they are
 those of containers, which are gone after the run.
 
+**`run.sh` rings no real telephone.** Its containers have a network without a way to any other,
+and it stops before the engine starts if there is one. A site may have a line only to a
+stand-in for the provider that belongs to the same run (`check_lines` in
+[`site.py`](calltest/site.py)). No suite has one yet, and the real server knows no lines. The
+self-test shows that this check catches all others.
+
 **The front does not exist yet,** and the server lets in nobody else. So
 `calltest/front.py` stands in for it, as a user of its own, beside each server. It takes
 connections over TCP, writes the first line, and passes on every byte. In that line is
@@ -97,7 +108,8 @@ the address that the connection came from, so the server counts, limits and reco
 the tests by their real address (`b2`). All tests of a run are one container and so one
 client. A test that needs a second client needs a second container. The stand-in ends no
 TLS, although its line says so, shares out no places, and closes nobody who is slow or
-silent. So nothing here says anything about how the real front does that.
+silent. When one side ends, it closes both. So nothing here says anything about how the
+real front does that. Once there is one, it takes the place of the stand-in.
 
 The tests of the server itself have an engine that is made up. What only those show,
 because the real one takes hours for it or cannot do it yet: the longer waits for a
@@ -117,8 +129,10 @@ someone starts them on GitHub:
 
 - `fuzz.yml` throws bytes at each parser for an hour. On every change it is five
   minutes. What it finds is encrypted, because it can be a hole that is still
-  open. The same goes for `run.sh --hostile` when it fails on GitHub. To try a
-  target yourself, with cargo-fuzz and a nightly Rust:
+  open. The same goes for whatever else tries things at random or on purpose, when it
+  fails on GitHub: `run.sh --hostile`, `crates/office` and the random tests of
+  `crates/calls`. See [`quietly.sh`](../.github/quietly.sh). To try a target
+  yourself, with cargo-fuzz and a nightly Rust:
   `cargo fuzz run --fuzz-dir crates/sip/fuzz whole -- -len_control=0 -max_len=9000`
 - `storms.yml` runs `crates/office` with 20 times as many storms. For one test:
   `OFFICE_TIMES=20 cargo test --package office <name>`
