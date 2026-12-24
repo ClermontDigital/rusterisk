@@ -41,6 +41,9 @@ use crate::{
 };
 
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// The silence of the server is counted in looks and not in seconds, as by the watchdog. After a
+/// pause of the engine, what the server has said in the meantime is still to be read.
+const LISTEN_EVERY: Duration = Duration::from_secs(1);
 /// How long the next connection waits for the last one to end.
 const LAST_ENDS: Duration = Duration::from_millis(200);
 const READ_BYTES: usize = 16 * 1024;
@@ -274,10 +277,12 @@ impl Desk {
         let mut bytes = vec![0; READ_BYTES];
         let mut alive = time::interval_at(Instant::now() + ALIVE_EVERY, ALIVE_EVERY);
         alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut silent_at = Instant::now() + SILENT_AFTER;
+        let mut look = time::interval_at(Instant::now() + LISTEN_EVERY, LISTEN_EVERY);
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut silence = Duration::ZERO;
         loop {
             tokio::select! {
-                // After a pause of the whole machine, what has come counts before the silence.
+                // What has come counts before the silence.
                 biased;
                 _ = alive.tick() => say(&mut stream, &Event::Alive).await?,
                 length = stream.read(&mut bytes) => {
@@ -294,9 +299,15 @@ impl Desk {
                             say(&mut stream, &answer).await?;
                         }
                     }
-                    silent_at = Instant::now() + SILENT_AFTER;
+                    look.reset();
+                    silence = Duration::ZERO;
                 }
-                () = time::sleep_until(silent_at) => return Err(Over::Silent),
+                _ = look.tick() => {
+                    silence = silence.saturating_add(LISTEN_EVERY);
+                    if silence >= SILENT_AFTER {
+                        return Err(Over::Silent);
+                    }
+                }
             }
         }
     }
