@@ -95,9 +95,9 @@ const TEXTS: Record<string, string> = {
     "Nothing was changed. The phone system is being updated, and nobody can change anything here " +
     "until that is over. Phones and calls carry on. Try again later.",
   data_waits:
-    "Nothing was changed. Whoever runs the server has to do something there first, because its " +
-    "data may be an older copy. Until then the app and calls in a browser do not work. Desk " +
-    "phones do.",
+    "Nothing was changed. These pages are shut until somebody has done something on the server " +
+    "itself. Ask whoever runs the server. Its log says what. Until then nobody can call with the " +
+    "app or in a browser. This does not stop desk phones.",
   sign_in_off:
     "Nothing was changed. The server has a problem with a setting or a file that it needs to " +
     "check who you are. Ask whoever runs the server to look at its log and put that right.",
