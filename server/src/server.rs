@@ -2,6 +2,7 @@
 
 use std::{io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
+use ::types::limits::SERVER_USER;
 use thiserror::Error;
 use tokio::{
     net::TcpListener,
@@ -13,8 +14,8 @@ use tracing::{error, info, warn};
 
 use crate::{
     api::{
-        self, ONE_PLAY, Service,
-        limit::{AtOnce, Budget, RateLimit, Recent, RefusalLimit},
+        self, LINES_FOR_STRANGERS, ONE_PLAY, Service,
+        limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
         web::WebFiles,
     },
     config::Config,
@@ -59,7 +60,7 @@ pub struct Server {
     http: JoinHandle<()>,
     engine: JoinHandle<()>,
     calls: JoinHandle<()>,
-    /// Ends when nothing can be changed any more.
+    /// Ends when our connection to the database is stuck.
     database: JoinHandle<()>,
     /// Voicemail and mail. They start again by themselves, and never end the service.
     side_parts: Vec<JoinHandle<()>>,
@@ -96,6 +97,7 @@ impl Server {
         };
         let settings = EngineSettings {
             socket: config.engine_socket.clone(),
+            user: SERVER_USER,
             facts: Facts {
                 zone: zone.into(),
                 reach: config.push.reach(),
@@ -143,7 +145,7 @@ impl Server {
             move || mailer.clone().run()
         };
         let mut side_parts = vec![tokio::spawn(keep_running("mail", START_AGAIN_AFTER, send))];
-        if let Some(caretaker) = caretaker {
+        if let Some(caretaker) = caretaker.clone() {
             let (engine, mailer) = (engine.clone(), mailer.clone());
             let timing = config.timing.engine.clone();
             let warn = move || {
@@ -182,6 +184,7 @@ impl Server {
             pusher,
             voicemail,
             mailer,
+            caretaker,
             db: db.clone(),
             engine,
             sign_in,
@@ -192,6 +195,7 @@ impl Server {
             pair_limit: RateLimit::new(config.pair_attempts_per_minute),
             link_limit: RateLimit::new(WRONG_LINKS_PER_MINUTE),
             refusal_limit: RefusalLimit::new(REFUSALS_RECORDED_PER_MINUTE),
+            strangers_logged: LogLimit::new(LINES_FOR_STRANGERS),
             trusted_proxies: config.trusted_proxies.clone(),
             requests: Semaphore::new(config.limits.requests),
             phones: Semaphore::new(config.limits.phones),
@@ -213,7 +217,7 @@ impl Server {
         let addr = listener.local_addr().map_err(listen_error)?;
         info!(%addr, "listening");
 
-        let database = tokio::spawn(db.clone().until_held(config.timing.database.clone()));
+        let database = tokio::spawn(db.clone().until_stuck(config.timing.database.clone()));
         let (stop, stopped) = watch::channel(false);
         let limits = config.limits.clone();
         let proxies = config.trusted_proxies.clone();
@@ -291,7 +295,7 @@ mod tests {
     use std::{path::Path, time::Duration};
 
     use link::{Entry, Store};
-    use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
+    use sqlx::{ConnectOptions, SqliteConnection, sqlite::SqliteConnectOptions};
     use tokio::time::{Instant, sleep};
 
     use super::*;
@@ -323,20 +327,9 @@ mod tests {
         Server::start(config(dir)).await.unwrap()
     }
 
-    /// The disk with the database can be full, so nothing about this mail may need it.
-    #[tokio::test]
-    async fn a_mail_says_that_calls_are_not_recorded() {
-        let dir = tempfile::tempdir().unwrap();
-        let sql = async |statement: &str| {
-            let file = dir.path().join("data/rusterisk.db");
-            let options = SqliteConnectOptions::new().filename(file);
-            let mut database = options.connect().await.unwrap();
-            let done = sqlx::raw_sql(statement).execute(&mut database);
-            done.await.unwrap();
-        };
-        let every = Duration::from_millis(500);
-        let mails = FakeServer::start().await;
-        let config = Config {
+    /// Mails go to this server, and the caretaker gets one soon.
+    fn config_with_mail(dir: &Path, mails: &FakeServer, warn_every: Duration) -> Config {
+        Config {
             url: Some("https://pbx.example".parse().unwrap()),
             mail: MailSettings {
                 warnings: MailAddress::parse("sam@office.example").ok(),
@@ -347,13 +340,32 @@ mod tests {
                     retry_first: Duration::from_millis(10),
                     journal_again: Duration::from_millis(10),
                     warn_after: Duration::from_millis(100),
-                    warn_every: every,
+                    warn_every,
                     ..EngineTiming::default()
                 },
                 ..Timing::default()
             },
-            ..config(dir.path())
+            ..config(dir)
+        }
+    }
+
+    async fn other_program(dir: &Path) -> SqliteConnection {
+        let options = SqliteConnectOptions::new().filename(dir.join("data/rusterisk.db"));
+        options.connect().await.unwrap()
+    }
+
+    /// The disk with the database can be full, so nothing about this mail may need it.
+    #[tokio::test]
+    async fn a_mail_says_that_calls_are_not_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let sql = async |statement: &str| {
+            let mut database = other_program(dir.path()).await;
+            let done = sqlx::raw_sql(statement).execute(&mut database);
+            done.await.unwrap();
         };
+        let every = Duration::from_millis(500);
+        let mails = FakeServer::start().await;
+        let config = config_with_mail(dir.path(), &mails, every);
         let fake = FakeEngine::start(dir.path());
         let server = Server::start(config).await.unwrap();
         for table in ["journal", "mail_notices"] {
@@ -389,47 +401,60 @@ mod tests {
     /// Whatever runs the service starts it again. Otherwise no stolen phone could be removed until
     /// somebody notices, and phones can call all the same.
     #[tokio::test]
-    async fn a_database_that_is_held_ends_the_service() {
-        let held_for = Duration::from_secs(2);
-        for by_another_program in [true, false] {
-            let dir = tempfile::tempdir().unwrap();
-            let config = Config {
-                timing: Timing {
-                    database: DbTiming {
-                        look_every: Duration::from_millis(10),
-                        look_again: Duration::from_millis(10),
-                        held_for,
-                    },
-                    shutdown: Duration::from_millis(200),
-                    ..Timing::default()
+    async fn a_change_that_never_ends_ends_the_service() {
+        let stuck_for = Duration::from_secs(2);
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            timing: Timing {
+                database: DbTiming {
+                    look_every: Duration::from_millis(10),
+                    stuck_for,
                 },
-                ..config(dir.path())
-            };
-            let mut server = Server::start(config).await.unwrap();
-            let file = dir.path().join("data/rusterisk.db");
-            let other = SqliteConnectOptions::new().filename(file);
-            let mut other = other.connect().await.unwrap();
-            let mut sql = async |statement| {
-                let done = sqlx::raw_sql(statement).execute(&mut other);
-                done.await.unwrap();
-            };
-            // Such as somebody who makes a copy.
-            sql("BEGIN IMMEDIATE").await;
-            sleep(held_for / 10).await;
-            sql("ROLLBACK").await;
-            assert!(timeout(held_for, server.failed()).await.is_err());
+                shutdown: Duration::from_millis(200),
+                ..Timing::default()
+            },
+            ..config(dir.path())
+        };
+        let mut server = Server::start(config).await.unwrap();
+        assert!(timeout(stuck_for * 2, server.failed()).await.is_err());
+        let start = Instant::now();
+        server.db.forget_a_change().await;
+        let failed = timeout(stuck_for * 10, server.failed()).await;
+        assert_eq!(failed.unwrap(), "database");
+        assert!(start.elapsed() > stuck_for / 2);
+        timeout(stuck_for * 10, server.shutdown()).await.unwrap();
+    }
 
-            let start = Instant::now();
-            if by_another_program {
-                sql("BEGIN IMMEDIATE").await;
-            } else {
-                server.db.forget_a_change().await;
-            }
-            let failed = timeout(held_for * 10, server.failed()).await;
-            assert_eq!(failed.unwrap(), "database");
-            assert!(start.elapsed() > held_for / 2);
-            timeout(held_for * 10, server.shutdown()).await.unwrap();
-        }
+    /// A new start would not help, and would take the pages and the mail away as well.
+    #[tokio::test]
+    async fn another_program_that_holds_the_database_ends_nothing() {
+        // Longer than SQLite waits for the other program.
+        let stuck_for = Duration::from_secs(8);
+        let dir = tempfile::tempdir().unwrap();
+        let mails = FakeServer::start().await;
+        let mut config = config_with_mail(dir.path(), &mails, Duration::from_secs(60));
+        config.timing.database = DbTiming {
+            look_every: Duration::from_millis(10),
+            stuck_for,
+        };
+        let fake = FakeEngine::start(dir.path());
+        let mut server = Server::start(config).await.unwrap();
+        let mut other = other_program(dir.path()).await;
+        let mut sql = async |statement| {
+            let done = sqlx::raw_sql(statement).execute(&mut other);
+            done.await.unwrap();
+        };
+        sql("BEGIN IMMEDIATE").await;
+        fake.writes(Store::Calls, Entry::Started);
+        let failed = timeout(stuck_for * 3 / 2, server.failed()).await;
+        assert!(failed.is_err(), "{failed:?}");
+        let mail = until(|| async { mails.received().into_iter().next() }).await;
+        assert_eq!(mail.header("Subject"), "Calls are not being recorded");
+        server.db.extensions().await.unwrap();
+
+        sql("ROLLBACK").await;
+        until(|| async { (fake.unconfirmed() == 0).then_some(()) }).await;
+        server.shutdown().await;
     }
 
     /// Calls need neither of them, so the service carries on.

@@ -5,6 +5,9 @@
 #   tests/try.sh --network            also for a mobile phone in the same Wi-Fi
 #   tests/try.sh --network 10.0.0.5   the same, if the script picks the wrong address
 #
+# Desk phones need a Linux machine and the network of the host, because Docker on a Mac hides the
+# addresses of the phones.
+#
 # Use --network only in a network that you trust. Others in it may be able to listen to the calls.
 #
 # It runs until Ctrl+C, and then removes everything that it has started.

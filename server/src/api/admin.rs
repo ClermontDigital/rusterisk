@@ -22,6 +22,8 @@ use crate::{
 #[derive(Serialize)]
 pub struct StatusView {
     engine: &'static str,
+    /// Why the server and the engine do not work together. Null when they do.
+    engine_trouble: Option<TroubleView>,
     /// Null while nobody knows.
     engine_status: Option<EngineView>,
     /// What a call to emergency services would find, for each office. Null while nobody knows.
@@ -30,6 +32,8 @@ pub struct StatusView {
     pending: Option<PendingView>,
     /// The engine has failed with the newest site, and uses another one.
     set_aside: Option<SetAsideView>,
+    /// The database is older than what the engine knows, and nobody has looked through it yet.
+    older_copy: Option<OlderCopyView>,
     /// Those that are signed in all the same, because the engine does not have the newest site.
     /// Null while nobody knows.
     removed_phones: Option<Vec<RemovedView>>,
@@ -41,6 +45,12 @@ pub struct StatusView {
     ignored_settings: Vec<&'static str>,
     /// What the engine was not told, because it is not right.
     problems: Vec<ProblemView>,
+}
+
+#[derive(Serialize)]
+struct TroubleView {
+    kind: &'static str,
+    reason: String,
 }
 
 /// What the engine says about itself.
@@ -77,6 +87,11 @@ struct SetAsideView {
 }
 
 #[derive(Serialize)]
+struct OlderCopyView {
+    since: String,
+}
+
+#[derive(Serialize)]
 struct RemovedView {
     username: String,
     /// Whose it was, if the audit record still says so.
@@ -107,6 +122,7 @@ struct VoicemailView {
 struct PendingView {
     since: String,
     reason: String,
+    state: &'static str,
 }
 
 impl From<&EngineStatus> for EngineView {
@@ -150,21 +166,34 @@ fn emergency(status: &EngineStatus) -> Vec<OfficeView> {
     offices.collect()
 }
 
-pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
+pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, ApiError> {
     let engine = if state.engine.is_connected() {
         "connected"
     } else {
         "unreachable"
     };
+    let engine_trouble = state.engine.link_trouble().map(|trouble| TroubleView {
+        kind: trouble.kind,
+        reason: trouble.reason.into_owned(),
+    });
     let pending = state.engine.pending().map(|pending| PendingView {
         since: rfc3339(pending.since),
         reason: pending.reason.into_owned(),
+        state: if pending.is_in_use {
+            "not_saved"
+        } else {
+            "not_applied"
+        },
     });
     let status = state.engine.status();
     let set_aside = state.engine.set_aside().map(|aside| SetAsideView {
         since: rfc3339(aside.since),
         in_use: aside.in_use.as_str(),
         again_at: aside.again_at.map(rfc3339),
+    });
+    let older_copy = state.db.older_copy().await?;
+    let older_copy = older_copy.map(|since| OlderCopyView {
+        since: rfc3339(since),
     });
     let removed_phones = match &status {
         // What the engine has said last can be from before the last change.
@@ -181,13 +210,15 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
         row: broken.row.into(),
         rule: broken.rule.into(),
     });
-    Json(StatusView {
+    Ok(Json(StatusView {
         engine,
+        engine_trouble,
         engine_status: status.as_deref().map(EngineView::from),
         emergency: status.as_deref().map(emergency),
         pending_changes: pending.is_some(),
         pending,
         set_aside,
+        older_copy,
         removed_phones,
         journal: if state.engine.saves_journal() {
             "ready"
@@ -206,7 +237,19 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
         },
         ignored_settings: state.ignored_settings.clone(),
         problems: problems.collect(),
+    }))
+}
+
+/// Ends the warning about an older copy of the data.
+pub async fn check_older_copy(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> Result<StatusCode, ApiError> {
+    to_the_end(async move {
+        state.db.check_older_copy(&caller).await?;
+        Ok(StatusCode::NO_CONTENT)
     })
+    .await
 }
 
 /// Gives the engine a site again that it has set aside. If it fails again, calls end.
@@ -317,7 +360,7 @@ pub async fn create(
                 DbError::AlreadyExists => ApiError::EXTENSION_EXISTS,
                 other => other.into(),
             })?;
-        let applied = state.engine.apply().await;
+        let applied = state.engine.apply_to(&number, Some(&desk.username)).await;
         let created = CreatedExtension {
             number: number.to_string(),
             name: name.to_string(),
@@ -363,7 +406,7 @@ pub async fn rename(
     let name = DisplayName::parse(&body.name)?;
     to_the_end(async move {
         state.db.rename_extension(&caller, &number, &name).await?;
-        Ok(state.tell_engine().await)
+        Ok(state.tell_engine_of(&number).await)
     })
     .await
 }
@@ -386,7 +429,7 @@ pub async fn add_desk_phone(
             .db
             .add_desk_phone(&caller, &number, (&desk).into())
             .await?;
-        let applied = state.engine.apply().await;
+        let applied = state.engine.apply_to(&number, Some(&desk.username)).await;
         let device = desk.into();
         Ok((
             StatusCode::CREATED,

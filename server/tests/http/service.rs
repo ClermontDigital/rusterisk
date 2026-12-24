@@ -1,10 +1,13 @@
-use std::fs;
+use std::{fs, time::Duration};
 
 use ::types::DeviceId;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 
-use crate::support::{TestServer, exchange, make_pipe, mode, until};
+use crate::{
+    fake_engine::Fault,
+    support::{TestServer, exchange, make_pipe, mode, until},
+};
 
 #[tokio::test]
 async fn healthz_answers_ok_without_a_call_engine() {
@@ -144,6 +147,90 @@ async fn lost_data_takes_no_phones_away() {
         test.start_again().await;
         test.until_status("connected", false).await;
     }
+}
+
+#[tokio::test]
+async fn the_status_says_why_the_engine_is_away() {
+    let test = TestServer::start().await;
+    let status = async || {
+        let status = test.admin("GET", "/api/v1/status", Value::Null).await;
+        status.json()
+    };
+    assert_eq!(status().await["engine_trouble"], Value::Null);
+    test.engine.stop();
+    until(async || status().await["engine_trouble"].is_object()).await;
+    let away = status().await;
+    assert_eq!(away["engine"], "unreachable");
+    assert_eq!(away["pending"], Value::Null);
+    let trouble = json!({"kind": "unreachable", "reason": "The call engine cannot be reached."});
+    assert_eq!(away["engine_trouble"], trouble);
+}
+
+/// A page has to tell a phone that may still ring from one that may ring after a restart.
+#[tokio::test]
+async fn the_status_says_what_a_change_still_needs() {
+    let test = TestServer::with(|config| {
+        config.timing.engine.ask_every = Duration::from_millis(20);
+    })
+    .await;
+    let until_pending = async |state: Value| {
+        until(async || {
+            let status = test.admin("GET", "/api/v1/status", Value::Null).await;
+            status.json()["pending"]["state"] == state
+        })
+        .await;
+    };
+    test.create("101").await;
+    until_pending(Value::Null).await;
+    test.engine.goes_wrong(Fault::CannotSave);
+    assert_eq!(test.create("102").await["applied"], true);
+    until_pending(json!("not_saved")).await;
+    test.engine.stop();
+    test.until_status("unreachable", true).await;
+    assert_eq!(test.create("103").await["applied"], false);
+    until_pending(json!("not_applied")).await;
+    test.engine.start_again();
+    until_pending(json!("not_saved")).await;
+    // It tries again by itself, and then the engine says so.
+    test.engine.goes_wrong(Fault::None);
+    until_pending(Value::Null).await;
+}
+
+/// Somebody has put a copy from before a phone was stolen back, and the engine has its own disk.
+#[tokio::test]
+async fn an_older_copy_of_the_data_is_noticed() {
+    let mut test = TestServer::start().await;
+    test.create("101").await;
+    test.create("102").await;
+    let older_copy = async |test: &TestServer| {
+        let status = test.admin("GET", "/api/v1/status", Value::Null).await;
+        status.json()["older_copy"].clone()
+    };
+    assert_eq!(older_copy(&test).await, Value::Null);
+    test.stop().await;
+    let (database, copy) = (test.path("data/rusterisk.db"), test.path("copy.db"));
+    fs::copy(&database, &copy).unwrap();
+    test.start_again().await;
+    let gone = test.admin("DELETE", "/api/v1/extensions/102", Value::Null);
+    assert!(gone.await.applied());
+    test.stop().await;
+    fs::copy(&copy, &database).unwrap();
+    // It is known until somebody has looked at it.
+    for _ in 0..2 {
+        test.start_again().await;
+        test.until_status("connected", false).await;
+        assert!(test.extension("102").is_some());
+        let since = older_copy(&test).await["since"].clone();
+        assert!(since.as_str().unwrap().ends_with('Z'));
+        test.stop().await;
+    }
+    test.start_again().await;
+    let checked = test.admin("POST", "/api/v1/older-copy/checked", Value::Null);
+    assert_eq!(checked.await.status, 204);
+    assert_eq!(older_copy(&test).await, Value::Null);
+    let audit = test.admin("GET", "/api/v1/audit?limit=1", Value::Null);
+    let newest = &audit.await.json()["entries"][0];
+    assert_eq!(newest["action"], "check_older_copy");
 }
 
 #[tokio::test]

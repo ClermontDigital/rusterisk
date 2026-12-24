@@ -11,7 +11,10 @@ use std::{
     time::Duration,
 };
 
-use ::types::{DeviceId, JournalId, Timestamp, limits::BROKEN_ROWS_TOLD};
+use ::types::{
+    DeviceId, JournalId, Timestamp,
+    limits::{BROKEN_ROWS_TOLD, SILENT_AFTER},
+};
 use link::{
     Allow, Broken, EmergencyState, EngineStatus, Entry, Event, FORMAT, OfficeStatus, Order,
     PROTOCOL, Reader, Site, Store, check,
@@ -21,7 +24,7 @@ use tokio::{
     net::{UnixListener, UnixStream},
     sync::{Semaphore, broadcast},
     task::{JoinHandle, JoinSet},
-    time::{interval, sleep, timeout},
+    time::{Instant, interval, sleep, sleep_until, timeout},
 };
 
 /// How the engine goes wrong.
@@ -107,7 +110,11 @@ struct State {
     dislikes: HashSet<String>,
     /// How many of those it names at once.
     names: usize,
+    /// Phones that it takes, unless it takes all of them.
+    only_phones: Option<HashSet<String>>,
     site: Option<Site>,
+    /// Whether that is on its disk.
+    is_saved: bool,
     /// A site that it does not want again.
     set_aside: Option<u64>,
     legs: u16,
@@ -119,6 +126,9 @@ struct State {
     alives: usize,
     /// Connections that were closed because there was one already.
     turned_away: usize,
+    /// How long a server can say nothing, and how often one has said nothing for longer.
+    silent_after: Duration,
+    silences: usize,
     /// What the server should not have said.
     mistakes: Vec<String>,
 }
@@ -147,7 +157,9 @@ impl FakeEngine {
                     formats: vec![FORMAT],
                     dislikes: HashSet::new(),
                     names: BROKEN_ROWS_TOLD,
+                    only_phones: None,
                     site: None,
+                    is_saved: true,
                     set_aside: None,
                     legs: 0,
                     signed_in: Vec::new(),
@@ -156,6 +168,8 @@ impl FakeEngine {
                     hellos: 0,
                     alives: 0,
                     turned_away: 0,
+                    silent_after: SILENT_AFTER,
+                    silences: 0,
                     mistakes: Vec::new(),
                 }),
                 events: broadcast::channel(64).0,
@@ -205,6 +219,16 @@ impl FakeEngine {
         lock(&self.shared.state).dislikes = rows.iter().map(|row| row.to_string()).collect();
     }
 
+    /// From now on it takes no phone that it does not have yet.
+    pub fn dislikes_new_phones(&self) {
+        let mut state = lock(&self.shared.state);
+        let extensions = state.site.iter().flat_map(|site| &site.extensions);
+        let phones = extensions.flat_map(|extension| &extension.devices);
+        let phones = phones.map(|device| format!("device {}", device.id));
+        let phones = phones.collect();
+        state.only_phones = Some(phones);
+    }
+
     /// How many of the rows that it does not like it names at once.
     pub fn names(&self, rows: usize) {
         lock(&self.shared.state).names = rows;
@@ -212,7 +236,7 @@ impl FakeEngine {
 
     /// As if its disk had been replaced. If it runs, it has changed to this one by itself.
     pub fn has(&self, site: Option<Site>) {
-        lock(&self.shared.state).site = site;
+        lock(&self.shared.state).uses(site);
     }
 
     /// As if it had failed with its site at every start. It is gone, and goes on with this one when
@@ -301,6 +325,15 @@ impl FakeEngine {
 
     pub fn turned_away(&self) -> usize {
         lock(&self.shared.state).turned_away
+    }
+
+    pub fn has_patience(&self, silent_after: Duration) {
+        lock(&self.shared.state).silent_after = silent_after;
+    }
+
+    /// How often it has closed the connection because the server was silent.
+    pub fn silences(&self) -> usize {
+        lock(&self.shared.state).silences
     }
 
     /// Says this to the server that is connected.
@@ -414,6 +447,8 @@ impl Shared {
         let mut buffer = vec![0; 4096];
         let mut held: Option<Event> = None;
         let mut has_greeted = false;
+        let mut heard = Instant::now();
+        let silent_after = lock(&self.state).silent_after;
         // The last number in each store that was sent.
         let mut told = [0; 3];
         loop {
@@ -421,6 +456,8 @@ impl Shared {
                 self.tell_journal(&mut stream, &mut told).await?;
             }
             tokio::select! {
+                // A server is not silent if something of it is waiting here to be read.
+                biased;
                 _ = alive.tick() => say(&mut stream, &Event::Alive).await?,
                 event = events.recv() => stream.write_all(&event.ok()?).await.ok()?,
                 answer = self.answers.acquire(), if held.is_some() => {
@@ -429,6 +466,7 @@ impl Shared {
                 }
                 read = stream.read(&mut buffer) => {
                     let count = read.ok().filter(|count| *count > 0)?;
+                    heard = Instant::now();
                     reader.add(&buffer[..count]);
                     while let Some(order) = self.read(&mut reader)? {
                         // The same words can mean something else in another version.
@@ -449,6 +487,10 @@ impl Shared {
                         }
                         held = self.obey(order, &mut stream).await?.or(held);
                     }
+                }
+                () = sleep_until(heard + silent_after) => {
+                    lock(&self.state).silences += 1;
+                    return None;
                 }
             }
         }
@@ -521,12 +563,15 @@ impl Shared {
         if fault == Fault::DiesBeforeSaving {
             return None;
         }
-        lock(&self.state).site = Some(site);
+        let saved = {
+            let mut state = lock(&self.state);
+            state.uses(Some(site));
+            state.is_saved
+        };
         match fault {
             Fault::DiesAfterSaving => None,
             Fault::NoAnswer => Some(None),
             fault => {
-                let saved = fault != Fault::CannotSave;
                 let answer = Event::Applied { revision, saved };
                 if fault == Fault::IsSlow {
                     return Some(Some(answer));
@@ -539,6 +584,11 @@ impl Shared {
 }
 
 impl State {
+    fn uses(&mut self, site: Option<Site>) {
+        self.site = site;
+        self.is_saved = self.fault != Fault::CannotSave;
+    }
+
     /// Up to where this server has saved each store. `None`: the engine closes the connection.
     fn greeted(&mut self, hello: &Order) -> Option<[u64; 3]> {
         let Order::Hello {
@@ -582,13 +632,15 @@ impl State {
         Some(())
     }
 
-    fn status(&self) -> EngineStatus {
+    fn status(&mut self) -> EngineStatus {
+        // It tries again whenever somebody asks.
+        self.is_saved |= self.fault != Fault::CannotSave;
         let site = self.site.as_ref();
         let offices = site.into_iter().flat_map(|site| &site.offices);
         EngineStatus {
             version: "0.1.0".into(),
             revision: site.map_or(0, |site| site.revision),
-            saved: true,
+            saved: self.is_saved,
             legs: self.legs,
             emergency_legs: 0,
             memory_mb: 40,
@@ -627,8 +679,12 @@ impl State {
             let devices = devices.map(|device| format!("device {}", device.id));
             devices.chain([format!("extension {}", extension.number)])
         });
+        let is_new_phone = |row: &String| {
+            let known = self.only_phones.as_ref();
+            known.is_some_and(|known| row.starts_with("device ") && !known.contains(row))
+        };
         let disliked: Vec<Broken> = rows
-            .filter(|row| self.dislikes.contains(row))
+            .filter(|row| self.dislikes.contains(row) || is_new_phone(row))
             .take(self.names)
             .map(|row| problem(&row, "This engine does not like it."))
             .collect();
