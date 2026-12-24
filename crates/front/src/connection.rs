@@ -159,6 +159,18 @@ fn notice_who_has_gone(tcp: &TcpStream, after: Duration) {
 #[cfg(not(target_os = "linux"))]
 fn notice_who_has_gone(_: &TcpStream, _: Duration) {}
 
+/// The client is told at once that the end of its handshake has arrived. The front gives no
+/// tickets, so with the newer TLS it has nothing to send then that could carry this, and the
+/// kernel would wait for 40 ms with it. A client that sends one piece at a time, as most do
+/// unless they ask otherwise, would hold its first words back for as long.
+#[cfg(target_os = "linux")]
+fn confirm_at_once(tcp: &TcpStream) {
+    let _ = sockopt::set_tcp_quickack(tcp, true);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn confirm_at_once(_: &TcpStream) {}
+
 /// The engine or the server, if it takes the connection in time. Some desk phones wait for half
 /// a minute after a try that failed, so a new client waits for a moment when the other side is
 /// just starting.
@@ -230,6 +242,7 @@ async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
         (_, Ok(Ok(client))) => client,
     };
     client.get_mut().0.left = None;
+    confirm_at_once(&client.get_ref().0.tcp);
     let tls = match client.get_ref().1.protocol_version() {
         Some(ProtocolVersion::TLSv1_2) => preface::Tls::V1_2,
         Some(ProtocolVersion::TLSv1_3) => preface::Tls::V1_3,

@@ -57,6 +57,11 @@ const ADDED: (Duration, Duration) = (Duration::from_micros(100), Duration::from_
 /// was measured on GitHub's machines, with room.
 const HANDSHAKE: Duration = Duration::from_millis(20);
 
+/// From the end of a handshake until the first words of the client are behind the front, for
+/// half of them. The plan names no number for this either. Without the front's care a client
+/// that sends one piece at a time waits 40 ms here.
+const FIRST_WORDS: Duration = Duration::from_millis(20);
+
 /// The program as it is in the image.
 fn program() -> &'static Path {
     static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
@@ -151,6 +156,41 @@ fn a_handshake_is_quick() {
         let version = version.version;
         eprintln!("{role} with {version:?}: a handshake takes {middle:?}, and at most {most:?}");
         assert!(middle <= HANDSHAKE);
+    }
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn the_first_words_of_a_client_do_not_wait() {
+    many_files();
+    for (role, version) in [("phones", &TLS13), ("phones", &TLS12), ("web", &TLS13)] {
+        let site = Site::new(role);
+        let behind = Behind::new(&site);
+        let front = started(&site);
+        let mut client = Client::of(&site);
+        client.versions = vec![version];
+        let config = client.config();
+        let mut times: Vec<Duration> = (0..200)
+            .map(|number| {
+                client.from = address(1 + number / 50);
+                let mut tried = client.try_with(Arc::clone(&config), front.at);
+                assert!(tried.failed.is_none(), "{:?}", tried.failed);
+                // As a phone does that has just connected, and has not asked the kernel to
+                // send every piece at once.
+                let start = Instant::now();
+                tried.send(ASKED);
+                let mut passed = behind.next();
+                assert_eq!(passed.receive(ASKED.len()), ASKED);
+                start.elapsed()
+            })
+            .collect();
+        let (middle, most) = middle_and_most(&mut times);
+        let version = version.version;
+        eprintln!(
+            "{role} with {version:?}: the first words of a client are behind the front after \
+             {middle:?}, and at most {most:?}"
+        );
+        assert!(middle <= FIRST_WORDS);
     }
 }
 
