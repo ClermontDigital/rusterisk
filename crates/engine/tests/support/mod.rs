@@ -2,14 +2,20 @@
 
 #![allow(dead_code, clippy::indexing_slicing)]
 
+pub mod calls;
 pub mod phone;
 
 use std::{
     fs,
     io::{BufRead, BufReader, Read},
-    net::{Ipv4Addr, UdpSocket},
-    process::{Child, ChildStdout, Command, Stdio},
-    sync::atomic::{AtomicU16, Ordering},
+    net::Ipv4Addr,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU16, Ordering},
+    },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -32,28 +38,37 @@ impl Site {
         static NEXT: AtomicU16 = AtomicU16::new(0);
         let folder = TempDir::new().unwrap();
         fs::write(folder.path().join("site.json"), json).unwrap();
-        // Of each test and of each run its own.
-        let process = u16::try_from(std::process::id() % 1000).unwrap();
-        let first = 20_000 + process * 40 + NEXT.fetch_add(4, Ordering::SeqCst);
+        // Of each test and of each run its own, below those that the system gives to others. This
+        // does not try whether they are free: a program that starts at that moment would get a copy
+        // of the open port, and keep it for longer than this.
+        let process = u16::try_from(std::process::id() % 250).unwrap();
+        let first = 12_000 + process * 80 + NEXT.fetch_add(8, Ordering::SeqCst);
         Self {
             folder,
-            phone_port: UdpSocket::bind((HERE, 0))
-                .and_then(|socket| socket.local_addr())
-                .unwrap()
-                .port(),
+            phone_port: first + 4,
             sound_ports: format!("{first}-{}", first + 3),
         }
+    }
+
+    pub fn file(&self) -> PathBuf {
+        self.folder.path().join("site.json")
+    }
+
+    /// Where the server would connect.
+    pub fn socket(&self) -> PathBuf {
+        self.folder.path().join("engine.sock")
     }
 
     pub fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rusterisk-engine"));
         command
             .env_clear()
-            .env("RUSTERISK_SITE_FILE", self.folder.path().join("site.json"))
+            .env("RUSTERISK_SITE_FILE", self.file())
             .env("RUSTERISK_ADDRESS", HERE.to_string())
             .env("RUSTERISK_LOCAL_NETS", "127.0.0.0/8")
             .env("RUSTERISK_TEST_PHONE_PORT", self.phone_port.to_string())
             .env("RUSTERISK_TEST_SOUND_PORTS", &self.sound_ports)
+            .env("RUSTERISK_TEST_SOCKET", self.socket())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -64,20 +79,41 @@ impl Site {
 /// The program, ready for calls.
 pub struct Running {
     child: Child,
-    log: BufReader<ChildStdout>,
-    said: String,
+    /// Up to now, in its log and as errors.
+    said: Arc<Mutex<String>>,
+    /// They read all the time. A log that nobody reads would hold up the program.
+    readers: Vec<JoinHandle<()>>,
 }
 
 impl Running {
     pub fn start(site: &Site) -> Self {
-        let mut child = site.command().spawn().unwrap();
-        let mut log = BufReader::new(child.stdout.take().unwrap());
-        let mut said = String::new();
-        while !said.contains("ready for calls") {
-            let length = log.read_line(&mut said).unwrap();
-            assert!(length > 0, "it ended before it was ready:\n{said}");
+        Self::start_with(&mut site.command())
+    }
+
+    pub fn start_with(command: &mut Command) -> Self {
+        let mut child = command.spawn().unwrap();
+        let said = Arc::default();
+        let readers = vec![
+            keep(child.stdout.take().unwrap(), &said),
+            keep(child.stderr.take().unwrap(), &said),
+        ];
+        let mut running = Self {
+            child,
+            said,
+            readers,
+        };
+        let start = Instant::now();
+        while !running.said().contains("ready for calls") {
+            let end = running.child.try_wait().unwrap();
+            assert!(end.is_none(), "it ended before it was ready");
+            assert!(start.elapsed() < LONG, "it does not get ready");
+            thread::sleep(Duration::from_millis(1));
         }
-        Self { child, log, said }
+        running
+    }
+
+    fn said(&self) -> String {
+        self.said.lock().unwrap().clone()
     }
 
     /// What it uses, and what of that is not just the program file.
@@ -101,23 +137,43 @@ impl Running {
         Some(Duration::from_millis((next()? + next()?) * 10))
     }
 
+    pub fn signal(&self, signal: Signal) {
+        kill_process(Pid::from_child(&self.child), signal).unwrap();
+    }
+
     /// Whether it ended well, and all it said.
-    pub fn stop(mut self, signal: Signal) -> (bool, String) {
-        let pid = Pid::from_child(&self.child);
-        kill_process(pid, signal).unwrap();
+    pub fn stop(self, signal: Signal) -> (bool, String) {
+        self.signal(signal);
+        self.end()
+    }
+
+    /// The same, for a program that ends by itself.
+    pub fn end(mut self) -> (bool, String) {
         let asked = Instant::now();
         let status = loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 break status;
             }
-            assert!(asked.elapsed() < LONG, "it does not end:\n{}", self.said);
-            std::thread::sleep(Duration::from_millis(1));
+            assert!(asked.elapsed() < LONG, "it does not end");
+            thread::sleep(Duration::from_millis(1));
         };
-        self.log.read_to_string(&mut self.said).unwrap();
-        let mut errors = self.child.stderr.take().unwrap();
-        errors.read_to_string(&mut self.said).unwrap();
-        (status.success(), std::mem::take(&mut self.said))
+        for reader in self.readers.drain(..) {
+            reader.join().unwrap();
+        }
+        (status.success(), self.said())
     }
+}
+
+/// Adds each line to `said`, until there are no more.
+fn keep(from: impl Read + Send + 'static, said: &Arc<Mutex<String>>) -> JoinHandle<()> {
+    let said = Arc::clone(said);
+    thread::spawn(move || {
+        for line in BufReader::new(from).lines() {
+            let mut said = said.lock().unwrap();
+            said.push_str(&line.unwrap());
+            said.push('\n');
+        }
+    })
 }
 
 impl Drop for Running {
@@ -125,5 +181,11 @@ impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        for reader in self.readers.drain(..) {
+            let _ = reader.join();
+        }
+        if thread::panicking() {
+            eprintln!("The program had said:\n{}", self.said());
+        }
     }
 }

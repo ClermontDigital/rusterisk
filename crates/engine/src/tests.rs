@@ -1,25 +1,35 @@
-//! All three threads together, with stand-ins for what they carry.
+//! All threads together, with stand-ins for what they carry.
+
+mod whole;
 
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
 
 use calls::{Input, Output};
 use sip::Path;
-use types::{Cause, Gone, Lane, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
+use types::{
+    Caller, Cause, DeviceId, Dialled, Gone, Lane, Now, SignalEvent, SignalOrder, SoundEvent,
+    SoundOrder,
+};
 
 use super::*;
-use crate::test_support::{HERE, LONG, free_ports, hear, leg, phone};
+use crate::{
+    exchange::STALL,
+    test_support::{HERE, LONG, free_ports, hear, leg, own_user, phone},
+};
 
 /// Who fails when a message comes by.
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
     None,
     Exchange,
+    ExchangeHangs,
     Sound,
     SoundHangs,
     Network,
+    NetworkHangs,
 }
 
 /// A message goes from the network to the exchange, to the sound, back to the exchange and out
@@ -29,6 +39,8 @@ struct StandIn {
     fault: Fault,
     hangs: Arc<AtomicBool>,
     asker: Option<Path>,
+    legs: Arc<AtomicUsize>,
+    refuses: Arc<AtomicBool>,
 }
 
 impl StandIn {
@@ -37,11 +49,19 @@ impl StandIn {
             fault,
             hangs: Arc::default(),
             asker: None,
+            legs: Arc::default(),
+            refuses: Arc::default(),
         }
     }
 
-    fn passes(&self, here: Fault) {
-        assert!(self.fault != here, "on purpose");
+    fn passes(&self, breaks: Fault, hangs: Fault) {
+        assert!(self.fault != breaks, "on purpose");
+        if self.fault == hangs {
+            self.hangs.store(true, Ordering::SeqCst);
+            loop {
+                thread::park();
+            }
+        }
     }
 }
 
@@ -49,11 +69,21 @@ impl Signalling for StandIn {
     fn received(&mut self, _: Now, path: Path, _: &[u8], out: &mut sip::Out) {
         self.asker = Some(path);
         let (leg, why) = (leg(Lane::Emergency, 1), Gone::HungUp);
-        out.events.push(SignalEvent::Gone { leg, why });
+        out.events.push(match self.fault {
+            // The exchange has a number for this.
+            Fault::ExchangeHangs => SignalEvent::Called {
+                leg,
+                from: Caller::Stranger,
+                address: HERE.into(),
+                dialled: Dialled::parse(STALL).unwrap(),
+                sdp: None,
+            },
+            _ => SignalEvent::Gone { leg, why },
+        });
     }
 
     fn order(&mut self, _: Now, _: SignalOrder, out: &mut sip::Out) {
-        self.passes(Fault::Network);
+        self.passes(Fault::Network, Fault::NetworkHangs);
         out.packets.push((self.asker.unwrap(), b"back".into()));
     }
 
@@ -62,11 +92,25 @@ impl Signalling for StandIn {
     fn next_due(&self) -> Option<Duration> {
         None
     }
+
+    fn site(&mut self, _: Now, _: Arc<Site>, _: &mut sip::Out) {}
+
+    fn registered(&self, _: Now) -> Vec<DeviceId> {
+        Vec::new()
+    }
+
+    fn busy(&mut self, refuse_ordinary: bool) {
+        self.refuses.store(refuse_ordinary, Ordering::SeqCst);
+    }
+
+    fn recover(&mut self, _: &mut sip::Out) {
+        panic!("again");
+    }
 }
 
 impl Rules for StandIn {
     fn handle(&mut self, _: Now, input: Input, out: &mut Vec<Output>) {
-        self.passes(Fault::Exchange);
+        assert!(self.fault != Fault::Exchange, "on purpose");
         let leg = leg(Lane::Emergency, 1);
         out.push(match input {
             Input::Signal(_) => Output::Sound(SoundOrder::Close { leg }),
@@ -82,19 +126,20 @@ impl Rules for StandIn {
     fn next_due(&self) -> Option<Duration> {
         None
     }
+
+    fn legs(&self, lane: Lane) -> usize {
+        match lane {
+            Lane::Ordinary => self.legs.load(Ordering::SeqCst),
+            Lane::Emergency => 0,
+        }
+    }
 }
 
 impl Bridge for StandIn {
     fn received(&mut self, _: Now, _: u16, _: SocketAddr, _: &mut [u8], _: &mut ::sound::Out) {}
 
     fn order(&mut self, _: Now, _: SoundOrder, out: &mut ::sound::Out) {
-        self.passes(Fault::Sound);
-        if self.fault == Fault::SoundHangs {
-            self.hangs.store(true, Ordering::SeqCst);
-            loop {
-                thread::park();
-            }
-        }
+        self.passes(Fault::Sound, Fault::SoundHangs);
         let leg = leg(Lane::Emergency, 1);
         out.events.push(SoundEvent::Failed { leg });
     }
@@ -108,37 +153,54 @@ impl Bridge for StandIn {
 
 /// The longest that the engine may take to end.
 const LONGEST: Duration = Duration::from_millis(500);
+/// Long enough for each thread to beat in between.
+const LOOK: Duration = Duration::from_millis(600);
 
 struct Running {
     address: SocketAddr,
     ask: mpsc::Sender<()>,
-    hangs: Arc<AtomicBool>,
+    stand_in: StandIn,
     engine: thread::JoinHandle<Result<(), EngineError>>,
 }
 
 fn start(fault: Fault) -> Running {
+    start_with(StandIn::new(fault), Clock::start(), || None)
+}
+
+fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
     let runtime = new_runtime().unwrap();
     let socket = runtime.block_on(UdpSocket::bind((HERE, 0))).unwrap();
     let address = socket.local_addr().unwrap();
-    let stand_in = StandIn::new(fault);
-    let hangs = Arc::clone(&stand_in.hangs);
+    let folder = tempfile::TempDir::new().unwrap();
     let engine = Engine {
-        clock: Clock::start(),
+        clock,
         rules: stand_in.clone(),
         signalling: stand_in.clone(),
-        bridge: stand_in,
+        bridge: stand_in.clone(),
         socket,
         ports: free_ports(2).0,
+        link: Link {
+            path: folder.path().join("engine.sock"),
+            user: own_user(),
+            journal: JournalId::generate(&mut types::Repeatable::new(1)),
+            site: None,
+        },
+        used,
     };
     let (ask, asked) = mpsc::channel(2);
     let engine = thread::spawn(move || {
+        let _folder = folder;
         let threads = engine.start(runtime, LONG)?;
-        new_runtime()?.block_on(threads.watch(asked, LONGEST))
+        let patience = Patience {
+            look_every: LOOK,
+            longest_end: LONGEST,
+        };
+        new_runtime()?.block_on(threads.watch(asked, patience))
     });
     Running {
         address,
         ask,
-        hangs,
+        stand_in,
         engine,
     }
 }
@@ -159,10 +221,15 @@ impl Running {
 fn a_message_goes_through_all_threads_and_the_engine_stops_when_asked() {
     let running = start(Fault::None);
     let (phone, _) = phone();
+    let start = Instant::now();
     for _ in 0..20 {
         phone.send_to(b"x", running.address).unwrap();
         assert_eq!(hear(&phone), (b"back".into(), running.address));
     }
+    // It takes far less, also on a busy machine, unless one thread waits for another until it looks
+    // by itself.
+    let time = start.elapsed();
+    assert!(time < Duration::from_secs(3), "{time:?}");
     assert!(!running.engine.is_finished());
     running.ask.try_send(()).unwrap();
     let (end, time) = running.end();
@@ -192,7 +259,7 @@ fn a_thread_that_hangs_cannot_keep_the_engine_from_ending() {
         let running = start(Fault::SoundHangs);
         let (phone, _) = phone();
         phone.send_to(b"x", running.address).unwrap();
-        while !running.hangs.load(Ordering::SeqCst) {
+        while !running.stand_in.hangs.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(1));
         }
         running.ask.try_send(()).unwrap();
@@ -208,4 +275,81 @@ fn a_thread_that_hangs_cannot_keep_the_engine_from_ending() {
     let (end, time) = running.end();
     assert!(matches!(end, Err(EngineError::AskedTwice)), "{end:?}");
     assert!(time < LONGEST, "{time:?}");
+}
+
+#[test]
+fn a_thread_that_hangs_ends_the_engine_and_one_that_waits_does_not() {
+    let idle = start(Fault::None);
+    let hung = [
+        (Fault::ExchangeHangs, "exchange"),
+        (Fault::SoundHangs, "sound"),
+        (Fault::NetworkHangs, "network"),
+    ];
+    let (phone, _) = phone();
+    let hung = hung.map(|(fault, name)| {
+        let running = start(fault);
+        phone.send_to(b"x", running.address).unwrap();
+        (running, name)
+    });
+    for (running, name) in hung {
+        let (end, _) = running.end();
+        assert!(
+            matches!(end, Err(EngineError::Hung(thread)) if thread == name),
+            "{name}: {end:?}"
+        );
+    }
+    // All this time, nothing came for this one.
+    phone.send_to(b"x", idle.address).unwrap();
+    assert_eq!(hear(&phone), (b"back".into(), idle.address));
+    idle.ask.try_send(()).unwrap();
+    idle.end().0.unwrap();
+}
+
+#[test]
+fn a_lack_of_memory_ends_the_engine_as_soon_as_no_call_is_up() {
+    let stand_in = StandIn::new(Fault::None);
+    stand_in.legs.store(2, Ordering::SeqCst);
+    let clock = Clock::started(Duration::from_secs(60 * 60));
+    let running = start_with(stand_in, clock, || Some(400 * 1024 * 1024));
+    let (phone, _) = phone();
+    let start = Instant::now();
+    // The network looks at this each time when a message comes.
+    while !running.stand_in.refuses.load(Ordering::SeqCst) {
+        assert!(start.elapsed() < LONG, "new calls are not refused");
+        phone.send_to(b"x", running.address).unwrap();
+        assert_eq!(hear(&phone), (b"back".into(), running.address));
+    }
+    thread::sleep(LOOK);
+    assert!(!running.engine.is_finished());
+    running.stand_in.legs.store(0, Ordering::SeqCst);
+    let error = running.end().0.unwrap_err().to_string();
+    let expected = "the exchange thread failed: memory was short, so it starts again";
+    assert_eq!(error, expected);
+}
+
+/// Nobody knows what it did in the meantime, so the engine has to start again.
+#[test]
+fn a_thread_that_moves_on_too_late_is_no_good_end() {
+    let (stop, stopped) = oneshot::channel();
+    let meter = Meter {
+        memory: Memory::default(),
+        crowd: Crowd::default(),
+        clock: Clock::start(),
+        used: || None,
+    };
+    let mut threads = Threads::new(stop, meter);
+    let work = move |_: &Pulse| {
+        let _ = stopped.blocking_recv();
+        Ok(())
+    };
+    threads.start("slow", work).unwrap();
+    let (_ask, asked) = mpsc::channel(1);
+    let patience = Patience {
+        look_every: Duration::from_millis(10),
+        longest_end: LONG,
+    };
+    let end = new_runtime()
+        .unwrap()
+        .block_on(threads.watch(asked, patience));
+    assert!(matches!(end, Err(EngineError::Hung("slow"))), "{end:?}");
 }

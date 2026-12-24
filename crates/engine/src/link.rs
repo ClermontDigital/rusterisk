@@ -1,0 +1,451 @@
+//! The thread that talks to the server, which brings the site and asks how things are.
+//!
+//! It reads and checks a site by itself, however large that is. The threads that carry calls get it
+//! only when nothing is wrong with it.
+
+use std::{
+    convert::Infallible,
+    fs::{self, Permissions},
+    io, mem,
+    os::unix::fs::{FileTypeExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use link::{
+    Allow, Broken, EmergencyState, EngineStatus, Event, FORMAT, FrameError, Order, PROTOCOL,
+    Reader, Site, Unreadable,
+};
+use thiserror::Error;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+    runtime::Runtime,
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+    time::{self, Instant, MissedTickBehavior},
+};
+use tracing::{error, info, warn};
+use types::{
+    DeviceId, JournalId, LegId,
+    limits::{ALIVE_EVERY, SILENT_AFTER},
+};
+
+use crate::{
+    complaints::Complaints,
+    memory::{self, Memory},
+    queue::{Message, Sender},
+    watchdog::{self, Pulse},
+    world::Clock,
+};
+
+const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// How long the next connection waits for the last one to end.
+const LAST_ENDS: Duration = Duration::from_millis(200);
+const READ_BYTES: usize = 16 * 1024;
+/// The exchange and the network each say when they use a new site.
+const USERS_OF_A_SITE: usize = 2;
+
+/// What the server wants of the other threads.
+#[derive(Debug)]
+pub enum Task {
+    ServerHere(bool),
+    /// Whoever uses it now says so. If one of them drops this without a word, the old one stays.
+    Site(Arc<Site>, mpsc::Sender<()>),
+    Look(oneshot::Sender<Seen>),
+}
+
+/// What the other threads say about themselves.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    pub legs: usize,
+    pub emergency_legs: usize,
+    pub registered: Vec<DeviceId>,
+}
+
+impl Message for Task {
+    fn leg(&self) -> Option<LegId> {
+        None
+    }
+
+    fn is_ending(&self) -> bool {
+        false
+    }
+}
+
+pub struct Link {
+    pub path: PathBuf,
+    /// The kernel says who connects, and it has to be this one: `limits::SERVER_USER`, except in
+    /// tests.
+    pub user: u32,
+    pub journal: JournalId,
+    /// The one in use. `None`: there is none yet.
+    pub site: Option<Arc<Site>>,
+}
+
+pub struct LinkThread {
+    pub link: Link,
+    pub clock: Clock,
+    pub to_exchange: Sender<Task>,
+    pub memory: Memory,
+}
+
+impl LinkThread {
+    /// Goes on until the other end of `end` is gone.
+    pub fn run(self, runtime: &Runtime, end: oneshot::Receiver<()>, pulse: &Pulse) {
+        let Link {
+            path,
+            user,
+            journal,
+            site,
+        } = self.link;
+        let door = Door {
+            path,
+            user,
+            clock: self.clock,
+            desk: Arc::new(Desk {
+                journal,
+                site: Mutex::new(site),
+                to_exchange: self.to_exchange,
+                memory: self.memory,
+            }),
+        };
+        runtime.block_on(async {
+            tokio::select! {
+                _ = end => {}
+                never = door.serve() => match never {},
+                never = beat(pulse) => match never {},
+            }
+        });
+    }
+}
+
+async fn beat(pulse: &Pulse) -> Infallible {
+    loop {
+        pulse.beat();
+        time::sleep(watchdog::wait(None)).await;
+    }
+}
+
+/// Lets the server in, and nobody else.
+struct Door {
+    path: PathBuf,
+    user: u32,
+    clock: Clock,
+    desk: Arc<Desk>,
+}
+
+impl Door {
+    /// Calls do not need the server, so nothing that goes wrong here ends the engine.
+    async fn serve(&self) -> Infallible {
+        let mut has_trouble = false;
+        let mut current = None;
+        loop {
+            let error = match open(&self.path) {
+                Ok(listener) => {
+                    if mem::take(&mut has_trouble) {
+                        info!("the server can connect again");
+                    }
+                    self.accept(&listener, &mut current).await
+                }
+                Err(error) => error,
+            };
+            if !mem::replace(&mut has_trouble, true) {
+                let path = self.path.display();
+                error!(%path, %error, "the server cannot connect. Calls go on without it");
+            }
+            time::sleep(TRY_AGAIN).await;
+        }
+    }
+
+    async fn accept(
+        &self,
+        listener: &UnixListener,
+        current: &mut Option<JoinHandle<()>>,
+    ) -> io::Error {
+        let mut refused = Complaints::default();
+        loop {
+            let stream = match listener.accept().await {
+                Ok((stream, _)) => stream,
+                Err(error) => return error,
+            };
+            let why = match stream.peer_cred() {
+                Ok(peer) if peer.uid() != self.user => "this user is not the server",
+                Ok(_) => {
+                    if !goes_on(current).await {
+                        *current = Some(tokio::spawn(Arc::clone(&self.desk).talk(stream)));
+                        continue;
+                    }
+                    "the server has a connection already"
+                }
+                Err(_) => "the system does not say who it is",
+            };
+            if let Some(unsaid) = refused.add(self.clock.now().since_start) {
+                warn!(unsaid, why, "closed a connection for the server");
+            }
+        }
+    }
+}
+
+/// The server may have gone, and the engine is still busy with what it wanted last.
+async fn goes_on(connection: &mut Option<JoinHandle<()>>) -> bool {
+    let Some(last) = connection else {
+        return false;
+    };
+    let goes_on = time::timeout(LAST_ENDS, last).await.is_err();
+    if !goes_on {
+        *connection = None;
+    }
+    goes_on
+}
+
+fn open(path: &Path) -> io::Result<UnixListener> {
+    // An engine that was killed leaves its socket behind. Nothing else is ever removed.
+    if fs::symlink_metadata(path).is_ok_and(|found| found.file_type().is_socket()) {
+        fs::remove_file(path)?;
+    }
+    let listener = UnixListener::bind(path)?;
+    // The server is another user, and here nobody can say which. So everyone may knock.
+    fs::set_permissions(path, Permissions::from_mode(0o666))?;
+    Ok(listener)
+}
+
+/// Why a connection has ended.
+#[derive(Debug, Error)]
+enum Over {
+    #[error("it has closed the connection")]
+    Closed,
+    #[error("it was silent for {} seconds", SILENT_AFTER.as_secs())]
+    Silent,
+    #[error(transparent)]
+    Broken(#[from] io::Error),
+    #[error(transparent)]
+    Senseless(#[from] FrameError),
+}
+
+/// Answers the server.
+struct Desk {
+    journal: JournalId,
+    site: Mutex<Option<Arc<Site>>>,
+    to_exchange: Sender<Task>,
+    memory: Memory,
+}
+
+/// While it exists, the exchange knows that the server is here. A panic drops it as well.
+struct Here<'a>(&'a Desk);
+
+impl<'a> Here<'a> {
+    fn new(desk: &'a Desk) -> Self {
+        desk.ask(Task::ServerHere(true));
+        Self(desk)
+    }
+}
+
+impl Drop for Here<'_> {
+    fn drop(&mut self) {
+        self.0.ask(Task::ServerHere(false));
+    }
+}
+
+impl Desk {
+    fn site(&self) -> Option<Arc<Site>> {
+        self.site
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// There is one question at a time, so there is always room.
+    fn ask(&self, task: Task) {
+        let _ = self.to_exchange.send(task);
+    }
+
+    async fn talk(self: Arc<Self>, stream: UnixStream) {
+        info!("the server has connected");
+        let Err(why) = self.converse(stream).await;
+        info!(%why, "the server is gone");
+    }
+
+    async fn converse(&self, mut stream: UnixStream) -> Result<Infallible, Over> {
+        say(&mut stream, &self.hello()).await?;
+        let mut here = None;
+        let mut reader = Reader::<Order>::new();
+        let mut bytes = vec![0; READ_BYTES];
+        let mut alive = time::interval_at(Instant::now() + ALIVE_EVERY, ALIVE_EVERY);
+        alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut silent_at = Instant::now() + SILENT_AFTER;
+        loop {
+            tokio::select! {
+                // After a pause of the whole machine, what has come counts before the silence.
+                biased;
+                _ = alive.tick() => say(&mut stream, &Event::Alive).await?,
+                length = stream.read(&mut bytes) => {
+                    let length = length?;
+                    if length == 0 {
+                        return Err(Over::Closed);
+                    }
+                    reader.add(bytes.get(..length).unwrap_or_default());
+                    while let Some(order) = reader.next()? {
+                        if matches!(order, Ok(Order::Hello { .. })) && here.is_none() {
+                            here = Some(Here::new(self));
+                        }
+                        if let Some(answer) = self.answer(order).await {
+                            say(&mut stream, &answer).await?;
+                        }
+                    }
+                    silent_at = Instant::now() + SILENT_AFTER;
+                }
+                () = time::sleep_until(silent_at) => return Err(Over::Silent),
+            }
+        }
+    }
+
+    fn hello(&self) -> Event {
+        let site = self.site();
+        Event::Hello {
+            protocol: PROTOCOL,
+            formats: vec![FORMAT],
+            database: site.as_ref().map(|site| site.database),
+            revision: site.map_or(0, |site| site.revision),
+            journal: self.journal,
+        }
+    }
+
+    async fn answer(&self, order: Result<Order, Unreadable>) -> Option<Event> {
+        match order {
+            Ok(Order::Hello { protocol, .. }) => {
+                if protocol != PROTOCOL {
+                    warn!(
+                        protocol,
+                        "the server speaks another version of these messages"
+                    );
+                }
+                None
+            }
+            // Nothing is kept yet that the server could confirm.
+            Ok(Order::Alive | Order::Seen { .. }) => None,
+            Ok(Order::Apply { site, allow }) => Some(self.apply(*site, allow).await),
+            Ok(Order::Status) => self.status().await,
+            Err(Unreadable::Site { revision, why }) => Some(refuse(revision, vec![rule(why)])),
+            // A newer server can want things that this engine does not know.
+            Err(Unreadable::Other { why }) => {
+                warn!(%why, "the server said something that cannot be read");
+                None
+            }
+            Err(Unreadable::Entry { .. }) => None,
+        }
+    }
+
+    async fn apply(&self, site: Site, allow: Allow) -> Event {
+        let revision = site.revision;
+        let accidents = || accidents(self.site().as_deref(), &site, allow);
+        let broken = link::check(&site).map_or_else(|broken| broken, |()| accidents());
+        if !broken.is_empty() {
+            return refuse(revision, broken);
+        }
+        let site = Arc::new(site);
+        let (use_it, mut in_use) = mpsc::channel(USERS_OF_A_SITE);
+        self.ask(Task::Site(Arc::clone(&site), use_it));
+        for _ in 0..USERS_OF_A_SITE {
+            if in_use.recv().await.is_none() {
+                let why = "The engine has too much to do to take it now. Send it again.";
+                return refuse(revision, vec![rule(why)]);
+            }
+        }
+        *self.site.lock().unwrap_or_else(PoisonError::into_inner) = Some(site);
+        info!(revision, "using a new site");
+        // Nothing is kept on the disk yet.
+        let saved = false;
+        Event::Applied { revision, saved }
+    }
+
+    /// `None` if the other threads have no time to answer. The server will ask again.
+    async fn status(&self) -> Option<Event> {
+        let (say, seen) = oneshot::channel();
+        self.ask(Task::Look(say));
+        let seen = seen.await.ok()?;
+        let site = self.site();
+        let has_route = site.as_ref().is_some_and(|site| !site.emergency.is_empty());
+        let no_site = site.is_none().then_some(NO_SITE);
+        let warnings = no_site.into_iter().chain(self.memory.level().warning());
+        let memory = memory::used().unwrap_or_default() / (1024 * 1024);
+        Some(Event::Status(Box::new(EngineStatus {
+            version: env!("CARGO_PKG_VERSION").into(),
+            revision: site.map_or(0, |site| site.revision),
+            saved: false,
+            legs: seen.legs.try_into().unwrap_or(u16::MAX),
+            emergency_legs: seen.emergency_legs.try_into().unwrap_or(u16::MAX),
+            memory_mb: memory.try_into().unwrap_or(u32::MAX),
+            registered: seen.registered,
+            emergency: if has_route {
+                // No trunk can be called yet.
+                EmergencyState::NoTrunkAnswers
+            } else {
+                EmergencyState::NoRoute
+            },
+            // Nobody counts them yet.
+            dropped: Vec::new(),
+            warnings: warnings.map(Into::into).collect(),
+        })))
+    }
+}
+
+/// For the log and for the server.
+pub const NO_SITE: &str =
+    "The engine has no site yet, so there are no phones. It waits for the server.";
+
+async fn say(stream: &mut UnixStream, event: &Event) -> Result<(), Over> {
+    let bytes = link::write(event)?;
+    let sent = time::timeout(SILENT_AFTER, stream.write_all(&bytes)).await;
+    sent.map_err(|_| Over::Silent)??;
+    Ok(())
+}
+
+fn rule(rule: impl Into<Box<str>>) -> Broken {
+    Broken {
+        row: "site".into(),
+        rule: rule.into(),
+    }
+}
+
+fn refuse(revision: u64, broken: Vec<Broken>) -> Event {
+    let first = broken
+        .first()
+        .map(|Broken { row, rule }| format!("{row}: {rule}"));
+    let rules = broken.len();
+    warn!(
+        revision,
+        rules, first, "refused a site. The one before stays in use"
+    );
+    Event::rejected(revision, broken)
+}
+
+/// What follows every rule and is still a mistake most of the time, unless the server says that it
+/// is meant.
+fn accidents(old: Option<&Site>, new: &Site, allow: Allow) -> Vec<Broken> {
+    let Some(old) = old else {
+        return Vec::new();
+    };
+    let has_phones = |site: &Site| site.extensions.iter().any(|it| !it.devices.is_empty());
+    let has_route = |site: &Site| !site.emergency.is_empty();
+    let found = [
+        (
+            has_phones(old) && !has_phones(new) && !allow.remove_all_phones,
+            "This would remove every phone.",
+        ),
+        (
+            old.database != new.database && !allow.other_database,
+            "This is the site of another database.",
+        ),
+        (
+            has_route(old) && !has_route(new) && !allow.remove_emergency,
+            "This would remove the last route to emergency services.",
+        ),
+    ];
+    let found = found.into_iter().filter(|(is_one, _)| *is_one);
+    found.map(|(_, text)| rule(text)).collect()
+}
+
+#[cfg(test)]
+mod tests;

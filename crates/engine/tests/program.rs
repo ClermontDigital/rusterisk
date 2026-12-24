@@ -5,13 +5,16 @@
 mod support;
 
 use std::{
+    io::Read,
     net::UdpSocket,
+    os::unix::net::UnixStream,
     process::{Command, Output},
+    time::{Duration, Instant},
 };
 
 use rustix::process::Signal;
 
-use crate::support::{HERE, Running, Site};
+use crate::support::{HERE, LONG, Running, Site};
 
 const SITE: &str = include_str!("../../link/testdata/site.json");
 
@@ -35,6 +38,11 @@ fn it_ends_well_when_asked_and_gives_its_ports_back() {
         let running = Running::start(&site);
         let taken = UdpSocket::bind((HERE, site.phone_port));
         assert!(taken.is_err(), "the port for phones is not open");
+        // On other systems, this address is not there.
+        if cfg!(target_os = "linux") {
+            let other = UdpSocket::bind(("127.0.0.2", site.phone_port));
+            assert!(other.is_ok(), "it is open at an address that nobody named");
+        }
         let (is_well, said) = running.stop(signal);
         assert!(is_well, "{said}");
         assert!(said.contains("stopping"), "{said}");
@@ -53,6 +61,97 @@ fn it_logs_no_secret_of_the_site() {
         assert!(SITE.contains(secret));
         assert!(!said.contains(secret), "{said}");
     }
+}
+
+#[test]
+fn without_a_file_it_waits_for_the_server() {
+    let site = Site::new(SITE);
+    let mut command = site.command();
+    let running = Running::start_with(command.env_remove("RUSTERISK_SITE_FILE"));
+    let (is_well, said) = running.stop(Signal::TERM);
+    assert!(is_well, "{said}");
+    assert!(said.contains("WARN"), "{said}");
+    assert!(
+        said.contains("no site yet, so there are no phones"),
+        "{said}"
+    );
+}
+
+/// Whoever runs this test has another number than the server.
+#[test]
+fn only_the_server_can_connect() {
+    let site = Site::new(SITE);
+    let running = Running::start(&site);
+    let start = Instant::now();
+    let mut stream = loop {
+        match UnixStream::connect(site.socket()) {
+            Ok(stream) => break stream,
+            Err(error) => assert!(start.elapsed() < LONG, "{error}"),
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    stream.set_read_timeout(Some(LONG)).unwrap();
+    assert_eq!(stream.read(&mut [0; 9]).unwrap(), 0);
+    let (_, said) = running.stop(Signal::TERM);
+    assert!(said.contains("this user is not the server"), "{said}");
+}
+
+/// Calls matter more, and above all those for help.
+#[test]
+fn a_socket_that_cannot_be_opened_ends_nothing() {
+    let site = Site::new(SITE);
+    let mut command = site.command();
+    let later = site.socket().with_file_name("later").join("engine.sock");
+    let running = Running::start_with(command.env("RUSTERISK_TEST_SOCKET", &later));
+    // Time to try a second time.
+    std::thread::sleep(Duration::from_millis(1500));
+    std::fs::create_dir(later.parent().unwrap()).unwrap();
+    let start = Instant::now();
+    while UnixStream::connect(&later).is_err() {
+        assert!(start.elapsed() < LONG, "it does not try again");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (is_well, said) = running.stop(Signal::TERM);
+    assert!(is_well, "{said}");
+    assert_eq!(
+        said.matches("the server cannot connect").count(),
+        1,
+        "{said}"
+    );
+    assert_eq!(
+        said.matches("the server can connect again").count(),
+        1,
+        "{said}"
+    );
+}
+
+/// It would hold up whoever writes to it, also the one who looks after the threads.
+#[test]
+fn a_log_that_nobody_reads_ends_the_program_soon() {
+    let site = Site::new(SITE);
+    let mut command = site.command();
+    let mut child = command.env("RUSTERISK_LOG", "debug").spawn().unwrap();
+    let phone = UdpSocket::bind((HERE, 0)).unwrap();
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > 2 * LONG {
+            child.kill().unwrap();
+            panic!("it does not end");
+        }
+        // Worth a line of the log, which soon has no more room.
+        let _ = phone.send_to(b"nonsense", (HERE, site.phone_port));
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let mut errors = String::new();
+    child.stderr.unwrap().read_to_string(&mut errors).unwrap();
+    assert!(!status.success(), "{errors}");
+    assert!(
+        errors.contains("the network thread did not move on"),
+        "{errors}"
+    );
 }
 
 #[test]

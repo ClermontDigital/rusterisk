@@ -403,6 +403,45 @@ fn a_site_that_cannot_be_read_says_which_one_it_was() {
     }
 }
 
+/// The reason goes into logs and back over the connection.
+#[test]
+fn no_reason_quotes_a_value() {
+    const SECRET: &str = "hunter2hunter2hunter2hunter2hunt";
+    let reason = |json: String| match read_one::<Order>(&frame(json.as_bytes())) {
+        Err(Unreadable::Site { why, .. } | Unreadable::Other { why }) => why,
+        other => panic!("{other:?}"),
+    };
+    let apply = |from: &str, to: &str| {
+        assert!(SMALL.contains(from), "{from}");
+        let site = SMALL.replacen(from, to, 1);
+        let allow = serde_json::to_string(&Allow::default()).unwrap();
+        reason(format!(r#"{{"Apply":{{"site":{site},"allow":{allow}}}}}"#))
+    };
+    let secret = format!("\"{SECRET}\"");
+    // Wrong in itself, and in a place where something else belongs.
+    for from in [
+        "\"4448482b460c0d39e4aeb9cf9c69898a\"",
+        "\"c018c41c1afaf2c0b66c64f97d0ee135657b699ad260f299234cd40a5d625e0e\"",
+        "\"d3f9c2a81b7e4d605\"",
+        "\"Desk\"",
+        "\"National\"",
+        "\"203.0.113.0/24\"",
+        "null",
+        "true",
+    ] {
+        let why = apply(from, &secret);
+        assert!(!why.contains("hunter2"), "{why}");
+        assert!(why.starts_with("a value is not what"), "{why}");
+    }
+    let revision = apply("\"revision\": 7", &format!("\"revision\": {secret}"));
+    for why in [revision, reason(format!(r#"{{"Hello":{secret}}}"#))] {
+        assert!(!why.contains("hunter2"), "{why}");
+    }
+    // What helps to find the mistake is still there.
+    let why = apply("\"zone\"", "\"colour\"");
+    assert!(why.starts_with("unknown field `colour`"), "{why}");
+}
+
 /// A newer side may say more, and must still be understood well enough to say that it is newer.
 #[test]
 fn a_newer_hello_is_understood() {

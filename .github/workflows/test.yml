@@ -77,6 +77,24 @@ jobs:
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       - run: cargo test --locked --workspace --no-fail-fast
 
+  faults:
+    name: Engine faults
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      # The oldest version that Cargo.toml allows.
+      RUSTUP_TOOLCHAIN: "1.91"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      # This feature adds numbers that make the engine fail on purpose when someone dials them.
+      - run: cargo test --locked --package engine --features faults --test faults
+      # The real container, as compose.yaml describes it. It must not know those numbers.
+      - run: cargo test --locked --package engine --test container -- --ignored
+        if: ${{ !cancelled() }}
+
   dependencies:
     name: Licences and advisories
     runs-on: ubuntu-24.04

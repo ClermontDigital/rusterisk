@@ -1,16 +1,20 @@
 //! Makes the calls. Gives `calls`, `sip` and `sound` their sockets, clock and threads.
 //!
 //! Three threads do the work. The network speaks SIP, the exchange decides about calls, and the
-//! sound is passed on by a thread that does nothing else. They share nothing but queues.
+//! sound is passed on by a thread that does nothing else. A fourth one talks to the server. They
+//! share nothing but queues. The main thread sees to it that all of them move on.
 
 mod complaints;
 mod exchange;
+mod link;
+mod memory;
 mod network;
 mod queue;
 mod settings;
 mod sound;
 #[cfg(test)]
 mod test_support;
+mod watchdog;
 mod world;
 
 use std::{
@@ -24,12 +28,16 @@ use std::{
 
 use crate::{
     exchange::{ExchangeThread, Rules, bell},
+    link::{Link, LinkThread, NO_SITE},
+    memory::{Memory, Meter, Used},
     network::{GOODBYE, NetworkThread, Signalling},
-    queue::queue,
-    settings::{Settings, StartError},
+    queue::{Crowd, queue},
+    settings::{Mark, Settings, StartError, mark},
     sound::{Bridge, Ports, SoundThread},
+    watchdog::{LOOK_EVERY, Pulse, Watchdog},
     world::{Clock, SystemRandom},
 };
+use ::link::{FORMAT, Site};
 use ::sound::Sound;
 use calls::Exchange;
 use sip::Sip;
@@ -41,8 +49,9 @@ use tokio::{
     sync::{Notify, mpsc, oneshot},
     time,
 };
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+use types::{DatabaseId, JournalId, limits::SERVER_USER};
 
 fn main() -> ExitCode {
     match run() {
@@ -55,9 +64,23 @@ fn main() -> ExitCode {
     }
 }
 
-/// How long the engine has to end, once it was asked to or one of its threads has failed. Docker
-/// waits for 10 seconds and then kills it.
-const LONGEST_END: Duration = Duration::from_secs(5);
+/// The times that the main thread goes by.
+#[derive(Debug, Clone, Copy)]
+struct Patience {
+    /// Between two looks at the other threads.
+    look_every: Duration,
+    /// How long the engine has to end, once it was asked to or one of its threads has failed.
+    longest_end: Duration,
+}
+
+/// Docker waits for 10 seconds and then kills it.
+const PATIENCE: Patience = Patience {
+    look_every: LOOK_EVERY,
+    longest_end: Duration::from_secs(5),
+};
+/// When a thread hangs, the others get only this long to tell the phones. The engine has to be back
+/// soon.
+const END_AFTER_HANG: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Error)]
 enum EngineError {
@@ -72,6 +95,8 @@ enum EngineError {
     AskedTwice,
     #[error("ended by force, because a thread does not end by itself")]
     Hangs,
+    #[error("ended by force, because the {0} thread did not move on")]
+    Hung(&'static str),
 }
 
 fn run() -> Result<(), EngineError> {
@@ -86,10 +111,10 @@ fn run() -> Result<(), EngineError> {
     let asked = listener.block_on(async { signals() });
     let asked = asked.map_err(StartError::System)?;
     let runtime = new_runtime()?;
-    let engine = Engine::open(&settings, &runtime)?;
+    let engine = Engine::open(&settings, &runtime, SERVER_USER)?;
     info!("ready for calls");
     let threads = engine.start(runtime, GOODBYE)?;
-    listener.block_on(threads.watch(asked, LONGEST_END))
+    listener.block_on(threads.watch(asked, PATIENCE))
 }
 
 fn new_runtime() -> Result<Runtime, StartError> {
@@ -123,11 +148,36 @@ struct Engine<R, S, B> {
     bridge: B,
     socket: UdpSocket,
     ports: Ports,
+    link: Link,
+    used: Used,
+}
+
+/// What the engine works with until the server has brought a site.
+fn no_site(random: &mut SystemRandom) -> Site {
+    Site {
+        format: FORMAT,
+        database: DatabaseId::generate(random),
+        revision: 0,
+        zone: "UTC".into(),
+        extensions: Vec::new(),
+        trunks: Vec::new(),
+        emergency: Vec::new(),
+    }
 }
 
 impl Engine<Exchange, Sip, Sound> {
-    fn open(settings: &Settings, runtime: &Runtime) -> Result<Self, StartError> {
-        let site = Arc::new(settings::read_site(&settings.site_file)?);
+    /// Only `server` can connect as the server.
+    fn open(settings: &Settings, runtime: &Runtime, server: u32) -> Result<Self, StartError> {
+        let random = || SystemRandom::new().map_err(StartError::System);
+        let in_use = settings.site_file.as_deref().map(settings::read_site);
+        let in_use = in_use.transpose()?.map(Arc::new);
+        let site = match &in_use {
+            Some(site) => Arc::clone(site),
+            None => {
+                warn!("{NO_SITE}");
+                Arc::new(no_site(&mut random()?))
+            }
+        };
         let address = settings
             .address
             .map_or_else(settings::default_address, Ok)?;
@@ -135,7 +185,6 @@ impl Engine<Exchange, Sip, Sound> {
         let listen = settings.listen.unwrap_or(address);
         settings::allow_open_files(settings.sound_ports.len())?;
         let (socket, ports) = open_ports(settings, listen, runtime)?;
-        let random = || SystemRandom::new().map_err(StartError::System);
         info!(
             address = %office,
             %listen,
@@ -165,6 +214,13 @@ impl Engine<Exchange, Sip, Sound> {
             bridge: Sound::new(sound_settings, Box::new(random()?)),
             socket,
             ports,
+            link: Link {
+                path: settings.socket.clone(),
+                user: server,
+                journal: JournalId::generate(&mut random()?),
+                site: in_use,
+            },
+            used: memory::used,
         })
     }
 }
@@ -175,6 +231,7 @@ fn open_ports(
     runtime: &Runtime,
 ) -> Result<(UdpSocket, Ports), StartError> {
     let socket = settings::open_port(listen, settings.phone_port)?;
+    mark([&socket], Mark::Signalling);
     let _inside = runtime.enter();
     let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
     Ok((socket, Ports::open(listen, settings.sound_ports.clone())?))
@@ -183,19 +240,23 @@ fn open_ports(
 impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
     fn start(self, runtime: Runtime, goodbye: Duration) -> Result<Threads, StartError> {
         let (bell, rung) = bell();
-        let other_bell = bell.clone();
+        let [bell_for_sound, bell_for_link] = [bell.clone(), bell.clone()];
         let network_rung = Arc::new(Notify::new());
         let ring_network = Arc::clone(&network_rung);
         let waker = self.ports.waker();
 
-        let (to_exchange, from_network) = queue(move || bell.ring());
-        let (sound_to_exchange, from_sound) = queue(move || other_bell.ring());
-        let (to_network, network_orders) = queue(move || ring_network.notify_one());
-        let (to_sound, sound_orders) = queue(move || {
+        let (crowd, memory) = (Crowd::default(), Memory::default());
+        let (to_exchange, from_network) = queue(&crowd, move || bell.ring());
+        let (sound_to_exchange, from_sound) = queue(&crowd, move || bell_for_sound.ring());
+        let (link_to_exchange, from_link) = queue(&crowd, move || bell_for_link.ring());
+        let (to_network, network_orders) = queue(&crowd, move || ring_network.notify_one());
+        let (to_sound, sound_orders) = queue(&crowd, move || {
             // It fails only if the thread is so far behind that it is awake anyway.
             let _ = waker.wake();
         });
         let (stop, stopped) = oneshot::channel();
+        // The link ends when the exchange has ended, also by a panic.
+        let (keep_link, end_link) = oneshot::channel();
 
         let exchange = ExchangeThread {
             rules: self.rules,
@@ -203,8 +264,10 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             rung,
             from_network,
             from_sound,
+            from_link,
             to_network,
             to_sound,
+            memory: memory.clone(),
         };
         let sound = SoundThread {
             bridge: self.bridge,
@@ -220,21 +283,52 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             rung: network_rung,
             orders: network_orders,
             to_exchange,
+            crowd: crowd.clone(),
             goodbye,
+            state: network::State::default(),
         };
-        let mut threads = Threads::new(stop);
-        threads.start("exchange", move || {
-            exchange.run();
+        let link = LinkThread {
+            link: self.link,
+            clock: self.clock,
+            to_exchange: link_to_exchange,
+            memory: memory.clone(),
+        };
+        let meter = Meter {
+            memory,
+            crowd,
+            clock: self.clock,
+            used: self.used,
+        };
+        let link_runtime = new_runtime()?;
+        let mut threads = Threads::new(stop, meter);
+        threads.start("exchange", move |pulse| {
+            let _keep_link: oneshot::Sender<()> = keep_link;
+            exchange.run(pulse)
+        })?;
+        threads.start("link", move |pulse| {
+            link.run(&link_runtime, end_link, pulse);
             Ok(())
         })?;
-        threads.start("sound", move || sound.run())?;
-        threads.start("network", move || {
+        threads.start("sound", move |pulse| sound.run(pulse))?;
+        threads.start("network", move |pulse| {
             // If nobody can ask any more, that counts as asking.
             let stopped = async { stopped.await.unwrap_or_default() };
-            runtime.block_on(network.run(stopped));
+            runtime.block_on(network.run(stopped, pulse));
             Ok(())
         })?;
         Ok(threads)
+    }
+}
+
+/// Looks after the threads and the memory. Ends when a thread hangs, and gives its name.
+async fn look_after(watchdog: &mut Watchdog, meter: &Meter, every: Duration) -> &'static str {
+    loop {
+        // Counted from the last look, so that after a pause there are not several at once.
+        time::sleep(every).await;
+        meter.look();
+        if let Some(thread) = watchdog.look() {
+            return thread;
+        }
     }
 }
 
@@ -246,6 +340,8 @@ struct Threads {
     /// Each thread has a copy, and says so when it ends, also by a panic.
     end: mpsc::Sender<()>,
     ended: mpsc::Receiver<()>,
+    watchdog: Watchdog,
+    meter: Meter,
 }
 
 struct SaysWhenItEnds(mpsc::Sender<()>);
@@ -257,55 +353,75 @@ impl Drop for SaysWhenItEnds {
 }
 
 impl Threads {
-    fn new(stop: oneshot::Sender<()>) -> Self {
+    fn new(stop: oneshot::Sender<()>, meter: Meter) -> Self {
         let (end, ended) = mpsc::channel(8);
-        let all = Vec::new();
         Self {
-            all,
+            all: Vec::new(),
             stop,
             end,
             ended,
+            watchdog: Watchdog::default(),
+            meter,
         }
     }
 
     fn start(
         &mut self,
         name: &'static str,
-        work: impl FnOnce() -> io::Result<()> + Send + 'static,
+        work: impl FnOnce(&Pulse) -> io::Result<()> + Send + 'static,
     ) -> Result<(), StartError> {
         let end = SaysWhenItEnds(self.end.clone());
+        let pulse = self.watchdog.watch(name);
         let builder = thread::Builder::new().name(name.into());
         let handle = builder.spawn(move || {
             let _end = end;
-            work()
+            work(&pulse)
         });
         self.all.push((name, handle.map_err(StartError::System)?));
         Ok(())
     }
 
-    /// Waits until it is asked to stop or a thread fails, and then until all threads have ended.
+    /// Waits until it is asked to stop or a thread fails or hangs, and then until all threads have
+    /// ended.
     async fn watch(
         self,
         mut asked: mpsc::Receiver<()>,
-        longest_end: Duration,
+        patience: Patience,
     ) -> Result<(), EngineError> {
         let Self {
             all,
             stop,
             end,
             mut ended,
+            mut watchdog,
+            meter,
         } = self;
         drop(end);
-        tokio::select! {
-            _ = asked.recv() => info!("stopping"),
+        let hung = tokio::select! {
+            _ = asked.recv() => {
+                info!("stopping");
+                None
+            }
             // The others follow.
-            _ = ended.recv() => {}
-        }
+            _ = ended.recv() => None,
+            // Not logged here: the log may be what the thread waits for. The end says it.
+            thread = look_after(&mut watchdog, &meter, patience.look_every) => Some(thread),
+        };
         let _ = stop.send(());
+        let mut longest_end = patience.longest_end;
+        if hung.is_some() {
+            longest_end = longest_end.min(END_AFTER_HANG);
+        }
         tokio::select! {
             () = async { while ended.recv().await.is_some() {} } => {}
             _ = asked.recv() => return Err(EngineError::AskedTwice),
-            () = time::sleep(longest_end) => return Err(EngineError::Hangs),
+            () = time::sleep(longest_end) => {
+                return Err(hung.map_or(EngineError::Hangs, EngineError::Hung));
+            }
+        }
+        // It has ended after all, but nobody knows what it did in the meantime.
+        if let Some(thread) = hung {
+            return Err(EngineError::Hung(thread));
         }
         // Waits for all of them, and tells the first that failed.
         let ends = all.into_iter().map(|(thread, handle)| {

@@ -13,12 +13,13 @@ use calls::Input;
 use mio::{Events, Interest, Poll, Token, Waker, net::UdpSocket};
 use sound::{Out, Sound};
 use tracing::{error, warn};
-use types::{Now, SoundOrder, limits::SOUND_PACKET_BYTES};
+use types::{Now, SoundEvent, SoundOrder, limits::SOUND_PACKET_BYTES};
 
 use crate::{
     complaints::Complaints,
-    queue::{Receiver, Sender},
-    settings::{StartError, open_port},
+    queue::{Full, Message, Receiver, Sender},
+    settings::{Mark, StartError, mark, open_port},
+    watchdog::{self, Pulse},
     world::Clock,
 };
 
@@ -81,6 +82,7 @@ impl Ports {
                 .map_err(StartError::System)?;
             sockets.push((port, socket));
         }
+        mark(sockets.iter().map(|(_, socket)| socket), Mark::Sound);
         Ok(Self {
             poll,
             waker: Arc::new(waker),
@@ -114,7 +116,7 @@ pub struct SoundThread<B> {
 
 impl<B: Bridge> SoundThread<B> {
     /// Ends when the exchange has ended.
-    pub fn run(mut self) -> io::Result<()> {
+    pub fn run(mut self, pulse: &Pulse) -> io::Result<()> {
         let mut events = Events::with_capacity(self.ports.sockets.len() + 1);
         let mut out = Out::default();
         let mut troubles = Troubles::default();
@@ -124,13 +126,14 @@ impl<B: Bridge> SoundThread<B> {
         // the end are kept here.
         let mut unread = BTreeSet::new();
         while !self.orders.is_over() {
+            pulse.beat();
             let due = self.bridge.next_due();
             let time = if unread.is_empty() {
-                due.map(|due| self.clock.until(due))
+                watchdog::wait(due.map(|due| self.clock.until(due)))
             } else {
-                Some(Duration::ZERO)
+                Duration::ZERO
             };
-            if let Err(error) = self.ports.poll.poll(&mut events, time)
+            if let Err(error) = self.ports.poll.poll(&mut events, Some(time))
                 && error.kind() != io::ErrorKind::Interrupted
             {
                 return Err(error);
@@ -191,13 +194,16 @@ impl<B: Bridge> SoundThread<B> {
             }
         }
         for event in out.events.drain(..) {
-            if self.to_exchange.send(Input::Sound(event)).is_err()
-                && let Some(unsaid) = troubles.queue.add(self.clock.now().since_start)
-            {
-                error!(
-                    unsaid,
-                    "an event for the exchange did not fit into the queue and is lost"
-                );
+            let Err(Full(event)) = self.to_exchange.send(Input::Sound(event)) else {
+                continue;
+            };
+            if let Some(unsaid) = troubles.queue.add(self.clock.now().since_start) {
+                error!(unsaid, "the queue to the exchange has no room for an event");
+            }
+            // The exchange then ends the leg, here as well. For this there is always room.
+            if let Some(leg) = event.leg().filter(|_| !event.is_ending()) {
+                let failed = Input::Sound(SoundEvent::Failed { leg });
+                let _ = self.to_exchange.send(failed);
             }
         }
     }
@@ -212,12 +218,12 @@ struct Troubles {
 
 #[cfg(test)]
 mod tests {
-    use types::{Lane, SoundEvent};
+    use types::Lane;
 
     use super::*;
     use crate::{
-        queue::queue,
-        test_support::{Diary, HERE, free_ports, hear, leg, phone},
+        queue::{Crowd, queue},
+        test_support::{Diary, HERE, LANES, free_ports, hear, leg, phone},
     };
 
     #[derive(Debug, PartialEq, Eq)]
@@ -296,8 +302,9 @@ mod tests {
     fn bench(ports: u16, most: usize) -> Bench {
         let (open, ports) = free_ports(ports);
         let waker = open.waker();
-        let (order, orders) = queue(move || waker.wake().unwrap());
-        let (to_exchange, events) = queue(|| {});
+        let crowd = Crowd::default();
+        let (order, orders) = queue(&crowd, move || waker.wake().unwrap());
+        let (to_exchange, events) = queue(&crowd, || {});
         let told = Diary::default();
         let thread = SoundThread {
             bridge: StandIn {
@@ -328,7 +335,7 @@ mod tests {
         for length in [too_long, 1, too_long, 172, SOUND_PACKET_BYTES] {
             phone.send_to(&vec![b'x'; length], (HERE, second)).unwrap();
         }
-        bench.thread.run().unwrap();
+        bench.thread.run(&Pulse::default()).unwrap();
         let received = bench.told.take().into_iter();
         let received = received.filter(|told| matches!(told, Told::Received(..)));
         // What is too long is dropped whole, and does not come in cut off.
@@ -356,7 +363,7 @@ mod tests {
         }
         let (quiet, address) = phone();
         quiet.send_to(b"x", (HERE, second)).unwrap();
-        bench.thread.run().unwrap();
+        bench.thread.run(&Pulse::default()).unwrap();
         let told = bench.told.take();
         let place = |entry| told.iter().position(|told| *told == entry).unwrap();
         // A few rounds, because the last packet may still be on its way when the first is read.
@@ -369,13 +376,40 @@ mod tests {
     }
 
     #[test]
+    fn what_does_not_fit_ends_its_leg() {
+        for lane in LANES {
+            let bench = bench(2, 1);
+            let ready = |n| SoundEvent::Ready { leg: leg(lane, n) };
+            let failed = |n| SoundEvent::Failed { leg: leg(lane, n) };
+            let to_exchange = &bench.thread.to_exchange;
+            while to_exchange.send(Input::Sound(ready(0))).is_ok() {}
+            let mut out = Out {
+                events: vec![ready(5), failed(6)],
+                ..Out::default()
+            };
+            bench.thread.pass_on(&mut out, &mut Troubles::default());
+            let events = std::iter::from_fn(|| bench.events.next());
+            let events: Vec<_> = events.filter(|e| *e != Input::Sound(ready(0))).collect();
+            assert_eq!(events, [failed(5), failed(6)].map(Input::Sound));
+        }
+    }
+
+    #[test]
     fn it_ends_when_the_exchange_has_ended() {
         let mut bench = bench(2, usize::MAX);
         let orders = bench.thread.bridge.orders.take();
         let end = std::thread::spawn(move || drop(orders));
-        bench.thread.run().unwrap();
+        bench.thread.run(&Pulse::default()).unwrap();
         end.join().unwrap();
         assert!(bench.events.is_over());
+    }
+
+    #[test]
+    fn all_ports_are_marked() {
+        let (open, _) = free_ports(4);
+        let marks = open.sockets.iter();
+        let marks = marks.map(|(_, socket)| socket2::SockRef::from(socket).tos_v4().unwrap());
+        assert_eq!(marks.collect::<Vec<_>>(), [Mark::Sound as u32; 4]);
     }
 
     #[test]

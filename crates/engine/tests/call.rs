@@ -4,127 +4,21 @@
 
 mod support;
 
-use std::{
-    net::{SocketAddr, UdpSocket},
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use rustix::process::Signal;
-use types::{DeviceId, Secret, SipDigest};
 
 use crate::support::{
-    HERE, Running, Site,
-    phone::{Dialog, Phone, id_of, password_of},
+    Running,
+    calls::{connect, phone, phones, rtp, site, small_site, talk},
 };
-
-fn site(numbers: &[String]) -> Site {
-    let extensions = numbers.iter().map(|number| {
-        let id = DeviceId::parse(&id_of(number)).unwrap();
-        let digest = SipDigest::new(&id, &Secret::parse(&password_of(number)).unwrap());
-        format!(
-            r#"{{"number": "{number}", "name": "{number}", "mailbox": null, "devices": [{{
-                "id": "{id}", "kind": "Desk", "digest": "{}", "connection_key": null,
-                "can_wake": false, "may_listen": false}}]}}"#,
-            digest.expose()
-        )
-    });
-    Site::new(&format!(
-        r#"{{"format": 1, "database": "5f0c6d1e2b3a49788796a5b4c3d2e1f0", "revision": 1,
-            "zone": "Australia/Brisbane", "trunks": [], "emergency": [],
-            "extensions": [{}]}}"#,
-        extensions.collect::<Vec<_>>().join(",")
-    ))
-}
-
-fn small_site() -> Site {
-    site(&["101".into(), "102".into()])
-}
-
-fn phone(site: &Site, number: &str) -> Phone {
-    let mut phone = Phone::new(number, (HERE, site.phone_port).into());
-    phone.sign_in();
-    phone
-}
-
-fn phones(site: &Site) -> [Phone; 2] {
-    ["101", "102"].map(|number| phone(site, number))
-}
-
-/// A call that both have answered.
-struct Call {
-    caller: Dialog,
-    other: Dialog,
-    /// The engine's ports for the sound of each.
-    to_caller: SocketAddr,
-    to_other: SocketAddr,
-    /// From the signed INVITE to the one that the other phone gets, and to the 180.
-    invite: Duration,
-    ringing: Duration,
-}
-
-fn connect(caller: &mut Phone, other: &mut Phone) -> Call {
-    let mut dialog = caller.call(&other.number);
-    let sent = Instant::now();
-    let invited = other.expect("INVITE ");
-    let invite = sent.elapsed();
-    let (other_dialog, to) = other.called(&invited);
-    other.answer(&invited, "180 Ringing", &to, "");
-    caller.expect("SIP/2.0 180");
-    let ringing = sent.elapsed();
-    other.answer(&invited, "200 OK", &to, &other.sdp());
-    let answer = caller.expect("SIP/2.0 200");
-    caller.confirm(&mut dialog, &answer);
-    other.expect("ACK ");
-    Call {
-        caller: dialog,
-        other: other_dialog,
-        to_caller: answer.sound(),
-        to_other: invited.sound(),
-        invite,
-        ringing,
-    }
-}
-
-/// 20 ms of G.711 A, with its number as the sound, so that nobody can confuse two packets.
-fn rtp(n: u16) -> Vec<u8> {
-    let mut packet = vec![0x80, 8];
-    packet.extend(n.to_be_bytes());
-    packet.extend((u32::from(n) * 160).to_be_bytes());
-    packet.extend([0, 0, 0, 7]);
-    packet.extend(n.to_be_bytes().repeat(80));
-    packet
-}
-
-/// One packet from one phone to the other, and how long it took.
-fn say(n: u16, from: (&UdpSocket, SocketAddr), to: (&UdpSocket, SocketAddr)) -> Duration {
-    let packet = rtp(n);
-    let sent = Instant::now();
-    from.0.send_to(&packet, from.1).unwrap();
-    let mut heard = [0; 2000];
-    let (length, by) = to.0.recv_from(&mut heard).unwrap();
-    let time = sent.elapsed();
-    // The header is the engine's own, and the sound is what was said.
-    assert_eq!((heard[0], heard[1] & 0x7f, length), (0x80, 8, packet.len()));
-    assert_eq!(heard[12..length], packet[12..]);
-    // A phone behind a router hears only what comes from where it sends to.
-    assert_eq!(by, to.1);
-    time
-}
-
-fn talk(call: &Call, caller: &Phone, other: &Phone) -> Vec<Duration> {
-    let (caller, other) = (
-        (&caller.sound, call.to_caller),
-        (&other.sound, call.to_other),
-    );
-    let times = (0..50).flat_map(|n| [say(n, caller, other), say(n, other, caller)]);
-    times.collect()
-}
 
 #[test]
 fn two_phones_call_each_other_talk_and_hang_up() {
     let site = small_site();
     let running = Running::start(&site);
     let [mut first, mut second] = phones(&site);
+    let start = Instant::now();
     // There are ports for two legs only, so each call has to give back what it took.
     for round in 0..8 {
         let (caller, other) = if round % 2 == 0 {
@@ -142,11 +36,51 @@ fn two_phones_call_each_other_talk_and_hang_up() {
             caller.is_hung_up();
         }
     }
+    // It takes far less, also on a busy machine, unless one thread waits for another until it looks
+    // by itself.
+    let time = start.elapsed();
+    assert!(time < Duration::from_secs(3), "{time:?}");
     first.hears_nothing();
     second.hears_nothing();
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
     assert!(!said.contains("ERROR") && !said.contains("WARN"), "{said}");
+}
+
+/// The engine believes that only of a local network. Other systems do not have this address.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_phone_can_have_its_sound_at_another_local_address() {
+    let site = small_site();
+    let running = Running::start(&site);
+    let [mut caller, mut other] = phones(&site);
+    caller.sound = std::net::UdpSocket::bind(("127.0.0.2", 0)).unwrap();
+    caller.sound.set_read_timeout(Some(support::LONG)).unwrap();
+    let call = connect(&mut caller, &mut other);
+    talk(&call, &caller, &other);
+    let (is_well, said) = running.stop(Signal::TERM);
+    assert!(is_well, "{said}");
+}
+
+/// As when a container is paused, or a whole machine. The engine looks after its threads, and must
+/// not take this for a thread that hangs.
+#[test]
+fn a_pause_ends_no_call() {
+    let site = small_site();
+    let running = Running::start(&site);
+    let [mut caller, mut other] = phones(&site);
+    let mut call = connect(&mut caller, &mut other);
+    running.signal(Signal::STOP);
+    std::thread::sleep(Duration::from_secs(7));
+    running.signal(Signal::CONT);
+    talk(&call, &caller, &other);
+    // Time for more looks than one.
+    std::thread::sleep(Duration::from_secs(2));
+    caller.hang_up(&mut call.caller);
+    other.is_hung_up();
+    let (is_well, said) = running.stop(Signal::TERM);
+    assert!(is_well, "{said}");
+    assert!(!said.contains("ERROR"), "{said}");
 }
 
 /// Phones that are not told would keep a silent call until they notice it by themselves.
@@ -188,18 +122,26 @@ fn phones_hear_that_their_call_ends_when_the_engine_stops() {
 #[test]
 #[ignore = "measures"]
 fn how_long_it_takes() {
-    let site = small_site();
+    // One phone alone would soon have to wait, because it may begin only so much in a second.
+    // None of them is an emergency number, as 106 would be.
+    let numbers: Vec<_> = (201..=220).map(|n| n.to_string()).collect();
+    let site = site(&numbers);
     let running = Running::start(&site);
     let before = running.memory();
-    let [mut caller, mut other] = phones(&site);
+    let mut phones: Vec<_> = numbers.iter().map(|n| phone(&site, n)).collect();
     let (mut invites, mut ringings, mut packets) = (Vec::new(), Vec::new(), Vec::new());
-    for _ in 0..50 {
-        let mut call = connect(&mut caller, &mut other);
-        invites.push(call.invite);
-        ringings.push(call.ringing);
-        packets.append(&mut talk(&call, &caller, &other));
-        caller.hang_up(&mut call.caller);
-        other.is_hung_up();
+    for _ in 0..5 {
+        for pair in phones.chunks_mut(2) {
+            let [caller, other] = pair else {
+                unreachable!()
+            };
+            let mut call = connect(caller, other);
+            invites.push(call.invite);
+            ringings.push(call.ringing);
+            packets.append(&mut talk(&call, caller, other));
+            caller.hang_up(&mut call.caller);
+            other.is_hung_up();
+        }
     }
     for (what, mut times) in [
         ("signed INVITE to INVITE at the other phone", invites),
@@ -226,7 +168,7 @@ fn how_much_100_calls_need() {
     const PACKETS: u16 = 500;
     let numbers: Vec<_> = (1000..1000 + 2 * CALLS).map(|n| n.to_string()).collect();
     let mut site = site(&numbers);
-    site.sound_ports = "30000-30519".into();
+    site.sound_ports = "11000-11519".into();
     let running = Running::start(&site);
     let mut phones: Vec<_> = numbers.iter().map(|n| phone(&site, n)).collect();
     let signed_in = running.memory();

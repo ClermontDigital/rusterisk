@@ -1,0 +1,332 @@
+//! The engine as it is, with a server that changes what it works with. Outside of this program
+//! that needs the user ID of the server.
+
+#[path = "../../tests/support/phone.rs"]
+#[allow(dead_code)]
+mod phone;
+
+use std::net::UdpSocket as Socket;
+
+use ::link::{Allow, EngineStatus, Event, Order};
+use tempfile::TempDir;
+use types::{DeviceId, Secret, SipDigest};
+
+use self::phone::{Dialog, Phone, id_of, password_of};
+use super::*;
+use crate::test_support::Server;
+
+struct Office {
+    folder: TempDir,
+    phones: SocketAddr,
+    ask: mpsc::Sender<()>,
+    engine: thread::JoinHandle<Result<(), EngineError>>,
+}
+
+/// Every phone has the password that `Phone` knows.
+fn site(revision: u64, numbers: &[&str]) -> Site {
+    let extensions = numbers.iter().map(|number| {
+        let id = DeviceId::parse(&id_of(number)).unwrap();
+        let digest = SipDigest::new(&id, &Secret::parse(&password_of(number)).unwrap());
+        serde_json::json!({
+            "number": number, "name": number, "mailbox": null, "devices": [{
+                "id": id, "kind": "Desk", "digest": digest.expose(), "connection_key": null,
+                "can_wake": false, "may_listen": false
+            }]
+        })
+    });
+    let site = serde_json::json!({
+        "format": 1, "database": "5f0c6d1e2b3a49788796a5b4c3d2e1f0", "revision": revision,
+        "zone": "Australia/Brisbane", "trunks": [], "emergency": [],
+        "extensions": extensions.collect::<Vec<_>>()
+    });
+    serde_json::from_value(site).unwrap()
+}
+
+/// Without a site, and with ports that are free.
+fn settings() -> Settings {
+    let (ports, sound_ports) = free_ports(8);
+    drop(ports);
+    let free = Socket::bind((HERE, 0)).unwrap();
+    Settings {
+        site_file: None,
+        address: Some(HERE),
+        listen: None,
+        local: vec!["127.0.0.0/8".parse().unwrap()],
+        emergency_without_sign_in: true,
+        log: "off".parse().unwrap(),
+        phone_port: free.local_addr().unwrap().port(),
+        sound_ports,
+        socket: "/nowhere/engine.sock".into(),
+        calls: calls::Settings::default(),
+    }
+}
+
+impl Office {
+    /// With a site from a file, or without any.
+    fn open(site: Option<Site>) -> Self {
+        Self::open_with(site, |exchange| exchange)
+    }
+
+    fn open_with<R: Rules>(
+        site: Option<Site>,
+        change: impl FnOnce(Exchange) -> R + Send + 'static,
+    ) -> Self {
+        let folder = TempDir::new().unwrap();
+        let site_file = site.map(|site| {
+            let file = folder.path().join("site.json");
+            std::fs::write(&file, serde_json::to_vec(&site).unwrap()).unwrap();
+            file
+        });
+        let settings = Settings {
+            site_file,
+            socket: folder.path().join("engine.sock"),
+            ..settings()
+        };
+        let phones = (HERE, settings.phone_port).into();
+        let (ask, asked) = mpsc::channel(2);
+        let engine = thread::spawn(move || {
+            let runtime = new_runtime()?;
+            let engine = Engine::open(&settings, &runtime, own_user())?;
+            let engine = Engine {
+                rules: change(engine.rules),
+                clock: engine.clock,
+                signalling: engine.signalling,
+                bridge: engine.bridge,
+                socket: engine.socket,
+                ports: engine.ports,
+                link: engine.link,
+                used: engine.used,
+            };
+            let threads = engine.start(runtime, Duration::from_millis(100))?;
+            new_runtime()?.block_on(threads.watch(asked, PATIENCE))
+        });
+        Self {
+            folder,
+            phones,
+            ask,
+            engine,
+        }
+    }
+
+    fn server(&self) -> (Server, Option<Event>) {
+        let mut server = Server::connect(&self.folder.path().join("engine.sock"));
+        let hello = server.hear();
+        server.greet();
+        (server, hello)
+    }
+
+    fn close(self) {
+        self.ask.try_send(()).unwrap();
+        self.engine.join().unwrap().unwrap();
+    }
+}
+
+fn apply(server: &mut Server, site: Site, allow: Allow) -> Option<Event> {
+    let site = Box::new(site);
+    server.say(&Order::Apply { site, allow });
+    server.hear()
+}
+
+fn applied(revision: u64) -> Option<Event> {
+    let saved = false;
+    Some(Event::Applied { revision, saved })
+}
+
+fn ask(server: &mut Server) -> EngineStatus {
+    server.say(&Order::Status);
+    let Some(Event::Status(status)) = server.hear() else {
+        panic!("not a status");
+    };
+    *status
+}
+
+/// A call that both have answered, as the caller knows it.
+fn connect(caller: &mut Phone, other: &mut Phone) -> Dialog {
+    let mut call = caller.call(&other.number);
+    let invited = other.expect("INVITE ");
+    let (_, to) = other.called(&invited);
+    other.answer(&invited, "200 OK", &to, &other.sdp());
+    let answer = caller.expect("SIP/2.0 200");
+    caller.confirm(&mut call, &answer);
+    other.expect("ACK ");
+    call
+}
+
+/// The phones that have signed in, and what the status warns of.
+fn status(server: &mut Server) -> (Vec<String>, usize) {
+    let status = ask(server);
+    let registered = status.registered.iter().map(ToString::to_string);
+    let mut registered: Vec<_> = registered.collect();
+    registered.sort();
+    (registered, status.warnings.len())
+}
+
+#[test]
+fn an_office_without_a_file_works_as_soon_as_the_server_has_sent_a_site() {
+    let office = Office::open(None);
+    let (mut server, _) = office.server();
+    assert_eq!(status(&mut server), (vec![], 1));
+    let [mut first, mut second] = ["101", "102"].map(|number| Phone::new(number, office.phones));
+    first.is_refused();
+
+    let new = site(1, &["101", "102"]);
+    assert_eq!(apply(&mut server, new, Allow::default()), applied(1));
+    first.sign_in();
+    second.sign_in();
+    let both = ["101", "102"].map(id_of).to_vec();
+    assert_eq!(status(&mut server), (both, 0));
+    // It takes far less, also on a busy machine, unless one thread waits for another until it looks
+    // by itself.
+    let start = Instant::now();
+    for _ in 0..20 {
+        status(&mut server);
+    }
+    let time = start.elapsed();
+    assert!(time < Duration::from_secs(3), "{time:?}");
+    // Without the server, calls go on.
+    drop(server);
+    first.call("102");
+    second.expect("INVITE ");
+    office.close();
+}
+
+#[test]
+fn a_site_of_the_server_takes_the_place_of_the_one_from_the_file() {
+    let office = Office::open(Some(site(5, &["101", "102"])));
+    let (mut server, hello) = office.server();
+    let Some(Event::Hello { revision: 5, .. }) = hello else {
+        panic!("{hello:?}");
+    };
+    let [mut first, mut second] = ["101", "102"].map(|number| Phone::new(number, office.phones));
+    first.sign_in();
+    second.sign_in();
+
+    // By the same rules as every later one.
+    let refused = apply(&mut server, site(6, &[]), Allow::default());
+    assert!(
+        matches!(refused, Some(Event::Rejected { .. })),
+        "{refused:?}"
+    );
+    let mut other = site(6, &["101", "103"]);
+    other.database = DatabaseId::generate(&mut types::Repeatable::new(1));
+    let refused = apply(&mut server, other.clone(), Allow::default());
+    assert!(
+        matches!(refused, Some(Event::Rejected { .. })),
+        "{refused:?}"
+    );
+    let both = ["101", "102"].map(id_of).to_vec();
+    assert_eq!(status(&mut server).0, both);
+
+    let allow = Allow {
+        other_database: true,
+        ..Allow::default()
+    };
+    assert_eq!(apply(&mut server, other, allow), applied(6));
+    // The phone that is not in it is out at once, and the new one gets in.
+    assert_eq!(status(&mut server).0, [id_of("101")]);
+    second.is_refused();
+    let mut third = Phone::new("103", office.phones);
+    third.sign_in();
+    first.call("103");
+    third.expect("INVITE ");
+    office.close();
+}
+
+#[test]
+fn what_it_says_to_phones_is_marked_as_signalling() {
+    let runtime = new_runtime().unwrap();
+    let (socket, _) = open_ports(&settings(), HERE, &runtime).unwrap();
+    let mark = socket2::SockRef::from(&socket).tos_v4().unwrap();
+    assert_eq!(mark, Mark::Signalling as u32);
+}
+
+/// A phone that somebody has lost must not go on listening, and the other one must not wait for it.
+#[test]
+fn a_phone_that_is_removed_loses_its_call_at_once() {
+    let numbers = ["101", "102", "103"];
+    let office = Office::open(Some(site(1, &numbers)));
+    let (mut server, _) = office.server();
+    let [mut first, mut second, third] = numbers.map(|number| {
+        let mut phone = Phone::new(number, office.phones);
+        phone.sign_in();
+        phone
+    });
+    connect(&mut first, &mut second);
+    let status = ask(&mut server);
+    assert_eq!((status.legs, status.emergency_legs), (2, 0));
+
+    let start = Instant::now();
+    let answer = apply(&mut server, site(2, &["101", "103"]), Allow::default());
+    assert_eq!(answer, applied(2));
+    first.is_hung_up();
+    second.is_hung_up();
+    let time = start.elapsed();
+    assert!(time < types::limits::REMOVED_WITHIN / 2, "{time:?}");
+    assert_eq!(ask(&mut server).legs, 0);
+    second.is_refused();
+    first.call("103");
+    third.expect("INVITE ");
+    office.close();
+}
+
+/// An exchange with queues that lose something.
+struct Loses {
+    exchange: Exchange,
+    is_lost: fn(&Output) -> bool,
+}
+
+impl Rules for Loses {
+    fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>) {
+        self.exchange.handle(now, input, out);
+        out.retain(|order| !(self.is_lost)(order));
+    }
+
+    fn next_due(&self) -> Option<Duration> {
+        self.exchange.next_due()
+    }
+
+    fn legs(&self, lane: Lane) -> usize {
+        self.exchange.legs(lane)
+    }
+}
+
+/// Every 10 seconds, the exchange tells the others which legs there are.
+#[test]
+fn a_leg_that_only_one_side_knows_does_not_stay() {
+    let open = |is_lost: fn(&Output) -> bool| {
+        let site = site(1, &["101", "102"]);
+        let office = Office::open_with(Some(site), move |exchange| Loses { exchange, is_lost });
+        // Its phones can sign in when the server can connect.
+        office.server();
+        let phones = ["101", "102"].map(|number| {
+            let mut phone = Phone::new(number, office.phones);
+            phone.sign_in();
+            // The legs may be too young the first time.
+            phone.waits(Duration::from_secs(25));
+            phone
+        });
+        (office, phones)
+    };
+    // Both at once, because it takes so long.
+    let (no_end, [mut first, mut second]) = open(|order| {
+        matches!(
+            order,
+            Output::Signal(SignalOrder::End { .. }) | Output::Sound(SoundOrder::Close { .. })
+        )
+    });
+    let (no_sound, [mut third, _fourth]) =
+        open(|order| matches!(order, Output::Sound(SoundOrder::Open { .. })));
+
+    // Together they use up all ports for sound.
+    for _ in 0..2 {
+        let mut call = connect(&mut first, &mut second);
+        first.hang_up(&mut call);
+    }
+    third.call("102");
+    second.is_hung_up();
+    second.is_hung_up();
+    connect(&mut first, &mut second);
+    no_end.close();
+    third.expect("SIP/2.0 500");
+    no_sound.close();
+}
