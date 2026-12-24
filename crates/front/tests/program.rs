@@ -726,7 +726,7 @@ fn a_chain_that_desk_phones_would_refuse_changes_nothing() {
     let before = site.problem_is("the end of the certificate", |problem| {
         problem.ends.is_some()
     });
-    assert_eq!(before.chain_refused, None);
+    assert_eq!(before.current_refused, None);
 
     // Signed by somebody whom desk phones do not know.
     let others = Authority::new("others");
@@ -734,9 +734,9 @@ fn a_chain_that_desk_phones_would_refuse_changes_nothing() {
     let began = now();
     site.put("current.pem", &other.file());
     let said = site.problem_is("the new file is refused", |problem| {
-        problem.chain_refused.is_some()
+        problem.current_refused.is_some()
     });
-    let refused = said.chain_refused.unwrap();
+    let refused = said.current_refused.unwrap();
     assert_eq!(refused.count, 1);
     assert!((began..=now()).contains(&refused.second));
     assert_eq!(said.ends, before.ends);
@@ -750,7 +750,7 @@ fn a_chain_that_desk_phones_would_refuse_changes_nothing() {
     let good = site.good();
     site.put("current.pem", &good.file());
     site.problem_is("the new file is not refused", |problem| {
-        problem.chain_refused.is_none() && problem.ends != before.ends
+        problem.current_refused.is_none() && problem.ends != before.ends
     });
     assert_eq!(client.connect(front.at).shown(), Some(good.der[0].clone()));
 }
@@ -818,7 +818,7 @@ fn a_front_that_starts_shows_an_expired_certificate_rather_than_none() {
                 .is_some_and(|entry| entry.count == count)
         });
         // The file is there and does not pass, and the front says so as well.
-        assert_eq!(said.chain_refused.map(|entry| entry.count), Some(1));
+        assert_eq!(said.current_refused.map(|entry| entry.count), Some(1));
         assert_eq!(said.ends.map(|entry| entry.second), Some(ended));
         assert_eq!(said.no_certificate, None);
         assert_eq!(said.phone_unknown_root, None);
