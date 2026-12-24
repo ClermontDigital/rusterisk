@@ -4,9 +4,9 @@
 use std::iter;
 
 use types::{
-    CountryCode, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionNumber, FullNumber,
-    GroupId, KeyHash, MailboxId, Net, NumberKind, OfficeId, Origin, Random, Repeatable, ScheduleId,
-    Secret, SipDigest, TrunkId, limits,
+    CountryCode, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber,
+    FullNumber, GroupId, KeyHash, Net, NumberKind, OfficeId, Origin, Random, Repeatable,
+    ScheduleId, Secret, SipDigest, TrunkId, limits,
 };
 
 use crate::{
@@ -33,6 +33,10 @@ fn extension(n: usize) -> ExtensionNumber {
     ExtensionNumber::parse(&(900_000 + n).to_string()).unwrap()
 }
 
+pub fn extension_id(n: usize) -> ExtensionId {
+    ExtensionId::parse(&format!("{n:032x}")).unwrap()
+}
+
 /// 15 digits.
 pub fn full_number(n: usize) -> FullNumber {
     FullNumber::parse(&format!("+670000000{n:06}")).unwrap()
@@ -41,7 +45,11 @@ pub fn full_number(n: usize) -> FullNumber {
 /// The longest one that takes so many steps.
 pub fn long_target(steps: usize) -> Target {
     if steps <= 1 {
-        return Target::Extension(extension(0));
+        return Target::Outside {
+            number: full_number(999_998),
+            seconds: *limits::RING_SECONDS.end(),
+            then: None,
+        };
     }
     Target::ByHours {
         schedule: ScheduleId(id(0)),
@@ -69,16 +77,20 @@ pub fn largest() -> Site {
                 kind: DeviceKind::App,
                 connection_key: Some(KeyHash::of(&format!("{place} {n}"))),
                 can_wake: false,
-                may_listen: false,
+                office: None,
             }
         });
         Extension {
+            id: extension_id(place),
             number: extension(place),
             name: name.clone(),
             devices: devices.collect(),
-            mailbox: Some(MailboxId(id(place))),
+            takes_messages: false,
             shows: Some(full_number(place)),
             minutes_a_day: Some(u32::MAX),
+            seconds: *limits::RING_SECONDS.end(),
+            then: Some(long_target(limits::TARGET_STEPS - 1)),
+            away: false,
         }
     });
     let extensions = extensions.collect();
@@ -118,20 +130,21 @@ pub fn largest() -> Site {
     };
     let number = |n: usize| OutsideNumber {
         number: full_number(n),
+        name: Some(name.clone()),
         trunk: TrunkId(id(n % limits::TRUNKS)),
         target: long_target(limits::TARGET_STEPS),
         if_unreachable: Some(full_number(999_999)),
     };
     let route = |n| EmergencyRoute {
         trunk: TrunkId(id(n)),
-        callback: extension(n),
+        callback: extension_id(n),
     };
     let group = |n: usize| Group {
         id: GroupId(id(n)),
         number: Some(extension(limits::EXTENSIONS + n)),
         name: name.clone(),
-        members: (0..limits::MEMBERS_PER_GROUP).map(extension).collect(),
-        seconds: *limits::GROUP_SECONDS.end(),
+        members: (0..limits::MEMBERS_PER_GROUP).map(extension_id).collect(),
+        seconds: *limits::RING_SECONDS.end(),
         then: Some(long_target(limits::TARGET_STEPS - 1)),
     };
     let time = |text| TimeOfDay::parse(text).unwrap();
@@ -220,23 +233,31 @@ impl Dice {
         (0..count).map(take).collect()
     }
 
+    fn seconds(&mut self) -> u8 {
+        let all: Vec<u8> = limits::RING_SECONDS.collect();
+        self.one_of(&all)
+    }
+
     fn target(&mut self, steps: usize, site: &Site) -> Target {
-        let number = self.one_of(&site.extensions).number;
-        match self.roll(6) {
-            0 if site.extensions[0].mailbox.is_some() => {
-                Target::Messages(site.extensions[0].number.clone())
-            }
+        match self.roll(8) {
+            0 if site.extensions[0].takes_messages => Target::Messages(site.extensions[0].id),
             1 => Target::Say(self.one_of(&[Prompt::Closed, Prompt::NotInUse])),
-            // Those that are there already lead to no other group, so this is the last step.
-            2 if steps >= 2 && !site.groups.is_empty() => {
+            // An extension leads to one more step at most, and a group to two.
+            2 | 3 if steps >= 2 => Target::Extension(self.one_of(&site.extensions).id),
+            4 if steps >= 3 && !site.groups.is_empty() => {
                 Target::Group(self.one_of(&site.groups).id)
             }
-            3 | 4 if steps >= 3 && !site.schedules.is_empty() => Target::ByHours {
+            5 | 6 if steps >= 2 && !site.schedules.is_empty() => Target::ByHours {
                 schedule: self.one_of(&site.schedules).id,
                 open: Box::new(self.target(steps - 1, site)),
                 closed: Box::new(self.target(steps - 1, site)),
             },
-            _ => Target::Extension(number),
+            _ => Target::Outside {
+                number: full_number(self.roll(1000)),
+                seconds: self.seconds(),
+                then: (steps >= 2 && self.is_heads())
+                    .then(|| Box::new(self.target(steps - 1, site))),
+            },
         }
     }
 }
@@ -255,24 +276,38 @@ pub fn random(seed: u64) -> Site {
     for n in 0..=dice.roll(3) {
         site.offices.push(Office {
             id: OfficeId(u32::try_from(n).unwrap()),
-            networks: vec![format!("10.{n}.0.0/16").parse().unwrap()],
+            networks: match dice.roll(3) {
+                0 => Vec::new(),
+                _ => vec![format!("10.{n}.0.0/16").parse().unwrap()],
+            },
             ..model.offices[0].clone()
         });
     }
-    if site.offices.len() == 1 && dice.is_heads() {
-        site.offices[0].networks.clear();
-    }
     for n in 0..=dice.roll(8) {
+        let mut devices = match n {
+            0 | 1 if dice.is_heads() => model.extensions[n].devices.clone(),
+            _ => Vec::new(),
+        };
+        for device in &mut devices {
+            let office = dice.one_of(&site.offices).id;
+            let is_desk = device.kind == DeviceKind::Desk;
+            device.office = (is_desk && dice.is_heads()).then_some(office);
+        }
         site.extensions.push(Extension {
+            id: extension_id(n),
             number: extension(n),
-            mailbox: dice.is_heads().then_some(MailboxId(id(n))),
+            devices,
+            takes_messages: dice.is_heads(),
             shows: None,
-            devices: match n {
-                0 | 1 if dice.is_heads() => model.extensions[n].devices.clone(),
-                _ => Vec::new(),
-            },
+            seconds: dice.seconds(),
+            then: None,
+            away: dice.roll(4) == 0,
             ..model.extensions[0].clone()
         });
+    }
+    for n in 0..site.extensions.len() {
+        let then = dice.target(1, &site);
+        site.extensions[n].then = dice.is_heads().then_some(then);
     }
     for n in 0..dice.roll(3) {
         site.schedules.push(Schedule {
@@ -281,11 +316,11 @@ pub fn random(seed: u64) -> Site {
         });
     }
     for n in 0..dice.roll(4) {
-        let then = dice.target(1, &site);
-        let extensions: Vec<_> = site.extensions.iter().map(|it| it.number.clone()).collect();
+        let then = dice.target(2, &site);
+        let extensions: Vec<_> = site.extensions.iter().map(|it| it.id).collect();
         let mut members = dice.some_of(&extensions);
         if members.is_empty() {
-            members.push(extension(0));
+            members.push(extension_id(0));
         }
         site.groups.push(Group {
             id: GroupId(id(n)),
@@ -310,6 +345,7 @@ pub fn random(seed: u64) -> Site {
         let target = dice.target(limits::TARGET_STEPS, &site);
         site.numbers.push(OutsideNumber {
             number: full_number(n),
+            name: dice.is_heads().then(|| model.trunks[0].name.clone()),
             trunk: site.trunks[n % site.trunks.len()].id,
             target,
             if_unreachable: dice.is_heads().then(|| full_number(500 + n)),
@@ -318,7 +354,7 @@ pub fn random(seed: u64) -> Site {
     for trunk in dice.some_of(&site.trunks) {
         site.emergency.push(EmergencyRoute {
             trunk: trunk.id,
-            callback: dice.one_of(&site.extensions).number,
+            callback: dice.one_of(&site.extensions).id,
         });
     }
     if let Some(trunk) = site.trunks.first() {

@@ -32,7 +32,7 @@ pub struct StatusView {
     pending: Option<PendingView>,
     /// The engine has failed with the newest site, and uses another one.
     set_aside: Option<SetAsideView>,
-    /// The database is older than what the engine knows, and nobody has looked through it yet.
+    /// The database is older than what the engine knows. No page can end this.
     older_copy: Option<OlderCopyView>,
     /// Those that are signed in all the same, because the engine does not have the newest site.
     /// Null while nobody knows.
@@ -60,7 +60,9 @@ struct EngineView {
     /// Phones in calls, and those of them in calls to emergency services.
     legs: u16,
     emergency_legs: u16,
-    memory_mb: u32,
+    memory_kb: u32,
+    /// How long processors have worked for it since it started.
+    processor_ms: u64,
     warnings: Vec<String>,
     /// Who sends most from outside the local networks without being let in.
     dropped: Vec<DroppedView>,
@@ -132,7 +134,8 @@ impl From<&EngineStatus> for EngineView {
             version: status.version.to_string(),
             legs: status.legs,
             emergency_legs: status.emergency_legs,
-            memory_mb: status.memory_mb,
+            memory_kb: status.memory_kb,
+            processor_ms: status.processor_ms,
             warnings: status.warnings.iter().map(ToString::to_string).collect(),
             dropped: dropped
                 .map(|(address, times)| DroppedView {
@@ -199,7 +202,9 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
         // What the engine has said last can be from before the last change.
         _ if pending.is_none() => Some(Vec::new()),
         Some(status) => {
-            let removed = state.db.removed_among(&status.registered).await.ok();
+            let signed_in = status.phones.iter().map(|phone| phone.device.clone());
+            let signed_in: Vec<_> = signed_in.collect();
+            let removed = state.db.removed_among(&signed_in).await.ok();
             removed.map(|phones| phones.into_iter().map(RemovedView::from).collect())
         }
         None => None,
@@ -238,18 +243,6 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
         ignored_settings: state.ignored_settings.clone(),
         problems: problems.collect(),
     }))
-}
-
-/// Ends the warning about an older copy of the data.
-pub async fn check_older_copy(
-    State(state): State<AppState>,
-    caller: Caller,
-) -> Result<StatusCode, ApiError> {
-    to_the_end(async move {
-        state.db.check_older_copy(&caller).await?;
-        Ok(StatusCode::NO_CONTENT)
-    })
-    .await
 }
 
 /// Gives the engine a site again that it has set aside. If it fails again, calls end.

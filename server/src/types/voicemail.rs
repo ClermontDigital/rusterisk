@@ -1,12 +1,6 @@
-//! Mailboxes, their messages, and mail about them.
+//! Messages, and mail about them.
 
 use super::*;
-
-/// A mailbox that nobody has had before. Random, because files can outlive a lost database, and the
-/// next person must not find those of somebody else. The database also refuses one that it knows.
-pub fn new_mailbox() -> MailboxId {
-    MailboxId(u32::from_ne_bytes(random::bytes()).max(1))
-}
 
 text_type! {
     /// The number of whoever left a message. Callers can send anything as their number, so this

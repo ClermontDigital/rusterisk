@@ -164,7 +164,11 @@ async fn replacing_the_authenticator() {
     let other = elsewhere.call(&test, "POST", setup, body(new.code())).await;
     assert_eq!(other.error(), "enrolment_ended");
 
-    let done = alice.call(&test, "POST", &finish, body(new.code())).await;
+    // Kept, because half a minute may end before it is tried again.
+    let proof = new.code();
+    let done = alice
+        .call(&test, "POST", &finish, body(proof.clone()))
+        .await;
     assert_eq!(done.status, 200, "{done:?}");
     let codes: Vec<String> = serde_json::from_value(done.json()["recovery_codes"].clone()).unwrap();
     assert_eq!(codes.len(), 10);
@@ -172,7 +176,7 @@ async fn replacing_the_authenticator() {
     assert!(!elsewhere.is_in(&test).await);
     // The code that proved it has been used.
     let mut with_new = alice.credentials();
-    with_new["totp"] = json!(new.code());
+    with_new["totp"] = json!(proof);
     let again = sign_in(&test, &mut alice.browser, with_new.clone()).await;
     assert_eq!(again.error(), "sign_in_failed");
     wait_for_the_next_code(&test).await;

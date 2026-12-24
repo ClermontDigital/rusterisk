@@ -122,7 +122,7 @@ Why Rusterisk is built the way it is, what each choice costs, and when to think 
 
 ## 13. Small at first
 
-**Decided:** The first release has no overseas calls, queues, conferences, parking, lamps for colleagues or call pickup.
+**Decided:** The first release has no overseas calls, queues, conferences, parking, lamps, call pickup, or listening to messages on a desk phone.
 
 **Why:** Overseas calls are where fraud costs most. The others are useful, but each brings more states for a call to be in, and the first release has to prove the simple ones.
 
@@ -168,7 +168,7 @@ Why Rusterisk is built the way it is, what each choice costs, and when to think 
 
 **Think again if:** the server has to serve many sites or large files, which is what web servers are good at.
 
-The contract still describes the earlier choice, and is changed with the next change of the types.
+The contract has its rules for desk phones, under "Desk phones over the internet". Those for web pages are still missing, see "The proxy" there.
 
 ## 18. Sound is passed on
 
@@ -180,4 +180,4 @@ The contract still describes the earlier choice, and is changed with the next ch
 
 **Think again if:** people on mobile networks complain about the sound. The first answers need no converter: send the previous packet along with each one, or pass Opus on between two apps that both speak it.
 
-The contract still describes the earlier choice, and is changed with the next change of the types.
+The contract has the rules for both under "Sound".

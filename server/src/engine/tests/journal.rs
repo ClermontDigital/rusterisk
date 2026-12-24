@@ -29,6 +29,8 @@ fn emergency_call() -> Entry {
         office: None,
         tried: None,
         connected: false,
+        more: 0,
+        more_tried: 0,
     }
 }
 
@@ -142,10 +144,12 @@ async fn an_engine_with_another_disk_begins_again() {
     write().await;
     let disk = setup.fake.journal();
     setup.fake.stop();
+    setup.until_connected(false).await;
     setup.fake.has_journal(Journal::new(2));
     setup.fake.start_again();
     write().await;
     setup.fake.stop();
+    setup.until_connected(false).await;
     setup.fake.has_journal(disk);
     setup.fake.start_again();
     write().await;
@@ -161,6 +165,7 @@ async fn an_engine_with_an_old_disk_takes_another_journal() {
     setup.fake.writes(Store::Calls, call());
     setup.until_confirmed().await;
     setup.fake.stop();
+    setup.until_connected(false).await;
     setup.fake.has_journal(old.clone());
     setup.fake.start_again();
     until(|| async { (setup.fake.journal().id != old.id).then_some(()) }).await;

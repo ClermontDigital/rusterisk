@@ -8,8 +8,8 @@ use subtle::ConstantTimeEq;
 
 /// What the engine has to know as well.
 pub use ::types::{
-    CallId, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionNumber, Invalid, KeyHash,
-    MailboxId, MessageId, REALM, Secret, SipDigest,
+    CallId, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, Invalid,
+    KeyHash, MessageId, REALM, Secret, SipDigest,
 };
 
 use crate::random;
@@ -95,6 +95,11 @@ impl DeviceName {
 /// The username of a new phone.
 pub fn new_device_id() -> DeviceId {
     DeviceId::generate(&mut random::System)
+}
+
+/// For a person who has had none here. Never one from a generator that can be repeated.
+pub fn new_extension_id() -> ExtensionId {
+    ExtensionId::generate(&mut random::System)
 }
 
 /// The password a phone signs in with. Shown once, then only its digest is kept.

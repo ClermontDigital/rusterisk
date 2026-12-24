@@ -5,8 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sqlx::{Row, sqlite::SqliteRow};
 use tracing::warn;
 
-use super::{Db, DbError, found};
-use crate::types::{DeviceId, ExtensionNumber, PushTarget};
+use super::{Db, DbError, extension_id_from, found};
+use crate::types::{DeviceId, ExtensionId, PushTarget};
 
 /// A phone that can be woken, as it was when this was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,13 +55,12 @@ impl Db {
         Ok(())
     }
 
-    pub async fn sleepers(&self, extension: &ExtensionNumber) -> Result<Vec<Sleeper>, DbError> {
+    pub async fn sleepers(&self, extension: ExtensionId) -> Result<Vec<Sleeper>, DbError> {
         let rows = sqlx::query(
             "SELECT username, push_provider, push_token, push_environment, push_set_at \
-             FROM devices WHERE push_token IS NOT NULL \
-             AND extension_id = (SELECT id FROM extensions WHERE number = ?)",
+             FROM devices WHERE push_token IS NOT NULL AND extension_id = ?",
         )
-        .bind(extension.as_str())
+        .bind(extension.to_string())
         .fetch_all(&self.pool)
         .await?;
         let sleepers: Vec<Sleeper> = rows.iter().filter_map(sleeper_from).collect();
@@ -94,22 +93,12 @@ impl Db {
         Ok(result.rows_affected() > 0)
     }
 
-    pub async fn extension_of(
-        &self,
-        device: &DeviceId,
-    ) -> Result<Option<ExtensionNumber>, DbError> {
-        sqlx::query(
-            "SELECT number FROM extensions \
-             WHERE id = (SELECT extension_id FROM devices WHERE username = ?)",
-        )
-        .bind(device.as_str())
-        .fetch_optional(&self.pool)
-        .await?
-        .map(|row| {
-            ExtensionNumber::parse(row.try_get("number")?)
-                .map_err(|_| DbError::Corrupt("extension number"))
-        })
-        .transpose()
+    pub async fn extension_of(&self, device: &DeviceId) -> Result<Option<ExtensionId>, DbError> {
+        let row = sqlx::query("SELECT extension_id FROM devices WHERE username = ?")
+            .bind(device.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map_or(Ok(None), |row| extension_id_from(&row, "extension_id"))
     }
 }
 
@@ -135,15 +124,18 @@ mod tests {
     use std::{slice, time::Duration};
 
     use super::{
-        super::tests::{add, new_code, open, pair},
+        super::{
+            tests::{add, new_code, open, pair},
+            voicemail::tests::id_of,
+        },
         *,
     };
-    use crate::types::new_device_id;
+    use crate::{types::new_device_id, voicemail::office::extension_id};
 
     const MINUTE: Duration = Duration::from_secs(60);
 
-    fn number(text: &str) -> ExtensionNumber {
-        ExtensionNumber::parse(text).unwrap()
+    async fn sleepers(db: &Db, extension: &str) -> Vec<Sleeper> {
+        db.sleepers(id_of(db, extension).await).await.unwrap()
     }
 
     fn target(digit: char) -> PushTarget {
@@ -167,12 +159,13 @@ mod tests {
         let other = phone(&db, "102").await;
         db.set_push_target(&first, &target('a')).await.unwrap();
         db.set_push_target(&other, &target('b')).await.unwrap();
-        let sleepers = db.sleepers(&number("101")).await.unwrap();
-        assert_eq!(sleepers.len(), 1);
-        assert_eq!(sleepers[0].device, first);
-        assert_eq!(sleepers[0].target, target('a'));
-        assert!(db.sleepers(&number("103")).await.unwrap().is_empty());
-        assert_eq!(db.extension_of(&other).await.unwrap(), Some(number("102")));
+        let woken = sleepers(&db, "101").await;
+        assert_eq!(woken.len(), 1);
+        assert_eq!(woken[0].device, first);
+        assert_eq!(woken[0].target, target('a'));
+        assert!(db.sleepers(extension_id(103)).await.unwrap().is_empty());
+        let id = id_of(&db, "102").await;
+        assert_eq!(db.extension_of(&other).await.unwrap(), Some(id));
         let nobody = new_device_id();
         assert_eq!(db.extension_of(&nobody).await.unwrap(), None);
     }
@@ -187,19 +180,19 @@ mod tests {
         let bystander = phone(&db, "101").await;
         db.set_push_target(&before, &target('a')).await.unwrap();
         db.set_push_target(&bystander, &target('b')).await.unwrap();
-        let old = db.sleepers(&number("101")).await.unwrap();
+        let old = sleepers(&db, "101").await;
         // Someone who is no longer there changes nothing.
         let nobody = new_device_id();
         let result = db.set_push_target(&nobody, &target('a')).await;
         assert!(matches!(result, Err(DbError::NotFound)));
-        assert_eq!(db.sleepers(&number("101")).await.unwrap(), old);
+        assert_eq!(sleepers(&db, "101").await, old);
 
         // The same phone, erased and paired again with another extension.
         let after = phone(&db, "102").await;
         db.set_push_target(&after, &target('A')).await.unwrap();
         let devices = async |extension| {
-            let sleepers = db.sleepers(&number(extension)).await.unwrap();
-            sleepers.into_iter().map(|s| s.device).collect::<Vec<_>>()
+            let woken = sleepers(&db, extension).await.into_iter();
+            woken.map(|sleeper| sleeper.device).collect::<Vec<_>>()
         };
         assert_eq!(devices("101").await, [bystander]);
         assert_eq!(devices("102").await, slice::from_ref(&after));
@@ -221,7 +214,7 @@ mod tests {
             let changed = sqlx::query(&sql).bind(target(old).token().to_owned());
             assert_eq!(changed.execute(&db.pool).await.unwrap().rows_affected(), 1);
         }
-        let sleepers = db.sleepers(&number("101")).await.unwrap();
+        let sleepers = sleepers(&db, "101").await;
         assert_eq!(sleepers.len(), 1);
         assert_eq!(sleepers[0].target, target('c'));
         // Nobody may wait for the two that cannot be woken.
@@ -238,7 +231,7 @@ mod tests {
         let (_dir, db) = open().await;
         add(&db, "101").await.unwrap();
         let device = phone(&db, "101").await;
-        let read = async || db.sleepers(&number("101")).await.unwrap().pop();
+        let read = async || sleepers(&db, "101").await.pop();
 
         // Another token arrived after this was read.
         db.set_push_target(&device, &target('a')).await.unwrap();

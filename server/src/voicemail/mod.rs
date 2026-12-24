@@ -1,7 +1,7 @@
 //! Messages that callers leave.
 //!
-//! The engine records them, keeps them as files, and plays them. This service reads the files, and
-//! asks the engine to change them. Taking a message and listening with `*97` work without it.
+//! The engine records them and keeps them as files. This service reads the files, and asks the
+//! engine to change them. Taking a message works without it.
 
 mod keeper;
 #[cfg(test)]
@@ -24,7 +24,7 @@ pub use self::{
 #[derive(Debug, Clone)]
 pub struct VoicemailRules {
     /// Whether the engine takes messages, which this release of it cannot do yet. Until then no
-    /// phone has a mailbox, and the pages say that voicemail is off. This is not a setting.
+    /// extension takes any, and the pages say that voicemail is off. This is not a setting.
     pub is_available: bool,
     /// Where the engine keeps the messages. This service can only read there.
     pub dir: PathBuf,

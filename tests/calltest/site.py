@@ -56,13 +56,16 @@ class Site:
             secret = f"{login['username']}:{REALM}:{login['password']}"
             return {"id": login["username"], "kind": "Desk",
                     "digest": hashlib.md5(secret.encode()).hexdigest(),
-                    "connection_key": None, "can_wake": False, "may_listen": False}
+                    "connection_key": None, "can_wake": False, "office": None}
         return {
             "format": 1, "database": self.database, "revision": self.revision,
             "zone": "Australia/Brisbane",
-            "extensions": [{"number": number, "name": f"Test {number}", "mailbox": None,
-                            "devices": [device(login) for login in logins.values()]}
-                           for number, logins in self.devices.items()],
+            "extensions": [{
+                "id": hashlib.md5(number.encode()).hexdigest(), "number": number,
+                "name": f"Test {number}", "devices": [device(login) for login in logins.values()],
+                "takes_messages": False, "shows": None, "minutes_a_day": None,
+                "seconds": 30, "then": None, "away": False,
+            } for number, logins in self.devices.items()],
             "trunks": [], "emergency": [],
             "offices": [{"id": 1, "name": "Office", "networks": [], "area_code": "07"}],
             "numbers": [], "allowed": [], "groups": [], "schedules": [], "origins": [],

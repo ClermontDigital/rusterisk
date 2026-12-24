@@ -67,6 +67,15 @@ impl ApiError {
         "internal",
         "Something went wrong. The server's log has the details.",
     );
+    pub const DATABASE_HELD: Self = Self {
+        retry_after: Some(Duration::from_secs(60)),
+        ..Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "database_held",
+            "Nothing was changed, because another program holds the server's database, for example \
+             to copy it. Try again in a minute. Phones and calls carry on.",
+        )
+    };
     pub const EXTENSION_EXISTS: Self = Self::new(
         StatusCode::CONFLICT,
         "extension_exists",
@@ -291,6 +300,10 @@ impl From<DbError> for ApiError {
             DbError::BreaksRule(Broken { row, rule }) => {
                 warn!(%row, %rule, "a change was refused, because it would break a rule");
                 Self::BREAKS_RULE
+            }
+            DbError::Held => {
+                failed(&error);
+                Self::DATABASE_HELD
             }
             error => failed(&error),
         }

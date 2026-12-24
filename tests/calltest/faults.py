@@ -7,7 +7,7 @@ import re
 import time
 
 from .audio import TONE_A, TONE_B
-from .link import Server
+from .link import Server, phones_of
 from .results import Ended, check, run, wait_until
 from .site import Site, sip_answers
 from .softphone import PhoneError, connect, end_call, talk
@@ -60,7 +60,7 @@ def one_call_ends(site, server, first, second):
 
 def pause(server, first, second):
     connect(first, second, "102")
-    registered = server.status()["registered"]
+    before = phones_of(server.status())
     began = time.monotonic()
     print(f"host: pause {PAUSE}", flush=True)
     time.sleep(PAUSE + 2)
@@ -72,11 +72,10 @@ def pause(server, first, second):
     detail = confirm(sides)
     if server.closed_at:  # see f4
         with Server.when_it_lets_us_in() as another:
-            after = another.status()["registered"]
+            after = phones_of(another.status())
     else:
-        after = server.status()["registered"]
-    check(after == registered,
-          f"signed in were {len(registered)} phones, and now {len(after)}")
+        after = phones_of(server.status())
+    check(after == before, f"signed in were {len(before)} phones, and now {len(after)}")
     return f"the engine did not say a word for {silence:.1f} s\n{detail}"
 
 

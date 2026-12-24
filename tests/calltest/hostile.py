@@ -20,7 +20,7 @@ NUMBERS = {"101": 1, "102": 1, "103": 1, "104": 1}
 CASES = os.path.join(os.path.dirname(__file__), "odd_messages.txt")
 FLOOD_SECONDS = 10
 REQUESTS = 20_000
-MOST_MB = 2  # more than that, and the engine has kept something of every message
+MOST_KB = 512  # more than that, and the engine has kept something of each message. Measured: 70
 NASTY = [b"99999999999999999999", b"-1", b"\0", b"%", b"\r\n", b'"', b"<", b";", b",", b"\xff",
          b"Content-Length: 4294967296\r\n", b"\r\n\r\n", b"a" * 9000,
          b"\r\nVia: SIP/2.0/UDP a" * 200]
@@ -153,7 +153,7 @@ def works_as_before(site, server):
 def flood(phone, server, next_packet, is_over, rest=0):
     """Send from 20 sockets, with this rest after every 100 packets. Returns how many packets, how
     many replies, and how much the memory has grown."""
-    before = server.status()["memory_mb"]
+    before = server.status()["memory_kb"]
     senders = [Sender(phone, n) for n in range(20)]
     for sender in senders:
         sender.sock.setblocking(False)
@@ -175,8 +175,8 @@ def flood(phone, server, next_packet, is_over, rest=0):
             pass
     for sender in senders:
         sender.sock.close()
-    grown = server.status()["memory_mb"] - before
-    check(grown <= MOST_MB, f"{sent} packets have made the memory grow by {grown} MB")
+    grown = server.status()["memory_kb"] - before
+    check(grown <= MOST_KB, f"{sent} packets have made the memory grow by {grown} KB")
     return sent, heard, grown
 
 
@@ -201,7 +201,7 @@ def nonsense(site, server, talkers):
         end = time.monotonic() + FLOOD_SECONDS
         sent, heard, grown = flood(phone, server, next_packet, lambda _: time.monotonic() > end)
         works_as_before(site, server)
-    return (f"{sent} packets (seed {seed}), {heard} replies, {grown} MB more memory. Meanwhile\n"
+    return (f"{sent} packets (seed {seed}), {heard} replies, {grown} KB more memory. Meanwhile\n"
             f"{talkers.heard}")
 
 
@@ -218,5 +218,5 @@ def without_signature(site, server, talkers):
         check(heard > REQUESTS / 2, f"only {heard} replies, so it has not seen many of them")
         check(server.status()["legs"] == 2, f"{server.status()['legs']} legs, although one calls")
         works_as_before(site, server)
-    return (f"{sent} calls without a signature, {heard} replies, {grown} MB more memory. "
+    return (f"{sent} calls without a signature, {heard} replies, {grown} KB more memory. "
             f"Meanwhile\n{talkers.heard}")

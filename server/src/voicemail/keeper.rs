@@ -2,7 +2,7 @@
 //! wants done with them.
 //!
 //! It looks at everything now and then, so it does not matter if it misses something. Nothing
-//! depends on it: when it cannot go on, messages are still taken and can be heard with `*97`.
+//! depends on it: when it cannot go on, the engine still takes messages.
 
 use std::{
     pin::Pin,
@@ -119,7 +119,7 @@ impl Voicemail {
     }
 
     pub async fn open(&self, place: &MessagePlace) -> Result<Recording, StoreError> {
-        self.store.open(place.mailbox, place.message).await
+        self.store.open(place.extension, place.message).await
     }
 }
 
@@ -247,6 +247,10 @@ impl Keeper {
                 let problem = "there are messages that are in more than one mailbox";
                 memory.complaints.add(problem);
             }
+            if followed.unasked > 0 {
+                let problem = "messages have changed or are gone, and nobody has asked for that";
+                memory.complaints.add(problem);
+            }
             again = Again::Sometime;
         }
         // Also when the files cannot be read here. The engine may well reach them.
@@ -308,8 +312,8 @@ impl Keeper {
                 Ok(()) => {
                     done += 1;
                     // Whether a message is gone or heard, the files say.
-                    if let Task::Erase(mailbox) = task {
-                        self.db.mailbox_erased(mailbox).await?;
+                    if let Task::Erase(extension) = task {
+                        self.db.mailbox_erased(extension).await?;
                     }
                     if done == TASKS_AT_ONCE {
                         break;
