@@ -726,7 +726,7 @@ impl Sip {
             return;
         }
         let dialled = request.uri.user.as_deref().and_then(Dialled::parse);
-        let is_emergency = dialled.as_ref().is_some_and(|it| it.emergency().is_some());
+        let is_emergency = request.uri.is_for_help();
         let (lane, most) = match is_emergency {
             true => (Lane::Emergency, limits::EMERGENCY_LEGS),
             false => (Lane::Ordinary, limits::LEGS),

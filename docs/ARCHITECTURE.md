@@ -504,7 +504,7 @@ They are part of the program. No setting can add or remove one. `+61` in front o
 
 **Who may call them.** Every phone that is signed in. **Planned:** a phone on a local network whose sign-in fails may as well, once it has answered one challenge with anything, because that proves its address. `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` is on by default.
 
-**Never refused for its form.** `urn:service:sos` counts as 000. Of a message with several parts, such as a location, only the one about the sound is read. If nobody can read it, the phone gets our offer. It does not matter what the message requires, or whether it has one usable `Contact`. And a call that a signed-in phone has made and that cannot be carried at all is written down like every other one.
+**Never refused for its form.** `urn:service:sos` counts as 000. Of a message with several parts, such as a location, only the one about the sound is read. If nobody can read it, the phone gets our offer. It does not matter what the message requires, whether it has one usable `Contact`, or whether there are headers behind the address (`?x=y`). And a call that a signed-in phone has made and that cannot be carried at all is written down like every other one. Three things are left out, and get a refusal without an entry: a message that cannot be read, one of another version of SIP, and one with the tag of a call that we do not know. That last one changes an old call, for example after a restart, and must never become a new call to 000.
 
 No limit for ordinary calls applies, on number, time or money. **Planned:** these are the only ones, so that one phone cannot use up what is kept free for all:
 
