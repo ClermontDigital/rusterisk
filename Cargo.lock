@@ -126,7 +126,6 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "sha2",
  "sip",
  "socket2",
  "sound",

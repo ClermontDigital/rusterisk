@@ -12,7 +12,7 @@ use std::{
 use link::{Broken, FORMAT, Site};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
-use types::{Now, Registration, Timestamp, limits};
+use types::{FileSum, Now, Registration, Timestamp, limits};
 
 use self::{
     phones::Phones,
@@ -105,7 +105,7 @@ struct InUse {
     site: Arc<Site>,
     source: Source,
     /// Of its file.
-    sum: Box<str>,
+    sum: FileSum,
     /// What has to be in its file. `None`: it is there.
     unsaved: Option<Vec<u8>>,
     /// The small one was made of it.
@@ -121,7 +121,7 @@ impl InUse {
         Self {
             site,
             source: Source::Server,
-            sum: files::sum(&json).into(),
+            sum: FileSum::of(&json),
             unsaved: Some(json),
             has_small: false,
             breaks: None,
@@ -143,7 +143,7 @@ impl InUse {
     fn named(&self) -> Named {
         Named {
             revision: self.site.revision,
-            sum: self.sum.clone(),
+            sum: self.sum,
         }
     }
 }
@@ -290,7 +290,7 @@ impl<F: Files> Kept<F> {
         while let Some(whole) = place.filter(|place| *place != Place::Small) {
             let found = self.read_again(whole);
             if whole == Place::Current {
-                self.record.tries(found.as_ref().map(|it| &*it.sum));
+                self.record.tries(found.as_ref().map(|it| it.sum));
             }
             if found.is_some() {
                 return found;
@@ -306,7 +306,7 @@ impl<F: Files> Kept<F> {
             let Some(found) = self.read_site(&place.path(), Source::Server) else {
                 continue;
             };
-            if !self.record.is_left_out(&found.sum) {
+            if !self.record.is_left_out(found.sum) {
                 if mem::take(&mut self.leaves_out) != LeavesOut::TheBest {
                     return Some(found);
                 }
@@ -349,8 +349,8 @@ impl<F: Files> Kept<F> {
         let read = |path: &str, is_aside| {
             let found = self.read_site(path, Source::Again { place, is_aside })?;
             // A whole one can be of long ago, with phones that nobody uses any more.
-            let is_known = |sum: &str| place == Place::Small || self.record.is_left_out(sum);
-            (!is_aside || is_known(&found.sum)).then_some(found)
+            let is_known = place == Place::Small || self.record.is_left_out(found.sum);
+            (!is_aside || is_known).then_some(found)
         };
         // Then nothing was put aside.
         let there = self.record.reads_nothing;
@@ -386,7 +386,7 @@ impl<F: Files> Kept<F> {
             Ok(Some(InUse {
                 site: Arc::new(site),
                 source,
-                sum: files::sum(&json).into(),
+                sum: FileSum::of(&json),
                 unsaved: None,
                 has_small: false,
                 breaks: breaks.map(Into::into),
@@ -405,7 +405,7 @@ impl<F: Files> Kept<F> {
     /// start must not use it. Without a disk that works, nobody can know.
     pub fn announce(&mut self, site: Arc<Site>) {
         let about = InUse::new(site);
-        if self.record.good.as_ref() != Some(&about.sum) {
+        if self.record.good != Some(about.sum) {
             self.mark(Trying::New(about.named()));
         }
         self.about = Some(about);
@@ -503,7 +503,7 @@ impl<F: Files> Kept<F> {
         let about = about.filter(|about| Arc::ptr_eq(&about.site, &site));
         let in_use = about.unwrap_or_else(|| InUse::new(site));
         if in_use.unsaved.is_some() {
-            self.record.take(&in_use.sum);
+            self.record.take(in_use.sum);
         }
         self.in_use = Some(in_use);
         self.late = None;
@@ -522,7 +522,7 @@ impl<F: Files> Kept<F> {
             return;
         }
         self.record.at_risk = !self.is_good && !self.is_ending;
-        let good = &self.record.good;
+        let good = self.record.good;
         self.record.trying = self.in_use.as_ref().and_then(|in_use| match in_use.source {
             Source::Again { place, .. } => Some(Trying::Again(place)),
             // It is the only one that the next start reads.
@@ -530,7 +530,7 @@ impl<F: Files> Kept<F> {
             // The next start does not find it, and would blame the one that it finds. Once this one
             // is good, a fault of next week is none of its own.
             Source::Server if in_use.unsaved.is_some() && !self.is_good => {
-                (good.as_ref() != Some(&in_use.sum)).then(|| Trying::New(in_use.named()))
+                (good != Some(in_use.sum)).then(|| Trying::New(in_use.named()))
             }
             _ => None,
         });
@@ -573,7 +573,7 @@ impl<F: Files> Kept<F> {
     /// later one is good. The server knows only its number, so it also ends when another one with
     /// that number is in use.
     pub fn failed_with(&self) -> Option<u64> {
-        let failed = self.record.set_aside.as_ref()?;
+        let failed = self.record.set_aside?;
         let in_use = self.in_use.as_ref().map(InUse::named);
         let is_another = |it: Named| it.revision == failed.revision && it.sum != failed.sum;
         (!in_use.is_some_and(is_another)).then_some(failed.revision)
@@ -702,7 +702,7 @@ impl<F: Files> Kept<F> {
         if in_use.is_small() {
             self.record.has_tried_small = false;
         } else {
-            self.record.trust(&in_use.sum);
+            self.record.trust(in_use.sum);
         }
         Ok(())
     }
@@ -719,7 +719,7 @@ impl<F: Files> Kept<F> {
         // still there. What cannot be read was not good either.
         if let Ok(Some(old)) = files::read(&self.files, &current, SITE_BYTES)
             && old != *json
-            && self.record.good.as_deref() == Some(&*files::sum(&old))
+            && self.record.good == Some(FileSum::of(&old))
         {
             files::replace(&self.files, &Place::Previous.path(), &old)?;
         }
@@ -756,7 +756,7 @@ impl<F: Files> Kept<F> {
             && in_use.unsaved.is_none()
             && in_use.source == Source::Server
         {
-            self.record.good = Some(in_use.sum.clone());
+            self.record.good = Some(in_use.sum);
         }
         if self.written.as_ref() != Some(&self.record) {
             // If it fails, either of them can be there.

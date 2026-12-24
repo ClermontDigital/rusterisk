@@ -8,7 +8,7 @@ use std::{collections::VecDeque, io, sync::Mutex, time::Duration};
 use link::Store;
 use serde::{Deserialize, de::IgnoredAny};
 use tracing::{error, info, warn};
-use types::{JournalId, Random, Timestamp, limits::JOURNAL_ENTRIES};
+use types::{FileSum, JournalId, Random, Timestamp, limits::JOURNAL_ENTRIES};
 
 use super::{Book, Each, Name, Page, Past, RESERVED, STORES, Saved, open};
 use crate::files::{
@@ -93,7 +93,7 @@ fn number(name: &str) -> Option<u64> {
 }
 
 fn sum(json: &[u8]) -> String {
-    let mut sum = files::sum(json);
+    let mut sum = FileSum::of(json).to_string();
     sum.truncate(SUM_DIGITS);
     sum
 }
