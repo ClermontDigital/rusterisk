@@ -456,6 +456,17 @@ mod tests {
         assert_eq!(all, expected);
     }
 
+    /// Whether `message` is taken only after what was sent before it.
+    #[track_caller]
+    fn comes_last<T: Message + Clone + PartialEq + std::fmt::Debug>(before: [T; 2], message: &T) {
+        let (sender, receiver) = queue(&Crowd::default(), || {});
+        for message in before.into_iter().chain([message.clone()]) {
+            sender.send(message).unwrap();
+        }
+        let all: Vec<_> = std::iter::from_fn(|| receiver.next()).collect();
+        assert_eq!((all.len(), all.last()), (3, Some(message)));
+    }
+
     #[test]
     fn a_message_about_two_lanes_overtakes_nothing_about_either() {
         let (ordinary, emergency) = (leg(Lane::Ordinary, 1), leg(Lane::Emergency, 1));
@@ -467,20 +478,21 @@ mod tests {
         ] {
             let id = OfferId { by: Side::Us, n: 0 };
             let like = Some(b);
-            let to = Dialled::parse("102").unwrap();
-            let joining = Some(b);
-            assert_eq!(SoundOrder::Join { a, b }.lane(), expected);
-            assert_eq!(SoundOrder::MakeOffer { leg: a, id, like }.lane(), expected);
-            assert_eq!(SoundOrder::MakeAnswer { leg: a, id, like }.lane(), expected);
-            assert_eq!(
-                SignalEvent::Transfer {
-                    leg: a,
-                    to,
-                    joining
-                }
-                .lane(),
-                expected
-            );
+            for order in [
+                SoundOrder::Join { a, b },
+                SoundOrder::MakeOffer { leg: a, id, like },
+                SoundOrder::MakeAnswer { leg: a, id, like },
+            ] {
+                assert_eq!(order.lane(), expected);
+                comes_last([a, b].map(|leg| SoundOrder::Close { leg }), &order);
+            }
+            let transfer = SignalEvent::Transfer {
+                leg: a,
+                to: Dialled::parse("102").unwrap(),
+                joining: Some(b),
+            };
+            assert_eq!(transfer.lane(), expected);
+            comes_last([a, b].map(|leg| SignalEvent::Confirmed { leg }), &transfer);
         }
     }
 
