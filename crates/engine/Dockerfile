@@ -27,11 +27,14 @@ COPY crates ./crates
 # Cargo goes by file times, and these files can be older than the placeholders above.
 RUN find crates -name '*.rs' -exec touch {} + \
  && cargo build --release --locked --package engine
+# A new volume takes over the owner of the folder that it is mounted at.
+RUN install -d -o 10002 -g 10002 -m 0755 /empty
 
 
 # The program has everything it needs in it, also the time zones. So there is nothing else here: no
 # shell, no other program and no library.
 FROM scratch
 COPY --from=build /src/target/release/rusterisk-engine /
+COPY --from=build --chown=10002:10002 /empty /run/engine
 USER 10002:10002
 ENTRYPOINT ["/rusterisk-engine"]
