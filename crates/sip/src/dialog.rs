@@ -25,6 +25,8 @@ pub struct Dialog {
 /// Our `ACK` for a 200. It goes out again when the 200 does.
 #[derive(Debug)]
 pub struct Ack {
+    /// The number of the `INVITE`.
+    pub cseq: u32,
     /// Who sent the 200.
     pub tag: Option<Box<str>>,
     pub message: Box<[u8]>,
@@ -70,11 +72,16 @@ impl Dialog {
     /// What the call is from now on with the phone that sent this 200.
     pub fn answered_by(&self, response: &Response) -> Self {
         let mut dialog = self.with_tag_of(response);
-        if let Some(contact) = &response.contact {
-            dialog.target = contact.clone();
-        }
+        dialog.move_to(response.contact.as_deref());
         dialog.routes = response.record_route.iter().rev().cloned().collect();
         dialog
+    }
+
+    /// With every round, a phone can say anew where it is.
+    pub fn move_to(&mut self, contact: Option<&str>) {
+        if let Some(contact) = contact {
+            self.target = contact.into();
+        }
     }
 }
 

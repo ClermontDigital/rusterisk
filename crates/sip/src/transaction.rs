@@ -153,6 +153,11 @@ impl InviteReceived {
         matches!(self.state, Received::Refused(_))
     }
 
+    /// The phone has our last reply, or we have stopped waiting for it to say so.
+    pub fn is_done(&self) -> bool {
+        self.state == Received::Done
+    }
+
     /// Something that is not final, such as "ringing".
     pub fn progress(&mut self, path: Path, reply: Vec<u8>, out: &mut Out) {
         if self.is_waiting() {
@@ -225,7 +230,10 @@ pub struct InviteSent {
 enum Sent {
     /// Nothing has come back yet.
     Calling(Repeat),
-    Ringing,
+    /// Something has come back, and the answer is still missing. `until`: we wait no longer.
+    Ringing {
+        until: Option<Duration>,
+    },
     Done,
 }
 
@@ -261,9 +269,9 @@ impl InviteSent {
         self.state == Sent::Done
     }
 
-    pub fn rings(&mut self) {
+    pub fn rings(&mut self, until: Option<Duration>) {
         if self.is_calling() {
-            self.state = Sent::Ringing;
+            self.state = Sent::Ringing { until };
             self.request = Box::default();
         }
     }
@@ -274,10 +282,11 @@ impl InviteSent {
     }
 
     pub fn step(&mut self, now: Duration, path: Path, out: &mut Out) -> Step {
-        let Sent::Calling(repeat) = &mut self.state else {
-            return Step::Wait;
+        let step = match &mut self.state {
+            Sent::Calling(repeat) => repeat.step(now),
+            Sent::Ringing { until: Some(until) } if *until <= now => Step::GiveUp,
+            Sent::Ringing { .. } | Sent::Done => Step::Wait,
         };
-        let step = repeat.step(now);
         match step {
             Step::Wait => {}
             Step::Again => out.packets.push((path, self.request.to_vec())),
@@ -289,7 +298,8 @@ impl InviteSent {
     pub fn next_due(&self) -> Option<Duration> {
         match &self.state {
             Sent::Calling(repeat) => Some(repeat.next),
-            Sent::Ringing | Sent::Done => None,
+            Sent::Ringing { until } => *until,
+            Sent::Done => None,
         }
     }
 }

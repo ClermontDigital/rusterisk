@@ -1,4 +1,4 @@
-use types::{Gone, Refusal};
+use types::Refusal;
 
 use super::*;
 
@@ -99,24 +99,6 @@ fn a_whole_call() {
     world.nothing_went_out();
     world.no_event();
     world.no_leg_is_left();
-}
-
-/// When a message is sent again, if it is one that has at most 4 seconds between two times.
-const OFTEN: [f64; 10] = [0.5, 1.5, 3.5, 7.5, 11.5, 15.5, 19.5, 23.5, 27.5, 31.5];
-/// The same for a call to a phone.
-const SELDOM: [f64; 6] = [0.5, 1.5, 3.5, 7.5, 15.5, 31.5];
-
-fn each(times: &[f64], what: &str) -> Vec<(f64, String)> {
-    times.iter().map(|time| (*time, what.to_owned())).collect()
-}
-
-fn gone(leg: LegId, why: Gone) -> SignalEvent {
-    SignalEvent::Gone { leg, why }
-}
-
-fn answer(world: &mut World, leg: LegId) {
-    let sdp = sdp(ANSWER);
-    world.order(SignalOrder::Answer { leg, sdp });
 }
 
 // Calls from a phone.
@@ -953,35 +935,19 @@ fn nobody_else_can_answer_a_call() {
 }
 
 #[test]
-fn a_new_offer_gets_488_and_the_call_goes_on() {
+fn a_request_that_we_do_not_know() {
     let mut world = World::new();
     let (caller, ok) = Caller::talks(&mut world);
-    let contact = format!("Contact: <sip:{ANNA}@{ANNA_AT}>\r\n");
-    let offer = caller.within("INVITE", &ok, &(contact + &with_body(OFFER)));
-    let refused = |world: &mut World| {
-        world.send(ANNA_AT, &offer);
-        world.got_one(ANNA_AT, "488")
-    };
-    let first = refused(&mut world);
-    assert_eq!(first, refused(&mut world));
-    assert_eq!(first.header("To"), ok.header("To"));
-    let again = Caller {
-        invite: offer,
-        ..caller
-    };
-    world.send(ANNA_AT, &again.about_invite("ACK", first.header("To")));
-    world.wait(100.0);
-    world.nothing_went_out();
-    world.no_event();
-    world.send(ANNA_AT, &again.within("INFO", &ok, ""));
+    world.send(ANNA_AT, &caller.within("INFO", &ok, ""));
     let refused = world.got_one(ANNA_AT, "405");
     assert_eq!(
         refused.header("Allow"),
         "INVITE, ACK, CANCEL, BYE, OPTIONS, REGISTER"
     );
-    world.send(ANNA_AT, &again.within("BYE", &ok, ""));
+    world.no_event();
+    world.send(ANNA_AT, &caller.within("BYE", &ok, ""));
     world.got_one(ANNA_AT, "200");
-    assert_eq!(world.event(), gone(again.leg, Gone::HungUp));
+    assert_eq!(world.event(), gone(caller.leg, Gone::HungUp));
 }
 
 // What the exchange says.
@@ -1074,12 +1040,8 @@ fn a_leg_is_called_once() {
 fn an_order_from_a_later_stage_ends_the_leg() {
     let mut world = World::new();
     let (leg, _) = talk_to_ben(&mut world, 1);
-    let id = types::OfferId {
-        by: types::Side::Us,
-        n: 1,
-    };
-    let sdp = sdp(OFFER);
-    world.order(SignalOrder::Offer { leg, id, sdp });
+    let result = Ok(());
+    world.order(SignalOrder::TransferResult { leg, result });
     assert_eq!(world.event(), gone(leg, Gone::Broken));
     world.got_one(BEN_AT, "BYE");
 }
@@ -1097,6 +1059,7 @@ fn emergency_calls_have_a_lane_and_room_of_their_own() {
             panic!("no call");
         };
         assert_eq!(leg.lane, Lane::Ordinary);
+        world.wait(0.06);
     }
     let invite = anna.invite(&mut world, "102");
     let full = world.got_one(ANNA_AT, "503");
@@ -1117,22 +1080,6 @@ fn emergency_calls_have_a_lane_and_room_of_their_own() {
         assert_eq!(leg.lane, Lane::Emergency, "{number}");
         assert!(dialled.emergency().is_some());
     }
-}
-
-/// How much memory the only leg takes up.
-#[track_caller]
-fn size(world: &World) -> usize {
-    let sizes: Vec<usize> = world.sip.legs.iter().map(|leg| leg.bytes()).collect();
-    let [size] = sizes[..] else {
-        panic!("{sizes:?}");
-    };
-    size
-}
-
-/// Ten values for `Record-Route`, as long as they can be.
-fn long_routes() -> String {
-    let route = format!("<sip:{}>", "r".repeat(690));
-    format!("Record-Route: {}\r\n", [&*route; 10].join(","))
 }
 
 #[test]
@@ -1201,15 +1148,21 @@ fn what_is_left_of_calls_has_a_limit() {
     let mut first = None;
     for _ in 0..types::limits::ENDED_CALLS + 1 {
         let invite = anna.invite(&mut world, "102");
-        first.get_or_insert(invite);
         world.got_one(ANNA_AT, "100");
         let SignalEvent::Called { leg, .. } = world.event() else {
             panic!("no call");
         };
         world.end(leg, Cause::NotFound);
-        world.got_one(ANNA_AT, "404");
+        let refused = world.got_one(ANNA_AT, "404");
+        let phone = anna;
+        let caller = Caller { phone, invite, leg };
+        let ack = caller.about_invite("ACK", refused.header("To"));
+        world.send(ANNA_AT, &ack);
+        world.wait(0.06);
+        first.get_or_insert(caller.invite);
+        anna = caller.phone;
     }
-    let left = world.sip.legs.due(Duration::MAX).len();
+    let left = world.sip.legs.iter().count();
     assert_eq!(left, types::limits::ENDED_CALLS);
     // The oldest one had to go, so its request is a new one, with a counter that was used before.
     world.send(ANNA_AT, &first.unwrap());

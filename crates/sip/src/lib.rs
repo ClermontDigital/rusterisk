@@ -166,10 +166,16 @@ impl Sip {
             SignalOrder::End { leg, why } => {
                 self.step(now, leg, out, |leg, cx| leg.end(why, cx));
             }
-            SignalOrder::Offer { leg, .. }
-            | SignalOrder::Accept { leg, .. }
-            | SignalOrder::Reject { leg, .. }
-            | SignalOrder::TransferResult { leg, .. } => {
+            SignalOrder::Offer { leg, id, sdp } => {
+                self.step(now, leg, out, |leg, cx| leg.offer(id, sdp, cx));
+            }
+            SignalOrder::Accept { leg, id, sdp } => {
+                self.step(now, leg, out, |leg, cx| leg.accept(id, &sdp, cx));
+            }
+            SignalOrder::Reject { leg, id, why } => {
+                self.step(now, leg, out, |leg, cx| leg.reject(id, why, cx));
+            }
+            SignalOrder::TransferResult { leg, .. } => {
                 error!(?leg, "an order that cannot be carried out yet");
                 self.step(now, leg, out, |leg, cx| leg.fail(cx));
             }
@@ -219,8 +225,14 @@ impl Sip {
         step: impl FnOnce(&mut Leg, &mut Context<'_>),
     ) {
         if let Some(mut leg) = self.legs.take(id) {
-            let office = self.settings.office;
-            step(&mut leg, &mut Context { now, office, out });
+            let cx = &mut Context {
+                now,
+                office: self.settings.office,
+                random: &mut *self.random,
+                out,
+            };
+            step(&mut leg, cx);
+            leg.go_on(cx);
             self.legs.put(now, leg);
         }
     }
@@ -269,20 +281,26 @@ impl Sip {
         is_here(leg.path) || home.is_some_and(|home| is_here(home.path))
     }
 
-    fn leg_of(&self, path: Path, request: &Request) -> Option<LegId> {
+    fn leg_of(&self, path: Path, request: &Request) -> Option<&Leg> {
         let leg = self.legs.by_tag(request.to_tag.as_deref()?)?;
-        (self.is_from_phone(leg, path) && leg.is_theirs(request)).then_some(leg.id)
+        (self.is_from_phone(leg, path) && leg.is_theirs(request)).then_some(leg)
     }
 
     fn within_call(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
-        match self.leg_of(path, request) {
-            Some(id) => self.step(now, id, out, |leg, cx| leg.request(path, request, cx)),
-            None => self.reply(481, path, request, out),
+        let Some(leg) = self.leg_of(path, request) else {
+            self.reply(481, path, request, out);
+            return;
+        };
+        let (id, device) = (leg.id, leg.device.clone());
+        if request.method != Method::Bye && !self.auth.may_ask(now, &device) {
+            self.reply(500, path, request, out);
+            return;
         }
+        self.step(now, id, out, |leg, cx| leg.request(path, request, cx));
     }
 
     fn ack(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
-        if let Some(id) = self.leg_of(path, request) {
+        if let Some(id) = self.leg_of(path, request).map(|leg| leg.id) {
             self.step(now, id, out, |leg, cx| {
                 leg.answer_arrived(path, request, cx)
             });
@@ -340,6 +358,10 @@ impl Sip {
         let Some((device, remote)) = self.sign_in(now, path, request, false, out) else {
             return;
         };
+        if !self.auth.may_ask(now, &device) {
+            self.reply(500, path, request, out);
+            return;
+        }
         let change = self.registrar.register(now, &device, path, request);
         let code = change.as_ref().map_or_else(|code| *code, |_| 200);
         let contact = self.registrar.find(&device);
@@ -382,6 +404,10 @@ impl Sip {
         let Some((device, remote)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
+        if !is_emergency && !self.auth.may_ask(now, &device) {
+            self.reply(500, path, request, out);
+            return;
+        }
         let (lane, most) = match is_emergency {
             true => (Lane::Emergency, limits::EMERGENCY_LEGS),
             false => (Lane::Ordinary, limits::LEGS),
@@ -394,22 +420,24 @@ impl Sip {
         };
         let from = Caller::Device(device.clone());
         let mut leg = Leg::received(id, self.new_tag(), device, path, request, contact);
-        let office = self.settings.office;
-        let cx = &mut Context { now, office, out };
-        match (dialled, &request.content) {
-            (None, _) => leg.refuse(404, cx),
-            (Some(_), _) if is_full => leg.refuse(503, cx),
-            // The phone wants our offer first.
-            (Some(_), Content::Nothing) => leg.refuse(488, cx),
-            (Some(_), Content::Other) => leg.refuse(415, cx),
-            (Some(dialled), Content::Sdp(sdp)) => {
+        let cx = &mut Context {
+            now,
+            office: self.settings.office,
+            random: &mut *self.random,
+            out,
+        };
+        match dialled {
+            None => leg.refuse(404, cx),
+            Some(_) if is_full => leg.refuse(503, cx),
+            Some(_) if request.content == Content::Other => leg.refuse(415, cx),
+            Some(dialled) => {
                 leg.trying(cx);
                 out.events.push(SignalEvent::Called {
                     leg: id,
                     from,
                     address: remote.ip(),
                     dialled,
-                    sdp: Some(sdp.clone()),
+                    sdp: request.content.sdp(),
                 });
             }
         }
@@ -456,7 +484,13 @@ impl Sip {
             call: call.map(|call| call.expose()),
             sdp,
         };
-        let leg = Leg::call(call, &mut Context { now, office, out });
+        let cx = &mut Context {
+            now,
+            office,
+            random: &mut *self.random,
+            out,
+        };
+        let leg = Leg::call(call, cx);
         self.legs.put(now, leg);
     }
 }

@@ -33,6 +33,8 @@ pub struct Auth {
 struct Device {
     digest: Box<str>,
     used: Used,
+    /// When it began something within the last second.
+    asked: VecDeque<Duration>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +79,7 @@ impl Auth {
             let known = known.unwrap_or_else(|| Device {
                 digest: digest.into(),
                 used: Used::default(),
+                asked: VecDeque::new(),
             });
             self.devices.insert(device.id.clone(), known);
         }
@@ -132,6 +135,24 @@ impl Auth {
         }
         self.brake.passed(&pair);
         Ok(pair.0)
+    }
+
+    /// Whether this device may begin something now, or has to wait because it has begun too much.
+    pub fn may_ask(&mut self, now: Duration, device: &DeviceId) -> bool {
+        const WITHIN: Duration = Duration::from_secs(1);
+        let Some(device) = self.devices.get_mut(device) else {
+            // It was removed, and the last of its calls are about to end.
+            return true;
+        };
+        let is_over = |time: &Duration| time.saturating_add(WITHIN) <= now;
+        while device.asked.front().is_some_and(is_over) {
+            device.asked.pop_front();
+        }
+        let may_ask = device.asked.len() < limits::REQUESTS_PER_SECOND;
+        if may_ask {
+            device.asked.push_back(now);
+        }
+        may_ask
     }
 
     fn nonce(&self, made_at: u32, serial: u64, address: IpAddr) -> String {

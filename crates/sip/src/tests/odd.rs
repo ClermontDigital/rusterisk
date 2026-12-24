@@ -432,11 +432,21 @@ fn mistakes_that_get_a_reply() {
     ] {
         is_refused(replaced(from, to), Some(code));
     }
-    // [sdp01] A late offer.
-    is_refused(
-        |invite| invite.split_once("Content-Type").unwrap().0.to_owned() + "\r\n",
-        Some("488"),
-    );
+}
+
+#[test]
+fn a_call_without_an_offer() {
+    // [sdp01] The phone wants ours first.
+    let without = |invite: &str| {
+        let (head, _) = invite.split_once("Content-Type").unwrap();
+        format!("{head}\r\n")
+    };
+    let (mut world, got) = invite_with(without);
+    assert_eq!(got[0].what(), "100");
+    assert!(matches!(
+        world.event(),
+        SignalEvent::Called { sdp: None, .. }
+    ));
 }
 
 #[test]
