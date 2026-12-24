@@ -25,7 +25,7 @@ flowchart LR
     outside["Mail server,<br/>Apple and Google"]
 
     subgraph machine["One Linux machine"]
-        proxy["proxy<br/>nginx, TLS"]
+        proxy["proxy<br/>TLS"]
         engine["engine<br/>makes the calls"]
         server["server<br/>pages, accounts, mail"]
         sites[("Engine's disk<br/>site, journal")]
@@ -52,7 +52,7 @@ flowchart LR
 
 **The server** is everything around the calls: the web pages, accounts, the database, mail, and waking mobile phones. It tells the engine what the office looks like, and the engine tells it what happened.
 
-**The proxy** is the only part that the internet reaches over TCP. It holds the certificate, and passes pages to the server and apps to the engine.
+**The proxy** is the only part that the internet reaches over TCP. It holds the certificate, and passes pages to the server and apps to the engine. It will be a small program of our own in Rust, whose design is not finished.
 
 Each runs in a container of its own. The engine uses the network of the machine directly, and the other two share a private one.
 

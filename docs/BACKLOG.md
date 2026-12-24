@@ -28,7 +28,7 @@ Rusterisk is not ready for production. An office also needs these:
 
 ## Production setup
 
-- Rebuild the images on a schedule, and watch for security advisories of nginx and the base images.
+- Rebuild the images on a schedule, and watch for security advisories of what is in them.
 - Sign the list of image digests of each release, and check it before an update.
 - Put a file with the licences of all crates into the images before they are published. Generate it from `Cargo.lock` in the build. Several licences ask for their text to go with the program.
 
@@ -49,7 +49,7 @@ Rusterisk is not ready for production. An office also needs these:
 
 ## Server
 
-- Build the commands that `rusterisk` needs: `snapshot`, `check-database` and `check`, and watch the end of the certificate. [ARCHITECTURE.md](ARCHITECTURE.md) says what each must do.
+- Build what backups and updates need from the server: a whole copy of the database while it runs, a check of a copy before it is used, and a list of problems with what to do about each. Watch the end of the certificate.
 - Never edit a migration once a site has run it. Add a new one.
 - Start with a database in which a single row belongs to nothing any more, such as a recovery code without its account. Today the server stops and says to restore a backup, and `reset-account` stops as well. Calls go on meanwhile.
 - Let the API list and delete an extension whose stored number is not valid.
