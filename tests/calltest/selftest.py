@@ -60,7 +60,7 @@ def line_cases():
     bad = Site()
     bad.for_engine = lambda: site
     yield "a file with a line", allows(bad.write), False
-    yield "a message with a line", allows(Server.apply, None, site), False
+    yield "a message with a line", allows(Server.send, None, {"Apply": {"site": site}}), False
 
 
 def run_case(index, case):

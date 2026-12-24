@@ -92,6 +92,13 @@ docker build --quiet --tag "$phones_image" --target "$phones" "$root/tests" >/de
 make_network
 
 if [ "${1:-}" = --selftest ]; then
+  # Docker's own network has a way out. Whoever looks for one before the tests has to see it there.
+  if ! docker run --rm --name "$run-phones" --read-only --cap-drop ALL \
+    --security-opt no-new-privileges "$phones_image" \
+    python3 -c "import sys; from calltest.site import has_a_way_out; sys.exit(not has_a_way_out())"; then
+    echo "The tests would not notice that their network has a way out." >&2
+    exit 1
+  fi
   docker run --rm --name "$run-phones" --init --read-only --cap-drop ALL --network "$run" \
     --security-opt no-new-privileges --tmpfs /work:uid=10001,mode=700,size=128m \
     "$phones_image" python3 -m calltest.selftest
