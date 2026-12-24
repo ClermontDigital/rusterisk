@@ -376,7 +376,10 @@ mod tests {
             (STRANGER_LEGS, STRANGER_CALLS),
             (STRANGER_LEGS_WITHOUT_LIST, STRANGER_CALLS_WITHOUT_LIST),
         ] {
-            assert!((1..=2).contains(&(legs - calls)), "{legs} legs, {calls} calls");
+            assert!(
+                (1..=2).contains(&(legs - calls)),
+                "{legs} legs, {calls} calls"
+            );
         }
     }
 
@@ -509,7 +512,7 @@ mod tests {
         }
         // None, one, both, the largest byte, and in a protocol the codes of its replies.
         let is_code = part == "sip" && (100..700).contains(&number);
-        if number < 2 || number == u8::MAX.into() || is_code {
+        if number < 2 || number == u64::from(u8::MAX) || is_code {
             return false;
         }
         if part == "calls" {
@@ -591,9 +594,16 @@ mod tests {
                 }
             }
             let gone: Vec<_> = own.iter().filter(|name| !known.contains(**name)).collect();
-            assert!(gone.is_empty(), "{part} has none of these any more: {gone:?}");
+            assert!(
+                gone.is_empty(),
+                "{part} has none of these any more: {gone:?}"
+            );
         }
-        assert!(bare.is_empty(), "belongs in limits.rs:\n{}", bare.join("\n"));
+        assert!(
+            bare.is_empty(),
+            "belongs in limits.rs:\n{}",
+            bare.join("\n")
+        );
     }
 
     #[test]
@@ -615,7 +625,10 @@ mod tests {
         }
         for (part, code) in [
             ("calls", "const MOST: usize = limits::LEGS;"),
-            ("calls", "const NAME: [Self; 3] = [Self::A, Self::B, Self::C];"),
+            (
+                "calls",
+                "const NAME: [Self; 3] = [Self::A, Self::B, Self::C];",
+            ),
             ("calls", "Cause::Busy => 4,"),
             ("calls", "if places.len() < 2 * limits::DEVICES {"),
             ("calls", "if legs.len() > 1 { // more than 40"),
