@@ -446,7 +446,7 @@ mod tests {
         fake.writes(Store::Calls, Entry::Started);
         let failed = timeout(stuck_for * 3 / 2, server.failed()).await;
         assert!(failed.is_err(), "{failed:?}");
-        let mail = mails.received().remove(0);
+        let mail = until(|| async { mails.received().into_iter().next() }).await;
         assert_eq!(mail.header("Subject"), "Calls are not being recorded");
         server.db.extensions().await.unwrap();
 

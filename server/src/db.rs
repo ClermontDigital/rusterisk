@@ -23,7 +23,6 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::error;
 
 use crate::{
-    complaints::Complaints,
     random, site,
     types::{
         DeviceId, DeviceKind, DeviceName, DisplayName, ExtensionNumber, KeyHash, MailboxId,
@@ -99,21 +98,9 @@ pub enum DbError {
     LastRevision,
 }
 
-impl DbError {
-    /// Whether another program holds the file.
-    fn is_busy(&self) -> bool {
-        let Self::Sql(sqlx::Error::Database(error)) = self else {
-            return false;
-        };
-        let code = error.code().and_then(|code| code.parse::<u32>().ok());
-        // SQLITE_BUSY. The higher bits say more about it.
-        code.is_some_and(|code| code & 0xff == 5)
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct DbTiming {
-    /// How often to look whether a change can begin.
+    /// How often to look whether our connection comes back.
     pub look_every: Duration,
     /// After so long, a change does not come to its end any more.
     pub stuck_for: Duration,
@@ -277,14 +264,10 @@ impl Db {
     /// else can read or change anything. A new start gives us another one. It would not help
     /// against another program that holds the file, or a full disk.
     pub async fn until_stuck(self, timing: DbTiming) {
-        let mut complaints = Complaints::default();
         loop {
-            // One that has begun is taken back at once.
-            let begun = timeout(timing.stuck_for, self.begin()).await;
-            if begun.is_ok_and(|begun| begun.is_err_and(|error| error.is_busy())) {
-                complaints
-                    .add("nothing can be changed, because another program holds the database");
-            }
+            // It goes back at once. Nothing is asked of the file, because that could take long, and
+            // everybody else would have to wait.
+            drop(timeout(timing.stuck_for, self.pool.acquire()).await);
             let handed_out = *self
                 .handed_out
                 .lock()
@@ -929,6 +912,24 @@ mod tests {
         watch().await.unwrap();
     }
 
+    /// Pushes and pages need to read only.
+    #[tokio::test]
+    async fn looking_after_the_connection_holds_up_nobody() {
+        let (dir, db) = open().await;
+        let file = dir.path().join("test.db");
+        let mut other = options(&file).connect().await.unwrap();
+        let begun = sqlx::raw_sql("BEGIN IMMEDIATE").execute(&mut other);
+        begun.await.unwrap();
+        let watch = tokio::spawn(db.clone().until_stuck(IMPATIENT));
+        for _ in 0..20 {
+            sleep(IMPATIENT.look_every).await;
+            let read = timeout(Duration::from_secs(1), db.extensions()).await;
+            read.expect("nobody holds it up").unwrap();
+        }
+        assert!(!watch.is_finished());
+        watch.abort();
+    }
+
     /// It does not end the service either, which would not make any room.
     #[tokio::test]
     async fn after_a_full_disk_everything_works_again() {
@@ -946,7 +947,6 @@ mod tests {
         }
         let error = full.unwrap_err();
         assert!(error.to_string().contains("full"), "{error}");
-        assert!(!error.is_busy());
         // Only the connection from before has no room.
         add(&db, "101").await.unwrap();
     }
@@ -976,7 +976,7 @@ mod tests {
         );
         // Another one does wait, and hears that it was in vain.
         let error = add(&db, "101").await.unwrap_err();
-        assert!(error.is_busy(), "{error}");
+        assert!(error.to_string().contains("locked"), "{error}");
     }
 
     pub(super) async fn add(db: &Db, number: &str) -> Result<DeviceId, DbError> {
