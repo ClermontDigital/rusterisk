@@ -36,7 +36,7 @@ use types::{
 use crate::{
     asking::Outside,
     auth::{Auth, NotSignedIn, Wish},
-    complaints::{Complaints, Strangers, clean},
+    complaints::{Complaints, Strangers, clean, short},
     dialog::tag_of_branch,
     gate::{Dropped, Gate},
     leg::{Context, Leg, NewCall, Party},
@@ -447,6 +447,7 @@ impl Sip {
                 false => None,
             };
             let Some(contact) = contact else {
+                let device = short(device.as_str());
                 debug!(%device, "did not restore where a phone is");
                 continue;
             };
@@ -497,8 +498,8 @@ impl Sip {
     fn expire(&mut self, now: Duration, out: &mut Out) {
         for (device, path) in self.registrar.expire(now) {
             if let Some(unsaid) = self.ran_out.add(now) {
-                let address = path.remote().map(display);
-                info!(unsaid, %device, address, "a phone did not sign in again in time");
+                let (name, address) = (short(device.as_str()), path.remote().map(display));
+                info!(unsaid, device = %name, address, "a phone did not sign in again in time");
             }
             out.events.push(unregistered(device));
         }
@@ -785,6 +786,7 @@ impl Sip {
             (Ok(_), _) => {}
             (Err((code, why)), _) => {
                 if let Some(unsaid) = self.cannot_register.add(now) {
+                    let device = short(device.as_str());
                     info!(unsaid, %device, code, "a phone could not register: {why}");
                 }
             }

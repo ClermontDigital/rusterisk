@@ -208,7 +208,7 @@ fn a_phone_that_never_replies_is_rung_all_the_same() {
             world.got_one(BEN_AT, "INVITE");
         });
         let lines = lines.lock().unwrap();
-        let about: Vec<&String> = lines.iter().filter(|line| line.contains(BEN)).collect();
+        let about: Vec<&String> = lines.iter().filter(|line| line.contains(SHORT)).collect();
         assert_eq!(about.len(), 1, "{about:?}");
         assert!(about[0].contains("does not reply to OPTIONS"), "{about:?}");
     }
@@ -414,7 +414,7 @@ fn the_log_says_once_an_hour_that_a_phone_is_gone_and_back() {
         assert_eq!(said.len(), parts.len(), "{said:?}");
         for (line, part) in said.iter().zip(parts) {
             assert!(line.contains(part), "no {part:?} in {line}");
-            assert!(line.contains(&format!("device={BEN} address=192.168.1.12:5060")));
+            assert!(line.contains("device=d000... address=192.168.1.12:5060"));
         }
     };
     with_log(&lines, || {
@@ -462,7 +462,7 @@ fn the_log_remembers_a_phone_that_was_signed_out() {
                 let line = said.remove(1);
                 for part in [
                     "did not sign in again in time",
-                    &format!("device={BEN} address=192.168.1.12:5060"),
+                    "device=d000... address=192.168.1.12:5060",
                 ] {
                     assert!(line.contains(part), "no {part:?} in {line}");
                 }

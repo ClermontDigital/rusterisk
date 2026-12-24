@@ -19,7 +19,7 @@ use tracing::info;
 use types::{DeviceId, DeviceKind, REALM, Random, SipDigest, limits};
 
 use crate::{
-    complaints::{Complaints, clean},
+    complaints::{Complaints, short},
     message::{Echo, Name, Request, Uri, split},
 };
 
@@ -202,7 +202,7 @@ impl Auth {
         // Or someone could take the signature of one call for a call to another number.
         if !signed.is_for(request) {
             if let Some(unsaid) = self.for_others.add(now) {
-                let (device, method) = (&pair.0, request.method.as_str());
+                let (device, method) = (short(pair.0.as_str()), request.method.as_str());
                 info!(
                     unsaid, %address, %device, method,
                     "a phone cannot sign in: the uri that it signed is not the one of its request"
@@ -302,14 +302,15 @@ impl Auth {
     }
 }
 
-/// What the log may say of a username. Some people put the password into the wrong field, so
-/// whatever does not look like the ID of a device is cut short.
+/// What the log may say of a username. Some people put the password into the wrong field. So of
+/// what does not look like the ID of a device, it also says how long it is.
 fn shown(user: &str) -> String {
+    let start = short(user);
     if DeviceId::parse(user).is_ok() {
-        return user.to_owned();
+        return start;
     }
-    let (start, length) = (clean(user, 4), user.chars().count());
-    format!("{start}... ({length} characters, an ID has {USERNAME})")
+    let length = user.chars().count();
+    format!("{start} ({length} characters, an ID has {USERNAME})")
 }
 
 fn whole_seconds(now: Duration) -> u32 {
