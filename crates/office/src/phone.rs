@@ -878,7 +878,9 @@ impl Phone {
             }
             TakesCalls::WhenTold => {}
         }
-        let expires = message.get("Expires").and_then(|seconds| seconds.parse().ok());
+        let expires = message
+            .get("Expires")
+            .and_then(|seconds| seconds.parse().ok());
         let rings_for = match self.habits.keeps_to_expires {
             true => expires.map(Duration::from_secs),
             false => Some(RINGS_AT_MOST),
