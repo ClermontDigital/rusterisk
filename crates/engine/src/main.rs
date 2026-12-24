@@ -27,7 +27,7 @@ use crate::{
     exchange::{ExchangeThread, Rules, bell},
     network::{GOODBYE, NetworkThread, Signalling},
     queue::{Crowd, queue},
-    settings::{Settings, StartError},
+    settings::{Mark, Settings, StartError, mark},
     sound::{Bridge, Ports, SoundThread},
     watchdog::{LOOK_EVERY, Pulse, Watchdog},
     world::{Clock, SystemRandom},
@@ -193,6 +193,7 @@ fn open_ports(
     runtime: &Runtime,
 ) -> Result<(UdpSocket, Ports), StartError> {
     let socket = settings::open_port(listen, settings.phone_port)?;
+    mark([&socket], Mark::Signalling);
     let _inside = runtime.enter();
     let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
     Ok((socket, Ports::open(listen, settings.sound_ports.clone())?))

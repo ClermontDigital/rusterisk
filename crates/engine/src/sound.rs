@@ -18,7 +18,7 @@ use types::{Now, SoundEvent, SoundOrder, limits::SOUND_PACKET_BYTES};
 use crate::{
     complaints::Complaints,
     queue::{Full, Message, Receiver, Sender},
-    settings::{StartError, open_port},
+    settings::{Mark, StartError, mark, open_port},
     watchdog::{self, Pulse},
     world::Clock,
 };
@@ -82,6 +82,7 @@ impl Ports {
                 .map_err(StartError::System)?;
             sockets.push((port, socket));
         }
+        mark(sockets.iter().map(|(_, socket)| socket), Mark::Sound);
         Ok(Self {
             poll,
             waker: Arc::new(waker),
@@ -401,6 +402,14 @@ mod tests {
         bench.thread.run(&Pulse::default()).unwrap();
         end.join().unwrap();
         assert!(bench.events.is_over());
+    }
+
+    #[test]
+    fn all_ports_are_marked() {
+        let (open, _) = free_ports(4);
+        let marks = open.sockets.iter();
+        let marks = marks.map(|(_, socket)| socket2::SockRef::from(socket).tos_v4().unwrap());
+        assert_eq!(marks.collect::<Vec<_>>(), [Mark::Sound as u32; 4]);
     }
 
     #[test]
