@@ -796,9 +796,9 @@ fn orders_that_cannot_be_done_end_the_leg() {
     let make_answer = |id| SoundOrder::MakeAnswer { leg, id, like };
     let withdraw = |id| SoundOrder::Withdraw { leg, id };
     let later = |id| OfferId { n: 1, ..id };
-    let play = SoundOrder::Play {
+    let play = |clips: &[Clip]| SoundOrder::Play {
         leg: A,
-        clips: vec![Clip::Hold],
+        clips: clips.to_vec(),
         repeat: false,
     };
     for (before, order) in [
@@ -840,7 +840,8 @@ fn orders_that_cannot_be_done_end_the_leg() {
             take_offer(THEIRS),
         ),
         // What comes in later stages.
-        (vec![], play),
+        (vec![], play(&[Clip::Hold])),
+        (vec![], play(&[Clip::Ringing, Clip::Hold])),
         (vec![], SoundOrder::Apart { leg: A }),
         (vec![], SoundOrder::Start { leg: A }),
         // The same one again.

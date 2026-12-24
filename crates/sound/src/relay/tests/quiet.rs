@@ -64,12 +64,12 @@ fn as_long_as_it_is_quiet_it_is_told_again() {
 #[test]
 fn only_the_first_packet_is_told() {
     let mut bench = caller(A, "");
-    let first = SoundEvent::FirstSound { leg: A };
+    let first = || SoundEvent::FirstSound { leg: A };
     let packet = |n| rtp(8, n, u32::from(n) * 160, 1, &[1; 160]);
     let since = bench.now;
     let quiet = |since| (since + SECOND * 60, SoundEvent::Quiet { leg: A, since });
     assert_eq!(told(&mut bench, SECOND * 70), [quiet(since)]);
-    assert_eq!(say(&mut bench, 10000, A_AT, &packet(1)), [first.clone()]);
+    assert_eq!(say(&mut bench, 10000, A_AT, &packet(1)), [first()]);
     for n in 2..100 {
         assert_eq!(told(&mut bench, PACKET), []);
         assert_eq!(say(&mut bench, 10000, A_AT, &packet(n)), []);
@@ -77,7 +77,7 @@ fn only_the_first_packet_is_told() {
     // From the last one on, and not from the time when it was asked before.
     let since = bench.now;
     assert_eq!(told(&mut bench, SECOND * 60), [quiet(since)]);
-    assert_eq!(say(&mut bench, 10000, A_AT, &packet(100)), [first]);
+    assert_eq!(say(&mut bench, 10000, A_AT, &packet(100)), [first()]);
 }
 
 #[test]

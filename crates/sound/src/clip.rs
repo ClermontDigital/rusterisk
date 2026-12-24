@@ -141,8 +141,11 @@ impl Playing {
     }
 }
 
-/// Turns A-law into what this codec wants. `None` if no clip can be heard in it.
-pub fn converter(codec: Codec) -> Option<fn(u8) -> u8> {
+/// Turns a byte of A-law into what a codec wants.
+pub type Convert = fn(u8) -> u8;
+
+/// `None` if no clip can be heard in this codec.
+pub fn converter(codec: Codec) -> Option<Convert> {
     match codec {
         Codec::Pcma => Some(|byte| byte),
         Codec::Pcmu => Some(to_u_law),

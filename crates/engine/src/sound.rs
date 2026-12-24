@@ -201,7 +201,7 @@ impl<B: Bridge> SoundThread<B> {
                 error!(unsaid, "the queue to the exchange has no room for an event");
             }
             // A call can go on without knowing how a phone sounds.
-            if let SoundEvent::FirstSound { .. } | SoundEvent::Quiet { .. } = event {
+            if let Input::Sound(SoundEvent::FirstSound { .. } | SoundEvent::Quiet { .. }) = event {
                 continue;
             }
             // The exchange then ends the leg, here as well. For this there is always room.
