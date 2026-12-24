@@ -745,14 +745,16 @@ fn both_hang_up_at_once() {
     });
 }
 
-/// The phones write addresses that nobody outside their own network knows, as behind Docker.
+/// The phones write addresses that nobody outside their own network knows, as behind Docker. Every
+/// second one does not ask for replies at the port that it sends from.
 #[test]
 fn phones_behind_a_router() {
     in_all_weathers(|setup| {
         let weather = setup.weather;
         let mut office = open_with(setup, |office| {
             for (last, phone) in (7..).zip(&mut office.phones) {
-                phone.believes(([10, 11, 12, last], 5060).into());
+                phone.habits.sends_from = (last % 2 == 0).then(|| phone.address.port());
+                phone.believes(([10, 11, 12, last], ANOTHER_PORT).into());
             }
         });
         let is_good = connect(&mut office, 0, "102", 1);
