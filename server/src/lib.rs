@@ -21,6 +21,7 @@ pub mod mail;
 pub mod own;
 pub mod push;
 mod random;
+pub mod restored;
 pub mod server;
 pub mod shut;
 pub mod signin;

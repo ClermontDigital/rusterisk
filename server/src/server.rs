@@ -116,11 +116,7 @@ impl Server {
         // The engine is told which phones a push can wake. Until the keys have been read, that is
         // what the settings promise.
         let zone = config.voicemail.zone.iana_name().unwrap_or("UTC");
-        let caretaker = |address| Caretaker {
-            address,
-            url: config.url.as_ref().map(ToString::to_string),
-            zone: config.voicemail.zone.clone(),
-        };
+        let caretaker = Caretaker::of(&config);
         let settings = EngineSettings {
             socket: config.engine_socket.clone(),
             user: SERVER_USER,
@@ -130,10 +126,9 @@ impl Server {
                 has_voicemail: config.voicemail.is_available,
             },
             start_empty: config.start_empty,
-            caretaker: config.mail.warnings.clone().map(caretaker),
+            caretaker: caretaker.clone(),
             gate: gate.clone(),
         };
-        let caretaker = settings.caretaker.clone();
         let (engine, wakes, engine_task) =
             Engine::start(db.clone(), settings, config.timing.engine.clone());
 

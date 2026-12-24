@@ -8,7 +8,7 @@ use std::{
 };
 
 use link::{Entry, Store};
-use rusterisk_server::{http::listener::WebUsers, signin::reset::reset_account};
+use rusterisk_server::{http::listener::WebUsers, server::Ended, signin::reset::reset_account};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -268,8 +268,8 @@ fn command(test: &TestServer, url: &str, arguments: &[&str]) -> Command {
         .env("RUSTERISK_WEB_SOCKET", &test.config.web_socket)
         .env("RUSTERISK_NAME", "test")
         .env("RUSTERISK_URL", url);
-    if let ["reset-account", ..] = arguments {
-        // Otherwise it refuses, because the machine with the tests has no folder /trial.
+    if let ["reset-account" | "restored", ..] = arguments {
+        // Otherwise they refuse, because the machine with the tests has no folder /trial.
         command.env("RUSTERISK_DEV_LISTEN", "127.0.0.1:0");
     }
     command
@@ -282,7 +282,15 @@ async fn reset_and_answer(
     name: &str,
     answer: &'static str,
 ) -> (bool, String, String) {
-    let mut program = command(test, SITE, &["reset-account", name])
+    run_and_answer(test, &["reset-account", name], answer).await
+}
+
+async fn run_and_answer(
+    test: &TestServer,
+    arguments: &[&str],
+    answer: &'static str,
+) -> (bool, String, String) {
+    let mut program = command(test, SITE, arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -304,6 +312,11 @@ async fn reset(test: &TestServer, name: &str) -> String {
     let output = run(test, &["reset-account", name]).await;
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
+    code_for(name, &text)
+}
+
+/// The setup code in what a command has said.
+fn code_for(name: &str, text: &str) -> String {
     assert!(
         text.contains(&format!("{SITE}/setup")) && text.contains(name),
         "{text}"
@@ -443,6 +456,94 @@ async fn reset_account_changes_nothing_while_an_update_is_being_tried() {
     assert!(refused.contains("no folder /trial"), "{refused}");
     fs::remove_file(&trial).unwrap();
     assert!(alice.browser.is_in(&test).await);
+}
+
+/// Everything in an older copy of the data that let somebody in, tried afterwards.
+#[tokio::test]
+async fn restored_lets_nobody_in_from_before() {
+    let mut test = TestServer::with(|config| config.url = Some(SITE.parse().unwrap())).await;
+    let mut alice = Person::first(&test, "alice").await;
+    let mut bob = Person::join(&test, "bob", &alice.offer(&test).await).await;
+    let mut desks = Vec::new();
+    for number in ["101", "102"] {
+        let new = json!({"number": number, "name": "Reception"});
+        let made = alice.call(&test, "POST", "/api/v1/extensions", new).await;
+        let desk = made.json()["device"]["username"].clone();
+        desks.push(desk.as_str().unwrap().to_owned());
+    }
+    let mut pairing_code = async || {
+        let path = "/api/v1/extensions/101/pairing";
+        let offered = alice.call(&test, "POST", path, Value::Null).await;
+        offered.json()["code"].as_str().unwrap().to_owned()
+    };
+    let phone = test.pair_with(&pairing_code().await).await.json();
+    let app = phone["sip"]["username"].as_str().unwrap();
+    let token = phone["device_token"].as_str().unwrap();
+    let unused_pairing_code = pairing_code().await;
+    let unused_setup_code = bob.offer(&test).await;
+    let address = "UPDATE extensions SET mail_to = 'sam@office.example' WHERE number = '102'";
+    change(&test, address).await;
+    test.engine.until(|site| site.extensions.len() == 2).await;
+
+    // The program only finds out that this machine has no ID.
+    test.stop().await;
+    fs::write(test.path("machine/machine"), "none").unwrap();
+    test.start_again().await;
+    assert_eq!(alice.sign_in(&test).await.error(), "data_waits");
+    let only_desks = |site: &link::Site| site.extensions.iter().all(|it| it.devices.len() == 1);
+    test.engine.until(only_desks).await;
+
+    // A mistake in the name is noticed before anything is asked.
+    let (worked, _, asked) = run_and_answer(&test, &["restored", "carol"], "none\nyes\n").await;
+    assert!(!worked);
+    assert!(asked.starts_with("nothing was changed."), "{asked}");
+    assert!(asked.contains("The accounts are: alice, bob"), "{asked}");
+
+    // 102 has a new desk phone since then, and the address is still the right one.
+    let arguments = ["restored", "alice"];
+    let (worked, said, asked) = run_and_answer(&test, &arguments, "1 2 3\n2\nnone\nyes\n").await;
+    assert!(worked, "{asked}");
+    for shown in [
+        format!("  1. {} of Reception (101)", desks[0]),
+        format!("  2. {} of Reception (102)", desks[1]),
+        "  1. sam@office.example for Reception (102)".to_owned(),
+        "removes 1 desk phones and 0 addresses for good, and all 1 apps".to_owned(),
+    ] {
+        assert!(asked.contains(&shown), "{asked}");
+    }
+    let code = code_for("alice", &said);
+    assert_eq!(test.ended().await, Ended::Data);
+    test.stop().await;
+    test.start_again().await;
+
+    let only_one = |site: &link::Site| site.extensions[1].devices.is_empty();
+    test.engine.until(only_one).await;
+    assert!(test.knows(&desks[0]) && !test.knows(&desks[1]) && !test.knows(app));
+    assert!(!alice.browser.is_in(&test).await && !bob.browser.is_in(&test).await);
+    // From elsewhere, because wrong attempts slow down whoever comes next from there.
+    alice.browser.address = Some("192.0.2.7".into());
+    assert_eq!(alice.sign_in(&test).await.error(), "sign_in_failed");
+    bob.browser.address = Some("192.0.2.8".into());
+    let recovery = &bob.recovery_codes[0];
+    let body = json!({"name": "bob", "password": PASSWORD, "recovery_code": recovery});
+    let refused = sign_in(&test, &mut bob.browser, body).await;
+    assert_eq!(refused.error(), "sign_in_failed");
+    let refused = test
+        .call("DELETE", "/api/v1/device", token, Value::Null)
+        .await;
+    assert_eq!(refused.status, 401);
+    assert_eq!(test.pair_with(&unused_pairing_code).await.status, 403);
+    let refused = start(&test, &unused_setup_code, "carol").await;
+    assert_eq!(refused, "invalid_setup_code");
+    assert!(!test.path("data/admin-token").exists());
+
+    // The one who was named sets the account up again, and the address is still there.
+    assert_eq!(start(&test, &code, "bob").await, "other_account");
+    let mut alice = Person::join(&test, "alice", &code).await;
+    assert_eq!(names(&test, &mut alice).await, ["alice", "bob"]);
+    let path = "/api/v1/extensions/102/voicemail";
+    let voicemail = alice.call(&test, "GET", path, Value::Null).await;
+    assert_eq!(voicemail.json()["mail_to"], "sam@office.example");
 }
 
 /// Only someone at the server gets back in, and only by saying so. Otherwise, whoever can damage an
