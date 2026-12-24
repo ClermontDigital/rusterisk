@@ -33,7 +33,7 @@ export function NewPerson({ extension, voicemail, onChanged, onClose }: Props) {
     const { applied } = await api.newPerson(number, name.trim());
     if (applied || mobiles === 0) {
       const done = `${number} is now for ${apart(name.trim())}, with an empty mailbox.`;
-      site.say(applied ? done : `${done} ${WHILE_UNUSED}`);
+      site.say(applied ? done : `${done} ${WHILE_UNUSED}`, applied);
     } else {
       site.watchRemoval(`the mobile ${mobiles === 1 ? "phone" : "phones"} of ${number}`);
     }
