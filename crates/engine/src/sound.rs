@@ -200,6 +200,10 @@ impl<B: Bridge> SoundThread<B> {
             if let Some(unsaid) = troubles.queue.add(self.clock.now().since_start) {
                 error!(unsaid, "the queue to the exchange has no room for an event");
             }
+            // A call can go on without knowing how a phone sounds.
+            if let SoundEvent::FirstSound { .. } | SoundEvent::Quiet { .. } = event {
+                continue;
+            }
             // The exchange then ends the leg, here as well. For this there is always room.
             if let Some(leg) = event.leg().filter(|_| !event.is_ending()) {
                 let failed = Input::Sound(SoundEvent::Failed { leg });
@@ -383,8 +387,17 @@ mod tests {
             let failed = |n| SoundEvent::Failed { leg: leg(lane, n) };
             let to_exchange = &bench.thread.to_exchange;
             while to_exchange.send(Input::Sound(ready(0))).is_ok() {}
+            let since = Duration::ZERO;
             let mut out = Out {
-                events: vec![ready(5), failed(6)],
+                events: vec![
+                    ready(5),
+                    failed(6),
+                    SoundEvent::FirstSound { leg: leg(lane, 7) },
+                    SoundEvent::Quiet {
+                        leg: leg(lane, 8),
+                        since,
+                    },
+                ],
                 ..Out::default()
             };
             bench.thread.pass_on(&mut out, &mut Troubles::default());

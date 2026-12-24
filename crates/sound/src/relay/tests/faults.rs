@@ -149,7 +149,8 @@ fn a_panic_in_a_report_that_is_due() {
             continue;
         }
         // The call for help goes on, and so do its reports when they can be made again.
-        assert_eq!(events, []);
+        let since = Duration::from_millis(1020);
+        assert_eq!(events, [a, b].map(|leg| SoundEvent::Quiet { leg, since }));
         bench.hear_each_other(6000, 6000);
         bench.sound.legs.get_mut(&a).unwrap().is_faulty = false;
         bench.now += Duration::from_secs(20);

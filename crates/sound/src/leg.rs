@@ -8,7 +8,10 @@ use std::{
 
 use types::{
     Lane, LegId, Net, Now, OfferId, Random, Sdp, Side, Unusable,
-    limits::{SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND},
+    limits::{
+        EMERGENCY_QUIET_BEFORE_ASKING, QUIET_BEFORE_ASKING, SOUND_PACKET_BYTES,
+        SOUND_PACKETS_PER_SECOND,
+    },
 };
 
 use crate::{
@@ -22,6 +25,16 @@ use crate::{
 /// When packets of a clip are later than this, the clip goes on from there. Otherwise they all come
 /// at once.
 const CATCH_UP: Duration = Duration::from_millis(100);
+
+/// What a leg does by the clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Task {
+    Report,
+    /// The next packet of a clip.
+    Play,
+    /// To look whether it is quiet.
+    Listen,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Problem {
@@ -101,6 +114,12 @@ pub struct Leg {
     is_ready: bool,
     /// So many bytes of silence are still to come before the first clip.
     silence: usize,
+    /// Nothing has come yet, or not since the exchange was told that it is quiet.
+    pub is_quiet: bool,
+    /// When the last packet of sound came, or when both had agreed if that was later.
+    sound_at: Duration,
+    /// When to look whether it is quiet. `None` until both have agreed.
+    listen_at: Option<Duration>,
     /// A test sets it, and then no report can be made.
     #[cfg(test)]
     pub is_faulty: bool,
@@ -154,6 +173,9 @@ impl Leg {
             playing: None,
             is_ready: false,
             silence: clip::first_silence(),
+            is_quiet: true,
+            sound_at: now,
+            listen_at: None,
             #[cfg(test)]
             is_faulty: false,
             port,
@@ -189,10 +211,37 @@ impl Leg {
         self.outgoing.change_speaker();
     }
 
-    /// When the next thing is due.
-    pub fn due_at(&self) -> Duration {
-        let play_at = self.play_at.unwrap_or(Duration::MAX);
-        self.report_at.min(play_at)
+    /// What is due next, and when.
+    pub fn next_task(&self) -> (Duration, Task) {
+        let due = |at: Option<Duration>, task| (at.unwrap_or(Duration::MAX), task);
+        (self.report_at, Task::Report)
+            .min(due(self.play_at, Task::Play))
+            .min(due(self.listen_at, Task::Listen))
+    }
+
+    /// From the moment when both have agreed, sound should come.
+    pub fn begins_to_listen(&mut self, now: Duration) {
+        if self.listen_at.is_none() && self.has_agreed() {
+            self.sound_at = now;
+            self.listen_at = Some(now + self.patience());
+        }
+    }
+
+    fn patience(&self) -> Duration {
+        match self.id.lane {
+            Lane::Emergency => EMERGENCY_QUIET_BEFORE_ASKING,
+            Lane::Ordinary => QUIET_BEFORE_ASKING,
+        }
+    }
+
+    /// Since when it is quiet, if that is long enough. As long as it stays so, this comes again
+    /// after the same time.
+    pub fn listen(&mut self, now: Duration) -> Option<Duration> {
+        let is_quiet = self.sound_at + self.patience() <= now;
+        let from = if is_quiet { now } else { self.sound_at };
+        self.listen_at = Some(from + self.patience());
+        self.is_quiet |= is_quiet;
+        is_quiet.then_some(self.sound_at)
     }
 
     /// In place of the clip that it hears now, if there is one, and of the other phone.
@@ -485,6 +534,8 @@ impl Leg {
         if !self.sound.takes(now, from) || self.is_too_much(now) {
             return None;
         }
+        // Whatever is in it, the phone is there.
+        (self.is_quiet, self.sound_at) = (false, now);
         let codec = self.codec_of(header.number)?;
         let is_silent = self.theirs().is_some_and(|it| !it.direction.sends);
         if is_silent || sound.is_empty() {
