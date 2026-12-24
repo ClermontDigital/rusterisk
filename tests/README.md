@@ -85,6 +85,15 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | Journal | What is damaged or gone on the engine's disk costs only what was in it. The engine begins with the rest, and the server brings the site | `d10`. engine: `a_fault_costs_only_the_line_that_it_is_in`, `without_its_names_the_journal_begins_anew_and_removes_nothing` |
 | Others | Phones by other people can call, hold, change the codec and hang up, and nothing is left. They understand it when we ask them for a change | `t1` to `t9`. The last part: `t1`, `t2`, `t9` |
 
+**The front does not exist yet,** and the server lets in nobody else. So
+`calltest/front.py` stands in for it, as a user of its own, beside each server. It takes
+connections over TCP, writes the first line, and passes on every byte. In that line is
+the address that the connection came from, so the server counts, limits and records
+the tests by their real address (`b2`). All tests of a run are one container and so one
+client. A test that needs a second client needs a second container. The stand-in ends no
+TLS, although its line says so, shares out no places, and closes nobody who is slow or
+silent. So nothing here says anything about how the real front does that.
+
 The tests of the server itself have an engine that is made up. What only those show,
 because the real one takes hours for it or cannot do it yet: the longer waits for a
 site that the engine goes on failing with, a site that the engine tries again by
