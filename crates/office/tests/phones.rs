@@ -728,7 +728,8 @@ fn where_a_phone_listens() {
         line.run(30 * SECOND);
         line.send_sound_to(who, new);
         assert_eq!(line.complaints(), "");
-        line.run(3 * SECOND);
+        // It gives up after 32 seconds. What was on its way when it hung up may still arrive.
+        line.run(4 * SECOND);
         line.send_sound_to(who, new);
         assert!(line.complaints().contains(lost), "without a reply");
     }

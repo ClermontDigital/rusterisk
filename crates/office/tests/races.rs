@@ -209,7 +209,7 @@ fn r5_nobody_ever_confirms() {
 /// or it waits until it gives up.
 ///
 /// A known fault: the signalling forgets the 200 together with the call. Whoever repairs that takes
-/// `should_panic` away.
+/// `should_panic` away, and `any_loss_can_be_the_last` in the office.
 #[test]
 #[should_panic(expected = "the INVITE never had its reply")]
 fn r5_the_reply_to_a_change_is_lost_and_the_call_ends() {

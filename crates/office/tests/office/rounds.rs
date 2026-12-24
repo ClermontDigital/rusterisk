@@ -420,6 +420,7 @@ fn someone_hangs_up_during_a_change() {
         let Some(mut office) = talking(setup, |_| {}) else {
             return false;
         };
+        office.any_loss_can_be_the_last = true;
         wants(&mut office, who, change);
         office.run(delay);
         office.hang_up(ends);
