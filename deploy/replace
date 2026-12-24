@@ -12,21 +12,25 @@ back="./replace $service $old"
 echo "For going back: $back"
 next='Nothing was changed.'
 docker image inspect "$new" > /dev/null 2>&1 || docker pull "$new"
-ask() { code=0; docker compose exec -T server rusterisk-server calls < /dev/null || code=$?; case $code in 0|9|10|11) ;; *) code=1 ;; esac; }   # 9 and 10: a call to 000 is up. 11: none is, and the engine does not have the site of this server. 1: nobody knows. Docker has numbers of its own, such as 137
+ask() { code=0; docker compose exec -T server rusterisk-server calls < /dev/null || code=$?; case $code in 0|9) site=0 ;; 10|11) site=11 ;; *) code=1; site=1 ;; esac; }   # 9 and 10: a call to 000 is up. 10 and 11: the engine does not have the site of this server. 1: nobody knows. Docker has numbers of its own, such as 137
 is() { docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.State.StartedAt}} {{.Config.Image}}' "$id"; }
 good() { { [[ "$was" == *" $image" ]] || { echo "Docker runs $service with another image. The compose file has to take the image from .env."; false; }; } && { [[ "$service $was" == *' running healthy '* || "$service $was" == 'certificates running none '* ]] || { echo "Docker does not call $service healthy."; false; }; }; }      # compose up --wait can end with 0 when its time is over
 stays() { sleep 12; ! now=$(is) || test "$now" = "$was"; }      # the same start as 12 s before: not stopped, and not started again
 use() { image=$1; env "$name=$1" docker compose up -d --no-deps --wait --wait-timeout 60 "$service" && id=$(docker compose ps --quiet "$service") && was=$(is) && good && stays; }
 runs() { ! ids=$(docker compose ps --status running --quiet "$service") || test -n "$ids"; }      # or Docker does not say
 held() { case $code in 9|10) runs ;; *) false ;; esac; }      # a call to 000 is up, and something of the service runs
-ask; known=$code
+ask; known=$site
 next='Nothing was changed. Nothing is replaced while a call to 000 is up.'; ! held || false; next='Nothing was changed.'
-case $known in 0) ;; 9|10) echo "Nothing of $service runs, so this cuts no call, and the hour in the question does not count." ;; 11) echo 'The engine does not have the site of this server.' ;; *) echo 'Nobody knows whether there are calls, or when the last one to 000 was.' ;; esac
-case $service in engine) echo 'This ends every call that is up.' ;; phones) echo 'This closes the connection of every desk phone. They connect again by themselves.' ;; web) echo 'This closes every page that is open. It touches no call and no desk phone.' ;; *) echo 'This touches no call, no desk phone and no page.' ;; esac
-read -rp 'Not within an hour after a call to 000. Type yes: ' answer; test "$answer" = yes
+if runs; then cuts=yes; hour='Not within an hour after a call to 000. '
+  case $known in 0) ;; 11) echo 'The engine does not have the site of this server.' ;; *) echo 'Nobody knows whether there are calls, or when the last one to 000 was.' ;; esac
+  case $service in engine) echo 'This ends every call that is up.' ;; phones) echo 'This closes the connection of every desk phone. They connect again by themselves.' ;; web) echo 'This closes every page that is open. It touches no call and no desk phone.' ;; *) echo 'This touches no call, no desk phone and no page.' ;; esac
+else cuts=no; hour=                                              # one that does not run has no call and no connection to lose
+  case $code in 9|10) echo "A call to 000 is up. Nothing of $service runs, so starting it cuts no call and does not have to wait for that call." ;; *) echo "Nothing of $service runs, so starting it cuts no call." ;; esac; fi
+read -rp "${hour}Type yes: " answer; test "$answer" = yes
 ask; next='Nothing was changed. Nothing is replaced while a call to 000 is up.'; ! held || false
 next='Nothing was changed. The server or the engine has gone or come back since the question. Begin again, so that the question says what is known now.'
-test "$code" = "$known"
+test "$site" = "$known"
+next="Nothing was changed. Something of $service runs now, and the question said that nothing does. Begin again, so that the question says what is so now."; test "$cuts" = yes || ! runs || false
 next="$service may be down. Type now: $back"
 if use "$new"; then ok=yes; else ok=no; fi
 code=0; if test "$service" = engine && { { test "$ok" = yes && test "$known" = 0; } || { test "$ok" = no && runs; }; }; then ask; fi      # asked once, and only about an engine of which something runs: calls says nothing about the other services
