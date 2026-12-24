@@ -25,7 +25,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{FromRequest, Request, rejection::JsonRejection},
+    extract::{FromRequest, Request, State, rejection::JsonRejection},
     http::{Method, StatusCode},
     middleware::{from_fn_with_state, map_response},
 };
@@ -42,6 +42,7 @@ use self::{
     web::WebFiles,
 };
 use crate::{
+    calls::{self, Answer},
     db::{Db, NewDevice, Refusal},
     engine::Engine,
     mail::{Caretaker, Mailer},
@@ -90,7 +91,9 @@ pub struct Service {
     pub phones: Semaphore,
     pub pairings: Semaphore,
     pub links: Semaphore,
-    /// Requests of each client that are still arriving. They have no room yet.
+    /// Requests of each client, from the first look at who is asking until there is an answer.
+    pub at_once: AtOnce,
+    /// Those of them that are still arriving. They have no room yet.
     pub arriving: AtOnce,
     pub push_changes: Budget<DeviceId>,
     /// Who plays which message, once it is in the audit record.
@@ -118,10 +121,11 @@ pub fn router(service: Arc<Service>, longest_request: Duration) -> Router {
 
 fn routes() -> Routes {
     use Access::{
-        Admin, AdminIfAllowed, Anyone, Confirmed, Device, MailLink, PairingCode, SetupCode,
+        Admin, AdminIfAllowed, Anyone, Confirmed, Device, MailLink, Own, PairingCode, SetupCode,
     };
     Routes::default()
         .add(Anyone, Method::GET, "/healthz", healthz)
+        .add(Own, Method::GET, "/calls", calls)
         .add(Admin, Method::GET, "/api/v1/status", admin::status)
         .add(
             Admin,
@@ -405,6 +409,11 @@ async fn healthz() -> Json<Health> {
     Json(Health { status: "ok" })
 }
 
+/// For `rusterisk-server calls`, which waits. This never does.
+async fn calls(State(state): State<AppState>) -> Json<Answer> {
+    Json(calls::look(&state.engine, &state.db).await)
+}
+
 /// What a new phone needs to sign in. The password exists only here and in the answer.
 struct NewCredentials {
     username: DeviceId,
@@ -626,6 +635,7 @@ mod tests {
             phones: Semaphore::new(64),
             pairings: Semaphore::new(16),
             links: Semaphore::new(16),
+            at_once: AtOnce::new(64),
             arriving: AtOnce::new(32),
             push_changes: Budget::new(10),
             playing: Recent::new(ONE_PLAY),

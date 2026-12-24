@@ -62,6 +62,27 @@ async fn saved(db: &Db, store: Store) -> Vec<(String, i64)> {
         .collect()
 }
 
+/// Whoever wants to replace something hears about it, and about nothing else.
+#[tokio::test]
+async fn the_last_call_to_emergency_services_is_found() {
+    let (_dir, db) = open().await;
+    let minute = |minute: i64| Timestamp::from_millisecond(minute * 60_000).unwrap();
+    let at = |after, entry| JournalEntry {
+        at: minute(after),
+        ..entry
+    };
+    let calls = [at(1, entry(Store::Calls, 1))];
+    db.save_journal(journal(1), &calls).await.unwrap();
+    assert_eq!(db.last_emergency().await.unwrap(), None);
+    let more = [
+        at(2, entry(Store::Emergency, 1)),
+        at(3, entry(Store::Emergency, 2)),
+        at(4, entry(Store::Calls, 2)),
+    ];
+    db.save_journal(journal(1), &more).await.unwrap();
+    assert_eq!(db.last_emergency().await.unwrap(), Some(minute(3)));
+}
+
 #[tokio::test]
 async fn an_entry_is_saved_once() {
     use Store::{Calls, Lines};

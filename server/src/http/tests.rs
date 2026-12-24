@@ -30,11 +30,14 @@ struct Place {
 
 /// The front is whoever runs these tests.
 fn open() -> (Place, Socket) {
+    open_for(|front| WebUsers { front, own: 65_533 })
+}
+
+fn open_for(users: impl FnOnce(u32) -> WebUsers) -> (Place, Socket) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("web.sock");
-    let front = std::fs::metadata(dir.path()).unwrap().uid();
-    let users = WebUsers { front, own: 65_533 };
-    let socket = Socket::open(&path, users).unwrap();
+    let here = std::fs::metadata(dir.path()).unwrap().uid();
+    let socket = Socket::open(&path, users(here)).unwrap();
     (Place { _dir: dir, path }, socket)
 }
 
@@ -136,9 +139,23 @@ async fn the_kernel_keeps_little_for_a_slow_client() {
     let (stream, peer) = socket.accept().await.unwrap();
     assert_eq!(peer, Peer::Front);
     let size = socket_send_buffer_size(&stream).unwrap();
-    // Linux says twice as much, because it counts what it needs itself.
-    let wanted = if cfg!(target_os = "linux") { 2 } else { 1 } * 64 * 1024;
-    assert_eq!(size, wanted);
+    let most = 64 * 1024;
+    assert_eq!(
+        size,
+        if cfg!(target_os = "linux") {
+            most
+        } else {
+            most / 2
+        }
+    );
+    // And that is really all.
+    let mut taken = 0;
+    stream.writable().await.unwrap();
+    while let Ok(more) = stream.try_write(&[0; 100 * 1024]) {
+        taken += more;
+    }
+    println!("The kernel takes {taken} bytes before the client has read any.");
+    assert!((most / 4..=most).contains(&taken), "{taken}");
 }
 
 /// The log says that places have run out, and does not fill up with it.
@@ -162,6 +179,68 @@ async fn the_log_says_when_every_place_is_taken() {
     let log = logged.text();
     assert_eq!(log.lines().count(), 1, "{log}");
     assert!(log.contains("every place for a connection is taken"));
+}
+
+/// The tests are only one user, so the front and this server's own commands have a socket each.
+struct Both {
+    front: Socket,
+    own: Socket,
+}
+
+impl Listener for Both {
+    type Stream = UnixStream;
+
+    async fn accept(&self) -> io::Result<(UnixStream, Peer)> {
+        tokio::select! {
+            accepted = self.front.accept() => accepted,
+            accepted = self.own.accept() => accepted,
+        }
+    }
+}
+
+/// Whatever the front does, and however many of its clients have gone again.
+#[tokio::test(start_paused = true)]
+async fn the_front_leaves_room_for_the_health_check() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let (place, front) = open();
+    let (own_place, own) = open_for(|own| WebUsers { front: 65_533, own });
+    let late = async || sleep(Duration::from_secs(20)).await;
+    let app = Router::new()
+        .route("/", get(late))
+        .route("/healthz", get(async || "here"));
+    let limits = HttpLimits::default();
+    let forever = std::future::pending();
+    tokio::spawn(serve(Both { front, own }, app, limits, forever));
+
+    let mut waiting = Vec::new();
+    for _ in 0..256 {
+        let mut stream = place.ask().await;
+        // The next request has begun already.
+        stream.write_all(b"G").await.unwrap();
+        waiting.push(stream);
+    }
+    sleep(Duration::from_millis(1)).await;
+    assert_eq!(logged.text(), "");
+    drop(waiting);
+    for _ in 0..256 {
+        let mut stream = UnixStream::connect(&place.path).await.unwrap();
+        let _ = stream.write_all(REQUEST.as_bytes()).await;
+        assert_eq!(stream.read(&mut [0]).await.unwrap_or_default(), 0);
+    }
+    let log = logged.text();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.contains("closed a connection from the front"), "{log}");
+
+    let start = Instant::now();
+    let mut check = UnixStream::connect(&own_place.path).await.unwrap();
+    let request = REQUEST.replace("GET /", "GET /healthz");
+    check.write_all(request.as_bytes()).await.unwrap();
+    check.read_exact(&mut [0; 15]).await.unwrap();
+    assert!(start.elapsed() < Duration::from_secs(1));
+
+    // The front gets its places back.
+    sleep(Duration::from_secs(20)).await;
+    place.ask().await.read_exact(&mut [0; 15]).await.unwrap();
 }
 
 /// Nobody else has any business here, so whoever looks after the machine should know.
