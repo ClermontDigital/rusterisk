@@ -189,4 +189,5 @@ def nothing_left(site):
             check(silent.incoming[-1].cancelled.wait(2), f"round {n + 1}: 153 went on ringing")
             unknown = caller.invite(UNKNOWN)
             check(unknown.status == 404, f"round {n + 1}: {UNKNOWN} got {unknown}")
+            time.sleep(0.2)  # A phone can begin 20 things a second, and a round has three calls.
     return f"{3 * rounds} calls, with ports for {legs_with_sound()} legs"
