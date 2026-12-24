@@ -500,6 +500,7 @@ async fn every_answer_tells_browsers_to_keep_out() {
             "cache-control: no-store",
             "x-content-type-options: nosniff",
             "referrer-policy: no-referrer",
+            "x-robots-tag: noindex",
             "content-security-policy: default-src 'none'; frame-ancestors 'none'",
         ] {
             assert!(response.head.contains(header), "{method} {path}: {header}");

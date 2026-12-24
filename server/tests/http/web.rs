@@ -67,6 +67,7 @@ async fn pages_allow_only_their_own_files() {
             "cache-control: no-store",
             "x-content-type-options: nosniff",
             "referrer-policy: no-referrer",
+            "x-robots-tag: noindex",
         ] {
             assert!(page.head.contains(header), "{path}: {header}");
         }
@@ -91,6 +92,7 @@ async fn scripts_and_styles_are_kept_and_nothing_else_is_served() {
                 .contains("cache-control: public, max-age=31536000, immutable")
         );
         assert!(file.head.contains("x-content-type-options: nosniff"));
+        assert!(file.head.contains("x-robots-tag: noindex"));
     }
     let icon = test.call("GET", "/icon.svg", "", Value::Null).await;
     assert!(icon.status == 200 && icon.head.contains("content-type: image/svg+xml"));
