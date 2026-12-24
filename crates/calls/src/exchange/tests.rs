@@ -10,6 +10,7 @@ use types::{
 use super::*;
 
 mod faults;
+mod random;
 mod rounds;
 
 const T0: OfferId = OfferId {
