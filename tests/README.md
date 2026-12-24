@@ -78,9 +78,9 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | Together | The engine and the server find each other again by themselves, whichever of them was stopped, killed or away. Calls go on meanwhile, unless the engine is killed | `b1`, `b4`, `b5`, `b11`, `b12` |
 | Together | What the server says about a change is true: whether it is in use, whether it is on the disk of the engine, and what is wrong | `b2`, `b3`, `b5`, `b7`, `d7`, `d8` |
 | Together | The phones of another database do not take the place of those that the engine has, unless somebody has said so. An older copy does, and the server says so | `b6`, `b7`, `b8` |
-| Together | When the engine goes back to an older site, the server says which removed phones work again. It does not send the same site for ever | `d3`, `d8`, `b13` |
+| Together | When the engine goes back to an older site, a removed phone stays out (`d3`). If its disk took nothing of the change, the phone works again, and the server names it (`d8`, `b13`). It does not send the same site for ever | `d3`, `d8`, `b13` |
 | Together | A database that another program holds does not end the server. One that is stuck does, and Docker starts it again | `b9`, `b10` |
-| Journal | Each call gets into the database once, wherever either side is killed, and with a disk that takes nothing or is an older copy. While the disk is full, ordinary calls wait in memory and calls for help do not | `d1`, `d2`, `d4` to `d6`, `d8`, `d9` |
+| Journal | Each call gets into the database once, wherever the server is killed. If the engine is killed, only calls can be missing that ended in the moment before or that waited in memory | `d1`, `d2`, `d4` to `d6`, `d8`, `d9` |
 | Journal | What is damaged or gone on the engine's disk costs only what was in it. The engine begins with the rest, and the server brings the site | `d10`. engine: `a_fault_costs_only_the_line_that_it_is_in`, `without_its_names_the_journal_begins_anew_and_removes_nothing` |
 | Others | Phones by other people can call, hold, change the codec and hang up, and nothing is left. They understand it when we ask them for a change | `t1` to `t9`. The last part: `t1`, `t2`, `t9` |
 
