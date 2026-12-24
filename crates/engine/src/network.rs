@@ -1,6 +1,13 @@
 //! The thread that speaks SIP with phones.
 
-use std::{io, net::SocketAddr, pin::pin, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::SocketAddr,
+    panic::{AssertUnwindSafe, catch_unwind},
+    pin::pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use calls::Input;
 use sip::{Out, Path, Sip};
@@ -26,6 +33,8 @@ pub trait Signalling: Send + 'static {
     fn order(&mut self, now: Now, order: SignalOrder, out: &mut Out);
     fn due(&mut self, now: Now, out: &mut Out);
     fn next_due(&self) -> Option<Duration>;
+    /// Only after a panic in one of the functions that take `out`, and with the same `out`.
+    fn recover(&mut self, out: &mut Out);
 }
 
 impl Signalling for Sip {
@@ -44,6 +53,10 @@ impl Signalling for Sip {
     fn next_due(&self) -> Option<Duration> {
         Sip::next_due(self)
     }
+
+    fn recover(&mut self, out: &mut Out) {
+        Sip::recover(self, out);
+    }
 }
 
 pub struct NetworkThread<S> {
@@ -56,6 +69,14 @@ pub struct NetworkThread<S> {
     pub to_exchange: Sender<Input>,
     /// `GOODBYE`, except in tests.
     pub goodbye: Duration,
+    pub state: State,
+}
+
+/// What the thread has at hand. Begins empty.
+#[derive(Default)]
+pub struct State {
+    out: Out,
+    troubles: Troubles,
 }
 
 impl<S: Signalling> NetworkThread<S> {
@@ -65,8 +86,6 @@ impl<S: Signalling> NetworkThread<S> {
         let mut stop = pin!(stop);
         // When this ends, counted from the start, once it was asked to stop.
         let mut end = None;
-        let mut out = Out::default();
-        let mut troubles = Troubles::default();
         // One byte more than allowed, so that `Sip` sees which messages are too long.
         let mut bytes = vec![0; SIP_BYTES_UDP + 1];
         while !self.orders.is_over() && !self.has_come(end) {
@@ -85,34 +104,44 @@ impl<S: Signalling> NetworkThread<S> {
                 _ = self.socket.readable() => {}
             }
             while let Some(order) = self.orders.next() {
-                self.signalling.order(self.clock.now(), order, &mut out);
-                self.pass_on(&mut out, &mut troubles);
+                self.step(|signalling, now, out| signalling.order(now, order, out));
             }
-            self.read(&mut bytes, &mut out, &mut troubles);
-            if self.has_come(due) {
-                self.signalling.due(self.clock.now(), &mut out);
-                self.pass_on(&mut out, &mut troubles);
+            self.read(&mut bytes);
+            // Asked again, because what came in between can have changed it.
+            if self.has_come(self.signalling.next_due()) {
+                self.step(S::due);
             }
         }
+    }
+
+    /// One call to `signalling`, and what comes of it. If it breaks, one call ends and no other.
+    fn step(&mut self, work: impl FnOnce(&mut S, Now, &mut Out)) {
+        let now = self.clock.now();
+        let (signalling, out) = (&mut self.signalling, &mut self.state.out);
+        let work = AssertUnwindSafe(|| work(signalling, now, out));
+        // What it said is in the log already.
+        if catch_unwind(work).is_err() {
+            self.signalling.recover(&mut self.state.out);
+        }
+        self.pass_on();
     }
 
     fn has_come(&self, time: Option<Duration>) -> bool {
         time.is_some_and(|time| self.clock.until(time).is_zero())
     }
 
-    fn read(&mut self, bytes: &mut [u8], out: &mut Out, troubles: &mut Troubles) {
+    fn read(&mut self, bytes: &mut [u8]) {
         for _ in 0..PACKETS_IN_A_ROW {
             match self.socket.try_recv_from(bytes) {
                 Ok((length, remote)) => {
                     let path = Path::Udp { socket: 0, remote };
                     let packet = bytes.get(..length).unwrap_or_default();
-                    self.signalling
-                        .received(self.clock.now(), path, packet, out);
-                    self.pass_on(out, troubles);
+                    self.step(|signalling, now, out| signalling.received(now, path, packet, out));
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
                 Err(error) => {
-                    if let Some(unsaid) = troubles.reading.add(self.clock.now().since_start) {
+                    let now = self.clock.now().since_start;
+                    if let Some(unsaid) = self.state.troubles.reading.add(now) {
                         warn!(unsaid, %error, "a message could not be read");
                     }
                     return;
@@ -121,10 +150,12 @@ impl<S: Signalling> NetworkThread<S> {
         }
     }
 
-    fn pass_on(&self, out: &mut Out, troubles: &mut Troubles) {
+    fn pass_on(&mut self) {
+        let now = self.clock.now().since_start;
+        let State { out, troubles } = &mut self.state;
         for event in out.events.drain(..) {
             if self.to_exchange.send(Input::Signal(event)).is_err()
-                && let Some(unsaid) = troubles.queue.add(self.clock.now().since_start)
+                && let Some(unsaid) = troubles.queue.add(now)
             {
                 error!(
                     unsaid,
@@ -134,8 +165,8 @@ impl<S: Signalling> NetworkThread<S> {
         }
         for (path, packet) in out.packets.drain(..) {
             // A phone or `Sip` repeats what gets lost, so nothing waits here.
-            if let Err(error) = self.send(path, &packet)
-                && let Some(unsaid) = troubles.sending.add(self.clock.now().since_start)
+            if let Err(error) = send(&self.socket, path, &packet)
+                && let Some(unsaid) = troubles.sending.add(now)
             {
                 warn!(unsaid, %error, "a message could not be sent");
             }
@@ -144,16 +175,16 @@ impl<S: Signalling> NetworkThread<S> {
             error!(connection, "there is no such connection to close");
         }
     }
+}
 
-    fn send(&self, path: Path, packet: &[u8]) -> io::Result<()> {
-        let remote: SocketAddr = match path {
-            Path::Udp { socket: 0, remote } => remote,
-            Path::Udp { .. } | Path::App { .. } => {
-                return Err(io::Error::other("there is no such way"));
-            }
-        };
-        self.socket.try_send_to(packet, remote).map(|_| ())
-    }
+fn send(socket: &UdpSocket, path: Path, packet: &[u8]) -> io::Result<()> {
+    let remote: SocketAddr = match path {
+        Path::Udp { socket: 0, remote } => remote,
+        Path::Udp { .. } | Path::App { .. } => {
+            return Err(io::Error::other("there is no such way"));
+        }
+    };
+    socket.try_send_to(packet, remote).map(|_| ())
 }
 
 #[derive(Default)]
@@ -185,10 +216,12 @@ mod tests {
         Received(Path, usize),
         Order(u64),
         Due,
+        /// With how many packets and events there were by then.
+        Recovered(usize, usize),
     }
 
-    /// Answers each message with its length and an event. At the first one, it gives itself an
-    /// order and a timer.
+    /// Answers each message with its length and an event, and then breaks if it began with `BROKEN`.
+    /// At the first one, it gives itself an order and a timer.
     struct StandIn {
         told: Diary<Told>,
         order_itself: Option<Sender<SignalOrder>>,
@@ -207,23 +240,43 @@ mod tests {
                 orders.send(order(Lane::Emergency, 2)).unwrap();
                 self.due = Some(now.since_start);
             }
+            assert!(bytes.first() != Some(&BROKEN), "on purpose");
         }
 
-        fn order(&mut self, _: Now, order: SignalOrder, _: &mut Out) {
+        fn order(&mut self, _: Now, order: SignalOrder, out: &mut Out) {
             let SignalOrder::End { leg, .. } = order else {
                 unreachable!()
             };
             self.told.add(Told::Order(leg.n));
+            let why = Gone::Lost;
+            out.events.push(SignalEvent::Gone { leg, why });
+            assert!(leg.n != u64::from(BROKEN), "on purpose");
         }
 
         fn due(&mut self, _: Now, _: &mut Out) {
-            self.due = None;
+            let breaks = self.due.take() == Some(Duration::ZERO);
             self.told.add(Told::Due);
+            assert!(!breaks, "on purpose");
         }
 
         fn next_due(&self) -> Option<Duration> {
             self.due
         }
+
+        /// Nothing stays of what broke, and one leg is gone.
+        fn recover(&mut self, out: &mut Out) {
+            let (packets, events) = (out.packets.len(), out.events.len());
+            self.told.add(Told::Recovered(packets, events));
+            *out = Out::default();
+            out.events.push(broken());
+        }
+    }
+
+    const BROKEN: u8 = b'!';
+
+    fn broken() -> SignalEvent {
+        let (leg, why) = (leg(Lane::Ordinary, 99), Gone::Broken);
+        SignalEvent::Gone { leg, why }
     }
 
     fn order(lane: Lane, n: u64) -> SignalOrder {
@@ -268,6 +321,7 @@ mod tests {
             orders,
             to_exchange,
             goodbye: Duration::from_millis(40),
+            state: State::default(),
         };
         let bench = Bench {
             told,
@@ -322,6 +376,48 @@ mod tests {
         assert_eq!(place(Told::Order(2)) + 1, place(Told::Order(1)));
         assert!(place(Told::Order(1)) <= PACKETS_IN_A_ROW + 2);
         assert!(place(Told::Due) <= 2 * PACKETS_IN_A_ROW + 3);
+    }
+
+    /// Each of the three ways in breaks once, after it has given something.
+    #[tokio::test]
+    async fn after_a_panic_only_what_recovering_gives_goes_out_and_all_else_goes_on() {
+        let (mut bench, orders) = bench(false).await;
+        bench.thread.signalling.due = Some(Duration::ZERO);
+        let orders = orders.unwrap();
+        orders.send(order(Lane::Ordinary, BROKEN.into())).unwrap();
+        orders.send(order(Lane::Ordinary, 1)).unwrap();
+        let (phone, remote) = phone();
+        phone.send_to(&[BROKEN], bench.address).unwrap();
+        phone.send_to(b"ok", bench.address).unwrap();
+        let answer = tokio::task::spawn_blocking(move || {
+            let answer = hear(&phone).0;
+            drop(orders);
+            answer
+        });
+        let run = bench.thread.run(std::future::pending());
+        time::timeout(LONG, run).await.unwrap();
+        // The answer to the message that broke never came.
+        assert_eq!(answer.await.unwrap(), b"2");
+        let path = Path::Udp { socket: 0, remote };
+        let mut told = bench.told.take();
+        let due = told.iter().position(|told| *told == Told::Due).unwrap();
+        let after_due = told.drain(due..due + 2).collect::<Vec<_>>();
+        assert_eq!(after_due, [Told::Due, Told::Recovered(0, 0)]);
+        assert_eq!(
+            told,
+            [
+                Told::Order(BROKEN.into()),
+                Told::Recovered(0, 1),
+                Told::Order(1),
+                Told::Received(path, 1),
+                Told::Recovered(1, 1),
+                Told::Received(path, 2),
+            ]
+        );
+        let events: Vec<_> = std::iter::from_fn(|| bench.events.next()).collect();
+        let broken = events.iter().filter(|e| **e == Input::Signal(broken()));
+        // One for each that broke, and one for each that did not.
+        assert_eq!((broken.count(), events.len()), (3, 5));
     }
 
     #[tokio::test]

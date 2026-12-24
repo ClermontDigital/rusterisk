@@ -24,7 +24,7 @@ use std::{
 
 use crate::{
     exchange::{ExchangeThread, Rules, bell},
-    network::{GOODBYE, NetworkThread, Signalling},
+    network::{self, GOODBYE, NetworkThread, Signalling},
     queue::queue,
     settings::{Settings, StartError},
     sound::{Bridge, Ports, SoundThread},
@@ -221,6 +221,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             orders: network_orders,
             to_exchange,
             goodbye,
+            state: network::State::default(),
         };
         let mut threads = Threads::new(stop);
         threads.start("exchange", move || {
