@@ -6,6 +6,7 @@ import { test } from "node:test";
 import type { Device, Status } from "../src/api.ts";
 import {
   FINE,
+  held,
   hurry,
   NO_ANSWER,
   open,
@@ -120,6 +121,8 @@ test("a page that nobody can see asks for nothing, and asks at once when it is s
     // What is on its way still comes.
     await aLittle();
     const before = asked;
+    // Also not when all that it knows has become old.
+    pass(20_000);
     await aLittle(60);
     assert.equal(asked, before);
     page.comeBack();
@@ -144,6 +147,23 @@ test("a page that nobody can see asks for nothing, and asks at once when it is s
   await desk.click("Add a desk phone");
   await desk.sees("The call engine is ready for this phone.");
   await quiet(desk);
+});
+
+test("nobody asks because the person leaves, nor after the answer that still comes", async (t) => {
+  const { page, says } = await openWell();
+  page.leave();
+  await aLittle();
+  assert.equal(says.looks, 1);
+
+  hurry(t);
+  const late = held(() => WELL);
+  says.now = () => late.answer({}, {});
+  page.comeBack();
+  await until("it asks again", () => says.looks === 2);
+  page.leave();
+  late.release();
+  await aLittle(60);
+  assert.equal(says.looks, 2);
 });
 
 test("which phones there are is asked once, and again after a change", async (t) => {
