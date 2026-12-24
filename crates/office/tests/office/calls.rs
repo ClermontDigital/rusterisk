@@ -78,6 +78,24 @@ fn a2_a_and_b_sound_both_ways() {
     });
 }
 
+#[test]
+fn a2_the_caller_hears_ringing() {
+    in_all_weathers(|setup| {
+        let mut office = open(setup);
+        let patience = office.patience();
+        office.dial(0, "102");
+        office.wait("the phone to ring, or the call to fail", patience, |o| {
+            is(o, 1, State::Ringing) || has_ended(o, 0)
+        });
+        let is_good = is(&office, 1, State::Ringing)
+            && office.wait("the caller to hear it", patience, |o| {
+                o.call(0).is_some_and(|call| call.codes.contains(&180))
+            });
+        close(office);
+        is_good
+    });
+}
+
 /// Each phone rings while it waits for the other one. One of the two calls is taken, and the other
 /// one is given up.
 #[test]

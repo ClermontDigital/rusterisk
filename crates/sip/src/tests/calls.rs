@@ -383,6 +383,30 @@ fn sound_before_the_answer() {
     let early = Some(sdp(ANSWER));
     world.order(SignalOrder::Progress { leg, early });
     assert_eq!(world.got_one(ANNA_AT, "183").body(), ANSWER);
+    assert_eq!(world.repeats(60.0, ANNA_AT), each(&OFTEN[..3], "183"));
+}
+
+#[test]
+fn the_caller_is_told_several_times_that_a_phone_rings() {
+    let mut world = World::new();
+    let caller = Caller::calls(&mut world, "102");
+    let leg = caller.leg;
+    // While nothing rings, there is nothing to tell.
+    assert_eq!(world.repeats(5.0, ANNA_AT), []);
+    world.order(SignalOrder::Progress { leg, early: None });
+    let ringing = world.got_one(ANNA_AT, "180");
+    world.wait(0.5);
+    assert_eq!(world.got_one(ANNA_AT, "180"), ringing);
+    // Another phone rings, too. It begins anew.
+    world.order(SignalOrder::Progress { leg, early: None });
+    world.got_one(ANNA_AT, "180");
+    assert_eq!(world.repeats(60.0, ANNA_AT), each(&OFTEN[..3], "180"));
+    // Not any more when there is a final reply.
+    world.order(SignalOrder::Progress { leg, early: None });
+    world.got_one(ANNA_AT, "180");
+    answer(&mut world, leg);
+    world.got_one(ANNA_AT, "200");
+    assert_eq!(world.repeats(5.0, ANNA_AT), each(&OFTEN[..3], "200"));
 }
 
 // Calls to a phone.
