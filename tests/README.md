@@ -60,7 +60,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | D4 | A packet of sound has at most 1,500 bytes, and there are 150 in a second | sound: `packets_have_a_largest_size`, `packets_in_a_second` |
 | G1 | Only the server's user gets in at `engine.sock`, once at a time | `s4`. engine: `nobody_else_gets_in`, `the_container_can_do_no_more_than_it_has_to` |
 | H1 | The container is not root, cannot write and has no rights | engine: `the_container_can_do_no_more_than_it_has_to` |
-| P1 | A fault ends one call and no other, and nothing is left of it. A call for help goes on | `f1`. engine: `a_fault_ends_one_call_and_no_other`. sound: `an_emergency_call_goes_on_after_a_panic`. calls: `an_emergency_call_that_breaks_stays_connected_until_someone_hangs_up` |
+| P1 | A fault ends one call and no other, and nothing is left of it. A call for help goes on | `f1`. engine: `a_fault_ends_one_call_and_no_other`. sound: `an_emergency_call_goes_on_after_a_panic`, `a_panic_in_a_report_that_is_due`. calls: `an_emergency_call_that_breaks_stays_connected_until_someone_hangs_up` |
 | P2 | A pause ends no call. If a part stalls, phones can call again within 10 seconds | `f2`, `f3`. engine: `a_thread_that_stalls_ends_the_program_soon` |
 | P3 | Room for the end of every call is kept free, and a leg that only one part knows is found and ended | engine: `the_end_of_every_possible_leg_still_fits`, `what_does_not_fit_ends_its_leg`, `a_leg_that_only_one_side_knows_does_not_stay` |
 | M1 | 100 calls at once stay in the memory that they may have, and their sound is not late | `s6` |
@@ -70,7 +70,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | R4 | Of two phones that answer, one has the call | `2h`. office: `a2h_three_phones_and_two_answer_at_once` |
 | R5 | A lost `ACK` or 200 comes again. If it never comes, the call is over after 32 seconds | `t4`. races: `r5_a_message_is_lost_a_few_times`, `r5_nobody_ever_confirms` |
 | R6 | After 1,000 times hold and resume, there is as much of everything as before | races: `r6_hold_and_resume_a_thousand_times` |
-| R7 | Both may hang up at once | races: `r7_both_hang_up_a_moment_apart`, `hanging_up_right_after_the_answer` |
+| R7 | Both may hang up at once. Every `BYE` gets a reply (`r7_both_hang_up_a_moment_apart`), and ours waits for the `ACK` (`hanging_up_right_after_the_answer`) | races: these two |
 | Hostile | Every case of RFC 4475 gets the right reply or none, nonsense as fast as it goes disturbs no call, and no bytes stop a parser | `h1`, `h2`. office: `every_case_of_rfc_4475_while_two_phones_talk`. The jobs "Five minutes" |
 | Others | Phones by other people can call, hold and hang up, and nothing is left | `t1` to `t8` |
 
