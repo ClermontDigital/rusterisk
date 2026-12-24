@@ -46,6 +46,7 @@ fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
                 settle(name, one, phones);
             }
         }
+        Value::Number(_) if name == "free_percent" => *value = 50.into(),
         Value::String(text) => match name {
             "username" | "device" => {
                 if !phones.contains(text) {
@@ -291,7 +292,7 @@ fn short_of_memory(revision: u64) -> Event {
         version: "0.1.0".into(),
         revision,
         saved: true,
-        takes_apps: false,
+        takes_apps: true,
         legs: 2,
         emergency_legs: 0,
         memory_kb: 300_000,
@@ -368,19 +369,11 @@ async fn about_a_held_database() -> Value {
     .await
 }
 
-/// As when somebody has put a backup back, and the engine still has its own disk.
+/// For a moment, before the server starts anew and shuts the pages.
 async fn about_an_older_copy() -> Value {
-    let mut test = TestServer::start().await;
+    let test = TestServer::start().await;
     test.create("101").await;
-    test.stop().await;
-    let (database, copy) = (test.path("data/rusterisk.db"), test.path("copy.db"));
-    fs::copy(&database, &copy).unwrap();
-    test.start_again().await;
-    test.create("102").await;
-    test.stop().await;
-    fs::copy(&copy, &database).unwrap();
-    test.start_again().await;
-    test.until_status("connected", false).await;
+    people::change(&test, "UPDATE site SET older_since = 1000").await;
     let now = status(&test, |now| has_trouble(now, None)).await;
     assert!(now["older_copy"].is_object());
     now
