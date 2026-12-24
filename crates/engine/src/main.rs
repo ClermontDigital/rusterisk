@@ -347,7 +347,8 @@ impl Engine<Exchange, Sip, Sound> {
             socket,
             ports,
         } = opened;
-        let about_networks = settings.warning_at(office.ip());
+        let route = settings::default_address().ok();
+        let about_networks = settings.warning_at(office.ip(), route);
         if let Some(warning) = &about_networks {
             warn!("{warning}");
         }
