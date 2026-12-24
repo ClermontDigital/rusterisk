@@ -1,15 +1,24 @@
 //! What is in a mail. Plain text only, and nothing in it that a caller could have chosen.
 
-use std::fmt;
+use std::{
+    fmt,
+    time::{Duration, SystemTime},
+};
 
 use jiff::tz::TimeZone;
 
 use crate::{
+    config::Config,
     db::{Message, Removed},
     engine::{InUse, SetAside},
-    time::{local_day, local_minute},
+    shut::{NO_FOLDER, Waits},
+    time::{local_date, local_day, local_minute},
     types::{AccountName, DisplayName, ExtensionNumber, LinkKey, MailAddress},
+    warnings::Warning,
 };
+
+/// The scripts for updates keep the data from before one for a week.
+const WAY_BACK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 pub struct Letter {
     pub subject: String,
@@ -144,6 +153,15 @@ pub struct Caretaker {
 }
 
 impl Caretaker {
+    /// `None` if nobody is to hear about anything.
+    pub fn of(config: &Config) -> Option<Self> {
+        Some(Self {
+            address: config.mail.warnings.clone()?,
+            url: config.url.as_ref().map(ToString::to_string),
+            zone: config.voicemail.zone.clone(),
+        })
+    }
+
     /// The call engine does not use the newest site. These phones were removed and are signed in.
     pub fn site_set_aside(&self, aside: SetAside, removed: &[Removed]) -> Letter {
         let since = local_minute(aside.since, &self.zone);
@@ -153,9 +171,12 @@ impl Caretaker {
                 "it uses what was set before. Phones and calls work, but a phone that was added \
                  last does not, and one that was removed last may work again.",
             ),
+            // Which of the desk phones work, the engine does not say.
             InUse::EmergencyOnly => (
-                "No phone works",
-                "no phone is signed in, and nobody can call. For emergencies, use a mobile phone.",
+                "Phones may not work",
+                "it works with only a part of what was set before. Nobody can make or take calls \
+                 in the app or in a browser. Desk phones may work, but one that was added or \
+                 changed last does not. In an emergency, call from a mobile phone.",
             ),
         };
         let (why, next) = match (aside.again_at, aside.in_use) {
@@ -169,9 +190,10 @@ impl Caretaker {
                 "Rusterisk has failed with the last change at every start.",
                 "It stays like this until someone changes something or tries it again.",
             ),
+            // The engine tries again by itself only if it has kept a site.
             (None, InUse::EmergencyOnly) => (
                 "Rusterisk has failed with the phones and settings of this site at every start.",
-                "Rusterisk tries again by itself from time to time.",
+                "It can stay like this until someone changes something or tries again.",
             ),
         };
         let mut text = format!("{why} Since {since} {now}\n\n{next}\n");
@@ -207,21 +229,87 @@ impl Caretaker {
         }
     }
 
-    // Before the pages, name the command that ends this, once there is one: see "After a restore" in
-    // the contract.
-    pub fn older_copy(&self) -> Letter {
-        let mut text = String::from(
-            "The call engine knows a newer configuration than the database of the server. So an \
-             older copy of the database is in use, such as one from a backup.\n\n\
-             What was changed after that copy was made is gone. Phones and accounts that were \
-             removed since then may work again, and so may old passwords.\n\n\
-             Look through the phones and the accounts now, and remove what should not be there.\n",
+    /// What only somebody on the machine can repair.
+    pub fn warning(&self, warning: Warning) -> Letter {
+        let (subject, mut text) = match warning {
+            Warning::Trial { since, .. } => (
+                "An update is still on trial",
+                format!(
+                    "An update of the server is being tried since {}. Until that is over, nobody \
+                     can change anything on the web pages or in the app. Phones and calls carry \
+                     on.\n\n\
+                     Somebody on the machine has to end it: keep the new release if it works, or \
+                     go back to the one before. The way back goes on {}, because the copy of the \
+                     data that it needs is deleted then.\n\n",
+                    local_minute(since, &self.zone),
+                    local_date(since + WAY_BACK, &self.zone),
+                ),
+            ),
+            Warning::NoFolder => (
+                "Nobody can change anything, because a folder is missing",
+                format!(
+                    "{NO_FOLDER}\n\n\
+                     Until it is there, nobody can change anything on the web pages or in the app. \
+                     Phones and calls carry on.\n\n"
+                ),
+            ),
+            Warning::Waits(waits) => (
+                match waits {
+                    Waits::NoMachine => "The ID of this machine could not be read",
+                    Waits::OtherMachine | Waits::OlderCopy => {
+                        "The server waits, because its data may be an older copy"
+                    }
+                },
+                format!(
+                    "{}\n\n\
+                     Until then nobody can change anything, and nobody can call with the app or in \
+                     a browser. All other mails wait as well. Desk phones carry on, also those \
+                     that were removed after the copy was made.\n\n{}",
+                    waits.text(),
+                    match waits {
+                        Waits::NoMachine => "",
+                        Waits::OtherMachine | Waits::OlderCopy => {
+                            "Somebody on the machine runs the command \"rusterisk-server restored\" \
+                             in the container of the server, with the name of an account. It asks \
+                             which desk phones and mail addresses are gone.\n\n"
+                        }
+                    }
+                ),
+            ),
+            Warning::Disk(free) => (
+                "The disk with the server's data is nearly full",
+                format!(
+                    "Only {free} % of the disk with the server's data is free. When it is full, \
+                     nobody can change anything, and calls are not recorded. Phones and calls \
+                     carry on.\n\n\
+                     Make some room on it, or make it larger.\n\n"
+                ),
+            ),
+        };
+        text += "This mail comes once a day until then.\n";
+        Letter {
+            subject: subject.into(),
+            text,
+            recording: None,
+        }
+    }
+
+    /// For whoever would not have expected that.
+    pub fn restored(&self) -> Letter {
+        let now = local_minute(SystemTime::now(), &self.zone);
+        let mut text = format!(
+            "Somebody on the machine has run the command \"rusterisk-server restored\" on {now}. \
+             That is right after an older copy of the data was put back, or on a new machine.\n\n\
+             All apps and sessions have ended, and no account has a password any more. Whoever ran \
+             it has a code that sets up one account. Then the apps have to be paired again. Desk \
+             phones carry on.\n\n\
+             If you did not expect this, find out who it was.\n"
         );
         if let Some(url) = &self.url {
             text += &format!("\nThe pages: {url}\n");
         }
         Letter {
-            subject: "An older copy of the data is in use".into(),
+            subject: "The data was made ready for this machine".into(),
             text,
             recording: None,
         }
@@ -282,7 +370,7 @@ fn caller(message: &Message) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
 
     use super::*;
     use crate::{
@@ -352,8 +440,8 @@ mod tests {
         for (in_use, again_at, subject) in [
             (InUse::Previous, None, change_fails),
             (InUse::Previous, Some(since), change_fails),
-            (InUse::EmergencyOnly, None, "No phone works"),
-            (InUse::EmergencyOnly, Some(since), "No phone works"),
+            (InUse::EmergencyOnly, None, "Phones may not work"),
+            (InUse::EmergencyOnly, Some(since), "Phones may not work"),
         ] {
             let aside = SetAside {
                 since,
@@ -367,6 +455,8 @@ mod tests {
             assert!(!letter.text.contains("signed in again"));
             let goes_back = letter.text.contains("keeps going back to an older");
             assert_eq!(goes_back, again_at.is_some());
+            let by_itself = letter.text.contains("tries again by itself");
+            assert_eq!(by_itself, again_at.is_some());
         }
         let without_pages = Caretaker {
             url: None,

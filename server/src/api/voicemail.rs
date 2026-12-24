@@ -438,7 +438,7 @@ mod tests {
         db::{NewDevice, NewMobile},
         fake_engine::FakeEngine,
         mail::{
-            MailTiming, Mailer,
+            MailTiming, Mailer, Receivers,
             fake::{FakeServer, Mood},
         },
         types::{
@@ -505,7 +505,7 @@ mod tests {
                 },
             ));
             office.keep();
-            tokio::spawn(mailer.clone().run());
+            tokio::spawn(mailer.clone().run(Receivers::Everyone));
             let dir = office.dir.path();
             let fake = FakeEngine::start(dir);
             let (db, voicemail) = (office.db.clone(), office.voicemail.clone());

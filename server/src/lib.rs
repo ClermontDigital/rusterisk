@@ -21,12 +21,16 @@ pub mod mail;
 pub mod own;
 pub mod push;
 mod random;
+pub mod restored;
 pub mod server;
+pub mod shut;
 pub mod signin;
 pub mod site;
+pub mod snapshot;
 #[cfg(test)]
 mod test_log;
 pub mod time;
 pub mod types;
 pub mod voicemail;
 pub mod wake;
+pub mod warnings;
