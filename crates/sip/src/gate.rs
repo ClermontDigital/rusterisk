@@ -152,6 +152,8 @@ mod tests {
             assert!(told[0].1 <= n - 100 + 4, "it says at least how many");
             assert!(told[1].1 >= (n - 100) * 9 / 10, "{told:?}");
         }
+        // Someone who begins later is told as well.
+        assert_eq!(send(sender(5000), 3000)[0].0, sender(5000));
         assert!(gate.strangers.len() <= Gate::MOST_STRANGERS);
         // Who is in the office was not turned away, whatever it says.
         assert_eq!(

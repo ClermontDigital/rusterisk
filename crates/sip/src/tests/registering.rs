@@ -316,6 +316,13 @@ fn a_signature_is_good_once() {
     let refused = world.got_one(ANNA_AT, "401");
     assert!(refused.header("WWW-Authenticate").contains("stale=true"));
     world.no_event();
+    // Nor is it after something has changed in the office.
+    let same = site(&[(ANNA, "anna's"), (BEN, "ben's")]);
+    world.act(|sip, now, out| sip.site(now, same, out));
+    anna.count -= 1;
+    anna.invite(&mut world, "102");
+    world.got_one(ANNA_AT, "401");
+    world.no_event();
 }
 
 #[test]
