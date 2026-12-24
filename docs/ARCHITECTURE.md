@@ -25,8 +25,9 @@ It is made of two programs. The **engine** makes the calls. The **server** has t
 | Transfers, voicemail, feature codes, waking a mobile phone | Not in the engine yet |
 | Apps and browsers | Cannot connect yet. Nothing can be signed in the name of a browser, and `Ticket` is answered with a `Done` that says so |
 | The journal | Works in the engine, for `Started`, `Began`, `Answered`, `Ended` and `Emergency`. The others come with what they are about. The server keeps all of them |
-| The server | Works with the link of the new engine: phones, the journal, waking phones, the status. That is tested against a stand-in for the engine, and not together with the engine itself yet. The routes under "API" exist, and those under "Planned routes" do not. The status has no `certificate` yet |
-| The proxy with its certificate and its settings, the containers of the server and the proxy, installation, updates and backups | Not there. What this page says about them is not final, see "The proxy" and "Installation, updates and backups" |
+| The server | Works with the link of the new engine: phones, the journal, waking phones, the status. That is tested against a stand-in for the engine. With the engine itself, only the start of both containers and one new extension are tested. The routes under "API" exist, and those under "Planned routes" do not. The status has no `certificate` yet |
+| The container of the server | In `compose.yaml` for development, beside the engine. Its port is not published |
+| The proxy with its container, certificate and settings, installation, updates and backups | Not there. What this page says about them is not final, see "The proxy" and "Installation, updates and backups" |
 
 ## Principles
 
@@ -65,8 +66,8 @@ The mobile app lives in a separate repository.
 | Service | Network | User | Notes |
 |---|---|---|---|
 | `engine` | the host's | 10002 | Calls. The only one that phones and providers reach, apart from the proxy |
-| `server` | `web` | 10001 | Pages and API on 8080. Published only by the proxy |
-| `proxy` | `web` | 10003 | TLS on 443. Passes the pages to the server and the app to the engine |
+| `server` | `server` | 10001 | Pages and API on 8080. Published only by the proxy |
+| `proxy` | `server` | 10003 | TLS on 443. Passes the pages to the server and the app to the engine |
 
 The engine uses the host's network, because publishing hundreds of ports for sound through a bridge is slow and hides the addresses of callers.
 
