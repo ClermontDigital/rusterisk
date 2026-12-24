@@ -179,6 +179,7 @@ impl Setup {
         let local: Vec<Net> = vec!["192.168.0.0/16".parse().expect("a network")];
         let sip = sip::Settings {
             office,
+            public: None,
             local: local.clone(),
             emergency_without_sign_in: true,
         };
@@ -191,6 +192,7 @@ impl Setup {
             .collect();
         let sound = sound::Settings {
             office: OFFICE.into(),
+            public: None,
             local,
             ports: sound_ports.clone(),
         };
@@ -766,11 +768,13 @@ fn lane_of(leg: &LegId) -> Lane {
 fn lane_of_event(event: &SignalEvent) -> Lane {
     match event {
         SignalEvent::Called { leg, .. }
+        | SignalEvent::Trying { leg }
         | SignalEvent::Rings { leg, .. }
         | SignalEvent::Answered { leg, .. }
         | SignalEvent::Refused { leg, .. }
         | SignalEvent::Confirmed { leg }
         | SignalEvent::Gone { leg, .. }
+        | SignalEvent::Asked { leg, .. }
         | SignalEvent::Offered { leg, .. }
         | SignalEvent::Accepted { leg, .. }
         | SignalEvent::Rejected { leg, .. }
@@ -791,7 +795,9 @@ fn lane_of_order(order: &SignalOrder) -> Lane {
         | SignalOrder::Offer { leg, .. }
         | SignalOrder::Accept { leg, .. }
         | SignalOrder::Reject { leg, .. }
+        | SignalOrder::Ask { leg }
         | SignalOrder::TransferResult { leg, .. } => lane_of(leg),
+        SignalOrder::LetThrough { .. } => Lane::Emergency,
         SignalOrder::Check { lane, .. } => *lane,
     }
 }
