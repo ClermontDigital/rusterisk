@@ -46,6 +46,7 @@ fn settle(name: &str, value: &mut Value, phones: &mut Vec<String>) {
                 settle(name, one, phones);
             }
         }
+        Value::Number(_) if name == "free_percent" => *value = 50.into(),
         Value::String(text) => match name {
             "username" | "device" => {
                 if !phones.contains(text) {
