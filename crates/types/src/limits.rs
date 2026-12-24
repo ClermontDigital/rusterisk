@@ -183,8 +183,8 @@ pub const ROOM_KEPT: Duration = Duration::from_secs(10 * 60);
 
 // The sentence that says to use another phone.
 
-/// It comes after this long without ringing, or before if no line is left. Not measured, a provider
-/// decides.
+/// It comes after this long without ringing, or before if no line is left. For the same time after
+/// the first reply of its line, an attempt is protected. Not measured, a provider decides.
 pub const SENTENCE_AFTER: Duration = Duration::from_secs(15);
 /// If it is not ready by then, the phone gets 503.
 pub const SENTENCE_READY_WITHIN: Duration = Duration::from_millis(200);
@@ -192,7 +192,8 @@ pub const SENTENCE_READY_WITHIN: Duration = Duration::from_millis(200);
 /// measured, the phone decides.
 pub const SILENCE_BEFORE_SENTENCE: Duration = Duration::from_millis(500);
 /// The recording is never longer, without the silence in front of it. Clear speech for people who
-/// are hard of hearing is about 100 words a minute. Estimated, not measured.
+/// are hard of hearing is about 100 words a minute. The 10.5 and the 21 seconds in
+/// `docs/ARCHITECTURE.md` follow from this. Estimated, not measured.
 pub const SENTENCE_LENGTH: Duration = Duration::from_secs(8);
 /// Between two readings. Estimated, not measured.
 pub const SENTENCE_PAUSE: Duration = Duration::from_secs(2);
@@ -203,10 +204,12 @@ pub const SENTENCE_HEARD_AFTER: Duration = SILENCE_BEFORE_SENTENCE
     .saturating_add(SENTENCE_PAUSE);
 /// For this long within `SENTENCE_PROTECTED_WITHIN`, all calls of a stranger together keep their
 /// places at a limit for all while they hear it, and one that begins before that is over is heard
-/// whole. The same for a device, twice. Two at once use it up twice as fast. Estimated, not
-/// measured.
+/// whole. The same for a device, twice. It runs from the moment when the engine asks for the
+/// sentence, not from `Ready`, until the sentence stops. Two at once use it up twice as fast.
+/// Estimated, not measured.
 pub const SENTENCE_PROTECTED: Duration = SENTENCE_HEARD_AFTER.saturating_mul(2);
-/// From the first such call on, and then again from the next one after it. Estimated, not measured.
+/// From the first such call on. When that is over, it begins again with the next one. Estimated,
+/// not measured.
 pub const SENTENCE_PROTECTED_WITHIN: Duration = Duration::from_secs(10 * 60);
 /// While it is heard, all lines are tried again: how often, and how far apart.
 pub const MORE_ROUNDS: usize = 6;
@@ -586,9 +589,14 @@ mod tests {
         if part == "calls" {
             return !(is_rank(before) && after == ",");
         }
-        // Behind an arm there is either a code, or it can be the limit of a kind of caller.
-        if part == "sip" && before.ends_with("=>") {
-            return !(100..700).contains(&number);
+        // In signalling, a number behind an arm, at the beginning of a block or behind `=` is a
+        // code, or it can be the limit of a kind of caller.
+        let is_compared_only = before.ends_with("==") || before.ends_with("!=");
+        let is_given = before.contains("=>")
+            || before.ends_with('{')
+            || (before.ends_with('=') && !is_compared_only);
+        if part == "sip" && is_given && !(100..700).contains(&number) {
+            return true;
         }
         let limits = [
             "<",
@@ -664,6 +672,11 @@ mod tests {
         }
     }
 
+    /// A reminder and not a wall. Some things it does not notice. In `sip`: a number from 100 to
+    /// 699 behind an arm, `{` or `=`, because that can be a code. In `sound`: any number behind
+    /// those, and other bases, because those are masks. In both: what is compared with `==`,
+    /// ranges, sizes of arrays, and what a function is given. Anywhere: 0, 1 and 255, unless it is
+    /// a time or a constant, and what is only for tests.
     #[test]
     fn nobody_types_a_limit_twice() {
         let mut bare = Vec::new();
@@ -730,6 +743,10 @@ mod tests {
             ("sip", "Caller::Stranger => 2,"),
             ("sip", "Caller::Stranger => 2 * limits::LEGS,"),
             ("sip", "_ => 1000,"),
+            ("sip", "true => (Lane::Emergency, 3),"),
+            ("sip", "Caller::Stranger => Some(2),"),
+            ("sip", "let most = if is_stranger { 2 } else { 3 };"),
+            ("sip", "let most = 40;"),
             ("sound", "count.min(3)"),
         ] {
             assert_eq!(typed(part, code).len(), 1, "{part}: {code}");
@@ -746,6 +763,8 @@ mod tests {
             ("calls", "if legs.len() > 1 { // more than 40"),
             ("sip", "if response.code < 200 {"),
             ("sip", "| Cause::TooLong => 480,"),
+            ("sip", "Method::Bye => self.reply(481, path, request),"),
+            ("sip", "if code.len() == 3 {"),
             ("sip", "Duration::from_millis(10 * hundredths)"),
             ("sip", "let mut key = [0; 64];"),
             ("sip", "debug!(\"more than 40\");"),
