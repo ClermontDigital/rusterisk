@@ -8,7 +8,7 @@ pub mod phone;
 use std::{
     fs,
     io::{BufRead, BufReader, Read},
-    net::Ipv4Addr,
+    net::{IpAddr, Ipv4Addr},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
@@ -32,11 +32,51 @@ pub struct Site {
     folder: TempDir,
     pub phone_port: u16,
     pub sound_ports: String,
+    never_dials: bool,
+}
+
+/// The engine of a test runs in the network of whoever has started the tests. So no site here has
+/// a line that somebody could have: this says why one may not be used.
+pub fn check_lines(json: &[u8], never_dials: bool) -> Result<(), String> {
+    let site: Result<link::Site, _> = serde_json::from_slice(json);
+    let site = site.map_err(|error| format!("this is no site: {error}"))?;
+    for line in &site.trunks {
+        let server = &line.server;
+        if !never_dials {
+            return Err(format!("a test that may dial has a line to {server}"));
+        }
+        // A name could lead anywhere, so it is refused as well.
+        for host in [Some(server), line.domain.as_ref()].into_iter().flatten() {
+            let address = host.parse::<Ipv4Addr>();
+            if !address.is_ok_and(|address| address.is_documentation()) {
+                return Err(format!("{host} is no address for documentation"));
+            }
+        }
+        for net in &line.networks {
+            let is_small = net.bits >= 24;
+            if !matches!(net.address, IpAddr::V4(it) if is_small && it.is_documentation()) {
+                return Err(format!("{net} is not only for documentation"));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Site {
+    /// Without any line, so that phones can dial whatever they like.
     pub fn new(json: &str) -> Self {
+        Self::with(json, false)
+    }
+
+    /// The name is the promise that no phone dials anything in this test. In return, its sites can
+    /// have lines, with addresses for documentation only. `calls::phone` refuses such a site.
+    pub fn this_test_never_dials(json: &str) -> Self {
+        Self::with(json, true)
+    }
+
+    fn with(json: &str, never_dials: bool) -> Self {
         static NEXT: AtomicU16 = AtomicU16::new(0);
+        check_lines(json.as_bytes(), never_dials).unwrap();
         let folder = TempDir::new().unwrap();
         fs::write(folder.path().join("site.json"), json).unwrap();
         fs::create_dir(folder.path().join("data")).unwrap();
@@ -49,6 +89,7 @@ impl Site {
             folder,
             phone_port: first + 4,
             sound_ports: format!("{first}-{}", first + 3),
+            never_dials,
         }
     }
 
@@ -68,6 +109,14 @@ impl Site {
 
     /// As if an earlier engine had written this file.
     pub fn has_kept(&self, path: &str, content: &[u8]) {
+        // Each of the others is a site.
+        if !["devices.json", "registrations.json", "starts.json"].contains(&path) {
+            check_lines(content, self.never_dials).unwrap();
+        }
+        self.write(path, content);
+    }
+
+    fn write(&self, path: &str, content: &[u8]) {
         let path = self.data().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let sum = FileSum::of(content).to_string();
@@ -76,13 +125,28 @@ impl Site {
 
     /// The same with the last site that the server has sent.
     pub fn has_kept_whole(&self, json: &[u8]) {
+        check_lines(json, self.never_dials).unwrap();
+        self.write_whole(json);
+    }
+
+    /// The same with the largest site that the rules allow. How many bytes it has.
+    ///
+    /// Its lines have names, so nobody checks them here. See the test that uses this.
+    pub fn has_kept_the_largest(&self) -> usize {
+        assert!(self.never_dials, "the largest site has lines");
+        let largest = serde_json::to_vec(&link::sample::largest()).unwrap();
+        self.write_whole(&largest);
+        largest.len()
+    }
+
+    fn write_whole(&self, json: &[u8]) {
         let site: link::Site = serde_json::from_slice(json).unwrap();
         let sum = FileSum::of(json);
         let list = link::DeskPhones::of(&site, sum).unwrap();
-        self.has_kept("sites/1/current.json", json);
-        self.has_kept("devices.json", &serde_json::to_vec(&list).unwrap());
+        self.write("sites/1/current.json", json);
+        self.write("devices.json", &serde_json::to_vec(&list).unwrap());
         let record = serde_json::json!({ "newest": sum });
-        self.has_kept("starts.json", record.to_string().as_bytes());
+        self.write("starts.json", record.to_string().as_bytes());
     }
 
     pub fn command(&self) -> Command {
