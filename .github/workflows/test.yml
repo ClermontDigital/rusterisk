@@ -63,7 +63,7 @@ jobs:
         run: |
           cargo tree --locked --package engine --edges normal,build --target all --no-dedupe \
             --prefix none --format '{p} [{f}]' |
-            awk '{ if ($3 ~ /^\(\//) print $1, $NF; else print $1 }' | LC_ALL=C sort -u \
+            awk '{ print $1 (/ \(\// ? " " $NF : "") }' | LC_ALL=C sort -u \
             > "$RUNNER_TEMP/crates"
           if ! diff crates/engine/crates.txt "$RUNNER_TEMP/crates"; then
             echo "::error::crates/engine/crates.txt does not say what the engine is built from"

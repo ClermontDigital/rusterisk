@@ -20,7 +20,7 @@ Desk phones, a mobile app, lines to the outside, voicemail by email, and web pag
 
 An earlier version of Rusterisk was a management service for Asterisk. This one replaces it. The engine has nothing of it. The server and the web pages still have code and words from then, until they have moved to the engine.
 
-The engine and the server are written in Rust. So will be the program in front of them, which encrypts the web pages and the connections of phones. The web pages are TypeScript, the database is SQLite, and the tests that place calls between softphones are Python.
+The engine and the server are written in Rust. So will be the program in front of them, which encrypts the web pages and the connections of phones outside the office. The web pages are TypeScript, the database is SQLite, and the tests that place calls between softphones are Python.
 
 ## Fast, secure, lightweight, and without faults
 
