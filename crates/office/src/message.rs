@@ -57,7 +57,7 @@ impl Message {
         for (name, value) in &self.headers {
             let _ = write!(text, "{name}: {value}\r\n");
         }
-        if !self.body.is_empty() {
+        if !self.body.is_empty() && self.get("Content-Type").is_none() {
             text.push_str("Content-Type: application/sdp\r\n");
         }
         let _ = write!(text, "Content-Length: {}\r\n\r\n", self.body.len());
@@ -68,6 +68,17 @@ impl Message {
     /// Reads what the system under test has written. It is strict: whatever the RFC forbids, or
     /// what an old phone may not understand, is an error.
     pub fn read(bytes: &[u8]) -> Result<Self, String> {
+        let mut message = Self::read_any(bytes)?;
+        message.check()?;
+        // `write` adds these by itself.
+        message
+            .headers
+            .retain(|(name, _)| !["Content-Length", "Content-Type"].contains(&name.as_str()));
+        Ok(message)
+    }
+
+    /// Reads what a phone has written. It may do rare things.
+    pub fn read_any(bytes: &[u8]) -> Result<Self, String> {
         let text = std::str::from_utf8(bytes).map_err(|e| format!("not UTF-8: {e}"))?;
         let (head, body) = text.split_once("\r\n\r\n").ok_or("no empty line")?;
         let mut lines = head.split("\r\n");
@@ -86,17 +97,11 @@ impl Message {
             }
             headers.push((full_name(name).into(), value.trim().into()));
         }
-        let mut message = Self {
+        Ok(Self {
             start: Self::read_start(first)?,
             headers,
             body: body.into(),
-        };
-        message.check()?;
-        // `write` adds these by itself.
-        message
-            .headers
-            .retain(|(name, _)| !["Content-Length", "Content-Type"].contains(&name.as_str()));
-        Ok(message)
+        })
     }
 
     fn read_start(line: &str) -> Result<Start, String> {
@@ -109,7 +114,7 @@ impl Message {
                 let is_code = (100..700).contains(&code);
                 is_code.then_some(Start::Reply { code, reason }).ok_or(bad)
             }
-            [method, uri, "SIP/2.0"] if uri.starts_with("sip:") => Ok(Start::Request {
+            [method, uri, "SIP/2.0"] => Ok(Start::Request {
                 method: method.into(),
                 uri: uri.into(),
             }),
@@ -149,9 +154,15 @@ impl Message {
             return Err(format!("the number {number} in CSeq"));
         }
         match &self.start {
-            Start::Request { method: wanted, .. } => {
+            Start::Request {
+                method: wanted,
+                uri,
+            } => {
                 if method != wanted {
                     return Err(format!("CSeq is about {method}"));
+                }
+                if !uri.starts_with("sip:") {
+                    return Err(format!("a request for {uri}"));
                 }
                 let forwards = self.get("Max-Forwards").and_then(|n| n.parse::<u8>().ok());
                 if forwards.is_none_or(|n| n == 0) {
@@ -338,6 +349,20 @@ mod tests {
                 Message::read(wrong.as_bytes()).is_err(),
                 "{from} became {to}"
             );
+        }
+    }
+
+    #[test]
+    fn a_phone_may_write_what_we_may_not() {
+        for (from, to) in [
+            ("sip:d1@192.168.1.101:5060;ob", "urn:service:sos"),
+            ("Contact: ", "Contact: <sip:192.0.2.1>\r\nContact: "),
+            ("Content-Length: 0\r\n\r\n", "Content-Length: 1\r\n\r\n "),
+        ] {
+            let rare = INVITE.replacen(from, to, 1);
+            assert_ne!(rare, INVITE, "{from}");
+            assert!(Message::read(rare.as_bytes()).is_err(), "{to}");
+            assert!(Message::read_any(rare.as_bytes()).is_ok(), "{to}");
         }
     }
 

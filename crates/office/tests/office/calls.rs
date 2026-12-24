@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use link::{Entry, Party};
+use link::{Entry, Party, Store};
 use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Way, Weather, phone::Change};
 use types::Cause;
 
@@ -12,6 +12,8 @@ use crate::common::{
 };
 
 const NOW: Duration = Duration::ZERO;
+/// Where no phone listens.
+const ANOTHER_PORT: u16 = 50_123;
 
 #[test]
 fn a1_phones_sign_in() {
@@ -380,6 +382,33 @@ fn a2g_emergency_calls_fail_at_once() {
     }
 }
 
+/// However a phone calls for help, it is not refused for that, and the call is written down.
+#[test]
+fn a2g_emergency_calls_of_odd_phones() {
+    for uri in [
+        "sip:000@192.168.1.2",
+        "sip:000%23@192.168.1.2",
+        "urn:service:sos",
+    ] {
+        in_all_weathers(|setup| {
+            let mut office = open_with(setup, |office| {
+                let habits = &mut office.phones[0].habits;
+                (habits.dials_oddly, habits.sends_from) = (true, Some(ANOTHER_PORT));
+            });
+            let limit = office.patience();
+            office.do_with(0, |phone, now| phone.dial_address(now, uri.into()));
+            office.wait("the call to end", limit, |o| has_ended(o, 0));
+            let is_good = is(&office, 0, State::Ended(End::Refused(503)));
+            let stores = office.journal.iter().map(|(store, _)| store);
+            let written = stores.filter(|store| **store == Store::Emergency).count();
+            // A storm can take the reply, and every copy of the call.
+            assert!(written == 1 || (written == 0 && !is_good), "{written}");
+            close(office);
+            is_good
+        });
+    }
+}
+
 #[test]
 fn a2h_three_phones_and_two_answer_at_once() {
     in_all_weathers(|setup| {
@@ -518,6 +547,10 @@ fn habits_of_phones() {
         },
         Habits {
             contact: ";transport=UDP;ob;line=a%20b".into(),
+            ..plain.clone()
+        },
+        Habits {
+            sends_from: Some(ANOTHER_PORT),
             ..plain
         },
     ];
