@@ -164,15 +164,22 @@ jobs:
           }
       - name: The server starts
         run: |
-          docker run --detach --name server rusterisk-server
+          docker run --detach --name server --env RUSTERISK_NAME=pbx.example rusterisk-server
           timeout 60 sh -c 'until docker exec server rusterisk-server healthcheck; do sleep 1; done' ||
             { docker logs server; exit 1; }
       # One file of a kind that the server does not know is enough for it to send no page at all.
+      # The server has no port of its own any more. So a second one runs for this step alone, with
+      # the setting for development, which listens on this machine only.
       - name: The server sends the web pages, with their script and style sheet
         run: |
-          address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' server)
-          get() { curl --silent --show-error --fail "http://$address:8080$1" "${@:2}"; }
-          get / --dump-header "$RUNNER_TEMP/headers" --output "$RUNNER_TEMP/page"
+          docker run --detach --name pages --network host --env RUSTERISK_NAME=localhost \
+            --env RUSTERISK_DEV_LISTEN=127.0.0.1:8080 rusterisk-server
+          get() {
+            curl --silent --show-error --fail --retry 10 --retry-delay 1 --retry-connrefused \
+              "http://localhost:8080$1" "${@:2}"
+          }
+          get / --dump-header "$RUNNER_TEMP/headers" --output "$RUNNER_TEMP/page" ||
+            { docker logs pages; exit 1; }
           cat "$RUNNER_TEMP/headers" "$RUNNER_TEMP/page"
           grep --ignore-case "^content-type: text/html; charset=utf-8" "$RUNNER_TEMP/headers"
           grep --ignore-case "^content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; " \
@@ -183,8 +190,9 @@ jobs:
             echo "$name is $type"
             [ "$type" = "${kind#*=}; charset=utf-8" ]
           done
+          docker rm --force pages
       # The limits are a few times what it is now, here and in the test: 15 MB, 24 MB, 1 MB of
-      # memory at rest, and 50 ms for a start.
+      # memory at rest, 9 MB with every connection that there can be, and 50 ms for a start.
       - name: The size of the program and of the image
         run: |
           docker cp server:/usr/local/bin/rusterisk-server "$RUNNER_TEMP/"
@@ -196,28 +204,51 @@ jobs:
       - name: Memory, and the time that a start takes
         env:
           RUSTERISK_SHIPPED: ${{ runner.temp }}/rusterisk-server
-        run: cargo test --locked --package rusterisk-server --test http weight -- --ignored --nocapture
+        # One after the other, so that they do not hold each other up.
+        run: |
+          cargo test --locked --package rusterisk-server --test http weight -- \
+            --ignored --nocapture --test-threads 1
       - name: The server as compose.yaml describes it, beside the call engine
         env:
           COMPOSE_PROFILES: server
           RUSTERISK_SITE_FILE: ${{ github.workspace }}/crates/link/testdata/site.json
           RUSTERISK_START_EMPTY: "yes"
+          RUSTERISK_NAME: pbx.example
         run: |
           docker compose up --detach
           server=$(docker compose ps --quiet server)
-          address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$server")
+          folder=$(docker volume inspect --format '{{.Mountpoint}}' rusterisk_web)
+          # Asks as this user of the machine, in the way of the front.
           ask() {
             token=$(docker exec "$server" cat /data/admin-token)
-            curl --silent --show-error --fail --header "Authorization: Bearer $token" \
-              "http://$address:8080/api/v1/$1" "${@:2}"
+            printf '1 192.0.2.1 50000 1.3\n%s HTTP/1.1\r\nHost: pbx.example\r\nConnection: close\r\n' "$2"
+            printf 'Authorization: Bearer %s\r\nContent-Type: application/json\r\n' "$token"
+            printf 'Content-Length: %s\r\n\r\n%s' "${#3}" "$3"
           }
-          works() { ask status | jq --exit-status '.engine == "connected" and .pending == null'; }
+          answer() {
+            ask "$@" | sudo sh -c 'cd "$1" && exec setpriv --reuid "$2" --regid "$2" --clear-groups \
+              nc -U web.sock' - "$folder" "$1" | sed '1,/^\r$/d'
+          }
+          works() {
+            answer 10003 "GET /api/v1/status" |
+              jq --exit-status '.engine == "connected" and .pending == null'
+          }
           for try in $(seq 61); do
             works && break
             [ "$try" -le 60 ] || { docker compose logs; exit 1; }
             sleep 1
           done
-          ask extensions --json '{"number":"109","name":"Reception"}' | jq --exit-status .applied
+          answer 10003 "POST /api/v1/extensions" '{"number":"109","name":"Reception"}' |
+            jq --exit-status .applied
+          # The user of the health check gets nothing else, and nobody else gets anything.
+          answer 10001 "GET /api/v1/status" | jq --exit-status '.error.code == "forbidden"'
+          [ -z "$(answer 0 "GET /healthz")" ]
+          healthy() { [ "$(docker inspect --format '{{.State.Health.Status}}' "$server")" = healthy ]; }
+          for try in $(seq 61); do
+            healthy && break
+            [ "$try" -le 60 ] || { docker inspect "$server"; exit 1; }
+            sleep 1
+          done
           docker exec "$server" sh -euxc '
             [ "$(id -u):$(id -g)" = 10001:10001 ]
             grep "^CapBnd:[[:space:]]*0*$" /proc/1/status
@@ -225,6 +256,7 @@ jobs:
             grep "^Max core file size *0 *0 " /proc/1/limits
             grep " / [^ ]* ro," /proc/mounts
             grep " /run/engine [^ ]* ro," /proc/mounts
+            grep "^tmpfs /run/web " /proc/mounts
           '
           [ -z "$(docker port "$server")" ]
           how=$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.LogConfig.Config}}' "$server")
@@ -295,6 +327,71 @@ jobs:
         with:
           persist-credentials: false
       - run: shellcheck -x tests/run.sh tests/try.sh .github/encrypt.sh
+
+  # The scripts that replace a container on a machine that is in use. See deploy/README.md.
+  host:
+    name: Scripts for the host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: >-
+          shellcheck deploy/update-server deploy/back-server deploy/replace deploy/try.sh
+          deploy/real/run.sh deploy/real/rusterisk-server deploy/real/stop-after
+          deploy/real/failing/docker
+      # They were written with bash 3.2, and a machine that runs them has bash 5.
+      - run: '[ "${BASH_VERSINFO[0]}" -ge 5 ]'
+      # A number that falls means that somebody has taken a check out, so it fails too.
+      - name: Every way through them, with stand-ins for docker
+        run: |
+          deploy/try.sh > "$RUNNER_TEMP/checks" || { cat "$RUNNER_TEMP/checks"; exit 1; }
+          tail -n 1 "$RUNNER_TEMP/checks"
+          right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, bash 5\..*/\1/p' "$RUNNER_TEMP/checks")
+          if [ "${right:-0}" -lt 502 ]; then
+            echo "::error::There were 502 checks, and all of them were right"
+            exit 1
+          fi
+      - name: Each rule is taken out once, and a check notices
+        if: ${{ !cancelled() }}
+        run: |
+          deploy/try.sh breaks > "$RUNNER_TEMP/breaks" || { cat "$RUNNER_TEMP/breaks"; exit 1; }
+          cat "$RUNNER_TEMP/breaks"
+          breaks=$(sed -n '$s/^\([0-9]*\) breaks, bash 5\..*/\1/p' "$RUNNER_TEMP/breaks")
+          noticed=$(grep -c '^noticed ' "$RUNNER_TEMP/breaks")
+          if [ "${breaks:-0}" -lt 71 ] || [ "$noticed" != "$breaks" ]; then
+            echo "::error::There were 71 breaks, and each of them was noticed"
+            exit 1
+          fi
+
+  # The same scripts with the real docker, on a machine of GitHub that is thrown away afterwards.
+  # The images are stand-ins that the job builds. Four jobs, so that none of them takes long.
+  real:
+    name: Scripts for the host with the real docker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      # What one part finds says nothing about the others.
+      fail-fast: false
+      matrix:
+        part: [update-server, back-server, replace, docker]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A number that falls means that somebody has taken a check out, so it fails too.
+      - shell: bash
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT deploy/real/run.sh "$PART" 2>&1 | tee "$RUNNER_TEMP/real"
+          right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, .*/\1/p' "$RUNNER_TEMP/real")
+          if [ "${right:-0}" -lt "$LEAST" ]; then
+            echo "::error::There were $LEAST checks, and all of them were right"
+            exit 1
+          fi
+        env:
+          PART: ${{ matrix.part }}
+          LEAST: ${{ fromJSON('{"update-server":176,"back-server":188,"replace":128,"docker":34}')[matrix.part] }}
 
   calls:
     name: Calls between softphones
