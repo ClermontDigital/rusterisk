@@ -354,14 +354,14 @@ class SipPhone:
         started = time.monotonic()
         attempt = Attempt(self._transact(method, uri, head, extra, body, cseq, timeout, stop))
         if attempt.status in (401, 407) and self.password:
-            header = self._authorization(method, uri, attempt.first[-1])
+            header = self.authorization(method, uri, attempt.first[-1])
             if header:
                 attempt.signed = self._transact(method, uri, head, extra + header, body,
                                                 cseq + 1, timeout, stop)
         attempt.seconds = time.monotonic() - started
         return attempt
 
-    def _authorization(self, method, uri, response):
+    def authorization(self, method, uri, response):
         hashes = {"MD5": hashlib.md5, "SHA-256": hashlib.sha256}
         for c in challenge(response):
             algorithm = c.get("algorithm", "MD5").upper()
@@ -461,7 +461,7 @@ class SipPhone:
     def _read(self):
         while not self._closing:
             try:
-                message = self._parse(self._receive().decode("utf-8", "replace"))
+                message = self.parse(self._receive().decode("utf-8", "replace"))
             except TimeoutError:
                 continue
             except OSError:
@@ -474,7 +474,7 @@ class SipPhone:
                 waiting.put(message)
 
     @staticmethod
-    def _parse(data):
+    def parse(data):
         head, _, body = data.partition("\r\n\r\n")
         lines = head.split("\r\n")
         if not re.search(r"^SIP/2\.0 \d{3}| SIP/2\.0$", lines[0]):

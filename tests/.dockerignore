@@ -1,3 +1,5 @@
 *
 !calltest
+!stand_ins
 **/__pycache__
+stand_ins/rsip/target

@@ -205,7 +205,9 @@ impl World {
         let text = String::from_utf8_lossy(packet);
         let mut lines = text.split("\r\n");
         self.path = path;
-        self.is_reply = lines.next().is_some_and(|line| line.starts_with("SIP/2.0 "));
+        self.is_reply = lines
+            .next()
+            .is_some_and(|line| line.starts_with("SIP/2.0 "));
         for (name, value) in lines.map_while(|line| line.split_once(": ")) {
             self.headers.insert(name.to_owned(), value.to_owned());
         }
@@ -469,7 +471,7 @@ impl World {
             0 => self.sip.busy(false),
             1 => self.sip.busy(true),
             2 => {
-                self.site = site(*input.choose(&[DIGEST, ANOTHER_DIGEST])?);
+                self.site = site(input.choose(&[DIGEST, ANOTHER_DIGEST])?);
                 let site = self.site.clone();
                 self.act(|sip, now, out| sip.site(now, site, out));
             }
