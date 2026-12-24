@@ -362,6 +362,50 @@ fn a_phone_is_asked_only_if_something_changes_for_it() {
     }
 }
 
+/// A holds the call while B offers one codec less. Until A has agreed to that it can go on sending
+/// the other one, and B hears it only as long as it has no answer.
+#[test]
+fn nobody_hears_a_codec_that_he_has_given_up() {
+    for has_crossed in [false, true] {
+        let mut bench = Bench::new([10000, 10002]);
+        bench.call("8 0", "8 0");
+        let hold = sdp(A_IP, 5004, "8 0") + "a=sendonly\r\n";
+        let less = sdp(B_IP, 6000, "0");
+        let heard = |bench: &mut Bench| {
+            [8, 0].map(|number| {
+                bench.spoken += 1;
+                let out = bench.packet(10000, A_AT, &rtp(number, bench.spoken, 0, 1, b"1"));
+                out.len() == 1
+            })
+        };
+        assert_eq!(bench.order(take_offer(A, their(1), &hold)), []);
+        assert_eq!(bench.order(make(B, our(1), Some(A))), no_news(B, our(1)));
+        // This names the codec that B is giving up, because we have not looked at that yet.
+        let answer = bench.ours(A, their(1), Some(B));
+        assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 8 0");
+        assert_eq!(bench.order(take_offer(B, their(1), &less)), []);
+        let asked = bench.ours(A, our(1), Some(B));
+        assert_eq!(line(&asked, "m="), "m=audio 10000 RTP/AVP 0");
+        assert_eq!(heard(&mut bench), [true, true]);
+
+        let agrees = sdp(A_IP, 5004, "0") + "a=sendonly\r\n";
+        if has_crossed {
+            // Our offer has met one of A, and B need not wait for the next one.
+            let (leg, id) = (A, our(1));
+            assert_eq!(bench.order(SoundOrder::Withdraw { leg, id }), []);
+            bench.ours(B, their(1), Some(A));
+            assert_eq!(heard(&mut bench), [false, true]);
+            bench.ours(A, our(2), Some(B));
+            assert_eq!(bench.order(take_answer(A, our(2), &agrees)), []);
+        } else {
+            assert_eq!(bench.order(take_answer(A, our(1), &agrees)), []);
+            assert_eq!(heard(&mut bench), [true, true]);
+            bench.ours(B, their(1), Some(A));
+        }
+        assert_eq!(heard(&mut bench), [false, true]);
+    }
+}
+
 /// It goes by its own answer, whatever we think of that. So the next offer is made in any case.
 #[test]
 fn a_phone_that_gave_a_useless_answer_is_asked_again() {
