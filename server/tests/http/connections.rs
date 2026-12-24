@@ -113,11 +113,11 @@ async fn the_front_can_fill_all_its_places() {
         let _ = stream.write_all(all.as_bytes()).await;
         rest_of(stream).await
     };
-    // It closes one and opens another at once.
+    // It closes one and opens another at once, and the server may see the new one first.
     let mut refused = 0;
     for _ in 0..500 {
-        drop(open.pop_front());
         let mut new = test.knock().await;
+        drop(open.pop_front());
         let all = first_line(HERE) + "GET /healthz HTTP/1.1\r\nHost: test\r\n\r\n";
         let _ = new.write_all(all.as_bytes()).await;
         let mut answer = [0; 12];
