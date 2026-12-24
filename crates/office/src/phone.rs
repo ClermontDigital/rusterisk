@@ -985,7 +985,8 @@ impl Phone {
         let bytes = reply.write();
         let is_silent = code == 0;
         if !is_silent {
-            self.out.push((self.address.port(), self.office, bytes.clone()));
+            self.out
+                .push((self.address.port(), self.office, bytes.clone()));
         }
         self.got.push(Got {
             branch: message.branch().unwrap_or_default().into(),
@@ -1175,7 +1176,8 @@ impl Phone {
             set(&mut reply, "To", to);
         }
         let bytes = reply.write();
-        self.out.push((self.address.port(), self.office, bytes.clone()));
+        self.out
+            .push((self.address.port(), self.office, bytes.clone()));
         self.got.push(Got {
             branch: message.branch().unwrap_or_default().into(),
             method: message.method().into(),
@@ -1204,7 +1206,8 @@ impl Phone {
 
     fn reply(&mut self, reply: &Message, code: u16, call: usize) {
         let bytes = reply.write();
-        self.out.push((self.address.port(), self.office, bytes.clone()));
+        self.out
+            .push((self.address.port(), self.office, bytes.clone()));
         let mut invites = self
             .got
             .iter_mut()
@@ -1298,7 +1301,8 @@ impl Phone {
     }
 
     fn send(&mut self, now: Duration, message: Message, call: Option<usize>) {
-        self.out.push((self.address.port(), self.office, message.write()));
+        self.out
+            .push((self.address.port(), self.office, message.write()));
         self.sent.push(Sent {
             message,
             call,
@@ -1598,7 +1602,8 @@ impl Phone {
             };
             let number = message.cseq().map_or(0, |(number, _)| number);
             let ack = self.ack_for(call, number, None, answer);
-            self.out.push((self.address.port(), self.office, ack.clone()));
+            self.out
+                .push((self.address.port(), self.office, ack.clone()));
             if let Some(sent) = self.sent.get_mut(place) {
                 sent.ack = Some(ack);
             }
@@ -1675,7 +1680,8 @@ impl Phone {
             .with("To", message.need("To"))
             .with("CSeq", format!("{number} ACK"))
             .write();
-        self.out.push((self.address.port(), self.office, ack.clone()));
+        self.out
+            .push((self.address.port(), self.office, ack.clone()));
         sent.ack = Some(ack);
     }
 
@@ -1862,9 +1868,8 @@ impl Phone {
         }
         it.terms.wants = offer.way;
         let codec = wanted.codecs.first().copied().unwrap_or_default();
-        let is_other = |(from, kind): &(SocketAddr, u8)| {
-            *from != wanted.to || !wanted.codecs.contains(kind)
-        };
+        let is_other =
+            |(from, kind): &(SocketAddr, u8)| *from != wanted.to || !wanted.codecs.contains(kind);
         let early = std::mem::take(&mut it.came_early);
         let early = early.into_iter().find(is_other);
         // The other side may send any codec that its answer names.
@@ -1887,7 +1892,9 @@ impl Phone {
         their_way: Direction,
     ) -> Option<String> {
         let codecs = self.habits.codecs.iter().copied();
-        let mut codecs: Vec<u8> = codecs.filter(|codec| wanted.codecs.contains(codec)).collect();
+        let mut codecs: Vec<u8> = codecs
+            .filter(|codec| wanted.codecs.contains(codec))
+            .collect();
         if !self.habits.answers_all {
             codecs.truncate(1);
         }
@@ -1949,13 +1956,16 @@ impl Phone {
         self.calls.iter().any(|call| call.listens_on(port))
     }
 
-    /// Each call that is still going on has its own.
+    /// Each call has the next one, because sound for the last one can still be on its way.
     fn free_port(&self) -> u16 {
         let is_up = |call: &&Call| !matches!(call.state, State::Ended(_));
         let used = self.calls.iter().filter(is_up).map(|call| call.sound_port);
         let used: Vec<u16> = used.collect();
-        let mut ports = (0..100).map(|n| 20000 + 2 * self.who + 200 * n);
-        ports.find(|port| !used.contains(port)).expect("not that many calls")
+        let next = self.calls.len() as u16 % 100;
+        let mut ports = (0..100).map(|n| 20000 + 2 * self.who + 200 * ((next + n) % 100));
+        ports
+            .find(|port| !used.contains(port))
+            .expect("not that many calls")
     }
 
     /// The other side is gone. It is told so all the same, in case it is not.
