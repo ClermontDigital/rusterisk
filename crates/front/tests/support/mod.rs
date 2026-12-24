@@ -191,6 +191,11 @@ impl Site {
         self.folder.path().join("behind.sock")
     }
 
+    /// A file in the folder in which the front writes about its certificate.
+    pub fn problem_file(&self, file: &str) -> PathBuf {
+        self.folder.path().join("problem").join(file)
+    }
+
     /// What the front has written about its certificate, if it has written anything yet.
     pub fn problem(&self) -> Option<Problems> {
         let bytes = fs::read(self.folder.path().join("problem/problem")).ok()?;
@@ -246,23 +251,54 @@ pub struct Ended {
     pub word: String,
 }
 
+/// Whether this is how a line of the log begins: 2026-12-25T01:02:03Z
+fn is_stamp(time: &str) -> bool {
+    time.len() == 20 && time.ends_with('Z') && time.contains('T')
+}
+
 fn ended(line: &str) -> Option<Ended> {
     let mut parts = line.split(' ');
     let time = parts.next()?;
+    let ours = parts.next()? == "connection";
     let ended = Ended {
         peer: parts.next()?.parse().ok()?,
         tls: parts.next()?.to_owned(),
         lasted: parts.next()?.parse().ok()?,
         word: parts.next()?.to_owned(),
     };
-    // 2026-12-25T01:02:03Z
-    let stamped = time.len() == 20 && time.ends_with('Z') && time.contains('T');
-    (stamped && parts.next().is_none()).then_some(ended)
+    (is_stamp(time) && ours && parts.next().is_none()).then_some(ended)
 }
 
 /// The lines about connections that have ended, in what a front has said.
 pub fn all_ended(said: &str) -> Vec<Ended> {
     said.lines().filter_map(ended).collect()
+}
+
+/// How many lines about connections the front says it has left out, each time that it says so.
+pub fn left_out(said: &str) -> Vec<usize> {
+    let counts = said.lines().filter_map(|line| {
+        let line = line.strip_suffix(" more lines about connections")?;
+        let (start, count) = line.rsplit_once(' ')?;
+        let (time, words) = start.split_once(' ')?;
+        (is_stamp(time) && words == "left out").then(|| count.parse().unwrap())
+    });
+    counts.collect()
+}
+
+/// Each line of a front begins with the time and a word of ours, whatever it is about. Only
+/// the queue of the log has a line of its own, for what had no room in it.
+pub fn every_line_begins_as_ours(said: &str) {
+    for line in said.lines() {
+        if line.starts_with("Lines are missing here") {
+            continue;
+        }
+        let (time, words) = line.split_once(' ').unwrap_or((line, ""));
+        let ours = words.starts_with(|first: char| first.is_ascii_lowercase());
+        assert!(
+            is_stamp(time) && ours && line.is_ascii(),
+            "a line that does not begin as the lines of the front do: {line:?}\n{said}"
+        );
+    }
 }
 
 /// The front, ready for clients.
@@ -351,19 +387,26 @@ impl Running {
     }
 
     /// The same, for a front that ends by itself.
-    pub fn end(mut self) -> (bool, String) {
+    pub fn end(self) -> (bool, String) {
+        self.end_within(LONG)
+    }
+
+    /// The same, for a front that takes its time to end.
+    pub fn end_within(mut self, patience: Duration) -> (bool, String) {
         let asked = Instant::now();
         let status = loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 break status;
             }
-            assert!(asked.elapsed() < LONG, "it does not end");
+            assert!(asked.elapsed() < patience, "it does not end");
             thread::sleep(Duration::from_millis(1));
         };
         for reader in self.readers.drain(..) {
             reader.join().unwrap();
         }
-        (status.success(), self.said())
+        let said = self.said();
+        every_line_begins_as_ours(&said);
+        (status.success(), said)
     }
 }
 
@@ -392,6 +435,7 @@ pub fn ended_by_itself(command: &mut Command) -> (bool, String) {
         reader.join().unwrap();
     }
     let said = said.lock().unwrap().clone();
+    every_line_begins_as_ours(&said);
     match status {
         Some(status) => (status.success(), said),
         None => panic!("it runs on, and should have ended by itself\n{said}"),

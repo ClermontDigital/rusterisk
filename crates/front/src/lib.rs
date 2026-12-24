@@ -5,6 +5,10 @@
 //! It runs twice, as `phones` and as `web`, and what differs between the two stands in
 //! [`limits`].
 
+// Whatever the front says goes through its log, which nobody waits for. A line that is printed
+// waits for whoever reads the output, and that can be nobody for a long time.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 mod certificates;
 mod connection;
 mod der;
@@ -14,6 +18,7 @@ mod log;
 #[cfg(test)]
 #[path = "../tests/support/made.rs"]
 mod made;
+mod panics;
 mod passing;
 mod places;
 mod problem;
@@ -30,7 +35,7 @@ use std::{
     panic::{self, AssertUnwindSafe},
     path::PathBuf,
     pin::Pin,
-    process::ExitCode,
+    process::{self, ExitCode},
     sync::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -41,11 +46,13 @@ use std::{
 };
 
 use rustls::crypto::{CryptoProvider, SecureRandom, aws_lc_rs::default_provider};
+use steady::{Pulse, Watchdog};
 use tokio::{
     net::{TcpListener, TcpSocket},
     runtime,
     signal::unix::{SignalKind, signal},
-    time::sleep,
+    task::yield_now,
+    time::{sleep, timeout},
 };
 
 use crate::{
@@ -58,6 +65,10 @@ use crate::{
     settings::{Role, Settings, StartError},
     tls::{End, Tls},
 };
+
+/// The names of the two threads that somebody looks after.
+const LOOKING: &str = "certificates";
+const PASSING: &str = "connections";
 
 /// What all connections of a front share.
 struct Front {
@@ -76,7 +87,7 @@ struct Front {
 }
 
 impl Front {
-    fn new(role: Role, socket: PathBuf, tls: Tls) -> Self {
+    fn new(role: Role, socket: PathBuf, tls: Tls, log: Log) -> Self {
         let numbers = role.numbers();
         Self {
             role,
@@ -84,7 +95,7 @@ impl Front {
             socket,
             // Behind desk phones the engine decides who stays. Behind pages nobody does.
             places: Places::new(numbers.places, role == Role::Web),
-            log: Log::default(),
+            log,
             problem: Problem::default(),
             tls: Mutex::new(Arc::new(tls)),
             leaves: AtomicBool::new(false),
@@ -208,7 +219,14 @@ fn listen(at: SocketAddrV4, numbers: &Numbers) -> io::Result<TcpListener> {
 /// Takes new connections for as long as the front runs.
 async fn accept(front: Arc<Front>, listener: TcpListener) {
     let mut said: Option<Instant> = None;
+    let mut taken: u32 = 0;
     loop {
+        // However many come at once, only so many are taken before the connections that are
+        // there go on.
+        taken = taken.wrapping_add(1);
+        if taken.is_multiple_of(limits::ROUND_NEW) {
+            yield_now().await;
+        }
         let (tcp, peer) = match listener.accept().await {
             Ok(accepted) => accepted,
             // The client has gone again already.
@@ -216,9 +234,7 @@ async fn accept(front: Arc<Front>, listener: TcpListener) {
             Err(error) => {
                 // The system has no more of something, most likely. That passes.
                 if said.is_none_or(|said| said.elapsed() >= Duration::from_secs(1)) {
-                    front
-                        .log
-                        .say(format_args!("a connection cannot be taken: {error}"));
+                    front.log.not_taken(&error);
                     said = Some(Instant::now());
                 }
                 sleep(limits::ACCEPT_PAUSE).await;
@@ -254,7 +270,41 @@ async fn accept(front: Arc<Front>, listener: TcpListener) {
     }
 }
 
-fn run(settings: Settings) -> Result<(), Failed> {
+/// Looks after the threads until one of them does not move on any more, and gives its name.
+fn watch(mut watchdog: Watchdog, every: Duration) -> &'static str {
+    loop {
+        thread::sleep(every);
+        if let Some(thread) = watchdog.look() {
+            return thread;
+        }
+    }
+}
+
+/// The last words of a front that ends by force, and its end. A thread that hangs can hold
+/// nothing that somebody else needs for this: the log has a queue, and this waits for its
+/// reader only for a moment.
+fn end_by_force(queue: &steady::Log, thread: &str) -> ! {
+    log::line(
+        queue,
+        format_args!(
+            "rusterisk-front: ends by force, because its {thread} thread does not move on"
+        ),
+    );
+    queue.finish(limits::LAST_WORDS);
+    process::exit(1)
+}
+
+/// Runs what a thread does again and again, and says before each time that the thread is there.
+/// A fault in one round is one round. The next one comes all the same.
+fn rounds(pulse: &Pulse, pause: Duration, mut round: impl FnMut()) -> ! {
+    loop {
+        pulse.beat();
+        thread::sleep(pause);
+        let _ = panic::catch_unwind(AssertUnwindSafe(&mut round));
+    }
+}
+
+fn run(settings: Settings, queue: &steady::Log) -> Result<(), Failed> {
     settings::allow_open_files()?;
     let role = settings.role;
     let numbers = role.numbers();
@@ -273,13 +323,8 @@ fn run(settings: Settings) -> Result<(), Failed> {
     let other_name = settings.other_name.as_deref();
     let tls = Tls::new(role, &settings.name, other_name, &provider, &nothing)
         .map_err(|error| StartError::System(io::Error::other(error)))?;
-    let front = Arc::new(Front::new(role, settings.socket, tls));
-
-    // A fault of ours says where it was, and nothing of what it had in its hands.
-    panic::set_hook(Box::new(|fault| match fault.location() {
-        Some(place) => log::fault(place),
-        None => log::fault("a place that is not known"),
-    }));
+    let log = Log::new(queue.clone());
+    let front = Arc::new(Front::new(role, settings.socket, tls, log));
 
     let mut watcher = Watcher {
         front: Arc::clone(&front),
@@ -291,18 +336,28 @@ fn run(settings: Settings) -> Result<(), Failed> {
     };
     // Once before the port opens, so that the first client is shown what there is.
     watcher.look();
-    let watching = thread::Builder::new().name("certificates".to_owned());
-    watching
-        .spawn(move || {
-            loop {
-                thread::sleep(limits::LOOK);
-                // A look that fails is one look. The next one comes all the same.
-                let _ = panic::catch_unwind(AssertUnwindSafe(|| watcher.look()));
-            }
-        })
-        .map_err(StartError::System)?;
 
-    let runtime = runtime::Builder::new_current_thread().enable_all().build();
+    // From here on somebody looks whether the two threads of the front move on: the one that
+    // looks at the certificates, and this one, which takes clients and passes bytes on. One
+    // that hangs does not come back, so the front ends and is started anew.
+    let mut watchdog = Watchdog::new(limits::LOOKS);
+    let (looking, passing) = (watchdog.watch(LOOKING), watchdog.watch(PASSING));
+    let looks = move || {
+        rounds(&looking, limits::LOOK, || watcher.look());
+    };
+    let builder = thread::Builder::new().name(LOOKING.to_owned());
+    builder.spawn(looks).map_err(StartError::System)?;
+    let last_words = queue.clone();
+    let watches = move || {
+        end_by_force(&last_words, watch(watchdog, limits::WATCH));
+    };
+    let builder = thread::Builder::new().name("watchdog".to_owned());
+    builder.spawn(watches).map_err(StartError::System)?;
+
+    let mut runtime = runtime::Builder::new_current_thread();
+    // After so many connections that went on, the thread looks at its clock and at what has
+    // come. That is one round.
+    let runtime = runtime.enable_all().event_interval(limits::ROUND).build();
     let runtime = runtime.map_err(StartError::System)?;
     let ended: Result<(), Failed> = runtime.block_on(async {
         let listener = listen(at, numbers).map_err(|error| StartError::Port { at, error })?;
@@ -313,19 +368,26 @@ fn run(settings: Settings) -> Result<(), Failed> {
             .log
             .say(format_args!("ready as {} on {at}", role.as_str()));
         let mut accepting = tokio::spawn(accept(Arc::clone(&front), listener));
-        poll_fn(|cx| {
-            if asked.poll_recv(cx).is_ready() || interrupted.poll_recv(cx).is_ready() {
-                return Poll::Ready(Ok(()));
+        loop {
+            // Once in each round, also when there is nothing to do.
+            passing.beat();
+            let ends = poll_fn(|cx| {
+                if asked.poll_recv(cx).is_ready() || interrupted.poll_recv(cx).is_ready() {
+                    return Poll::Ready(Ok(()));
+                }
+                // It never ends by itself.
+                Pin::new(&mut accepting)
+                    .poll(cx)
+                    .map(|_| Err(Failed::Accepting))
+            });
+            if let Ok(ended) = timeout(limits::BEAT, ends).await {
+                break ended;
             }
-            // It never ends by itself.
-            Pin::new(&mut accepting)
-                .poll(cx)
-                .map(|_| Err(Failed::Accepting))
-        })
-        .await
+        }
     });
     // The connections that are open end with the front, and it says so once for all of them.
     front.leaves.store(true, Ordering::Relaxed);
+    front.log.end();
     if ended.is_ok() {
         let (before, after) = front.places.taken();
         let open = before + after;
@@ -344,10 +406,29 @@ pub fn fuzz_certificate_file(bytes: &[u8]) {
     certificates::fuzz(bytes);
 }
 
+/// Whatever way the program ends, its last lines get a moment to be read. So this is made
+/// first and goes last, also when the thread that made it has a fault.
+struct LastWords(steady::Log);
+
+impl Drop for LastWords {
+    fn drop(&mut self) {
+        self.0.finish(limits::LAST_WORDS);
+    }
+}
+
 /// The whole program: reads the environment, runs until it is asked to end, and says why if it
 /// ends for another reason. With the word `healthcheck` it asks the front that runs already
 /// whether it is well, and ends with the answer.
 pub fn main() -> ExitCode {
+    let queue = steady::Log::default();
+    if queue.write_to(io::stderr()).is_err() {
+        // Without the thread that writes, nothing can be said.
+        return ExitCode::FAILURE;
+    }
+    let _last_words = LastWords(queue.clone());
+    // Before anything else, so that no fault of ours ever writes for itself.
+    panics::limit(queue.clone());
+
     let mut words = env::args_os().skip(1);
     let asks = match (words.next(), words.next()) {
         (None, _) => Ok(false),
@@ -360,14 +441,79 @@ pub fn main() -> ExitCode {
             // The front that runs beside this program has the same environment.
             health::check(&settings).map_err(Failed::NotWell)
         } else {
-            run(settings)
+            run(settings, &queue)
         }
     });
     match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            Log::default().say(format_args!("rusterisk-front: {error}"));
+            log::line(&queue, format_args!("rusterisk-front: {error}"));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::log::heard::Heard;
+
+    /// Two threads are looked after. One of them stands still, and it is the one that is named,
+    /// after as many looks as a thread may stand still.
+    #[test]
+    fn a_thread_that_stands_still_is_named_and_one_that_moves_is_not() {
+        let mut watchdog = Watchdog::new(limits::LOOKS);
+        let (stands, moves) = (watchdog.watch(LOOKING), watchdog.watch(PASSING));
+        stands.beat();
+        moves.beat();
+        let over = Arc::new(AtomicBool::new(false));
+        let is_over = Arc::clone(&over);
+        let moving = thread::spawn(move || {
+            while !is_over.load(Ordering::Relaxed) {
+                moves.beat();
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let every = Duration::from_millis(50);
+        let began = Instant::now();
+        let named = watch(watchdog, every);
+        let took = began.elapsed();
+        over.store(true, Ordering::Relaxed);
+        moving.join().unwrap();
+        assert_eq!(named, LOOKING);
+        // The first look sees that it has moved, and so many more see that it has not.
+        assert!(took >= every * (limits::LOOKS + 1), "{took:?}");
+    }
+
+    fn ends_by_a_fault(queue: &steady::Log) {
+        let _last_words = LastWords(queue.clone());
+        log::line(queue, "the last words");
+        panic::resume_unwind(Box::new("as a fault of the main thread would"));
+    }
+
+    /// Whoever reads the log takes a moment. The program waits for that, also when it ends by a
+    /// fault of its main thread.
+    #[test]
+    fn however_the_program_ends_its_last_words_are_out_before() {
+        let heard = Heard::deaf();
+        heard.begin_slowly(Duration::from_millis(100));
+        let queue = heard.queue.clone();
+        let ended = panic::catch_unwind(AssertUnwindSafe(|| ends_by_a_fault(&queue)));
+        assert!(ended.is_err());
+        let out = heard.out();
+        assert!(out.ends_with(" the last words\n"), "{out:?}");
+    }
+
+    /// And when nobody reads the log, it ends all the same, a moment later.
+    #[test]
+    fn a_program_that_nobody_reads_ends_after_a_moment() {
+        let heard = Heard::deaf();
+        let began = Instant::now();
+        let last_words = LastWords(heard.queue.clone());
+        log::line(&heard.queue, "the last words");
+        drop(last_words);
+        let took = began.elapsed();
+        let patience = limits::LAST_WORDS;
+        assert!((patience..patience * 5).contains(&took), "{took:?}");
     }
 }

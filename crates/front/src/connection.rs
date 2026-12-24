@@ -356,7 +356,7 @@ mod tests {
     use tokio::runtime;
 
     use super::*;
-    use crate::{certificates::Shown, settings::Role, tls::Tls};
+    use crate::{certificates::Shown, log::Log, settings::Role, tls::Tls};
 
     fn front() -> Arc<Front> {
         let nothing = Shown {
@@ -372,7 +372,8 @@ mod tests {
             &nothing,
         );
         let nowhere = PathBuf::from("/nowhere");
-        Arc::new(Front::new(Role::Phones, nowhere, tls.unwrap()))
+        let log = Log::new(steady::Log::default());
+        Arc::new(Front::new(Role::Phones, nowhere, tls.unwrap(), log))
     }
 
     /// A connection that has just come and has its place.

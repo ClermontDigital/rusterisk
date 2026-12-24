@@ -196,6 +196,7 @@ dependencies = [
  "preface",
  "rustix",
  "rustls",
+ "steady",
  "tokio",
  "tokio-rustls",
 ]
@@ -547,6 +548,10 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "steady"
+version = "0.1.0"
 
 [[package]]
 name = "subtle"

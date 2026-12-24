@@ -28,8 +28,32 @@ pub const STORE_BACK: u64 = 20;
 /// The stores are counted for this many addresses, the last ones that came.
 pub const STORES: usize = 1024;
 
-/// Lines about connections in one second of the log. Beyond it, they are counted.
-pub const LOG_LINES: u32 = 50;
+/// Lines in the log that strangers can cause in one minute. Beyond it, they are counted.
+pub const LOG_LINES: u32 = 60;
+/// The minute that they are counted for.
+pub const LOG_TIME: Duration = Duration::from_secs(60);
+/// The last words of the front wait this long for somebody who reads the log, and no longer.
+pub const LAST_WORDS: Duration = Duration::from_secs(1);
+/// Faults of ours from one place in the code that are written in any case.
+pub const FAULTS_IN_FULL: u64 = 10;
+/// After those, one from that place is written in this time, with a count of the others.
+pub const FAULTS_EVERY: Duration = Duration::from_secs(10);
+
+/// How often the watchdog looks at the threads of the front.
+pub const WATCH: Duration = Duration::from_secs(1);
+/// A thread that has not moved on for this many looks in a row does not come back, and the
+/// front ends.
+pub const LOOKS: u32 = 5;
+/// A thread that has nothing to do says so this often, which is more often than anybody looks.
+pub const BEAT: Duration = Duration::from_millis(500);
+/// The thread that passes bytes on does its work in rounds, and looks at the clock and at what
+/// has come between them. In one round it goes on with at most this many connections.
+pub const ROUND: u32 = 61;
+/// And one connection passes on at most this much each way in one round, and a piece more.
+/// Then the others have their turn.
+pub const ROUND_BYTES: usize = 64 * 1024;
+/// New connections that are taken in one round.
+pub const ROUND_NEW: u32 = 16;
 
 /// A file with a key and its certificates, or with roots, is never larger.
 pub const CERTIFICATE_FILE: u64 = 64 * 1024;
