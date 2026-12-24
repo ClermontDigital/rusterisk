@@ -1513,8 +1513,8 @@ fn a_phone_that_was_removed_stays_out_of_every_site_from_the_disk() {
     assert_eq!(told(Some(site)), cut(2));
 }
 
-/// The engine can fail between any two steps, and the disk can be full. The list on it fits the
-/// site on it until the new list is there.
+/// The engine can fail between any two steps, and the disk can be full. The new list is there before
+/// a start names the new site.
 #[test]
 fn no_site_is_whole_once_the_disk_has_heard_of_a_newer_one() {
     let (files, mut kept) = two_with_another_phone();
@@ -1531,10 +1531,9 @@ fn no_site_is_whole_once_the_disk_has_heard_of_a_newer_one() {
             let (kept, site) = start_on("this", &files);
             let is_out = !has_removed(site.as_deref().unwrap());
             let is_known = kept.failed_with() == Some(3);
-            let expected = if is_known { cut(2) } else { whole(2) };
+            let expected = if is_out { cut(2) } else { whole(2) };
             assert_eq!(told(site), expected, "{step}");
-            // Nobody can know more if the disk did not even take the note.
-            assert!(is_known || !is_out);
+            assert!(is_out || !is_known);
             had[usize::from(is_known) + usize::from(is_out)] += 1;
         }
     }
@@ -1642,17 +1641,23 @@ fn a_site_is_saved_when_the_next_start_takes_all_of_it() {
     assert!(kept.is_behind() && kept.saved().is_some());
     assert_eq!(found(&files), whole(5));
 
-    // Nobody can say whether the note about another one is there, although its list is. Later both
-    // are.
-    files.fail(0..1);
-    kept.announce(new_site(6));
-    files.fail(0..usize::MAX);
-    kept.take_back(at(363));
-    assert!(kept.saved().is_none());
-    files.fail(0..0);
-    kept.due(at(373));
-    assert!(kept.saved().is_none());
-    assert_eq!(found(&files), cut(5));
+    // Nobody can say how much of another one is there, and later all of it is.
+    let (files, mut kept) = two_with_another_phone();
+    let before = files.steps();
+    kept.announce(new_site(3));
+    let steps = files.steps() - before;
+    for step in 0..=steps {
+        let (files, mut kept) = two_with_another_phone();
+        assert!(kept.saved().is_some());
+        files.fail(step..usize::MAX);
+        kept.announce(new_site(3));
+        kept.take_back(at(300));
+        assert!(kept.saved().is_none(), "{step}");
+        files.fail(0..0);
+        kept.due(at(310));
+        assert!(kept.saved().is_none(), "{step}");
+        assert_eq!(found(&files), cut(2));
+    }
 }
 
 /// Two minutes are enough for a whole site to be a good one.

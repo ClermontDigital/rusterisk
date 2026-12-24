@@ -542,7 +542,7 @@ impl<F: Files> Kept<F> {
             return (site, renumbered, false);
         }
         // Only what is in this place can be the newest. The list alone does not say so: if a site
-        // came after it, the engine may have failed before that one had a list.
+        // came after it, the disk may not have taken the list of that one.
         let is_current = source == Source::Place(Place::Current);
         let is_newest = is_current && self.record.newest == Some(sum);
         match site.without_removed_phones(is_newest.then_some(sum), list) {
@@ -556,10 +556,11 @@ impl<F: Files> Kept<F> {
     ///
     /// Whichever site that start uses instead, a phone that this one has removed stays out.
     pub fn announce(&mut self, mut about: Chosen) {
-        self.mark(Trying::New(about.named));
         self.take_list(&mut about);
         // If it fails, `catch_up` says so and tries again.
         let _ = self.save_list();
+        // After the list, so that a start that names this site has its list as well.
+        self.mark(Trying::New(about.named));
         self.about = Some(about);
     }
 
