@@ -141,7 +141,13 @@ struct Watcher {
 impl Watcher {
     fn tls(&self, shown: &Shown) -> Result<Tls, rustls::Error> {
         let other_name = self.other_name.as_deref();
-        Tls::new(self.front.role, &self.name, other_name, &self.provider, shown)
+        Tls::new(
+            self.front.role,
+            &self.name,
+            other_name,
+            &self.provider,
+            shown,
+        )
     }
 
     fn look(&mut self) {
@@ -194,7 +200,9 @@ async fn accept(front: Arc<Front>, listener: TcpListener) {
             Err(error) => {
                 // The system has no more of something, most likely. That passes.
                 if said.is_none_or(|said| said.elapsed() >= Duration::from_secs(1)) {
-                    front.log.say(format_args!("a connection cannot be taken: {error}"));
+                    front
+                        .log
+                        .say(format_args!("a connection cannot be taken: {error}"));
                     said = Some(Instant::now());
                 }
                 sleep(limits::ACCEPT_PAUSE).await;
@@ -271,14 +279,18 @@ fn run(settings: Settings) -> Result<(), Failed> {
         let at = listener.local_addr().map_err(StartError::System)?;
         let mut asked = signal(SignalKind::terminate()).map_err(StartError::System)?;
         let mut interrupted = signal(SignalKind::interrupt()).map_err(StartError::System)?;
-        front.log.say(format_args!("ready as {} on {at}", role.as_str()));
+        front
+            .log
+            .say(format_args!("ready as {} on {at}", role.as_str()));
         let mut accepting = tokio::spawn(accept(Arc::clone(&front), listener));
         poll_fn(|cx| {
             if asked.poll_recv(cx).is_ready() || interrupted.poll_recv(cx).is_ready() {
                 return Poll::Ready(Ok(()));
             }
             // It never ends by itself.
-            Pin::new(&mut accepting).poll(cx).map(|_| Err(Failed::Accepting))
+            Pin::new(&mut accepting)
+                .poll(cx)
+                .map(|_| Err(Failed::Accepting))
         })
         .await
     });
@@ -287,7 +299,9 @@ fn run(settings: Settings) -> Result<(), Failed> {
     if ended.is_ok() {
         let (before, after) = front.places.taken();
         let open = before + after;
-        front.log.say(format_args!("ends, and so do the connections that were open: {open}"));
+        front.log.say(format_args!(
+            "ends, and so do the connections that were open: {open}"
+        ));
     }
     drop(runtime);
     ended

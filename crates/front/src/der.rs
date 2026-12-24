@@ -195,8 +195,14 @@ mod tests {
     #[test]
     fn both_ways_to_write_a_time() {
         let read = |ends: &[u8]| certificate(&bare(ends)).map(|read| read.ends);
-        assert_eq!(read(&short(UTC_TIME, b"261225010203Z")), Some(1_798_160_523));
-        assert_eq!(read(&short(UTC_TIME, b"491231235959Z")), Some(2_524_607_999));
+        assert_eq!(
+            read(&short(UTC_TIME, b"261225010203Z")),
+            Some(1_798_160_523)
+        );
+        assert_eq!(
+            read(&short(UTC_TIME, b"491231235959Z")),
+            Some(2_524_607_999)
+        );
         assert_eq!(read(&short(UTC_TIME, b"991231235959Z")), Some(946_684_799));
         assert_eq!(
             read(&short(GENERALIZED_TIME, b"20500101000000Z")),
@@ -240,7 +246,11 @@ mod tests {
             vec![SEQUENCE, length + 1],
             vec![0x3f, length],
         ] {
-            assert_eq!(certificate(&[&wrong[..], inner].concat()), None, "{wrong:?}");
+            assert_eq!(
+                certificate(&[&wrong[..], inner].concat()),
+                None,
+                "{wrong:?}"
+            );
         }
         // The long form where it is needed.
         let long = [&[SEQUENCE, 0x81, 0x80][..], &[0; 0x80]].concat();
@@ -262,7 +272,10 @@ mod tests {
                 short(SEQUENCE, &[]),
             ]
             .concat();
-            assert_eq!(certificate(&short(SEQUENCE, &short(SEQUENCE, &signed))), None);
+            assert_eq!(
+                certificate(&short(SEQUENCE, &short(SEQUENCE, &signed))),
+                None
+            );
         }
     }
 }

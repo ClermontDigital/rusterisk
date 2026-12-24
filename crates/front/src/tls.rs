@@ -209,14 +209,22 @@ impl Tls {
             Role::Web => &[PAGES],
         };
         let site = match &shown.certificate {
-            Some(key) => Some(config(role, provider, Arc::new(One(Arc::clone(key))), protocols)?),
+            Some(key) => Some(config(
+                role,
+                provider,
+                Arc::new(One(Arc::clone(key))),
+                protocols,
+            )?),
             None => None,
         };
         // Only names of pages are proved in this way, so desk phones are never asked for it.
         let proof = match (&shown.proof, role) {
-            (Some(key), Role::Web) => {
-                Some(config(role, provider, Arc::new(One(Arc::clone(key))), &[PROOF])?)
-            }
+            (Some(key), Role::Web) => Some(config(
+                role,
+                provider,
+                Arc::new(One(Arc::clone(key))),
+                &[PROOF],
+            )?),
             _ => None,
         };
         Ok(Self {
@@ -241,9 +249,8 @@ impl Tls {
         });
         if let (Some(proof), true) = (&self.proof, wants_proof) {
             // Either name of the site can be proved here, and no other.
-            let ours = name.is_some_and(|name| {
-                name == self.name || self.other_name.as_deref() == Some(name)
-            });
+            let ours = name
+                .is_some_and(|name| name == self.name || self.other_name.as_deref() == Some(name));
             return if ours {
                 (Arc::clone(proof), Answer::Proof)
             } else {
@@ -282,7 +289,10 @@ mod tests {
 
     fn certified(made: &Made) -> Arc<CertifiedKey> {
         let key = PrivateKeyDer::from_pem_slice(made.key.as_bytes()).unwrap();
-        let key = default_provider().key_provider.load_private_key(key).unwrap();
+        let key = default_provider()
+            .key_provider
+            .load_private_key(key)
+            .unwrap();
         let chain = made.der.iter().map(|der| CertificateDer::from(der.clone()));
         Arc::new(CertifiedKey::new(chain.collect(), key))
     }
@@ -297,7 +307,14 @@ mod tests {
             certificate: site.then(|| certified(&Authority::new("ours").issue(name, 0, 60))),
             proof: proof.then(|| certified(&made::proof(name))),
         };
-        Tls::new(role, name, other_name, &Arc::new(default_provider()), &shown).unwrap()
+        Tls::new(
+            role,
+            name,
+            other_name,
+            &Arc::new(default_provider()),
+            &shown,
+        )
+        .unwrap()
     }
 
     /// What the front answers to the first message of a client that asks for a name, or for
@@ -310,7 +327,9 @@ mod tests {
             .with_no_client_auth();
         client.alpn_protocols = protocols.iter().map(|name| name.to_vec()).collect();
         // A client that connects to an address sends no name.
-        let asked = ServerName::try_from(name.unwrap_or("192.0.2.1")).unwrap().to_owned();
+        let asked = ServerName::try_from(name.unwrap_or("192.0.2.1"))
+            .unwrap()
+            .to_owned();
         let mut client = ClientConnection::new(Arc::new(client), asked).unwrap();
         let mut hello = Vec::new();
         client.write_tls(&mut hello).unwrap();
@@ -332,28 +351,52 @@ mod tests {
     fn desk_phones_may_ask_for_their_name_or_for_none() {
         let phones = tls(Role::Phones, true, false);
         let none: Vec<Vec<u8>> = Vec::new();
-        assert_eq!(answers(&phones, Some(PHONES_NAME), &[]), (Answer::Site, none.clone()));
+        assert_eq!(
+            answers(&phones, Some(PHONES_NAME), &[]),
+            (Answer::Site, none.clone())
+        );
         assert_eq!(answers(&phones, None, &[]), (Answer::Site, none.clone()));
         // The name of the pages is another name, and so is a name that only begins the same.
         assert_eq!(answers(&phones, Some(NAME), &[]).0, Answer::WrongName);
-        assert_eq!(answers(&phones, Some("phones.pbx.example.test"), &[]).0, Answer::WrongName);
+        assert_eq!(
+            answers(&phones, Some("phones.pbx.example.test"), &[]).0,
+            Answer::WrongName
+        );
         // Capital letters make no other name.
-        assert_eq!(answers(&phones, Some("Phones.PBX.example"), &[]).0, Answer::Site);
+        assert_eq!(
+            answers(&phones, Some("Phones.PBX.example"), &[]).0,
+            Answer::Site
+        );
         // Desk phones are never asked for a proof, whatever lies there and whatever a client
         // names.
         let phones = tls(Role::Phones, true, true);
-        assert_eq!(answers(&phones, Some(PHONES_NAME), &[PROOF]), (Answer::Site, none));
+        assert_eq!(
+            answers(&phones, Some(PHONES_NAME), &[PROOF]),
+            (Answer::Site, none)
+        );
     }
 
     #[test]
     fn pages_have_to_be_asked_for_by_their_name() {
         let web = tls(Role::Web, true, false);
         let pages = vec![PAGES.to_vec()];
-        assert_eq!(answers(&web, Some(NAME), &[PAGES]), (Answer::Site, pages.clone()));
-        assert_eq!(answers(&web, Some(NAME), &[]), (Answer::Site, pages.clone()));
+        assert_eq!(
+            answers(&web, Some(NAME), &[PAGES]),
+            (Answer::Site, pages.clone())
+        );
+        assert_eq!(
+            answers(&web, Some(NAME), &[]),
+            (Answer::Site, pages.clone())
+        );
         assert_eq!(answers(&web, None, &[PAGES]).0, Answer::WrongName);
-        assert_eq!(answers(&web, Some(PHONES_NAME), &[PAGES]).0, Answer::WrongName);
-        assert_eq!(answers(&web, Some("other.example"), &[PAGES]).0, Answer::WrongName);
+        assert_eq!(
+            answers(&web, Some(PHONES_NAME), &[PAGES]).0,
+            Answer::WrongName
+        );
+        assert_eq!(
+            answers(&web, Some("other.example"), &[PAGES]).0,
+            Answer::WrongName
+        );
         // Without a proof, a client that asks for one is offered pages, which it does not take.
         assert_eq!(answers(&web, Some(NAME), &[PROOF]), (Answer::Site, pages));
     }
@@ -363,15 +406,36 @@ mod tests {
         let web = tls(Role::Web, true, true);
         let proof = vec![PROOF.to_vec()];
         let pages = vec![PAGES.to_vec()];
-        assert_eq!(answers(&web, Some(NAME), &[PROOF]), (Answer::Proof, proof.clone()));
-        assert_eq!(answers(&web, Some(PHONES_NAME), &[PROOF]), (Answer::Proof, proof.clone()));
-        assert_eq!(answers(&web, Some("other.example"), &[PROOF]).0, Answer::WrongName);
+        assert_eq!(
+            answers(&web, Some(NAME), &[PROOF]),
+            (Answer::Proof, proof.clone())
+        );
+        assert_eq!(
+            answers(&web, Some(PHONES_NAME), &[PROOF]),
+            (Answer::Proof, proof.clone())
+        );
+        assert_eq!(
+            answers(&web, Some("other.example"), &[PROOF]).0,
+            Answer::WrongName
+        );
         assert_eq!(answers(&web, None, &[PROOF]).0, Answer::WrongName);
         // A browser gets the site as before, also one that names both.
-        assert_eq!(answers(&web, Some(NAME), &[PAGES]), (Answer::Site, pages.clone()));
-        assert_eq!(answers(&web, Some(NAME), &[PROOF, PAGES]), (Answer::Site, pages.clone()));
-        assert_eq!(answers(&web, Some(NAME), &[PAGES, PROOF]), (Answer::Site, pages));
-        assert_eq!(answers(&web, Some(PHONES_NAME), &[PAGES]).0, Answer::WrongName);
+        assert_eq!(
+            answers(&web, Some(NAME), &[PAGES]),
+            (Answer::Site, pages.clone())
+        );
+        assert_eq!(
+            answers(&web, Some(NAME), &[PROOF, PAGES]),
+            (Answer::Site, pages.clone())
+        );
+        assert_eq!(
+            answers(&web, Some(NAME), &[PAGES, PROOF]),
+            (Answer::Site, pages)
+        );
+        assert_eq!(
+            answers(&web, Some(PHONES_NAME), &[PAGES]).0,
+            Answer::WrongName
+        );
         // A site that has no certificate yet can prove its name all the same.
         let new = tls(Role::Web, false, true);
         assert_eq!(answers(&new, Some(NAME), &[PROOF]), (Answer::Proof, proof));
@@ -381,7 +445,10 @@ mod tests {
     #[test]
     fn without_a_certificate_everybody_is_refused() {
         let phones = tls(Role::Phones, false, false);
-        assert_eq!(answers(&phones, Some(PHONES_NAME), &[]).0, Answer::NoCertificate);
+        assert_eq!(
+            answers(&phones, Some(PHONES_NAME), &[]).0,
+            Answer::NoCertificate
+        );
         assert_eq!(answers(&phones, None, &[]).0, Answer::NoCertificate);
         assert_eq!(answers(&phones, Some(NAME), &[]).0, Answer::WrongName);
         let web = tls(Role::Web, false, false);
@@ -399,7 +466,11 @@ mod tests {
             (End::Closed, "closed", "closed"),
             (End::NotTls, "not_tls", "not_tls"),
             (End::WrongName, "wrong_name", "wrong_name"),
-            (End::NothingInCommon, "nothing_in_common", "nothing_in_common"),
+            (
+                End::NothingInCommon,
+                "nothing_in_common",
+                "nothing_in_common",
+            ),
             (End::TooSlow, "too_slow", "too_slow"),
             (End::RefusedUs, "refused_us", "refused_us"),
             (End::TooMany, "too_many", "too_many"),
@@ -419,33 +490,93 @@ mod tests {
         let alert = |alert| failed(rustls::Error::AlertReceived(alert));
         let cases = [
             // The client does not take our certificate, and says why.
-            (alert(AlertDescription::UnknownCA), End::RefusedUs, Some(Refusal::UnknownRoot)),
-            (alert(AlertDescription::CertificateExpired), End::RefusedUs, Some(Refusal::Expired)),
-            (alert(AlertDescription::BadCertificate), End::RefusedUs, Some(Refusal::Bad)),
-            (alert(AlertDescription::CertificateUnknown), End::RefusedUs, Some(Refusal::Bad)),
-            (alert(AlertDescription::DecryptError), End::RefusedUs, Some(Refusal::Bad)),
+            (
+                alert(AlertDescription::UnknownCA),
+                End::RefusedUs,
+                Some(Refusal::UnknownRoot),
+            ),
+            (
+                alert(AlertDescription::CertificateExpired),
+                End::RefusedUs,
+                Some(Refusal::Expired),
+            ),
+            (
+                alert(AlertDescription::BadCertificate),
+                End::RefusedUs,
+                Some(Refusal::Bad),
+            ),
+            (
+                alert(AlertDescription::CertificateUnknown),
+                End::RefusedUs,
+                Some(Refusal::Bad),
+            ),
+            (
+                alert(AlertDescription::DecryptError),
+                End::RefusedUs,
+                Some(Refusal::Bad),
+            ),
             // The client finds nothing that it can speak, or we find nothing.
-            (alert(AlertDescription::HandshakeFailure), End::NothingInCommon, None),
-            (alert(AlertDescription::ProtocolVersion), End::NothingInCommon, None),
-            (failed(PeerIncompatible::NoCipherSuitesInCommon.into()), End::NothingInCommon, None),
-            (failed(PeerIncompatible::NoKxGroupsInCommon.into()), End::NothingInCommon, None),
-            (failed(PeerIncompatible::Tls12NotOffered.into()), End::NothingInCommon, None),
-            (failed(rustls::Error::NoApplicationProtocol), End::NothingInCommon, None),
+            (
+                alert(AlertDescription::HandshakeFailure),
+                End::NothingInCommon,
+                None,
+            ),
+            (
+                alert(AlertDescription::ProtocolVersion),
+                End::NothingInCommon,
+                None,
+            ),
+            (
+                failed(PeerIncompatible::NoCipherSuitesInCommon.into()),
+                End::NothingInCommon,
+                None,
+            ),
+            (
+                failed(PeerIncompatible::NoKxGroupsInCommon.into()),
+                End::NothingInCommon,
+                None,
+            ),
+            (
+                failed(PeerIncompatible::Tls12NotOffered.into()),
+                End::NothingInCommon,
+                None,
+            ),
+            (
+                failed(rustls::Error::NoApplicationProtocol),
+                End::NothingInCommon,
+                None,
+            ),
             // It goes.
             (alert(AlertDescription::CloseNotify), End::Closed, None),
             (alert(AlertDescription::UserCanceled), End::Closed, None),
             (io::ErrorKind::UnexpectedEof.into(), End::Closed, None),
             (io::ErrorKind::ConnectionReset.into(), End::Closed, None),
             (io::ErrorKind::TimedOut.into(), End::Closed, None),
-            (io::Error::new(io::ErrorKind::UnexpectedEof, "tls handshake eof"), End::Closed, None),
+            (
+                io::Error::new(io::ErrorKind::UnexpectedEof, "tls handshake eof"),
+                End::Closed,
+                None,
+            ),
             // It does not speak TLS, or not as TLS is spoken.
-            (failed(InvalidMessage::InvalidContentType.into()), End::NotTls, None),
+            (
+                failed(InvalidMessage::InvalidContentType.into()),
+                End::NotTls,
+                None,
+            ),
             (failed(rustls::Error::DecryptError), End::NotTls, None),
             (alert(AlertDescription::DecodeError), End::NotTls, None),
             (io::Error::other(TooMuch), End::NotTls, None),
             // Something of ours.
-            (failed(rustls::Error::General("anything".into())), End::Fault, None),
-            (failed(CertificateError::BadEncoding.into()), End::Fault, None),
+            (
+                failed(rustls::Error::General("anything".into())),
+                End::Fault,
+                None,
+            ),
+            (
+                failed(CertificateError::BadEncoding.into()),
+                End::Fault,
+                None,
+            ),
             (io::Error::other("anything"), End::Fault, None),
         ];
         for (error, end, refusal) in cases {

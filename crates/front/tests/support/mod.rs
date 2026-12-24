@@ -260,7 +260,9 @@ impl Running {
 
     /// The line about the connection of this client, if the front has written it.
     pub fn has_ended(&self, client: SocketAddrV4) -> Option<Ended> {
-        self.all_ended().into_iter().find(|ended| ended.peer == client)
+        self.all_ended()
+            .into_iter()
+            .find(|ended| ended.peer == client)
     }
 
     /// How the connection of this client ended, once the front says so.
@@ -395,7 +397,9 @@ impl Kept {
     pub fn take(&self, client: SocketAddrV4) -> Passed {
         until("the front passes a connection on", || {
             let mut all = self.0.lock().unwrap();
-            let at = all.iter().position(|passed| passed.first.client == client)?;
+            let at = all
+                .iter()
+                .position(|passed| passed.first.client == client)?;
             Some(all.swap_remove(at))
         })
     }
@@ -667,10 +671,7 @@ impl Tried {
         match self.tls.read_to_end(&mut bytes) {
             Ok(_) => (bytes, true),
             Err(error) => {
-                let kinds = [
-                    io::ErrorKind::UnexpectedEof,
-                    io::ErrorKind::ConnectionReset,
-                ];
+                let kinds = [io::ErrorKind::UnexpectedEof, io::ErrorKind::ConnectionReset];
                 assert!(kinds.contains(&error.kind()), "{error}");
                 (bytes, false)
             }

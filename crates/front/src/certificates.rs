@@ -240,9 +240,7 @@ fn roots(bytes: &[u8]) -> Result<RootCertStore, Refused> {
 fn chain_word(error: &rustls::Error) -> &'static str {
     use rustls::CertificateError as Of;
     match error {
-        rustls::Error::InvalidCertificate(Of::Expired | Of::ExpiredContext { .. }) => {
-            "has expired"
-        }
+        rustls::Error::InvalidCertificate(Of::Expired | Of::ExpiredContext { .. }) => "has expired",
         rustls::Error::InvalidCertificate(Of::NotValidYet | Of::NotValidYetContext { .. }) => {
             "does not count yet"
         }
@@ -643,7 +641,11 @@ mod tests {
         assert!(shown.proof.is_none());
         assert_eq!(look.ends, Some(UNTIL + 60));
         assert_eq!(look.says.len(), 1);
-        assert!(look.says[0].contains("2027-01-15T09:01:00Z"), "{:?}", look.says);
+        assert!(
+            look.says[0].contains("2027-01-15T09:01:00Z"),
+            "{:?}",
+            look.says
+        );
 
         // The same certificate written anew is no other one.
         folder.put(CURRENT, &second.file());
@@ -663,7 +665,11 @@ mod tests {
             assert!(look.shown.is_none() && !look.no_certificate);
             assert_eq!(folder.shows(), Some(first.der[0].clone()));
             assert_eq!(look.says.len(), 1);
-            assert!(look.says[0].contains("is signed by somebody"), "{:?}", look.says);
+            assert!(
+                look.says[0].contains("is signed by somebody"),
+                "{:?}",
+                look.says
+            );
             // It stays refused, and is counted once.
             let look = folder.look();
             assert!(look.refused && !look.refused_anew && look.says.is_empty());
@@ -692,7 +698,10 @@ mod tests {
             ("nothing of the kind".into(), Refused::NoKey),
             (other.certificates.concat(), Refused::NoKey),
             (other.key.clone(), Refused::NoCertificate),
-            ([whole.as_str(), other.key.as_str()].concat(), Refused::TwoKeys),
+            (
+                [whole.as_str(), other.key.as_str()].concat(),
+                Refused::TwoKeys,
+            ),
             ([whole.as_str(), stray].concat(), Refused::Stray),
             (many, Refused::TooManyCertificates),
             (large, Refused::TooLarge),
@@ -714,7 +723,10 @@ mod tests {
         for (file, why) in files {
             folder.put(CURRENT, &file);
             let look = folder.look();
-            assert!(look.refused && look.refused_anew && look.shown.is_none(), "{why:?}");
+            assert!(
+                look.refused && look.refused_anew && look.shown.is_none(),
+                "{why:?}"
+            );
             assert_eq!(folder.keeper.refused.as_ref().unwrap().1, why);
             assert_eq!(folder.shows(), Some(first.der[0].clone()), "{why:?}");
             assert_eq!(look.ends, Some(UNTIL));
@@ -839,8 +851,11 @@ mod tests {
         let broken = "-----BEGIN CERTIFICATE-----\n";
         let (good_file, expired_file, unknown_file) =
             (good_one.file(), expired.file(), unknown.file());
-        let (good_file, expired_file, unknown_file) =
-            (good_file.as_str(), expired_file.as_str(), unknown_file.as_str());
+        let (good_file, expired_file, unknown_file) = (
+            good_file.as_str(),
+            expired_file.as_str(),
+            unknown_file.as_str(),
+        );
         // What the two files hold, which of them is shown, and whether `current.pem` is refused.
         let cases: [(Option<&str>, Option<&str>, Option<&Made>, bool); 8] = [
             (Some(good_file), Some(expired_file), Some(&good_one), false),
@@ -863,11 +878,19 @@ mod tests {
                 }
             }
             let look = folder.look();
-            assert_eq!(folder.shows(), shown.map(|made| made.der[0].clone()), "{number}");
+            assert_eq!(
+                folder.shows(),
+                shown.map(|made| made.der[0].clone()),
+                "{number}"
+            );
             assert_eq!(look.shown.is_some(), shown.is_some(), "{number}");
             assert_eq!(look.no_certificate, shown.is_none(), "{number}");
             assert_eq!(look.ends.is_some(), shown.is_some(), "{number}");
-            assert_eq!((look.refused, look.refused_anew), (refused, refused), "{number}");
+            assert_eq!(
+                (look.refused, look.refused_anew),
+                (refused, refused),
+                "{number}"
+            );
             assert_eq!(look.says.len(), 1, "{number}: {:?}", look.says);
             // It is said once.
             let look = folder.look();
