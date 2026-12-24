@@ -30,6 +30,7 @@ const LINES: &[&str] = &[
     "c=IN IP4 192.168.1.30/127",
     "c=IN IP6 fd00::50",
     "c=IN IP4 phone.example",
+    "c= IN  IP4 192.168.1.40",
     "m=audio 0 RTP/AVP 8",
     "m=audio 7000/2 rtp/avpf 0 8",
     "m=audio 5004 RTP/SAVP 8",
