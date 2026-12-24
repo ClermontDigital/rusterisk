@@ -1,7 +1,10 @@
 """Holds a thread of another program for as long as this one runs, as a disk does that does not
 answer. The thread goes on until it asks the system for something, such as to open a file.
 
-    python3 -m calltest.hold <how its name begins>
+    python3 -m calltest.hold <how its name begins> [<file>]
+
+With a file, it goes on until there is another one with this name, and is held right after that.
+The disk has to be at the same place here as in the other program.
 
 Runs among the processes of a container, whose program is the first of them. See hold in run.sh.
 """
@@ -38,6 +41,14 @@ def threads(begins):
                 yield int(thread)
 
 
+def which(file):
+    """Another number once another file has this name. None: there is none."""
+    try:
+        return os.stat(file).st_ino
+    except FileNotFoundError:
+        return None
+
+
 def asks(thread):
     """Whether it has stopped because it asks the system for something that counts."""
     info = ctypes.create_string_buffer(88)
@@ -50,13 +61,15 @@ def main():
     found = list(threads(sys.argv[1]))
     if not found:
         sys.exit(f"there is no thread {sys.argv[1]}")
+    file = sys.argv[2] if len(sys.argv) > 2 else None
+    before = file and which(file)
     for thread in found:
         ptrace(SEIZE, thread, None, MARK_CALLS)
         ptrace(INTERRUPT, thread)
     print("held", flush=True)
     while True:  # those that have asked stay where they are, and all go on when this ends
         thread, status = os.waitpid(-1, THREADS_TOO)
-        if os.WIFSTOPPED(status) and not asks(thread):
+        if os.WIFSTOPPED(status) and not (asks(thread) and (not file or which(file) != before)):
             ptrace(SYSCALL, thread)
 
 

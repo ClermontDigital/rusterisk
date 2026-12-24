@@ -199,7 +199,7 @@ carry_out() {
       ;;
     guest) invite "$2" ;;
     disk) change_disk "${@:2}" ;;
-    hold) hold "$2" "$3" ;;
+    hold) hold "${@:2}" ;;
     release) docker rm --force "$run-holder" ;;
     *) echo "nobody knows how to do that" && return 1 ;;
   esac
@@ -248,11 +248,13 @@ change_disk() {
     "$phones_image" sh -c "$how"
 }
 
-# Stops one thread of a program until "release", as a disk does that does not answer.
+# Stops one thread of a program until "release", as a disk does that does not answer. See
+# calltest/hold.py.
 hold() {
   docker rm --force "$run-holder" >/dev/null 2>&1 || true
   docker run --detach --name "$run-holder" --user 0:0 --network none --pid "container:$run-$1" \
-    --cap-add SYS_PTRACE "$phones_image" python3 -m calltest.hold "$2" >/dev/null || return 1
+    --cap-add SYS_PTRACE ${has_server:+--volume "$run-disk:/var/lib/engine:ro"} \
+    "$phones_image" python3 -m calltest.hold "${@:2}" >/dev/null || return 1
   for _ in $(seq 100); do
     if docker logs "$run-holder" 2>&1 | grep "^held$"; then return; fi
     sleep 0.1
@@ -307,8 +309,8 @@ if [ "$name" = calls ]; then
   waiting
 fi
 if [ "$bad" = 0 ]; then exit 0; fi
-echo "The end of the engine's log, without the many lines about new sites:"
-docker logs "$run-engine" 2>&1 | grep -v ' using a new site ' | tail -n 200
+echo "The end of the engine's log:"
+docker logs --tail 40 "$run-engine"
 if [ -n "$has_server" ]; then
   echo "The end of the server's log:"
   docker logs --tail 40 "$run-server"
