@@ -8,6 +8,7 @@ sound that arrives at each end, and pass only if both hear the right tone.
     tests/run.sh --server    the engine with a server that comes, goes and makes mistakes
     tests/run.sh --hostile   messages that nobody should send, while two phones talk
     tests/run.sh --faults    an engine that is broken on purpose
+    tests/run.sh --stand-ins phones that other people have written
     tests/run.sh --selftest  only prove that the check of the sound catches bad sound
     tests/try.sh             start the engine with two phones, to call by hand
 
@@ -37,14 +38,18 @@ lid closed. Keep any other computer awake yourself.
 
 ## What proves which rule
 
-The limits and the rules for security that the engine keeps so far, each with
-the tests that fail when it does not. Names with a digit such as `s2` are tests
-of `run.sh`, all others belong to `cargo test`.
+What the engine promises so far, each with the tests that fail when it does not
+keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
+`cargo test`. The names of those begin with the crate, or with the file in
+`crates/office/tests`.
 
 | | Rule | Tests |
 |---|---|---|
-| A1 | A message has at most 8 KB and 100 headers, and only what is needed of it is kept | sip: `packets_have_a_largest_size`, `messages_have_a_largest_number_of_headers`, `what_a_phone_has_received_is_not_kept` |
-| A3 | A stranger gets one reply, at most twice as large as the request, and only on a local network. Nothing is kept of it | office: `a_stranger_gets_one_reply_at_most`, `a_stranger_gets_at_most_twice_what_it_sent`, `nobody_outside_the_office_gets_a_reply` |
+| 2 | Two phones call each other and hear each other. Whoever gives up, declines or is not there costs nothing | `2a` to `2j`. office: `calls.rs` |
+| 4 | A wrong password gets nothing, and nobody learns which phones there are | `4`. office: `a4_a_wrong_password_and_an_unknown_phone_look_alike` |
+| 5 | Nobody calls without the password of a phone | `5`. office: `a5_nobody_calls_without_the_password` |
+| A1 | A message has at most 8 KB and 100 headers, and only what is needed of it is kept | `h2`. sip: `packets_have_a_largest_size`, `messages_have_a_largest_number_of_headers`, `what_a_phone_has_received_is_not_kept` |
+| A3 | A stranger gets one reply, at most twice as large as the request, and only on a local network. Nothing is kept of it | `h3`. office: `a_stranger_gets_one_reply_at_most`, `a_stranger_gets_at_most_twice_what_it_sent`, `nobody_outside_the_office_gets_a_reply` |
 | B2 | A challenge is good for 5 minutes, one address and one use. An unknown phone and a wrong password look alike | sip: `a_challenge_is_good_for_one_address_and_five_minutes`, `a_signature_is_good_once`, `counters_go_up_and_old_challenges_are_forgotten`. office: `a4_a_wrong_password_and_an_unknown_phone_look_alike` |
 | B3 | Who guesses passwords gets one answer in 5 seconds, but can always call for help | sip: `whoever_guesses_gets_one_answer_in_five_seconds`, `a_phone_that_gets_the_right_password_can_go_on`, `an_emergency_call_is_not_held_up` |
 | B4 | A phone that is removed is out within 5 seconds, except from an emergency call | `s2`. calls: `a_new_site_does_not_end_an_emergency_call` |
@@ -55,19 +60,42 @@ of `run.sh`, all others belong to `cargo test`.
 | D4 | A packet of sound has at most 1,500 bytes, and there are 150 in a second | sound: `packets_have_a_largest_size`, `packets_in_a_second` |
 | G1 | Only the server's user gets in at `engine.sock`, once at a time | `s4`. engine: `nobody_else_gets_in`, `the_container_can_do_no_more_than_it_has_to` |
 | H1 | The container is not root, cannot write and has no rights | engine: `the_container_can_do_no_more_than_it_has_to` |
-| P1 | A fault ends one call and no other, and nothing is left of it | `f1`. engine: `a_fault_ends_one_call_and_no_other` |
+| P1 | A fault ends one call and no other, and nothing is left of it. A call for help goes on | `f1`. engine: `a_fault_ends_one_call_and_no_other`. sound: `an_emergency_call_goes_on_after_a_panic`. calls: `an_emergency_call_that_breaks_stays_connected_until_someone_hangs_up` |
 | P2 | A pause ends no call. If a part stalls, phones can call again within 10 seconds | `f2`, `f3`. engine: `a_thread_that_stalls_ends_the_program_soon` |
 | P3 | Room for the end of every call is kept free, and a leg that only one part knows is found and ended | engine: `the_end_of_every_possible_leg_still_fits`, `what_does_not_fit_ends_its_leg`, `a_leg_that_only_one_side_knows_does_not_stay` |
 | M1 | 100 calls at once stay in the memory that they may have, and their sound is not late | `s6` |
+| R1 | An offer may come late, in the first `INVITE` and in every other one | `t3`. office: `a_late_offer_in_the_first_invite`, `a_late_offer_during_a_call` |
+| R2 | Both sides want something at the same moment, and both get it | office: `both_want_something_at_once`, `both_have_their_answers_soon` |
+| R3 | An answer that crosses our `CANCEL` leaves no call behind | office: `a2f_the_caller_gives_up_as_the_phone_answers`, `a2g_the_answer_comes_as_the_time_runs_out` |
+| R4 | Of two phones that answer, one has the call | `2h`. office: `a2h_three_phones_and_two_answer_at_once` |
+| R5 | A lost `ACK` or 200 comes again. If it never comes, the call is over after 32 seconds | `t4`. races: `r5_a_message_is_lost_a_few_times`, `r5_nobody_ever_confirms` |
+| R6 | After 1,000 times hold and resume, there is as much of everything as before | races: `r6_hold_and_resume_a_thousand_times` |
+| R7 | Both may hang up at once | races: `r7_both_hang_up_a_moment_apart`, `hanging_up_right_after_the_answer` |
+| Hostile | Every case of RFC 4475 gets the right reply or none, nonsense as fast as it goes disturbs no call, and no bytes stop a parser | `h1`, `h2`. office: `every_case_of_rfc_4475_while_two_phones_talk`. The jobs "Five minutes" |
+| Others | Phones by other people can call, hold and hang up, and nothing is left | `t1` to `t8` |
 
-What happens when messages cross or get lost: see the tables in
-[`races.rs`](../crates/office/tests/races.rs).
+[`races.rs`](../crates/office/tests/races.rs) says more about messages that cross
+or get lost, and where each race is tested that the library rsipstack once lost.
+A test that needs a repair of the engine first is marked: with `should_panic` in
+`crates/office`, with `KNOWN_FAULTS` in `results.py`, and with `= still` in
+[`odd_messages.txt`](calltest/odd_messages.txt).
+
+Two things take too long for every change. They run once a week, and whenever
+someone starts them on GitHub:
+
+- `fuzz.yml` throws bytes at each parser for an hour. On every change it is five
+  minutes. What it finds is encrypted, because it can be a hole that is still
+  open. To try a target yourself, with cargo-fuzz and a nightly Rust:
+  `cargo fuzz run --fuzz-dir crates/sip/fuzz whole -- -len_control=0 -max_len=9000`
+- `storms.yml` runs `crates/office` with 20 times as many storms. For one test:
+  `OFFICE_TIMES=20 cargo test --package office <name>`
 
 ## Adding a test
 
-1. Write it in `calltest/calls.py`, or in `served.py` if it needs the server. Use `softphone.py` when the sound matters,
-   and `sip.py` when the exact messages do. If the message could get lost or
-   cross another one, write one in `crates/office` as well.
+1. Write it in `calltest/calls.py`, or in `served.py` if it needs the server.
+   Use `softphone.py` when the sound matters, and `sip.py` when the exact
+   messages do. If the message could get lost or cross another one, write one in
+   `crates/office` as well.
 2. Give it extensions of its own in `NUMBERS`, because tests run at the same
    time. Never use an emergency number.
 3. Name it in `calltest/results.py`. A test that is named there and does not run
