@@ -1,6 +1,8 @@
 //! Messages that are odd but right, and messages that are wrong: one of our own for each case of
 //! RFC 4475 that concerns us. The names in brackets are the ones that the RFC uses.
 
+use std::net::IpAddr;
+
 use super::*;
 
 const TO: &str = "To: <sip:102@192.168.1.2>\r\n";
@@ -289,6 +291,43 @@ fn questions_outside_of_a_call() {
     }
     world.no_event();
     assert_eq!(world.sip.next_due(), None);
+}
+
+#[test]
+fn a_question_that_needs_something_unknown() {
+    let mut world = World::new();
+    let mut anna = Phone::anna();
+    for (more, code, unsupported) in [
+        ("Require: 100rel,  x\r\n", "420", &["100rel, x"][..]),
+        ("Require: a\r\nRequire: b\r\n", "420", &["a, b"]),
+        ("Require: a,,b\r\n", "400", &[]),
+        // It would only like to have this one.
+        ("Supported: 100rel\r\n", "200", &[]),
+    ] {
+        let request = anna.request("OPTIONS", "sip:192.168.1.2", "<sip:a@b>", more);
+        world.send(ANNA_AT, &request);
+        let reply = world.got_one(ANNA_AT, code);
+        assert_eq!(reply.all("Unsupported"), unsupported, "{more}");
+    }
+    world.no_event();
+    assert_eq!(world.sip.next_due(), None);
+}
+
+#[test]
+fn who_is_turned_away_is_counted() {
+    let mut world = World::new();
+    let mut anna = Phone::anna();
+    let request = anna.request("OPTIONS", "sip:192.168.1.2", "<sip:a@b>", "");
+    world.send(ANNA_AT, &request);
+    world.got_one(ANNA_AT, "200");
+    assert_eq!(world.sip.dropped(), []);
+    for from in ["203.0.113.9:5060", "203.0.113.7:5060", "203.0.113.9:1"] {
+        world.send(from, &request);
+    }
+    world.nothing_went_out();
+    let told = [("203.0.113.9", 2), ("203.0.113.7", 1)];
+    let told = told.map(|(who, count)| (who.parse::<IpAddr>().unwrap(), count));
+    assert_eq!(world.sip.dropped(), told);
 }
 
 #[test]

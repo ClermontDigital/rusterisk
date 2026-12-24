@@ -16,7 +16,12 @@ mod message;
 mod registrar;
 mod transaction;
 
-use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
 
 use link::Site;
 use tracing::{debug, error, info};
@@ -266,6 +271,17 @@ impl Sip {
         self.refuses_ordinary = refuse_ordinary;
     }
 
+    /// How many legs of this lane there are, also those that only finish their last messages.
+    pub fn legs(&self, lane: Lane) -> usize {
+        self.legs.iter().filter(|leg| leg.id.lane == lane).count()
+    }
+
+    /// Who has sent the most from where no phone can be, and at least how many packets. Not more
+    /// than the status has room for.
+    pub fn dropped(&self) -> Vec<(IpAddr, u32)> {
+        self.gate.dropped()
+    }
+
     /// Everything to keep for a restart.
     pub fn registrations(&self, now: Now) -> Vec<Registration> {
         self.registrar.to_keep(now.since_start)
@@ -400,7 +416,10 @@ impl Sip {
             Method::Register => self.register(now, path, request, out),
             _ if request.to_tag.is_some() => self.within_call(now, path, request, out),
             Method::Invite => self.invite(now, path, request, out),
-            Method::Options => self.reply(200, path, request, out),
+            Method::Options => match self.wants_too_much(request) {
+                Some(draft) => reply_to_stranger(path, &request.echo, draft, out),
+                None => self.reply(200, path, request, out),
+            },
             Method::Bye => self.reply(481, path, request, out),
             Method::Other(_) => self.reply(405, path, request, out),
         }
@@ -473,6 +492,19 @@ impl Sip {
         }
     }
 
+    /// The reply to a request that we may take only if we know something that we do not know.
+    fn wants_too_much(&self, request: &Request) -> Option<Draft> {
+        let echo = &request.echo;
+        match request.headers.list(Name::Require) {
+            Err(Bad) => Some(echo.reply(400, &self.auth.tag(echo))),
+            Ok(required) if required.is_empty() => None,
+            Ok(required) => {
+                let draft = echo.reply(420, &self.auth.tag(echo));
+                Some(draft.header("Unsupported", required.join(", ")))
+            }
+        }
+    }
+
     /// `None` if the phone got a reply already, or gets none.
     fn sign_in(
         &mut self,
@@ -484,13 +516,9 @@ impl Sip {
     ) -> Option<(DeviceId, SocketAddr)> {
         let remote = path.remote()?;
         let echo = &request.echo;
-        let draft = match request.headers.list(Name::Require) {
-            Err(Bad) => echo.reply(400, &self.auth.tag(echo)),
-            Ok(required) if !required.is_empty() => {
-                let draft = echo.reply(420, &self.auth.tag(echo));
-                draft.header("Unsupported", required.join(", "))
-            }
-            Ok(_) => match self.auth.check(now, remote.ip(), request, is_emergency) {
+        let draft = match self.wants_too_much(request) {
+            Some(draft) => draft,
+            None => match self.auth.check(now, remote.ip(), request, is_emergency) {
                 Ok(device) => return Some((device, remote)),
                 Err(NotSignedIn::TooOften) => return None,
                 Err(why) => {

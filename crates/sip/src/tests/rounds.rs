@@ -645,7 +645,6 @@ fn a_phone_that_does_not_take_our_offer() {
     for (status, why) in [
         ("488 No", Rejection::NotAcceptable),
         ("415 No", Rejection::NotAcceptable),
-        ("500 No", Rejection::NotAcceptable),
         ("302 Elsewhere", Rejection::NotAcceptable),
         ("408 No", Rejection::NoReply),
         // It takes it, and does not say how.
@@ -928,7 +927,9 @@ fn a_call_that_nobody_has_answered_cannot_change() {
 }
 
 #[test]
-fn who_named_the_call_waits_longer() {
+fn who_named_the_call_waits_longer_before_the_next_try() {
+    // The last two are no "no" to what we offer, so it is worth trying them again as well.
+    let codes = ["491 Pending", "500 Trouble", "503 Busy"];
     for ((mut world, phone), (least, most)) in both().into_iter().zip([(0, 2000), (2100, 4000)]) {
         let (leg, at) = (phone.leg, phone.at);
         let mut waits = Vec::new();
@@ -937,7 +938,7 @@ fn who_named_the_call_waits_longer() {
             // Those behind it would only cross as well.
             offer(&mut world, leg, 3 * n + 1, HOLD);
             offer(&mut world, leg, 3 * n + 2, HOLD);
-            phone.replies(&mut world, &invite, "491 Pending", "");
+            phone.replies(&mut world, &invite, codes[n as usize % 3], "");
             world.got_one(at, "ACK");
             let events: Vec<SignalEvent> = world.events.drain(..).collect();
             let wait = crossed(events[0].clone(), leg, ours(3 * n));

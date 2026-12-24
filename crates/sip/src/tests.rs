@@ -278,6 +278,11 @@ impl World {
         times
     }
 
+    /// How many legs there are: ordinary ones, and calls for help.
+    fn legs(&self) -> [usize; 2] {
+        [Lane::Ordinary, Lane::Emergency].map(|lane| self.sip.legs(lane))
+    }
+
     /// Whether nothing is left of any call.
     #[track_caller]
     fn no_leg_is_left(&self) {
@@ -285,6 +290,7 @@ impl World {
             format!("{:?}", self.sip.legs),
             format!("{:?}", crate::legs::Legs::default())
         );
+        assert_eq!(self.legs(), [0, 0]);
     }
 }
 
