@@ -4,9 +4,6 @@ import type { Extension, Message, Voicemail } from "./api.ts";
 import { apart } from "./extensions.ts";
 import { calendarDay, clockTime, day, playingTime } from "./time.ts";
 
-/** How many new messages a mailbox takes, and how many that someone has heard. */
-export const ROOM = 50;
-
 /** Who left a message, such as "Kitchen (102)". */
 export function caller({ from: { number, name } }: Message): string {
   if (name === null) return number ?? "Number withheld";
@@ -27,7 +24,9 @@ export function whenLeft({ left_at }: Message, now: number): string {
 /** How long it is and what becomes of it. */
 export function facts({ seconds, heard, delete_on }: Message): string {
   const state = heard ? "heard" : "not heard yet";
-  return `${playingTime(seconds)}, ${state}. Will be deleted on ${calendarDay(delete_on)}.`;
+  // Where many have been heard, the oldest goes earlier.
+  const last = `Will be deleted on ${calendarDay(delete_on)} at the latest.`;
+  return `${playingTime(seconds)}, ${state}. ${last}`;
 }
 
 export function newMessages(messages: Message[]): number {

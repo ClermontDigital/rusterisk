@@ -140,7 +140,7 @@ export function isUnanswered(error: unknown): boolean {
 
 /** Whether what was to be removed is still there for certain. */
 export function isStillThere(error: unknown): boolean {
-  return isRefusal(error) && error.code !== "not_found";
+  return isRefusal(error) && !["not_found", "message_not_found"].includes(error.code);
 }
 
 /** Gives a lost answer a code of its own, when what to do next depends on what was asked. */

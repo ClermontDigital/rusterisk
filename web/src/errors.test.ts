@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { ApiError } from "./api.ts";
-import { clockHint, explain, waitAfter } from "./errors.ts";
+import { clockHint, explain, isStillThere, waitAfter } from "./errors.ts";
 
 const explained = (code: string, retryAfter: number | null = null) =>
   explain(new ApiError(code, "The server's own words.", 400, retryAfter));
@@ -63,6 +63,13 @@ test("every error that the server can give to these pages has words of its own",
 
 test("an error that is newer than this page still says something", () => {
   assert.match(explained("brand_new"), /^The server's own words\. Load the page again/);
+});
+
+test("what is gone already is not said to be still there", () => {
+  const refused = (code: string, status: number) => isStillThere(new ApiError(code, "", status));
+  assert.ok(refused("sign_in_off", 503));
+  assert.ok(!refused("not_found", 404));
+  assert.ok(!refused("message_not_found", 404));
 });
 
 test("a fault in the page is not blamed on the person", () => {

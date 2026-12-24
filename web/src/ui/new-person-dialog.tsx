@@ -7,6 +7,7 @@ import { apart } from "../extensions.ts";
 import { useSite } from "../site.ts";
 import { whatGoes, whatStays } from "../voicemail.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
+import { CALLS_END } from "./extension-dialogs.tsx";
 import { errorFor, Field, FormError, NAME_ERRORS, Submit } from "./form.tsx";
 import { useAction } from "./hooks.ts";
 
@@ -22,6 +23,7 @@ const NUMBER_ERRORS = ["not_the_number"];
 
 export function NewPerson({ extension, voicemail, onChanged, onClose }: Props) {
   const { number, devices } = extension;
+  const mobiles = devices.filter(({ kind }) => kind === "mobile").length;
   const site = useSite();
   const [name, setName] = useState("");
   const [typed, setTyped] = useState("");
@@ -29,7 +31,6 @@ export function NewPerson({ extension, voicemail, onChanged, onClose }: Props) {
     // One press of a button is too little for something that nobody can undo.
     if (typed.trim() !== number) throw new ApiError("not_the_number", "Not the number.");
     const { applied } = await api.newPerson(number, name.trim());
-    const mobiles = devices.filter(({ kind }) => kind === "mobile").length;
     if (applied || mobiles === 0) {
       site.say(`${number} is now for ${apart(name.trim())}, with an empty mailbox.`);
     } else {
@@ -51,6 +52,7 @@ export function NewPerson({ extension, voicemail, onChanged, onClose }: Props) {
               <li key={what}>{what}</li>
             ))}
           </ul>
+          {mobiles > 0 && <p>{CALLS_END}</p>}
         </div>
         <div className="stays">
           <h3>Stays</h3>
