@@ -471,8 +471,10 @@ def comes_back_without_a_site(office, anna, other, killed):
 
     ARCHITECTURE.md says: "If the engine fails while it begins to use a new site, that one is set
     aside at once", and "it goes on with the one before, or with what is left for 000". It does not
-    say yet what happens if there is neither. Today the engine lets no phone in then, and the server
-    does not send the site again. The next change ends that, and all phones have to sign in again.
+    say yet what happens if there is neither. Today the engine has no site then and lets no phone
+    in, and the server does not send the site again. After 10 minutes the engine tries the site by
+    itself, which is too long for this test. A change ends it sooner. Either way, all phones have to
+    sign in again.
     """
     says = office.until(lambda says: says["set_aside"], AGAIN,
                         "the server to say that the site was set aside")
