@@ -29,8 +29,8 @@ use link::{PhoneStatus, Site};
 use tracing::{debug, error, field::display, info};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
-    Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent, SignalOrder,
-    limits,
+    Presence, Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent,
+    SignalOrder, limits,
 };
 
 use crate::{
@@ -328,8 +328,8 @@ impl Sip {
             }
             SignalOrder::Ask { leg } => {
                 // If it breaks, that says nothing about the phone.
-                let replied = true;
-                let instead = only(SignalEvent::Asked { leg, replied });
+                let phone = Presence::Replied;
+                let instead = only(SignalEvent::Asked { leg, phone });
                 self.step_or(Some(instead), now, leg, out, |leg, _| leg.ask());
             }
             // No call comes from a trunk yet.

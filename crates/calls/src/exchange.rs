@@ -297,7 +297,8 @@ impl Exchange {
             | SignalEvent::Asked { .. }
             | SignalEvent::Contact { .. }
             | SignalEvent::Trunk { .. }
-            | SignalEvent::Transfer { .. } => {}
+            | SignalEvent::Transfer { .. }
+            | SignalEvent::InVain { .. } => {}
         }
     }
 

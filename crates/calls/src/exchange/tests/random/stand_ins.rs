@@ -8,8 +8,12 @@ use super::*;
 
 pub type Lanes<T> = [VecDeque<T>; 2];
 
+pub fn index(lane: Lane) -> usize {
+    usize::from(lane == Lane::Ordinary)
+}
+
 pub fn lane(leg: LegId) -> usize {
-    usize::from(leg.lane == Lane::Ordinary)
+    index(leg.lane)
 }
 
 /// All that anyone can do.
