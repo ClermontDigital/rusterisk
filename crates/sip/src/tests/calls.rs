@@ -1077,7 +1077,10 @@ fn a_phone_that_has_just_moved_rings_where_it_is_now() {
     assert_ne!(old, new);
     call(&mut world, leg(1), old);
     let invite = world.got_one(moved, "INVITE");
-    assert_eq!(invite.start(), format!("INVITE sip:{BEN}@{moved};x=y SIP/2.0"));
+    assert_eq!(
+        invite.start(),
+        format!("INVITE sip:{BEN}@{moved};x=y SIP/2.0")
+    );
     world.no_event();
 }
 

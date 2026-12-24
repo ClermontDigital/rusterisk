@@ -317,7 +317,9 @@ fn a_fault_in_a_timer_does_not_hold_up_the_others() {
     world.sip.legs.put(world.now, faulty);
 
     world.now += Duration::from_millis(500);
-    let out = breaks(&mut world, Out::default(), |sip, now, out| sip.due(now, out));
+    let out = breaks(&mut world, Out::default(), |sip, now, out| {
+        sip.due(now, out)
+    });
     // The first one was done already, and it stays done.
     assert_eq!(out.packets.len(), 1);
     assert_eq!(out.events, [gone(leg(2), Gone::Broken)]);
