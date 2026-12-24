@@ -188,9 +188,10 @@ impl Table {
             }
         }
         let most = holds.values().copied().max()?;
-        let mut of_those = self.held.iter().filter(|&(_, held)| {
-            asked(held) && holds.get(&held.address) == Some(&most)
-        });
+        let mut of_those = self
+            .held
+            .iter()
+            .filter(|&(_, held)| asked(held) && holds.get(&held.address) == Some(&most));
         if finished {
             of_those
                 .min_by_key(|(id, held)| (held.mark.passed.load(Ordering::Relaxed), **id))
