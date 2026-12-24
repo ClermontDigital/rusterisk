@@ -14,7 +14,8 @@ mod support;
 use std::{
     fs, hint,
     io::{self, Read, Write},
-    net::TcpStream,
+    net::{Ipv4Addr, TcpListener, TcpStream},
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::Command,
     sync::{Arc, Barrier, OnceLock},
@@ -39,8 +40,8 @@ const ASKED: &[u8] = b"ASKED as a client would";
 /// What the engine or the server says to that.
 const ANSWERED: &[u8] = b"ANSWERED as the other side would";
 
-/// Where a limit is one and a half times what was measured, that is the largest of seven runs
-/// on the machines on which GitHub runs these tests, in December 2026.
+/// What was measured is from the machines on which GitHub runs these tests, in December 2026.
+/// Where a limit is one and a half times that, it is the largest of eight runs.
 ///
 /// The program, and an image with nothing in it but the program. Measured were 4,764,672 and
 /// 4,772,864 bytes. One and a half times that would be more than was planned, so these two stay
@@ -62,37 +63,48 @@ const WEB_MEMORY: [usize; 3] = [612, 2_760, 10_908];
 /// It has four parts: the front's own memory, what the kernel holds for the clients, what is on
 /// the way behind the front, and what is on the way back. Measured were 22,308 and 16,212 and
 /// twice 8,550 for desk phones, which is 55,620, and 14,864 and 19,144 and 4,864 and 17,024
-/// for pages, which is 55,896. The limit is a fifth more, in whole megabytes.
+/// for pages, which is 55,896. The limit is a fifth more, in whole megabytes, but not more
+/// than was planned, which is 60 MB for pages.
 ///
 /// The front asks the kernel for half of what it is to hold, because Linux keeps about twice
 /// what it is asked for, and then somewhat more for its own bookkeeping. Of its own, a full
 /// connection takes about 48 KB and not 32: `rustls` keeps the bytes that it has read beside
 /// the piece that it has made of them.
-const NOBODY_READS: (usize, usize) = (66 * 1024, 66 * 1024);
+const NOBODY_READS: (usize, usize) = (66 * 1024, 60 * 1024);
 /// What 100,000 connections may leave behind, in kilobytes. One and a half times 116.
 const LEFT_BEHIND: usize = 174;
-/// From the start of the program until its first client is passed on. One and a half times
-/// 48 ms, most of which the source of random numbers takes to be made ready.
-const READY: Duration = Duration::from_millis(72);
-/// From a kill until the next client is passed on, by a front that is started at once. One and
-/// a half times 50 ms.
-const BACK: Duration = Duration::from_millis(75);
-/// Until 64 clients that come at once from one address are all passed on. One and a half times
-/// 51 ms.
-const CROWD: Duration = Duration::from_millis(77);
-/// What the front adds to a message: for half of them, and for 999 of 1,000. One and a half
-/// times 30 microseconds and 1.11 ms. The second one was between 0.03 and 1.11 ms, because
-/// these machines are shared with others.
-const ADDED: (Duration, Duration) = (Duration::from_micros(45), Duration::from_micros(1_670));
-/// A handshake as a client sees it, for half of them. No number was planned for it, so this is
-/// one and a half times what was measured, 1.47 ms.
-const HANDSHAKE: Duration = Duration::from_micros(2_200);
+
+/// The times. The same program is up to five times as fast on one of these machines as on
+/// another, and they are shared with others. A limit must not be missed for that alone. So each
+/// time may be three times what the slowest of twenty runs took. A fault that costs ten times
+/// as much is still noticed, on all but the fastest of them. What a message takes is held
+/// against the same machine as well.
+///
+/// From the start of the program until its first client is passed on. It took 27 to 90 ms,
+/// most of which the source of random numbers takes to be made ready.
+const READY: Duration = Duration::from_millis(300);
+/// From a kill until the next client is passed on, by a front that is started at once. It took
+/// 28 to 51 ms.
+const BACK: Duration = Duration::from_millis(160);
+/// Until 64 clients that come at once from one address are all passed on. It took 13 to 51 ms.
+const CROWD: Duration = Duration::from_millis(160);
+/// How long a message is on its way through the front: for half of them, and for 999 of 1,000.
+/// Half of them took 7 to 41 microseconds. 999 of 1,000 took 0.02 to 1.11 ms, by what else the
+/// machine had to do.
+const ADDED: (Duration, Duration) = (Duration::from_micros(125), Duration::from_micros(3_500));
+/// And how many times as long as on the same machine without the front, for half of them. That
+/// way has the same kinds of sockets, and a thread between them that only copies. It was 0.6
+/// to 2.06 times as long, and this is one and a half times the most. It says less about the
+/// kind of machine than the time does, and more about what else the machine did in that moment.
+const ADDED_TIMES: f64 = 3.09;
+/// A handshake as a client sees it, for half of them. No number was planned for it. It took
+/// 0.67 to 1.47 ms.
+const HANDSHAKE: Duration = Duration::from_micros(4_500);
 
 /// From the end of a handshake until the first words of the client are behind the front, for
-/// half of them. No number was planned for this either, so this is one and a half times what
-/// was measured, 0.18 ms. Without the front's care a client that sends one piece at a time
-/// waits 40 ms here.
-const FIRST_WORDS: Duration = Duration::from_micros(267);
+/// half of them. No number was planned for this either. It took 0.04 to 0.18 ms. Without the
+/// front's care a client that sends one piece at a time waits 40 ms here.
+const FIRST_WORDS: Duration = Duration::from_micros(550);
 
 /// The program as it is in the image.
 fn program() -> &'static Path {
@@ -522,9 +534,70 @@ fn look_until_all(from: &mut impl Read, into: &mut [u8]) {
     }
 }
 
+/// A thread that copies what comes from one side to the other, until one of them has gone.
+fn copy(mut from: impl Read + Send + 'static, mut to: impl Write + Send + 'static) {
+    thread::spawn(move || {
+        let mut piece = [0; 4096];
+        while let Ok(some @ 1..) = from.read(&mut piece) {
+            if to.write_all(&piece[..some]).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// A way like the one through the front, but without it: a TCP connection of this machine, a
+/// Unix socket, and between them two threads that do nothing but copy. What a message takes
+/// here says how fast this machine is at this moment.
+fn plain_way() -> (TcpStream, UnixStream) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (inner, _) = listener.accept().unwrap();
+    let (near, far) = UnixStream::pair().unwrap();
+    client.set_nodelay(true).unwrap();
+    inner.set_nodelay(true).unwrap();
+    copy(inner.try_clone().unwrap(), near.try_clone().unwrap());
+    copy(near, inner);
+    client.set_nonblocking(true).unwrap();
+    far.set_nonblocking(true).unwrap();
+    (client, far)
+}
+
+/// Sends a message one way and then the other, 500 times, and adds to `took` how long each
+/// way took.
+fn there_and_back(
+    near: &mut (impl Read + Write),
+    far: &mut (impl Read + Write),
+    took: &mut [Vec<Duration>; 2],
+) {
+    // About as long as what a phone and the engine say to each other.
+    let message = much(600);
+    let mut came = vec![0; message.len()];
+    // The first ones are not counted, because this way has just rested, or is new.
+    for round in 0..510 {
+        let sent = Instant::now();
+        near.write_all(&message).unwrap();
+        near.flush().unwrap();
+        look_until_all(far, &mut came);
+        let took_up = sent.elapsed();
+        assert!(came == message);
+
+        let sent = Instant::now();
+        far.write_all(&message).unwrap();
+        look_until_all(near, &mut came);
+        let took_down = sent.elapsed();
+        assert!(came == message);
+        if round >= 10 {
+            took[0].push(took_up);
+            took[1].push(took_down);
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs Docker"]
 fn a_message_is_hardly_held_up() {
+    let mut missed = Vec::new();
     for role in ["phones", "web"] {
         let site = Site::new(role);
         let behind = Behind::new(&site);
@@ -533,41 +606,42 @@ fn a_message_is_hardly_held_up() {
         client.send(ASKED);
         let mut passed = behind.next();
         assert_eq!(passed.receive(ASKED.len()), ASKED);
-
-        // About as long as what a phone and the engine say to each other.
-        let message = much(600);
-        let mut came = vec![0; message.len()];
         client.tls.sock.set_nonblocking(true).unwrap();
         passed.stream.set_nonblocking(true).unwrap();
-        let (mut up, mut down) = (Vec::new(), Vec::new());
-        // The first ones are not counted, because everything is used for the first time then.
-        for round in 0..5100 {
-            let sent = Instant::now();
-            client.send(&message);
-            look_until_all(&mut passed.stream, &mut came);
-            let took_up = sent.elapsed();
-            assert!(came == message);
+        // The same without the front, on the same machine. In turns, so that whatever else the
+        // machine does meanwhile holds up both alike.
+        let (mut near, mut far) = plain_way();
+        let mut through = [Vec::new(), Vec::new()];
+        let mut beside = [Vec::new(), Vec::new()];
+        for _ in 0..10 {
+            there_and_back(&mut client.tls, &mut passed.stream, &mut through);
+            there_and_back(&mut near, &mut far, &mut beside);
+        }
+        let through = through.map(|mut times| middle_and_most(&mut times));
+        let beside = beside.map(|mut times| middle_and_most(&mut times));
 
-            let sent = Instant::now();
-            passed.send(&message);
-            look_until_all(&mut client.tls, &mut came);
-            let took_down = sent.elapsed();
-            assert!(came == message);
-            if round >= 100 {
-                up.push(took_up);
-                down.push(took_down);
+        let ways = ["from a client", "for a client"];
+        let both = through.into_iter().zip(beside);
+        for (way, ((middle, most), (plain, _))) in ways.into_iter().zip(both) {
+            let times = middle.as_secs_f64() / plain.as_secs_f64();
+            eprintln!(
+                "{role}: a message {way} is through the front after {middle:?}, and 999 of \
+                 1,000 after {most:?}. Without the front it takes {plain:?}, so the front takes \
+                 {times:.2} times as long"
+            );
+            // All of them are measured before any can fail, and each says what it has missed.
+            if middle > ADDED.0 {
+                missed.push(format!("{role}, {way}: half of them took {middle:?}"));
+            }
+            if most > ADDED.1 {
+                missed.push(format!("{role}, {way}: 999 of 1,000 took {most:?}"));
+            }
+            if times > ADDED_TIMES {
+                missed.push(format!("{role}, {way}: {times:.2} times as long"));
             }
         }
-        let (up, down) = (middle_and_most(&mut up), middle_and_most(&mut down));
-        eprintln!(
-            "{role}: a message from a client is behind the front after {:?}, and 999 of 1,000 \
-             after {:?}. One for a client is with it after {:?}, and 999 of 1,000 after {:?}",
-            up.0, up.1, down.0, down.1
-        );
-        for (middle, most) in [up, down] {
-            assert!(middle <= ADDED.0 && most <= ADDED.1);
-        }
     }
+    assert!(missed.is_empty(), "{missed:?}");
 }
 
 #[test]
