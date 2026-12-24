@@ -1,6 +1,7 @@
-//! Decides which packets are read at all. It keeps nothing of those that it turns away.
+//! Decides which packets are read at all. Of those that it turns away, it only remembers who sends
+//! the most.
 
-use std::net::IpAddr;
+use std::{cmp::Reverse, collections::BTreeMap, net::IpAddr};
 
 use types::{Net, limits};
 
@@ -9,6 +10,8 @@ use crate::Path;
 #[derive(Debug)]
 pub struct Gate {
     local: Vec<Net>,
+    /// How many packets each sender outside of `local` has sent.
+    strangers: BTreeMap<IpAddr, u32>,
 }
 
 /// Why a packet was turned away. The sender gets no reply.
@@ -22,8 +25,12 @@ pub enum Dropped {
 }
 
 impl Gate {
+    /// More than are ever told, so that those who send the most are among them.
+    const MOST_STRANGERS: usize = 10 * limits::DROPPED_SENDERS_TOLD;
+
     pub fn new(local: Vec<Net>) -> Self {
-        Self { local }
+        let strangers = BTreeMap::new();
+        Self { local, strangers }
     }
 
     /// Whether a desk phone can be there.
@@ -32,13 +39,13 @@ impl Gate {
     }
 
     /// Gives the message without what stands in front of it.
-    pub fn check<'a>(&self, path: Path, bytes: &'a [u8]) -> Result<&'a [u8], Dropped> {
+    pub fn check<'a>(&mut self, path: Path, bytes: &'a [u8]) -> Result<&'a [u8], Dropped> {
         match path {
-            Path::Udp { socket: 0, remote } if remote.port() != 0 => {
-                if !self.is_local(remote.ip()) {
-                    return Err(Dropped::Stranger);
-                }
+            Path::Udp { socket: 0, remote } if !self.is_local(remote.ip()) => {
+                self.count(remote.ip().to_canonical());
+                return Err(Dropped::Stranger);
             }
+            Path::Udp { socket: 0, remote } if remote.port() != 0 => {}
             // Trunks and apps have no way in yet.
             _ => return Err(Dropped::Stranger),
         }
@@ -60,6 +67,29 @@ impl Gate {
             return Err(Dropped::TooManyHeaders);
         }
         Ok(message)
+    }
+
+    /// If there is no room for another sender, all of them lose one instead. So whoever sends more
+    /// than its share stays, however many others there are.
+    fn count(&mut self, sender: IpAddr) {
+        if let Some(count) = self.strangers.get_mut(&sender) {
+            *count = count.saturating_add(1);
+        } else if self.strangers.len() < Self::MOST_STRANGERS {
+            self.strangers.insert(sender, 1);
+        } else {
+            self.strangers.retain(|_, count| {
+                *count = count.saturating_sub(1);
+                *count > 0
+            });
+        }
+    }
+
+    /// The one that has sent the most comes first.
+    pub fn dropped(&self) -> Vec<(IpAddr, u32)> {
+        let mut all: Vec<_> = self.strangers.iter().map(|(ip, n)| (*ip, *n)).collect();
+        all.sort_by_key(|(_, count)| Reverse(*count));
+        all.truncate(limits::DROPPED_SENDERS_TOLD);
+        all
     }
 }
 
@@ -92,6 +122,40 @@ mod tests {
         for path in [Path::Udp { socket: 1, remote }, Path::App { connection: 1 }] {
             assert_eq!(check(path), Err(Dropped::Stranger));
         }
+    }
+
+    #[test]
+    fn it_says_who_was_turned_away_most() {
+        let mut gate = gate();
+        assert_eq!(gate.dropped(), []);
+        let mut send = |sender: IpAddr, times: u32| {
+            for _ in 0..times {
+                let remote = (sender, 5060).into();
+                let path = Path::Udp { socket: 0, remote };
+                assert_eq!(gate.check(path, b"OPTIONS"), Err(Dropped::Stranger));
+            }
+            gate.dropped()
+        };
+        let sender = |n: u32| IpAddr::from((0xCB00_7100 + n).to_be_bytes());
+        send(sender(1), 2);
+        // The same address, as a socket for both kinds of addresses says it.
+        let mapped = "::ffff:203.0.113.2".parse().unwrap();
+        assert_eq!(send(mapped, 3), [(sender(2), 3), (sender(1), 2)]);
+        // Two who go on stay in front of a thousand others, and none of those stays for ever.
+        for n in 100..1100 {
+            send(sender(1), 1);
+            send(sender(2), 1);
+            let told = send(sender(n), 1);
+            assert!(told.len() <= limits::DROPPED_SENDERS_TOLD);
+            let first = [told[0], told[1]].map(|(who, _)| who);
+            assert_eq!(first, [sender(2), sender(1)], "{n}");
+            assert!(told[0].1 <= n - 100 + 4, "it says at least how many");
+            assert!(told[1].1 >= (n - 100) * 9 / 10, "{told:?}");
+        }
+        assert!(gate.strangers.len() <= Gate::MOST_STRANGERS);
+        // Who is in the office was not turned away, whatever it says.
+        assert_eq!(gate.check(from("192.168.1.5:5060"), b""), Err(Dropped::Nothing));
+        assert!(gate.strangers.keys().all(|who| !gate.is_local(*who)));
     }
 
     #[test]

@@ -209,7 +209,8 @@ impl Leg {
                 self.gone(Gone::Lost, cx);
                 self.hang_up(cx);
             }
-            491 => {
+            // With the last two, the phone has a trouble that is not about what we offer.
+            491 | 500 | 503 => {
                 let wait = self.wait_after_crossing(cx.random);
                 self.all_rejected(id, Rejection::Crossed { wait }, cx);
             }

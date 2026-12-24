@@ -1313,3 +1313,18 @@ fn whoever_dials_for_help_again_and_again_always_gets_through() {
     world.packets.clear();
     world.no_leg_is_left();
 }
+
+#[test]
+fn legs_count_until_nothing_is_left_of_them() {
+    let mut world = World::new();
+    assert_eq!(world.legs(), [0, 0]);
+    let help = Caller::calls(&mut world, "000");
+    assert_eq!(world.legs(), [0, 1]);
+    let (leg, _) = talk_to_ben(&mut world, 1);
+    assert_eq!(world.legs(), [1, 1]);
+    world.end(help.leg, Cause::HungUp);
+    world.end(leg, Cause::HungUp);
+    assert_eq!(world.legs(), [1, 1]);
+    world.wait(60.0);
+    assert_eq!(world.legs(), [0, 0]);
+}
