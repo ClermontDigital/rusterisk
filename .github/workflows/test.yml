@@ -462,7 +462,7 @@ jobs:
       - run: >-
           shellcheck deploy/update-server deploy/back-server deploy/replace deploy/try.sh
           deploy/real/run.sh deploy/real/rusterisk-server deploy/real/stop-after
-          deploy/real/failing/docker
+          deploy/real/failing/docker deploy/real/silent/docker
       # They were written with bash 3.2, and a machine that runs them has bash 5.
       - run: '[ "${BASH_VERSINFO[0]}" -ge 5 ]'
       # A number that changes means that somebody has taken a check out or put one in. The number
