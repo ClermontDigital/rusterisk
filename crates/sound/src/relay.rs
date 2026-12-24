@@ -14,7 +14,8 @@ use types::{
 };
 
 use crate::{
-    leg::{Leg, Packet, Problem},
+    clip::{self, Playing},
+    leg::{Leg, Packet, Problem, Task},
     rtcp,
     sdp::Direction,
 };
@@ -54,19 +55,20 @@ pub struct Sound {
     /// Behind a pointer, because each packet takes two of them out and puts them back.
     legs: HashMap<LegId, Box<Leg>>,
     ports: Ports,
-    /// When which leg has to report. One for each in the table.
-    reports: BTreeSet<(Duration, LegId)>,
+    /// When something is due for which leg. One for each in the table.
+    timers: BTreeSet<(Duration, LegId)>,
 }
 
 impl Sound {
     pub fn new(settings: Settings, random: Box<dyn Random>) -> Self {
+        clip::prepare();
         Self {
             local: settings.local.as_slice().into(),
             ports: Ports::new(&settings.ports),
             settings,
             random,
             legs: HashMap::new(),
-            reports: BTreeSet::new(),
+            timers: BTreeSet::new(),
         }
     }
 
@@ -98,16 +100,34 @@ impl Sound {
         }
         let other = self.legs.get(&leg).and_then(|leg| leg.joined);
         self.step(leg, other, out, |leg, other, out| {
+            let was_quiet = leg.is_quiet;
             if let Some(frame) = leg.take(now, from, packet)
                 && let Some(other) = other
             {
                 out.packets.extend(other.send(now, &frame, packet));
+            }
+            if was_quiet && !leg.is_quiet {
+                out.events.push(SoundEvent::FirstSound { leg: leg.id });
             }
         });
     }
 
     /// Orders for a leg that is closed or has failed are ignored: the exchange may not know yet.
     pub fn order(&mut self, now: Now, order: SoundOrder, out: &mut Out) {
+        let about = order.leg();
+        self.carry_out(now, order, out);
+        // Both may have agreed with it.
+        if let Some(leg) = about {
+            self.step(leg, None, out, |leg, _, out| {
+                leg.begins_to_listen(now.since_start);
+                if leg.begins_to_play(now.since_start) {
+                    out.events.push(SoundEvent::Ready { leg: leg.id });
+                }
+            });
+        }
+    }
+
+    fn carry_out(&mut self, now: Now, order: SoundOrder, out: &mut Out) {
         match order {
             SoundOrder::Open {
                 leg,
@@ -138,49 +158,76 @@ impl Sound {
                 leg.withdraw(id);
                 Ok(None)
             }),
-            SoundOrder::Join { a, b } => self.join(a, b),
+            SoundOrder::Join { a, b } => self.join(a, b, out),
             SoundOrder::Close { leg } => self.close(now, leg, out),
-            SoundOrder::Open { leg, .. } => self.fail(leg, "only desk phones work yet", out),
+            SoundOrder::Open { leg, .. } => self.refuse(leg, "only desk phones work yet", out),
             // So that a test can see what a panic does. A release does not have it.
             #[cfg(any(test, feature = "faults"))]
             SoundOrder::Play { leg, clips, .. } if clips.is_empty() => {
                 let other = self.legs.get(&leg).and_then(|leg| leg.joined);
                 self.step::<()>(leg, other, out, |_, _, _| panic!("a fault was ordered"));
             }
-            SoundOrder::Play { leg, .. }
-            | SoundOrder::Silence { leg }
-            | SoundOrder::Apart { leg }
-            | SoundOrder::Start { leg } => {
-                if self.legs.contains_key(&leg) {
-                    self.fail(leg, "this cannot be done yet", out);
+            SoundOrder::Play { leg, clips, repeat } => match Playing::new(&clips, repeat) {
+                Some(playing) => {
+                    self.step(leg, None, out, |leg, _, _| leg.play(playing));
                 }
+                None => self.not_yet(leg, out),
+            },
+            SoundOrder::Silence { leg } => {
+                self.step(leg, None, out, |leg, _, _| leg.stop_playing());
             }
+            SoundOrder::Apart { leg } | SoundOrder::Start { leg } => self.not_yet(leg, out),
             SoundOrder::Check { lane, legs } => self.check(now, lane, &legs, out),
         }
     }
 
     pub fn due(&mut self, now: Now, out: &mut Out) {
-        while let Some((at, leg)) = self.reports.pop_first() {
-            if at > now.since_start {
-                self.reports.insert((at, leg));
-                break;
-            }
-            let mut random = [0; 2];
-            self.random.fill(&mut random);
-            let next = now.since_start + rtcp::wait(u16::from_be_bytes(random));
-            self.step(leg, None, out, |leg, _, out| {
-                leg.report_at = next;
-                out.packets.extend(leg.report(now, false));
-            });
-            if self.legs.contains_key(&leg) {
-                self.reports.insert((next, leg));
+        while let Some((at, id)) = self.timers.first().copied()
+            && at <= now.since_start
+        {
+            // Each of them says first when it is due again, or a panic would come again at once.
+            match self.legs.get(&id).map(|leg| leg.next_task().1) {
+                Some(Task::Report) => self.report(now, id, out),
+                Some(Task::Play) => self.play_on(now, id, out),
+                Some(Task::Listen) => self.listen(now, id, out),
+                None => {
+                    self.timers.pop_first();
+                }
             }
         }
     }
 
+    fn report(&mut self, now: Now, leg: LegId, out: &mut Out) {
+        let mut random = [0; 2];
+        self.random.fill(&mut random);
+        let next = now.since_start + rtcp::wait(u16::from_be_bytes(random));
+        self.step(leg, None, out, |leg, _, out| {
+            leg.report_at = next;
+            out.packets.extend(leg.report(now, false));
+        });
+    }
+
+    fn play_on(&mut self, now: Now, leg: LegId, out: &mut Out) {
+        self.step(leg, None, out, |leg, _, out| {
+            let (packet, is_over) = leg.play_on(now.since_start);
+            out.packets.extend(packet);
+            if is_over {
+                out.events.push(SoundEvent::Played { leg: leg.id });
+            }
+        });
+    }
+
+    fn listen(&mut self, now: Now, leg: LegId, out: &mut Out) {
+        self.step(leg, None, out, |leg, _, out| {
+            if let Some(since) = leg.listen(now.since_start) {
+                out.events.push(SoundEvent::Quiet { leg: leg.id, since });
+            }
+        });
+    }
+
     /// When to call `due`, counted from the start.
     pub fn next_due(&self) -> Option<Duration> {
-        self.reports.first().map(|(at, _)| *at)
+        self.timers.first().map(|(at, _)| *at)
     }
 
     fn open(&mut self, now: Now, id: LegId, signed_in_from: IpAddr, out: &mut Out) {
@@ -189,7 +236,7 @@ impl Sound {
             Lane::Ordinary => LEGS,
         };
         if self.ports.legs().any(|leg| leg == id) {
-            return self.fail(id, "it is open already", out);
+            return self.refuse(id, "it is open already", out);
         }
         if self.ports.legs().filter(|leg| leg.lane == id.lane).count() >= most {
             return self.fail(id, "there are too many", out);
@@ -200,7 +247,7 @@ impl Sound {
         let ours = (self.settings.office, port);
         let theirs = (signed_in_from, Arc::clone(&self.local));
         let leg = Leg::new(now.since_start, id, ours, theirs, &mut *self.random);
-        self.reports.insert((leg.report_at, id));
+        self.timers.insert((leg.next_task().0, id));
         self.legs.insert(id, Box::new(leg));
     }
 
@@ -232,7 +279,7 @@ impl Sound {
     }
 
     /// Does one step of offer and answer, which may give something to say. If it fails, the round
-    /// is over, and what was agreed before it stays.
+    /// is over, and what was agreed before it stays. A step that does not fit changes nothing.
     fn round(
         &mut self,
         leg: LegId,
@@ -243,14 +290,14 @@ impl Sound {
     ) {
         let done = self.step(leg, like, out, |leg, like, _| {
             let done = work(leg, like.as_deref());
-            if done.is_err() {
+            if matches!(done, Err(Problem::Unusable(_) | Problem::NoNews)) {
                 leg.withdraw(id);
             }
             leg.follow();
             (done, leg.turned())
         });
         let Some((done, turned)) = done else {
-            // After a panic, only a leg of an emergency call is still here. It stays as it was.
+            // After a panic, only legs of an emergency call are still here. They stay as they were.
             let stays = self.step(leg, None, out, |leg, _, _| {
                 leg.withdraw(id);
                 leg.follow();
@@ -266,27 +313,39 @@ impl Sound {
             Ok(None) => {}
             Err(Problem::NoNews) => out.events.push(SoundEvent::NoNews { leg, id }),
             Err(Problem::Unusable(why)) => out.events.push(SoundEvent::Unusable { leg, id, why }),
-            Err(Problem::OutOfOrder) => return self.fail(leg, "the round does not fit", out),
+            Err(Problem::OutOfOrder) => {
+                self.refuse(leg, "the round does not fit", out);
+                if self.legs.contains_key(&leg) {
+                    let why = Unusable::Malformed;
+                    out.events.push(SoundEvent::Unusable { leg, id, why });
+                }
+            }
         }
         if let Some(Direction { sends, hears }) = turned {
             out.events.push(SoundEvent::Direction { leg, sends, hears });
         }
     }
 
-    fn join(&mut self, a: LegId, b: LegId) {
+    /// From here on they hear each other, and no clip any more.
+    fn join(&mut self, a: LegId, b: LegId, out: &mut Out) {
         let (Some(first), Some(second)) = (self.legs.get(&a), self.legs.get(&b)) else {
             return;
         };
-        if a == b || (first.joined == Some(b) && second.joined == Some(a)) {
+        if a == b {
             return;
         }
-        for old in [first.joined, second.joined].into_iter().flatten() {
+        let old = [first.joined, second.joined];
+        let is_new = old != [Some(b), Some(a)];
+        for old in old.into_iter().flatten().filter(|_| is_new) {
             self.leave(old);
         }
         for (one, other) in [(a, b), (b, a)] {
-            if let Some(leg) = self.legs.get_mut(&one) {
-                leg.join(other);
-            }
+            self.step(one, None, out, |leg, _, _| {
+                leg.stop_playing();
+                if is_new {
+                    leg.join(other);
+                }
+            });
         }
     }
 
@@ -300,10 +359,27 @@ impl Sound {
     /// already, and nobody can know what was in it.
     fn remove(&mut self, id: LegId) {
         self.legs.remove(&id);
-        self.reports.retain(|(_, leg)| *leg != id);
+        self.timers.retain(|(_, leg)| *leg != id);
         let mut legs = self.legs.values_mut();
         if let Some(other) = legs.find(|leg| leg.joined == Some(id)) {
             other.joined = None;
+        }
+    }
+
+    fn not_yet(&mut self, leg: LegId, out: &mut Out) {
+        if self.legs.contains_key(&leg) {
+            self.refuse(leg, "this cannot be done yet", out);
+        }
+    }
+
+    /// For an order that cannot be done. It ends the leg, because the exchange goes by something
+    /// that is not so. But in an emergency call, sound that both have agreed on goes on.
+    fn refuse(&mut self, leg: LegId, why: &str, out: &mut Out) {
+        let known = self.legs.get(&leg);
+        if leg.lane == Lane::Emergency && known.is_some_and(|leg| leg.has_agreed()) {
+            tracing::error!(?leg, "an order is left out, and the sound goes on: {why}");
+        } else {
+            self.fail(leg, why, out);
         }
     }
 
@@ -317,7 +393,7 @@ impl Sound {
     /// if `id` is gone or the work has panicked. After a panic nothing is sent or said of what the
     /// work had to send or say, its legs have failed, and no other call is touched.
     ///
-    /// Legs of emergency calls go back even then: disturbed sound is better than none.
+    /// Both legs of an emergency call go back even then: disturbed sound is better than none.
     fn step<T>(
         &mut self,
         id: LegId,
@@ -327,7 +403,10 @@ impl Sound {
     ) -> Option<T> {
         let mut leg = self.legs.remove(&id)?;
         let mut other = other.and_then(|other| self.legs.remove(&other));
-        let ids = [Some(id), other.as_ref().map(|other| other.id)];
+        let timer = |leg: &Leg| (leg.next_task().0, leg.id);
+        let timers = [Some(timer(&leg)), other.as_deref().map(timer)];
+        let mut legs = timers.iter().flatten().map(|(_, leg)| *leg);
+        let is_emergency = legs.any(|leg| leg.lane == Lane::Emergency);
         let (packets, events) = (out.packets.len(), out.events.len());
         let work = || work(&mut leg, other.as_deref_mut(), out);
         let result = catch_unwind(AssertUnwindSafe(work)).ok();
@@ -335,13 +414,19 @@ impl Sound {
             out.packets.truncate(packets);
             out.events.truncate(events);
         }
-        if result.is_some() || id.lane == Lane::Emergency {
-            for leg in [Some(leg), other].into_iter().flatten() {
+        if result.is_some() || is_emergency {
+            let legs = [Some(leg), other].into_iter().flatten();
+            for (leg, before) in legs.zip(timers.into_iter().flatten()) {
+                let after = timer(&leg);
+                if after != before {
+                    self.timers.remove(&before);
+                    self.timers.insert(after);
+                }
                 self.legs.insert(leg.id, leg);
             }
         } else {
-            for id in ids.into_iter().flatten() {
-                self.fail(id, "one of its steps has panicked", out);
+            for (_, leg) in timers.into_iter().flatten() {
+                self.fail(leg, "one of its steps has panicked", out);
             }
         }
         result
@@ -354,6 +439,8 @@ struct Ports {
     free: VecDeque<u16>,
     /// With the time when the leg was opened.
     used: HashMap<u16, (LegId, Duration)>,
+    /// So many legs of emergency calls have a port, whatever ordinary calls need.
+    kept: usize,
 }
 
 impl Ports {
@@ -364,13 +451,21 @@ impl Ports {
             .filter(|port| *port != 0 && port % 2 == 0);
         // Each of them once.
         let ports: BTreeSet<u16> = even.collect();
+        // Only tests have so few that nothing would be left for ordinary calls.
+        let is_enough = ports.len() > EMERGENCY_LEGS;
         Self {
             free: ports.into_iter().collect(),
             used: HashMap::new(),
+            kept: if is_enough { EMERGENCY_LEGS } else { 0 },
         }
     }
 
     fn take(&mut self, leg: LegId, now: Duration) -> Option<u16> {
+        let emergency = self.legs().filter(|leg| leg.lane == Lane::Emergency);
+        let kept = self.kept.saturating_sub(emergency.count());
+        if leg.lane == Lane::Ordinary && self.free.len() <= kept {
+            return None;
+        }
         let port = self.free.pop_front()?;
         self.used.insert(port, (leg, now));
         Some(port)
