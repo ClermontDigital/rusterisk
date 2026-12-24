@@ -110,8 +110,6 @@ pub(super) enum Action {
     ListenVoicemail,
     /// The engine was given a site again with which it had failed.
     TrySiteAgain,
-    /// An older copy of the data had come back, and somebody has looked through it.
-    CheckOlderCopy,
 }
 
 impl Action {
@@ -142,7 +140,6 @@ impl Action {
             Self::DeleteVoicemail => "delete_voicemail",
             Self::ListenVoicemail => "listen_voicemail",
             Self::TrySiteAgain => "try_site_again",
-            Self::CheckOlderCopy => "check_older_copy",
         }
     }
 

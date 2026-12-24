@@ -128,12 +128,6 @@ fn routes() -> Routes {
             "/api/v1/engine/try-again",
             admin::try_site_again,
         )
-        .add(
-            Admin,
-            Method::POST,
-            "/api/v1/older-copy/checked",
-            admin::check_older_copy,
-        )
         .add(Admin, Method::GET, "/api/v1/extensions", admin::list)
         .add(Admin, Method::POST, "/api/v1/extensions", admin::create)
         .add(
