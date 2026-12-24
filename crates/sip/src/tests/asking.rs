@@ -441,12 +441,22 @@ fn the_log_remembers_a_phone_that_was_signed_out() {
             }
             world.packets.clear();
             let contact = renews(&mut world, &mut ben);
-            assert_eq!(lines.lock().unwrap().len(), 2);
+            let mut said = std::mem::take(&mut *lines.lock().unwrap());
+            if !leaves {
+                let line = said.remove(1);
+                for part in [
+                    "did not sign in again in time",
+                    &format!("device={BEN} address=192.168.1.12:5060"),
+                ] {
+                    assert!(line.contains(part), "no {part:?} in {line}");
+                }
+            }
+            assert_eq!(said.len(), 2, "{said:?}");
             becomes_silent(&mut world, contact);
             replies(&mut world);
             assert_eq!(world.event(), state(contact, ContactState::Alive));
         });
-        assert_eq!(lines.lock().unwrap().len(), 2);
+        assert_eq!(*lines.lock().unwrap(), [""; 0]);
     }
 }
 

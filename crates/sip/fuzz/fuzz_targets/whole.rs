@@ -509,8 +509,7 @@ impl World {
             }
             3 => {
                 // A restart. All calls are lost, and no phone is.
-                let mut kept = self.sip.registrations(self.moment());
-                kept.retain(|kept| kept.seconds_left > 0);
+                let kept = self.sip.registrations(self.moment());
                 self.sip = new_sip(self.site.clone());
                 self.legs.clear();
                 self.restore(kept.clone());
