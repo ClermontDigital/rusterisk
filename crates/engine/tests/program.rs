@@ -38,6 +38,11 @@ fn it_ends_well_when_asked_and_gives_its_ports_back() {
         let running = Running::start(&site);
         let taken = UdpSocket::bind((HERE, site.phone_port));
         assert!(taken.is_err(), "the port for phones is not open");
+        // On other systems, this address is not there.
+        if cfg!(target_os = "linux") {
+            let other = UdpSocket::bind(("127.0.0.2", site.phone_port));
+            assert!(other.is_ok(), "it is open at an address that nobody named");
+        }
         let (is_well, said) = running.stop(signal);
         assert!(is_well, "{said}");
         assert!(said.contains("stopping"), "{said}");
@@ -96,14 +101,25 @@ fn only_the_server_can_connect() {
 fn a_socket_that_cannot_be_opened_ends_nothing() {
     let site = Site::new(SITE);
     let mut command = site.command();
-    let nowhere = "/nowhere/engine.sock";
-    let running = Running::start_with(command.env("RUSTERISK_TEST_SOCKET", nowhere));
+    let later = site.socket().with_file_name("later").join("engine.sock");
+    let running = Running::start_with(command.env("RUSTERISK_TEST_SOCKET", &later));
     // Time to try a second time.
     std::thread::sleep(Duration::from_millis(1500));
+    std::fs::create_dir(later.parent().unwrap()).unwrap();
+    let start = Instant::now();
+    while UnixStream::connect(&later).is_err() {
+        assert!(start.elapsed() < LONG, "it does not try again");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
     assert_eq!(
         said.matches("the server cannot connect").count(),
+        1,
+        "{said}"
+    );
+    assert_eq!(
+        said.matches("the server can connect again").count(),
         1,
         "{said}"
     );

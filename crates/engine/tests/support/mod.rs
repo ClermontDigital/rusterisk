@@ -10,8 +10,12 @@ use std::{
     io::{BufRead, BufReader, Read},
     net::Ipv4Addr,
     path::PathBuf,
-    process::{Child, ChildStdout, Command, Stdio},
-    sync::atomic::{AtomicU16, Ordering},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU16, Ordering},
+    },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -75,8 +79,10 @@ impl Site {
 /// The program, ready for calls.
 pub struct Running {
     child: Child,
-    log: BufReader<ChildStdout>,
-    said: String,
+    /// Up to now, in its log and as errors.
+    said: Arc<Mutex<String>>,
+    /// They read all the time. A log that nobody reads would hold up the program.
+    readers: Vec<JoinHandle<()>>,
 }
 
 impl Running {
@@ -86,16 +92,28 @@ impl Running {
 
     pub fn start_with(command: &mut Command) -> Self {
         let mut child = command.spawn().unwrap();
-        let mut log = BufReader::new(child.stdout.take().unwrap());
-        let mut said = String::new();
-        while !said.contains("ready for calls") {
-            if log.read_line(&mut said).unwrap() == 0 {
-                let mut errors = child.stderr.take().unwrap();
-                errors.read_to_string(&mut said).unwrap();
-                panic!("it ended before it was ready:\n{said}");
-            }
+        let said = Arc::default();
+        let readers = vec![
+            keep(child.stdout.take().unwrap(), &said),
+            keep(child.stderr.take().unwrap(), &said),
+        ];
+        let mut running = Self {
+            child,
+            said,
+            readers,
+        };
+        let start = Instant::now();
+        while !running.said().contains("ready for calls") {
+            let end = running.child.try_wait().unwrap();
+            assert!(end.is_none(), "it ended before it was ready");
+            assert!(start.elapsed() < LONG, "it does not get ready");
+            thread::sleep(Duration::from_millis(1));
         }
-        Self { child, log, said }
+        running
+    }
+
+    fn said(&self) -> String {
+        self.said.lock().unwrap().clone()
     }
 
     /// What it uses, and what of that is not just the program file.
@@ -136,14 +154,26 @@ impl Running {
             if let Some(status) = self.child.try_wait().unwrap() {
                 break status;
             }
-            assert!(asked.elapsed() < LONG, "it does not end:\n{}", self.said);
-            std::thread::sleep(Duration::from_millis(1));
+            assert!(asked.elapsed() < LONG, "it does not end");
+            thread::sleep(Duration::from_millis(1));
         };
-        self.log.read_to_string(&mut self.said).unwrap();
-        let mut errors = self.child.stderr.take().unwrap();
-        errors.read_to_string(&mut self.said).unwrap();
-        (status.success(), std::mem::take(&mut self.said))
+        for reader in self.readers.drain(..) {
+            reader.join().unwrap();
+        }
+        (status.success(), self.said())
     }
+}
+
+/// Adds each line to `said`, until there are no more.
+fn keep(from: impl Read + Send + 'static, said: &Arc<Mutex<String>>) -> JoinHandle<()> {
+    let said = Arc::clone(said);
+    thread::spawn(move || {
+        for line in BufReader::new(from).lines() {
+            let mut said = said.lock().unwrap();
+            said.push_str(&line.unwrap());
+            said.push('\n');
+        }
+    })
 }
 
 impl Drop for Running {
@@ -151,5 +181,11 @@ impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        for reader in self.readers.drain(..) {
+            let _ = reader.join();
+        }
+        if thread::panicking() {
+            eprintln!("The program had said:\n{}", self.said());
+        }
     }
 }

@@ -161,6 +161,11 @@ fn the_container_can_do_no_more_than_it_has_to() {
         phone.accept_refusal(&call, &refused);
     }
 
+    // Without a network, there is no address that phones could be told.
+    let alone = ["run", "--rm", "--network", "none", "rusterisk-engine"];
+    let (is_well, said) = docker(&alone);
+    assert!(!is_well && said.contains("RUSTERISK_ADDRESS"), "{said}");
+
     // The server gets in, and nobody else, not even root or the engine's own user. Nobody can take
     // away the socket.
     let of_the_engine = format!("{ENGINE_USER} 755 EROFS");

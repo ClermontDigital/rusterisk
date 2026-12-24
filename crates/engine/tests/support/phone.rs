@@ -1,6 +1,9 @@
 //! A desk phone that does the least that RFC 3261 asks for, and no more.
 
-use std::net::{SocketAddr, UdpSocket};
+use std::{
+    net::{SocketAddr, UdpSocket},
+    time::Duration,
+};
 
 use md5::{Digest, Md5};
 
@@ -138,15 +141,25 @@ impl Phone {
         )
     }
 
+    /// How long it waits for a message from now on.
+    pub fn waits(&self, longest: Duration) {
+        self.sip.set_read_timeout(Some(longest)).unwrap();
+    }
+
     /// The next message, whatever it is.
+    #[track_caller]
     pub fn next(&self) -> Message {
         let mut bytes = [0; 10_000];
-        let (length, from) = self.sip.recv_from(&mut bytes).unwrap();
+        let heard = self.sip.recv_from(&mut bytes);
+        let Ok((length, from)) = heard else {
+            panic!("{} waits in vain: {heard:?}", self.number);
+        };
         assert_eq!(from, self.engine);
         Message::parse(std::str::from_utf8(&bytes[..length]).unwrap())
     }
 
     /// The next message has to begin like this. Only a 100 may come before it.
+    #[track_caller]
     pub fn expect(&self, start: &str) -> Message {
         loop {
             let message = self.next();
