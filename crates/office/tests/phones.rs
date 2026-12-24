@@ -461,11 +461,31 @@ fn they_complain_about_what_is_wrong() {
 /// One of them never sees a message of this kind, however often it is sent.
 #[test]
 fn a_message_that_never_arrives() {
-    for (lost, from, wanted) in [
-        ("ACK", 0, [End::HungUpThere, End::NoReply]),
-        ("BYE", 0, [End::HungUpHere, End::HungUpHere]),
-        ("SIP/2.0 200", 1, [End::HungUpThere, End::NoReply]),
-        ("SIP/2.0 180", 1, [End::HungUpHere, End::HungUpThere]),
+    let [no_ack, no_reply, no_reply_to_bye] = [
+        "no ACK for 200 to INVITE",
+        "no final reply to INVITE",
+        "no final reply to BYE",
+    ];
+    for (lost, from, wanted, unheard) in [
+        ("ACK", 0, [End::HungUpThere, End::NoReply], ["", no_ack]),
+        (
+            "BYE",
+            0,
+            [End::HungUpHere, End::HungUpHere],
+            [no_reply_to_bye, ""],
+        ),
+        (
+            "SIP/2.0 200",
+            1,
+            [End::HungUpThere, End::NoReply],
+            [no_reply, no_ack],
+        ),
+        (
+            "SIP/2.0 180",
+            1,
+            [End::HungUpHere, End::HungUpThere],
+            ["", ""],
+        ),
     ] {
         let mut line = line(Weather::Fine, 1);
         let sender = line.phones[from].address;
@@ -487,6 +507,15 @@ fn a_message_that_never_arrives() {
             "{lost} lost\n{}",
             line.trace.join("\n")
         );
+        line.run(40 * SECOND);
+        for (phone, wanted) in line.phones.iter().zip(unheard) {
+            let found: Vec<_> = phone.unheard.iter().map(|(_, what)| what).collect();
+            let is_it = match wanted {
+                "" => found.is_empty(),
+                wanted => found.len() == 1 && found[0].contains(wanted),
+            };
+            assert!(is_it, "{lost} lost, {}: {found:?}", phone.user);
+        }
     }
 }
 

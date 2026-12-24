@@ -267,8 +267,8 @@ struct Got {
     branch: String,
     method: String,
     number: u64,
-    /// See `Message::invite`.
-    invite: String,
+    /// See `Message::handshake`.
+    handshake: String,
     call: Option<usize>,
     /// An INVITE during a call.
     is_later: bool,
@@ -319,9 +319,9 @@ pub struct Phone {
     /// number that goes up too far does no harm, but one that comes twice is taken for the old
     /// description. So this is no complaint of the phone, and the test says whether it may be.
     pub jumps: Vec<String>,
-    /// Which `INVITE` got no final reply although it was sent again and again, or which final reply
-    /// got no `ACK`, and what to say about it. A storm can do that as well, and only the office
-    /// knows what it has lost.
+    /// Which `INVITE` or `BYE` got no final reply although it was sent again and again, or which
+    /// final reply got no `ACK`, and what to say about it. A storm can do that as well, and only the
+    /// office knows what it has lost.
     pub unheard: Vec<(String, String)>,
 }
 
@@ -723,13 +723,12 @@ impl Phone {
         }
     }
 
-    /// 13.3.1 and 15.1.2: every `INVITE` gets one, also when the call is over before that.
+    /// 13.3.1 and 15.1.2: every `INVITE` gets one, also when the call is over before that. And so
+    /// does every `BYE`, also when it is for no call.
     fn no_final_reply(&mut self, now: Duration, request: &Message) {
-        if request.method() == "INVITE"
-            && let Some(invite) = request.invite()
-        {
-            let what = format!("{now:.3?} {}: no final reply to INVITE {invite}", self.user);
-            self.unheard.push((invite, what));
+        if let Some(which) = request.handshake() {
+            let what = format!("{now:.3?} {}: no final reply to {which}", self.user);
+            self.unheard.push((which, what));
         }
     }
 
@@ -742,8 +741,9 @@ impl Phone {
             let got = self.got.remove(place);
             if got.next.is_some() {
                 let who = &self.user;
-                let what = format!("{now:.3?} {who}: no ACK for {} {}", got.code, got.invite);
-                self.unheard.push((got.invite, what));
+                let which = got.handshake;
+                let what = format!("{now:.3?} {who}: no ACK for {} to {which}", got.code);
+                self.unheard.push((which, what));
             }
             // 13.3.1.4 and 14.2: nobody has confirmed the call, or the change.
             if let (Some(call), true, 200) = (got.call, got.next.is_some(), got.code) {
@@ -826,7 +826,7 @@ impl Phone {
             branch: message.branch().unwrap_or_default().into(),
             method: "INVITE".into(),
             number: message.cseq().map_or(0, |(number, _)| number),
-            invite: message.invite().unwrap_or_default(),
+            handshake: message.handshake().unwrap_or_default(),
             call: Some(call),
             is_later: false,
             offer: None,
@@ -991,7 +991,7 @@ impl Phone {
             branch: message.branch().unwrap_or_default().into(),
             method: "INVITE".into(),
             number: message.cseq().map_or(0, |(number, _)| number),
-            invite: message.invite().unwrap_or_default(),
+            handshake: message.handshake().unwrap_or_default(),
             call: Some(call),
             is_later: true,
             offer,
@@ -1187,7 +1187,7 @@ impl Phone {
             branch: message.branch().unwrap_or_default().into(),
             method: message.method().into(),
             number: message.cseq().map_or(0, |(number, _)| number),
-            invite: message.invite().unwrap_or_default(),
+            handshake: message.handshake().unwrap_or_default(),
             call,
             is_later: false,
             offer: None,
