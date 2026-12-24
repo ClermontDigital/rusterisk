@@ -62,10 +62,10 @@ pub fn long_target(steps: usize) -> Target {
 pub fn largest() -> Site {
     let mut random = Repeatable::new(1);
     let name = DisplayName::parse(&"é".repeat(39)).unwrap();
-    // The last part cannot be a number.
+    // Nobody can have a name that ends like this. RFC 6761, section 6.4.
     let host = |n: usize| -> Box<str> {
-        let host = [&*"a".repeat(63); 4].join(".");
-        format!("{n:03}{}", &host[5..]).into()
+        let label = "a".repeat(63);
+        format!("{n:03}{}.{label}.{label}.{label}.invalid", &label[..50]).into()
     };
     let user: Box<str> = "u".repeat(128).into();
     let extensions = (0..limits::EXTENSIONS).map(|place| {
