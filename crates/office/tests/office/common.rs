@@ -45,6 +45,8 @@ pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
             broken.is_empty(),
             "{weather:?}: seeds {broken:?} of {seeds}"
         );
+        // In a long run the storms are others each time. That does not make this fail by chance: of
+        // 2,000 storms, at least 1,866 went well with each of these tests.
         assert!(
             good * 100 >= seeds * percent,
             "{weather:?}: only {good} of {seeds} went well"

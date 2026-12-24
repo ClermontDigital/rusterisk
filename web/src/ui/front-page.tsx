@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { parseRoute } from "../route.ts";
-import { EmergencyWarning } from "./notices.tsx";
+import { EmergencyWarning } from "./emergency.tsx";
 
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
 
