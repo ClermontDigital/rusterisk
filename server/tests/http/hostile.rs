@@ -131,11 +131,12 @@ async fn tokens_in_odd_requests_are_refused() {
         "Authorization: Bearer \u{e9}\r\n".into(),
     ] {
         let request = format!("{start}{headers}\r\n");
-        let response = exchange(test.addr(), request.as_bytes()).await;
+        let response = exchange(test.connect().await, request.as_bytes()).await;
         assert_eq!(response.status, 401, "{headers:?}");
         assert_eq!(response.error(), "unauthorized");
         assert!(response.head.contains("www-authenticate: bearer"));
     }
     let request = format!("{start}Authorization: Bearer {token}\r\n\r\n");
-    assert_eq!(exchange(test.addr(), request.as_bytes()).await.status, 200);
+    let response = exchange(test.connect().await, request.as_bytes()).await;
+    assert_eq!(response.status, 200);
 }

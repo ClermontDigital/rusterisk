@@ -57,7 +57,8 @@ struct TroubleView {
 #[derive(Serialize)]
 struct EngineView {
     version: String,
-    /// Phones in calls, and those of them in calls to emergency services.
+    /// Legs of ordinary calls, and legs of calls to emergency services. Each leg is in only one of
+    /// the two numbers, so there are as many as both together.
     legs: u16,
     emergency_legs: u16,
     memory_kb: u32,
