@@ -111,6 +111,7 @@ suite() {
     --env RUSTERISK_TEST_ENGINE="${engine_state:-}" \
     --env RUSTERISK_TEST_SERVER_RESTARTS="${server_restarts:-0}" \
     --env RUSTERISK_TEST_PROGRAM="${program:-}" \
+    --env RUSTERISK_TEST_PROVIDERS="${providers:-}" \
     "$phones_image" python3 -m calltest.suite "$name" "$1"
 }
 
@@ -174,6 +175,8 @@ fi
 docker volume create "$run-work" >/dev/null
 docker volume create --opt type=tmpfs --opt device=tmpfs \
   --opt o=size=64k,mode=755,uid=10002,gid=10002 "$run-run" >/dev/null
+# A stand-in for a provider starts here, at ${engine_address%.*}.201 and on. Then "providers" has all
+# these addresses, and the tests refuse a line to any other.
 suite prepare </dev/null
 
 # As compose.yaml has it, except for what the tests need. That the engine finds its own address is
