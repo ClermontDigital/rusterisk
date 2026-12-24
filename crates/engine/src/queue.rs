@@ -372,6 +372,7 @@ impl Message for SoundEvent {
     fn leg(&self) -> Option<LegId> {
         match self {
             Self::Ours { leg, .. }
+            | Self::NoNews { leg, .. }
             | Self::Unusable { leg, .. }
             | Self::Failed { leg }
             | Self::Direction { leg, .. }
