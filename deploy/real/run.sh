@@ -345,6 +345,28 @@ during() {
   exec 9>&-
   wait "$pid"
 }
+# WHEN SECOND FIRST...: runs FIRST, and types SECOND in another window once WHEN is so. It leaves
+# behind whether WHEN came, how the two ended, and in $W/out2 what the second one said.
+beside() {
+  local when=$1 then=$2 pid
+  shift 2
+  "$@" <<< yes > "$W/out" 2>&1 &
+  pid=$!
+  reached=no
+  for _ in $(seq 1200); do
+    if eval "$when"; then
+      reached=yes
+      break
+    fi
+    kill -0 "$pid" 2> /dev/null || break
+    sleep 0.05
+  done
+  eval "$then" <<< yes > "$W/out2" 2>&1
+  second=$?
+  wait "$pid"
+  first=$?
+}
+wait_for='Nothing was changed. Another ./update-server, ./back-server or ./replace runs on this machine. Wait for it. If it hangs, stop it in its own window with Ctrl-C and type what it says.'
 # SIGNAL WHEN COMMAND...: runs the command in a session of its own, as a terminal gives it, and
 # sends the signal to all of it once WHEN is so, as Ctrl-C and a lost connection do. It leaves
 # behind whether WHEN came, how the command ended, and after how many tenths of a second.
@@ -665,6 +687,23 @@ if [ "$part" = update-server ]; then
     want "update when '$f' fails, then what it says" "$(state)" "$OLD"
   done
 
+  section 'A second script while update-server works'
+  fresh
+  tell server check slow
+  rm -f "$seen/checking"
+  beside "test -e $seen/checking" "./update-server $N" ./update-server "$N"
+  want 'update-server is typed again while the first one checks the database: the second only says to wait' \
+    "$reached $second $(cat "$W/out2")" "yes 1 $wait_for"
+  want 'and the first one ends as it does alone, with its copy from before the update' \
+    "$first $(state) $(tr '\n' ' ' < "$c/before.db")" "0 ${NEW}trial migration 1 old-data "
+  fresh
+  tell server check slow
+  rm -f "$seen/checking"
+  beside "test -e $seen/checking" "PATH=$here/quick:\$PATH ./replace engine $F" ./update-server "$N"
+  want 'replace is typed while update-server checks the database: it only says to wait' \
+    "$reached $second $(cat "$W/out2")" "yes 1 $wait_for"
+  want 'and the update ends as it does alone' "$first $(state)" "0 ${NEW}trial"
+
   section 'Ctrl-C while update-server waits for Docker'
   fresh
   tell server stop 3
@@ -855,6 +894,44 @@ if [ "$part" = back-server ]; then
     # At once, as a person would, while the server that was asked to stop has not ended yet.
     by_word
     want 'then the same command again, at once' "$? $(state)" "0 $OLD${how:+waits}"
+  done
+
+  section 'A second script while back-server works, and while restore waits for its yes'
+  fresh
+  update
+  tell server stop 8
+  rm -f "$seen/asked"
+  beside "test -e $seen/asked" "./update-server $P" ./back-server
+  want 'update-server is typed while back-server stops the new server: it only says to wait' \
+    "$reached $second $(cat "$W/out2")" "yes 1 $wait_for"
+  want 'and back-server ends as it does alone' "$first $(state)" "0 $OLD"
+  for then in ./back-server "./update-server $S"; do
+    fresh
+    update
+    rm "${t:?}"
+    sync
+    rm -f "$W/answer"
+    mkfifo "$W/answer"
+    ./back-server restore < "$W/answer" > "$W/out" 2>&1 &
+    pid=$!
+    exec 9> "$W/answer"
+    sleep 3 # by now it waits for its yes
+    $then < /dev/null > "$W/out2" 2>&1
+    second=$?
+    echo yes >&9
+    exec 9>&-
+    wait "$pid"
+    first=$?
+    if [ "$then" = ./back-server ]; then
+      want 'while restore waits for its yes, back-server is typed in a second window: it gets its own answer' \
+        "$second $(grep -c 'This is no trial that update-server made' "$W/out2")" '1 1'
+      want 'and restore goes on after the yes' "$first $(state)" "0 ${OLD}waits"
+    else
+      want 'an update goes on trial while restore waits for its yes: restore puts nothing back' \
+        "$first $second $(state)" '1 0 yes s s [migration 1 old-data migration 2 ] trial'
+      has 'it says to begin again' "$W/out" \
+        'The trial or the copy from before the update is not as it was at the question. Begin again'
+    fi
   done
 
   section 'Restore after an update that has stopped'
@@ -1187,6 +1264,47 @@ if [ "$part" = replace ]; then
   want 'the old one is back' "$? $(engine)" '1 yes e e'
   has 'it says so' "$W/out" 'The old one runs again.'
   want 'and Docker had called the new one healthy' "$(grep -c 'Docker does not call' "$W/out")" 0
+
+  section 'A second script while replace works, and while it waits for its yes'
+  fresh
+  tell engine stop 8
+  rm -f "$top/engine/asked"
+  beside "test -e $top/engine/asked" "PATH=$here/quick:\$PATH ./replace engine $E" \
+    env "PATH=$here/quick:$PATH" ./replace engine "$F"
+  want 'the way back is typed in a second window while replace stops the old engine: it only says to wait' \
+    "$reached $second $(cat "$W/out2")" "yes 1 $wait_for"
+  want 'and the first one ends as it does alone' "$first $(engine)" '0 yes f f'
+  fresh
+  during "sleep 0.5; PATH=$here/quick:\$PATH ./replace phones $I <<< yes > $W/out2 2>&1; echo \$? > $W/second" engine "$F"
+  want 'while replace waits for its yes, another replace works in a second window, and the first goes on after the yes' \
+    "$? $(cat "$W/second") $(engine) $(phones)" '0 0 yes f f yes i i'
+  fresh
+  during "sleep 0.5; PATH=$here/quick:\$PATH ./replace engine $F <<< yes > $W/out2 2>&1; echo \$? > $W/second" engine "$F"
+  want 'the engine is replaced in a second window while the first replace waits for its yes: the first replaces nothing' \
+    "$? $(cat "$W/second") $(engine)" '1 0 yes f f'
+  has 'it says to begin again' "$W/out" \
+    'Nothing was changed. .env names another image for engine now than at the question. Begin again'
+  fresh
+  tell engine stop 8
+  rm -f "$top/engine/asked"
+  PATH=$here/quick:$PATH ./replace engine "$F" <<< yes > "$W/out" 2>&1 &
+  pid=$!
+  for _ in $(seq 1200); do
+    if [ -e "$top/engine/asked" ]; then break; fi
+    sleep 0.05
+  done
+  kill -KILL "$pid"
+  { wait "$pid"; } 2> /dev/null
+  swap yes engine "$E"
+  want 'replace alone is ended with KILL while its docker command goes on: until that is over, the way back only says to wait' \
+    "$? $(cat "$W/out")" "1 $wait_for"
+  began=$(now)
+  flock --timeout 90 /etc/rusterisk true
+  free=$?
+  echo "The lock was free $(tenths $(($(now) - began))) s later, when that docker command was over."
+  forget
+  swap yes engine "$E"
+  want 'then the lock is free, and the way back runs' "$free $? $(engine)" '0 0 yes e e'
 
   section 'The printed command, typed at once'
   for who in engine nobody phones; do
