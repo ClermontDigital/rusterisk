@@ -341,7 +341,7 @@ jobs:
           fi
         env:
           PART: ${{ matrix.part }}
-          LEAST: ${{ fromJSON('{"update-server":167,"back-server":181,"replace":125,"docker":26}')[matrix.part] }}
+          LEAST: ${{ fromJSON('{"update-server":176,"back-server":188,"replace":128,"docker":34}')[matrix.part] }}
 
   calls:
     name: Calls between softphones
