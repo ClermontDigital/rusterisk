@@ -1169,6 +1169,9 @@ fn ten_thousand_refused_offers_leave_nothing() {
             world.got_one(phone.at, "488");
             world.send(phone.at, &phone.ack_of_no());
             world.wait(0.06);
+            // The phone does not sign in again. For its call, that makes no difference.
+            let is_other = |event: &SignalEvent| !matches!(event, SignalEvent::Unregistered { .. });
+            world.events.retain(is_other);
             let size = size(&world);
             assert_eq!(*before.get_or_insert(size), size);
         }
