@@ -17,5 +17,5 @@ mod referee;
 pub mod talk;
 
 pub use network::Weather;
-pub use office::{Office, PhoneId, Setup};
+pub use office::{Office, Open, PhoneId, Setup, Way};
 pub use phone::{End, Habits, Phone, State, TakesCalls};

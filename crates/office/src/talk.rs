@@ -201,6 +201,8 @@ fn payload(who: u16, number: u32) -> Vec<u8> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Heard {
     pub packets: u32,
+    /// How many the sender had sent before the first one that arrived.
+    pub missed_at_first: u32,
     pub first: Duration,
     pub last: Duration,
     /// Source, and how far sequence number and timestamp are from what the sender counted. They
@@ -243,6 +245,7 @@ impl Ear {
             u32::from_be_bytes([t1, t2, t3, t4]).wrapping_sub(number.wrapping_mul(SAMPLES));
         let heard = self.heard.entry(who).or_insert(Heard {
             packets: 0,
+            missed_at_first: number,
             first: now,
             last: now,
             source,

@@ -455,7 +455,7 @@ fn a_message_that_never_arrives() {
     for (lost, from, wanted) in [
         ("ACK", 0, [End::HungUpThere, End::NoReply]),
         ("BYE", 0, [End::HungUpHere, End::HungUpHere]),
-        ("SIP/2.0 200", 1, [End::NoReply, End::NoReply]),
+        ("SIP/2.0 200", 1, [End::HungUpThere, End::NoReply]),
         ("SIP/2.0 180", 1, [End::HungUpHere, End::HungUpThere]),
     ] {
         let mut line = line(Weather::Fine, 1);

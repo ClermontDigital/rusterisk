@@ -33,6 +33,9 @@ struct SoundLeg {
 pub struct Referee {
     legs: BTreeMap<LegId, Leg>,
     sound: BTreeMap<LegId, SoundLeg>,
+    /// Rounds during a call that have no result yet. `true`: the phone asked for our offer, so the
+    /// result is its answer to that.
+    rounds: BTreeMap<(LegId, OfferId), bool>,
     began: BTreeSet<u64>,
     ended: BTreeSet<u64>,
     pub fouls: Vec<String>,
@@ -47,6 +50,15 @@ impl Referee {
 
     pub fn sip_says(&mut self, event: &SignalEvent) {
         let text = format!("{event:?}");
+        match event {
+            SignalEvent::Offered { leg, id, sdp } => {
+                self.rounds.insert((*leg, *id), sdp.is_none());
+            }
+            SignalEvent::Accepted { leg, id, .. } | SignalEvent::Rejected { leg, id, .. } => {
+                self.rounds.remove(&(*leg, *id));
+            }
+            _ => {}
+        }
         let mut need = |is_kept, what| self.fouls.extend(foul(is_kept, "sip", what, &text));
         match event {
             SignalEvent::Called {
@@ -120,6 +132,16 @@ impl Referee {
 
     pub fn calls_order(&mut self, order: &SignalOrder) {
         let text = format!("{order:?}");
+        match order {
+            SignalOrder::Offer { leg, id, .. } => {
+                self.rounds.insert((*leg, *id), false);
+            }
+            SignalOrder::Accept { leg, id, .. } if self.rounds.get(&(*leg, *id)) == Some(&true) => {}
+            SignalOrder::Accept { leg, id, .. } | SignalOrder::Reject { leg, id, .. } => {
+                self.rounds.remove(&(*leg, *id));
+            }
+            _ => {}
+        }
         let mut need = |is_kept, what| self.fouls.extend(foul(is_kept, "calls", what, &text));
         let leg = match order {
             SignalOrder::Call { leg, .. } => {
@@ -272,6 +294,20 @@ impl Referee {
             }
             _ => {}
         }
+    }
+
+    /// Legs, legs with sound, and rounds without a result, as far as anyone still has them.
+    pub fn open(&self) -> [usize; 3] {
+        let is_open = |leg: &LegId| {
+            let leg = self.legs.get(leg);
+            leg.is_some_and(|it| !(it.sip_knows && it.calls_know))
+        };
+        let sound = self.sound.values().filter(|it| !it.sound_knows);
+        [
+            self.legs.keys().filter(|leg| is_open(leg)).count(),
+            sound.count(),
+            self.rounds.keys().filter(|(leg, _)| is_open(leg)).count(),
+        ]
     }
 
     /// What should be over by now, and is not.
