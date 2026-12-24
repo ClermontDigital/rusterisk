@@ -26,6 +26,7 @@ flowchart LR
 
     subgraph machine["One Linux machine"]
         proxy["proxy<br/>TLS"]
+        front["proxy for<br/>desk phones"]
         engine["engine<br/>makes the calls"]
         server["server<br/>pages, accounts, mail"]
         sites[("Engine's disk<br/>site, journal")]
@@ -34,12 +35,13 @@ flowchart LR
     end
 
     desk <-->|"SIP and sound"| engine
-    desk -->|"from outside:<br/>SIP over TLS"| proxy
+    desk -->|"from outside:<br/>SIP over TLS"| front
     provider <-->|"SIP and sound"| engine
     app <-->|"sound, encrypted"| engine
     app -->|"SIP in a WebSocket"| proxy
     browser -->|"HTTPS"| proxy
-    proxy -->|"ws.sock, phones.sock"| engine
+    proxy -->|"ws.sock"| engine
+    front -->|"phones.sock"| engine
     proxy -->|"HTTP"| server
     server <-->|"engine.sock"| engine
     server -->|"mail, pushes"| outside
@@ -53,9 +55,9 @@ flowchart LR
 
 **The server** is everything around the calls: the web pages, accounts, the database, mail, and waking mobile phones. It tells the engine what the office looks like, and the engine tells it what happened.
 
-**The proxy** is the only part that the internet reaches over TCP. It holds the certificate, and passes pages to the server and apps to the engine. It will be a small program of our own in Rust, whose design is not finished.
+**The proxy** is the only part that the internet reaches over TCP. It will be a small program of our own in Rust that runs twice: once for web pages and apps, and once for desk phones outside the office. Each has its own certificate, ends the encryption and passes the bytes on.
 
-Each runs in a container of its own. The engine uses the network of the machine directly, and the other two share a private one.
+Each runs in a container of its own. The engine uses the network of the machine directly, and the others do not.
 
 ## What the server tells the engine
 
@@ -68,9 +70,9 @@ So the engine always knows the whole office, and never depends on having receive
 | What fails | Goes on | Stops until it is back |
 |---|---|---|
 | The server | All calls, emergency calls, recording messages | Web pages, mail, waking phones, changes to the office. What happened is kept in the engine's journal and fetched later |
-| The proxy | Desk phones, and the sound of calls that apps are already in | Web pages. Apps cannot connect |
-| The internet | Calls inside the office | Lines and apps that need it, mail, pushes |
-| The engine | Web pages | All calls. Docker starts it again, and it remembers where the desk phones are |
+| The proxy | Desk phones in the office, and the sound of calls that are up | Web pages. Apps and desk phones outside cannot connect, and those phones cannot call 000 |
+| The internet | Calls inside the office | Lines, apps and desk phones outside, mail, pushes |
+| The engine | Web pages | All calls. Docker starts it again, and it remembers where the desk phones in the office are. Those outside sign in again |
 | Power | Nothing | Afterwards, the engine starts from the last good site on its disk. It needs no server, no DNS and no correct clock |
 | The disk is full | All calls | Voicemail |
 
