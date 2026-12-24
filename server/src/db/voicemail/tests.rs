@@ -324,7 +324,11 @@ async fn a_new_person_gets_nothing_of_the_one_before() {
     let notices = db.due_notices(SystemTime::now(), PATIENCE).await.unwrap();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].address.expose(), SAM);
-    assert_eq!(notices[0].name.as_str(), "Reception", "the name they know");
+    let subject = &notices[0].subject;
+    assert!(
+        subject.contains("Reception"),
+        "the name they know: {subject}"
+    );
 
     let stored = db.extensions().await.unwrap();
     let extension = &stored.extensions[0];

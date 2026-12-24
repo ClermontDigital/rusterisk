@@ -22,8 +22,8 @@ use thiserror::Error;
 use crate::{
     random, site,
     types::{
-        DatabaseId, DeviceId, DeviceKind, DeviceName, DisplayName, ExtensionNumber, KeyHash,
-        MailboxId, Platform, PushTarget, SecretHash, SipDigest, kind_name, kind_named, new_mailbox,
+        DeviceId, DeviceKind, DeviceName, DisplayName, ExtensionNumber, KeyHash, MailboxId,
+        Platform, PushTarget, SecretHash, SipDigest, kind_name, kind_named, new_mailbox,
     },
 };
 
@@ -32,6 +32,7 @@ mod audit;
 mod files;
 mod mail;
 mod push;
+mod sent;
 mod voicemail;
 
 use self::audit::{Action, Keep};
@@ -44,6 +45,7 @@ pub use self::{
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
     mail::{Claim, DueMail, DueNotice, Patience},
     push::Sleeper,
+    sent::Removed,
     voicemail::{
         ConfirmTarget, LinkedMessage, MailOptions, Message, MessagePlace, NewLink, Owner,
         VoicemailChange, VoicemailSettings, Wanted,
@@ -252,40 +254,6 @@ impl Db {
         let mut tx = self.begin_for(by).await?;
         let before = site::broken(read_extensions(&mut tx).await?);
         Ok(SiteChange { tx, before })
-    }
-
-    /// The name of this database, which it keeps for ever.
-    pub async fn name(&self) -> Result<DatabaseId, DbError> {
-        let row = sqlx::query("SELECT database FROM site").fetch_one(&self.pool);
-        let row = row.await?;
-        DatabaseId::parse(text(&row, "database")?.unwrap_or_default())
-            .map_err(|_| DbError::Corrupt("name of the database"))
-    }
-
-    /// The revision of the site with this content. It stays the same until there is something new,
-    /// so the engine can say with it which site it means. A new one is higher than any before, also
-    /// after the database was restored from a backup.
-    pub async fn revision_of(&self, content: &str) -> Result<u64, DbError> {
-        let mut tx = self.begin().await?;
-        let known = sqlx::query("SELECT revision FROM site WHERE content = ?");
-        let known = known.bind(content).fetch_optional(&mut *tx).await?;
-        let row = match known {
-            // Nothing is written then, so this works on a full disk.
-            Some(row) => row,
-            None => {
-                sqlx::query(
-                    "UPDATE site SET revision = max(revision + 1, ?), content = ? \
-                     RETURNING revision",
-                )
-                .bind(unix_seconds(SystemTime::now()))
-                .bind(content)
-                .fetch_one(&mut *tx)
-                .await?
-            }
-        };
-        let revision = u64::try_from(row.try_get::<i64, _>("revision")?);
-        tx.commit().await?;
-        revision.map_err(|_| DbError::Corrupt("revision"))
     }
 
     /// Adds an extension with one desk phone.
@@ -1251,39 +1219,6 @@ mod tests {
         let one_more = Credentials::new();
         let result = db.add_desk_phone(&by, &number, one_more.device()).await;
         assert!(matches!(result, Err(DbError::TooManyDevices)));
-    }
-
-    #[tokio::test]
-    async fn a_revision_always_means_the_same_site() {
-        let (dir, db) = open().await;
-        let before = unix_seconds(SystemTime::now());
-        let first = db.revision_of("a").await.unwrap();
-        // As high as the time, so that a database from a backup does not begin where it was.
-        assert!(i64::try_from(first).unwrap() >= before);
-        assert_eq!(db.revision_of("a").await.unwrap(), first);
-        let second = db.revision_of("b").await.unwrap();
-        assert!(second > first);
-        // The engine has had another one in between.
-        assert!(db.revision_of("a").await.unwrap() > second);
-
-        // Also when the clock was wrong for a while.
-        let far = "UPDATE site SET revision = 9000000000";
-        sqlx::query(far).execute(&db.pool).await.unwrap();
-        db.close().await;
-        let db = Db::open(&dir.path().join("test.db")).await.unwrap();
-        assert_eq!(db.revision_of("a").await.unwrap(), 9_000_000_000);
-        assert_eq!(db.revision_of("c").await.unwrap(), 9_000_000_001);
-    }
-
-    #[tokio::test]
-    async fn a_database_keeps_its_name() {
-        let (dir, db) = open().await;
-        let name = db.name().await.unwrap();
-        db.close().await;
-        let db = Db::open(&dir.path().join("test.db")).await.unwrap();
-        assert_eq!(db.name().await.unwrap(), name);
-        let (_other, other) = open().await;
-        assert_ne!(other.name().await.unwrap(), name);
     }
 
     #[tokio::test]

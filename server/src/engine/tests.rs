@@ -3,17 +3,18 @@
 
 use std::time::Duration;
 
+use jiff::tz::TimeZone;
 use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 
 use super::*;
 use crate::{
-    db::{Caller, NewDevice, NewMobile},
+    db::{Caller, DueNotice, NewDevice, NewMobile, Patience},
     fake_engine::{FakeEngine, Fault},
     test_log::capture,
     types::{
-        ConnectionKey, DeviceId, DeviceName, DisplayName, Platform, SecretHash, SipDigest,
-        new_device_id, new_password,
+        ConnectionKey, DeviceId, DeviceName, DisplayName, MailAddress, Platform, SecretHash,
+        SipDigest, new_device_id, new_password,
     },
     voicemail::office::{number, until},
 };
@@ -27,6 +28,8 @@ const QUICK: EngineTiming = EngineTiming {
     silent_after: Duration::from_millis(500),
     answer_within: Duration::from_millis(500),
     save_again: Duration::from_millis(300),
+    ask_every: Duration::from_millis(20),
+    settled_after: Duration::from_secs(60),
 };
 
 /// For a change that is not going to be applied.
@@ -53,6 +56,11 @@ fn settings(fake: &FakeEngine, start_empty: bool) -> EngineSettings {
             has_voicemail: false,
         },
         start_empty,
+        caretaker: Some(Caretaker {
+            address: MailAddress::parse("sam@office.example").unwrap(),
+            url: None,
+            zone: TimeZone::UTC,
+        }),
     }
 }
 
@@ -148,6 +156,40 @@ impl Setup {
             found.then_some(())
         })
         .await;
+    }
+
+    /// The engine fails with the site that it has, and starts with this one.
+    async fn sets_aside(&self, goes_on_with: link::Site) {
+        self.fake.sets_its_site_aside(goes_on_with);
+        self.until_connected(false).await;
+        self.fake.start_again();
+        until(|| async { self.engine.set_aside() }).await;
+        self.until_connected(true).await;
+    }
+
+    /// Long enough for the engine to be asked many times how it is.
+    async fn wait_in_vain(&self) {
+        let alives = self.fake.alives() + 20;
+        until(|| async { (self.fake.alives() > alives).then_some(()) }).await;
+    }
+
+    /// What the caretaker is going to read.
+    async fn mails(&self) -> Vec<DueNotice> {
+        let patience = Patience {
+            tries: 1,
+            timeouts: 1,
+            longest_wait: Duration::from_secs(60),
+        };
+        let due = self.db.due_notices(SystemTime::now(), patience);
+        due.await.unwrap()
+    }
+
+    /// Nothing else is mailed after a while.
+    async fn mailed(&self, subjects: &[&str]) {
+        until(|| async { (self.mails().await.len() >= subjects.len()).then_some(()) }).await;
+        self.wait_in_vain().await;
+        let mails = self.mails().await.into_iter().map(|mail| mail.subject);
+        assert_eq!(mails.collect::<Vec<_>>(), subjects);
     }
 
     async fn until_nothing_waits(&self) {
@@ -503,6 +545,199 @@ async fn an_engine_that_cannot_save_is_asked_again_later() {
     assert_eq!(setup.reason(), NOT_SAVED);
     setup.fake.goes_wrong(Fault::None);
     setup.until_nothing_waits().await;
+}
+
+/// That would end the calls that work with the site before it.
+#[tokio::test]
+async fn a_site_that_was_set_aside_is_not_sent_again() {
+    let setup = Setup::new().await;
+    let before = setup.fake.site().unwrap();
+    assert!(setup.add("102").await);
+    let asked = setup.fake.asked().len();
+    setup.sets_aside(before.clone()).await;
+    assert_eq!(setup.engine.set_aside().unwrap().in_use, InUse::Previous);
+    setup.until_reason("uses what was set before").await;
+    setup.wait_in_vain().await;
+    // Not even when someone looks whether there is anything new.
+    assert!(!setup.engine.apply().await);
+    assert_eq!(setup.fake.asked().len(), asked);
+    assert_eq!(setup.fake.site(), Some(before));
+
+    assert!(setup.add("103").await, "a change is something else");
+    let site = setup.fake.site().unwrap();
+    assert!(has(&site, "102") && has(&site, "103"));
+    assert_eq!(setup.engine.set_aside(), None);
+    setup.until_nothing_waits().await;
+
+    // The engine goes on saying which one it was for a while. That is not the one that it has now.
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    setup.fake.start_again();
+    setup.until_connected(true).await;
+    setup.wait_in_vain().await;
+    assert_eq!(setup.engine.set_aside(), None);
+    assert_eq!(setup.fake.asked().len(), asked + 1);
+}
+
+#[tokio::test]
+async fn someone_can_have_a_site_tried_again() {
+    let setup = Setup::new().await;
+    let site = setup.fake.site().unwrap();
+    let before = link::Site {
+        revision: 1,
+        ..site.clone()
+    };
+    setup.sets_aside(before).await;
+    let by = Caller::admin();
+    setup.db.try_site_again(&by).await.unwrap();
+    assert!(setup.engine.apply().await);
+    let again = setup.fake.site().unwrap();
+    assert!(again.revision > site.revision);
+    assert_eq!(again.extensions, site.extensions);
+    assert_eq!(setup.engine.set_aside(), None);
+}
+
+const CHANGE_FAILS: &str = "The last change to the phones does not work";
+const NOTHING_WORKS: &str = "No phone works";
+
+/// For that it needs no server, and gets nothing from this one.
+#[tokio::test]
+async fn the_engine_tries_a_site_again_by_itself() {
+    let setup = Setup::new().await;
+    let site = setup.fake.site().unwrap();
+    let asked = setup.fake.asked().len();
+    setup.sets_aside(site.for_emergency()).await;
+    let aside = setup.engine.set_aside().unwrap();
+    assert_eq!(aside.in_use, InUse::EmergencyOnly);
+    setup.until_reason("no phone is signed in").await;
+    setup.mailed(&[NOTHING_WORKS]).await;
+
+    setup.fake.has(Some(site.clone()));
+    setup.until_nothing_waits().await;
+    assert_eq!(setup.engine.set_aside(), None);
+    // It fails at once, so all is as it was before.
+    setup.sets_aside(site.for_emergency()).await;
+    assert_eq!(setup.engine.set_aside(), Some(aside));
+    setup.mailed(&[NOTHING_WORKS]).await;
+
+    // The one before works at least.
+    let before = link::Site {
+        revision: 1,
+        ..site.clone()
+    };
+    setup.fake.has(Some(before));
+    setup.until_reason("uses what was set before").await;
+    assert_eq!(setup.engine.set_aside().unwrap().in_use, InUse::Previous);
+    setup.mailed(&[NOTHING_WORKS, CHANGE_FAILS]).await;
+
+    // It has started again for the next try.
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    setup.fake.has(Some(site));
+    setup.fake.start_again();
+    setup.until_nothing_waits().await;
+    assert_eq!(setup.engine.set_aside(), None);
+    assert_eq!(setup.fake.asked().len(), asked);
+}
+
+/// One for each thing that has happened.
+#[tokio::test]
+async fn a_mail_says_that_a_change_does_not_work() {
+    let timing = EngineTiming {
+        settled_after: Duration::from_millis(50),
+        ..QUICK
+    };
+    let setup = Setup::with(timing, false).await;
+    setup.fake.start_again();
+    assert!(setup.add("101").await);
+    let first = setup.fake.site().unwrap();
+    assert!(setup.add("102").await);
+    let second = setup.fake.site().unwrap();
+    setup.sets_aside(first.clone()).await;
+    setup.mailed(&[CHANGE_FAILS]).await;
+    // The connection ends and comes back, and nothing is new.
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    setup.fake.start_again();
+    setup.until_connected(true).await;
+    setup.mailed(&[CHANGE_FAILS]).await;
+
+    // It works for a while, and then it does not.
+    setup.fake.has(Some(second));
+    setup.until_nothing_waits().await;
+    setup.wait_in_vain().await;
+    setup.sets_aside(first).await;
+    setup.mailed(&[CHANGE_FAILS; 2]).await;
+}
+
+/// The engine has the site from before a phone was stolen.
+#[tokio::test]
+async fn a_mail_names_the_removed_phones_that_work_again() {
+    let setup = Setup::new().await;
+    let stolen = setup.pair("101").await;
+    assert!(setup.engine.apply().await);
+    let before = setup.fake.site().unwrap();
+    let phones: Vec<DeviceId> = devices(&before).into_iter().cloned().collect();
+    assert_eq!(phones.len(), 2);
+    assert!(setup.remove(&stolen).await);
+    setup.fake.has_signed_in(&phones);
+    setup.sets_aside(before).await;
+    setup.mailed(&[CHANGE_FAILS]).await;
+    let mail = setup.mails().await.remove(0);
+    assert_eq!(mail.address.expose(), "sam@office.example");
+    let named = format!("signed in again:\n- {stolen} of extension 101\n");
+    assert!(mail.text.ends_with(&named), "{}", mail.text);
+}
+
+/// Then the engine can know numbers that this database has never given.
+#[tokio::test]
+async fn after_a_restore_a_new_site_has_a_new_number() {
+    let setup = Setup::new().await;
+    let site = setup.fake.site().unwrap();
+    let with = |revision| link::Site {
+        revision,
+        ..site.clone()
+    };
+    let newest = site.revision + 1_000_000;
+    setup.fake.has(Some(with(newest)));
+    setup.fake.sets_its_site_aside(with(newest - 1));
+    setup.until_connected(false).await;
+    setup.fake.start_again();
+    let new = setup.fake.until(|site| site.revision > newest).await;
+    assert_eq!(new.extensions, site.extensions);
+    setup.until_nothing_waits().await;
+    assert_eq!(setup.engine.set_aside(), None);
+}
+
+/// It would say no again, and somebody has to know.
+#[tokio::test]
+async fn a_change_that_the_engine_refuses_twice_is_not_sent_again() {
+    let setup = Setup::new().await;
+    setup.fake.dislikes(&["extension 102", "extension 103"]);
+    setup.fake.names(1);
+    let asked = setup.fake.asked().len();
+    setup.store("102").await;
+    assert!(!setup.add("103").await);
+    let reason = "because of extension 103: This engine does not like it.";
+    assert!(setup.reason().ends_with(reason), "{}", setup.reason());
+    setup.wait_in_vain().await;
+    assert_eq!(setup.fake.asked().len(), asked + 2);
+    setup.fake.names(2);
+    assert!(setup.add("104").await, "the next change gets two tries too");
+    assert_eq!(setup.fake.asked().len(), asked + 4);
+}
+
+#[tokio::test]
+async fn the_engine_says_how_it_is() {
+    let setup = Setup::new().await;
+    setup.fake.has_legs(3);
+    let with_calls = || async { setup.engine.status().filter(|status| status.legs == 3) };
+    let status = until(with_calls).await;
+    assert_eq!(status.revision, setup.fake.site().unwrap().revision);
+    // Nobody knows any more how it is.
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    assert_eq!(setup.engine.status(), None);
 }
 
 #[tokio::test]

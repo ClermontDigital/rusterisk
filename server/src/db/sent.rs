@@ -1,0 +1,307 @@
+//! What this server and the engine have to agree on: which site is which.
+
+use std::time::SystemTime;
+
+use sqlx::Row;
+
+use super::{
+    Action, Caller, Db, DbError, from_unix_seconds, mail::insert_notice, text, unix_seconds,
+};
+use crate::{
+    engine::InUse,
+    mail::Letter,
+    types::{DatabaseId, DeviceId, ExtensionNumber, MailAddress},
+};
+
+/// A phone that is not in the database any more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    pub device: DeviceId,
+    /// Whose it was.
+    pub extension: Option<ExtensionNumber>,
+}
+
+impl Db {
+    /// The name of this database, which it keeps for ever.
+    pub async fn name(&self) -> Result<DatabaseId, DbError> {
+        let row = sqlx::query("SELECT database FROM site").fetch_one(&self.pool);
+        let row = row.await?;
+        DatabaseId::parse(text(&row, "database")?.unwrap_or_default())
+            .map_err(|_| DbError::Corrupt("name of the database"))
+    }
+
+    /// The revision of the site with this content. It stays the same until there is something new,
+    /// so the engine can say with it which site it means.
+    ///
+    /// The engine says which one it uses and which one it has set aside. After the database was
+    /// restored from a backup, both can be higher than anything in it. A number that the engine
+    /// knows never comes to mean another site.
+    pub async fn revision_of(
+        &self,
+        content: &str,
+        in_use: u64,
+        set_aside: Option<u64>,
+    ) -> Result<u64, DbError> {
+        let highest = in_use.max(set_aside.unwrap_or_default());
+        let mut tx = self.begin().await?;
+        let row = sqlx::query("SELECT revision, content FROM site");
+        let row = row.fetch_one(&mut *tx).await?;
+        let last = u64::try_from(row.try_get::<i64, _>("revision")?)
+            .map_err(|_| DbError::Corrupt("revision"))?;
+        let is_known = last > highest || last == in_use || Some(last) == set_aside;
+        if is_known && text(&row, "content")? == Some(content) {
+            // Nothing is written, so this works on a full disk.
+            return Ok(last);
+        }
+        let now = u64::try_from(unix_seconds(SystemTime::now())).unwrap_or_default();
+        let next = last.max(highest).saturating_add(1).max(now);
+        sqlx::query("UPDATE site SET revision = ?, content = ?")
+            .bind(stored(next)?)
+            .bind(content)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(next)
+    }
+
+    /// Gives the site a new revision without a change, for an engine that has failed with it. It
+    /// would not get the one from before again.
+    pub async fn try_site_again(&self, by: &Caller) -> Result<(), DbError> {
+        let mut tx = self.begin_for(by).await?;
+        sqlx::query("UPDATE site SET content = NULL")
+            .execute(&mut *tx)
+            .await?;
+        self.record_site(&mut tx, by, Action::TrySiteAgain).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Since when the engine uses this in the place of the site with this revision, and whether a
+    /// mail about it was written. The first time is now.
+    pub async fn set_aside(
+        &self,
+        revision: u64,
+        in_use: InUse,
+    ) -> Result<(SystemTime, bool), DbError> {
+        let revision = stored(revision)?;
+        let mut tx = self.begin().await?;
+        let known =
+            sqlx::query("SELECT since, told FROM set_aside WHERE revision = ? AND in_use = ?")
+                .bind(revision)
+                .bind(in_use.as_str())
+                .fetch_optional(&mut *tx)
+                .await?;
+        if let Some(row) = known {
+            return Ok((
+                from_unix_seconds(row.try_get("since")?),
+                row.try_get("told")?,
+            ));
+        }
+        let now = unix_seconds(SystemTime::now());
+        sqlx::query("REPLACE INTO set_aside (one, revision, in_use, since) VALUES (1, ?, ?, ?)")
+            .bind(revision)
+            .bind(in_use.as_str())
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok((from_unix_seconds(now), false))
+    }
+
+    /// The engine has worked for a while with the site that it should have.
+    pub async fn forget_set_aside(&self) -> Result<(), DbError> {
+        sqlx::query("DELETE FROM set_aside")
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Puts the mail about it in line, once.
+    pub async fn tell_set_aside(
+        &self,
+        revision: u64,
+        to: &MailAddress,
+        letter: &Letter,
+    ) -> Result<(), DbError> {
+        let mut tx = self.begin().await?;
+        sqlx::query("UPDATE set_aside SET told = 1 WHERE revision = ?")
+            .bind(stored(revision)?)
+            .execute(&mut *tx)
+            .await?;
+        insert_notice(&mut tx, to, letter).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Which of these phones were removed, and who had them, if the record still says so. With an
+    /// older site, the engine can have let one in again.
+    pub async fn removed_among(&self, phones: &[DeviceId]) -> Result<Vec<Removed>, DbError> {
+        let ids: Vec<&str> = phones.iter().map(DeviceId::as_str).collect();
+        let rows = sqlx::query(
+            "SELECT value AS device, \
+             (SELECT extension FROM audit WHERE device = value ORDER BY id DESC LIMIT 1) \
+             AS extension \
+             FROM json_each(?) WHERE value NOT IN (SELECT username FROM devices)",
+        )
+        .bind(serde_json::json!(ids).to_string())
+        .fetch_all(&self.pool)
+        .await?;
+        let removed = rows.iter().filter_map(|row| {
+            let device = text(row, "device").ok()??;
+            let extension = text(row, "extension").ok()?;
+            Some(Removed {
+                device: DeviceId::parse(device).ok()?,
+                extension: extension.and_then(|number| ExtensionNumber::parse(number).ok()),
+            })
+        });
+        Ok(removed.collect())
+    }
+}
+
+/// The engine can say any number.
+fn stored(revision: u64) -> Result<i64, DbError> {
+    i64::try_from(revision).map_err(|_| DbError::Corrupt("revision"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::{
+        db::{
+            Patience,
+            tests::{add, open},
+            voicemail::tests::number,
+        },
+        types::new_device_id,
+    };
+
+    #[tokio::test]
+    async fn a_revision_always_means_the_same_site() {
+        let (dir, db) = open().await;
+        let of = async |db: &Db, content| db.revision_of(content, 0, None).await.unwrap();
+        let before = u64::try_from(unix_seconds(SystemTime::now())).unwrap();
+        let first = of(&db, "a").await;
+        // As high as the time, so that a database from a backup does not begin where it was.
+        assert!(first >= before);
+        assert_eq!(of(&db, "a").await, first);
+        let second = of(&db, "b").await;
+        assert!(second > first);
+        // The engine has had another one in between.
+        let third = of(&db, "a").await;
+        assert!(third > second);
+        // The engine has failed with it.
+        db.try_site_again(&Caller::admin()).await.unwrap();
+        let fourth = of(&db, "a").await;
+        assert!(fourth > third);
+        assert_eq!(of(&db, "a").await, fourth);
+
+        // Also when the clock was wrong for a while.
+        let far = "UPDATE site SET revision = 9000000000";
+        sqlx::query(far).execute(&db.pool).await.unwrap();
+        db.close().await;
+        let db = Db::open(&dir.path().join("test.db")).await.unwrap();
+        assert_eq!(of(&db, "a").await, 9_000_000_000);
+        assert_eq!(of(&db, "c").await, 9_000_000_001);
+    }
+
+    /// An older database is back, and the engine has had newer sites since.
+    #[tokio::test]
+    async fn a_new_site_gets_no_number_that_the_engine_knows() {
+        let (_dir, db) = open().await;
+        let far = 9_000_000_000;
+        let last = db.revision_of("a", 0, None).await.unwrap();
+        for (in_use, set_aside, expected) in [
+            // Both sides mean the same one.
+            (last, None, last),
+            (last, Some(last - 1), last),
+            (last - 1, Some(last), last),
+            // The engine has never got this one.
+            (last - 1, None, last),
+            // The one that it knows is not from here, so it can be anything.
+            (far, None, far + 1),
+            (far + 1, Some(far + 5), far + 1),
+            (far + 2, Some(far + 5), far + 6),
+            (0, Some(far + 7), far + 8),
+        ] {
+            let revision = db.revision_of("a", in_use, set_aside).await.unwrap();
+            assert_eq!(revision, expected, "{in_use} {set_aside:?}");
+        }
+        assert!(db.revision_of("a", u64::MAX, None).await.is_err());
+        assert_eq!(db.revision_of("a", 0, None).await.unwrap(), far + 8);
+    }
+
+    #[tokio::test]
+    async fn a_database_keeps_its_name() {
+        let (dir, db) = open().await;
+        let name = db.name().await.unwrap();
+        db.close().await;
+        let db = Db::open(&dir.path().join("test.db")).await.unwrap();
+        assert_eq!(db.name().await.unwrap(), name);
+        let (_other, other) = open().await;
+        assert_ne!(other.name().await.unwrap(), name);
+    }
+
+    #[tokio::test]
+    async fn a_site_is_set_aside_since_the_first_time() {
+        let (dir, db) = open().await;
+        let (previous, nothing) = (InUse::Previous, InUse::EmergencyOnly);
+        let (_, is_told) = db.set_aside(5, previous).await.unwrap();
+        assert!(!is_told);
+        sqlx::query("UPDATE set_aside SET since = 1000")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let letter = Letter {
+            subject: "News".into(),
+            text: "Text".into(),
+            recording: None,
+        };
+        let to = MailAddress::parse("sam@office.example").unwrap();
+        db.tell_set_aside(5, &to, &letter).await.unwrap();
+        db.close().await;
+
+        let db = Db::open(&dir.path().join("test.db")).await.unwrap();
+        let patience = Patience {
+            tries: 1,
+            timeouts: 1,
+            longest_wait: Duration::from_secs(60),
+        };
+        let due = db.due_notices(SystemTime::now(), patience).await.unwrap();
+        assert_eq!((due.len(), &*due[0].subject), (1, "News"));
+        let since = from_unix_seconds(1000);
+        assert_eq!(db.set_aside(5, previous).await.unwrap(), (since, true));
+        // It has become worse, and then someone has tried it again.
+        for (revision, in_use) in [(5, nothing), (6, nothing)] {
+            let (since, is_told) = db.set_aside(revision, in_use).await.unwrap();
+            assert!(since > from_unix_seconds(1000) && !is_told, "{revision}");
+        }
+        db.tell_set_aside(6, &to, &letter).await.unwrap();
+        db.forget_set_aside().await.unwrap();
+        let (_, is_told) = db.set_aside(6, nothing).await.unwrap();
+        assert!(!is_told, "it has worked in between");
+    }
+
+    #[tokio::test]
+    async fn a_removed_phone_is_known_by_whoever_had_it() {
+        let (_dir, db) = open().await;
+        let phone = add(&db, "101").await.unwrap();
+        let removed = add(&db, "102").await.unwrap();
+        db.delete_device(&Caller::admin(), &removed).await.unwrap();
+        let stranger = new_device_id();
+        let among = [phone, removed.clone(), stranger.clone()];
+        let expected = [
+            Removed {
+                device: removed,
+                extension: Some(number("102")),
+            },
+            Removed {
+                device: stranger,
+                extension: None,
+            },
+        ];
+        assert_eq!(db.removed_among(&among).await.unwrap(), expected);
+        assert_eq!(db.removed_among(&[]).await.unwrap(), []);
+    }
+}

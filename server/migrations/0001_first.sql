@@ -8,11 +8,24 @@ CREATE TABLE site (
     database TEXT    NOT NULL,
     -- Goes up when there is something new to send, and always means the same site.
     revision INTEGER NOT NULL,
-    -- A hash of the site with this revision.
+    -- A hash of the site with this revision. Null if the next site has to have a new one, even if
+    -- it is the same.
     content  TEXT
 ) STRICT;
 
 INSERT INTO site (one, database, revision) VALUES (1, lower(hex(randomblob(16))), 0);
+
+-- The last site with which the engine has failed at every start. The engine says so again and again
+-- until it has a newer one that works.
+CREATE TABLE set_aside (
+    one      INTEGER NOT NULL PRIMARY KEY CHECK (one = 1),
+    revision INTEGER NOT NULL,
+    -- The site before it, or only what calls to emergency services need.
+    in_use   TEXT    NOT NULL CHECK (in_use IN ('previous', 'emergency_only')),
+    since    INTEGER NOT NULL,
+    -- Whether there is a mail about it.
+    told     INTEGER NOT NULL DEFAULT 0
+) STRICT;
 
 -- Every mailbox there has ever been. No number is used again, because the files of the one before
 -- could still be there. They are random, so that this also holds after a database was lost.
@@ -123,12 +136,13 @@ CREATE TABLE steady_clock (
     wall    INTEGER NOT NULL
 ) STRICT;
 
--- Whoever got the mail of an extension until now and has to be told that this has ended.
+-- Mails that are not about a message: to whoever got the mail of an extension until now, and to
+-- whoever looks after the site.
 CREATE TABLE mail_notices (
     id          INTEGER NOT NULL PRIMARY KEY,
-    number      TEXT    NOT NULL,
-    name        TEXT    NOT NULL,
     address     TEXT    NOT NULL,
+    subject     TEXT    NOT NULL,
+    text        TEXT    NOT NULL,
     created_at  INTEGER NOT NULL,
     tries       INTEGER NOT NULL DEFAULT 0,
     timeouts    INTEGER NOT NULL DEFAULT 0,

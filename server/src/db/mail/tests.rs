@@ -234,7 +234,8 @@ async fn whoever_loses_the_mail_is_told_even_after_a_restart() {
     assert_eq!(notices.len(), 1);
     let notice = &notices[0];
     assert_eq!(notice.address.expose(), SAM);
-    assert_eq!(notice.number, number("101"));
+    let subject = "No more mail about voicemail for Reception (101)";
+    assert_eq!(notice.subject, subject);
     let is_due = async |now| !db.due_notices(now, PATIENCE).await.unwrap().is_empty();
     let later = now + MINUTE;
     assert!(db.claim_notice(notice.id, later).await.unwrap());
@@ -280,8 +281,8 @@ async fn notices_are_not_kept_for_ever() {
     assert_eq!(count().await, 0);
 
     let many = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600) \
-                INSERT INTO mail_notices (number, name, address, created_at) \
-                SELECT '101', 'Reception', 'sam@office.example', ? FROM n";
+                INSERT INTO mail_notices (address, subject, text, created_at) \
+                SELECT 'sam@office.example', 'News', 'Text', ? FROM n";
     let many = sqlx::query(many).bind(unix_seconds(now)).execute(&db.pool);
     many.await.unwrap();
     take_away().await;

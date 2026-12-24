@@ -161,6 +161,7 @@ impl FakeServer {
             password_file: path("password"),
             ca_file: path("ca.pem"),
             from: MailAddress::parse("voicemail@office.example").ok(),
+            warnings: None,
         }
     }
 

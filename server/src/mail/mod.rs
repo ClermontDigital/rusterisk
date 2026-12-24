@@ -1,4 +1,4 @@
-//! Mail about new messages.
+//! Mail about new messages, and a few others.
 //!
 //! Nothing waits for it. A mail server that is slow, wrong or gone costs mails, and never a
 //! message or a call. Addresses, keys and what the mail server says are never logged.
@@ -30,14 +30,17 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-pub use self::settings::{
-    Encryption, MAIL_FROM, MailServer, MailSettings, SMTP_CA_FILE, SMTP_PASSWORD_FILE, SMTP_SERVER,
-    SMTP_TLS, SMTP_USER,
-};
 use self::{
-    letter::{Letter, Person, Writer},
+    letter::Writer,
     limit::Hourly,
     sender::{MailError, Sender},
+};
+pub use self::{
+    letter::{Caretaker, Letter, Person, moved},
+    settings::{
+        Encryption, MAIL_FROM, MailServer, MailSettings, SMTP_CA_FILE, SMTP_PASSWORD_FILE,
+        SMTP_SERVER, SMTP_TLS, SMTP_USER, WARNING_MAIL,
+    },
 };
 /// Mail is in the same three states as pushes.
 pub use crate::push::PushState as MailState;
@@ -467,17 +470,16 @@ impl Mailer {
         Ok(outcome_of(sent))
     }
 
-    /// Tells the old address that mail goes elsewhere now.
     async fn send_notice(&self, sender: &Sender, notice: &DueNotice) -> Result<Outcome, DbError> {
         let after_timeout = self.after_timeout();
         if !self.db.claim_notice(notice.id, after_timeout).await? {
             return Ok(Outcome::NotTried);
         }
-        let person = Person {
-            name: &notice.name,
-            number: &notice.number,
+        let letter = Letter {
+            subject: notice.subject.clone(),
+            text: notice.text.clone(),
+            recording: None,
         };
-        let letter = self.writer.moved(person);
         let sent = self.try_to_send(sender, &notice.address, letter).await;
         match sent {
             Ok(()) => self.db.notice_sent(notice.id).await?,

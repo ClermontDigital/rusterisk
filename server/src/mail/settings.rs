@@ -10,6 +10,7 @@ pub const SMTP_USER: &str = "RUSTERISK_SMTP_USER";
 pub const SMTP_PASSWORD_FILE: &str = "RUSTERISK_SMTP_PASSWORD_FILE";
 pub const SMTP_CA_FILE: &str = "RUSTERISK_SMTP_CA_FILE";
 pub const MAIL_FROM: &str = "RUSTERISK_MAIL_FROM";
+pub const WARNING_MAIL: &str = "RUSTERISK_WARNING_MAIL";
 
 /// The settings as far as they are valid. Whether they are enough is found out later, because
 /// mail must not keep the service from starting.
@@ -23,6 +24,8 @@ pub struct MailSettings {
     pub password_file: Option<String>,
     pub ca_file: Option<String>,
     pub from: Option<MailAddress>,
+    /// Whoever looks after the site. Warnings go there.
+    pub warnings: Option<MailAddress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

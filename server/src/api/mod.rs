@@ -113,6 +113,12 @@ fn routes() -> Routes {
     Routes::default()
         .add(Anyone, Method::GET, "/healthz", healthz)
         .add(Admin, Method::GET, "/api/v1/status", admin::status)
+        .add(
+            Admin,
+            Method::POST,
+            "/api/v1/engine/try-again",
+            admin::try_site_again,
+        )
         .add(Admin, Method::GET, "/api/v1/extensions", admin::list)
         .add(Admin, Method::POST, "/api/v1/extensions", admin::create)
         .add(
@@ -468,6 +474,7 @@ mod tests {
                 has_voicemail: true,
             },
             start_empty: false,
+            caretaker: None,
         };
         let timing = EngineTiming {
             retry_first: Duration::from_millis(10),
