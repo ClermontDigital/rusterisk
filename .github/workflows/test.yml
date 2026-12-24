@@ -233,17 +233,24 @@ jobs:
             answer 10003 "GET /api/v1/status" |
               jq --exit-status '.engine == "connected" and .pending == null'
           }
-          for try in $(seq 61); do
-            works && break
-            [ "$try" -le 60 ] || { docker compose logs; exit 1; }
-            sleep 1
-          done
+          until_it_works() {
+            for try in $(seq 61); do
+              works && break
+              [ "$try" -le 60 ] || { docker compose logs; exit 1; }
+              sleep 1
+            done
+          }
+          until_it_works
           answer 10003 "POST /api/v1/extensions" '{"number":"109","name":"Reception"}' |
             jq --exit-status .applied
-          # What an update asks: the old server, and the new release with a copy of the data.
+          # What an update asks: the old server, and the new release with a copy of the data. Nobody
+          # writes while it is made.
           docker exec "$server" rusterisk-server calls
-          docker exec "$server" cp /data/rusterisk.db /data/before.new
+          docker compose stop server
+          docker compose run --rm --no-deps -T --entrypoint cp server /data/rusterisk.db /data/before.new
           docker compose run --rm --no-deps -T server check-database before.new
+          docker compose start server
+          until_it_works
           # The user of the health check gets nothing else, and nobody else gets anything.
           answer 10001 "GET /api/v1/status" | jq --exit-status '.error.code == "forbidden"'
           [ -z "$(answer 0 "GET /healthz")" ]
