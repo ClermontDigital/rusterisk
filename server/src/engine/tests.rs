@@ -489,6 +489,7 @@ async fn an_empty_database_takes_no_phones_away() {
         if start_empty {
             setup.fake.until(|site| site.extensions.is_empty()).await;
             setup.until_nothing_waits().await;
+            assert_eq!(setup.db.older_copy().await.unwrap(), None);
         } else {
             setup.until_reason("another database").await;
             assert!(!setup.add("102").await);
@@ -892,10 +893,13 @@ async fn a_mail_names_the_removed_phones_that_work_again() {
     assert!(mail.text.ends_with(&named), "{}", mail.text);
 }
 
-/// Then the engine can know numbers that this database has never given.
+/// Then the engine can know numbers that this database has never given. Somebody has to look at
+/// what has come back with it.
 #[tokio::test]
 async fn after_a_restore_a_new_site_has_a_new_number() {
+    let (logged, _guard) = capture(tracing::Level::WARN);
     let setup = Setup::new().await;
+    assert_eq!(setup.db.older_copy().await.unwrap(), None);
     let site = setup.fake.site().unwrap();
     let with = |revision| link::Site {
         revision,
@@ -910,6 +914,16 @@ async fn after_a_restore_a_new_site_has_a_new_number() {
     assert_eq!(new.extensions, site.extensions);
     setup.until_nothing_waits().await;
     assert_eq!(setup.engine.set_aside(), None);
+    assert!(setup.db.older_copy().await.unwrap().is_some());
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    setup.fake.start_again();
+    setup.until_connected(true).await;
+    setup
+        .mailed(&["An older copy of the data is in use"])
+        .await;
+    let warned = logged.text().matches("an older copy of the data").count();
+    assert_eq!(warned, 1);
 }
 
 /// The pages say what a call to emergency services would find, so they cannot wait for the second

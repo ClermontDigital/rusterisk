@@ -68,6 +68,56 @@ impl Db {
         Ok(next)
     }
 
+    /// Call this with the highest revision of this database that the engine names. If this database
+    /// has never given it, it is an older copy, and what was removed since then is back. Says
+    /// whether that is news, and puts the mail about it in line.
+    pub async fn notice_older_copy(
+        &self,
+        highest: u64,
+        mail: Option<(&MailAddress, Letter)>,
+    ) -> Result<bool, DbError> {
+        let mut tx = self.begin().await?;
+        // The next site gets a higher number than this.
+        let is_older = sqlx::query(
+            "UPDATE site SET older_since = ?1, revision = ?2, content = NULL WHERE revision < ?2",
+        )
+        .bind(unix_seconds(SystemTime::now()))
+        .bind(stored(highest)?)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if is_older {
+            if let Some((to, letter)) = mail {
+                insert_notice(&mut tx, to, &letter).await?;
+            }
+            tx.commit().await?;
+        }
+        Ok(is_older)
+    }
+
+    /// Since when an older copy is in use that nobody has looked through.
+    pub async fn older_copy(&self) -> Result<Option<SystemTime>, DbError> {
+        let row = sqlx::query("SELECT older_since FROM site").fetch_one(&self.pool);
+        let since: Option<i64> = row.await?.try_get("older_since")?;
+        Ok(since.map(from_unix_seconds))
+    }
+
+    /// Somebody has looked through phones and accounts, and removed what should not be there.
+    pub async fn check_older_copy(&self, by: &Caller) -> Result<(), DbError> {
+        let mut tx = self.begin_for(by).await?;
+        let done =
+            sqlx::query("UPDATE site SET older_since = NULL WHERE older_since IS NOT NULL")
+                .execute(&mut *tx)
+                .await?;
+        if done.rows_affected() > 0 {
+            self.record_site(&mut tx, by, Action::CheckOlderCopy)
+                .await?;
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+
     /// Gives the site a new revision without a change, for an engine that has failed with it. It
     /// would not get the one from before again.
     pub async fn try_site_again(&self, by: &Caller) -> Result<(), DbError> {
@@ -237,6 +287,36 @@ mod tests {
             assert!(matches!(refused, Err(DbError::LastRevision)));
         }
         assert_eq!(db.revision_of("a", 0, None).await.unwrap(), far + 8);
+    }
+
+    #[tokio::test]
+    async fn an_older_copy_is_news_once() {
+        let (_dir, db) = open().await;
+        let last = db.revision_of("a", 0, None).await.unwrap();
+        let notice = async |highest| db.notice_older_copy(highest, None).await.unwrap();
+        for known in [0, last - 1, last] {
+            assert!(!notice(known).await, "{known}");
+        }
+        assert_eq!(db.older_copy().await.unwrap(), None);
+        assert_eq!(db.revision_of("a", last, None).await.unwrap(), last);
+
+        let newer = last + 1_000_000;
+        assert!(notice(newer).await);
+        assert!(db.older_copy().await.unwrap().is_some());
+        assert!(!notice(newer).await);
+        // Also if it is the same as before, because the engine knows that number as something else.
+        assert_eq!(
+            db.revision_of("a", newer, None).await.unwrap(),
+            newer + 1
+        );
+        let by = Caller::admin();
+        for _ in 0..2 {
+            db.check_older_copy(&by).await.unwrap();
+            assert_eq!(db.older_copy().await.unwrap(), None);
+        }
+        let (audit, _) = db.audit(None, 10).await.unwrap();
+        let actions: Vec<_> = audit.iter().map(|entry| &*entry.action).collect();
+        assert_eq!(actions, ["check_older_copy"]);
     }
 
     #[tokio::test]

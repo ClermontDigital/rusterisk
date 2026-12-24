@@ -146,6 +146,43 @@ async fn lost_data_takes_no_phones_away() {
     }
 }
 
+/// Somebody has put a copy from before a phone was stolen back, and the engine has its own disk.
+#[tokio::test]
+async fn an_older_copy_of_the_data_is_noticed() {
+    let mut test = TestServer::start().await;
+    test.create("101").await;
+    test.create("102").await;
+    let older_copy = async |test: &TestServer| {
+        let status = test.admin("GET", "/api/v1/status", Value::Null).await;
+        status.json()["older_copy"].clone()
+    };
+    assert_eq!(older_copy(&test).await, Value::Null);
+    test.stop().await;
+    let (database, copy) = (test.path("data/rusterisk.db"), test.path("copy.db"));
+    fs::copy(&database, &copy).unwrap();
+    test.start_again().await;
+    let gone = test.admin("DELETE", "/api/v1/extensions/102", Value::Null);
+    assert!(gone.await.applied());
+    test.stop().await;
+    fs::copy(&copy, &database).unwrap();
+    // It is known until somebody has looked at it.
+    for _ in 0..2 {
+        test.start_again().await;
+        test.until_status("connected", false).await;
+        assert!(test.extension("102").is_some());
+        let since = older_copy(&test).await["since"].clone();
+        assert!(since.as_str().unwrap().ends_with('Z'));
+        test.stop().await;
+    }
+    test.start_again().await;
+    let checked = test.admin("POST", "/api/v1/older-copy/checked", Value::Null);
+    assert_eq!(checked.await.status, 204);
+    assert_eq!(older_copy(&test).await, Value::Null);
+    let audit = test.admin("GET", "/api/v1/audit?limit=1", Value::Null);
+    let newest = &audit.await.json()["entries"][0];
+    assert_eq!(newest["action"], "check_older_copy");
+}
+
 #[tokio::test]
 async fn removing_the_last_extension_is_not_a_loss() {
     let mut test = TestServer::start().await;
