@@ -246,10 +246,12 @@ jobs:
           # One phone and no line, because these containers have a way to the internet.
           PYTHONPATH=tests python3 -c '
           import json
-          from calltest.site import Site
+          from calltest.site import Site, check_lines
           site = Site()
           site.add("101")
-          print(json.dumps(site.for_engine()))' > "$RUSTERISK_SITE_FILE"
+          site = site.for_engine()
+          check_lines(site)
+          print(json.dumps(site))' > "$RUSTERISK_SITE_FILE"
           docker compose up --detach
           server=$(docker compose ps --quiet server)
           folder=$(docker volume inspect --format '{{.Mountpoint}}' rusterisk_web)
@@ -601,7 +603,10 @@ jobs:
           fi
       # Nothing that a test calls may ring a real telephone. So these files have only addresses that
       # belong to nobody (RFC 5737) or to the machine itself, and no line goes to a name. The tests
-      # look up all other addresses when they run. See check_lines in tests/calltest/site.py.
+      # look up all other addresses when they run.
+      # This is only a search. It does not see IPv6, a name in a variable, or how large a network is.
+      # What holds is check_lines in tests/calltest/site.py, Site in crates/engine/tests/support, and
+      # that the network of tests/run.sh has no way out.
       - name: Addresses in the tests
         run: |
           address='([0-9]{1,3}\.){3}[0-9]{1,3}'
@@ -620,7 +625,7 @@ jobs:
           bad=0
           sed -E "s/(^|[^0-9])($good)/\1/g" "$RUNNER_TEMP/lines" | grep -E "$address" && bad=1
           grep -E "$name" "$RUNNER_TEMP/lines" && bad=1
-          grep -E "Ipv4Addr::(new|from)" "$RUNNER_TEMP/lines" && bad=1
+          grep -E "Ipv4Addr::(new|from)|Addr::from\(\(*\[|\[[0-9, ]+\]\.into\(\)" "$RUNNER_TEMP/lines" && bad=1
           if [ "$bad" = 1 ]; then
             echo "::error::Take an address of RFC 5737, such as 192.0.2.1, and write it with dots"
             exit 1
