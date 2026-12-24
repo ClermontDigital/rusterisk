@@ -10,6 +10,9 @@ use types::{Lane, TrunkId};
 
 use super::*;
 use crate::{
+    disk::disk,
+    files::made_up::MadeUp,
+    kept::Kept,
     memory::Meter,
     queue::{Crowd, Receiver, queue},
     test_support::{LONG, Server, own_user, site},
@@ -22,8 +25,10 @@ struct Bench {
     journal: JournalId,
     tasks: Receiver<Task>,
     memory: Memory,
+    files: MadeUp,
     end: Option<oneshot::Sender<()>>,
-    thread: Option<thread::JoinHandle<()>>,
+    /// This one and that of the disk.
+    threads: Vec<thread::JoinHandle<()>>,
 }
 
 fn bench(user: u32, site: Option<Site>) -> Bench {
@@ -36,6 +41,8 @@ fn bench_at(folder: TempDir, path: PathBuf, user: u32, site: Option<Site>) -> Be
     let (to_exchange, tasks) = queue(&Crowd::default(), || {});
     let journal = JournalId::generate(&mut types::Repeatable::new(5));
     let memory = Memory::default();
+    let files = MadeUp::default();
+    let (disk, disk_thread) = disk(Kept::open(files.clone()), Clock::start());
     let link = LinkThread {
         link: Link {
             path: path.clone(),
@@ -46,9 +53,10 @@ fn bench_at(folder: TempDir, path: PathBuf, user: u32, site: Option<Site>) -> Be
         clock: Clock::start(),
         to_exchange,
         memory: memory.clone(),
+        disk,
     };
     let (end, ended) = oneshot::channel();
-    let thread = thread::spawn(move || {
+    let link_thread = thread::spawn(move || {
         let runtime = crate::new_runtime().unwrap();
         link.run(&runtime, ended, &Pulse::default());
     });
@@ -58,16 +66,19 @@ fn bench_at(folder: TempDir, path: PathBuf, user: u32, site: Option<Site>) -> Be
         journal,
         tasks,
         memory,
+        files,
         end: Some(end),
-        thread: Some(thread),
+        threads: vec![link_thread, thread::spawn(|| disk_thread.run())],
     }
 }
 
 impl Drop for Bench {
     fn drop(&mut self) {
         self.end = None;
-        let thread = self.thread.take().unwrap().join();
-        assert!(thread::panicking() || thread.is_ok());
+        for thread in self.threads.drain(..) {
+            let thread = thread.join();
+            assert!(thread::panicking() || thread.is_ok());
+        }
     }
 }
 
@@ -90,6 +101,18 @@ impl Bench {
         server.greet();
         assert!(matches!(self.task(), Task::ServerHere(true)));
         server
+    }
+
+    fn status(&self, server: &mut Server) -> EngineStatus {
+        server.say(&Order::Status);
+        let Task::Look(say) = self.task() else {
+            panic!("not a question");
+        };
+        say.send(Seen::default()).unwrap();
+        let Some(Event::Status(status)) = server.hear() else {
+            panic!("not a status");
+        };
+        *status
     }
 
     /// The exchange and the network both use what the server has sent.
@@ -188,12 +211,7 @@ fn a_second_connection_is_closed_while_the_first_one_lives() {
     for _ in 0..3 {
         assert_eq!(Server::connect(&bench.path).hear(), None);
     }
-    first.say(&Order::Status);
-    let Task::Look(say) = bench.task() else {
-        panic!("not a question");
-    };
-    say.send(Seen::default()).unwrap();
-    assert!(matches!(first.hear(), Some(Event::Status(_))));
+    bench.status(&mut first);
 }
 
 /// A server that starts again must not be taken for a second one.
@@ -269,8 +287,50 @@ fn a_site_is_applied_once_all_threads_use_it() {
     use_it.try_send(()).unwrap();
     server.hears_nothing();
     use_it.try_send(()).unwrap();
-    let (revision, saved) = (8, false);
+    let (revision, saved) = (8, true);
     assert_eq!(server.hear(), Some(Event::Applied { revision, saved }));
+    assert!(bench.status(&mut server).saved);
+}
+
+/// The phones that are in it work, and those that are not are out. Only the next start would not
+/// know of it.
+#[test]
+fn a_site_that_cannot_be_saved_is_used_all_the_same() {
+    let bench = bench(own_user(), Some(site()));
+    let files = bench.files.clone();
+    let mut server = bench.server();
+    assert!(!bench.status(&mut server).saved);
+    let mut apply_next = |revision, saved| {
+        server.say(&apply(Site {
+            revision,
+            ..site()
+        }));
+        assert_eq!(bench.use_site().revision, revision);
+        let mut heard = Vec::new();
+        while !matches!(heard.last(), Some(Event::Applied { .. })) {
+            heard.push(server.next().unwrap());
+        }
+        assert_eq!(heard.pop(), Some(Event::Applied { revision, saved }));
+        let status = bench.status(&mut server);
+        assert_eq!((status.revision, status.saved), (revision, saved));
+        heard.len()
+    };
+    apply_next(8, true);
+    // A full one says so at once.
+    files.fail(0..usize::MAX);
+    apply_next(9, false);
+    files.fail(0..0);
+    apply_next(10, true);
+    // One that hangs does not say anything. The server hears in the meantime that we are here.
+    let hangs = files.hang();
+    let alive = (11..15).map(|revision| apply_next(revision, false));
+    assert!(alive.sum::<usize>() >= 2);
+    drop(hangs);
+    let start = Instant::now();
+    while !bench.status(&mut server).saved {
+        assert!(start.elapsed() < LONG, "it is never saved");
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 
 #[test]
@@ -531,16 +591,8 @@ fn the_status_warns_of_a_lack_of_memory() {
         used: || Some(400 * 1024 * 1024),
     };
     meter.look();
-    server.say(&Order::Status);
-    let Task::Look(say) = bench.task() else {
-        panic!("not a question");
-    };
-    say.send(Seen::default()).unwrap();
-    let Some(Event::Status(status)) = server.hear() else {
-        panic!("not a status");
-    };
     assert_eq!(
-        *status.warnings,
+        *bench.status(&mut server).warnings,
         [memory::Level::Short.warning().unwrap().into()]
     );
 }
@@ -558,13 +610,8 @@ fn what_it_does_not_know_is_passed_over() {
     }
     let (store, seq) = (Store::Calls, 9);
     server.say(&Order::Seen { store, seq });
-    server.say(&Order::Status);
-    // The first that anyone hears of all this is the last one.
-    let Task::Look(say) = bench.task() else {
-        panic!("not a question");
-    };
-    say.send(Seen::default()).unwrap();
-    assert!(matches!(server.hear(), Some(Event::Status(_))));
+    // The first that anyone hears of all this is this question.
+    bench.status(&mut server);
 }
 
 /// The server must not wait for an answer that never comes.

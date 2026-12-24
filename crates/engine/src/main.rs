@@ -1,14 +1,15 @@
 //! Makes the calls. Gives `calls`, `sip` and `sound` their sockets, clock and threads.
 //!
 //! Three threads do the work. The network speaks SIP, the exchange decides about calls, and the
-//! sound is passed on by a thread that does nothing else. A fourth one talks to the server. They
-//! share nothing but queues. The main thread sees to it that all of them move on.
+//! sound is passed on by a thread that does nothing else. A fourth one talks to the server, and a
+//! fifth one writes to the disk. They share nothing but queues. The main thread sees to it that all
+//! of them move on, except the one that may have to wait for a disk.
 
 mod complaints;
+mod disk;
 mod exchange;
-// The site is the first that will be kept in one.
-#[allow(dead_code)]
 mod files;
+mod kept;
 mod link;
 mod memory;
 mod network;
@@ -31,8 +32,10 @@ use std::{
 };
 
 use crate::{
+    disk::disk,
     exchange::{ExchangeThread, Rules, bell},
     files::{Folder, InUse},
+    kept::Kept,
     link::{Link, LinkThread, NO_SITE},
     memory::{Memory, Meter, Used},
     network::{GOODBYE, NetworkThread, Signalling},
@@ -159,7 +162,7 @@ struct Engine<R, S, B> {
     socket: UdpSocket,
     ports: Ports,
     link: Link,
-    folder: Folder,
+    kept: Kept<Folder>,
     used: Used,
 }
 
@@ -169,8 +172,11 @@ impl Engine<Exchange, Sip, Sound> {
         let folder = Folder::open(&settings.data);
         let folder = folder.map_err(|InUse| StartError::InUse(settings.data.clone()))?;
         let random = || SystemRandom::new().map_err(StartError::System);
-        let in_use = settings.site_file.as_deref().map(settings::read_site);
-        let in_use = in_use.transpose()?.map(Arc::new);
+        let mut kept = Kept::open(folder);
+        let in_use = match &settings.site_file {
+            Some(file) => Some(Arc::new(settings::read_site(file)?)),
+            None => kept.choose(),
+        };
         let site = match &in_use {
             Some(site) => Arc::clone(site),
             None => {
@@ -224,7 +230,7 @@ impl Engine<Exchange, Sip, Sound> {
                 journal: JournalId::generate(&mut random()?),
                 site: in_use,
             },
-            folder,
+            kept,
             used: memory::used,
         })
     }
@@ -292,11 +298,13 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             goodbye,
             state: network::State::default(),
         };
+        let (disk, disk_thread) = disk(self.kept, self.clock);
         let link = LinkThread {
             link: self.link,
             clock: self.clock,
             to_exchange: link_to_exchange,
             memory: memory.clone(),
+            disk,
         };
         let meter = Meter {
             memory,
@@ -305,7 +313,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             used: self.used,
         };
         let link_runtime = new_runtime()?;
-        let mut threads = Threads::new(stop, meter, self.folder);
+        let mut threads = Threads::new(stop, meter);
         threads.start("exchange", move |pulse| {
             let _keep_link: oneshot::Sender<()> = keep_link;
             exchange.run(pulse)
@@ -319,6 +327,10 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             // If nobody can ask any more, that counts as asking.
             let stopped = async { stopped.await.unwrap_or_default() };
             runtime.block_on(network.run(stopped, pulse));
+            Ok(())
+        })?;
+        threads.start_unwatched("disk", move || {
+            disk_thread.run();
             Ok(())
         })?;
         Ok(threads)
@@ -347,8 +359,6 @@ struct Threads {
     ended: mpsc::Receiver<()>,
     watchdog: Watchdog,
     meter: Meter,
-    /// No other engine gets it before all of them have ended.
-    folder: Folder,
 }
 
 struct SaysWhenItEnds(mpsc::Sender<()>);
@@ -360,7 +370,7 @@ impl Drop for SaysWhenItEnds {
 }
 
 impl Threads {
-    fn new(stop: oneshot::Sender<()>, meter: Meter, folder: Folder) -> Self {
+    fn new(stop: oneshot::Sender<()>, meter: Meter) -> Self {
         let (end, ended) = mpsc::channel(8);
         Self {
             all: Vec::new(),
@@ -369,7 +379,6 @@ impl Threads {
             ended,
             watchdog: Watchdog::default(),
             meter,
-            folder,
         }
     }
 
@@ -378,12 +387,21 @@ impl Threads {
         name: &'static str,
         work: impl FnOnce(&Pulse) -> io::Result<()> + Send + 'static,
     ) -> Result<(), StartError> {
-        let end = SaysWhenItEnds(self.end.clone());
         let pulse = self.watchdog.watch(name);
+        self.start_unwatched(name, move || work(&pulse))
+    }
+
+    /// For a thread that may hang without ending the engine.
+    fn start_unwatched(
+        &mut self,
+        name: &'static str,
+        work: impl FnOnce() -> io::Result<()> + Send + 'static,
+    ) -> Result<(), StartError> {
+        let end = SaysWhenItEnds(self.end.clone());
         let builder = thread::Builder::new().name(name.into());
         let handle = builder.spawn(move || {
             let _end = end;
-            work(&pulse)
+            work()
         });
         self.all.push((name, handle.map_err(StartError::System)?));
         Ok(())
@@ -403,7 +421,6 @@ impl Threads {
             mut ended,
             mut watchdog,
             meter,
-            folder: _folder,
         } = self;
         drop(end);
         // Nothing is logged from here on. If nobody reads the log, whoever writes to it waits for

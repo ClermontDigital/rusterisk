@@ -76,6 +76,17 @@ impl Office {
         change: impl FnOnce(Exchange) -> R + Send + 'static,
     ) -> Self {
         let folder = TempDir::new().unwrap();
+        std::fs::create_dir(folder.path().join("data")).unwrap();
+        Self::open_in(folder, settings, site, change)
+    }
+
+    /// With what an earlier engine has kept in this folder.
+    fn open_in<R: Rules>(
+        folder: TempDir,
+        settings: Settings,
+        site: Option<Site>,
+        change: impl FnOnce(Exchange) -> R + Send + 'static,
+    ) -> Self {
         let site_file = site.map(|site| {
             let file = folder.path().join("site.json");
             std::fs::write(&file, serde_json::to_vec(&site).unwrap()).unwrap();
@@ -84,7 +95,7 @@ impl Office {
         let settings = Settings {
             site_file,
             socket: folder.path().join("engine.sock"),
-            data: folder.path().into(),
+            data: folder.path().join("data"),
             ..settings
         };
         let phones = (HERE, settings.phone_port).into();
@@ -100,7 +111,7 @@ impl Office {
                 socket: engine.socket,
                 ports: engine.ports,
                 link: engine.link,
-                folder: engine.folder,
+                kept: engine.kept,
                 used: engine.used,
             };
             let threads = engine.start(runtime, GOODBYE)?;
@@ -121,9 +132,10 @@ impl Office {
         (server, hello)
     }
 
-    fn close(self) {
+    fn close(self) -> TempDir {
         self.ask.try_send(()).unwrap();
         self.engine.join().unwrap().unwrap();
+        self.folder
     }
 }
 
@@ -134,7 +146,7 @@ fn apply(server: &mut Server, site: Site, allow: Allow) -> Option<Event> {
 }
 
 fn applied(revision: u64) -> Option<Event> {
-    let saved = false;
+    let saved = true;
     Some(Event::Applied { revision, saved })
 }
 
@@ -191,6 +203,34 @@ fn an_office_without_a_file_works_as_soon_as_the_server_has_sent_a_site() {
     assert!(time < Duration::from_secs(3), "{time:?}");
     // Without the server, calls go on.
     drop(server);
+    first.call("102");
+    second.expect("INVITE ");
+    office.close();
+}
+
+/// The server may be down for days.
+#[test]
+fn after_a_restart_the_phones_work_without_the_server() {
+    let numbers = ["101", "102"];
+    let office = Office::open(None);
+    let (mut server, _) = office.server();
+    let new = site(3, &numbers);
+    assert_eq!(apply(&mut server, new, Allow::default()), applied(3));
+    assert!(ask(&mut server).saved);
+    let folder = office.close();
+
+    let office = Office::open_in(folder, settings(), None, |exchange| exchange);
+    // Its phones can sign in when the server can connect.
+    let (mut server, hello) = office.server();
+    let is_the_same = matches!(hello, Some(Event::Hello { revision: 3, .. }));
+    assert!(is_the_same, "{hello:?}");
+    assert!(ask(&mut server).saved);
+    drop(server);
+    let [mut first, second] = numbers.map(|number| {
+        let mut phone = Phone::new(number, office.phones);
+        phone.sign_in();
+        phone
+    });
     first.call("102");
     second.expect("INVITE ");
     office.close();

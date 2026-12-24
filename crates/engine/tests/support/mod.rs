@@ -20,6 +20,7 @@ use std::{
 };
 
 use rustix::process::{Pid, Signal, kill_process};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 pub const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -63,6 +64,15 @@ impl Site {
     /// What the engine keeps.
     pub fn data(&self) -> PathBuf {
         self.folder.path().join("data")
+    }
+
+    /// As if an earlier engine had written this file.
+    pub fn has_kept(&self, path: &str, content: &[u8]) {
+        let path = self.data().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let digits = Sha256::digest(content);
+        let sum: String = digits.iter().map(|byte| format!("{byte:02x}")).collect();
+        fs::write(path, [sum.as_bytes(), b"\n", content].concat()).unwrap();
     }
 
     pub fn command(&self) -> Command {

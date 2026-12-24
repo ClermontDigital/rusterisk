@@ -48,6 +48,9 @@ pub trait Files: Send + 'static {
 
     /// Goes well if there is one already.
     fn make_folder(&self, path: &str) -> io::Result<()>;
+
+    /// Fails if there is still something in it.
+    fn remove_folder(&self, path: &str) -> io::Result<()>;
 }
 
 /// The folder on the disk. No other engine can use it at the same time.
@@ -197,13 +200,18 @@ impl Files for Folder {
             made => Ok(made?),
         }
     }
+
+    fn remove_folder(&self, path: &str) -> io::Result<()> {
+        let (folder, name) = self.find(path)?;
+        Ok(unlinkat(folder, name, AtFlags::REMOVEDIR)?)
+    }
 }
 
 /// Puts this content in the place of the old one, or fails and leaves the old one there. If only
 /// the last step fails, either of them can be there after a power cut.
 pub fn replace(files: &impl Files, path: &str, content: &[u8]) -> io::Result<()> {
     let new = format!("{path}.new");
-    let bytes = [sum(content).as_bytes(), content].concat();
+    let bytes = [sum(content).as_bytes(), b"\n", content].concat();
     let write = || {
         make_folders(files, path)?;
         // An earlier attempt can have left one behind.
@@ -243,14 +251,17 @@ fn parent(path: &str) -> &str {
 
 /// What `replace` has written. Fails if it has changed since then.
 pub fn read(files: &impl Files, path: &str, most: usize) -> io::Result<Option<Vec<u8>>> {
-    let Some(mut bytes) = files.read(path, most.saturating_add(SUM_BYTES))? else {
+    let Some(mut bytes) = files.read(path, most.saturating_add(FIRST_LINE))? else {
         return Ok(None);
     };
-    let parts = bytes.split_at_checked(SUM_BYTES);
-    if parts.is_none_or(|(written, content)| sum(content).as_bytes() != written) {
+    let parts = bytes.split_at_checked(FIRST_LINE);
+    let is_other = |(line, content): (&[u8], &[u8])| {
+        line.strip_suffix(b"\n") != Some(sum(content).as_bytes())
+    };
+    if parts.is_none_or(is_other) {
         return Err(io::Error::other("it is damaged"));
     }
-    bytes.drain(..SUM_BYTES);
+    bytes.drain(..FIRST_LINE);
     Ok(Some(bytes))
 }
 
@@ -270,17 +281,15 @@ pub fn read_json<T: DeserializeOwned>(
     self::read(files, path, most)?.map(read).transpose()
 }
 
-/// 64 digits and the end of the line.
-const SUM_BYTES: usize = 65;
+/// In front of each content is its sum, with 64 digits.
+const FIRST_LINE: usize = 65;
 
-/// Stands in front of each content.
-fn sum(content: &[u8]) -> String {
-    let mut sum = String::with_capacity(SUM_BYTES);
+pub fn sum(content: &[u8]) -> String {
+    let mut sum = String::new();
     for byte in Sha256::digest(content) {
         // A string takes everything.
         let _ = write!(sum, "{byte:02x}");
     }
-    sum.push('\n');
     sum
 }
 
