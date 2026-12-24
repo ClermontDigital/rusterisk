@@ -616,7 +616,10 @@ mod tests {
     #[test]
     fn models_of_phones() {
         for (said, kept) in [
-            ("Yealink SIP-T54W 96.86.0.100", "Yealink SIP-T54W 96.86.0.100"),
+            (
+                "Yealink SIP-T54W 96.86.0.100",
+                "Yealink SIP-T54W 96.86.0.100",
+            ),
             ("  Snom/D785  ", "Snom/D785"),
             ("a\r\nVia: b\0\u{1b}[31m", "aVia: b[31m"),
             ("a\"b\\c", "abc"),

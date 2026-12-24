@@ -4,6 +4,8 @@ use super::*;
 
 const NEXT: [LegId; 3] = [C, D, ours(4)];
 
+type Change = fn(&mut Site);
+
 /// The site after a change, which may break its rules. Every phone has signed in.
 fn with(change: impl FnOnce(&mut Site)) -> Bench {
     let mut bench = Bench::new();
@@ -405,7 +407,7 @@ fn a_call_goes_on_when_there_is_hardly_any_room() {
 #[test]
 fn a_circle_has_an_end() {
     // And how many phones ring one after the other.
-    let circles: [(usize, fn(&mut Site)); 5] = [
+    let circles: [(usize, Change); 5] = [
         (5, |site| {
             find(site, "102").then = Some(to_extension("102"));
         }),
