@@ -1,10 +1,11 @@
 [package]
 name = "rusterisk-server"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.91"
-description = "Management service for Rusterisk"
-publish = false
+description = "The API and the web pages of Rusterisk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
 link = { path = "../crates/link" }
