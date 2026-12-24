@@ -99,8 +99,11 @@ fn a_phone_can_be_called_after_a_restart() {
     restore(&mut world, &all);
     assert_eq!(kept(&mut world), all);
     let anna = world.events.pop_front();
-    assert!(matches!(anna, Some(SignalEvent::Registered { .. })));
+    let Some(SignalEvent::Registered { contact: annas, .. }) = anna else {
+        panic!("{anna:?}");
+    };
     let contact = ben_is_here(world.event());
+    assert_ne!(contact, annas);
     call(&mut world, leg(1), contact);
     let invite = world.got_one(BEN_AT, "INVITE");
     let start = format!("INVITE sip:{BEN}@{BEN_AT};x=y SIP/2.0");
@@ -113,6 +116,18 @@ fn a_phone_can_be_called_after_a_restart() {
     assert_eq!(Phone::ben().register(&mut world), contact);
     world.wait(1000.0);
     let device = DeviceId::parse(ANNA).unwrap();
+    assert_eq!(world.event(), SignalEvent::Unregistered { device });
+}
+
+#[test]
+fn a_phone_that_does_not_come_back_after_a_restart() {
+    let mut world = World::new();
+    restore(&mut world, &[ben_was_here()]);
+    ben_is_here(world.event());
+    world.wait(2999.0);
+    world.no_event();
+    world.wait(1.0);
+    let device = DeviceId::parse(BEN).unwrap();
     assert_eq!(world.event(), SignalEvent::Unregistered { device });
 }
 
@@ -294,6 +309,11 @@ fn a_fault_takes_nothing_from_what_was_done_before() {
         since_start: world.now,
         wall: Timestamp::UNIX_EPOCH,
     };
+    let missing = SignalOrder::Check {
+        lane: Lane::Emergency,
+        legs: vec![leg(7)],
+    };
+    world.sip.order(now, missing, &mut out);
     world.sip.order(now, ring(good), &mut out);
     let before = out.clone();
     assert_eq!(before.packets.len(), 1);
@@ -301,7 +321,23 @@ fn a_fault_takes_nothing_from_what_was_done_before() {
         sip.order(now, ring(bad), out);
     });
     assert_eq!(out.packets, before.packets);
-    assert_eq!(out.events, [gone(bad, Gone::Broken)]);
+    let events = [leg(7), bad].map(|leg| gone(leg, Gone::Broken));
+    assert_eq!(out.events, events);
+}
+
+#[test]
+fn a_fault_after_the_end_is_not_reported() {
+    let mut world = World::new();
+    let (leg, _) = talk_to_ben(&mut world, 1);
+    world.end(leg, Cause::HungUp);
+    world.got_one(BEN_AT, "BYE");
+    every_step_breaks(&mut world, leg, true);
+    world.now = world.sip.next_due().unwrap();
+    let out = breaks(&mut world, Out::default(), |sip, now, out| {
+        sip.due(now, out)
+    });
+    assert_eq!(out, Out::default());
+    world.no_leg_is_left();
 }
 
 #[test]
