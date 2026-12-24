@@ -108,7 +108,8 @@ fn phones_hear_that_their_call_ends_when_the_engine_stops() {
 #[ignore = "measures"]
 fn how_long_it_takes() {
     // One phone alone would soon have to wait, because it may begin only so much in a second.
-    let numbers: Vec<_> = (101..=120).map(|n| n.to_string()).collect();
+    // None of them is an emergency number, as 106 would be.
+    let numbers: Vec<_> = (201..=220).map(|n| n.to_string()).collect();
     let site = site(&numbers);
     let running = Running::start(&site);
     let before = running.memory();
