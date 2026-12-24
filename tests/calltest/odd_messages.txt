@@ -292,7 +292,8 @@ Content-Type: application/sdp
 Content-Length: {length}
 
 {sdp}
-=== 3.1.2.1 in Contact | 400
+=== 3.1.2.1 in Contact | 401
+# Some phones write a semicolon too many. That cannot be misunderstood.
 INVITE sip:102@{office} SIP/2.0
 Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
 Max-Forwards: 70
@@ -357,7 +358,7 @@ Expires: 999999999999999999999999999999999999999999999999999999
 Content-Length: 0
 
 === 3.1.2.4 only the times | 401 | 200
-= has >;expires=3600
+= has >;expires=300
 # Longer than anyone may stay, so it becomes the longest time that there is.
 REGISTER sip:{office} SIP/2.0
 Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}

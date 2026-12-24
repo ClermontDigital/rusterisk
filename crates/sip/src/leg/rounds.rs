@@ -9,7 +9,7 @@ use types::{Gone, Maker, OfferId, Random, Rejection, Sdp, Side, SignalEvent, lim
 use crate::{
     Path,
     dialog::contact,
-    leg::{Cancel, Context, Invite, Leg},
+    leg::{Cancel, Context, Invite, Leg, named},
     message::{ALLOW, Content, Method, Request, Response},
     transaction::{GIVE_UP, InviteReceived, InviteSent, Key},
 };
@@ -64,7 +64,7 @@ impl Leg {
     /// Goes out as soon as nothing else is under way. The exchange hears within about `GIVE_UP` how
     /// it ended, also if most of that has passed before its turn.
     pub fn offer(&mut self, id: OfferId, sdp: Sdp, cx: &mut Context<'_>) {
-        if !self.is_open {
+        if !self.is_open() {
             return;
         }
         if self.rounds.now.is_some() && self.is_theirs_waiting() {
@@ -78,14 +78,14 @@ impl Leg {
     }
 
     pub fn accept(&mut self, id: OfferId, sdp: &Sdp, cx: &mut Context<'_>) {
-        if self.is_open && self.rounds.now == Some(id) {
+        if self.is_open() && self.rounds.now == Some(id) {
             self.say_yes(sdp, cx);
         }
     }
 
     /// The call goes on as it was.
     pub fn reject(&mut self, id: OfferId, why: Rejection, cx: &mut Context<'_>) {
-        if self.is_open && self.rounds.now == Some(id) {
+        if self.is_open() && self.rounds.now == Some(id) {
             // Not 408 or 481. With those, a phone gives up the whole call.
             let code = match why {
                 Rejection::NotAcceptable => 488,
@@ -96,14 +96,17 @@ impl Leg {
         }
     }
 
-    /// Sends the next offer if its turn has come. Belongs at the end of every step.
+    /// Sends what has waited, if its turn has come. Belongs at the end of every step.
     pub fn go_on(&mut self, cx: &mut Context<'_>) {
         let is_done = match &self.invite {
             Invite::Received(invite) => invite.is_done(),
             Invite::Sent(invite) => invite.is_done(),
         };
-        if !self.is_open || !is_done {
+        if !self.is_open() || !is_done {
             return;
+        }
+        if std::mem::take(&mut self.must_ask) {
+            self.send_question(cx);
         }
         let (id, sdp, waited) = loop {
             let Some((id, sdp, since)) = self.rounds.waiting.pop_front() else {
@@ -117,16 +120,25 @@ impl Leg {
         };
         self.dialog.cseq = self.dialog.cseq.saturating_add(1);
         let (cseq, branch) = (self.dialog.cseq, self.next_branch());
-        let request = self
+        let draft = self
             .dialog
             .draft(&Method::Invite, &branch, cseq, cx.office)
             .header("Contact", contact(cx.office))
-            .header("Allow", ALLOW)
-            .finish(Some(&sdp));
+            .header("Allow", ALLOW);
+        let request = named(draft, self.record).finish(Some(&sdp));
         let invite = InviteSent::new(cx.now, branch, cseq, self.path, request, cx.out);
         self.invite = Invite::Sent(invite.after(cx.now, waited));
         self.rounds.now = Some(id);
         self.cancel = Cancel::No;
+    }
+
+    fn send_question(&mut self, cx: &mut Context<'_>) {
+        self.dialog.cseq = self.dialog.cseq.saturating_add(1);
+        let (cseq, branch) = (self.dialog.cseq, self.next_branch());
+        let draft = self
+            .dialog
+            .draft(&Method::Options, &branch, cseq, cx.office);
+        self.send(branch, Method::Options, draft, cx);
     }
 
     // What the phone wants.
@@ -147,7 +159,7 @@ impl Leg {
         }
         let id = self.rounds.they_begin(request);
         self.rounds.now = Some(id);
-        self.dialog.move_to(request.contact());
+        self.dialog.move_to(request.contact().ok());
         self.key = Some(key);
         self.invite = Invite::Received(InviteReceived::new(request));
         self.trying(cx);
@@ -165,7 +177,7 @@ impl Leg {
     /// The code for an `INVITE` that the exchange does not hear of. A copy of it gets the same one,
     /// also when it comes so late that we could take it by now.
     fn turns_away(&mut self, request: &Request) -> Option<u16> {
-        if !self.is_open {
+        if !self.is_open() {
             return Some(481);
         }
         let last = self.rounds.their_cseq;
@@ -178,7 +190,7 @@ impl Leg {
             Invite::Received(invite) if invite.is_waiting() => 500,
             // We do not know yet what the phone answers to our offer.
             Invite::Received(invite) if invite.is_accepted() && self.rounds.is_late => 500,
-            _ if request.content == Content::Other => 415,
+            _ if matches!(request.content, Content::Other(_)) => 415,
             _ => return None,
         };
         self.rounds.their_cseq = Some(request.cseq);
@@ -229,7 +241,7 @@ impl Leg {
     pub(super) fn agreed(&mut self, id: OfferId, sdp: Option<Sdp>, cx: &mut Context<'_>) {
         let leg = self.id;
         match sdp {
-            Some(sdp) if self.is_open => {
+            Some(sdp) if self.is_open() => {
                 cx.out.events.push(SignalEvent::Accepted { leg, id, sdp });
             }
             Some(_) => {}
@@ -238,7 +250,7 @@ impl Leg {
     }
 
     pub(super) fn rejected(&mut self, id: OfferId, why: Rejection, cx: &mut Context<'_>) {
-        if self.is_open {
+        if self.is_open() {
             let leg = self.id;
             cx.out.events.push(SignalEvent::Rejected { leg, id, why });
         }
