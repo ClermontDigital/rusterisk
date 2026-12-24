@@ -7,13 +7,14 @@ real one never says.
 
 import os
 import shutil
+import sqlite3
 import time
 
 from .audio import TONE_A, TONE_B
 from .host import host, kill, start, stop
 from .link import Server
 from .office import Changes, Office, is_well
-from .results import check, run, wait_until
+from .results import Failed, check, run, wait_until
 from .served import REMOVED_WITHIN, Talkers
 from .sip import ring
 from .site import engine, sip_answers
@@ -23,6 +24,9 @@ KEPT = f"{DATABASE}.kept"
 # Seconds for the two to agree again. After each attempt that fails, the server waits twice as long,
 # and it was alone for a few seconds at most.
 AGAIN = 10
+# The server ends when a change has not come to its end for a minute. It looks every 10 seconds, and
+# then finishes what it can within another 10.
+STUCK, LOOKS_EVERY, ENDS_WITHIN = 60, 10, 10
 
 
 def everything():
@@ -39,6 +43,8 @@ def everything():
         run("b6", older_database, office, talkers)
         run("b7", other_database, office, talkers)
     run("b8", start_empty, office)
+    run("b9", held_database, office)
+    run("b10", stuck_database, office)
 
 
 def is_pending(state):
@@ -71,7 +77,7 @@ def first_contact(office):
 
 
 def phones_come(office):
-    for number in ("101", "102", "103", "104", "105", "106", "107"):
+    for number in ("101", "102", "103", "104", "105", "108", "107"):
         check(office.add(number), f"the engine does not use {number} yet")
         status = office.status()
         check(is_well(status), f"{number} is in use, and the status says {status}")
@@ -109,20 +115,20 @@ def phones_go(office, talkers):
 
 def rings_no_more(office, anna):
     """Of two phones of one extension, one is lost."""
-    check(office.add_phone("106", "lost"), "the engine does not use the second phone of 106")
-    with office.sip("106", register=True, on_call=ring) as own, \
-         office.sip("106", register=True, on_call=ring, device="lost") as lost:
-        with anna.dialling("106"):
+    check(office.add_phone("108", "lost"), "the engine does not use the second phone of 108")
+    with office.sip("108", register=True, on_call=ring) as own, \
+         office.sip("108", register=True, on_call=ring, device="lost") as lost:
+        with anna.dialling("108"):
             own.wait_incoming()
             ringing = lost.wait_incoming()
-            check(office.remove_phone("106", "lost"), "the engine still uses the lost phone")
+            check(office.remove_phone("108", "lost"), "the engine still uses the lost phone")
             check(ringing.cancelled.wait(REMOVED_WITHIN), "the lost phone goes on ringing")
             check(not own.incoming[0].cancelled.is_set(), "the other one has stopped as well")
-        with anna.dialling("106"):
+        with anna.dialling("108"):
             own.wait_incoming(2)
             time.sleep(0.5)
         check(len(lost.incoming) == 1, "the lost phone has rung again")
-        refuses(lost, "106")
+        refuses(lost, "108")
 
 
 def calls_work(anna, when):
@@ -142,7 +148,7 @@ def server_goes(office, talkers):
             took.append(office.agree(AGAIN))
             calls_work(anna, "with the server back")
         for wait in (0.1, 0.4, 0.7):
-            with Changes(office, ["110", "111", "112"]) as somebody:
+            with Changes(office, ["141", "142", "143"]) as somebody:
                 time.sleep(wait)
                 kill("server")
             start("server")
@@ -159,20 +165,20 @@ def engine_goes(office):
     took = []
     with office.sip("103", register=True) as anna, office.sip("105", register=True):
         time.sleep(5.5)  # every 5 seconds, it writes down where the phones are
-        with Changes(office, ["110", "111", "112"]) as somebody:
+        with Changes(office, ["141", "142", "143"]) as somebody:
             time.sleep(0.3)
             kill("engine")
             office.until(is_pending("not_applied"), 5, "the server to say that nobody gets it")
-            check(not office.add("113"), "nobody uses 113, and the server says that it is in use")
+            check(not office.add("144"), "nobody uses 144, and the server says that it is in use")
             status = office.status()
             check(status["engine"] == "unreachable" and
                   status["engine_trouble"]["kind"] == "unreachable", f"{status}")
         start("engine")
         took.append(office.agree(AGAIN))
         changes = somebody.check()
-        with office.sip("113", register=True):
+        with office.sip("144", register=True):
             calls_work(anna, "after the engine was killed")
-        check(office.remove("113"), "the engine still uses 113")
+        check(office.remove("144"), "the engine still uses 144")
 
         # Now without the server, so all that it has is what was on its disk.
         address = engine()
@@ -204,15 +210,15 @@ def older_database(office, talkers):
         shutil.copyfile(DATABASE, KEPT)
         start("server")
         office.agree(AGAIN)
-        check(office.remove("106"), "the engine still uses 106")
+        check(office.remove("108"), "the engine still uses 108")
         check(not office.status()["older_copy"], "this is no older copy")
         put_back(KEPT)
         took = office.agree(AGAIN)
         check(office.status()["older_copy"], "the server does not say that this is an older copy")
-        with office.sip("106", register=True) as phone:
+        with office.sip("108", register=True) as phone:
             calls_work(phone, "with the older database")
-            check(office.remove("106"), "the engine still uses 106")
-            refuses(phone, "106")
+            check(office.remove("108"), "the engine still uses 108")
+            refuses(phone, "108")
         office.api("POST", "/older-copy/checked", status=204)
         check(not office.status()["older_copy"], "it still says so after somebody has looked")
     return f"they agreed after {took:.1f} s. Meanwhile\n{talkers.heard}"
@@ -233,9 +239,9 @@ def other_database(office, talkers):
         check(status["engine_trouble"]["kind"] == "other_database", f"{status['engine_trouble']}")
         check("RUSTERISK_START_EMPTY" in status["pending"]["reason"], f"{status['pending']}")
         calls_work(anna, "with another database")
-        check(not office.add("120"), "the engine has another database, and is said to use 120")
-        with office.sip("120") as phone:
-            refuses(phone, "120")
+        check(not office.add("145"), "the engine has another database, and is said to use 145")
+        with office.sip("145") as phone:
+            refuses(phone, "145")
         put_back(KEPT)
         took = office.agree(AGAIN)
         calls_work(anna, "with the right database")
@@ -256,3 +262,65 @@ def start_empty(office):
     with office.sip("101", register=True) as one, office.sip("105", register=True):
         calls_work(one, "with the new database")
     return f"they agreed after {took:.1f} s"
+
+
+def restarts(who):
+    """How often Docker had to start it again by itself."""
+    return int(host("state", who).split()[2])
+
+
+def refuses_changes(office):
+    """The database cannot be changed now, and whoever asks for a change has to hear that."""
+    try:
+        office.add("146")
+    except Failed as e:
+        return str(e)
+    except OSError as e:
+        return repr(e)
+    raise Failed("146 was added, and the database could not be changed")
+
+
+def held_database(office):
+    """Another program has the file of the database for longer than a minute. That does not end the
+    server, because a new start would not help, and it is connected all the time.
+    """
+    before = restarts("server")
+    with office.sip("101", register=True) as anna, office.sip("105", register=True):
+        other = sqlite3.connect(DATABASE, isolation_level=None)
+        other.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        answer = refuses_changes(office)
+        while time.monotonic() - started < STUCK + LOOKS_EVERY + 2:
+            check(is_well(says := office.status()), f"the server says {says}")
+            time.sleep(1)
+        calls_work(anna, "with a database that cannot be changed")
+        other.execute("ROLLBACK")
+        other.close()
+        check(restarts("server") == before, "Docker had to start the server again")
+        check(office.add("146"), "the engine does not use 146")
+    return f"meanwhile, a change was refused: {answer}"
+
+
+def stuck_database(office):
+    """The connection of the server itself is stuck, as with a disk that hangs. Then the server ends
+    and Docker starts it again. Calls do not need it.
+    """
+    with office.sip("101", register=True) as anna, office.sip("105", register=True):
+        host("hold", "server", "sqlx-sqlite")
+        started = time.monotonic()
+        try:
+            office.status()
+            raise Failed("the server can still read its database, so this test proves nothing")
+        except OSError:
+            pass  # no answer in time
+        most = STUCK + LOOKS_EVERY + ENDS_WITHIN + 5
+        while restarts("server") == 0:
+            took = time.monotonic() - started
+            check(took < most, f"it goes on after {took:.0f} s, and nobody can change anything")
+            time.sleep(1)
+        took = time.monotonic() - started
+        calls_work(anna, "while the server was stuck")
+        office.agree(AGAIN)
+        check(restarts("server") == 1, "Docker had to start it more than once")
+        check(office.remove("146"), "the engine still uses 146")
+    return f"it ended after {took:.0f} s"

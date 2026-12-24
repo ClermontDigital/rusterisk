@@ -5,6 +5,7 @@
 #   tests/run.sh --selftest  only prove that the check of the sound catches bad sound
 #   tests/run.sh --server    the engine with a server that comes, goes and makes mistakes
 #   tests/run.sh --both      the engine with the real server, and each of them stops and comes back
+#   tests/run.sh --disks     the same, with disks that are full, slow, broken or older copies
 #   tests/run.sh --hostile   messages that nobody should send, while two phones talk
 #   tests/run.sh --faults    an engine that breaks when someone dials *990 to *993
 #   tests/run.sh --stand-ins phones that other people have written
@@ -34,12 +35,13 @@ case "${1:-}" in
     site_file=              # the server brings it
     ;;
   --both) name=both site_file='' has_server=yes ;;
+  --disks) name=disks site_file='' has_server=yes ;;
   --hostile) name=hostile ;;
   --faults) name=faults ;;
   --stand-ins) name=stand-ins phones=stand-ins ;;
   *)
-    echo "Unknown option $1. There are --selftest, --server, --both, --hostile, --faults" \
-      "and --stand-ins." >&2
+    echo "Unknown option $1. There are --selftest, --server, --both, --disks, --hostile," \
+      "--faults and --stand-ins." >&2
     exit 1
     ;;
 esac
@@ -52,8 +54,10 @@ fi
 
 # shellcheck disable=SC2317,SC2329 # the trap calls it
 clean_up() {
-  docker rm --force "$run-engine" "$run-server" "$run-guest" "$run-phones" >/dev/null 2>&1 || true
-  docker volume rm "$run-work" "$run-run" "$run-disk" "$run-data" >/dev/null 2>&1 || true
+  docker rm --force "$run-engine" "$run-server" "$run-guest" "$run-holder" "$run-phones" \
+    >/dev/null 2>&1 || true
+  docker volume rm "$run-work" "$run-run" "$run-disk" "$run-data" "$run-kept" \
+    >/dev/null 2>&1 || true
   docker network rm "$run" >/dev/null 2>&1 || true
   docker image rm "$engine_image" "$server_image" "$phones_image" >/dev/null 2>&1 || true
   rm -rf "$scratch"
@@ -168,12 +172,18 @@ carry_out() {
     kill) docker kill "$run-$2" && docker wait "$run-$2" ;;
     stop) docker stop --timeout 10 "$run-$2" ;;
     start) docker start "$run-$2" ;;
+    state)
+      docker inspect --format '{{.State.Running}} {{.State.ExitCode}} {{.RestartCount}}' "$run-$2"
+      ;;
     # Another container for the server, with other settings.
     server)
       docker logs "$run-server" >>"$scratch/server.log" 2>&1
       docker rm --force "$run-server" && start_server "${@:2}"
       ;;
     guest) invite "$2" ;;
+    disk) change_disk "$2" ;;
+    hold) hold "$2" "$3" ;;
+    release) docker rm --force "$run-holder" ;;
     *) echo "nobody knows how to do that" && return 1 ;;
   esac
 }
@@ -189,6 +199,37 @@ invite() {
     if docker exec "$run-guest" cat /data/admin-token 2>/dev/null; then return; fi
     sleep 0.1
   done
+  return 1
+}
+
+# What happens to the disk of the engine.
+change_disk() {
+  local how
+  case $1 in
+    full) how='! dd if=/dev/zero of=/disk/filler bs=64k 2>/dev/null' ;;
+    free) how='rm /disk/filler' ;;
+    # It can be read, and takes nothing.
+    closed) how='chmod -R u-w /disk && chown 0:0 /disk && chmod 555 /disk' ;;
+    open) how='chown 10002:10002 /disk && chmod 700 /disk && chmod -R u+w /disk' ;;
+    # An older copy takes its place.
+    keep) how='rm -rf /kept/* && cp -a /disk/. /kept/' ;;
+    back) how='find /disk -mindepth 1 -delete && cp -a /kept/. /disk/' ;;
+    *) return 1 ;;
+  esac
+  docker run --rm --user 0:0 --network none --volume "$run-disk:/disk" --volume "$run-kept:/kept" \
+    "$phones_image" sh -c "$how"
+}
+
+# Stops one thread of a program until "release", as a disk does that does not answer.
+hold() {
+  docker rm --force "$run-holder" >/dev/null 2>&1 || true
+  docker run --detach --name "$run-holder" --user 0:0 --network none --pid "container:$run-$1" \
+    --cap-add SYS_PTRACE "$phones_image" python3 -m calltest.hold "$2" >/dev/null || return 1
+  for _ in $(seq 100); do
+    if docker logs "$run-holder" 2>&1 | grep "^held$"; then return; fi
+    sleep 0.1
+  done
+  docker logs "$run-holder"
   return 1
 }
 

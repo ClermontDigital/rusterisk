@@ -45,6 +45,19 @@ BOTH = {
     "b6": "An older copy of the database: both agree on it, and the server says that it is one",
     "b7": "Another database is refused, and calls go on with the phones that the engine has",
     "b8": "With RUSTERISK_START_EMPTY=yes, the engine takes the other database",
+    "b9": "Another program holds the database for over a minute. The server says so and goes on",
+    "b10": "The server's own database is stuck. It ends, Docker starts it again, and both agree",
+}
+DISKS = {
+    "0d": "Both programs run through all of this without a fault, and the engine stops when told",
+    "d1": "The database is held for 10 seconds while 300 entries come, and each is there once",
+    "d2": "The engine sets a site aside. The server says so, and the next change ends it for good",
+    "d3": "The server is killed 8 times while people call, and each call is there once",
+    "d4": "The engine is killed 4 times while people call, and each call is there once",
+    "d5": "The engine's disk is full, the server is away, the engine is killed: nothing is lost",
+    "d6": "The engine's disk is an older copy, and each call is there once",
+    "d7": "The engine's disk does not answer, and a change is in use all the same",
+    "d8": "The engine's disk takes nothing. The server says so, and all is well once it does",
 }
 FAULTS = {
     "0f": "The log says what broke and nothing else, and Docker had to start the engine once",
@@ -74,9 +87,9 @@ STAND_INS = {
     "t8": "Nothing is left of all these calls",
     "t9": "Two phones made of rsipstack, and each has to agree when the other changes the codec",
 }
-SUITES = {"calls": CALLS, "server": SERVER, "both": BOTH, "faults": FAULTS, "hostile": HOSTILE,
-          "stand-ins": STAND_INS}
-TESTS = CALLS | SERVER | BOTH | FAULTS | HOSTILE | STAND_INS
+SUITES = {"calls": CALLS, "server": SERVER, "both": BOTH, "disks": DISKS, "faults": FAULTS,
+          "hostile": HOSTILE, "stand-ins": STAND_INS}
+TESTS = CALLS | SERVER | BOTH | DISKS | FAULTS | HOSTILE | STAND_INS
 
 # These need something that the engine cannot do yet. They are not run, and the summary says so.
 LATER = {

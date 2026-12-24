@@ -1,0 +1,282 @@
+"""The real engine and the real server, and what each of them keeps on its disk: the site, and what
+the engine has written down about calls. The disks are full, take nothing, are too slow or are older
+copies, and either side is killed at any moment.
+"""
+
+import random
+import sqlite3
+import time
+
+from .audio import TONE_A, TONE_B
+from .both import AGAIN, calls_work, is_pending, refuses
+from .host import host, kill, start, stop
+from .journal import DATABASE, Callers, Ledger, entries
+from .office import Office, is_well
+from .results import check, run, wait_until
+from .served import Talkers
+from .site import sip_answers
+
+GOOD_AFTER = 60  # seconds. A site with which the engine has run for so long is good.
+CALLERS = ["130", "131", "132", "133", "134", "135"]
+# The engine tries its disk again every 10 seconds, and the server asks as often how it is.
+SAVED_WITHIN = 25
+# After an entry could not be saved, the server takes none for a minute.
+JOURNAL_AGAIN = 60
+
+
+def everything():
+    office, ledger = Office(), Ledger()
+    office.agree()
+    for number in ["101", "102", "103", "104", "105", *CALLERS]:
+        office.add(number)
+    in_use_since = time.monotonic()
+    with office.phone("101", TONE_A) as first, office.phone("102", TONE_B) as second:
+        for phone in (first, second):
+            phone.wait_registered()
+        talkers = Talkers(first, second)
+        run("d1", held_database, office, ledger, talkers)
+        run("d2", site_set_aside, office, ledger, in_use_since)
+    run("d3", server_is_killed, office, ledger)
+    run("d4", engine_is_killed, office, ledger)
+    run("d5", full_disk, office, ledger)
+    run("d6", older_disk, office, ledger)
+    run("d7", slow_disk, office)
+    run("d8", closed_disk, office, ledger)
+
+
+def answers_again():
+    wait_until(sip_answers, 5, "the engine to answer SIP")
+
+
+def held_database(office, ledger, talkers):
+    """Another program holds the database for 10 seconds, while 300 entries come."""
+    with talkers, Callers(office, CALLERS) as callers:
+        other = sqlite3.connect(DATABASE, isolation_level=None)
+        other.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        callers.call(150)
+        gone = []
+
+        def look(says):
+            if says["engine_trouble"] or says["engine"] != "connected":
+                gone.append((round(time.monotonic() - started, 1), says["engine_trouble"]))
+            return says["journal"] == "failing"
+        office.until(look, 10, "the server to say that it saves nothing")
+        while time.monotonic() - started < 10:
+            look(office.status())
+            time.sleep(0.05)
+        other.execute("ROLLBACK")
+        other.close()
+        held = time.monotonic() - started
+        check(not gone, f"the two have lost each other: {gone}")
+        ledger.add(callers)
+    detail = ledger.balance(JOURNAL_AGAIN + 10)
+    office.agree(AGAIN)
+    return f"held for {held:.0f} s. All was there {time.monotonic() - started:.0f} s after its " \
+           f"beginning\n{detail}\n{talkers.heard}"
+
+
+def site_set_aside(office, ledger, in_use_since):
+    """The engine fails with a site again and again, and begins with the one before it. Whoever was
+    removed can call again then, and the server says who. The next change ends that.
+    """
+    time.sleep(max(in_use_since + GOOD_AFTER + 2 - time.monotonic(), 0))
+    check(office.remove("104"), "the engine still uses 104")
+    kills = 0
+    while not office.until(lambda says: is_well(says) or says["set_aside"], AGAIN,
+                           "the server to say which site is in use")["set_aside"]:
+        check(kills < 6, "the engine does not go back to the site before, however often it fails")
+        kill("engine")
+        start("engine")
+        answers_again()
+        kills += 1
+    lost = office.devices["104"]["desk"]["username"]
+    with office.sip("104", register=True) as removed, office.sip("105", register=True) as other:
+        # The server asks every 10 seconds who is signed in.
+        says = office.until(lambda says: says["removed_phones"], 15, "it to name the phone")
+        check(says["set_aside"]["in_use"] == "previous" and not says["set_aside"]["again_at"],
+              f"{says['set_aside']}")
+        check(says["pending"]["state"] == "not_applied", f"{says['pending']}")
+        check(not says["engine_trouble"], f"{says['engine_trouble']}")
+        named = [phone["username"] for phone in says["removed_phones"]]
+        check(named == [lost], f"{len(named)} phones are named, and not the one that was removed")
+        check(office.add("109"), "the engine does not use the next change")
+        in_use_since = time.monotonic()
+        check(is_well(office.status()), f"{office.status()}")
+        refuses(removed, "104")
+        calls_work(other, "with the next change")
+        # Once this site is good, the engine has something else to say about itself. That needs
+        # another connection, and nobody may lose anything by that, or be warned for long.
+        away = []
+        with Callers(office, CALLERS[:2]) as callers:
+            while time.monotonic() - in_use_since < GOOD_AFTER + 5:
+                if not is_well(says := office.status()):
+                    away.append((time.monotonic(), says["engine_trouble"]))
+                time.sleep(0.05)
+        ledger.add(callers)
+        check(is_well(office.status()), f"a minute later, the status says {office.status()}")
+        took = away[-1][0] - away[0][0] if away else 0
+        check(took < 5, f"there was a warning for {took:.1f} s")
+    kinds = sorted({trouble["kind"] for _, trouble in away if trouble})
+    return (f"after {kills} failures. A minute after the next change, the two were apart for "
+            f"{took:.1f} s: {kinds or 'nobody saw it'}\n{ledger.balance()}")
+
+
+def server_is_killed(office, ledger):
+    """What it had saved and not confirmed comes again, and must not be there twice."""
+    with Callers(office, CALLERS) as callers:
+        for _ in range(8):
+            time.sleep(random.uniform(0.2, 1))
+            kill("server")
+            start("server")
+        office.agree(AGAIN)
+    ledger.add(callers)
+    return ledger.balance()
+
+
+def engine_is_killed(office, ledger):
+    """What the phones have heard before that is there, and nothing twice."""
+    killed = []
+    with Callers(office, CALLERS) as callers:
+        for _ in range(4):
+            time.sleep(random.uniform(0.5, 1.5))
+            asked = time.monotonic()
+            kill("engine")
+            start("engine")
+            answers_again()
+            killed.append((asked, time.monotonic()))
+        office.agree(AGAIN)
+        callers.pause()
+        callers.call(10)
+    ledger.add(callers, killed)
+    return f"{ledger.balance()}\n{len(ledger.lost)} calls ended in the moment before"
+
+
+def full_disk(office, ledger):
+    """The server is away, something else has filled the disk of the engine, and then the engine is
+    killed as well. More entries wait than can be on their way at once.
+    """
+    with Callers(office, CALLERS) as callers, office.sip("103") as help_needed:
+        before = helps()
+        stop("server")
+        host("disk", "full")
+        callers.call(150)
+        got = help_needed.invite("000")  # there is no line, and nobody outside
+        check(got.status == 503, f"a call for help without a line gets {got}")
+        kill("engine")
+        start("engine")
+        answers_again()
+        callers.call(10)
+        start("server")
+        took = office.agree(AGAIN)
+        ledger.add(callers)
+        detail = ledger.balance()
+        check(helps() - before == 1, f"the call for help is there {helps() - before} times")
+        host("disk", "free")
+    return f"they agreed after {took:.1f} s\n{detail}"
+
+
+def helps():
+    return sum(store == "emergency" for store, _, _ in entries())
+
+
+def older_disk(office, ledger):
+    """The disk of the engine is an older copy. So the engine gives numbers again that the server
+    has already seen, and they mean something else.
+    """
+    with Callers(office, CALLERS) as callers:
+        stop("engine")
+        host("disk", "keep")
+        for _ in range(2):  # each start takes the next 1,000 numbers
+            start("engine")
+            answers_again()
+            callers.call(20)
+            office.agree(AGAIN)
+            ledger.balance()
+            stop("engine")
+        ledger.add(callers)
+        ledger.balance()
+        host("disk", "back")
+        start("engine")
+        answers_again()
+        callers.call(20)
+        took = office.agree(AGAIN)
+        ledger.add(callers)
+    return f"they agreed after {took:.1f} s\n{ledger.balance()}"
+
+
+def slow_disk(office):
+    """The disk of the engine does not answer for a while. A change does not wait for it."""
+    host("hold", "engine", "disk")
+    try:
+        started = time.monotonic()
+        was_applied = office.add("107")
+        answered = time.monotonic() - started
+        first = office.status()["pending"]
+        office.until(lambda says: not is_pending("not_applied")(says), 5, "the change to be in use")
+        used = time.monotonic() - started
+        with office.sip("107", register=True) as phone:
+            finds_nobody(phone)
+        office.until(is_pending("not_saved"), 15, "the server to say that it is not saved")
+    finally:
+        host("release")
+    office.agree(SAVED_WITHIN)
+    return (f"after {answered:.1f} s, the server has answered that the change is "
+            f"{'in use' if was_applied else 'not in use yet'}, with the status "
+            f"{first and first['state']}. It was in use after {used:.1f} s")
+
+
+def finds_nobody(phone):
+    got = phone.invite("199")
+    check(got.status == 404, f"a phone that was added calls a number that nobody has: {got}")
+
+
+def closed_disk(office, ledger):
+    """The disk of the engine takes nothing any more."""
+    with Callers(office, CALLERS) as callers, office.sip("105", register=True) as other:
+        host("disk", "closed")
+        check(office.remove("109"), "the engine still uses 109")
+        office.until(is_pending("not_saved"), 1, "the server to say that it is not saved")
+        callers.call(20)
+        ledger.add(callers)
+        ledger.balance()
+        # It comes back with the site from before, and gets the new one again, but not for ever.
+        for kills in range(1, 5):
+            kill("engine")
+            start("engine")
+            answers_again()
+            says = office.until(lambda says: says["set_aside"] or (
+                is_pending("not_saved")(says) and says["engine"] == "connected"), AGAIN,
+                "the server to say which site is in use")
+            if says["set_aside"]:
+                break
+        check(says["set_aside"] and says["set_aside"]["again_at"],
+              f"after {kills} failures, the engine gets the site again: {says}")
+        with office.sip("109", register=True) as removed:
+            says = office.until(lambda says: says["removed_phones"], 15, "it to name the phone")
+            check(len(says["removed_phones"]) == 1, "it names another one")
+            check(office.api("POST", "/engine/try-again")["applied"], "the engine did not take it")
+            refuses(removed, "109")
+        # This run has a journal of its own, because it cannot write down any numbers.
+        callers.call(20)
+        finds_nobody(other)
+        ledger.add(callers)
+        ledger.balance()
+        # And with the server away, entries under two names wait at the same time.
+        stop("server")
+        callers.call(20)
+        host("disk", "open")
+        time.sleep(11)
+        callers.call(20)
+        start("server")
+        took = office.agree(SAVED_WITHIN)
+        ledger.add(callers)
+        detail = ledger.balance()
+        kill("engine")
+        start("engine")
+        answers_again()
+        office.agree(AGAIN)
+        with office.sip("109") as removed:
+            refuses(removed, "109")
+    return (f"it got the site {kills} times, and then nobody sent it again by itself\n"
+            f"with the disk back, they agreed after {took:.1f} s\n{detail}")
