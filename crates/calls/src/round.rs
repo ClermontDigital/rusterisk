@@ -242,12 +242,10 @@ impl Party {
                 }
                 _ => self.failed(&round),
             }
-        } else if self.round.is_none()
-            // What was agreed when the call began is not here, and a no cannot take that away.
-            && let Some(answered) = self.answered.take_if(|answered| answered.id == id)
-        {
+        } else if let Some(answered) = self.answered.take_if(|answered| answered.id == id) {
             // It did that while our answer was on its way. So it goes by what was agreed before,
-            // also if it had only said the same again.
+            // also if it had only said the same again, or if we have begun the next round. What was
+            // agreed when the call began is never here, because a no cannot take that away.
             office.sound(SoundOrder::Withdraw { leg, id });
             self.knows = answered.knew;
             if answered.is_new {
