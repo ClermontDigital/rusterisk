@@ -615,6 +615,8 @@ async fn it_says_whether_calls_are_up() {
             own: front,
         };
         config.name = None;
+        // That limit is for clients.
+        config.limits.requests_per_address = 0;
     })
     .await;
     test.engine.start_again();

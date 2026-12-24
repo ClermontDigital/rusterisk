@@ -385,6 +385,45 @@ async fn one_client_has_64_requests_at_the_same_time() {
     until(async || ask(here, "/api/v1/status").await.status == 401).await;
 }
 
+/// Not only until all of it has arrived. Most of the work comes afterwards.
+#[tokio::test]
+async fn a_request_counts_until_it_is_answered() {
+    let test = TestServer::with(|config| config.limits.requests_per_address = 2).await;
+    let admin = test.admin_token();
+    test.engine.goes_wrong(Fault::IsSlow);
+    let status_from = async |client: &str| {
+        let request = format!(
+            "GET /api/v1/status HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\
+             Authorization: Bearer {admin}\r\n\r\n"
+        );
+        let stream = test.connect_for(client).await;
+        exchange(stream, request.as_bytes()).await.status
+    };
+    let (here, there) = ("192.0.2.1", "192.0.2.2");
+    let mut waiting = Vec::new();
+    for number in ["101", "102"] {
+        let new = json!({"number": number, "name": "Reception"}).to_string();
+        let mut creating = let_in_for(&test, here, "POST /api/v1/extensions", &admin, &new).await;
+        creating.write_all(new.as_bytes()).await.unwrap();
+        waiting.push(creating);
+    }
+    // Both changes are made, and the engine says nothing about them.
+    until(async || {
+        let extensions = test.admin("GET", "/api/v1/extensions", Value::Null).await;
+        extensions.body.contains("\"102\"") && extensions.body.contains("\"101\"")
+    })
+    .await;
+    assert_eq!(status_from(here).await, 429);
+    assert_eq!(status_from(there).await, 200);
+    for creating in waiting {
+        test.engine.answers();
+        test.engine.answers();
+        let answer = finish(creating, "").await;
+        assert!(answer.starts_with("HTTP/1.1 201"), "{answer}");
+    }
+    until(async || status_from(here).await == 200).await;
+}
+
 /// All of them pass the first check, because none has failed yet.
 #[tokio::test]
 async fn guesses_that_wait_for_a_turn_are_checked_again() {
