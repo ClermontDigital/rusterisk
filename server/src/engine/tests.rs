@@ -957,9 +957,7 @@ async fn after_a_restore_a_new_site_has_a_new_number() {
     setup.until_connected(false).await;
     setup.fake.start_again();
     setup.until_connected(true).await;
-    setup
-        .mailed(&["An older copy of the data is in use"])
-        .await;
+    setup.mailed(&["An older copy of the data is in use"]).await;
     let warned = logged.text().matches("an older copy of the data").count();
     assert_eq!(warned, 1);
 }

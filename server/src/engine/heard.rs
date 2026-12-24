@@ -203,7 +203,10 @@ mod tests {
         assert_eq!(status.offices.len(), OFFICES);
         assert_eq!(status.dropped.len(), DROPPED_SENDERS_TOLD);
         assert_eq!(status.warnings.len(), WARNINGS);
-        status.warnings.iter().for_each(|text| assert_is_limited(text));
+        status
+            .warnings
+            .iter()
+            .for_each(|text| assert_is_limited(text));
         assert_eq!(status.lines.len(), TRUNKS);
         for line in &status.lines {
             assert_eq!(line.unlisted.len(), STRANGE_THINGS_TOLD);
