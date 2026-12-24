@@ -470,7 +470,7 @@ fn with_a_large_group() -> Bench {
 /// Other calls take the legs until so many are free for phones, apart from the one of the next
 /// caller.
 fn leave(bench: &mut Bench, free: usize) {
-    for n in 1000.. {
+    for n in 1000..2000 {
         // Three legs, or two.
         let number = match limits::LEGS - 1 - free - bench.exchange.legs.len() {
             0 => return,
@@ -480,6 +480,7 @@ fn leave(bench: &mut Bench, free: usize) {
         let caller = Caller::Device(device("103", 1));
         bench.call_from(theirs(n), caller, number);
     }
+    panic!("these calls take no legs");
 }
 
 /// Where the phones are that begin to ring, in this order.
@@ -650,6 +651,50 @@ fn nobody_calls_their_own_phones_with_a_group() {
     let mut bench = begin(&["103"], None);
     let out = bench.call_from(A, one_of_103(), "600");
     assert_eq!(end_of(&bench, &out), Cause::NoAnswer);
+}
+
+/// Whoever has called a colleague does not want to hear their own mobile when nobody answers there.
+#[test]
+fn no_way_leads_back_to_the_phones_of_the_caller() {
+    let begin = |then: Option<Target>| {
+        with(|site| {
+            find(site, "102").then = Some(to_extension("103"));
+            find(site, "103").then = then;
+        })
+    };
+    let one_of_103 = || Caller::Device(device("103", 1));
+    // The call goes on to whoever comes next.
+    let mut bench = begin(Some(to_extension("911")));
+    bench.call_from(A, one_of_103(), "102");
+    assert_eq!(who_rings(&mut bench), [device("102", 1)]);
+    let out = bench.wait(30);
+    assert_eq!(written(&out), [(record_of(A), vec![id_of("911")])]);
+    assert_eq!(who_rings(&mut bench), [device("911", 1)]);
+    // Or it ends, and says why the colleague has not answered.
+    let mut bench = begin(None);
+    bench.call_from(A, one_of_103(), "102");
+    let out = bench.refuse(B, Refusal::Busy);
+    assert_eq!(end_of(&bench, &out), Cause::Busy);
+
+    // Anybody else does come there.
+    let mut bench = begin(None);
+    bench.call("102");
+    bench.refuse(B, Refusal::Busy);
+    assert_eq!(who_rings(&mut bench), all_of_103());
+    // And whoever dials their own number wants their other phones.
+    let mut bench = begin(None);
+    bench.call_from(A, one_of_103(), "103");
+    let [_, second, third] = all_of_103();
+    assert_eq!(who_rings(&mut bench), [second, third]);
+
+    // A group on the way is like one that is dialled.
+    let mut bench = with(|site| {
+        find(site, "102").then = Some(Target::Group(GroupId(1)));
+        site.groups = vec![group("600", &["103", "911"], None)];
+    });
+    bench.call_from(A, one_of_103(), "102");
+    bench.refuse(B, Refusal::Busy);
+    assert_eq!(who_rings(&mut bench), [device("911", 1)]);
 }
 
 /// The phones that stop make room for the next ones.
