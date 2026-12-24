@@ -4,11 +4,12 @@
 //! threads. `crates/engine` gives it those.
 //!
 //! A packet passes `gate`, then `message` reads it, and only a phone that has shown its password can
-//! begin something that is kept (`transaction`, `dialog`).
+//! begin something that is kept (`transaction`, `leg`).
 
 mod auth;
 mod dialog;
 mod gate;
+mod leg;
 mod legs;
 mod message;
 mod registrar;
@@ -25,8 +26,9 @@ use types::{
 
 use crate::{
     auth::{Auth, NotSignedIn},
-    dialog::{Context, Leg, NewCall, tag_of_branch},
+    dialog::tag_of_branch,
     gate::Gate,
+    leg::{Context, Leg, NewCall},
     legs::Legs,
     message::{ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response},
     registrar::{Change, Registrar},
