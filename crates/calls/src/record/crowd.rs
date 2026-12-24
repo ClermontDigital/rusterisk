@@ -6,8 +6,8 @@
 //! is in an entry of its own, or in one of these numbers.
 //!
 //! What has to wait is only here, and the last call of a phone always is written. If the engine
-//! breaks down before that, the journal lacks what waits: of each phone the last entry of one call,
-//! and the number of those before it since the one that was written.
+//! breaks down before that, the journal lacks what waits: of each phone the last entry of each call
+//! that goes on and of the last one that is over, and the number of calls before it that have none.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
