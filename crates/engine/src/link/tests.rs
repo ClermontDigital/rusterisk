@@ -706,6 +706,17 @@ fn the_status_says_how_the_last_starts_have_ended() {
     let expected = [NO_SITE.into(), READS_NOTHING.into(), failed.into()];
     assert_eq!(*warnings(files), expected);
 
+    // Nobody but a person can bring a site now.
+    let files = MadeUp::default();
+    for _ in 0..4 {
+        let mut kept = open(&files);
+        kept.choose();
+        kept.announce(sent(Arc::new(Site { revision, ..site() })));
+    }
+    let (failed, aside) = (format!("{HAS_FAILED} 4"), format!("{SET_ASIDE} 8"));
+    let expected = [NO_OTHER_SITE.into(), failed.into(), aside.into()];
+    assert_eq!(*warnings(files), expected);
+
     // That start was long ago.
     let files = MadeUp::default();
     Kept::open_somewhere(files.clone());
@@ -1199,7 +1210,13 @@ fn what_the_server_wants_belongs_to_no_leg() {
 /// If the engine fails with it, the next start has to know with which one.
 #[test]
 fn a_new_site_is_written_down_before_anyone_uses_it() {
-    let bench = bench(own_user(), Some(site()));
+    let files = MadeUp::default();
+    let mut kept = Kept::open_somewhere(files.clone());
+    let before = Arc::new(site());
+    kept.uses(Duration::ZERO, sent(Arc::clone(&before)));
+    let (folder, clock) = (TempDir::new().unwrap(), Clock::start());
+    let path = folder.path().join("engine.sock");
+    let bench = bench_on(folder, path, own_user(), Some(before), (files, kept), clock);
     let would_blame = || {
         let files = bench.files.power_cut(&mut types::Repeatable::new(1));
         Kept::open_somewhere(files).failed_with()

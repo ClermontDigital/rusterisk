@@ -40,7 +40,7 @@ use crate::{
     exchange::{ExchangeThread, Rules, bell},
     files::{Folder, InUse},
     journal::{Book, Journal},
-    link::{DISK_IS_SLOW, Link, LinkThread, NO_SITE},
+    link::{DISK_IS_SLOW, Link, LinkThread, no_site},
     log::{Lines, Log},
     memory::{Memory, Meter, Used},
     network::{GOODBYE, NetworkThread, Signalling},
@@ -327,7 +327,7 @@ impl Engine<Exchange, Sip, Sound> {
         let site = match &found.site {
             Some(site) => Arc::clone(site),
             None => {
-                warn!("{NO_SITE}");
+                warn!("{}", no_site(&disk.report()));
                 // Until the server has brought one.
                 Arc::new(Site::empty(DatabaseId::generate(&mut random()?)))
             }
