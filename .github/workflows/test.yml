@@ -360,7 +360,8 @@ jobs:
     env:
       COMPOSE_FILE: ../../compose.yaml:compose.yaml
       COMPOSE_PROFILES: server
-      RUSTERISK_SITE_FILE: ${{ github.workspace }}/crates/link/testdata/site.json
+      # An empty one. The containers have a way to the internet, so no line may be in it.
+      RUSTERISK_SITE_FILE: /dev/null
     defaults:
       run:
         working-directory: web/browser

@@ -2,7 +2,7 @@
 services:
   engine:
     environment:
-      # The server gives it the site, as in an office. The file is there, and nobody reads it.
+      # The server gives it the site, as in an office, so it reads no file.
       RUSTERISK_SITE_FILE: !reset null
 
   server:
