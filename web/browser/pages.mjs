@@ -335,6 +335,13 @@ async function run() {
       await open("/pair", "Pair this phone in the app", `pair-${colorScheme}`);
       await open("/voicemail", "Open the link in the email again", `link-${colorScheme}`);
     }
+    // The longest name that there can be, as one word.
+    await page.goto(`${SITE}/extensions/101`);
+    await press("Rename");
+    await fill("Name", "W".repeat(40));
+    await dialog("Rename extension 101").getByRole("button", { name: "Rename" }).click();
+    await sees("Extension 101 is now called");
+    await fits("long-name");
     await page.goto(SITE);
     await press("Sign out");
     await sees("You are signed out.");
