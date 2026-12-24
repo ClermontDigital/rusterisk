@@ -16,8 +16,8 @@ use md5::{Digest, Md5};
 use sip::{Out, Path, Settings, Sip};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionNumber,
-    Lane, LegId, Maker, Net, Now, OfferId, REALM, Registration, Rejection, Repeatable, Sdp, Shown,
-    Side, SignalEvent, SignalOrder, SipDigest, Timestamp,
+    Lane, LegId, Maker, Net, Now, OfferId, REALM, RecordId, Registration, Rejection, Repeatable,
+    Sdp, Shown, Side, SignalEvent, SignalOrder, SipDigest, Timestamp,
 };
 
 #[derive(Clone, Copy)]
@@ -131,6 +131,7 @@ fn site(bens_digest: &str) -> Arc<Site> {
 fn new_sip(site: Arc<Site>) -> Sip {
     let settings = Settings {
         office: "192.168.1.2:5060".parse().unwrap(),
+        public: None,
         local: vec![local()],
         emergency_without_sign_in: false,
     };
@@ -452,6 +453,7 @@ impl World {
         self.legs.push(leg);
         let order = SignalOrder::Call {
             leg,
+            record: RecordId::generate(&mut Repeatable::new(5)),
             to: Destination::Contact {
                 device: DeviceId::parse(BEN.id).unwrap(),
                 contact: ContactId(1),

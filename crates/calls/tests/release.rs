@@ -10,7 +10,8 @@ use calls::{Exchange, Input, Output, Settings};
 use link::{Device, Extension, FORMAT, Site};
 use types::{
     Caller, Cause, DatabaseId, DeviceId, DeviceKind, Dialled, DisplayName, ExtensionNumber, Lane,
-    LegId, Maker, Now, Repeatable, Sdp, Secret, SignalEvent, SignalOrder, SipDigest, Timestamp,
+    LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret, SignalEvent, SignalOrder, SipDigest,
+    Timestamp,
 };
 
 #[test]
@@ -52,9 +53,12 @@ fn numbers_that_break_something_do_not_exist() {
         };
         let called = SignalEvent::Called {
             leg,
+            record: RecordId::generate(&mut Repeatable::new(n)),
             from: Caller::Device(id.clone()),
             address: [192, 168, 1, 1].into(),
             dialled: Dialled::parse(number).unwrap(),
+            unknown: None,
+            shown: None,
             sdp: Sdp::new("an offer"),
         };
         let mut out = Vec::new();

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
-use link::Site;
+use link::{Entry, Site, Store};
 use types::{
     Cause, ContactId, DeviceId, DeviceKind, Lane, LegId, Maker, Random, SignalOrder, SoundKind,
     SoundOrder,
@@ -43,6 +43,12 @@ impl Office<'_> {
         #[cfg(test)]
         self.burn();
         self.out.push(Output::Sound(order));
+    }
+
+    pub fn journal(&mut self, entry: Entry) {
+        #[cfg(test)]
+        self.burn();
+        self.out.push(Output::Journal(Store::Calls, entry));
     }
 
     pub fn end(&mut self, leg: Leg, why: Cause) {
@@ -106,7 +112,7 @@ impl Leg {
             DeviceKind::Desk => SoundKind::Desk {
                 signed_in_from: address,
             },
-            DeviceKind::App => SoundKind::App,
+            DeviceKind::App => SoundKind::App { browser_at: None },
         };
         self.in_sound = true;
         office.sound(SoundOrder::Open {

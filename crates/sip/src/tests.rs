@@ -21,8 +21,8 @@ use link::{Device, Extension, FORMAT, Site};
 use md5::{Digest, Md5};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionNumber,
-    Gone, Lane, LegId, Maker, Now, Repeatable, Sdp, Secret, Shown, SignalEvent, SignalOrder,
-    SipDigest, Timestamp,
+    Gone, Lane, LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret, Shown, SignalEvent,
+    SignalOrder, SipDigest, Timestamp,
 };
 
 use crate::{Out, Path, Settings, Sip};
@@ -159,6 +159,7 @@ impl World {
         let settings = Settings {
             office: OFFICE.parse().unwrap(),
             local: vec!["192.168.0.0/16".parse().unwrap()],
+            public: None,
             emergency_without_sign_in: true,
         };
         Self {
@@ -565,9 +566,14 @@ fn bens_phone(contact: ContactId) -> Destination {
     Destination::Contact { device, contact }
 }
 
+fn record() -> RecordId {
+    RecordId::generate(&mut Repeatable::new(5))
+}
+
 fn call(world: &mut World, leg: LegId, contact: ContactId) {
     world.order(SignalOrder::Call {
         leg,
+        record: record(),
         to: bens_phone(contact),
         shown: Shown {
             number: Some("101".into()),

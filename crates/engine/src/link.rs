@@ -346,6 +346,8 @@ impl Desk {
             formats: vec![FORMAT],
             database: site.as_ref().map(|site| site.database),
             revision: site.map_or(0, |site| site.revision),
+            // Nothing is kept on the disk yet, so it cannot know.
+            set_aside: None,
             journal: self.journal,
         }
     }
@@ -370,6 +372,10 @@ impl Desk {
             Ok(Order::Seen { .. }) => None,
             Ok(Order::Apply { site, allow }) => Some(self.apply(*site, allow).await),
             Ok(Order::Status) => self.status().await,
+            Ok(Order::Ticket { request, .. }) => Some(Event::Done {
+                request,
+                failed: Some(NO_BROWSERS.into()),
+            }),
             Err(Unreadable::Site { revision, why }) => Some(refuse(revision, vec![rule(why)])),
             // A newer server can want things that this engine does not know.
             Err(Unreadable::Other { why }) => {
@@ -444,6 +450,8 @@ fn used_mb() -> u32 {
 /// For the log and for the server.
 pub const NO_SITE: &str =
     "The engine has no site yet, so there are no phones. It waits for the server.";
+
+const NO_BROWSERS: &str = "This engine cannot take calls from browsers yet.";
 
 async fn say(stream: &mut UnixStream, event: &Event) -> Result<(), Over> {
     let bytes = link::write(event)?;

@@ -62,6 +62,7 @@ impl Bench {
     fn new(ports: impl IntoIterator<Item = u16>) -> Self {
         let settings = Settings {
             office: ip(OFFICE),
+            public: None,
             local: vec!["192.168.0.0/16".parse().unwrap()],
             ports: ports.into_iter().collect(),
         };
@@ -836,9 +837,12 @@ fn only_desk_phones_work_yet() {
     let trunk = SoundKind::Trunk {
         networks: vec!["192.168.0.0/16".parse().unwrap()],
         emergency: true,
+        inside: false,
     };
+    let browser_at = Some(signed_in_from);
     for (kind, wait) in [
-        (SoundKind::App, false),
+        (SoundKind::App { browser_at: None }, false),
+        (SoundKind::App { browser_at }, false),
         (trunk, false),
         (SoundKind::Desk { signed_in_from }, true),
     ] {

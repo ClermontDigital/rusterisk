@@ -7,14 +7,14 @@ use std::{
 
 use link::{Entry, Event, Site, Store};
 use types::{
-    Cause, DeviceId, Lane, LegId, Now, OfferId, Random, Rejection, SignalEvent, SignalOrder,
-    SipDigest, SoundEvent, SoundOrder, Timestamp, limits,
+    Caller, Cause, DeviceId, Dialled, Lane, LegId, Now, OfferId, Random, Rejection, SignalEvent,
+    SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp, limits,
 };
 
 use crate::{
     call::{Arrival, Call, Outcome, cause_of},
     leg::{Leg, Office, Place},
-    plan::{EmergencyPlan, OrdinaryPlan, Plan, plan},
+    plan::{EmergencyPlan, OrdinaryPlan, Plan, owner, plan},
     record::Record,
     round::Party,
 };
@@ -218,16 +218,21 @@ impl Exchange {
         match event {
             SignalEvent::Called {
                 leg,
+                record,
                 from,
                 address,
                 dialled,
+                unknown: _,
+                shown,
                 sdp,
             } => {
                 let arrival = Arrival {
                     leg,
+                    record,
                     from,
                     address,
                     dialled,
+                    shown,
                     sdp,
                 };
                 self.called(now, arrival, out);
@@ -287,7 +292,9 @@ impl Exchange {
                 let result = Err(Cause::NotAllowed);
                 out.push(Output::Signal(SignalOrder::TransferResult { leg, result }));
             }
-            SignalEvent::Confirmed { .. }
+            SignalEvent::Trying { .. }
+            | SignalEvent::Confirmed { .. }
+            | SignalEvent::Asked { .. }
             | SignalEvent::Contact { .. }
             | SignalEvent::Trunk { .. }
             | SignalEvent::Transfer { .. } => {}
@@ -366,10 +373,12 @@ impl Exchange {
             why: Cause::NoTrunk,
         }));
         let entry = Entry::Emergency {
+            record: arrival.record,
             by: arrival.from,
             address: arrival.address,
             dialled: arrival.dialled,
-            trunk: None,
+            office: None,
+            tried: None,
             connected: false,
         };
         out.push(Output::Journal(Store::Emergency, entry));
@@ -379,9 +388,33 @@ impl Exchange {
     fn refuse(&mut self, now: Duration, arrival: Arrival, why: Cause, out: &mut Vec<Output>) {
         let leg = arrival.leg;
         out.push(Output::Signal(SignalOrder::End { leg, why }));
-        let record = Record::new(self.new_call(), arrival.from, arrival.dialled, now);
-        for entry in [record.began(), record.ended(now, why)] {
+        let from = self.party(&arrival);
+        let record = Record::new(self.new_call(), arrival.record, arrival.from, now);
+        for entry in [record.began(from, arrival.dialled), record.ended(now, why)] {
             out.push(Output::Journal(Store::Calls, entry));
+        }
+    }
+
+    /// Who is calling, as the journal has it.
+    fn party(&self, arrival: &Arrival) -> link::Party {
+        match &arrival.from {
+            // It may have been removed since it has signed in.
+            Caller::Device(id) => match owner(&self.site, id) {
+                Some((extension, _)) => link::Party::Extension {
+                    number: extension.number.clone(),
+                    device: id.clone(),
+                },
+                None => link::Party::Stranger,
+            },
+            Caller::Stranger => link::Party::Stranger,
+            Caller::Trunk(trunk) => {
+                let shown = arrival.shown.as_ref();
+                let number = shown.and_then(|shown| shown.number.as_deref());
+                link::Party::Line {
+                    trunk: *trunk,
+                    number: number.and_then(Dialled::parse),
+                }
+            }
         }
     }
 
@@ -392,15 +425,18 @@ impl Exchange {
         plan: OrdinaryPlan,
         out: &mut Vec<Output>,
     ) {
+        let party = self.party(&arrival);
         let Arrival {
             leg,
+            record,
             from,
             address,
             dialled,
             sdp,
+            ..
         } = arrival;
-        let record = Record::new(self.new_call(), from, dialled, now);
-        out.push(Output::Journal(Store::Calls, record.began()));
+        let record = Record::new(self.new_call(), record, from, now);
+        out.push(Output::Journal(Store::Calls, record.began(party, dialled)));
         let sound = (plan.kind, address);
         let call = Call::new(record, Leg::of_caller(leg), plan);
         self.know(&call);
