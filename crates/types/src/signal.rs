@@ -97,10 +97,10 @@ pub enum SignalEvent {
     Unregistered {
         device: DeviceId,
     },
-    /// What `Ask` has found out. The leg goes on in both cases.
+    /// What `Ask` has found out. The leg goes on whatever that is.
     Asked {
         leg: LegId,
-        replied: bool,
+        phone: Presence,
     },
     /// A new round. Without `sdp`, the phone wants our offer.
     Offered {
@@ -132,6 +132,16 @@ pub enum SignalEvent {
         leg: LegId,
         to: Dialled,
         joining: Option<LegId>,
+    },
+    /// A call to emergency services that could not be taken. It is there for its entry and for
+    /// nothing else, so it has no leg and never becomes a call.
+    InVain {
+        record: RecordId,
+        from: Caller,
+        address: IpAddr,
+        dialled: Dialled,
+        /// How many such calls this stands for, with the one that it describes.
+        count: u32,
     },
 }
 
@@ -213,6 +223,19 @@ pub enum Gone {
     Cancelled,
     Lost,
     Broken,
+}
+
+/// Whether a phone in a call is still there. Only `Gone` can be a reason to end the call, because
+/// some phones never reply to a question, or not during a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Presence {
+    /// Whatever it said.
+    Replied,
+    /// It has replied before, and now it replies neither in the call nor to the usual question
+    /// outside it. Or it has begun anew and says that it does not know this call (481).
+    Gone,
+    /// It does not reply, and nothing says that it is gone.
+    Mute,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
