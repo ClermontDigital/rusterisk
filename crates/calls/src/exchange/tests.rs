@@ -944,7 +944,10 @@ fn the_journal_says_from_which_office_someone_has_called_for_help() {
             shown: None,
             sdp: None,
         });
-        let [_, Output::Journal(Store::Emergency, Entry::Emergency { office, .. })] = &out[..]
+        let [
+            _,
+            Output::Journal(Store::Emergency, Entry::Emergency { office, .. }),
+        ] = &out[..]
         else {
             panic!("{out:?}");
         };
@@ -963,27 +966,6 @@ fn the_journal_says_from_which_office_someone_has_called_for_help() {
         &out[..],
         [_, Output::Journal(_, Entry::Emergency { office: None, .. })]
     ));
-}
-
-fn trunk(main_number: FullNumber, office: OfficeId) -> Trunk {
-    Trunk {
-        id: TrunkId(1),
-        name: DisplayName::parse("Main line").unwrap(),
-        office,
-        server: "sip.example.com".into(),
-        port: None,
-        networks: vec!["203.0.113.0/24".parse().unwrap()],
-        our_port: 5062,
-        inside: false,
-        sign_in: None,
-        domain: None,
-        from_user: None,
-        shown_in: link::ShownIn::From,
-        main_number,
-        sends: link::NumberFormat::National,
-        calls: 4,
-        minutes_a_day: 1000,
-    }
 }
 
 /// Three offices. 102 shows the number of the only trunk, which belongs to the third one.
@@ -1021,7 +1003,7 @@ fn site_with_a_trunk() -> Site {
     site
 }
 
-/// Trunks and groups come in later stages. What a site says about them already leads no call away.
+/// No call goes out or to a group yet, whatever the site says about them.
 #[test]
 fn what_cannot_be_called_yet_is_not_found() {
     let mut site = site_with_a_trunk();

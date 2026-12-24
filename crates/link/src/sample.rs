@@ -156,7 +156,9 @@ pub fn largest() -> Site {
             .collect(),
     };
     let letters = b'A'..=b'Z';
-    let countries = letters.clone().flat_map(|a| letters.clone().map(move |b| [a, b]));
+    let countries = letters
+        .clone()
+        .flat_map(|a| letters.clone().map(move |b| [a, b]));
     let country = |letters: [u8; 2]| CountryCode::parse(str::from_utf8(&letters).unwrap()).unwrap();
     let spending = Spending {
         minutes_a_day: u32::MAX,

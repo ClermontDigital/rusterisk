@@ -408,7 +408,9 @@ fn devices() {
         site.extensions[extension].devices.push(another);
     };
     let rule = "An extension can have one browser.";
-    one("device dffffffffffffffff", rule, |site| add_browser(site, 1));
+    one("device dffffffffffffffff", rule, |site| {
+        add_browser(site, 1)
+    });
     good(|site| add_browser(site, 0));
 }
 
