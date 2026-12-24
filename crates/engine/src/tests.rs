@@ -357,6 +357,51 @@ fn a_lack_of_memory_ends_the_engine_as_soon_as_no_call_is_up() {
     assert_eq!(error, expected);
 }
 
+/// It is far behind when the main thread ends.
+struct SlowOutput(std::sync::mpsc::Sender<Vec<u8>>);
+
+impl Write for SlowOutput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        thread::sleep(Duration::from_millis(20));
+        self.0.send(bytes.into()).unwrap();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_last_words_are_out_however_the_main_thread_ends() {
+    let ends: [(fn(&Log) -> Result<(), EngineError>, &str); 3] = [
+        (
+            |log| {
+                log.say("stopping");
+                Ok(())
+            },
+            "stopping\n",
+        ),
+        (
+            |_| Err(EngineError::Hangs),
+            "rusterisk-engine: ended by force, because a thread does not end by itself\n",
+        ),
+        (
+            |log| {
+                log.say("this is why");
+                panic!("on purpose");
+            },
+            "this is why\n",
+        ),
+    ];
+    for (run, expected) in ends {
+        let (written, writes) = std::sync::mpsc::channel();
+        let _ = thread::spawn(move || with_log(SlowOutput(written), run)).join();
+        let said: Vec<u8> = writes.try_iter().flatten().collect();
+        assert_eq!(String::from_utf8(said).unwrap(), expected);
+    }
+}
+
 fn meter() -> Meter {
     Meter {
         memory: Memory::default(),
