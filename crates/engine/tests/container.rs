@@ -291,7 +291,7 @@ fn the_container_can_do_no_more_than_it_has_to() {
     let mut phone = Phone::new("101", (HERE, PHONE_PORT).into());
     phone.sign_in();
     // A release does not know the numbers that make it fail on purpose.
-    for number in ["*990", "*991", "*992", "*993"] {
+    for number in ["*990", "*991", "*992", "*993", "*994", "*995"] {
         let call = phone.call(number);
         let refused = phone.expect("SIP/2.0 404");
         phone.accept_refusal(&call, &refused);
