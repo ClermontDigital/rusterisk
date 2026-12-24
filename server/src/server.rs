@@ -1,0 +1,500 @@
+//! Puts the parts together, and takes them down again in order.
+
+use std::{io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+
+use ::types::limits::SERVER_USER;
+use thiserror::Error;
+use tokio::{
+    net::TcpListener,
+    sync::{Notify, Semaphore, watch},
+    task::JoinHandle,
+    time::timeout,
+};
+use tracing::{error, info, warn};
+
+use crate::{
+    api::{
+        self, LINES_FOR_STRANGERS, ONE_PLAY, Service,
+        limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
+        web::WebFiles,
+    },
+    config::Config,
+    db::{self, Db, DbError},
+    engine::{Engine, EngineSettings},
+    files, http,
+    mail::{Caretaker, Mailer},
+    push::{Network, Pusher},
+    signin::SignIn,
+    site::Facts,
+    voicemail::{Keeper, NotYet, Voicemail, keep_running},
+    wake::{self, Calls},
+};
+
+/// Each is a write to the disk.
+const REFUSALS_RECORDED_PER_MINUTE: usize = 60;
+
+/// For one phone. Each is a write to the disk too, and an app has a new token now and then.
+const PUSH_CHANGES_PER_MINUTE: usize = 10;
+
+/// Keys that are not known, from one address.
+const WRONG_LINKS_PER_MINUTE: u32 = 10;
+const LINKS_AT_ONCE: usize = 16;
+
+/// Before a part that ended is started again, so that one that ends at once does no harm.
+const START_AGAIN_AFTER: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Error)]
+pub enum StartError {
+    #[error("{path}: {source}")]
+    File { path: PathBuf, source: io::Error },
+    #[error("{0}")]
+    Db(#[from] DbError),
+    #[error("cannot listen on {addr}: {source}")]
+    Listen { addr: SocketAddr, source: io::Error },
+}
+
+/// A running service.
+pub struct Server {
+    addr: SocketAddr,
+    stop: watch::Sender<bool>,
+    http: JoinHandle<()>,
+    engine: JoinHandle<()>,
+    calls: JoinHandle<()>,
+    /// Ends when our connection to the database is stuck.
+    database: JoinHandle<()>,
+    /// Voicemail and mail. They start again by themselves, and never end the service.
+    side_parts: Vec<JoinHandle<()>>,
+    db: Db,
+    config: Config,
+}
+
+impl Server {
+    pub async fn start(config: Config) -> Result<Self, StartError> {
+        Self::start_on(config, Network::internet()).await
+    }
+
+    /// Tests put other servers in the place of Apple and Google.
+    pub(crate) async fn start_on(config: Config, network: Network) -> Result<Self, StartError> {
+        let data_dir = &config.data_dir;
+        files::ensure_dir(data_dir, 0o700).map_err(|source| StartError::File {
+            path: data_dir.clone(),
+            source,
+        })?;
+        let db = Db::open(&data_dir.join(db::FILE)).await?;
+        if config.start_empty {
+            warn!(
+                "RUSTERISK_START_EMPTY is set, so lost data goes unnoticed. Remove it after this \
+                 start"
+            );
+        }
+        // The engine is told which phones a push can wake. Until the keys have been read, that is
+        // what the settings promise.
+        let zone = config.voicemail.zone.iana_name().unwrap_or("UTC");
+        let caretaker = |address| Caretaker {
+            address,
+            url: config.url.as_ref().map(ToString::to_string),
+            zone: config.voicemail.zone.clone(),
+        };
+        let settings = EngineSettings {
+            socket: config.engine_socket.clone(),
+            user: SERVER_USER,
+            facts: Facts {
+                zone: zone.into(),
+                reach: config.push.reach(),
+                has_voicemail: config.voicemail.is_available,
+            },
+            start_empty: config.start_empty,
+            caretaker: config.mail.warnings.clone().map(caretaker),
+        };
+        let caretaker = settings.caretaker.clone();
+        let (engine, wakes, engine_task) =
+            Engine::start(db.clone(), settings, config.timing.engine.clone());
+
+        // Only now, because none of this may keep the phones waiting.
+        let timing = config.timing.push.clone();
+        let pusher = Arc::new(Pusher::new(&config.push, timing, network));
+        engine.set_reach(pusher.reach());
+        let sign_in = SignIn::start(&config, &db).await;
+        let web = WebFiles::load(&config.web_dir).unwrap_or_else(|error| {
+            let dir = config.web_dir.display();
+            error!(%error, %dir, "the web GUI is off, because its files cannot be read");
+            WebFiles::default()
+        });
+        let calls = Arc::new(Calls::default());
+        let calls_task = tokio::spawn(wake::follow_calls(
+            wakes,
+            calls.clone(),
+            db.clone(),
+            engine.clone(),
+            pusher.clone(),
+        ));
+
+        let voicemail = Arc::new(Voicemail::new(config.voicemail.clone()));
+        let due = Arc::new(Notify::new());
+        let mailer = Arc::new(Mailer::new(
+            &config.mail,
+            config.url.as_ref(),
+            config.voicemail.zone.clone(),
+            db.clone(),
+            voicemail.clone(),
+            due.clone(),
+            config.timing.mail.clone(),
+        ));
+        let send = {
+            let mailer = mailer.clone();
+            move || mailer.clone().run()
+        };
+        let mut side_parts = vec![tokio::spawn(keep_running("mail", START_AGAIN_AFTER, send))];
+        if let Some(caretaker) = caretaker.clone() {
+            let (engine, mailer) = (engine.clone(), mailer.clone());
+            let timing = config.timing.engine.clone();
+            let warn = move || {
+                let (mailer, caretaker) = (mailer.clone(), caretaker.clone());
+                engine.clone().warn_of_journal(timing.clone(), move || {
+                    let (mailer, caretaker) = (mailer.clone(), caretaker.clone());
+                    async move {
+                        let letter = caretaker.journal_fails();
+                        let sent = mailer.send_letter(&caretaker.address, letter).await;
+                        sent.is_ok()
+                    }
+                })
+            };
+            let warn = keep_running("warnings", START_AGAIN_AFTER, warn);
+            side_parts.push(tokio::spawn(warn));
+        }
+        if config.voicemail.is_available {
+            let (voicemail, db) = (voicemail.clone(), db.clone());
+            let timing = config.timing.voicemail.clone();
+            let keep = move || {
+                let keeper = Keeper {
+                    voicemail: voicemail.clone(),
+                    db: db.clone(),
+                    engine: Arc::new(NotYet),
+                    mail: due.clone(),
+                    timing: timing.clone(),
+                };
+                keeper.run()
+            };
+            let keep = keep_running("voicemail", START_AGAIN_AFTER, keep);
+            side_parts.push(tokio::spawn(keep));
+        }
+
+        let service = Service {
+            calls,
+            pusher,
+            voicemail,
+            mailer,
+            caretaker,
+            db: db.clone(),
+            engine,
+            sign_in,
+            web,
+            ws_url: config.ws_url.clone(),
+            ignored_settings: config.ignored.iter().map(|problem| problem.name).collect(),
+            pairing_code_life: config.timing.pairing_code_life,
+            pair_limit: RateLimit::new(config.pair_attempts_per_minute),
+            link_limit: RateLimit::new(WRONG_LINKS_PER_MINUTE),
+            refusal_limit: RefusalLimit::new(REFUSALS_RECORDED_PER_MINUTE),
+            strangers_logged: LogLimit::new(LINES_FOR_STRANGERS),
+            trusted_proxies: config.trusted_proxies.clone(),
+            requests: Semaphore::new(config.limits.requests),
+            phones: Semaphore::new(config.limits.phones),
+            pairings: Semaphore::new(config.limits.pairings),
+            links: Semaphore::new(LINKS_AT_ONCE),
+            arriving: AtOnce::new(config.limits.arriving_per_address),
+            push_changes: Budget::new(PUSH_CHANGES_PER_MINUTE),
+            playing: Recent::new(ONE_PLAY),
+        };
+        let app = api::router(service, config.timing.request);
+
+        let listen_error = |source| StartError::Listen {
+            addr: config.listen,
+            source,
+        };
+        let listener = TcpListener::bind(config.listen)
+            .await
+            .map_err(listen_error)?;
+        let addr = listener.local_addr().map_err(listen_error)?;
+        info!(%addr, "listening");
+
+        let database = tokio::spawn(db.clone().until_stuck(config.timing.database.clone()));
+        let (stop, stopped) = watch::channel(false);
+        let limits = config.limits.clone();
+        let proxies = config.trusted_proxies.clone();
+        let stopped = wait_for_stop(stopped);
+        let http = tokio::spawn(http::serve(listener, app, limits, proxies, stopped));
+        Ok(Self {
+            addr,
+            stop,
+            http,
+            engine: engine_task,
+            calls: calls_task,
+            database,
+            side_parts,
+            db,
+            config,
+        })
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Waits until a part ends that should run for as long as the service does, and names it. The
+    /// service is then no use any more, even though it may still answer.
+    pub async fn failed(&mut self) -> &'static str {
+        let (part, ended) = tokio::select! {
+            // In this order, because the later ones end by themselves when an earlier one is gone.
+            biased;
+            ended = &mut self.http => ("http", ended),
+            ended = &mut self.engine => ("engine", ended),
+            ended = &mut self.calls => ("calls", ended),
+            ended = &mut self.database => ("database", ended),
+        };
+        // A panic has already been printed, with its place in the code.
+        let panicked = ended.is_err_and(|error| error.is_panic());
+        error!(part, panicked, "a part of the service ended unexpectedly");
+        part
+    }
+
+    /// Finishes the requests in progress, within a time limit, then stops. A change that the
+    /// engine does not have yet is in the database, and is applied at the next start.
+    pub async fn shutdown(mut self) {
+        self.stop.send_replace(true);
+        // If it has ended already, there is nothing to wait for.
+        if !self.http.is_finished()
+            && timeout(self.config.timing.shutdown, &mut self.http)
+                .await
+                .is_err()
+        {
+            warn!("some requests did not finish in time");
+            self.http.abort();
+        }
+        for part in &self.side_parts {
+            part.abort();
+        }
+        self.engine.abort();
+        self.calls.abort();
+        self.database.abort();
+        // Something that holds the database does not keep the service from being started again.
+        let closed = timeout(self.config.timing.shutdown, self.db.close());
+        if closed.await.is_err() {
+            warn!("the database could not be closed in time");
+        }
+        info!("stopped");
+    }
+}
+
+async fn wait_for_stop(mut stopped: watch::Receiver<bool>) {
+    // An error means the sender is gone, which is also a reason to stop.
+    let _ = stopped.wait_for(|stop| *stop).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{path::Path, time::Duration};
+
+    use link::{Entry, Store};
+    use sqlx::{ConnectOptions, SqliteConnection, sqlite::SqliteConnectOptions};
+    use tokio::time::{Instant, sleep};
+
+    use super::*;
+    use crate::{
+        config::Timing,
+        db::DbTiming,
+        engine::EngineTiming,
+        fake_engine::FakeEngine,
+        mail::{MailSettings, fake::FakeServer},
+        types::MailAddress,
+        voicemail::{VoicemailRules, office::until},
+    };
+
+    fn config(dir: &Path) -> Config {
+        Config {
+            data_dir: dir.join("data"),
+            engine_socket: dir.join("engine.sock"),
+            voicemail: VoicemailRules {
+                is_available: true,
+                dir: dir.join("voicemail"),
+                ..VoicemailRules::default()
+            },
+            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+            ..Config::default()
+        }
+    }
+
+    async fn start(dir: &Path) -> Server {
+        Server::start(config(dir)).await.unwrap()
+    }
+
+    /// Mails go to this server, and the caretaker gets one soon.
+    fn config_with_mail(dir: &Path, mails: &FakeServer, warn_every: Duration) -> Config {
+        Config {
+            url: Some("https://pbx.example".parse().unwrap()),
+            mail: MailSettings {
+                warnings: MailAddress::parse("sam@office.example").ok(),
+                ..mails.settings()
+            },
+            timing: Timing {
+                engine: EngineTiming {
+                    retry_first: Duration::from_millis(10),
+                    journal_again: Duration::from_millis(10),
+                    warn_after: Duration::from_millis(100),
+                    warn_every,
+                    ..EngineTiming::default()
+                },
+                ..Timing::default()
+            },
+            ..config(dir)
+        }
+    }
+
+    async fn other_program(dir: &Path) -> SqliteConnection {
+        let options = SqliteConnectOptions::new().filename(dir.join("data/rusterisk.db"));
+        options.connect().await.unwrap()
+    }
+
+    /// The disk with the database can be full, so nothing about this mail may need it.
+    #[tokio::test]
+    async fn a_mail_says_that_calls_are_not_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let sql = async |statement: &str| {
+            let mut database = other_program(dir.path()).await;
+            let done = sqlx::raw_sql(statement).execute(&mut database);
+            done.await.unwrap();
+        };
+        let every = Duration::from_millis(500);
+        let mails = FakeServer::start().await;
+        let config = config_with_mail(dir.path(), &mails, every);
+        let fake = FakeEngine::start(dir.path());
+        let server = Server::start(config).await.unwrap();
+        for table in ["journal", "mail_notices"] {
+            sql(&format!(
+                "CREATE TRIGGER no_room_in_{table} BEFORE INSERT ON {table} \
+                 BEGIN SELECT RAISE(ABORT, 'no room'); END"
+            ))
+            .await;
+        }
+        fake.writes(Store::Calls, Entry::Started);
+        let received = async |count| {
+            until(|| async { (mails.received().len() >= count).then_some(()) }).await;
+            mails.received()
+        };
+        let first = received(1).await.remove(0);
+        assert_eq!(first.header("Subject"), "Calls are not being recorded");
+        assert_eq!(first.to, ["sam@office.example"]);
+        let since = Instant::now();
+        received(2).await;
+        // It was on its way for a moment before it was seen here.
+        assert!(since.elapsed() >= every / 2);
+
+        sql("DROP TRIGGER no_room_in_journal").await;
+        until(|| async { (fake.unconfirmed() == 0).then_some(()) }).await;
+        // One can be on its way still.
+        sleep(every).await;
+        let count = mails.received().len();
+        sleep(every * 2).await;
+        assert_eq!(mails.received().len(), count, "all is well again");
+        server.shutdown().await;
+    }
+
+    /// Whatever runs the service starts it again. Otherwise no stolen phone could be removed until
+    /// somebody notices, and phones can call all the same.
+    #[tokio::test]
+    async fn a_change_that_never_ends_ends_the_service() {
+        let stuck_for = Duration::from_secs(2);
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            timing: Timing {
+                database: DbTiming {
+                    look_every: Duration::from_millis(10),
+                    stuck_for,
+                },
+                shutdown: Duration::from_millis(200),
+                ..Timing::default()
+            },
+            ..config(dir.path())
+        };
+        let mut server = Server::start(config).await.unwrap();
+        assert!(timeout(stuck_for * 2, server.failed()).await.is_err());
+        let start = Instant::now();
+        server.db.forget_a_change().await;
+        let failed = timeout(stuck_for * 10, server.failed()).await;
+        assert_eq!(failed.unwrap(), "database");
+        assert!(start.elapsed() > stuck_for / 2);
+        timeout(stuck_for * 10, server.shutdown()).await.unwrap();
+    }
+
+    /// A new start would not help, and would take the pages and the mail away as well.
+    #[tokio::test]
+    async fn another_program_that_holds_the_database_ends_nothing() {
+        // Longer than SQLite waits for the other program.
+        let stuck_for = Duration::from_secs(8);
+        let dir = tempfile::tempdir().unwrap();
+        let mails = FakeServer::start().await;
+        let mut config = config_with_mail(dir.path(), &mails, Duration::from_secs(60));
+        config.timing.database = DbTiming {
+            look_every: Duration::from_millis(10),
+            stuck_for,
+        };
+        let fake = FakeEngine::start(dir.path());
+        let mut server = Server::start(config).await.unwrap();
+        let mut other = other_program(dir.path()).await;
+        let mut sql = async |statement| {
+            let done = sqlx::raw_sql(statement).execute(&mut other);
+            done.await.unwrap();
+        };
+        sql("BEGIN IMMEDIATE").await;
+        fake.writes(Store::Calls, Entry::Started);
+        let failed = timeout(stuck_for * 3 / 2, server.failed()).await;
+        assert!(failed.is_err(), "{failed:?}");
+        let mail = until(|| async { mails.received().into_iter().next() }).await;
+        assert_eq!(mail.header("Subject"), "Calls are not being recorded");
+        let text = mail.text.replace("=\r\n", "");
+        assert!(text.contains("another program"), "{text}");
+        server.db.extensions().await.unwrap();
+
+        sql("ROLLBACK").await;
+        until(|| async { (fake.unconfirmed() == 0).then_some(()) }).await;
+        server.shutdown().await;
+    }
+
+    /// Calls need neither of them, so the service carries on.
+    #[tokio::test]
+    async fn the_end_of_voicemail_and_mail_ends_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = start(dir.path()).await;
+        for part in &server.side_parts {
+            part.abort();
+        }
+        let quiet = timeout(Duration::from_millis(200), server.failed()).await;
+        assert!(quiet.is_err(), "{quiet:?}");
+        assert_eq!(server.side_parts.len(), 2);
+        assert!(server.side_parts.iter().all(JoinHandle::is_finished));
+        tokio::net::TcpStream::connect(server.addr()).await.unwrap();
+        timeout(Duration::from_secs(20), server.shutdown())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_end_of_any_part_is_noticed() {
+        for part in ["http", "engine", "calls"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut server = start(dir.path()).await;
+            let quiet = timeout(Duration::from_millis(50), server.failed()).await;
+            assert!(quiet.is_err(), "nothing has ended yet");
+            match part {
+                "http" => server.http.abort(),
+                "engine" => server.engine.abort(),
+                _ => server.calls.abort(),
+            }
+            let failed = timeout(Duration::from_secs(20), server.failed()).await;
+            assert_eq!(failed, Ok(part));
+            // Stopping still works, whatever is left.
+            timeout(Duration::from_secs(20), server.shutdown())
+                .await
+                .unwrap();
+        }
+    }
+}

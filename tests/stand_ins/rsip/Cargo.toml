@@ -1,0 +1,24 @@
+# A phone for the tests in tests/calltest. It is made of rsipstack, a SIP library by other people,
+# so that it does not make the same mistakes as we do. Nothing of it is in what we ship.
+[package]
+name = "rsip"
+description = "A phone that is made of rsipstack, for tests"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Not a part of the workspace above it.
+[workspace]
+
+[dependencies]
+rsipstack = { version = "=0.8.13", default-features = false, features = ["platform-tokio"] }
+tokio = { version = "1.50", features = [
+    "io-std",
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "time",
+] }
+tokio-util = "0.7"

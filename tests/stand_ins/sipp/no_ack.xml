@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- The caller never says that it has our 200. We send that again and again, and hang up after 32
+     seconds (RFC 3261, 13.3.1.4). -->
+<scenario name="An answer that is never confirmed">
+  <send retrans="500"><![CDATA[
+
+    INVITE sip:[service]@[remote_ip] SIP/2.0
+    Via: SIP/2.0/UDP [local_ip]:[local_port];rport;branch=[branch]
+    Max-Forwards: 70
+    From: <sip:[me]@[remote_ip]>;tag=[pid]c[call_number]
+    To: <sip:[service]@[remote_ip]>
+    Call-ID: [call_id]
+    CSeq: 1 INVITE
+    Contact: <sip:[me]@[local_ip]:[local_port]>
+    Content-Type: application/sdp
+    Content-Length: [len]
+
+    v=0
+    o=- 1 1 IN IP4 [local_ip]
+    s=-
+    c=IN IP4 [media_ip]
+    t=0 0
+    m=audio [media_port] RTP/AVP 8
+    a=rtpmap:8 PCMA/8000
+    a=sendrecv
+
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="401" auth="true"/>
+  <send><![CDATA[
+
+    ACK sip:[service]@[remote_ip] SIP/2.0
+    Via: SIP/2.0/UDP [local_ip]:[local_port];rport;branch=[branch-3]
+    Max-Forwards: 70
+    From: <sip:[me]@[remote_ip]>;tag=[pid]c[call_number]
+    To: <sip:[service]@[remote_ip]>[peer_tag_param]
+    Call-ID: [call_id]
+    CSeq: 1 ACK
+    Content-Length: 0
+
+  ]]></send>
+  <send retrans="500"><![CDATA[
+
+    INVITE sip:[service]@[remote_ip] SIP/2.0
+    Via: SIP/2.0/UDP [local_ip]:[local_port];rport;branch=[branch]
+    Max-Forwards: 70
+    From: <sip:[me]@[remote_ip]>;tag=[pid]c[call_number]
+    To: <sip:[service]@[remote_ip]>
+    Call-ID: [call_id]
+    CSeq: 2 INVITE
+    [authentication]
+    Contact: <sip:[me]@[local_ip]:[local_port]>
+    Content-Type: application/sdp
+    Content-Length: [len]
+
+    v=0
+    o=- 1 1 IN IP4 [local_ip]
+    s=-
+    c=IN IP4 [media_ip]
+    t=0 0
+    m=audio [media_port] RTP/AVP 8
+    a=rtpmap:8 PCMA/8000
+    a=sendrecv
+
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="180" optional="true"/>
+  <recv response="200"/>
+  <recv request="BYE" timeout="40000"/>
+  <send><![CDATA[
+
+    SIP/2.0 200 OK
+    [last_Via:]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    [last_CSeq:]
+    Content-Length: 0
+
+  ]]></send>
+</scenario>

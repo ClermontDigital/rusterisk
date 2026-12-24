@@ -1,0 +1,304 @@
+//! What `crates/sip` and `crates/calls` say to each other.
+
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    CallId, ContactId, DeviceId, Dialled, FullNumber, Lane, LegId, OfferId, RecordId, Sdp, ToSend,
+    TrunkId,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Caller {
+    Device(DeviceId),
+    /// Someone who has not signed in. They can call emergency services and nobody else.
+    Stranger,
+    Trunk(TrunkId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Destination {
+    /// `contact` is where the exchange saw this phone last. If it has moved since then, it rings
+    /// where it is now.
+    Contact {
+        device: DeviceId,
+        contact: ContactId,
+    },
+    Trunk {
+        trunk: TrunkId,
+        number: ToSend,
+    },
+}
+
+/// Who is calling, as the other phone shows it. `None`: hidden. For a trunk, `number` is a
+/// `FullNumber`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub number: Option<Box<str>>,
+    pub name: Option<Box<str>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignalEvent {
+    Called {
+        leg: LegId,
+        /// Signalling makes it here, for the whole call.
+        record: RecordId,
+        from: Caller,
+        address: IpAddr,
+        /// From a trunk, the number of ours that was called.
+        dialled: Dialled,
+        /// What the trunk has named, if that is no number of the site. Then `dialled` is the main
+        /// number of the trunk.
+        unknown: Option<Dialled>,
+        /// Who is calling, as the trunk says. `None` for a phone.
+        shown: Option<Shown>,
+        /// `None`: the phone wants our offer first.
+        sdp: Option<Sdp>,
+    },
+    /// The first reply of any kind to our call, also one that only says that it has arrived. It
+    /// comes once, and before what that reply means.
+    Trying {
+        leg: LegId,
+    },
+    /// May come several times.
+    Rings {
+        leg: LegId,
+        early: Option<Sdp>,
+    },
+    /// Without `sdp`, what the phone said while it rang holds.
+    Answered {
+        leg: LegId,
+        sdp: Option<Sdp>,
+    },
+    /// `code` is 0 when no reply came at all.
+    Refused {
+        leg: LegId,
+        code: u16,
+        why: Refusal,
+    },
+    /// The phone knows that its call was answered: the ACK is here.
+    Confirmed {
+        leg: LegId,
+    },
+    Gone {
+        leg: LegId,
+        why: Gone,
+    },
+    Registered {
+        device: DeviceId,
+        contact: ContactId,
+        address: IpAddr,
+    },
+    Unregistered {
+        device: DeviceId,
+    },
+    /// What `Ask` has found out. The leg goes on whatever that is.
+    Asked {
+        leg: LegId,
+        phone: Presence,
+    },
+    /// A new round. Without `sdp`, the phone wants our offer.
+    Offered {
+        leg: LegId,
+        id: OfferId,
+        sdp: Option<Sdp>,
+    },
+    /// Also when the answer comes in an ACK.
+    Accepted {
+        leg: LegId,
+        id: OfferId,
+        sdp: Sdp,
+    },
+    Rejected {
+        leg: LegId,
+        id: OfferId,
+        why: Rejection,
+    },
+    Contact {
+        contact: ContactId,
+        state: ContactState,
+    },
+    Trunk {
+        trunk: TrunkId,
+        state: TrunkState,
+    },
+    /// With `joining`, the other call of the same device takes this one over.
+    Transfer {
+        leg: LegId,
+        to: Dialled,
+        joining: Option<LegId>,
+    },
+    /// A call to emergency services that could not be taken. It is there for its entry and for
+    /// nothing else, so it has no leg and never becomes a call.
+    InVain {
+        record: RecordId,
+        from: Caller,
+        address: IpAddr,
+        dialled: Dialled,
+        /// How many such calls this stands for, with the one that it describes.
+        count: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignalOrder {
+    /// `record` is the one of the whole call. Phones are told of it, and trunks never.
+    Call {
+        leg: LegId,
+        record: RecordId,
+        to: Destination,
+        shown: Shown,
+        call: Option<CallId>,
+        sdp: Sdp,
+    },
+    Progress {
+        leg: LegId,
+        early: Option<Sdp>,
+    },
+    Answer {
+        leg: LegId,
+        sdp: Sdp,
+    },
+    /// Picks the message by itself. The leg does not exist any more after this.
+    End {
+        leg: LegId,
+        why: Cause,
+    },
+    Offer {
+        leg: LegId,
+        id: OfferId,
+        sdp: Sdp,
+    },
+    Accept {
+        leg: LegId,
+        id: OfferId,
+        sdp: Sdp,
+    },
+    Reject {
+        leg: LegId,
+        id: OfferId,
+        why: Rejection,
+    },
+    /// Whether this phone is still there. Gives `Asked`. Nothing comes back if the call is not
+    /// connected, or ends before that.
+    Ask {
+        leg: LegId,
+    },
+    /// Calls to these numbers of ours come in also when memory is short, because emergency services
+    /// may be calling back. Takes the place of the list before it.
+    LetThrough {
+        numbers: Vec<FullNumber>,
+    },
+    /// All the legs of this lane that the exchange knows.
+    Check {
+        lane: Lane,
+        legs: Vec<LegId>,
+    },
+    TransferResult {
+        leg: LegId,
+        result: Result<(), Cause>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    Busy,
+    Declined,
+    NotFound,
+    NotAllowed,
+    NoCodec,
+    Full,
+    Unavailable,
+    NoReply,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Gone {
+    HungUp,
+    Cancelled,
+    Lost,
+    Broken,
+}
+
+/// Whether a phone in a call is still there. Some never reply to a question, or not during a call.
+/// So only `Gone` can end an ordinary call, or give the place of a call to emergency services to
+/// somebody else. For a new call of the same phone, `Mute` is enough.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Presence {
+    /// Whatever it said.
+    Replied,
+    /// It has replied before, and now it replies neither in the call nor to the usual question
+    /// outside it. That one counts only if the phone is signed in at the address that the call
+    /// comes from. For everybody else, only the question in the call counts. Or it has begun anew
+    /// and says that it does not know this call (481). Only that last one is told so far: a phone
+    /// that falls silent is `Mute`.
+    Gone,
+    /// It does not reply, and nothing says that it is gone.
+    Mute,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Rejection {
+    /// Both sides made an offer at once (491). Try again after `wait`.
+    Crossed {
+        wait: Duration,
+    },
+    NotAcceptable,
+    NoReply,
+    /// Too many rounds are waiting. `limits::ROUNDS_WAITING` says how many can.
+    TooOften,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ContactState {
+    /// It has been heard again after `Failed`, at the same place.
+    Alive,
+    /// It has replied before, and did not reply to the last question before the next one.
+    Failed,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TrunkState {
+    Ready,
+    SignInFailed,
+    NoReply,
+    NoAddress,
+}
+
+/// Why a call or a leg ended. `crates/sip` turns it into a SIP message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Cause {
+    HungUp,
+    NotFound,
+    Busy,
+    NoAnswer,
+    Offline,
+    Full,
+    NotAllowed,
+    NoCodec,
+    AnsweredElsewhere,
+    TooLong,
+    NoTrunk,
+    DeviceRemoved,
+    Broken,
+    /// All the minutes that may be used up in a day.
+    LimitReached,
+    /// Its trunk was needed for a call to emergency services.
+    MadeRoom,
+}
+
+/// Where a phone is and for how long, so that it can be called after a restart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Registration {
+    pub device: DeviceId,
+    /// Exactly as the phone sent it, because some phones need it back like that.
+    pub contact: Box<str>,
+    pub address: SocketAddr,
+    pub seconds_left: u32,
+}

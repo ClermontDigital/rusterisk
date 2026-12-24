@@ -1,0 +1,345 @@
+//! The container that `compose.yaml` describes, seen from outside: what it may do, and who gets in.
+//!
+//! Needs Linux, Docker and the port 5060:
+//! `cargo test --package engine --test container -- --ignored`.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+mod support;
+
+use std::{
+    fs,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+use types::limits::{ENGINE_USER, MEMORY_BYTES, PHONE_PORT, PROXY_USER, SERVER_USER};
+
+use crate::support::{HERE, LONG, Site, calls::small_site, phone::Phone};
+
+const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../compose.yaml");
+/// The one that `server/Dockerfile` names as well. In the image of the engine, there is nothing that
+/// could try anything.
+const NODE: &str =
+    "node:24-alpine3.22@sha256:191c9f0080fcbbc6547a85dc0ff7988072214a355aabdc1d2ec55a7dae5eea8a";
+/// Says whom the folder belongs to, on what kind of disk it is, what happens to an attempt to remove
+/// the socket, and what it heard first.
+const VISIT: &str = r#"
+const fs = require("fs");
+const path = "/run/engine/engine.sock";
+let heard = "nothing";
+const socket = require("net").connect(path);
+socket.on("data", (bytes) => { heard = bytes.subarray(4).toString(); socket.destroy(); });
+socket.on("error", (error) => { heard = error.code; });
+socket.on("close", () => {
+  const { uid, mode } = fs.statSync("/run/engine");
+  const kind = fs.statfsSync("/run/engine").type.toString(16);
+  let removal = "removed";
+  try { fs.unlinkSync(path); } catch (error) { removal = error.code; }
+  console.log([uid, (mode & 0o7777).toString(8), kind, removal, heard].join(" "));
+});
+"#;
+
+/// What Linux calls a disk in memory.
+const IN_MEMORY: &str = "1021994";
+
+/// Fills the disk of the engine once that has its reserve, and stays.
+const FILL: &str = r#"
+const fs = require("fs");
+const wait = setInterval(() => {
+  if (!fs.existsSync("/data/reserve")) return;
+  clearInterval(wait);
+  const file = fs.openSync("/data/other", "w");
+  try { for (;;) fs.writeSync(file, Buffer.alloc(4096)); } catch (error) { console.log(error.code); }
+  setInterval(() => {}, 1000);
+}, 50);
+"#;
+
+fn docker(args: &[&str]) -> (bool, String) {
+    let output = Command::new("docker").args(args).output().unwrap();
+    let said = [output.stdout, output.stderr].concat();
+    let said = String::from_utf8(said).unwrap().trim().to_owned();
+    (output.status.success(), said)
+}
+
+fn well(args: &[&str]) -> String {
+    let (is_well, said) = docker(args);
+    assert!(is_well, "{args:?}: {said}");
+    said
+}
+
+/// Runs a program in a container without a network, and gives what it says. What Docker says itself,
+/// such as that it fetches the image, is left out.
+fn run(how: &[&str]) -> String {
+    let mut command = Command::new("docker");
+    command.args(["run", "--rm", "--network", "none"]).args(how);
+    let output = command.output().unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+/// Has a name of its own, so that it touches nothing that was there before, and leaves nothing
+/// behind.
+struct Container {
+    site: Site,
+    project: String,
+}
+
+impl Container {
+    fn start() -> Self {
+        let container = Self {
+            site: small_site(),
+            project: format!("rusterisk-test-{}", std::process::id()),
+        };
+        container.compose(&["up", "--build", "--detach"]);
+        container.wait(1);
+        container
+    }
+
+    fn compose(&self, args: &[&str]) {
+        let mut command = Command::new("docker");
+        command.args(["compose", "--project-name", &self.project, "--file", FILE]);
+        command.env("RUSTERISK_SITE_FILE", self.site.file());
+        assert!(command.args(args).status().unwrap().success(), "{args:?}");
+    }
+
+    fn name(&self) -> String {
+        format!("{}-engine-1", self.project)
+    }
+
+    /// Until it is ready for calls for this time.
+    fn wait(&self, times: usize) -> String {
+        let start = Instant::now();
+        loop {
+            let said = well(&["logs", &self.name()]);
+            if said.matches("ready for calls").count() == times {
+                return said;
+            }
+            assert!(start.elapsed() < LONG, "{said}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Someone who has the folder of the socket as every client has it.
+    fn visit(&self, user: u32) -> String {
+        let user = format!("{user}:{user}");
+        let folder = format!("{}_run:/run/engine:ro", self.project);
+        let who = ["--user", &user, "--volume", &folder];
+        run(&[&who[..], &[NODE, "node", "--eval", VISIT]].concat())
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        self.compose(&["down", "--volumes"]);
+    }
+}
+
+/// A container without a network. It is removed again, also if it does not end by itself.
+struct Alone(String);
+
+impl Alone {
+    /// `also` is what is different about it.
+    fn start(container: &Container, also: &[&str]) -> Self {
+        let how = [also, &["rusterisk-engine"]].concat();
+        Self::run(format!("{}-alone", container.project), &how)
+    }
+
+    /// `how` ends with the image and what to do in it.
+    fn run(name: String, how: &[&str]) -> Self {
+        let alone = Self(name);
+        let start = ["run", "--detach", "--network", "none", "--name", &alone.0];
+        well(&[&start[..], how].concat());
+        alone
+    }
+
+    fn wait_until(&self, it_says: &str) {
+        let start = Instant::now();
+        loop {
+            let said = well(&["logs", &self.0]);
+            if said.contains(it_says) {
+                return;
+            }
+            assert!(start.elapsed() < LONG, "it does not say {it_says}: {said}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// With which code it ended, and all it said.
+    fn end(&self) -> (String, String) {
+        let state = "{{.State.Status}} {{.State.ExitCode}}";
+        let start = Instant::now();
+        loop {
+            let state = well(&["inspect", "--format", state, &self.0]);
+            let said = well(&["logs", &self.0]);
+            if let Some(code) = state.strip_prefix("exited ") {
+                return (code.into(), said);
+            }
+            assert!(start.elapsed() < LONG, "it does not end: {said}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        docker(&["rm", "--force", &self.0]);
+    }
+}
+
+/// A small disk, which is there as long as a container uses it.
+struct SmallDisk(String);
+
+impl SmallDisk {
+    fn new(container: &Container) -> Self {
+        let disk = Self(format!("{}-small", container.project));
+        let how = format!("o=size=12m,mode=700,uid={ENGINE_USER},gid={ENGINE_USER}");
+        let kind = [
+            "--opt",
+            "type=tmpfs",
+            "--opt",
+            "device=tmpfs",
+            "--opt",
+            &how,
+        ];
+        let create = ["volume", "create", &disk.0];
+        well(&[&create[..], &kind].concat());
+        disk
+    }
+
+    fn at(&self, path: &str) -> String {
+        format!("{}:{path}", self.0)
+    }
+}
+
+impl Drop for SmallDisk {
+    fn drop(&mut self) {
+        docker(&["volume", "rm", &self.0]);
+    }
+}
+
+/// The next start still has to know that nobody is to blame for the end of this one.
+fn a_disk_that_others_have_filled_still_takes_what_matters(container: &Container) {
+    let disk = SmallDisk::new(container);
+    let volume = disk.at("/var/lib/engine");
+    let how = ["--volume", &volume, "--env", "RUSTERISK_ADDRESS=127.0.0.1"];
+    let engine = Alone::start(container, &how);
+    engine.wait_until("ready for calls");
+    let (name, volume) = (format!("{}-other", container.project), disk.at("/data"));
+    let other = Alone::run(name, &["--volume", &volume, NODE, "node", "--eval", FILL]);
+    other.wait_until("ENOSPC");
+
+    well(&["stop", &engine.0]);
+    let (code, said) = engine.end();
+    let expected = "uses its reserve on the disk";
+    assert!(code == "0" && said.contains(expected), "{code}: {said}");
+    let record = well(&["exec", &other.0, "cat", "/data/starts.json"]);
+    assert!(record.contains("\"at_risk\":false"), "{record}");
+    // It knows which start of the machine this is, also in a container. Otherwise it would take a
+    // power cut for a fault of its own.
+    let machine = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    assert!(record.contains(machine.trim()), "{record}");
+    let (is_there, _) = docker(&["exec", &other.0, "ls", "/data/reserve"]);
+    assert!(!is_there);
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn the_container_can_do_no_more_than_it_has_to() {
+    let container = Container::start();
+    let name = container.name();
+
+    // What the kernel says about the process.
+    let pid = well(&["inspect", "--format", "{{.State.Pid}}", &name]);
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let value = |name: &str| {
+        let line = status.lines().find_map(|line| line.strip_prefix(name));
+        let words: Vec<_> = line.unwrap().split_whitespace().collect();
+        words.join(" ")
+    };
+    let user = [ENGINE_USER.to_string().as_str(); 4].join(" ");
+    assert_eq!((value("Uid:"), value("Gid:")), (user.clone(), user));
+    for capabilities in ["CapInh:", "CapPrm:", "CapEff:", "CapBnd:", "CapAmb:"] {
+        assert_eq!(value(capabilities), "0000000000000000", "{capabilities}");
+    }
+    let filters = (value("NoNewPrivs:"), value("Seccomp:"));
+    assert_eq!(filters, ("1".into(), "2".into()));
+    let group = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+    let group = group.trim().strip_prefix("0::").unwrap();
+    let limit = |name| fs::read_to_string(format!("/sys/fs/cgroup{group}/{name}")).unwrap();
+    assert_eq!(limit("memory.max").trim(), MEMORY_BYTES.to_string());
+    assert_eq!(limit("memory.swap.max").trim(), "0");
+    assert_eq!(limit("pids.max").trim(), "64");
+
+    let limits = fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+    let mut limits = limits.lines();
+    let core = limits.find_map(|line| line.strip_prefix("Max core file size"));
+    let core: Vec<_> = core.unwrap().split_whitespace().collect();
+    assert_eq!(core, ["0", "0", "bytes"]);
+
+    // Nothing can be written but the folder of the socket.
+    let (is_well, said) = docker(&["cp", FILE, &format!("{name}:/new")]);
+    assert!(!is_well && said.contains("read-only"), "{said}");
+
+    // Phones reach it at the address of the office, and nobody at another one.
+    let ports = well(&["port", &name]);
+    assert_eq!(ports.lines().count(), 41, "{ports}");
+    for port in ports.lines() {
+        assert!(port.contains(&format!("/udp -> {HERE}:")), "{port}");
+    }
+    let mut phone = Phone::new("101", (HERE, PHONE_PORT).into());
+    phone.sign_in();
+    // A release does not know the numbers that make it fail on purpose.
+    for number in ["*990", "*991", "*992", "*993"] {
+        let call = phone.call(number);
+        let refused = phone.expect("SIP/2.0 404");
+        phone.accept_refusal(&call, &refused);
+    }
+
+    // Docker must not drop lines of the log, because it does not say so.
+    let mode = "{{index .HostConfig.LogConfig.Config \"mode\"}}";
+    let mode = well(&["inspect", "--format", mode, &name]);
+    assert_ne!(mode, "non-blocking");
+
+    // Without a network, there is no address that phones could be told. It waits for one.
+    let alone = Alone::start(&container, &[]);
+    alone.wait_until("RUSTERISK_ADDRESS");
+    well(&["network", "disconnect", "none", &alone.0]);
+    well(&["network", "connect", "bridge", &alone.0]);
+    alone.wait_until("ready for calls");
+    drop(alone);
+
+    // Only the engine can read what it keeps, and no other engine can use it.
+    let in_volume = |command: &[&str]| {
+        let volume = format!("{}_engine:/data:ro", container.project);
+        run(&[&["--volume", &volume, NODE][..], command].concat())
+    };
+    let stat = |path| in_volume(&["stat", "-c", "%u %a", path]);
+    assert_eq!(stat("/data"), format!("{ENGINE_USER} 700"));
+    assert_eq!(stat("/data/lock"), format!("{ENGINE_USER} 600"));
+    let volume = format!("{}_engine:/var/lib/engine", container.project);
+    let (code, said) = Alone::start(&container, &["--volume", &volume]).end();
+    let expected = "another engine uses /var/lib/engine already";
+    assert!(code == "3" && said.contains(expected), "{said}");
+
+    a_disk_that_others_have_filled_still_takes_what_matters(&container);
+
+    // The server gets in, and nobody else, not even root or the engine's own user. Nobody can take
+    // away the socket, and it needs no disk.
+    let of_the_engine = format!("{ENGINE_USER} 755 {IN_MEMORY} EROFS");
+    let hello = container.visit(SERVER_USER);
+    let expected = format!("{of_the_engine} {{\"Hello\":");
+    assert!(hello.starts_with(&expected), "{hello}");
+    for other in [0, ENGINE_USER, PROXY_USER] {
+        let said = container.visit(other);
+        assert_eq!(said, format!("{of_the_engine} nothing"), "{other}");
+    }
+
+    // The next engine lets the server in as well. The journal goes on.
+    container.compose(&["restart"]);
+    let said = container.wait(2);
+    phone.sign_in();
+    assert_eq!(container.visit(SERVER_USER), hello);
+    assert!(!said.contains("ERROR"), "{said}");
+}

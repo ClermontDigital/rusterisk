@@ -1,0 +1,252 @@
+//! What the tests of several threads need.
+
+use std::{
+    io::{ErrorKind, Read, Write},
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    ops::RangeInclusive,
+    os::unix::net::UnixStream,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU16, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use link::{Entry, Event, Order, PhoneStatus, Reader, Site, Store};
+use types::{DeviceId, JournalId, Lane, LegId, Maker, RecordId, Repeatable, Timestamp};
+
+use crate::{
+    disk::Disk,
+    journal::{Book, Each, Journal, Past},
+    sound::Ports,
+};
+
+pub const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
+/// Far longer than anything here takes. Reached only when a test fails.
+pub const LONG: Duration = Duration::from_secs(10);
+pub const LANES: [Lane; 2] = [Lane::Ordinary, Lane::Emergency];
+
+/// What happened, in order. The stand-ins write it and the test reads it.
+pub struct Diary<T>(pub Arc<Mutex<Vec<T>>>);
+
+impl<T> Clone for Diary<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T> Default for Diary<T> {
+    fn default() -> Self {
+        Self(Arc::default())
+    }
+}
+
+impl<T> Diary<T> {
+    pub fn add(&self, entry: T) {
+        self.0.lock().unwrap().push(entry);
+    }
+
+    pub fn take(&self) -> Vec<T> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+pub fn leg(lane: Lane, n: u64) -> LegId {
+    let maker = Maker::Signalling;
+    LegId { maker, lane, n }
+}
+
+pub fn record() -> RecordId {
+    RecordId::generate(&mut Repeatable::new(5))
+}
+
+pub fn signed_in(device: DeviceId) -> PhoneStatus {
+    PhoneStatus {
+        device,
+        address: HERE.into(),
+        since: Timestamp::UNIX_EPOCH,
+        encrypted: false,
+        model: None,
+        replies: None,
+    }
+}
+
+/// One that nobody writes down.
+pub fn journal(disk: &Disk) -> Journal {
+    let random = Box::new(Repeatable::new(5));
+    let book = Book::new(Some(Past::default()), random, Timestamp::UNIX_EPOCH);
+    Journal::new(book, disk.clone())
+}
+
+/// Two phones, a trunk and a route for 000.
+pub fn site() -> Site {
+    serde_json::from_str(include_str!("../../link/testdata/site.json")).unwrap()
+}
+
+pub fn phone() -> (UdpSocket, SocketAddr) {
+    let socket = UdpSocket::bind((HERE, 0)).unwrap();
+    socket.set_read_timeout(Some(LONG)).unwrap();
+    let address = socket.local_addr().unwrap();
+    (socket, address)
+}
+
+/// The next message, with its sender.
+pub fn hear(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
+    let mut bytes = [0; 10_000];
+    let (length, from) = socket.recv_from(&mut bytes).unwrap();
+    (bytes[..length].into(), from)
+}
+
+/// Ports for sound that nobody else on this machine has. The first one is even.
+pub fn free_ports(count: u16) -> (Ports, RangeInclusive<u16>) {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let start = u16::try_from(std::process::id() % 1000).unwrap() * 20;
+    for _ in 0..1000 {
+        let step = NEXT.fetch_add(count.next_multiple_of(2), Ordering::SeqCst);
+        let first = 20_000 + (start + step) % 40_000;
+        let ports = first..=first + (count - 1);
+        if let Ok(open) = Ports::open(HERE, ports.clone()) {
+            return (open, ports);
+        }
+    }
+    panic!("no free ports");
+}
+
+/// Whoever runs these tests, as the kernel sees it.
+pub fn own_user() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+/// The other end of the socket.
+pub struct Server {
+    stream: UnixStream,
+    reader: Reader<Event>,
+}
+
+impl Server {
+    /// Waits until the engine has opened its socket.
+    pub fn connect(path: &Path) -> Self {
+        let start = Instant::now();
+        loop {
+            match UnixStream::connect(path) {
+                Ok(stream) => {
+                    stream.set_read_timeout(Some(LONG)).unwrap();
+                    let reader = Reader::new();
+                    return Self { stream, reader };
+                }
+                Err(error) => assert!(start.elapsed() < LONG, "{error}"),
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    pub fn write(&mut self, bytes: &[u8]) {
+        self.stream.write_all(bytes).unwrap();
+    }
+
+    pub fn say(&mut self, order: &Order) {
+        self.write(&link::write(order).unwrap());
+    }
+
+    pub fn say_json(&mut self, json: &serde_json::Value) {
+        let json = json.to_string();
+        self.write(&u32::try_from(json.len()).unwrap().to_be_bytes());
+        self.write(json.as_bytes());
+    }
+
+    pub fn greet(&mut self) {
+        self.greet_with(None, &Each::default());
+    }
+
+    /// Says which journal it knows, and what it has of it.
+    pub fn greet_with(&mut self, journal: Option<JournalId>, seen: &Each<u64>) {
+        self.say(&Order::Hello {
+            protocol: link::PROTOCOL,
+            journal,
+            calls_seen: seen.calls,
+            emergency_seen: seen.emergency,
+            lines_seen: seen.lines,
+        });
+    }
+
+    /// The next event, whatever it is. `None`: the engine has closed the connection.
+    pub fn next(&mut self) -> Option<Event> {
+        loop {
+            if let Some(event) = self.reader.next().unwrap() {
+                return Some(event.unwrap());
+            }
+            let mut bytes = [0; 4096];
+            match self.stream.read(&mut bytes) {
+                Ok(0) => return None,
+                Ok(length) => self.reader.add(&bytes[..length]),
+                // How Linux says that something was not read before the end.
+                Err(error) if error.kind() == ErrorKind::ConnectionReset => return None,
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+
+    /// The next one that is more than a sign of life, and not for the journal.
+    pub fn hear(&mut self) -> Option<Event> {
+        let start = Instant::now();
+        loop {
+            let event = self.next();
+            if !matches!(event, Some(Event::Alive | Event::Journal { .. })) {
+                return event;
+            }
+            assert!(start.elapsed() < LONG, "it only says that it is alive");
+        }
+    }
+
+    /// The next entry of the journal.
+    pub fn entry(&mut self) -> Option<(Store, u64, Entry)> {
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < LONG, "it only says that it is alive");
+            match self.next()? {
+                Event::Journal {
+                    store, seq, entry, ..
+                } => return Some((store, seq, entry)),
+                other => assert_eq!(other, Event::Alive),
+            }
+        }
+    }
+
+    /// Takes so many bytes, whatever they are.
+    pub fn read(&mut self, length: usize) {
+        self.stream.read_exact(&mut vec![0; length]).unwrap();
+    }
+
+    /// Everything for the journal that comes within a moment, and nothing else but signs of life.
+    pub fn entries(&mut self) -> Vec<(Store, u64, Entry)> {
+        let short = Duration::from_millis(100);
+        self.stream.set_read_timeout(Some(short)).unwrap();
+        let mut entries = Vec::new();
+        loop {
+            while let Some(event) = self.reader.next().unwrap() {
+                match event.unwrap() {
+                    Event::Journal {
+                        store, seq, entry, ..
+                    } => entries.push((store, seq, entry)),
+                    other => assert_eq!(other, Event::Alive),
+                }
+            }
+            let mut bytes = [0; 4096];
+            match self.stream.read(&mut bytes) {
+                Ok(length) => {
+                    assert!(length > 0, "the engine has closed the connection");
+                    self.reader.add(&bytes[..length]);
+                }
+                Err(error) => {
+                    let kind = error.kind();
+                    let is_quiet = [ErrorKind::WouldBlock, ErrorKind::TimedOut].contains(&kind);
+                    assert!(is_quiet, "{error}");
+                    break;
+                }
+            }
+        }
+        self.stream.set_read_timeout(Some(LONG)).unwrap();
+        entries
+    }
+}

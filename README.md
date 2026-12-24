@@ -1,0 +1,100 @@
+# Rusterisk
+
+A phone system (PBX) for small offices, written in Rust from the ground up. It has its own call engine, and is designed for how an office works today. It does not use Asterisk, and is not a copy of it.
+
+Desk phones, a mobile app, lines to the outside, voicemail by email, and web pages to look after it all.
+
+> **Early development: not for real calls yet.** Two phones can call each other through the engine. There is no line to the outside, so **000 and all other emergency numbers do not work**. Keep another phone for them. Nobody may rely on Rusterisk for emergency calls until that has been proven with a real phone line.
+
+## Where it stands
+
+| Part | State |
+|---|---|
+| Call engine | Phones sign in, call each other, talk and hang up. An extension can have several phones, and the first that answers has the call. Groups ring all their members, and a call that nobody takes goes on to a colleague or a group. The web pages cannot set that yet. A phone can put a call on hold, without music so far |
+| How much the engine withstands | Hostile messages, lost packets, too much to do, and faults of its own: one that breaks a call ends that call and no other. Tested with 100 calls at once |
+| Transfer, music, voicemail, lines to the outside, emergency calls, desk phones outside the office | Designed, not built yet |
+| Server: accounts, extensions, pairing, mail, pushes | Works with the new engine's link, and is tested against a stand-in for the engine |
+| Web pages | Work, and are tested without a server |
+| Installation, updates and backups | Being designed anew, not built yet. What was written for an earlier design has been removed |
+| Mobile app and SDK | In a repository of their own, not public yet. The app cannot connect to the new engine yet |
+
+The engine and the server are written in Rust. So will be the program in front of them, which encrypts the web pages and the connections of phones outside the office. The web pages are TypeScript, the database is SQLite, and the tests that place calls between softphones are Python.
+
+## Fast, secure, lightweight, and without faults
+
+These are the goals. Where a goal can be measured, a test fails when we miss it, on every change.
+
+| Goal | Measured | The tests allow |
+|---|---|---|
+| The time that sound needs through the engine, with 100 calls at once | Less than 0.05 ms for half of it, less than 1 ms for 999 of 1,000 packets | 0.2 ms and 5 ms |
+| 200 phones sign in, 100 calls begin | 0.2 s each at most | 1 s each |
+| Memory of the engine's own with 100 calls | 2.6 MB | 5 MB |
+| Work for one processor with 100 calls | 7 to 22 %, measured 21 times in ten runs | 50 % |
+| Size of the engine's image, which has nothing in it but the program | 3.9 MB | 5 MB |
+| From its start until phones can call | 0.06 to 0.15 s | 0.5 s |
+
+Measured in December 2026 on the machines on which GitHub runs our tests, between desk phones, with G.711 and without encryption.
+
+**Secure:** strangers from outside the office network get no answer, no stranger takes memory, no container runs as root, and our own code has no `unsafe` in it. Programs send random messages to every parser on each change. [More about security](docs/architecture/security.md).
+
+**Without faults** is a goal that nobody can promise. So the engine is built to survive its own: tests break it on purpose while people talk, and one fault ends one call and no other. [What proves which rule](tests/README.md#what-proves-which-rule).
+
+## Try it
+
+You need Docker and two softphones, such as Linphone and Telephone on a Mac.
+
+```sh
+tests/try.sh
+```
+
+It starts the engine, prints a username and a password for each phone, and removes everything again when you press Ctrl+C. The first time it has to build the engine, which takes several minutes. With `--network`, a mobile phone in the same Wi-Fi can take part.
+
+## Work on it
+
+You need Rust 1.91 or later. The call tests need Docker as well.
+
+```sh
+cargo test --workspace    # everything that needs no real phone, with a whole office in fake time
+tests/run.sh              # real calls between softphones, and what each side hears
+```
+
+| Folder | Contents |
+|---|---|
+| `crates/` | The engine |
+| `server/`, `web/` | The server and its web pages. See [web/README.md](web/README.md) |
+| `tests/` | Calls between real softphones. See [tests/README.md](tests/README.md) |
+| `docs/` | How it works, and why |
+
+## How it is made
+
+This is the design. The table above says what works today.
+
+- **The engine makes the calls and needs nobody for it.** It keeps everything on its own disk, so calls go on when the server stops or the internet is away.
+- **The server does everything else:** web pages, accounts, the database (SQLite), mail, and waking mobile phones.
+- **Emergency calls come first.** They have memory, ports and queues of their own, and will take a line from an ordinary call if they must.
+- **All call logic can be tested in fake time,** with a whole office in one process and a network that loses packets.
+- **No `unsafe` code of our own,** and every dependency has a licence that suits Apache-2.0.
+
+Read more:
+
+- [Architecture guide](docs/architecture/README.md): the parts, how a call runs, security, and why it is built like this, with pictures
+- [Architecture contract](docs/ARCHITECTURE.md): every message, limit, port and setting
+- [Backlog](docs/BACKLOG.md): what is left for later
+
+## Planned for the first release
+
+- Extensions, lines of phone providers, call routing, ring groups and business hours
+- Emergency calls over every line that works, with a clear answer when none does
+- Voicemail on the phone, in the browser, in the app and by email
+- Mobile calling, with an SDK so that other apps can connect
+- A single installation on a Linux machine, with containers
+
+## Licence
+
+Rusterisk is licensed under the [Apache License 2.0](LICENSE).
+
+The web pages contain React and uqr under the MIT licence, and the Atkinson Hyperlegible fonts under the SIL Open Font License. The server's list of common passwords comes from SecLists, under the MIT licence. The texts for the fonts and the list are in [web/public/licences](web/public/licences). Those for React and uqr go into the pages when they are built.
+
+## Affiliation
+
+This is an independent project. It contains no code of Asterisk, and is not affiliated with, endorsed by or sponsored by Sangoma Technologies, the Asterisk project or the Rust Foundation. Asterisk and Rust are trademarks of their owners.

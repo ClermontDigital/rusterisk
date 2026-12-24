@@ -1,0 +1,13 @@
+//! The sound of calls: what phones agree on, and the packets between them.
+//!
+//! `Sound` takes packets and orders, and gives packets and events. It has no sockets, no clock and
+//! no threads. `crates/engine` gives it those.
+
+mod leg;
+mod relay;
+mod rtcp;
+mod rtp;
+mod sdp;
+mod way;
+
+pub use relay::{Out, Settings, Sound};

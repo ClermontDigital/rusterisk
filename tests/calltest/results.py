@@ -1,0 +1,220 @@
+"""The list of tests, and how their results are kept and shown."""
+
+import json
+import os
+import threading
+import time
+from datetime import datetime
+
+WORK = "/work"
+RESULTS = f"{WORK}/results.jsonl"
+
+# By the name of the run that they belong to. See suite.py.
+CALLS = {
+    "0": "The engine starts, runs through all of this without a fault, and stops when told",
+    "0r": "With a site to read, it is ready for calls within half a second, and small",
+    "2a": "101 calls 102 with sound both ways",
+    "2b": "102 calls 101 with sound both ways",
+    "2c": "The check of the sound catches a one-way call through the engine",
+    "2e": "Either side hangs up, and the other hears of it within a second",
+    "2f": "The caller gives up while it rings, and the phone stops within a second",
+    "2g": "Declined, busy, unknown, not there and no answer each get the right reply",
+    "2h": "Two of three phones answer at once, and exactly one has the call",
+    "2i": "Nothing is left of a call: more calls than ports, hung up, given up and refused",
+    "2j": "The first words of a caller are heard, however soon they come",
+    "4": "Wrong passwords are refused, and do not reveal which devices exist",
+    "5": "Callers without a valid login cannot place a call",
+}
+SERVER = {
+    "0s": "The engine starts, runs through all of this without a fault, and stops when told",
+    "s1": "The engine starts without a file, and gets its phones from the server",
+    "s2": "A phone that is removed is out of its calls within 5 seconds, and all others talk on",
+    "s3": "The server vanishes or falls silent, and calls go on",
+    "s4": "A second server has to wait until the first one is gone, and then takes over",
+    "s5": "A site with a mistake changes nothing, and neither does nonsense",
+    "s6": "100 calls at once, and no more: sound is not late, and memory stays in its limit",
+    "s7": "The engine is small, and ready for calls within half a second",
+}
+FAULTS = {
+    "0f": "The log says what broke and nothing else, and Docker had to start the engine once",
+    "f1": "A fault in the exchange, SIP or the sound ends one call, and nothing is left of it",
+    "f2": "The container is paused for 8 seconds, and nothing is lost",
+    "f3": "A part stalls. The engine is back within 10 seconds, and phones can call",
+    "f4": "The pause does not cost the server its connection",
+}
+# Faults of the engine that are known and not repaired yet. These tests fail because of them. Once
+# one passes, the run fails until its line is gone from here.
+KNOWN_FAULTS = set()
+HOSTILE = {
+    "0h": "The engine starts, runs through all of this without a fault, and stops when told",
+    "h1": "Our own message for each case of RFC 4475 gets the right reply or none",
+    "h2": "Ten seconds of nonsense as fast as it goes, and nobody notices",
+    "h3": "20,000 calls without a signature leave nothing behind",
+}
+STAND_INS = {
+    "0t": "The engine starts, runs through all of this without a fault, and stops when told",
+    "t1": "A phone made of rsipstack calls, holds, goes on, changes the codec and hangs up",
+    "t2": "A phone made of rsipstack is called, the other side holds, and it changes the codec",
+    "t3": "SIPp calls without an offer, and says in its ACK what it takes of ours",
+    "t4": "SIPp never confirms our answer, and the call is over after 32 seconds",
+    "t5": "SIPp calls in the oddest words that are allowed",
+    "t6": "SIPp answers without a word before that",
+    "t7": "SIPp says with the ringing what sound it wants, and not again with the answer",
+    "t8": "Nothing is left of all these calls",
+    "t9": "Two phones made of rsipstack, and each has to agree when the other changes the codec",
+}
+SUITES = {"calls": CALLS, "server": SERVER, "faults": FAULTS, "hostile": HOSTILE,
+          "stand-ins": STAND_INS}
+TESTS = CALLS | SERVER | FAULTS | HOSTILE | STAND_INS
+
+# These need something that the engine cannot do yet. They are not run, and the summary says so.
+LATER = {
+    "1a": "Two new extensions, and both devices register",
+    "1b": "An emergency number cannot become an extension",
+    "2d": "Hold and resume",
+    "3a": "Calls work both ways while the server is stopped",
+    "3c": "Stopping the engine ends a call in progress cleanly",
+    "3b": "Phones can be called after the engine restarts, without registering again",
+    "6": "Numbers that should not work get 404 and ring nobody",
+    "8": "A deleted extension's device can no longer register or call",
+    "9a": "Every emergency number gets 503 at once, and is recorded",
+    "9b": "000 gets through from a device at its call limit",
+    "9c": "A call transferred to 000 loses its time limit",
+    "10": "Busy, no answer, offline and no devices each get the right reply",
+    "11": "The limit per device counts calls it starts, not calls it receives",
+    "12a": "The longest-call limit holds for callers",
+    "12b": "The longest-call limit holds for the people they called",
+    "12c": "A call that has reached its limit for changes goes on, and ends normally",
+    "12d": "A phone behind NAT that changes nothing does not use up that limit",
+    "13a": "Blind transfer",
+    "13b": "Attended transfer",
+    "13c": "A transfer to an unknown number comes back",
+    "13d": "A transfer to a busy phone comes back",
+    "14": "A phone cannot forward its calls to numbers or channels",
+    "15a": "A mobile calls a desk phone",
+    "15b": "Desk and mobile ring together, and the mobile answers",
+    "15c": "Desk and mobile ring together, and the desk phone answers",
+    "16": "A revoked phone that the engine still knows can call 000, and nothing else",
+    "18a": "A desk phone rings at once, and a mobile once it has registered again",
+    "18b": "All mobiles of an extension get the same call ID, and each call a new one",
+    "18c": "The server tells an app if its call still rings, and tells no other extension",
+    "18d": "A mobile that appears after the caller hung up does not ring",
+    "18e": "A call answered at the desk is not a missed call on the mobile",
+    "18f": "A mobile that never registers again rings late, on its old registration",
+    "18g": "A desk phone with a mobile still rings while the server is stopped",
+    "18h": "An open app rings late when the network to the server has failed",
+    "18i": "A mobile that declines does not end the call for the desk phone",
+    "18j": "A mobile whose connection failed a check rings once it has connected again",
+    "18k": "The server is told once when each call starts to ring, and once when it stops",
+    "18l": "An open app rings at once when the engine knows that the server is stopped",
+    "18m": "A call ends at once when its only phone declines",
+    "18n": "A mobile that answers 503 and connects again can still take the call",
+    "18o": "A mobile that failed a check rings once it has passed the next one",
+    "17": "A server that lost its database stops, and calls still work",
+}
+
+
+class Failed(Exception):
+    """A test found something wrong."""
+
+
+def check(condition, message):
+    if not condition:
+        raise Failed(message)
+
+
+class Ended:
+    """What run.sh saw of the engine: whether it was running at the end, its exit code, how long it
+    took to stop, and how often Docker had to start it again."""
+
+    def __init__(self):
+        was_running, code, seconds, restarts = os.environ["RUSTERISK_TEST_ENGINE"].split()
+        self.was_running = was_running == "true"
+        self.code, self.seconds, self.restarts = int(code), int(seconds), int(restarts)
+
+    def check(self, restarts=0):
+        check(self.was_running, f"it was not running any more. It ended with code {self.code}")
+        check(self.restarts == restarts,
+              f"Docker has started it again {self.restarts} times, not {restarts}")
+        check(self.code == 0, f"when it was told to stop, it ended with code {self.code}")
+        check(self.seconds < 5, f"it took {self.seconds} s to stop")
+
+
+IMAGE_MB = 5  # everything that is in the image, which is the program. Measured: 3.9
+READY = 0.5  # seconds from the start of the container until phones can call. Measured: 0.06 to 0.15
+
+
+def small_and_quick():
+    """run.sh has looked at the size and at the times, because the phones cannot."""
+    size, started, ready = os.environ["RUSTERISK_TEST_PROGRAM"].split()
+    megabytes = int(size) / 1_000_000
+    seconds = (datetime.fromisoformat(ready) - datetime.fromisoformat(started)).total_seconds()
+    detail = f"{megabytes:.1f} MB, and ready after {seconds * 1000:.0f} ms"
+    check(megabytes <= IMAGE_MB, f"more than {IMAGE_MB} MB\n{detail}")
+    check(0 <= seconds <= READY, f"not ready within {READY} s\n{detail}")
+    return detail
+
+
+def wait_until(condition, timeout, what):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise Failed(f"waited {timeout} s for {what}")
+        time.sleep(0.05)
+
+
+_output = threading.Lock()
+
+
+def run(test, function, *args):
+    """Run one test, print the result and save it for the summary."""
+    started = time.monotonic()
+    try:
+        ok, detail = True, function(*args) or ""
+    except Exception as e:  # any error is a failed test, not a stopped run
+        ok, detail = False, str(e) if isinstance(e, Failed) else f"{type(e).__name__}: {e}"
+    result = {"test": test, "ok": ok, "detail": detail,
+              "seconds": round(time.monotonic() - started, 1)}
+    with _output:
+        with open(RESULTS, "a") as f:
+            f.write(json.dumps(result) + "\n")
+        # In one piece, because two phases can run at the same time.
+        verdict = "PASS" if ok else "KNOWN" if test in KNOWN_FAULTS else "FAIL"
+        lines = [f"{verdict:<5} {test:<3} {TESTS[test]} ({result['seconds']} s)"]
+        lines += [f"          {line}" for line in detail.splitlines()]
+        print("\n".join(lines) + "\n", end="", flush=True)
+    return ok
+
+
+def summary(suite):
+    """Whether every test of this run has passed. The others belong to another run."""
+    wanted = SUITES[suite]
+    results = {}
+    if os.path.exists(RESULTS):
+        with open(RESULTS) as f:
+            results = {r["test"]: r for r in map(json.loads, f)}
+    print("\nResults")
+    good = 0
+    for test, name in wanted.items():
+        is_known = test in KNOWN_FAULTS
+        if test not in results:
+            verdict = "did not run"
+        elif results[test]["ok"]:
+            verdict = "REPAIRED" if is_known else "passed"
+        else:
+            verdict = "known fault" if is_known else "FAILED"
+        good += verdict in ("passed", "known fault")
+        print(f"  {verdict:<12} {test:<3} {name}")
+    unknown = sorted(set(results) - set(wanted))
+    if unknown:
+        print(f"  not in the list of tests: {', '.join(unknown)}")
+    later = LATER if suite == "calls" else {}
+    if later:
+        print("\nNot run, because the engine cannot do this yet")
+    for test, name in later.items():
+        print(f"  {'later':<12} {test:<3} {name}")
+    known = len(KNOWN_FAULTS & set(wanted))
+    print(f"\n{good} of {len(wanted)} are as expected" +
+          (f", {known} of them a known fault of the engine" if known else "") +
+          (f". {len(later)} more wait for a later stage" if later else ""))
+    return 0 if good == len(wanted) and not unknown else 1

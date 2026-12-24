@@ -1,0 +1,343 @@
+//! The messages in both directions.
+//!
+//! Unlike in a site, a field that is not known is ignored. So a newer side can say more in `Hello`
+//! and still be understood.
+
+use std::net::IpAddr;
+
+use serde::{Deserialize, Serialize};
+use types::{
+    CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionId, ExtensionNumber, FullNumber,
+    JournalId, KeyHash, OfficeId, PhoneModel, RecordId, RequestId, Timestamp, TrunkId, TrunkState,
+    UseId, limits,
+};
+
+use crate::{Broken, Site};
+
+/// What is usually an accident, so the server has to say that it is meant.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Allow {
+    pub remove_all_phones: bool,
+    pub other_database: bool,
+    pub remove_emergency: bool,
+}
+
+/// Each has its own numbers, which only go up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Store {
+    Calls,
+    Emergency,
+    /// Every use of a trunk, also by a call to emergency services.
+    Lines,
+}
+
+/// From the server to the engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Order {
+    /// The answer to the engine's `Hello`. Says which entries of each store are saved already. They
+    /// count only for `journal`. If the engine has another one, it begins with its first entry.
+    Hello {
+        protocol: u16,
+        journal: Option<JournalId>,
+        calls_seen: u64,
+        emergency_seen: u64,
+        /// 0 from a server that does not know this store.
+        #[serde(default)]
+        lines_seen: u64,
+    },
+    Alive,
+    Apply {
+        site: Box<Site>,
+        allow: Allow,
+    },
+    Status,
+    /// Everything up to and including `seq` is saved.
+    Seen {
+        store: Store,
+        seq: u64,
+    },
+    /// Whoever comes with the key of this hash is this browser, once and for a minute. The answer
+    /// is `Done`.
+    Ticket {
+        request: RequestId,
+        device: DeviceId,
+        hash: KeyHash,
+    },
+}
+
+/// From the engine to the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Event {
+    /// The first message of a connection. `database` and `revision` are those of the site in use.
+    Hello {
+        protocol: u16,
+        formats: Vec<u16>,
+        database: Option<DatabaseId>,
+        revision: u64,
+        /// The revision of a site that is not in use, because the engine has failed with it. The
+        /// server never sends that one again by itself. This stays until that site or one that came
+        /// after it has run for a minute, also when either of the two programs starts again.
+        set_aside: Option<u64>,
+        journal: JournalId,
+    },
+    Alive,
+    /// `saved` is false when the site is in use but could not be written to the disk.
+    Applied {
+        revision: u64,
+        saved: bool,
+    },
+    /// The site before this one stays in use. `Event::rejected` makes this message.
+    Rejected {
+        revision: u64,
+        why: Vec<Broken>,
+    },
+    Status(Box<EngineStatus>),
+    Done {
+        request: RequestId,
+        failed: Option<Box<str>>,
+    },
+    /// This extension has an app that a push has to wake.
+    Ring {
+        call: CallId,
+        extension: ExtensionId,
+    },
+    RingOver {
+        call: CallId,
+        answered: bool,
+    },
+    Journal {
+        store: Store,
+        seq: u64,
+        at: Timestamp,
+        entry: Entry,
+    },
+}
+
+impl Event {
+    /// Leaves out what would not fit into a message.
+    pub fn rejected(revision: u64, mut why: Vec<Broken>) -> Self {
+        why.truncate(limits::BROKEN_ROWS_TOLD);
+        Self::Rejected { revision, why }
+    }
+}
+
+/// Something that happened, for the record.
+///
+/// `record` is the same in all entries about one call, and in every store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Entry {
+    /// The first entry in `Calls` and in `Lines` after each start. What has no end by now was cut
+    /// off.
+    Started,
+    Began {
+        record: RecordId,
+        from: Party,
+        /// A number of the public network has the form of `FullNumber`.
+        dialled: Dialled,
+    },
+    /// The phones of these extensions ring now.
+    Rings {
+        record: RecordId,
+        extensions: Vec<ExtensionId>,
+    },
+    /// Comes again for whoever has the call after a transfer.
+    Answered {
+        record: RecordId,
+        by: Party,
+        /// Who has left the call for that. `None` for the first answer.
+        instead_of: Option<Party>,
+    },
+    /// The two calls of whoever has transferred are one now, and `into` is its name.
+    Joined {
+        record: RecordId,
+        into: RecordId,
+    },
+    /// `rang` and `talked` are seconds.
+    Ended {
+        record: RecordId,
+        rang: u32,
+        talked: u32,
+        why: Cause,
+    },
+    LineBegan {
+        id: UseId,
+        record: RecordId,
+        trunk: TrunkId,
+        way: Way,
+        /// The number at the other end, as `FullNumber` if it is one. `None`: it was hidden.
+        outside: Option<Dialled>,
+        /// What we show, or what was called.
+        ours: FullNumber,
+        /// Whose minutes these are.
+        extension: Option<ExtensionId>,
+        emergency: bool,
+    },
+    LineEnded {
+        id: UseId,
+        /// Somebody else may have the call by now.
+        extension: Option<ExtensionId>,
+        answered: Option<Timestamp>,
+        /// From the answer on.
+        seconds: u32,
+        /// Whether any sound has come from outside.
+        heard: bool,
+        why: Cause,
+        /// The number in the provider's reply if it has refused, such as 403.
+        code: Option<u16>,
+    },
+    /// Someone tried to reach emergency services. Once for each trunk when it is tried, and again
+    /// for the one that has answered. If no trunk could be tried, once.
+    Emergency {
+        record: RecordId,
+        by: Caller,
+        address: IpAddr,
+        dialled: Dialled,
+        /// Where the phone was. `None`: the engine has no site.
+        office: Option<OfficeId>,
+        tried: Option<Tried>,
+        connected: bool,
+        /// How many attempts were not written since the last entry of the same device, or of those
+        /// who have not signed in.
+        #[serde(default)]
+        more: u32,
+        /// How many of `more` had reached a line.
+        #[serde(default)]
+        more_tried: u32,
+    },
+    Trunk {
+        trunk: TrunkId,
+        state: TrunkState,
+    },
+    LimitReached {
+        limit: Box<str>,
+        device: Option<DeviceId>,
+    },
+    /// So much of what may be used up in 24 hours is used up: 80, 100 or 120 percent.
+    Spent {
+        what: Budget,
+        percent: u8,
+    },
+    /// The server was away.
+    RanAlone {
+        from: Timestamp,
+        to: Timestamp,
+    },
+}
+
+/// One end of a call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Party {
+    /// `number` is the one of that moment, because it can change.
+    Extension {
+        id: ExtensionId,
+        number: ExtensionNumber,
+        device: DeviceId,
+    },
+    /// Someone outside. `None`: the number was hidden.
+    Line {
+        trunk: TrunkId,
+        number: Option<Dialled>,
+    },
+    /// Someone who has not signed in, or whose phone was removed a moment before.
+    Stranger,
+}
+
+/// The trunk that a call to emergency services went to, and the number that it showed. For 24 hours,
+/// a call to that number may be emergency services calling back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tried {
+    pub trunk: TrunkId,
+    pub shown: FullNumber,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Way {
+    In,
+    Out,
+}
+
+/// What has a number of minutes to the outside that may be used up in 24 hours.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Budget {
+    Site,
+    Overseas,
+    Line(TrunkId),
+    Extension(ExtensionId),
+    /// Calls to this number of ours that we pass on to a number outside.
+    Diversion(FullNumber),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineStatus {
+    pub version: Box<str>,
+    pub revision: u64,
+    pub saved: bool,
+    pub legs: u16,
+    pub emergency_legs: u16,
+    pub memory_kb: u32,
+    /// How long processors have worked for the engine since it started.
+    pub processor_ms: u64,
+    /// Those that are signed in, at most `limits::DEVICES`.
+    pub phones: Vec<PhoneStatus>,
+    pub lines: Vec<LineStatus>,
+    pub offices: Vec<OfficeStatus>,
+    /// To the outside, within the last 24 hours. Those overseas are in both.
+    pub minutes: u32,
+    pub overseas_minutes: u32,
+    /// The senders outside local networks that try most, and how often.
+    pub dropped: Vec<(IpAddr, u32)>,
+    pub warnings: Vec<Box<str>>,
+}
+
+/// A phone that is signed in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneStatus {
+    pub device: DeviceId,
+    pub address: IpAddr,
+    /// When it came to this place. Signing in again there changes nothing.
+    pub since: Timestamp,
+    /// What it sends and gets on its way to us.
+    pub encrypted: bool,
+    pub model: Option<PhoneModel>,
+    /// Whether it still replies when the engine asks. `None`: it has not replied yet, or not since
+    /// it was silent. Some phones never do, and work all the same.
+    pub replies: Option<bool>,
+}
+
+/// How a trunk is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineStatus {
+    pub trunk: TrunkId,
+    pub state: TrunkState,
+    /// When it changed to this.
+    pub since: Timestamp,
+    pub calls: u16,
+    /// Within the last 24 hours.
+    pub minutes: u32,
+    /// Where the provider sees us, if it says so.
+    pub seen_at: Option<IpAddr>,
+    /// Addresses of the provider that are missing in the networks of the trunk. The last ones.
+    pub unlisted: Vec<IpAddr>,
+    /// Numbers that were called and are none of the site. The last ones.
+    pub unknown: Vec<Dialled>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfficeStatus {
+    pub office: OfficeId,
+    pub emergency: EmergencyState,
+}
+
+/// What a call to emergency services from an office would find now. "Ready" would say too much:
+/// whether the call shows the right address, only a person can find out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EmergencyState {
+    /// One of its own trunks.
+    LineAnswers,
+    /// Only a trunk of another office, so the address would be the wrong one.
+    OtherOffice,
+    NoTrunkAnswers,
+    /// No trunk of the site has a route. Those that it has are tried all the same, but nobody has
+    /// thought about their address, or about who is rung when emergency services call back.
+    NoRoute,
+}
