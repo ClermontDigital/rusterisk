@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
 
 const SERVER: &str = "sip:192.168.1.2";
@@ -428,6 +430,70 @@ fn whoever_guesses_gets_one_answer_in_five_seconds() {
         assert_eq!(answers(&mut world, &mut guesser, 30), 10);
         world.no_event();
     }
+}
+
+/// Counts the lines of the log that the owner sees.
+struct Log(Arc<AtomicUsize>);
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, line: &tracing::Metadata<'_>) -> bool {
+        *line.level() <= tracing::Level::INFO
+    }
+
+    fn event(&self, _: &tracing::Event<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // Nobody here uses spans.
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn phones_with_a_mistake_do_not_fill_the_log() {
+    let lines = Arc::new(AtomicUsize::new(0));
+    tracing::subscriber::with_default(Log(Arc::clone(&lines)), || {
+        let mut world = World::new();
+        let expect = |count: usize| assert_eq!(lines.load(Ordering::Relaxed), count);
+        // Each address has tries of its own, so the brake does not stop these.
+        let guess = |world: &mut World, from: u32| {
+            for n in from..from + 100 {
+                let at = format!("192.168.2.{n}:5060");
+                try_password(world, &mut Phone::new(BEN, "wrong", &at), "wrong");
+            }
+        };
+        guess(&mut world, 0);
+        expect(1);
+        world.wait(9.9);
+        guess(&mut world, 100);
+        expect(1);
+        world.wait(0.1);
+        guess(&mut world, 0);
+        expect(2);
+        // Another mistake has a line of its own.
+        let mut ben = Phone::ben();
+        let forbidden = |world: &mut World, ben: &mut Phone| {
+            for _ in 0..15 {
+                ben.signed(world, "REGISTER", SERVER, &to(ANNA), "Contact: <sip:a@b>\r\n");
+                world.got_one(BEN_AT, "403");
+            }
+        };
+        forbidden(&mut world, &mut ben);
+        expect(3);
+        world.wait(10.0);
+        forbidden(&mut world, &mut ben);
+        expect(4);
+    });
 }
 
 #[test]

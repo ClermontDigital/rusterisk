@@ -7,6 +7,7 @@
 //! begin something that is kept (`transaction`, `leg`).
 
 mod auth;
+mod complaints;
 mod dialog;
 mod gate;
 mod leg;
@@ -26,6 +27,7 @@ use types::{
 
 use crate::{
     auth::{Auth, NotSignedIn, Wish},
+    complaints::Complaints,
     dialog::tag_of_branch,
     gate::Gate,
     leg::{Context, Leg, NewCall},
@@ -115,6 +117,7 @@ pub struct Sip {
     replies: Replies,
     legs: Legs,
     begun: Option<Begun>,
+    cannot_register: Complaints,
     refuses_ordinary: bool,
     /// How many legs and names there have been. So none is used twice.
     made: u64,
@@ -129,6 +132,7 @@ impl Sip {
             replies: Replies::default(),
             legs: Legs::default(),
             begun: None,
+            cannot_register: Complaints::default(),
             refuses_ordinary: false,
             made: 0,
             settings,
@@ -537,7 +541,11 @@ impl Sip {
             }
             (Ok(Change::Gone), _) => out.events.push(unregistered(device)),
             (Ok(_), _) => {}
-            (Err(code), _) => info!(%device, code, "a phone could not register"),
+            (Err(code), _) => {
+                if let Some(unsaid) = self.cannot_register.add(now) {
+                    info!(unsaid, %device, code, "a phone could not register");
+                }
+            }
         }
         // Last of all. Whoever gets this reply again would not be looked at again.
         self.replies.keep(now, key, reply);
