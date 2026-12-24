@@ -199,14 +199,20 @@ impl<F: Files> Kept<F> {
                 self.catch_up(Duration::ZERO);
             }
             let revision = found.site.revision;
-            warn!(revision, "the engine has failed with this site, and goes on without it");
+            warn!(
+                revision,
+                "the engine has failed with this site, and goes on without it"
+            );
             self.set_aside(&place.path(), &place.aside());
         }
         if let Some(Trying::Again(place)) = self.record.trying
             && let Some(found) = self.read_left_out(place)
         {
             let revision = found.site.revision;
-            info!(revision, "trying a site again that the engine has failed with");
+            info!(
+                revision,
+                "trying a site again that the engine has failed with"
+            );
             return Some(found);
         }
         if mem::take(&mut self.leaves_out) != LeavesOut::Nothing {
