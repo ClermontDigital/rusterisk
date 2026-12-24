@@ -52,7 +52,7 @@ The office router forwards two ports to the machine, and none at all if no app i
 
 **An address has to be proven.** Sound goes only where a phone has shown that it is. Otherwise, a forged message could aim our packets at someone else.
 
-**Knowing a call is no right to change it.** The identifiers of a call are visible in many places. A request to end, hold or transfer it must come from the address or the connection of the phone that is in it, or be signed with its password. Phones behind one shared address can only be told apart by that signature.
+**Knowing a call is no right to change it.** The identifiers of a call are visible in many places. A request to end, hold or transfer it must come from the address or the connection of the phone that is in it, or be signed with its password. Phones behind one shared address are not told apart. There, only the random identifiers of the call protect it.
 
 **A caller number proves nothing.** Anyone can send any number. No rule gives a caller more because of it.
 

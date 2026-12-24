@@ -149,11 +149,16 @@ impl Leg {
 
     fn agree(&mut self, theirs: Theirs) {
         let port = self.theirs.as_ref().map(|theirs| theirs.port);
-        if port.is_some_and(|port| port != theirs.port) {
-            self.sound_from = None;
-            self.reports_from = None;
+        if port.is_none_or(|port| port != theirs.port) {
+            self.forget_ports();
         }
         self.theirs = Some(theirs);
+    }
+
+    /// The next packet shows again where the phone is.
+    fn forget_ports(&mut self) {
+        self.sound_from = None;
+        self.reports_from = None;
     }
 
     fn say(
@@ -166,6 +171,10 @@ impl Leg {
         let length = like.and_then(|like| like.theirs.as_ref());
         let length = length.map_or(sdp::USUAL_LENGTH, |theirs| theirs.length);
         let ours = Ours { formats, length };
+        // Until now the phone did not know our port, so what came there was not its sound.
+        if self.ours.is_none() {
+            self.forget_ports();
+        }
         if self.ours.as_ref().is_some_and(|before| *before != ours) {
             self.version = self.version.wrapping_add(1);
         }
