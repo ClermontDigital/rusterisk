@@ -38,6 +38,7 @@ impl Site {
         static NEXT: AtomicU16 = AtomicU16::new(0);
         let folder = TempDir::new().unwrap();
         fs::write(folder.path().join("site.json"), json).unwrap();
+        fs::create_dir(folder.path().join("data")).unwrap();
         // Of each test and of each run its own, below those that the system gives to others. This
         // does not try whether they are free: a program that starts at that moment would get a copy
         // of the open port, and keep it for longer than this.
@@ -59,6 +60,11 @@ impl Site {
         self.folder.path().join("engine.sock")
     }
 
+    /// What the engine keeps.
+    pub fn data(&self) -> PathBuf {
+        self.folder.path().join("data")
+    }
+
     pub fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rusterisk-engine"));
         command
@@ -69,6 +75,7 @@ impl Site {
             .env("RUSTERISK_TEST_PHONE_PORT", self.phone_port.to_string())
             .env("RUSTERISK_TEST_SOUND_PORTS", &self.sound_ports)
             .env("RUSTERISK_TEST_SOCKET", self.socket())
+            .env("RUSTERISK_TEST_DATA", self.data())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
