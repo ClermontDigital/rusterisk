@@ -1167,9 +1167,9 @@ Mail also needs `RUSTERISK_URL`, for its links. `mail` in the status is `failing
 - **An update of the engine ends the calls that are up.** So it waits until there is none, while new calls still work. An update of the server touches no call.
 - **A backup counts once it has been restored.** Backups are locked, and the key is kept somewhere else.
 
-**Planned.** The first installations run with `docker compose`, a guide and three scripts: `update-server`, `back-server`, and `replace` for every other service. The scripts are in [`deploy/`](../deploy/README.md) and are tried with every change, but they are not for use yet, because the server does not have what they call.
+**Planned.** The first installations run with `docker compose`, a guide and three scripts: `update-server`, `back-server`, and `replace` for every other service. The scripts are in [`deploy/`](../deploy/README.md) and are tried with every change, but they are not for use yet, because the server does not have what they need: `check-database` and `calls` below, the file `trial` that shuts the pages, and `restored` (see "After a restore"). `replace` does not wait until there are no calls: it shows them, refuses while a call to 000 is up, and goes on only after a person has said yes. After a stop in the middle, the command that it has printed has to be typed, because until then the service may be down.
 
-| It needs from the server's image | Must |
+| The scripts and the guide need from the server's image | Must |
 |---|---|
 | `rusterisk-server snapshot` | **Planned.** Write a whole copy of the database to `/data/snapshot/rusterisk.db` with mode 0600, in the place of one that is there, and save it to disk |
 | `rusterisk-server check-database` | **Planned.** Check the named copy in `/data`, bring it up to date in place, and read all of it. The copy is thrown away afterwards. Fail if it is damaged or has a migration that this release does not know |
