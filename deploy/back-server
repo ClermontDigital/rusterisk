@@ -1,5 +1,5 @@
 #!/bin/bash
-# NOT FOR USE YET: the server has no "trial" and no "restored", and this has never run with the real server and the real engine.
+# NOT FOR USE YET: this has never run with the real server and the real engine.
 # ./back-server           As root. While a new server is on trial. After a stop it can be run again.
 # ./back-server restore   After the pages were open. They then stay shut until "restored" has run.
 set -Eeuo pipefail; umask 077; export LC_ALL=C; cd /etc/rusterisk; how=${1:-}
