@@ -65,7 +65,9 @@ DISKS = {
     "d8": "The engine's disk takes nothing. The server says so, and all is well once it does",
     "d9": "The journal goes on under another name before the server has seen the last one",
     "d10": "Files on the engine's disk are damaged or gone, and that costs only what was in them",
-    "d11": "The engine is killed with a new site and has no older one. The next change ends that",
+    "d11": "The engine is killed as soon as its only site is saved, and phones can call again at once",
+    "d12": "The engine is killed before its first site is saved, and the server sends it again",
+    "d13": "The engine fails four times with its first site. The server says so, and a change ends it",
 }
 FAULTS = {
     "0f": "The log says what broke and nothing else, and Docker had to start the engine once",
