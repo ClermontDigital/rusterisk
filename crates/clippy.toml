@@ -1,0 +1,22 @@
+# Clippy reads only the nearest of these files. So the one of the whole repository does not count in
+# this folder, and its lines are here as well.
+allow-unwrap-in-tests = true
+allow-indexing-slicing-in-tests = true
+
+# Each of these takes a name as well as an address, and asks the system about the name. Only one
+# function will do that, for the lines, and it is planned. Whoever has an address uses what takes
+# nothing else: `connect_timeout`, `try_send_to`, or what `socket2`, `mio` and `TcpSocket` have.
+disallowed-methods = [
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
+    { path = "std::net::TcpListener::bind", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
+    { path = "std::net::TcpStream::connect", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
+    { path = "std::net::UdpSocket::bind", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
+    { path = "std::net::UdpSocket::connect", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
+    { path = "std::net::UdpSocket::send_to", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
+    { path = "tokio::net::lookup_host", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
+    { path = "tokio::net::TcpListener::bind", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
+    { path = "tokio::net::TcpStream::connect", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
+    { path = "tokio::net::UdpSocket::bind", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
+    { path = "tokio::net::UdpSocket::connect", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
+    { path = "tokio::net::UdpSocket::send_to", reason = "the engine looks up only whole names, never one in .invalid, and only in one function" },
+]

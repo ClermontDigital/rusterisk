@@ -121,12 +121,13 @@ h3 {
 p {
   max-width: 65ch;
 }
-/* What people make up can be one long word, and must never be cut off. */
+/* What people make up can be one long word, and so can a setting. It must never be cut off. */
 h1,
 h2,
 h3,
 strong,
 .entry-name,
+.notice,
 .activity p {
   overflow-wrap: anywhere;
 }
@@ -657,6 +658,12 @@ details[open] > * + * {
 .rows li > [role]:not(:empty),
 .buttons > [role]:not(:empty) {
   flex-basis: 100%;
+}
+/* On a line of its own, below all the buttons that are beside it. */
+.copied {
+  order: 1;
+  flex-basis: 100%;
+  grid-column: 1 / -1;
 }
 .new {
   --cut: var(--signal);
