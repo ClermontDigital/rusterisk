@@ -280,8 +280,13 @@ impl<F: Files> Kept<F> {
     pub fn open(files: F, machine: Option<Box<str>>, now: Now) -> Self {
         let mut kept = Self::open_uncounted(files, now);
         kept.counts = true;
+        if matches!(kept.record.trying, Some(Trying::New(_))) {
+            let has_other = Place::ALL.iter().any(|place| kept.has_file(&place.path()));
+            let current = kept.sum_of_current();
+            kept.record.look_at_mark(current, has_other);
+        }
         kept.leaves_out = kept.record.begin(machine, RELEASE, now.wall);
-        // Before anything else is read, because that can be what the engine fails with.
+        // Before a site is read, because that can be what the engine fails with.
         kept.catch_up(Duration::ZERO);
         if kept.leaves_out != LeavesOut::Nothing {
             warn!("the engine has failed again and again, so its phones have to sign in again");
@@ -291,6 +296,13 @@ impl<F: Files> Kept<F> {
             }
         }
         kept
+    }
+
+    /// Only of its bytes. What they mean can be what the engine fails with.
+    fn sum_of_current(&self) -> Option<FileSum> {
+        let path = Place::Current.path();
+        let json = with_care(&path, || files::read(&self.files, &path, SITE_BYTES));
+        json.ok().flatten().map(|json| FileSum::of(&json))
     }
 
     /// For tests in which neither the machine nor the time matters.
