@@ -20,6 +20,8 @@ const T2: Duration = Duration::from_secs(4);
 const GIVE_UP: Duration = Duration::from_secs(32);
 /// Phones stop by themselves when a caller has gone and nobody could tell them.
 const RINGS_AT_MOST: Duration = Duration::from_secs(60);
+/// A phone that was signed in and gets no reply any more.
+const TRIES_AGAIN: Duration = Duration::from_secs(30);
 /// For packets that were on their way when a call ended, or when its sound changed.
 const ON_THE_WAY: Duration = Duration::from_secs(1);
 
@@ -42,6 +44,11 @@ pub struct Habits {
     pub answers_all: bool,
     /// What stands behind its address in `Contact`.
     pub contact: String,
+    /// Its signalling leaves from this port, and it does not write `rport`. It listens at the port
+    /// in its `Via` and nowhere else, like the older Cisco phones (RFC 3261, 18.2.2).
+    pub sends_from: Option<u16>,
+    /// Writes things into its first INVITE that hardly any phone writes. See `oddly`.
+    pub dials_oddly: bool,
 }
 
 impl Default for Habits {
@@ -56,6 +63,8 @@ impl Default for Habits {
             codecs: vec![ALAW, ULAW],
             answers_all: false,
             contact: String::new(),
+            sends_from: None,
+            dials_oddly: false,
         }
     }
 }
@@ -397,6 +406,9 @@ impl Phone {
             invite.body = talk::describe(self.says.ip(), sound_port, codecs, 1);
             (terms.ours, terms.number) = (invite.body.clone(), 1);
         }
+        if self.habits.dials_oddly {
+            invite = oddly(invite);
+        }
         self.calls.push(Call {
             is_outgoing: true,
             state: State::Calling,
@@ -688,8 +700,8 @@ impl Phone {
                 _ => (sent.wait * 2).min(T2),
             };
             sent.next = Some(now + sent.wait);
-            self.out
-                .push((self.address.port(), self.office, sent.message.write()));
+            let message = sent.message.write();
+            self.post(message);
         }
     }
 
@@ -697,6 +709,9 @@ impl Phone {
         self.no_final_reply(now, &sent.message);
         let Some(call) = sent.call else {
             self.refused_to_register = Some(0);
+            if self.registered_until.is_some() && self.register_for > 0 {
+                self.renew_at = Some(now + TRIES_AGAIN);
+            }
             return;
         };
         match sent.message.method() {
@@ -755,14 +770,17 @@ impl Phone {
             got.wait = (got.wait * 2).min(T2);
             got.next = Some(now + got.wait);
             let reply = got.reply.clone().unwrap_or_default();
-            self.out.push((self.address.port(), self.office, reply));
+            self.post(reply);
         }
     }
 
-    /// Whether the phone still has something to say, apart from signing in again.
+    /// Whether the phone still has something to say, apart from signing in again and from saying
+    /// that it is there.
     pub fn is_idle(&self) -> bool {
         let ended = |call: &Call| matches!(call.state, State::Ended(_));
-        self.sent.is_empty() && self.got.is_empty() && self.calls.iter().all(ended)
+        self.sent.iter().all(|sent| sent.call.is_none())
+            && self.got.iter().all(|got| got.method == "OPTIONS")
+            && self.calls.iter().all(ended)
     }
 
     // --- Requests of theirs ---
@@ -984,8 +1002,7 @@ impl Phone {
         let bytes = reply.write();
         let is_silent = code == 0;
         if !is_silent {
-            self.out
-                .push((self.address.port(), self.office, bytes.clone()));
+            self.post(bytes.clone());
         }
         self.got.push(Got {
             branch: message.branch().unwrap_or_default().into(),
@@ -1155,7 +1172,7 @@ impl Phone {
             return false;
         };
         if let Some(reply) = got.reply.clone() {
-            self.out.push((self.address.port(), self.office, reply));
+            self.post(reply);
         }
         true
     }
@@ -1181,8 +1198,7 @@ impl Phone {
             set(&mut reply, "To", to);
         }
         let bytes = reply.write();
-        self.out
-            .push((self.address.port(), self.office, bytes.clone()));
+        self.post(bytes.clone());
         self.got.push(Got {
             branch: message.branch().unwrap_or_default().into(),
             method: message.method().into(),
@@ -1211,8 +1227,7 @@ impl Phone {
 
     fn reply(&mut self, reply: &Message, code: u16, call: usize) {
         let bytes = reply.write();
-        self.out
-            .push((self.address.port(), self.office, bytes.clone()));
+        self.post(bytes.clone());
         let mut invites = self
             .got
             .iter_mut()
@@ -1261,8 +1276,7 @@ impl Phone {
         id: &str,
         number: u64,
     ) -> Message {
-        let branch = format!("{COOKIE}{}", self.word());
-        let via = format!("SIP/2.0/UDP {};rport;branch={branch}", self.says);
+        let via = self.via();
         let mut request = Message::request(method, uri)
             .with("Via", via)
             .with("Max-Forwards", "70")
@@ -1274,6 +1288,16 @@ impl Phone {
             self.sign(&mut request);
         }
         request
+    }
+
+    /// With a new branch.
+    fn via(&mut self) -> String {
+        let branch = format!("{COOKIE}{}", self.word());
+        let rport = match self.habits.sends_from {
+            Some(_) => "",
+            None => ";rport",
+        };
+        format!("SIP/2.0/UDP {}{rport};branch={branch}", self.says)
     }
 
     /// RFC 7616, 3.4, with MD5 and `qop=auth`.
@@ -1305,9 +1329,17 @@ impl Phone {
         set(request, "Authorization", value);
     }
 
+    /// The port that its signalling leaves from.
+    fn port(&self) -> u16 {
+        self.habits.sends_from.unwrap_or(self.address.port())
+    }
+
+    fn post(&mut self, message: Vec<u8>) {
+        self.out.push((self.port(), self.office, message));
+    }
+
     fn send(&mut self, now: Duration, message: Message, call: Option<usize>) {
-        self.out
-            .push((self.address.port(), self.office, message.write()));
+        self.post(message.write());
         self.sent.push(Sent {
             message,
             call,
@@ -1371,7 +1403,7 @@ impl Phone {
             }
             return Err(format!("a reply to nothing: {}", message.summary()));
         };
-        let ends_soon = self.ends_soon(place);
+        let (ends_soon, left_from) = (self.ends_soon(place), self.port());
         let sent = self.sent.get_mut(place).ok_or("nothing sent")?;
         for name in ["Via", "From", "Call-ID", "CSeq"] {
             // Only `received` and `rport` may be added to Via, and only by the one who replies.
@@ -1388,7 +1420,7 @@ impl Phone {
             return Err("To is not what we sent".into());
         }
         let from = parameter(message.need("Via"), "rport").map(str::parse);
-        if from.is_some_and(|port| port != Ok(self.address.port())) {
+        if from.is_some_and(|port| port != Ok(left_from)) {
             return Err("rport is not the port that we sent from".into());
         }
         if code < 200 && sent.is_done {
@@ -1413,7 +1445,7 @@ impl Phone {
         } else {
             // A repeated one. Only an INVITE has to say that it is here.
             if let Some(ack) = sent.ack.clone() {
-                self.out.push((self.address.port(), self.office, ack));
+                self.post(ack);
             }
             return Ok(());
         }
@@ -1548,7 +1580,7 @@ impl Phone {
                     _ => String::new(),
                 };
                 let ack = self.ack_for_answer(call, answer);
-                self.out.push((self.address.port(), office, ack.clone()));
+                self.post(ack.clone());
                 if let Some(sent) = self.sent.get_mut(place) {
                     sent.ack = Some(ack);
                 }
@@ -1614,8 +1646,7 @@ impl Phone {
             };
             let number = message.cseq().map_or(0, |(number, _)| number);
             let ack = self.ack_for(call, number, None, answer);
-            self.out
-                .push((self.address.port(), self.office, ack.clone()));
+            self.post(ack.clone());
             if let Some(sent) = self.sent.get_mut(place) {
                 sent.ack = Some(ack);
             }
@@ -1700,20 +1731,18 @@ impl Phone {
             .with("To", message.need("To"))
             .with("CSeq", format!("{number} ACK"))
             .write();
-        self.out
-            .push((self.address.port(), self.office, ack.clone()));
-        sent.ack = Some(ack);
+        sent.ack = Some(ack.clone());
+        self.post(ack);
     }
 
     /// The same call, signed this time (22.2).
     fn dial_again(&mut self, now: Duration, call: usize, mut invite: Message) {
-        let branch = format!("{COOKIE}{}", self.word());
+        let via = self.via();
         let Some(it) = self.calls.get_mut(call) else {
             return;
         };
         it.number += 1;
         set(&mut invite, "CSeq", format!("{} INVITE", it.number));
-        let via = format!("SIP/2.0/UDP {};rport;branch={branch}", self.says);
         set(&mut invite, "Via", via);
         self.sign(&mut invite);
         if let Some(it) = self.calls.get_mut(call) {
@@ -2088,6 +2117,27 @@ impl Call {
         let port = port & !1;
         port == self.sound_port || others.any(|other| other == port)
     }
+}
+
+/// The same INVITE with a second address, which is one too many (RFC 3261, 8.1.1.8), with
+/// something that the other side has to be able to do (20.32), and with the place of the phone in
+/// front of the description of its sound (RFC 5621).
+fn oddly(invite: Message) -> Message {
+    let parts = [
+        ("application/pidf+xml", "<presence/>"),
+        ("application/sdp", invite.body.as_str()),
+    ];
+    let mut body = String::new();
+    for (kind, part) in parts {
+        body += &format!("--part\r\nContent-Type: {kind}\r\n\r\n{part}\r\n");
+    }
+    body += "--part--\r\n";
+    let mut odd = invite
+        .with("Contact", "<sip:192.0.2.1>")
+        .with("Require", "100rel")
+        .with("Content-Type", "multipart/mixed;boundary=part");
+    odd.body = body;
+    odd
 }
 
 fn word(random: &mut Repeatable) -> String {
