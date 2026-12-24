@@ -112,6 +112,8 @@ export interface Status {
   push: { apns: ServiceState; fcm: ServiceState };
   mail: ServiceState;
   voicemail: { state: "ready" | "full" | "unreadable" | "off"; bytes: number; limit: number };
+  /** How much of the disk with the server's data is free. Null if nobody can say. */
+  disk?: { free_percent: number | null };
   /** Settings of the server that are not valid, so that it works as if they were not there. */
   ignored_settings: string[];
   /** What the engine was not told, because it is not right. A row is such as "extension 101". */

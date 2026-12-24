@@ -157,6 +157,9 @@
   },
   "GET status": {
     "busy": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -208,6 +211,9 @@
       }
     },
     "emergency_only": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -260,6 +266,9 @@
       }
     },
     "failing": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -304,6 +313,9 @@
       }
     },
     "fine": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -346,6 +358,9 @@
       }
     },
     "goes_back": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -396,6 +411,9 @@
       }
     },
     "held": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -442,6 +460,9 @@
       }
     },
     "left_out": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -489,6 +510,9 @@
       }
     },
     "no_voicemail": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -531,6 +555,9 @@
       }
     },
     "nonsense": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": null,
       "engine": "unreachable",
       "engine_status": null,
@@ -562,6 +589,9 @@
       }
     },
     "not_known_yet": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": null,
       "engine": "unreachable",
       "engine_status": null,
@@ -590,6 +620,9 @@
       }
     },
     "not_taken": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -641,6 +674,9 @@
       }
     },
     "older_copy": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -685,6 +721,9 @@
       }
     },
     "other_database": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -734,6 +773,9 @@
       }
     },
     "other_version": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [],
       "engine": "connected",
       "engine_status": {
@@ -780,6 +822,9 @@
       }
     },
     "previous": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -841,6 +886,9 @@
       }
     },
     "silent": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": null,
       "engine": "unreachable",
       "engine_status": null,
@@ -872,6 +920,9 @@
       }
     },
     "unreachable": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": null,
       "engine": "unreachable",
       "engine_status": null,
@@ -903,6 +954,9 @@
       }
     },
     "unreadable": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -945,6 +999,9 @@
       }
     },
     "unsaved": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": [
         {
           "office": 1,
@@ -993,6 +1050,9 @@
       }
     },
     "wrong_user": {
+      "disk": {
+        "free_percent": 50
+      },
       "emergency": null,
       "engine": "unreachable",
       "engine_status": null,
