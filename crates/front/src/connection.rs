@@ -1,0 +1,326 @@
+//! One connection, from the moment at which it has a place to its line in the log.
+
+use std::{
+    io::{self, IoSlice},
+    net::SocketAddrV4,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll, ready},
+    time::{Duration, Instant},
+};
+
+use preface::Preface;
+use rustix::net::sockopt;
+use rustls::{ProtocolVersion, server::Acceptor};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf},
+    net::{TcpStream, UnixStream},
+    time::{sleep, timeout_at},
+};
+use tokio_rustls::{LazyConfigAcceptor, server::TlsStream};
+
+use crate::{
+    Front,
+    limits::{self, Numbers},
+    passing::pass,
+    places::Mark,
+    tls::{Answer, End, TooMuch, end_of},
+};
+
+/// The connection of a client, which may send only so much until its handshake has ended.
+pub struct Counted {
+    tcp: TcpStream,
+    /// How many bytes it may still send. Nothing counts them once the handshake has ended.
+    left: Option<usize>,
+}
+
+impl AsyncRead for Counted {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let Some(left) = this.left else {
+            return Pin::new(&mut this.tcp).poll_read(cx, buf);
+        };
+        if left == 0 {
+            return Poll::Ready(Err(io::Error::other(TooMuch)));
+        }
+        // Never more than it may still send, so that the count is exact.
+        let most = left.min(buf.remaining());
+        let mut some = ReadBuf::new(buf.initialize_unfilled_to(most));
+        ready!(Pin::new(&mut this.tcp).poll_read(cx, &mut some))?;
+        let read = some.filled().len();
+        buf.advance(read);
+        this.left = Some(left.saturating_sub(read));
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for Counted {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().tcp).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().tcp).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.tcp.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().tcp).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().tcp).poll_shutdown(cx)
+    }
+}
+
+/// A client whose handshake has ended.
+pub type Client = TlsStream<Counted>;
+
+/// A connection that has a place. However it ends, also by a fault of ours or because its place
+/// went to somebody else, the place is given back and its line is written.
+pub struct Visit {
+    front: Arc<Front>,
+    place: u64,
+    mark: Arc<Mark>,
+    peer: SocketAddrV4,
+    began: Instant,
+    tls: Option<preface::Tls>,
+    end: End,
+}
+
+impl Visit {
+    pub fn new(
+        front: Arc<Front>,
+        place: u64,
+        mark: Arc<Mark>,
+        peer: SocketAddrV4,
+        began: Instant,
+    ) -> Self {
+        Self {
+            front,
+            place,
+            mark,
+            peer,
+            began,
+            tls: None,
+            // What it is, unless the connection gets as far as saying something else.
+            end: End::Fault,
+        }
+    }
+}
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        let front = &self.front;
+        front.places.leave(self.place);
+        if front.leaves() {
+            // The front ends, and says once how many connections end with it.
+            return;
+        }
+        let end = if self.mark.pushed_out() {
+            End::PushedOut
+        } else {
+            self.end
+        };
+        let lasted = self.began.elapsed();
+        let word = end.word(front.role);
+        front.log.connection(self.peer, self.tls, lasted, word);
+    }
+}
+
+/// Everything about one connection.
+pub async fn serve(mut visit: Visit, tcp: TcpStream) {
+    let end = attend(&mut visit, tcp).await;
+    visit.end = end;
+}
+
+/// A client that has gone without a word is noticed when it does not confirm what was sent.
+#[cfg(target_os = "linux")]
+fn notice_who_has_gone(tcp: &TcpStream, after: Duration) {
+    let after = u32::try_from(after.as_millis()).unwrap_or(u32::MAX);
+    let _ = sockopt::set_tcp_user_timeout(tcp, after);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn notice_who_has_gone(_: &TcpStream, _: Duration) {}
+
+/// The engine or the server, if it takes the connection in time. Some desk phones wait for half
+/// a minute after a try that failed, so a new client waits for a moment when the other side is
+/// just starting.
+async fn reach(front: &Front) -> Option<UnixStream> {
+    let until = tokio::time::Instant::now() + limits::AWAY;
+    loop {
+        match timeout_at(until, UnixStream::connect(&front.socket)).await {
+            Ok(Ok(backend)) => return Some(backend),
+            Ok(Err(_)) => {}
+            Err(_) => return None,
+        }
+        if tokio::time::Instant::now() + limits::AWAY_PAUSE >= until {
+            return None;
+        }
+        sleep(limits::AWAY_PAUSE).await;
+    }
+}
+
+/// How much waits in the kernel between the front and the engine or the server. Of a Unix
+/// socket, the size for sending says how much waits for the other side, so the way back is for
+/// the engine and the server to set.
+fn size(backend: &UnixStream, numbers: &Numbers) {
+    let _ = sockopt::set_socket_send_buffer_size(backend, numbers.kernel_in);
+    let _ = sockopt::set_socket_recv_buffer_size(backend, numbers.kernel_out);
+}
+
+async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
+    let front = Arc::clone(&visit.front);
+    // What a phone or a browser sends is small, and waits for nothing.
+    let _ = tcp.set_nodelay(true);
+    notice_who_has_gone(&tcp, front.numbers.user_timeout);
+
+    // The time counts from the moment at which the connection came.
+    let until = tokio::time::Instant::from_std(visit.began) + limits::HANDSHAKE;
+    let counted = Counted {
+        tcp,
+        left: Some(limits::HANDSHAKE_BYTES),
+    };
+    let hello = LazyConfigAcceptor::new(Acceptor::default(), counted);
+    let start = match timeout_at(until, hello).await {
+        Err(_) => return End::TooSlow,
+        Ok(Err(error)) => {
+            return match end_of(&error).0 {
+                // Nothing of ours was shown yet, so nothing of ours was refused.
+                End::RefusedUs => End::NotTls,
+                end => end,
+            };
+        }
+        Ok(Ok(start)) => start,
+    };
+    // By the name that the client asks for, before anything is sent to it.
+    let (config, answer) = front.tls().answer(&start.client_hello());
+    let rest = start.into_stream_with(config, |tls| {
+        // What goes to the client waits in `rustls`, and this is how much may wait there.
+        tls.set_buffer_limit(Some(limits::WAITING));
+    });
+    let mut client = match (answer, timeout_at(until, rest).await) {
+        // The client was told so, and has seen no certificate.
+        (Answer::WrongName, _) => return End::WrongName,
+        (Answer::NoCertificate, _) => return End::Fault,
+        (_, Err(_)) => return End::TooSlow,
+        (_, Ok(Err(error))) => {
+            let (end, refusal) = end_of(&error);
+            if let Some(refusal) = refusal {
+                front.refused(refusal);
+            }
+            return end;
+        }
+        (_, Ok(Ok(client))) => client,
+    };
+    client.get_mut().0.left = None;
+    let tls = match client.get_ref().1.protocol_version() {
+        Some(ProtocolVersion::TLSv1_2) => preface::Tls::V1_2,
+        Some(ProtocolVersion::TLSv1_3) => preface::Tls::V1_3,
+        _ => return End::Fault,
+    };
+    visit.tls = Some(tls);
+    if answer == Answer::Proof {
+        // The authority has seen what it came for. Nothing is passed on behind a proof.
+        let _ = timeout_at(until, client.shutdown()).await;
+        return End::Closed;
+    }
+
+    if front.places.finish(visit.place, front.places.since()).is_err() {
+        return End::TooMany;
+    }
+    let Some(mut backend) = reach(&front).await else {
+        return End::Away;
+    };
+    size(&backend, front.numbers);
+    // Who the client is, in one line. After it comes only what the client sends.
+    let line = preface::write(Preface {
+        client: visit.peer,
+        tls,
+    });
+    if backend.write_all(line.as_bytes()).await.is_err() {
+        return End::Away;
+    }
+    pass(&front, &visit.mark, client, backend).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{future::pending, net::Ipv4Addr, path::PathBuf};
+
+    use rustls::crypto::aws_lc_rs::default_provider;
+    use tokio::runtime;
+
+    use super::*;
+    use crate::{certificates::Shown, settings::Role, tls::Tls};
+
+    fn front() -> Arc<Front> {
+        let nothing = Shown {
+            certificate: None,
+            proof: None,
+        };
+        let provider = Arc::new(default_provider());
+        let tls = Tls::new(Role::Phones, "phones.pbx.example", None, &provider, &nothing);
+        let nowhere = PathBuf::from("/nowhere");
+        Arc::new(Front::new(Role::Phones, nowhere, tls.unwrap()))
+    }
+
+    /// A connection that has just come and has its place.
+    fn visit(front: &Arc<Front>, port: u16) -> Visit {
+        let peer = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), port);
+        let began = Instant::now();
+        let (place, mark) = front.places.enter(*peer.ip(), began).unwrap();
+        Visit::new(Arc::clone(front), place, mark, peer, began)
+    }
+
+    #[test]
+    fn however_a_connection_ends_its_place_is_given_back() {
+        let front = front();
+        let runtime = runtime::Builder::new_current_thread().enable_all().build();
+        runtime.unwrap().block_on(async {
+            // By a fault of ours, which ends this one connection and nothing else.
+            let held = visit(&front, 1);
+            assert_eq!(front.places.taken(), (1, 0));
+            let task = tokio::spawn(async move {
+                let held = held;
+                assert_eq!(held.place, u64::MAX, "this fails, as a fault of ours would");
+            });
+            assert!(task.await.unwrap_err().is_panic());
+            assert_eq!(front.places.taken(), (0, 0));
+
+            // Because it is ended from outside, also before it has done anything.
+            let held = visit(&front, 2);
+            assert_eq!(front.places.taken(), (1, 0));
+            let task = tokio::spawn(async move {
+                let _held = held;
+                pending::<()>().await;
+            });
+            task.abort();
+            assert!(task.await.unwrap_err().is_cancelled());
+            assert_eq!(front.places.taken(), (0, 0));
+
+            // And after its handshake.
+            let held = visit(&front, 3);
+            front.places.finish(held.place, 0).unwrap();
+            assert_eq!(front.places.taken(), (0, 1));
+            drop(held);
+            assert_eq!(front.places.taken(), (0, 0));
+        });
+    }
+}

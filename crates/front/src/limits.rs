@@ -1,0 +1,84 @@
+//! Every number of the front. The engine and the server have theirs in `crates/types`. The front
+//! has its own, because it uses no crate that has others behind it.
+
+use std::time::Duration;
+
+/// A handshake has this long, counted from the moment the connection was taken.
+pub const HANDSHAKE: Duration = Duration::from_secs(5);
+/// What a client may send until its handshake has ended.
+pub const HANDSHAKE_BYTES: usize = 16 * 1024;
+
+/// Our own memory for what waits, each way. Beyond it, the other side waits.
+pub const WAITING: usize = 16 * 1024;
+/// For this long, what waits is still sent after one side has closed.
+pub const ENDING: Duration = Duration::from_secs(10);
+
+/// A new client waits this long for an engine or a server that is away, because some phones wait
+/// half a minute after a try that has failed.
+pub const AWAY: Duration = Duration::from_secs(5);
+/// Between two tries to reach it.
+pub const AWAY_PAUSE: Duration = Duration::from_millis(100);
+
+/// Places for connections whose handshake has not ended.
+pub const UNFINISHED: usize = 100;
+/// Handshakes that one address has in store.
+pub const STORE: u64 = 64;
+/// How many of them come back in a second.
+pub const STORE_BACK: u64 = 20;
+/// The stores are counted for this many addresses, the last ones that came.
+pub const STORES: usize = 1024;
+
+/// Lines about connections in one second of the log. Beyond it, they are counted.
+pub const LOG_LINES: u32 = 50;
+
+/// A file with a key and its certificates, or with roots, is never larger.
+pub const CERTIFICATE_FILE: u64 = 64 * 1024;
+/// Certificates in one chain.
+pub const CHAIN: usize = 8;
+/// Roots in `roots.pem`.
+pub const ROOTS: usize = 16;
+/// A proof counts while its file is younger.
+pub const PROOF_AGE: u64 = 60 * 60;
+/// How often the front looks for a new certificate, and how often it writes `problem` at most.
+pub const LOOK: Duration = Duration::from_secs(1);
+
+/// After the system has refused a new connection, for want of memory or of open files.
+pub const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+/// Connections that the kernel keeps until the front takes them.
+pub const BACKLOG: u32 = 256;
+/// Open files that the front asks the system for: two for each place, those that are just being
+/// pushed out, and its own.
+pub const OPEN_FILES: u64 = 2048;
+
+/// What differs between the two fronts.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Numbers {
+    /// Places for connections whose handshake has ended.
+    pub places: usize,
+    /// What the kernel keeps of what a client has sent.
+    pub kernel_in: usize,
+    /// What the kernel keeps of what goes to a client.
+    pub kernel_out: usize,
+    /// A connection on which nothing passes for this long, either way, is closed.
+    pub silence: Duration,
+    /// And one whose client does not confirm what was sent for this long.
+    pub user_timeout: Duration,
+}
+
+/// Desk phones. The engine decides who stays, so the places are a wall that it never reaches.
+pub const PHONES: Numbers = Numbers {
+    places: 450,
+    kernel_in: 16 * 1024,
+    kernel_out: 16 * 1024,
+    silence: Duration::from_secs(120),
+    user_timeout: Duration::from_secs(30),
+};
+
+/// Pages. A page is larger than a message of a phone.
+pub const WEB: Numbers = Numbers {
+    places: 256,
+    kernel_in: 16 * 1024,
+    kernel_out: 64 * 1024,
+    silence: Duration::from_secs(60),
+    user_timeout: Duration::from_secs(100),
+};

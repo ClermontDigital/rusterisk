@@ -13,6 +13,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/calls/Cargo.toml crates/calls/
 COPY crates/engine/Cargo.toml crates/engine/
+COPY crates/front/Cargo.toml crates/front/
 COPY crates/link/Cargo.toml crates/link/
 COPY crates/messages/Cargo.toml crates/messages/
 COPY crates/office/Cargo.toml crates/office/
