@@ -384,6 +384,7 @@ async function run() {
     await fill("Name", "W".repeat(40));
     await dialog("Rename extension 101").getByRole("button", { name: "Rename" }).click();
     await sees("Extension 101 is now called");
+    await page.evaluate(() => scrollTo(0, 0));
     await fits("long-name");
     await page.goto(SITE);
     await press("Sign out");
