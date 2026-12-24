@@ -22,7 +22,8 @@ fuzz = []
 # its macros, and nothing here brings tracing or a crate of ours that has others behind it.
 [dependencies]
 preface = { path = "../preface" }
-rustix.workspace = true
+# `event` is the one question to the kernel whether the other end of a socket has closed it.
+rustix = { workspace = true, features = ["event"] }
 # The queue of the log and the watchdog. It uses nothing but the standard library.
 steady.workspace = true
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

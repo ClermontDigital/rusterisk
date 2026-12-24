@@ -15,6 +15,10 @@ pub const WAITING: usize = 16 * 1024;
 pub const PIECE: usize = WAITING - 256;
 /// For this long, what waits is still sent after one side has closed.
 pub const ENDING: Duration = Duration::from_secs(10);
+/// A piece that waits for a desk phone has this long. A phone on any line takes one in far less.
+pub const TAKING: Duration = Duration::from_secs(10);
+/// While one waits, the front asks this often whether the engine still holds the connection.
+pub const ASKING: Duration = Duration::from_secs(1);
 
 /// A new client waits this long for an engine or a server that is away, because some phones wait
 /// half a minute after a try that has failed.
