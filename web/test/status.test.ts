@@ -229,6 +229,10 @@ test("someone can have the last change tried again, after hearing what it can do
   await focusOn("H1");
   assert.ok(!page.dialog());
   assert.equal(page.changes.filter((change) => change === "POST engine/try-again").length, 3);
+  status = { ...FINE, journal: "failing" };
+  await page.later();
+  await page.sees("The page Activity may miss");
+  await until("the old message is gone", () => !page.says("The call engine uses the last change"));
 });
 
 test("nobody can end the calls of others without knowing of them, or a call for help", async () => {
@@ -248,7 +252,7 @@ test("nobody can end the calls of others without knowing of them, or a call for 
   [...document.querySelectorAll("button")].find((one) => words(one) === "Try it now")?.focus();
   answer = calls(0, 2);
   await page.later();
-  await says("2 phones are in calls now, 2 of them to emergency services.");
+  await says("2 phones are in calls to emergency services now.");
   assert.ok(!page.says("Nobody is on the phone now."));
   assert.ok(!page.has("Try it now"));
   assert.ok(page.has("Not now"));
@@ -257,7 +261,7 @@ test("nobody can end the calls of others without knowing of them, or a call for 
   );
   answer = calls(2, 1);
   await page.later();
-  await says("3 phones are in calls now, 1 of them to emergency services.");
+  await says("1 phone is in a call to emergency services now, and 2 others are in calls.");
 
   answer = new Refused(502, "bad_gateway");
   await page.later();

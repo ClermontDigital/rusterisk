@@ -5,6 +5,7 @@
 # Web GUI
 node_modules/
 dist/
+/web/browser/pictures/
 
 # Local settings, secrets and data
 .env

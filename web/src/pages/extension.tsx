@@ -185,8 +185,11 @@ function RemovePhone({ device, extension, onRemoved, onClose }: RemoveProps) {
     device.name !== null && extension.devices.filter(({ name }) => name === device.name).length > 1;
   const action = useAction(async () => {
     const { applied } = await api.removePhone(device.username);
-    if (applied) site.say(`Done. ${What}, username ${device.username}, cannot sign in any more.`);
-    else site.watchRemoval(exactPhoneName(device));
+    if (applied) {
+      site.say(`Done. ${What}, username ${device.username}, cannot sign in any more.`, true);
+    } else {
+      site.watchRemoval(exactPhoneName(device));
+    }
     site.refreshStatus();
     onRemoved();
     closeAndFocusTitle(onClose);
