@@ -453,10 +453,10 @@ fn a_phone_that_the_engine_has_closed_gives_its_place_back_at_once() {
 fn whoever_is_slow_makes_the_other_side_wait() {
     // How much waits at most for the other side behind the front, and for a client: one and a
     // half times what was measured, with what the client of this test and the kernel hold.
-    // Measured were 90,112 and 102,400 bytes for desk phones, 86,016 and 167,936 for pages.
+    // Measured were 69,632 and 65,536 bytes for desk phones, 69,632 and 147,456 for pages.
     let roles = [
-        ("phones", PHONES, 135_168, 153_600),
-        ("web", WEB, 129_024, 251_904),
+        ("phones", PHONES, 104_448, 98_304),
+        ("web", WEB, 104_448, 221_184),
     ];
     let moment = Some(Duration::from_millis(500));
     for (role, numbers, most_behind, most_for_client) in roles {
