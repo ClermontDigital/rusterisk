@@ -54,7 +54,10 @@ pub fn limit() {
         write(panic);
         if unsaid > 0 {
             // A panic in here would end the program.
-            let _ = writeln!(io::stderr(), "{unsaid} more from this place were not written");
+            let _ = writeln!(
+                io::stderr(),
+                "{unsaid} more from this place were not written"
+            );
         }
     }));
 }
