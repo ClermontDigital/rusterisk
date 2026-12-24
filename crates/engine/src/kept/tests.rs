@@ -1552,6 +1552,15 @@ fn a_site_is_saved_when_the_next_start_takes_all_of_it() {
     kept.due(at(362));
     assert!(kept.is_behind() && kept.saved().is_some());
     assert_eq!(found(&files), whole(5));
+
+    // Nobody can say whether the note about another one is there.
+    kept.announce(new_site(6));
+    kept.take_back(at(363));
+    assert!(kept.saved().is_none());
+    files.fail(0..0);
+    kept.due(at(373));
+    assert!(kept.saved().is_some());
+    assert_eq!(found(&files), whole(5));
 }
 
 /// Two minutes are enough for a whole site to be a good one.
