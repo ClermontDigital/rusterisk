@@ -70,6 +70,23 @@ async fn read_slowly(stream: &mut UnixStream) -> usize {
     }
 }
 
+#[tokio::test]
+async fn it_replaces_an_old_socket_and_nothing_else() {
+    let (place, old) = open();
+    drop(old);
+    let users = WebUsers::default();
+    let _new = Socket::open(&place.path, users).unwrap();
+    // The users of the front and of the server. Whoever may knock is another question.
+    assert_eq!((users.front, users.own), (10_003, 10_001));
+    let mode = std::fs::metadata(&place.path).unwrap().mode();
+    assert_eq!(mode & 0o777, 0o666);
+
+    std::fs::remove_file(&place.path).unwrap();
+    std::fs::write(&place.path, "a file").unwrap();
+    assert!(Socket::open(&place.path, users).is_err());
+    assert_eq!(std::fs::read(&place.path).unwrap(), b"a file");
+}
+
 /// Goes wrong a few times first.
 struct Unwell {
     socket: Socket,
@@ -145,6 +162,49 @@ async fn the_log_says_when_every_place_is_taken() {
     let log = logged.text();
     assert_eq!(log.lines().count(), 1, "{log}");
     assert!(log.contains("every place for a connection is taken"));
+}
+
+/// Nobody else has any business here, so whoever looks after the machine should know.
+#[tokio::test(start_paused = true)]
+async fn the_log_says_when_another_user_knocks() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let (place, _) = open();
+    let socket = Socket::open(&place.path, WebUsers::default()).unwrap();
+    let limits = HttpLimits::default();
+    tokio::spawn(serve(socket, Router::new(), limits, std::future::pending()));
+    for _ in 0..3 {
+        let mut stream = UnixStream::connect(&place.path).await.unwrap();
+        assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+    }
+    let log = logged.text();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.contains("neither the front nor this server"), "{log}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_place_is_only_for_those_who_say_what_they_want() {
+    let place = Place::with(1);
+    for (said, seconds) in [
+        ("", 1),
+        ("1 192.0.2.1 50", 1),
+        ("1 192.0.2.1 50000 1.3\n", 10),
+        ("1 192.0.2.1 50000 1.3\nGET / HT", 10),
+        // It can ask again, but not whenever it likes.
+        (REQUEST, 10),
+    ] {
+        let start = Instant::now();
+        let mut stream = UnixStream::connect(&place.path).await.unwrap();
+        stream.write_all(said.as_bytes()).await.unwrap();
+        let minute = Duration::from_secs(60);
+        let _ = timeout(minute, stream.read_to_end(&mut Vec::new())).await;
+        let took = start.elapsed();
+        let wanted = Duration::from_secs(seconds);
+        assert!(took >= wanted, "{said:?}: {took:?}");
+        assert!(
+            took < wanted + Duration::from_millis(100),
+            "{said:?}: {took:?}"
+        );
+    }
 }
 
 /// It gives up its place, whatever it still wants.

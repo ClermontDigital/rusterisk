@@ -323,6 +323,7 @@ mod tests {
             ask(6, request("GET", "/api/v1/session"), Body::empty()).await,
             200
         );
+        assert_eq!(ask(7, request("GET", "/healthz"), Body::empty()).await, 200);
 
         let line = |from: u8| {
             let address = format!(" address=192.0.2.{from}");
@@ -345,6 +346,8 @@ mod tests {
             assert!(line(from).contains(wanted), "{wanted}: {}", line(from));
         }
         assert!(!line(6).contains("code="), "{}", line(6));
+        // It comes every half minute, for ever.
+        assert!(!logged.text().contains("192.0.2.7"));
     }
 
     #[test]

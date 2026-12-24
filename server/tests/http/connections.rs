@@ -169,7 +169,7 @@ async fn a_connection_that_says_nothing_is_closed() {
     for _ in 0..20 {
         silent.push(test.knock().await);
     }
-    assert_eq!(healthz(&test).await, 200);
+    assert_eq!(timeout(PATIENCE / 2, healthz(&test)).await, Ok(200));
 
     let test = TestServer::without_engine(|config| {
         config.limits.first_line = A_MOMENT;
@@ -337,6 +337,18 @@ async fn a_client_cannot_leave_many_requests_unfinished() {
     assert_eq!(guess_from(&test, here).await, 429);
     drop(pairing);
     until(async || guess_from(&test, here).await == 403).await;
+}
+
+#[tokio::test]
+async fn one_client_has_32_places_for_requests_on_their_way() {
+    let test = TestServer::with(|config| config.limits.head = PATIENCE).await;
+    let guess = guess().to_string();
+    let mut open = Vec::new();
+    for _ in 0..32 {
+        open.push(let_in_for(&test, "192.0.2.1", "POST /api/v1/pair", "", &guess).await);
+    }
+    assert_eq!(guess_from(&test, "192.0.2.1").await, 429);
+    assert_eq!(guess_from(&test, "192.0.2.2").await, 403);
 }
 
 /// All of them pass the first check, because none has failed yet.
