@@ -1652,4 +1652,16 @@ fn who_is_away_does_not_begin_the_minute_anew() {
     kept.uses(at(105), away(4));
     kept.uses(at(106), away(5));
     assert_eq!((revision_of(&files), before(&files)), (5, cut(2)));
+
+    // Or the first one did, and the second one did not.
+    let files = two_sites();
+    let (mut kept, _) = start(&files);
+    kept.uses(at(100), new_site(3));
+    kept.due(at(160));
+    files.fail(0..usize::MAX);
+    kept.uses(at(200), away(4));
+    files.fail(0..0);
+    assert_eq!(revision_of(&files), 3);
+    kept.uses(at(201), away(5));
+    assert_eq!((revision_of(&files), before(&files)), (5, cut(2)));
 }

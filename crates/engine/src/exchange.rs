@@ -390,7 +390,7 @@ mod tests {
 
     #[test]
     fn emergency_calls_come_first_and_the_two_queues_take_turns() {
-        let bench = Bench::new(8, None);
+        let bench = Bench::new(9, None);
         for n in 0..3 {
             bench.signal(Lane::Ordinary, n);
         }
@@ -399,15 +399,18 @@ mod tests {
         }
         bench.signal(Lane::Emergency, 7);
         bench.sound(Lane::Emergency, 7);
+        bench.sound(Lane::Emergency, 8);
         let expected = [
             signal(Lane::Emergency, 7),
             sound(Lane::Emergency, 7),
-            signal(Lane::Ordinary, 0),
+            // It is the turn of the other queue, which has only ordinary ones.
+            sound(Lane::Emergency, 8),
             sound(Lane::Ordinary, 0),
-            signal(Lane::Ordinary, 1),
+            signal(Lane::Ordinary, 0),
             sound(Lane::Ordinary, 1),
-            signal(Lane::Ordinary, 2),
+            signal(Lane::Ordinary, 1),
             sound(Lane::Ordinary, 2),
+            signal(Lane::Ordinary, 2),
         ];
         assert_eq!(bench.run(), expected);
     }
