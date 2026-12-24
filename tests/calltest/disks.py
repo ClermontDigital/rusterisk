@@ -179,6 +179,7 @@ def full_disk(office, ledger):
             callers.call(150)
             calls_for_help(help_needed)
             first = all_is_there(1)
+            office.until_warned("The disk is full")
             stop("server")
             began = time.monotonic()
             callers.call(20)
@@ -189,7 +190,6 @@ def full_disk(office, ledger):
             back = time.monotonic()
             callers.call(10)
             second = all_is_there(2, [(began, back)])
-            office.until_warned("The disk is full")  # it looks once a minute, and at its start
         finally:
             host("disk", "free")
     return f"{first}\nafter the engine was killed, {second}"
