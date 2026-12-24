@@ -278,6 +278,15 @@ impl Phone {
         dialog
     }
 
+    /// Our call has just been refused: says that it has heard so.
+    pub fn accept_refusal(&mut self, dialog: &Dialog, refused: &Message) {
+        let mut ended = dialog.clone();
+        ended.theirs = refused.header("to").into();
+        // The same branch as the call itself, which was the last new word.
+        let branch = format!("{}-{}", self.id, self.count);
+        self.request("ACK", &ended, &branch, "", "");
+    }
+
     /// Our call was answered: says so, and knows from then on whom it talks to.
     pub fn confirm(&mut self, dialog: &mut Dialog, answer: &Message) {
         dialog.theirs = answer.header("to").into();
