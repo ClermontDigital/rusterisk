@@ -289,6 +289,22 @@ fn whatever_a_phone_signs_says_that_it_is_there() {
     is_not_rung(&mut world, 2, contact);
 }
 
+#[test]
+fn the_status_says_whether_a_phone_still_replies() {
+    let mut world = new_world();
+    let replies_now = |world: &World| world.phones()[0].replies;
+    let mut ben = Phone::ben();
+    let contact = ben.register(&mut world);
+    assert_eq!(replies_now(&world), None);
+    becomes_silent(&mut world, contact);
+    assert_eq!(replies_now(&world), Some(false));
+    // It works. Nobody knows what its silence means.
+    is_heard(&mut world, &mut ben, contact);
+    assert_eq!(replies_now(&world), None);
+    replies(&mut world);
+    assert_eq!(replies_now(&world), Some(true));
+}
+
 /// Nobody may miss a call because a phone that works has stopped replying to `OPTIONS`.
 #[test]
 fn a_phone_that_does_not_reply_any_more_and_still_works_is_rung() {

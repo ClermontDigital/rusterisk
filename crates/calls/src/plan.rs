@@ -1,12 +1,10 @@
 //! What happens to a call, by who calls and what they dialled. The order of the rules is here, and
 //! the site only fills it in.
 
-use std::{collections::VecDeque, net::IpAddr};
+use std::net::IpAddr;
 
-use link::{Device, Extension, Site};
-use types::{
-    Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, ExtensionNumber, OfficeId, Shown,
-};
+use link::{Device, Extension, Site, Target};
+use types::{Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, OfficeId, Shown};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Plan {
@@ -27,14 +25,12 @@ pub struct OrdinaryPlan {
     pub kind: DeviceKind,
     /// What the other phones show.
     pub shown: Shown,
-    /// Taken in this order until someone answers.
-    pub steps: VecDeque<Step>,
+    pub first: Step,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Step {
-    /// All phones of the extension at once.
-    Ring { extension: ExtensionNumber },
+    To(Target),
     /// Something breaks here, to see what a fault does.
     #[cfg(any(test, feature = "faults"))]
     Break,
@@ -61,20 +57,29 @@ fn ordinary(site: &Site, from: &Caller, dialled: &Dialled) -> Result<OrdinaryPla
     };
     // It may have been removed since it signed in.
     let (own, device) = owner(site, id).ok_or(Cause::NotAllowed)?;
-    let step = fault(dialled).or_else(|| {
-        let mut extensions = site.extensions.iter();
-        let called = extensions.find(|it| it.number.as_str() == dialled.as_str())?;
-        let extension = called.number.clone();
-        Some(Step::Ring { extension })
-    });
+    let first = fault(dialled).or_else(|| inside(site, dialled).map(Step::To));
     Ok(OrdinaryPlan {
         kind: device.kind,
         shown: Shown {
             number: Some(own.number.as_str().into()),
             name: Some(own.name.as_str().into()),
         },
-        steps: VecDeque::from([step.ok_or(Cause::NotFound)?]),
+        first: first.ok_or(Cause::NotFound)?,
     })
+}
+
+/// Who has this number in the office.
+fn inside(site: &Site, dialled: &Dialled) -> Option<Target> {
+    let mut extensions = site.extensions.iter();
+    if let Some(extension) = extensions.find(|it| it.number.as_str() == dialled.as_str()) {
+        return Some(Target::Extension(extension.id));
+    }
+    let mut groups = site.groups.iter();
+    let group = groups.find(|it| {
+        let number = it.number.as_ref();
+        number.is_some_and(|number| number.as_str() == dialled.as_str())
+    })?;
+    Some(Target::Group(group.id))
 }
 
 /// Numbers that make something break. A release does not know them.
@@ -92,22 +97,26 @@ fn fault(_: &Dialled) -> Option<Step> {
     None
 }
 
-/// Where someone calls from: the office whose network it is, or else the one of the number that this
-/// person shows, or else the first one. `None`: the site has none.
+/// Where someone calls from: the office whose network it is, or else the one that the phone names,
+/// or else the one of the number that this person shows, or else the first one. `None`: the site has
+/// none.
 pub fn office(site: &Site, from: &Caller, address: IpAddr) -> Option<OfficeId> {
-    let mut offices = site.offices.iter();
-    let of_network = offices.find(|it| it.networks.iter().any(|net| net.contains(address)));
-    let of_number = || {
+    let there_is = |id: &OfficeId| site.offices.iter().any(|office| office.id == *id);
+    let of_person = || {
         let Caller::Device(id) = from else {
             return None;
         };
-        let shows = owner(site, id)?.0.shows.as_ref()?;
-        let number = site.numbers.iter().find(|it| it.number == *shows)?;
-        let trunk = site.trunks.iter().find(|it| it.id == number.trunk)?;
-        site.offices.iter().find(|it| it.id == trunk.office)
+        let (extension, device) = owner(site, id)?;
+        let of_number = || {
+            let shows = extension.shows.as_ref()?;
+            let number = site.numbers.iter().find(|it| it.number == *shows)?;
+            let trunk = site.trunks.iter().find(|it| it.id == number.trunk)?;
+            Some(trunk.office).filter(there_is)
+        };
+        device.office.filter(there_is).or_else(of_number)
     };
-    let office = of_network.or_else(of_number);
-    office.or(site.offices.first()).map(|it| it.id)
+    let office = site.office_at(address).or_else(of_person);
+    office.or(site.offices.first().map(|office| office.id))
 }
 
 /// Whose phone this is. `None`: it is not in the site.

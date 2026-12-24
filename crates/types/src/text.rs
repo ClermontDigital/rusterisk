@@ -11,6 +11,7 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use crate::{
     EMERGENCY_NUMBERS, Random,
     ids::{from_hex, write_hex},
+    limits::MODEL_CHARACTERS,
 };
 
 /// Why a value was refused. The text is safe to show to whoever sent it.
@@ -334,6 +335,32 @@ impl Origin {
     }
 }
 
+text_type! {
+    /// What a phone says about itself, such as its make and its version. Anybody can write anything
+    /// there, so it is only for people to read and decides nothing.
+    PhoneModel
+}
+
+impl PhoneModel {
+    /// Leaves out what does not print as one byte, and whatever is too long. `None`: nothing is left.
+    pub fn of(text: &str) -> Option<Self> {
+        // A message writes these two with a backslash in front, so they would take two bytes.
+        let is_plain = |c: &char| matches!(*c, ' '..='~') && !matches!(*c, '"' | '\\');
+        let text: String = text.chars().filter(is_plain).collect();
+        let text: String = text.trim().chars().take(MODEL_CHARACTERS).collect();
+        let text = text.trim_end();
+        (!text.is_empty()).then(|| Self(text.into()))
+    }
+
+    pub fn parse(value: &str) -> Result<Self, Invalid> {
+        let model = Self::of(value).filter(|model| model.as_str() == value);
+        model.ok_or(Invalid {
+            code: "invalid_model",
+            message: "The model of a phone is 1 to 60 plain characters.",
+        })
+    }
+}
+
 /// Phones on a desk speak plain SIP over UDP. The app has a connection of its own and encrypts its
 /// sound. So does a page in a browser, but it has no password: each of its connections is opened
 /// with a ticket.
@@ -587,6 +614,40 @@ mod tests {
     }
 
     #[test]
+    fn models_of_phones() {
+        for (said, kept) in [
+            (
+                "Yealink SIP-T54W 96.86.0.100",
+                "Yealink SIP-T54W 96.86.0.100",
+            ),
+            ("  Snom/D785  ", "Snom/D785"),
+            ("a\r\nVia: b\0\u{1b}[31m", "aVia: b[31m"),
+            ("a\"b\\c", "abc"),
+            ("Zo\u{eb}\u{202e} phone", "Zo phone"),
+            ("<b>'x'&", "<b>'x'&"),
+        ] {
+            assert_eq!(PhoneModel::of(said).unwrap().as_str(), kept);
+        }
+        for nothing in ["", "   ", "\u{202e}\n", "\"\\"] {
+            assert_eq!(PhoneModel::of(nothing), None);
+        }
+        let of = |text: String| PhoneModel::of(&text).unwrap();
+        let longest = "a".repeat(60);
+        assert_eq!(of("a".repeat(5000)).as_str(), longest);
+        // A space is no good end.
+        assert_eq!(of("a".repeat(59) + " b").as_str(), "a".repeat(59));
+        // What takes the most room in a message takes one byte for each character.
+        let json = serde_json::to_string(&of((' '..='~').rev().collect())).unwrap();
+        assert_eq!(json.len(), 62);
+
+        assert_eq!(PhoneModel::parse(&longest).unwrap().as_str(), longest);
+        for bad in ["", " a", "a ", "a\"b", "a\nb", "\u{e9}", &"a".repeat(61)] {
+            assert!(PhoneModel::parse(bad).is_err(), "{bad:?}");
+            assert!(serde_json::from_value::<PhoneModel>(bad.into()).is_err());
+        }
+    }
+
+    #[test]
     fn json_is_plain_text_and_is_checked() {
         fn round<T>(value: &T, json: &str)
         where
@@ -605,6 +666,7 @@ mod tests {
         let hash = KeyHash::of("abc");
         round(&hash, &format!("\"{}\"", hash.to_hex()));
         round(&DeviceKind::App, "\"App\"");
+        round(&PhoneModel::of("Snom").unwrap(), "\"Snom\"");
 
         assert!(serde_json::from_str::<ExtensionNumber>("\"0101\"").is_err());
         assert!(serde_json::from_str::<ExtensionNumber>("101").is_err());

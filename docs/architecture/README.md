@@ -66,7 +66,7 @@ So the engine always knows the whole office, and never depends on having receive
 
 | What fails | Goes on | Stops until it is back |
 |---|---|---|
-| The server | All calls, emergency calls, recording messages, `*97` | Web pages, mail, waking phones, changes to the office. What happened is kept in the engine's journal and fetched later |
+| The server | All calls, emergency calls, recording messages | Web pages, mail, waking phones, changes to the office. What happened is kept in the engine's journal and fetched later |
 | The proxy | Desk phones, and the sound of calls that apps are already in | Web pages. Apps cannot connect |
 | The internet | Calls inside the office | Lines and apps that need it, mail, pushes |
 | The engine | Web pages | All calls. Docker starts it again, and it remembers where the desk phones are |

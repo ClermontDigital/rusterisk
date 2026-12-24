@@ -101,6 +101,10 @@ impl Signalling for StandIn {
 
     fn site(&mut self, _: Now, _: Arc<Site>, _: &mut sip::Out) {}
 
+    fn phones(&self, _: Now) -> Vec<::link::PhoneStatus> {
+        Vec::new()
+    }
+
     fn registrations(&self, _: Now) -> Vec<Registration> {
         Vec::new()
     }

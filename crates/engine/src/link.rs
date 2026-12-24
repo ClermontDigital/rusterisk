@@ -18,8 +18,9 @@ use std::{
 
 use link::{
     Allow, Broken, EmergencyState, EngineStatus, Event, FORMAT, FrameError, OfficeStatus, Order,
-    PROTOCOL, Reader, Site, Trunk, Unreadable,
+    PROTOCOL, PhoneStatus, Reader, Site, Trunk, Unreadable,
 };
+use rustix::time::{ClockId, clock_gettime};
 use thiserror::Error;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -31,7 +32,7 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    DeviceId, JournalId, LegId, OfficeId, Timestamp,
+    JournalId, LegId, OfficeId, Timestamp,
     limits::{ALIVE_EVERY, SILENT_AFTER},
 };
 
@@ -69,7 +70,7 @@ pub enum Task {
 pub struct Seen {
     pub legs: usize,
     pub emergency_legs: usize,
-    pub registered: Vec<DeviceId>,
+    pub phones: Vec<PhoneStatus>,
     /// Who tries from where no phone can be, and how often.
     pub dropped: Vec<(IpAddr, u32)>,
 }
@@ -146,7 +147,7 @@ async fn beat(pulse: &Pulse, memory: &Memory) -> Infallible {
     loop {
         pulse.beat();
         if let Some(level) = memory.news(&mut told) {
-            let used_mb = used_mb();
+            let used_mb = used_kb() / 1024;
             match level.warning() {
                 Some(warning) => warn!(used_mb, "{warning}"),
                 None => info!(used_mb, "the engine uses less memory again"),
@@ -565,8 +566,9 @@ impl Desk {
             saved,
             legs: seen.legs.try_into().unwrap_or(u16::MAX),
             emergency_legs: seen.emergency_legs.try_into().unwrap_or(u16::MAX),
-            memory_mb: used_mb(),
-            registered: seen.registered,
+            memory_kb: used_kb(),
+            processor_ms: processor_ms(),
+            phones: seen.phones,
             // No trunk can be called yet.
             lines: Vec::new(),
             offices: offices.unwrap_or_default(),
@@ -620,9 +622,14 @@ fn offices(site: &Site) -> Vec<OfficeStatus> {
 }
 
 /// 0 if the system does not say it.
-fn used_mb() -> u32 {
-    let used = memory::used().unwrap_or_default() / (1024 * 1024);
+fn used_kb() -> u32 {
+    let used = memory::used().unwrap_or_default() / 1024;
     used.try_into().unwrap_or(u32::MAX)
+}
+
+fn processor_ms() -> u64 {
+    let used = Duration::try_from(clock_gettime(ClockId::ProcessCPUTime)).unwrap_or_default();
+    used.as_millis().try_into().unwrap_or(u64::MAX)
 }
 
 /// For the log and for the server.

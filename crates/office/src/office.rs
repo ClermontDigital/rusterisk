@@ -11,9 +11,9 @@ use link::{Device, Entry, Extension, Site, Store};
 use sip::{Path, Sip};
 use sound::Sound;
 use types::{
-    DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionNumber, Lane, LegId, Maker, Net, Now,
-    OfficeId, Random, Repeatable, Secret, SignalEvent, SignalOrder, SipDigest, SoundEvent,
-    SoundKind, SoundOrder, Timestamp,
+    DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, Lane, LegId,
+    Maker, Net, Now, OfficeId, Random, Repeatable, Secret, SignalEvent, SignalOrder, SipDigest,
+    SoundEvent, SoundKind, SoundOrder, Timestamp,
 };
 
 use crate::{
@@ -65,6 +65,8 @@ pub struct Setup {
     pub ring: Duration,
     /// How many legs can have sound at the same time.
     pub sound_legs: u16,
+    /// Whatever a test wants otherwise in the site.
+    pub change: fn(Site) -> Site,
 }
 
 impl Default for Setup {
@@ -75,6 +77,7 @@ impl Default for Setup {
             seed: 1,
             ring: Duration::from_secs(30),
             sound_legs: 20,
+            change: |site| site,
         }
     }
 }
@@ -138,6 +141,7 @@ impl Setup {
         let mut phones = Vec::new();
         let mut ids = Repeatable::new(seed());
         let extensions = self.extensions.iter().map(|(number, count)| {
+            let extension = ExtensionId::generate(&mut ids);
             let devices = (0..*count).map(|_| {
                 let id = DeviceId::generate(&mut ids);
                 let password = format!("password-of-{id}");
@@ -157,16 +161,20 @@ impl Setup {
                     kind: DeviceKind::Desk,
                     connection_key: None,
                     can_wake: false,
-                    may_listen: false,
+                    office: None,
                 }
             });
             Extension {
+                id: extension,
                 number: ExtensionNumber::parse(number).expect("an extension"),
                 name: DisplayName::parse(&format!("Phone {number}")).expect("a name"),
                 devices: devices.collect(),
-                mailbox: None,
+                takes_messages: false,
                 shows: None,
                 minutes_a_day: None,
+                seconds: 30,
+                then: None,
+                away: false,
             }
         });
         let database = DatabaseId::parse(&"5a".repeat(16)).expect("an ID");
@@ -183,6 +191,7 @@ impl Setup {
             offices: vec![place],
             ..Site::empty(database)
         };
+        let site = (self.change)(site);
         link::check(&site).expect("a site that follows the rules");
         let site = Arc::new(site);
         let local: Vec<Net> = vec!["192.168.0.0/16".parse().expect("a network")];
@@ -193,7 +202,7 @@ impl Setup {
             emergency_without_sign_in: true,
         };
         let calls = calls::Settings {
-            ring: self.ring,
+            ring: Some(self.ring),
             ..calls::Settings::default()
         };
         let sound_ports: Vec<u16> = (0..self.sound_legs)

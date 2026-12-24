@@ -54,6 +54,7 @@ impl Office<'_> {
     pub fn end(&mut self, leg: Leg, why: Cause) {
         #[cfg(test)]
         self.burn();
+        self.room = self.room.saturating_add(1);
         leg.end(why, self.out);
     }
 
@@ -95,6 +96,7 @@ impl Leg {
     /// Of a phone that we are going to call.
     pub fn of_called(lane: Lane, office: &mut Office) -> Self {
         *office.last_leg += 1;
+        office.room = office.room.saturating_sub(1);
         let id = LegId {
             maker: Maker::Exchange,
             lane,
