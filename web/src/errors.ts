@@ -147,6 +147,11 @@ export function isBusy(error: unknown): boolean {
   return error instanceof ApiError && error.code === BUSY;
 }
 
+/** The server cannot do it now, and says nothing against what was typed. So all of that stays. */
+export function isPutOff(error: unknown): boolean {
+  return error instanceof ApiError && [429, 503].includes(error.status);
+}
+
 /** Whether what was to be removed is still there for certain. */
 export function isStillThere(error: unknown): boolean {
   return isRefusal(error) && !["not_found", "message_not_found"].includes(error.code);

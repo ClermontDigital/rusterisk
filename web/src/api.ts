@@ -220,10 +220,8 @@ export const UNEXPECTED = "unexpected";
 /** Too many requests at once. The server has not begun with one that it refuses for this. */
 export const BUSY = "too_many_requests";
 
-/** The server asks for that much, and is usually ready then. */
-const MOMENT = 1_000;
-/** With the moments between them, these are over before the status counts as late. */
-const TRIES = 3;
+/** How long a request waits in all for a busy server. With more, the status would count as late. */
+const PATIENCE = 2_000;
 
 const TIMEOUT = 30_000;
 /**
@@ -332,14 +330,22 @@ async function change<T>(method: string, path: string, options: Options): Promis
 }
 
 /** Nobody has to hear that the server was busy for a moment. A change can be sent again as well. */
-async function send<T>(method: string, path: string, options: Options, tries = TRIES): Promise<T> {
+async function send<T>(
+  method: string,
+  path: string,
+  options: Options,
+  patience = PATIENCE,
+): Promise<T> {
+  let wait: number;
   try {
     return await sendOnce<T>(method, path, options);
   } catch (error) {
-    if (!(error instanceof ApiError) || error.code !== BUSY || tries === 1) throw error;
+    if (!(error instanceof ApiError) || error.code !== BUSY) throw error;
+    wait = Math.max(1, error.retryAfter ?? 1) * 1000;
+    if (wait > patience) throw error;
   }
-  await new Promise((resolve) => setTimeout(resolve, MOMENT));
-  return send<T>(method, path, options, tries - 1);
+  await new Promise((resolve) => setTimeout(resolve, wait));
+  return send<T>(method, path, options, patience - wait);
 }
 
 async function sendOnce<T>(method: string, path: string, options: Options): Promise<T> {

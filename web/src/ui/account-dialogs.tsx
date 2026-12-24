@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import { ApiError, api, type Enrolment, type Invitation } from "../api.ts";
-import { ifUnanswered } from "../errors.ts";
+import { ifUnanswered, isPutOff } from "../errors.ts";
 import { useSite } from "../site.ts";
 import { dateAndTime } from "../time.ts";
 import { AddAuthenticator, type LastStep, useLastStep } from "./authenticator.tsx";
@@ -29,7 +29,7 @@ interface Props {
   onClose: () => void;
 }
 
-/** The password can be tried again, but the code is used up. */
+/** The password can be tried again, but the code is used up, unless the server has put it off. */
 function useConfirm(run: (confirm: ReturnType<typeof confirmation>) => Promise<void>) {
   const [state, setState] = useState<ConfirmState>(NOT_CONFIRMED);
   const action = useAction(async () => {
@@ -37,7 +37,9 @@ function useConfirm(run: (confirm: ReturnType<typeof confirmation>) => Promise<v
     try {
       await run(confirm);
     } catch (error) {
-      setState((state) => ({ ...state, code: { ...NO_CODE, recovery: state.code.recovery } }));
+      if (!isPutOff(error)) {
+        setState((state) => ({ ...state, code: { ...NO_CODE, recovery: state.code.recovery } }));
+      }
       throw error;
     }
   });
