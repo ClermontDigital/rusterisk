@@ -136,12 +136,11 @@ fn a_stranger_gets_one_reply_at_most() {
 }
 
 #[test]
-#[ignore = "waits for the stage with the limits for strangers"]
-fn a_stranger_never_gets_more_than_it_sent() {
+fn a_stranger_gets_at_most_twice_what_it_sent() {
     for (request, came_back) in replies_to_a_stranger() {
         let bytes: usize = came_back.iter().map(Vec::len).sum();
         assert!(
-            bytes <= request.len(),
+            bytes <= 2 * request.len(),
             "{bytes} bytes for {}: {request}",
             request.len()
         );

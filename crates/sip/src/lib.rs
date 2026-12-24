@@ -4,11 +4,12 @@
 //! threads. `crates/engine` gives it those.
 //!
 //! A packet passes `gate`, then `message` reads it, and only a phone that has shown its password can
-//! begin something that is kept (`transaction`, `dialog`).
+//! begin something that is kept (`transaction`, `leg`).
 
 mod auth;
 mod dialog;
 mod gate;
+mod leg;
 mod legs;
 mod message;
 mod registrar;
@@ -24,11 +25,12 @@ use types::{
 };
 
 use crate::{
-    auth::Auth,
-    dialog::{Context, Leg, NewCall, tag_of_branch},
+    auth::{Auth, NotSignedIn},
+    dialog::tag_of_branch,
     gate::Gate,
+    leg::{Context, Leg, NewCall},
     legs::Legs,
-    message::{ALLOW, Bad, Content, Method, Name, Parsed, Request, Response},
+    message::{ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response},
     registrar::{Change, Registrar},
     transaction::{Key, Replies},
 };
@@ -128,7 +130,7 @@ impl Sip {
             Ok(Parsed::Refused { code, echo }) => {
                 debug!(?path, code, "refused a request with a mistake");
                 let draft = echo.reply(code, &self.auth.tag(&echo));
-                out.packets.push((path, draft.finish(None)));
+                reply_to_stranger(path, &echo, draft, out);
             }
             Err(why) => debug!(?path, why = why.0, "dropped a message"),
         }
@@ -164,10 +166,16 @@ impl Sip {
             SignalOrder::End { leg, why } => {
                 self.step(now, leg, out, |leg, cx| leg.end(why, cx));
             }
-            SignalOrder::Offer { leg, .. }
-            | SignalOrder::Accept { leg, .. }
-            | SignalOrder::Reject { leg, .. }
-            | SignalOrder::TransferResult { leg, .. } => {
+            SignalOrder::Offer { leg, id, sdp } => {
+                self.step(now, leg, out, |leg, cx| leg.offer(id, sdp, cx));
+            }
+            SignalOrder::Accept { leg, id, sdp } => {
+                self.step(now, leg, out, |leg, cx| leg.accept(id, &sdp, cx));
+            }
+            SignalOrder::Reject { leg, id, why } => {
+                self.step(now, leg, out, |leg, cx| leg.reject(id, why, cx));
+            }
+            SignalOrder::TransferResult { leg, .. } => {
                 error!(?leg, "an order that cannot be carried out yet");
                 self.step(now, leg, out, |leg, cx| leg.fail(cx));
             }
@@ -217,8 +225,14 @@ impl Sip {
         step: impl FnOnce(&mut Leg, &mut Context<'_>),
     ) {
         if let Some(mut leg) = self.legs.take(id) {
-            let office = self.settings.office;
-            step(&mut leg, &mut Context { now, office, out });
+            let cx = &mut Context {
+                now,
+                office: self.settings.office,
+                random: &mut *self.random,
+                out,
+            };
+            step(&mut leg, cx);
+            leg.go_on(cx);
             self.legs.put(now, leg);
         }
     }
@@ -256,31 +270,37 @@ impl Sip {
         if matches!(code, 200 | 405) {
             draft = draft.header("Allow", ALLOW);
         }
-        out.packets.push((path, draft.finish(None)));
+        reply_to_stranger(path, &request.echo, draft, out);
     }
 
     /// Whether a packet comes from where the phone of this leg is. What names a call can be read by
     /// everyone on the way, so it proves nothing.
     fn is_from_phone(&self, leg: &Leg, path: Path) -> bool {
         let is_here = |place: Path| place.sender() == path.sender();
-        let home = self.registrar.find(&leg.device);
+        let home = leg.device().and_then(|it| self.registrar.find(it));
         is_here(leg.path) || home.is_some_and(|home| is_here(home.path))
     }
 
-    fn leg_of(&self, path: Path, request: &Request) -> Option<LegId> {
+    fn leg_of(&self, path: Path, request: &Request) -> Option<&Leg> {
         let leg = self.legs.by_tag(request.to_tag.as_deref()?)?;
-        (self.is_from_phone(leg, path) && leg.is_theirs(request)).then_some(leg.id)
+        (self.is_from_phone(leg, path) && leg.is_theirs(request)).then_some(leg)
     }
 
     fn within_call(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
-        match self.leg_of(path, request) {
-            Some(id) => self.step(now, id, out, |leg, cx| leg.request(path, request, cx)),
-            None => self.reply(481, path, request, out),
+        let Some(leg) = self.leg_of(path, request) else {
+            self.reply(481, path, request, out);
+            return;
+        };
+        let (id, device) = (leg.id, leg.device().cloned());
+        if request.method != Method::Bye && device.is_some_and(|it| !self.auth.may_ask(now, &it)) {
+            self.reply(500, path, request, out);
+            return;
         }
+        self.step(now, id, out, |leg, cx| leg.request(path, request, cx));
     }
 
     fn ack(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
-        if let Some(id) = self.leg_of(path, request) {
+        if let Some(id) = self.leg_of(path, request).map(|leg| leg.id) {
             self.step(now, id, out, |leg, cx| {
                 leg.answer_arrived(path, request, cx)
             });
@@ -297,12 +317,13 @@ impl Sip {
         }
     }
 
-    /// `None` if the phone got a reply already.
+    /// `None` if the phone got a reply already, or gets none.
     fn sign_in(
         &mut self,
         now: Duration,
         path: Path,
         request: &Request,
+        is_emergency: bool,
         out: &mut Out,
     ) -> Option<(DeviceId, SocketAddr)> {
         let remote = path.remote()?;
@@ -313,16 +334,18 @@ impl Sip {
                 let draft = echo.reply(420, &self.auth.tag(echo));
                 draft.header("Unsupported", required.join(", "))
             }
-            Ok(_) => match self.auth.check(now, remote.ip(), request) {
+            Ok(_) => match self.auth.check(now, remote.ip(), request, is_emergency) {
                 Ok(device) => return Some((device, remote)),
+                Err(NotSignedIn::TooOften) => return None,
                 Err(why) => {
-                    let challenge = self.auth.challenge(now, remote.ip(), why);
+                    let is_stale = why == NotSignedIn::Stale;
+                    let challenge = self.auth.challenge(now, remote.ip(), is_stale);
                     let draft = echo.reply(401, &self.auth.tag(echo));
                     draft.header("WWW-Authenticate", challenge)
                 }
             },
         };
-        out.packets.push((path, draft.finish(None)));
+        reply_to_stranger(path, echo, draft, out);
         None
     }
 
@@ -332,9 +355,13 @@ impl Sip {
             out.packets.push((path, reply.to_vec()));
             return;
         }
-        let Some((device, remote)) = self.sign_in(now, path, request, out) else {
+        let Some((device, remote)) = self.sign_in(now, path, request, false, out) else {
             return;
         };
+        if !self.auth.may_ask(now, &device) {
+            self.reply(500, path, request, out);
+            return;
+        }
         let change = self.registrar.register(now, &device, path, request);
         let code = change.as_ref().map_or_else(|code| *code, |_| 200);
         let contact = self.registrar.find(&device);
@@ -372,14 +399,18 @@ impl Sip {
             self.reply(400, path, request, out);
             return;
         };
-        let Some((device, remote)) = self.sign_in(now, path, request, out) else {
+        let dialled = request.uri.user.as_deref().and_then(Dialled::parse);
+        let is_emergency = dialled.as_ref().is_some_and(|it| it.emergency().is_some());
+        let Some((device, remote)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
-        let dialled = request.uri.user.as_deref().and_then(Dialled::parse);
-        let emergency = dialled.as_ref().and_then(Dialled::emergency);
-        let (lane, most) = match emergency {
-            Some(_) => (Lane::Emergency, limits::EMERGENCY_LEGS),
-            None => (Lane::Ordinary, limits::LEGS),
+        if !is_emergency && !self.auth.may_ask(now, &device) {
+            self.reply(500, path, request, out);
+            return;
+        }
+        let (lane, most) = match is_emergency {
+            true => (Lane::Emergency, limits::EMERGENCY_LEGS),
+            false => (Lane::Ordinary, limits::LEGS),
         };
         let is_full = self.legs.count_open(lane) >= most;
         let id = LegId {
@@ -387,24 +418,26 @@ impl Sip {
             lane,
             n: self.next(),
         };
-        let from = Caller::Device(device.clone());
-        let mut leg = Leg::received(id, self.new_tag(), device, path, request, contact);
-        let office = self.settings.office;
-        let cx = &mut Context { now, office, out };
-        match (dialled, &request.content) {
-            (None, _) => leg.refuse(404, cx),
-            (Some(_), _) if is_full => leg.refuse(503, cx),
-            // The phone wants our offer first.
-            (Some(_), Content::Nothing) => leg.refuse(488, cx),
-            (Some(_), Content::Other) => leg.refuse(415, cx),
-            (Some(dialled), Content::Sdp(sdp)) => {
+        let from = Caller::Device(device);
+        let mut leg = Leg::received(id, self.new_tag(), from.clone(), path, request, contact);
+        let cx = &mut Context {
+            now,
+            office: self.settings.office,
+            random: &mut *self.random,
+            out,
+        };
+        match dialled {
+            None => leg.refuse(404, cx),
+            Some(_) if is_full => leg.refuse(503, cx),
+            Some(_) if request.content == Content::Other => leg.refuse(415, cx),
+            Some(dialled) => {
                 leg.trying(cx);
                 out.events.push(SignalEvent::Called {
                     leg: id,
                     from,
                     address: remote.ip(),
                     dialled,
-                    sdp: Some(sdp.clone()),
+                    sdp: request.content.sdp(),
                 });
             }
         }
@@ -447,12 +480,31 @@ impl Sip {
             target,
             from: caller(shown, &host),
             to: format!("<sip:{device}@{host}>"),
-            device,
+            peer: Caller::Device(device),
             call: call.map(|call| call.expose()),
             sdp,
         };
-        let leg = Leg::call(call, &mut Context { now, office, out });
+        let cx = &mut Context {
+            now,
+            office,
+            random: &mut *self.random,
+            out,
+        };
+        let leg = Leg::call(call, cx);
         self.legs.put(now, leg);
+    }
+}
+
+/// Nothing is kept of it, and it is never repeated.
+fn reply_to_stranger(path: Path, echo: &Echo, draft: Draft, out: &mut Out) {
+    let reply = draft.finish(None);
+    if echo.is_worth(&reply) {
+        out.packets.push((path, reply));
+    } else {
+        debug!(
+            ?path,
+            "the reply would be too long for such a short request"
+        );
     }
 }
 
