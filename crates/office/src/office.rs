@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::Display,
     net::{Ipv4Addr, SocketAddr},
     sync::Arc,
@@ -11,8 +11,9 @@ use link::{Device, Entry, Extension, FORMAT, Site, Store};
 use sip::{Path, Sip};
 use sound::Sound;
 use types::{
-    DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionNumber, Lane, LegId, Net, Now, Random,
-    Repeatable, Secret, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp,
+    DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionNumber, Lane, LegId, Maker, Net, Now,
+    Random, Repeatable, Secret, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundKind,
+    SoundOrder, Timestamp,
 };
 
 use crate::{
@@ -120,6 +121,9 @@ pub struct Office {
     /// number of a description jump, see `Phone::jumps`.
     pub offers_may_cross: bool,
     loses: Option<Loses>,
+    /// Each `INVITE` of which a storm or a test has lost a copy, a reply or the `ACK`. See
+    /// `Phone::unheard`.
+    lost: BTreeSet<String>,
 }
 
 impl Setup {
@@ -211,6 +215,7 @@ impl Setup {
             sent: Vec::new(),
             offers_may_cross: false,
             loses: None,
+            lost: BTreeSet::new(),
         }
     }
 }
@@ -363,6 +368,7 @@ impl Office {
             Weather::Storm => EVERYTHING_IS_OVER_IN_A_STORM,
             _ => EVERYTHING_IS_OVER,
         });
+        self.look_for_leftovers();
         let mut wrong = self.wrong();
         wrong.extend(self.referee.left());
         for phone in self.phones.iter().filter(|phone| !phone.is_idle()) {
@@ -376,13 +382,58 @@ impl Office {
         );
     }
 
+    /// The referee knows only what the parts say. This is what they have, as far as it shows from
+    /// outside.
+    fn look_for_leftovers(&mut self) {
+        for lane in [Lane::Ordinary, Lane::Emergency] {
+            let count = self.exchange.legs(lane);
+            if count > 0 {
+                self.astray.push(format!("calls still count {count} legs"));
+            }
+            // If it has one that is not in this list, it ends that one with a message to its phone.
+            let (mut out, legs) = (sip::Out::default(), Vec::new());
+            let order = SignalOrder::Check { lane, legs };
+            self.sip.order(self.moment(), order, &mut out);
+            for (_, bytes) in &out.packets {
+                let what = Message::read(bytes).map_or_else(|e| e, |m| m.summary());
+                self.astray.push(format!("sip still had a leg: {what}"));
+            }
+        }
+        // Each leg with sound has a report to send some time.
+        if let Some(at) = self.sound.next_due() {
+            self.astray.push(format!("sound still waits for {at:?}"));
+        }
+        let mut out = sound::Out::default();
+        for n in 0..self.sound_ports.len() as u64 {
+            let order = SoundOrder::Open {
+                leg: LegId {
+                    maker: Maker::Exchange,
+                    lane: Lane::Ordinary,
+                    n: u64::MAX - n,
+                },
+                kind: SoundKind::Desk {
+                    signed_in_from: OFFICE.into(),
+                },
+                wait: false,
+            };
+            self.sound.order(self.moment(), order, &mut out);
+        }
+        if !out.events.is_empty() {
+            let count = out.events.len();
+            self.astray.push(format!("{count} ports are not free again"));
+        }
+    }
+
     /// Everything that anyone has complained about so far.
     pub fn wrong(&self) -> Vec<String> {
         let phones = self.phones.iter().flat_map(|phone| &phone.complaints);
         let jumps = self.phones.iter().flat_map(|phone| &phone.jumps);
         let jumps = jumps.filter(|_| !self.offers_may_cross);
+        let unheard = self.phones.iter().flat_map(|phone| &phone.unheard);
+        let unheard = unheard.filter(|(invite, _)| !self.lost.contains(invite));
         let all = phones.chain(&self.referee.fouls).chain(&self.astray);
-        all.chain(jumps).cloned().collect()
+        let all = all.chain(jumps).chain(unheard.map(|(_, what)| what));
+        all.cloned().collect()
     }
 
     /// Nothing is left open, although not everything is over yet.
@@ -419,6 +470,7 @@ impl Office {
         };
         if at > self.now {
             (self.now, self.steps_now) = (at, 0);
+            self.referee.now = at;
         }
         self.steps_now += 1;
         assert!(
@@ -637,11 +689,17 @@ impl Office {
             self.sent.push(packet.bytes.clone());
         }
         let mut arrivals = self.network.carry(&packet);
-        if self.is_lost(&packet) {
+        let is_chosen = self.is_lost(&packet);
+        if is_chosen {
             arrivals.clear();
         }
         if from.port() == SIP_PORT {
-            let what = Message::read(&packet.bytes).map_or_else(|e| e, |m| m.summary());
+            let message = Message::read(&packet.bytes);
+            let can_be_the_last = is_chosen || self.network.weather() == Weather::Storm;
+            if arrivals.is_empty() && can_be_the_last {
+                self.lost.extend(message.iter().filter_map(Message::invite));
+            }
+            let what = message.map_or_else(|e| e, |m| m.summary());
             let fate = match arrivals.len() {
                 0 => " (lost)",
                 1 => "",

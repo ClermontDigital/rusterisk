@@ -422,6 +422,12 @@ fn they_complain_about_what_is_wrong() {
         ),
         ("ACK", " ACK\r\n", "0 ACK\r\n", "another CSeq"),
         (
+            "ACK",
+            "ACK sip:phone1@",
+            "ACK sip:101@",
+            "an ACK that is not to our contact",
+        ),
+        (
             "BYE",
             "BYE sip:phone1@",
             "BYE sip:101@",
@@ -903,6 +909,11 @@ fn a_phone_that_does_not_reply_to_a_change() {
             line.run(2 * SECOND);
             assert_eq!(line.call(who).later_offers, [0]);
             assert_eq!(line.call(who).state, State::Ended(End::NoReply));
+            let unheard = &line.phones[who].unheard;
+            assert!(
+                unheard.len() == 1 && unheard[0].1.contains("no final reply"),
+                "seed {seed}: {unheard:?}"
+            );
             line.close(seed);
             let other = ended(&line, seed)[1 - who];
             assert_eq!(other, End::HungUpThere, "seed {seed}");
@@ -940,7 +951,11 @@ fn a_contact_that_moves() {
         line.wants(0, Change::GoOn);
         line.run(SECOND);
         line.change = Box::new(|_, text| Some(text));
-        assert_eq!(line.complaints(), "");
+        // The ACK for that answer goes there already.
+        let complaints = line.complaints();
+        let has_ack = complaints.contains("an ACK that is not to our contact");
+        assert_eq!(has_ack, start != "INVITE", "{complaints}");
+        assert_eq!(complaints.is_empty(), !has_ack, "{complaints}");
         line.hang_up(who);
         line.run(SECOND);
         // The phone has not moved, so it wonders.
@@ -967,6 +982,11 @@ fn an_answer_during_a_call_that_nobody_confirms() {
         line.run(2 * SECOND);
         assert_eq!(ended(&line, 1)[1 - who], End::NoReply);
         assert_eq!(ended(&line, 1)[who], End::HungUpThere);
+        let unheard = &line.phones[1 - who].unheard;
+        assert!(
+            unheard.len() == 1 && unheard[0].1.contains("no ACK for 200"),
+            "{unheard:?}"
+        );
     }
 }
 

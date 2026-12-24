@@ -255,6 +255,8 @@ struct Got {
     branch: String,
     method: String,
     number: u64,
+    /// See `Message::invite`.
+    invite: String,
     call: Option<usize>,
     /// An INVITE during a call.
     is_later: bool,
@@ -316,6 +318,10 @@ pub struct Phone {
     /// number that goes up too far does no harm, but one that comes twice is taken for the old
     /// description. So this is no complaint of the phone, and the test says whether it may be.
     pub jumps: Vec<String>,
+    /// Which `INVITE` got no final reply although it was sent again and again, or which final reply
+    /// got no `ACK`, and what to say about it. A storm can do that as well, and only the office
+    /// knows what it has lost.
+    pub unheard: Vec<(String, String)>,
 }
 
 pub struct Login {
@@ -352,6 +358,7 @@ impl Phone {
             out: Vec::new(),
             complaints: Vec::new(),
             jumps: Vec::new(),
+            unheard: Vec::new(),
         }
     }
 
@@ -670,6 +677,7 @@ impl Phone {
     }
 
     fn got_no_reply(&mut self, now: Duration, sent: &Sent) {
+        self.no_final_reply(now, &sent.message);
         let Some(call) = sent.call else {
             self.refused_to_register = Some(0);
             return;
@@ -686,11 +694,25 @@ impl Phone {
             }
             // The INVITE is given up a while after its CANCEL (9.1).
             "CANCEL" if !self.has_ended(call) => {
-                self.sent.retain(|other| other.call != Some(call));
+                let of_call = |other: &mut Sent| other.call == Some(call);
+                let others: Vec<Sent> = self.sent.extract_if(.., of_call).collect();
+                for other in others.iter().filter(|other| !other.is_done) {
+                    self.no_final_reply(now, &other.message);
+                }
                 self.change(now, call, State::Ended(End::NoReply));
             }
             "BYE" => self.needs_reply_soon(now, call),
             _ => {}
+        }
+    }
+
+    /// 13.3.1 and 15.1.2: every `INVITE` gets one, also when the call is over before that.
+    fn no_final_reply(&mut self, now: Duration, request: &Message) {
+        if request.method() == "INVITE"
+            && let Some(invite) = request.invite()
+        {
+            let what = format!("{now:.3?} {}: no final reply to INVITE {invite}", self.user);
+            self.unheard.push((invite, what));
         }
     }
 
@@ -701,6 +723,11 @@ impl Phone {
         };
         if got.until <= now {
             let got = self.got.remove(place);
+            if got.next.is_some() {
+                let who = &self.user;
+                let what = format!("{now:.3?} {who}: no ACK for {} {}", got.code, got.invite);
+                self.unheard.push((got.invite, what));
+            }
             // 13.3.1.4 and 14.2: nobody has confirmed the call, or the change.
             if let (Some(call), true, 200) = (got.call, got.next.is_some(), got.code) {
                 self.give_up(now, call);
@@ -777,6 +804,7 @@ impl Phone {
             branch: message.branch().unwrap_or_default().into(),
             method: "INVITE".into(),
             number: message.cseq().map_or(0, |(number, _)| number),
+            invite: message.invite().unwrap_or_default(),
             call: Some(call),
             is_later: false,
             offer: None,
@@ -940,6 +968,7 @@ impl Phone {
             branch: message.branch().unwrap_or_default().into(),
             method: "INVITE".into(),
             number: message.cseq().map_or(0, |(number, _)| number),
+            invite: message.invite().unwrap_or_default(),
             call: Some(call),
             is_later: true,
             offer,
@@ -953,6 +982,12 @@ impl Phone {
 
     fn acknowledged(&mut self, now: Duration, message: &Message) -> Result<(), String> {
         let call = self.call_of(message).ok_or("an ACK for no call")?;
+        // For an answer it goes to our contact (12.2.1.1), and for a refusal to where its INVITE
+        // went (17.1.1.3), which is the same.
+        let contact = self.contact();
+        if !matches!(&message.start, Start::Request { uri, .. } if *uri == contact) {
+            return Err(format!("an ACK that is not to our contact, {contact}"));
+        }
         let number = message.cseq().map(|(number, _)| number);
         let branch = message.branch().unwrap_or_default();
         let invites = self
@@ -1122,6 +1157,7 @@ impl Phone {
             branch: message.branch().unwrap_or_default().into(),
             method: message.method().into(),
             number: message.cseq().map_or(0, |(number, _)| number),
+            invite: message.invite().unwrap_or_default(),
             call,
             is_later: false,
             offer: None,

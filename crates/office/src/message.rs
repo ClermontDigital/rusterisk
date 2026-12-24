@@ -206,6 +206,13 @@ impl Message {
         Some((number.parse().ok()?, method))
     }
 
+    /// The same for an `INVITE`, its replies and its `ACK`.
+    pub fn invite(&self) -> Option<String> {
+        let (number, method) = self.cseq()?;
+        let is_part = ["INVITE", "ACK"].contains(&method);
+        is_part.then(|| format!("{} {number}", self.need("Call-ID")))
+    }
+
     pub fn branch(&self) -> Option<&str> {
         parameter(self.get("Via")?, "branch")
     }
