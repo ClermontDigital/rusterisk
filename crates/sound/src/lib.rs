@@ -8,5 +8,6 @@ mod relay;
 mod rtcp;
 mod rtp;
 mod sdp;
+mod way;
 
 pub use relay::{Out, Settings, Sound};

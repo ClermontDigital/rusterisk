@@ -182,11 +182,33 @@ fn on_hold_the_old_way() {
     // The address of the stream counts more.
     let not_held = at_the_top + "c=IN IP4 192.168.1.20\n";
     assert_eq!(read(&not_held).unwrap().direction, Direction::BOTH);
-    // We do not need the address, so one that we cannot read does no harm.
+    // An address that we cannot read does no harm.
     for address in ["IN IP4 phone.example.com", "IN IP4 224.2.1.1/127", "", "IN"] {
         let text = sound(&format!("5004 RTP/AVP 0\nc={address}"));
         assert_eq!(read(&text).unwrap().direction, Direction::BOTH);
     }
+}
+
+#[test]
+fn the_address_for_sound() {
+    let address = |text: &str| read(text).unwrap().address.map(|ip| ip.to_string());
+    let at_the_top = sound("5004 RTP/AVP 0");
+    let some = |ip: &str| Some(ip.to_owned());
+    assert_eq!(address(&at_the_top), some("192.168.1.20"));
+    for (line, expected) in [
+        ("IN IP4 192.168.1.31", some("192.168.1.31")),
+        ("IN IP4 224.2.1.1/127", some("224.2.1.1")),
+        ("IN IP6 fd00::1", some("fd00::1")),
+        // An IPv4 address counts as what it is.
+        ("IN IP6 ::ffff:192.168.1.31", some("192.168.1.31")),
+        // The one at the top is not for this stream, even if we cannot read its own.
+        ("IN IP4 phone.example.com", None),
+        ("", None),
+    ] {
+        let text = format!("{at_the_top}c={line}\r\n");
+        assert_eq!(address(&text), expected, "{line}");
+    }
+    assert_eq!(address("v=0\r\nm=audio 5004 RTP/AVP 0\r\n"), None);
 }
 
 #[test]
@@ -271,7 +293,7 @@ fn what_we_cannot_use() {
 fn line_ends_and_unknown_lines() {
     let theirs = read(&sound("5004 RTP/AVP 0 8\na=ptime:30")).unwrap();
     let odd = "\r\nv=0  \r\no\r\n=\r\nz\r\nx=?\r\n\r\nm=audio  5004 \t rtp/avp 0  8 \r\n\
-        a=ptime:30 \r\na=\r\na\r\nb=AS:64\r\na=what:is this\r\n\r\n";
+        c=IN  IP4 \t192.168.1.20 \r\na=ptime:30 \r\na=\r\na\r\nb=AS:64\r\na=what:is this\r\n\r\n";
     assert_eq!(read(odd), Ok(theirs));
 }
 

@@ -1,20 +1,26 @@
 //! All legs, their ports, and who hears whom.
 
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
     time::Duration,
 };
 
 use types::{
-    Lane, LegId, Net, Now, OfferId, Random, Sdp, SoundEvent, SoundKind, SoundOrder,
+    Lane, LegId, Net, Now, OfferId, Random, Sdp, SoundEvent, SoundKind, SoundOrder, Unusable,
     limits::{EMERGENCY_LEGS, LEGS},
 };
 
 use crate::{
     leg::{Leg, Packet, Problem},
     rtcp,
+    sdp::Direction,
 };
+
+/// How old a leg is when the exchange must know it. A younger one may be newer than its list.
+const KNOWN_AFTER: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -39,7 +45,8 @@ pub struct Out {
 /// Each `Open` is followed by one `Close`. Until then a leg keeps its port, even if it has failed
 /// and is not in the table any more.
 pub struct Sound {
-    settings: Settings,
+    office: IpAddr,
+    local: Arc<[Net]>,
     random: Box<dyn Random>,
     /// Behind a pointer, because each packet takes two of them out and puts them back.
     legs: HashMap<LegId, Box<Leg>>,
@@ -51,8 +58,9 @@ pub struct Sound {
 impl Sound {
     pub fn new(settings: Settings, random: Box<dyn Random>) -> Self {
         Self {
+            office: settings.office,
+            local: settings.local.into(),
             ports: Ports::new(&settings.ports),
-            settings,
             random,
             legs: HashMap::new(),
             reports: BTreeSet::new(),
@@ -99,28 +107,39 @@ impl Sound {
                 wait: false,
             } => self.open(now, leg, signed_in_from, out),
             SoundOrder::MakeOffer { leg, id, like } => {
-                self.speak(leg, id, like, out, Leg::make_offer);
+                self.round(leg, id, like, out, |leg, like| {
+                    leg.make_offer(id, like).map(Some)
+                });
             }
             SoundOrder::MakeAnswer { leg, id, like } => {
-                self.speak(leg, id, like, out, Leg::make_answer);
+                self.round(leg, id, like, out, |leg, like| {
+                    leg.make_answer(id, like).map(Some)
+                });
             }
             SoundOrder::TakeOffer { leg, id, sdp } => {
-                self.listen(leg, id, &sdp, out, Leg::take_offer);
+                self.round(leg, id, None, out, |leg, _| {
+                    leg.take_offer(id, &sdp).map(|()| None)
+                });
             }
             SoundOrder::TakeAnswer { leg, id, sdp } => {
-                self.listen(leg, id, &sdp, out, Leg::take_answer);
-            }
-            SoundOrder::Join { a, b } => self.join(a, b),
-            SoundOrder::Close { leg } => {
-                self.step(leg, None, out, |leg, _, out| {
-                    out.packets.extend(leg.report(now, true));
+                self.round(leg, id, None, out, |leg, _| {
+                    leg.take_answer(id, &sdp).map(|()| None)
                 });
-                self.remove(leg);
-                self.ports.give_back(leg);
             }
+            SoundOrder::Withdraw { leg, id } => self.round(leg, id, None, out, |leg, _| {
+                leg.withdraw(id);
+                Ok(None)
+            }),
+            SoundOrder::Join { a, b } => self.join(a, b),
+            SoundOrder::Close { leg } => self.close(now, leg, out),
             SoundOrder::Open { leg, .. } => self.fail(leg, "only desk phones work yet", out),
-            SoundOrder::Withdraw { leg, .. }
-            | SoundOrder::Play { leg, .. }
+            // So that a test can see what a panic does. A release does not have it.
+            #[cfg(any(test, feature = "faults"))]
+            SoundOrder::Play { leg, clips, .. } if clips.is_empty() => {
+                let other = self.legs.get(&leg).and_then(|leg| leg.joined);
+                self.step::<()>(leg, other, out, |_, _, _| panic!("a fault was ordered"));
+            }
+            SoundOrder::Play { leg, .. }
             | SoundOrder::Silence { leg }
             | SoundOrder::Apart { leg }
             | SoundOrder::Start { leg } => {
@@ -128,7 +147,7 @@ impl Sound {
                     self.fail(leg, "this cannot be done yet", out);
                 }
             }
-            SoundOrder::Check { .. } => tracing::error!("legs cannot be compared yet"),
+            SoundOrder::Check { lane, legs } => self.check(now, lane, &legs, out),
         }
     }
 
@@ -141,11 +160,11 @@ impl Sound {
             let mut random = [0; 2];
             self.random.fill(&mut random);
             let next = now.since_start + rtcp::wait(u16::from_be_bytes(random));
-            let done = self.step(leg, None, out, |leg, _, out| {
-                out.packets.extend(leg.report(now, false));
+            self.step(leg, None, out, |leg, _, out| {
                 leg.report_at = next;
+                out.packets.extend(leg.report(now, false));
             });
-            if done.is_some() {
+            if self.legs.contains_key(&leg) {
                 self.reports.insert((next, leg));
             }
         }
@@ -167,53 +186,81 @@ impl Sound {
         if self.ports.legs().filter(|leg| leg.lane == id.lane).count() >= most {
             return self.fail(id, "there are too many", out);
         }
-        let Some(port) = self.ports.take(id) else {
+        let Some(port) = self.ports.take(id, now.since_start) else {
             return self.fail(id, "no port is free", out);
         };
-        let ours = (self.settings.office, port);
-        let leg = Leg::new(now.since_start, id, ours, signed_in_from, &mut *self.random);
+        let ours = (self.office, port);
+        let theirs = (signed_in_from, Arc::clone(&self.local));
+        let leg = Leg::new(now.since_start, id, ours, theirs, &mut *self.random);
         self.reports.insert((leg.report_at, id));
         self.legs.insert(id, Box::new(leg));
     }
 
-    /// Makes an offer or an answer.
-    fn speak(
+    fn close(&mut self, now: Now, leg: LegId, out: &mut Out) {
+        self.step(leg, None, out, |leg, _, out| {
+            out.packets.extend(leg.report(now, true));
+        });
+        self.remove(leg);
+        self.ports.give_back(leg);
+    }
+
+    /// Compares our legs with those of the exchange, because an order or an event can get lost.
+    fn check(&mut self, now: Now, lane: Lane, known: &[LegId], out: &mut Out) {
+        for leg in known {
+            if !self.legs.contains_key(leg) {
+                out.events.push(SoundEvent::Failed { leg: *leg });
+            }
+        }
+        let known: HashSet<&LegId> = known.iter().collect();
+        let forgotten = self.ports.used.values().filter(|(leg, since)| {
+            let age = now.since_start.saturating_sub(*since);
+            leg.lane == lane && age > KNOWN_AFTER && !known.contains(leg)
+        });
+        let forgotten: Vec<LegId> = forgotten.map(|(leg, _)| *leg).collect();
+        for leg in forgotten {
+            tracing::error!(?leg, "the exchange does not know this leg, so it ends");
+            self.close(now, leg, out);
+        }
+    }
+
+    /// Does one step of offer and answer, which may give something to say. If it fails, the round
+    /// is over, and what was agreed before it stays.
+    fn round(
         &mut self,
         leg: LegId,
         id: OfferId,
         like: Option<LegId>,
         out: &mut Out,
-        make: impl FnOnce(&mut Leg, OfferId, Option<&Leg>) -> Result<Sdp, Problem>,
+        work: impl FnOnce(&mut Leg, Option<&Leg>) -> Result<Option<Sdp>, Problem>,
     ) {
-        let made = self.step(leg, like, out, |leg, like, _| {
-            make(leg, id, like.as_deref())
+        let done = self.step(leg, like, out, |leg, like, _| {
+            let done = work(leg, like.as_deref());
+            if done.is_err() {
+                leg.withdraw(id);
+            }
+            leg.follow();
+            (done, leg.turned())
         });
-        match made {
-            Some(Ok(sdp)) => out.events.push(SoundEvent::Ours { leg, id, sdp }),
-            Some(Err(problem)) => self.refuse(leg, id, problem, out),
-            None => {}
+        let Some((done, turned)) = done else {
+            // After a panic, only a leg of an emergency call is still here. It stays as it was.
+            let stays = self.step(leg, None, out, |leg, _, _| {
+                leg.withdraw(id);
+                leg.follow();
+            });
+            if stays.is_some() {
+                let why = Unusable::Malformed;
+                out.events.push(SoundEvent::Unusable { leg, id, why });
+            }
+            return;
+        };
+        match done {
+            Ok(Some(sdp)) => out.events.push(SoundEvent::Ours { leg, id, sdp }),
+            Ok(None) => {}
+            Err(Problem::Unusable(why)) => out.events.push(SoundEvent::Unusable { leg, id, why }),
+            Err(Problem::OutOfOrder) => return self.fail(leg, "the round does not fit", out),
         }
-    }
-
-    /// Takes an offer or an answer.
-    fn listen(
-        &mut self,
-        leg: LegId,
-        id: OfferId,
-        sdp: &Sdp,
-        out: &mut Out,
-        take: impl FnOnce(&mut Leg, OfferId, &Sdp) -> Result<(), Problem>,
-    ) {
-        let taken = self.step(leg, None, out, |leg, _, _| take(leg, id, sdp));
-        if let Some(Err(problem)) = taken {
-            self.refuse(leg, id, problem, out);
-        }
-    }
-
-    fn refuse(&mut self, leg: LegId, id: OfferId, problem: Problem, out: &mut Out) {
-        match problem {
-            Problem::Unusable(why) => out.events.push(SoundEvent::Unusable { leg, id, why }),
-            Problem::OutOfOrder => self.fail(leg, "the round does not fit", out),
+        if let Some(Direction { sends, hears }) = turned {
+            out.events.push(SoundEvent::Direction { leg, sends, hears });
         }
     }
 
@@ -240,14 +287,14 @@ impl Sound {
         }
     }
 
-    /// From here on it hears nothing and says nothing.
+    /// From here on it hears nothing and says nothing. After a panic it is out of the table
+    /// already, and nobody can know what was in it.
     fn remove(&mut self, id: LegId) {
-        let Some(leg) = self.legs.remove(&id) else {
-            return;
-        };
-        self.reports.remove(&(leg.report_at, id));
-        if let Some(other) = leg.joined {
-            self.leave(other);
+        self.legs.remove(&id);
+        self.reports.retain(|(_, leg)| *leg != id);
+        let mut legs = self.legs.values_mut();
+        if let Some(other) = legs.find(|leg| leg.joined == Some(id)) {
+            other.joined = None;
         }
     }
 
@@ -257,8 +304,11 @@ impl Sound {
         out.events.push(SoundEvent::Failed { leg });
     }
 
-    /// Takes the legs that this is about out of the table, works on them and puts them back. If the
-    /// work breaks half-way, they stay out, and no other call is touched. `None` if `id` is gone.
+    /// Takes the legs that this is about out of the table, works on them and puts them back. `None`
+    /// if `id` is gone or the work has panicked. After a panic nothing is sent or said of what the
+    /// work had to send or say, its legs have failed, and no other call is touched.
+    ///
+    /// Legs of emergency calls go back even then: disturbed sound is better than none.
     fn step<T>(
         &mut self,
         id: LegId,
@@ -268,11 +318,24 @@ impl Sound {
     ) -> Option<T> {
         let mut leg = self.legs.remove(&id)?;
         let mut other = other.and_then(|other| self.legs.remove(&other));
-        let result = work(&mut leg, other.as_deref_mut(), out);
-        for leg in [Some(leg), other].into_iter().flatten() {
-            self.legs.insert(leg.id, leg);
+        let ids = [Some(id), other.as_ref().map(|other| other.id)];
+        let (packets, events) = (out.packets.len(), out.events.len());
+        let work = || work(&mut leg, other.as_deref_mut(), out);
+        let result = catch_unwind(AssertUnwindSafe(work)).ok();
+        if result.is_none() {
+            out.packets.truncate(packets);
+            out.events.truncate(events);
         }
-        Some(result)
+        if result.is_some() || id.lane == Lane::Emergency {
+            for leg in [Some(leg), other].into_iter().flatten() {
+                self.legs.insert(leg.id, leg);
+            }
+        } else {
+            for id in ids.into_iter().flatten() {
+                self.fail(id, "one of its steps has panicked", out);
+            }
+        }
+        result
     }
 }
 
@@ -280,7 +343,8 @@ impl Sound {
 /// all others, because sound of the last call may still be on its way.
 struct Ports {
     free: VecDeque<u16>,
-    used: HashMap<u16, LegId>,
+    /// With the time when the leg was opened.
+    used: HashMap<u16, (LegId, Duration)>,
 }
 
 impl Ports {
@@ -297,15 +361,15 @@ impl Ports {
         }
     }
 
-    fn take(&mut self, leg: LegId) -> Option<u16> {
+    fn take(&mut self, leg: LegId, now: Duration) -> Option<u16> {
         let port = self.free.pop_front()?;
-        self.used.insert(port, leg);
+        self.used.insert(port, (leg, now));
         Some(port)
     }
 
     fn give_back(&mut self, leg: LegId) {
         let mut used = self.used.iter();
-        let port = used.find_map(|(port, user)| (*user == leg).then_some(*port));
+        let port = used.find_map(|(port, (user, _))| (*user == leg).then_some(*port));
         if let Some(port) = port {
             self.used.remove(&port);
             self.free.push_back(port);
@@ -313,12 +377,12 @@ impl Ports {
     }
 
     fn leg(&self, port: u16) -> Option<LegId> {
-        self.used.get(&port).copied()
+        self.used.get(&port).map(|(leg, _)| *leg)
     }
 
     /// All that were opened and not closed yet.
     fn legs(&self) -> impl Iterator<Item = LegId> {
-        self.used.values().copied()
+        self.used.values().map(|(leg, _)| *leg)
     }
 }
 
