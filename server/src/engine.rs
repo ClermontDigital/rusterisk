@@ -901,7 +901,6 @@ impl Worker {
             progress.tried = target;
             progress.applied = target;
             progress.reason = None;
-            progress.link_trouble = None;
             progress.set_aside = None;
             // Anything still waiting came in since this was sent.
             progress.since = SystemTime::now();
