@@ -381,18 +381,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # A number that falls means that somebody has taken a check out, so it fails too.
+      # A number that changes means that somebody has taken a check out or put one in.
       - shell: bash
         run: |
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT deploy/real/run.sh "$PART" 2>&1 | tee "$RUNNER_TEMP/real"
           right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, .*/\1/p' "$RUNNER_TEMP/real")
-          if [ "${right:-0}" -lt "$LEAST" ]; then
-            echo "::error::There were $LEAST checks, and all of them were right"
+          if [ "${right:-0}" -ne "$CHECKS" ]; then
+            echo "::error::Not all of the $CHECKS checks ran and were right, or there are more now"
             exit 1
           fi
         env:
           PART: ${{ matrix.part }}
-          LEAST: ${{ fromJSON('{"update-server":176,"back-server":188,"replace":128,"docker":34}')[matrix.part] }}
+          CHECKS: ${{ fromJSON('{"update-server":188,"back-server":190,"replace":148,"docker":50}')[matrix.part] }}
 
   calls:
     name: Calls between softphones
