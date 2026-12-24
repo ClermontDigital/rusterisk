@@ -1,6 +1,7 @@
 //! Whole calls in fake time. The phones here write and read messages with code of their own, so a
 //! mistake in `message` cannot hide itself.
 
+mod asking;
 mod calls;
 mod hostile;
 mod odd;
@@ -116,6 +117,11 @@ impl Got {
         tag.split(';').next().unwrap()
     }
 
+    /// Whether this is what each phone is asked every 30 seconds. It belongs to no call.
+    fn is_question(&self) -> bool {
+        self.what() == "OPTIONS" && !self.header("To").contains(";tag=")
+    }
+
     /// What this phone says to a request, with its own tag.
     fn reply(&self, status: &str, tag: &str, body: &str) -> String {
         let mut text = format!("SIP/2.0 {status}\r\n");
@@ -147,6 +153,9 @@ struct World {
     now: Duration,
     packets: VecDeque<(Path, Got)>,
     events: VecDeque<SignalEvent>,
+    /// When a phone is asked whether it is there, it says yes, and no test sees anything of that.
+    /// Only those that are about it turn this off.
+    phones_say_yes: bool,
 }
 
 impl World {
@@ -166,6 +175,7 @@ impl World {
             now: Duration::from_secs(1000),
             packets: VecDeque::new(),
             events: VecDeque::new(),
+            phones_say_yes: true,
         }
     }
 
@@ -177,22 +187,34 @@ impl World {
         let mut out = Out::default();
         act(&mut self.sip, now, &mut out);
         assert!(out.close.is_empty());
+        let mut questions = Vec::new();
         for (path, bytes) in out.packets {
             let text = String::from_utf8(bytes).unwrap();
             let head = text.split("\r\n\r\n").next().unwrap();
             let is_whole = !head.replace("\r\n", "").contains(['\r', '\n']);
             assert!(is_whole, "half an end of a line in {text:?}");
-            self.packets.push_back((path, Got { text }));
+            let got = Got { text };
+            match self.phones_say_yes && got.is_question() {
+                true => questions.push((path, got)),
+                false => self.packets.push_back((path, got)),
+            }
         }
         self.events.extend(out.events);
         let begun = self.sip.begun.as_ref();
         assert!(begun.is_none_or(|begun| begun.spare.is_none()));
         let next = self.sip.next_due();
         assert!(next.is_none_or(|next| next > self.now), "it would spin");
+        for (path, question) in questions {
+            self.receive(path, &question.reply("200 OK", "here", ""));
+        }
+    }
+
+    fn receive(&mut self, from: Path, message: &str) {
+        self.act(|sip, now, out| sip.received(now, from, message.as_bytes(), out));
     }
 
     fn send(&mut self, from: &str, message: &str) {
-        self.act(|sip, now, out| sip.received(now, path(from), message.as_bytes(), out));
+        self.receive(path(from), message);
     }
 
     fn order(&mut self, order: SignalOrder) {
@@ -311,6 +333,8 @@ struct Phone {
     at: String,
     /// Where it sends from, if that is another port. Then it does not ask for `rport`.
     sends_from: Option<String>,
+    /// How often it was switched on.
+    starts: u32,
     /// Counts what it has sent, so that nothing looks the same twice.
     n: u32,
     /// The challenge that it answers, and how often it has.
@@ -326,6 +350,7 @@ impl Phone {
             digest: None,
             at: at.into(),
             sends_from: None,
+            starts: 1,
             n: 0,
             nonce: String::new(),
             count: 0,
@@ -369,9 +394,9 @@ impl Phone {
         let (id, at, n) = (self.id, self.at.clone(), self.n);
         let authorization = self.authorization(method, uri);
         let rport = if self.sends_from.is_none() { ";rport" } else { "" };
-        // Phones use one name for all their registrations.
+        // Phones use one name for all their registrations, until they are switched off.
         let call_id = match method {
-            "REGISTER" => format!("registrations-of-{id}"),
+            "REGISTER" => format!("registrations-of-{id}-{}", self.starts),
             _ => format!("{n}@{at}"),
         };
         let more = match more.contains("\r\n\r\n") {

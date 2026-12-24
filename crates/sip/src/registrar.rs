@@ -1,13 +1,16 @@
 //! Where each phone is, as in section 10 of RFC 3261. A phone has one place, and a new one replaces
 //! it.
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
 
-use types::{ContactId, DeviceId, Registration, limits};
+use tracing::{field::display, info};
+use types::{ContactId, ContactState, DeviceId, Random, Registration, SignalEvent, limits};
 
 use crate::{
-    Path,
-    message::{Address, Bad, Name, Request, Uri, seconds},
+    Out, Path,
+    asking::{Asking, device_of_tag},
+    dialog::tag_of_branch,
+    message::{Address, Bad, Name, Request, Response, Uri, seconds},
     transaction::GIVE_UP,
 };
 
@@ -24,9 +27,21 @@ pub struct Contact {
     since: Duration,
     call_id: Box<str>,
     cseq: u32,
+    /// `None` for a connection, which says by itself when it is over.
+    asking: Option<Asking>,
 }
 
 impl Contact {
+    /// Whether it does not even reply to a question any more.
+    pub fn is_silent(&self) -> bool {
+        self.asking.as_ref().is_some_and(Asking::is_silent)
+    }
+
+    fn next_due(&self) -> Duration {
+        let asking = self.asking.as_ref().map(Asking::next_due);
+        asking.map_or(self.until, |next| next.min(self.until))
+    }
+
     /// The value of `Contact` in a reply.
     pub fn describe(&self, now: Duration) -> String {
         let left = self.until.saturating_sub(now).as_secs();
@@ -38,8 +53,11 @@ impl Contact {
 pub enum Change {
     Nothing,
     /// It is here, still or for the first time. `same_phone`: whatever it was doing, it goes on.
+    /// `anew`: it has begun to count its registrations from the start. Phones do that when they are
+    /// switched on.
     Here {
         same_phone: bool,
+        anew: bool,
     },
     Gone,
 }
@@ -55,7 +73,7 @@ enum Wish {
 pub struct Registrar {
     contacts: BTreeMap<DeviceId, Contact>,
     made: u64,
-    /// When the first of them runs out.
+    /// When something has to be done about the first of them.
     next: Option<Duration>,
 }
 
@@ -71,6 +89,7 @@ impl Registrar {
         device: &DeviceId,
         path: Path,
         request: &Request,
+        random: &mut dyn Random,
     ) -> Result<Change, u16> {
         let to = Address::read(&request.echo.to).and_then(|to| Uri::read(to.uri));
         let to = to.filter(Uri::is_sip).ok_or(400u16)?;
@@ -82,6 +101,7 @@ impl Registrar {
         let same_phone = old.is_some_and(|old| {
             old.call_id == request.call_id || old.path.sender() == path.sender()
         });
+        let anew = old.is_some_and(|old| old.call_id != request.call_id);
         // An older request that was overtaken by a newer one must not undo it. Later on, a lower
         // number means that the phone was switched off and has begun to count again.
         if old.is_some_and(|old| {
@@ -100,6 +120,19 @@ impl Registrar {
                 });
                 let (least, most) = limits::REGISTRATION_TIME.into_inner();
                 let time = Duration::from_secs(seconds.into()).clamp(least, most);
+                // Whoever has been asked before keeps its turn.
+                let asking = self.contacts.remove(device).and_then(|old| old.asking);
+                let asking = match path {
+                    Path::App { .. } => None,
+                    Path::Udp { .. } => {
+                        let new = || Asking::later(device, now, random);
+                        let mut asking = asking.unwrap_or_else(new);
+                        if asking.heard() {
+                            is_back(device, path);
+                        }
+                        Some(asking)
+                    }
+                };
                 let contact = Contact {
                     id,
                     uri,
@@ -108,9 +141,10 @@ impl Registrar {
                     since: now,
                     call_id: request.call_id.clone(),
                     cseq: request.cseq,
+                    asking,
                 };
                 self.contacts.insert(device.clone(), contact);
-                Change::Here { same_phone }
+                Change::Here { same_phone, anew }
             }
             // A phone that has moved can still take back where it was before.
             Wish::Leave(places) => {
@@ -143,7 +177,12 @@ impl Registrar {
     }
 
     /// `None` if it makes no sense, or if we know something newer.
-    pub fn restore(&mut self, now: Duration, kept: Registration) -> Option<ContactId> {
+    pub fn restore(
+        &mut self,
+        now: Duration,
+        kept: Registration,
+        random: &mut dyn Random,
+    ) -> Option<ContactId> {
         let uri = Uri::read(&kept.contact)?;
         let is_good = uri.is_sip() && !uri.has_headers && kept.address.port() != 0;
         if !is_good || kept.seconds_left == 0 || self.contacts.contains_key(&kept.device) {
@@ -164,6 +203,7 @@ impl Registrar {
             since: now,
             call_id: Box::default(),
             cseq: 0,
+            asking: Some(Asking::new(&kept.device, now, random)),
         };
         self.contacts.insert(kept.device, contact);
         self.look_ahead();
@@ -206,13 +246,66 @@ impl Registrar {
         self.keep_only(|_, contact| contact.until > now)
     }
 
+    /// Asks those whose turn it is.
+    pub fn ask(&mut self, now: Duration, office: SocketAddr, out: &mut Out) {
+        if self.next.is_none_or(|next| next > now) {
+            return;
+        }
+        for (device, contact) in &mut self.contacts {
+            let (uri, path) = (&contact.uri, contact.path);
+            let asking = contact.asking.as_mut();
+            let Some(asking) = asking.filter(|asking| asking.next_due() <= now) else {
+                continue;
+            };
+            if asking.due(now, uri, path, office, out) {
+                let address = path.remote().map(display);
+                info!(%device, address, "a phone does not reply, and is not rung until it does");
+                let (contact, state) = (contact.id, ContactState::Failed);
+                out.events.push(SignalEvent::Contact { contact, state });
+            }
+        }
+        self.look_ahead();
+    }
+
+    /// Whether this is the reply of a phone that we have asked.
+    pub fn replied(&mut self, path: Path, response: &Response, out: &mut Out) -> bool {
+        let device = tag_of_branch(&response.branch).and_then(device_of_tag);
+        let contact = device.as_ref().and_then(|device| self.contacts.get(device));
+        let asking = contact.and_then(|contact| contact.asking.as_ref());
+        if !asking.is_some_and(|asking| asking.is_reply(response)) {
+            return false;
+        }
+        device.is_some_and(|device| self.heard(&device, path, out))
+    }
+
+    /// The phone has said something that nobody else can say. It is there if that came from the
+    /// place that we know. Gives whether it did.
+    pub fn heard(&mut self, device: &DeviceId, path: Path, out: &mut Out) -> bool {
+        let contact = self.contacts.get_mut(device);
+        let Some(contact) = contact.filter(|it| it.path.sender() == path.sender()) else {
+            return false;
+        };
+        if contact.asking.as_mut().is_some_and(Asking::heard) {
+            is_back(device, contact.path);
+            let (contact, state) = (contact.id, ContactState::Alive);
+            out.events.push(SignalEvent::Contact { contact, state });
+        }
+        self.look_ahead();
+        true
+    }
+
     fn look_ahead(&mut self) {
-        self.next = self.contacts.values().map(|contact| contact.until).min();
+        self.next = self.contacts.values().map(Contact::next_due).min();
     }
 
     pub fn next_due(&self) -> Option<Duration> {
         self.next
     }
+}
+
+fn is_back(device: &DeviceId, path: Path) {
+    let address = path.remote().map(display);
+    info!(%device, address, "a phone replies again");
 }
 
 fn wish(request: &Request) -> Result<Wish, Bad> {

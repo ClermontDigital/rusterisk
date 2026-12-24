@@ -96,7 +96,7 @@ impl Leg {
         }
     }
 
-    /// Sends the next offer if its turn has come. Belongs at the end of every step.
+    /// Sends what has waited, if its turn has come. Belongs at the end of every step.
     pub fn go_on(&mut self, cx: &mut Context<'_>) {
         let is_done = match &self.invite {
             Invite::Received(invite) => invite.is_done(),
@@ -104,6 +104,9 @@ impl Leg {
         };
         if !self.is_open || !is_done {
             return;
+        }
+        if std::mem::take(&mut self.must_ask) {
+            self.send_question(cx);
         }
         let (id, sdp, waited) = loop {
             let Some((id, sdp, since)) = self.rounds.waiting.pop_front() else {
@@ -127,6 +130,15 @@ impl Leg {
         self.invite = Invite::Sent(invite.after(cx.now, waited));
         self.rounds.now = Some(id);
         self.cancel = Cancel::No;
+    }
+
+    fn send_question(&mut self, cx: &mut Context<'_>) {
+        self.dialog.cseq = self.dialog.cseq.saturating_add(1);
+        let (cseq, branch) = (self.dialog.cseq, self.next_branch());
+        let draft = self
+            .dialog
+            .draft(&Method::Options, &branch, cseq, cx.office);
+        self.send(branch, Method::Options, draft, cx);
     }
 
     // What the phone wants.

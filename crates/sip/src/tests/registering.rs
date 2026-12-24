@@ -652,9 +652,12 @@ fn page_is_here(world: &mut World) -> ContactId {
         panic!("not a request");
     };
     let device = DeviceId::parse(PAGE).unwrap();
-    let registrar = &mut world.sip.registrar;
-    let change = registrar.register(world.now, &device, PAGE_AT, &request);
-    assert_eq!(change, Ok(Change::Here { same_phone: false }));
+    let Sip {
+        registrar, random, ..
+    } = &mut world.sip;
+    let change = registrar.register(world.now, &device, PAGE_AT, &request, &mut **random);
+    let (same_phone, anew) = (false, false);
+    assert_eq!(change, Ok(Change::Here { same_phone, anew }));
     registrar.find(&device).unwrap().id
 }
 
@@ -811,6 +814,17 @@ fn only_a_new_password_or_kind_signs_a_phone_out() {
         world.events(&[unregistered(BEN), gone(leg, Gone::Lost)]);
         world.got_one(BEN_AT, "BYE");
     }
+}
+
+/// Its connection says by itself when it is over.
+#[test]
+fn a_page_is_not_asked_whether_it_is_there() {
+    let mut world = World::with(with_a_page());
+    world.phones_say_yes = false;
+    page_is_here(&mut world);
+    world.wait(299.0);
+    world.nothing_went_out();
+    world.no_event();
 }
 
 /// Its connection does not survive a restart.

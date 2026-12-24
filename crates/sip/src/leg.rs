@@ -83,8 +83,12 @@ pub struct Leg {
     /// Our `BYE` has to wait until the phone knows that the call was answered.
     hang_up_later: bool,
     acks: Vec<Ack>,
-    /// `BYE` and `CANCEL` that nobody has answered yet.
+    /// `BYE`, `CANCEL` and `OPTIONS` that nobody has answered yet.
     requests: Vec<RequestSent>,
+    /// The exchange wants to know whether the phone is still there, and we have not asked it yet.
+    must_ask: bool,
+    /// Since the call began, the phone has begun to count its registrations from the start.
+    has_begun_anew: bool,
     branches: u32,
     /// After its end, a leg answers until then what the phone repeats. It stays for longer while
     /// something of ours has no reply yet.
@@ -199,6 +203,8 @@ impl Leg {
             hang_up_later: false,
             acks: Vec::new(),
             requests: Vec::new(),
+            must_ask: false,
+            has_begun_anew: false,
             branches: 0,
             keep_until: Duration::ZERO,
             rests_until: Duration::ZERO,
@@ -378,6 +384,14 @@ impl Leg {
         self.hang_up(cx);
     }
 
+    /// Asks the phone whether it is still there. That goes out once nothing else is under way, or
+    /// it would overtake an `INVITE` that got lost, and the phone would refuse that one.
+    pub fn ask(&mut self) {
+        let mut methods = self.requests.iter().map(|sent| &sent.method);
+        let is_asked = methods.any(|method| *method == Method::Options);
+        self.must_ask = self.is_connected() && !is_asked;
+    }
+
     /// The final reply to a call that came in, when it is not a yes.
     pub fn refuse(&mut self, code: u16, cx: &mut Context<'_>) {
         self.close(None, cx);
@@ -417,6 +431,8 @@ impl Leg {
             self.is_open = false;
             cx.out.events.extend(event);
             self.rounds.forget_waiting();
+            self.must_ask = false;
+            self.requests.retain(|sent| sent.method != Method::Options);
             self.keep_until = cx.now.saturating_add(limits::ENDED_TIME);
         }
     }
@@ -499,9 +515,10 @@ impl Leg {
 
     /// The phone has signed in there. What is under way follows it, unless this is another phone
     /// with the same name.
-    pub fn phone_is_at(&mut self, path: Path, is_same: bool) {
+    pub fn phone_is_at(&mut self, path: Path, is_same: bool, anew: bool) {
         if is_same || self.path.sender() == path.sender() {
             self.path = path;
+            self.has_begun_anew |= anew;
         }
     }
 
@@ -616,11 +633,15 @@ impl Leg {
             return;
         }
         if response.method != Method::Invite {
+            let before = self.requests.len();
             let is_for = |sent: &RequestSent| {
                 sent.branch == response.branch && sent.method == response.method
             };
             self.requests
                 .retain(|sent| response.code < 200 || !is_for(sent));
+            if response.method == Method::Options && self.requests.len() < before {
+                self.asked(!self.is_forgotten(response.code), cx);
+            }
             return;
         }
         let is_last = matches!(&self.invite, Invite::Sent(invite)
@@ -630,6 +651,23 @@ impl Leg {
             200..300 => self.answered(response, is_last, cx),
             300.. => self.refused(response, is_last, cx),
             ..200 => {}
+        }
+    }
+
+    /// Whether the phone does not know this call any more, by its reply to our question.
+    ///
+    /// 481 alone does not say so. Some phones reply that to every `OPTIONS` during a call, and one
+    /// that is on hold must not end because of that. The price is on purpose: a phone that was
+    /// switched off for a moment, and that names its registrations as before, keeps its dead call
+    /// until the longest time for a call is over.
+    fn is_forgotten(&self, code: u16) -> bool {
+        code == 481 && self.has_begun_anew
+    }
+
+    fn asked(&mut self, replied: bool, cx: &mut Context<'_>) {
+        if self.is_open {
+            let leg = self.id;
+            cx.out.events.push(SignalEvent::Asked { leg, replied });
         }
     }
 
@@ -752,9 +790,16 @@ impl Leg {
                 }
             }
         }
-        let (path, Context { now, out, .. }) = (self.path, cx);
-        self.requests
-            .retain_mut(|sent| sent.step(*now, path, out) != Step::GiveUp);
+        let path = self.path;
+        let mut is_silent = false;
+        self.requests.retain_mut(|sent| {
+            let is_over = sent.step(cx.now, path, cx.out) == Step::GiveUp;
+            is_silent |= is_over && sent.method == Method::Options;
+            !is_over
+        });
+        if is_silent {
+            self.asked(false, cx);
+        }
     }
 
     fn nobody_answered(&mut self, was_silent: bool, cx: &mut Context<'_>) {

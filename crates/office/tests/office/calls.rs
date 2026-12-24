@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use link::{Entry, Party};
-use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Weather, phone::Change};
+use office::{
+    End, Habits, Office, Phone, Setup, State, TakesCalls, Way, Weather, phone::Change,
+};
 use types::Cause;
 
 use crate::common::{
@@ -340,6 +342,21 @@ fn a2g_the_answer_comes_as_the_time_runs_out() {
 #[test]
 fn a2g_a_phone_that_says_nothing() {
     refused(TakesCalls::Silent, "102", 480, 30 * SECOND);
+}
+
+/// After a while nobody waits for it any more. When it is back, it is found without signing in.
+#[test]
+fn a2g_a_phone_without_power() {
+    let mut office = open(Setup::default());
+    office.lose(|way, _| matches!(way, Way::From(1) | Way::To(1)));
+    office.run(100 * SECOND);
+    office.dial(0, "102");
+    office.wait("the call to end", SECOND, |o| has_ended(o, 0));
+    assert!(is(&office, 0, State::Ended(End::Refused(480))));
+    office.lose(|_, _| false);
+    office.run(35 * SECOND);
+    assert!(connect(&mut office, 0, "102", 1));
+    close(office);
 }
 
 #[test]

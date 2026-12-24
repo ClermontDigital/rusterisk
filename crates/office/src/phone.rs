@@ -20,6 +20,8 @@ const T2: Duration = Duration::from_secs(4);
 const GIVE_UP: Duration = Duration::from_secs(32);
 /// Phones stop by themselves when a caller has gone and nobody could tell them.
 const RINGS_AT_MOST: Duration = Duration::from_secs(60);
+/// A phone that was signed in and gets no reply any more.
+const TRIES_AGAIN: Duration = Duration::from_secs(30);
 /// For packets that were on their way when a call ended, or when its sound changed.
 const ON_THE_WAY: Duration = Duration::from_secs(1);
 
@@ -697,6 +699,9 @@ impl Phone {
         self.no_final_reply(now, &sent.message);
         let Some(call) = sent.call else {
             self.refused_to_register = Some(0);
+            if self.registered_until.is_some() && self.register_for > 0 {
+                self.renew_at = Some(now + TRIES_AGAIN);
+            }
             return;
         };
         match sent.message.method() {
@@ -759,10 +764,13 @@ impl Phone {
         }
     }
 
-    /// Whether the phone still has something to say, apart from signing in again.
+    /// Whether the phone still has something to say, apart from signing in again and from saying
+    /// that it is there.
     pub fn is_idle(&self) -> bool {
         let ended = |call: &Call| matches!(call.state, State::Ended(_));
-        self.sent.is_empty() && self.got.is_empty() && self.calls.iter().all(ended)
+        self.sent.iter().all(|sent| sent.call.is_none())
+            && self.got.iter().all(|got| got.method == "OPTIONS")
+            && self.calls.iter().all(ended)
     }
 
     // --- Requests of theirs ---
