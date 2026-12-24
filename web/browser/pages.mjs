@@ -26,17 +26,27 @@ const compose = (...options) =>
 
 mkdirSync(PICTURES, { recursive: true });
 const browser = await chromium.launch({ channel: "chrome" });
-const context = await browser.newContext({ locale: "en-AU", timezoneId: "Australia/Brisbane" });
+const context = await browser.newContext({
+  locale: "en-AU",
+  timezoneId: "Australia/Brisbane",
+  // To read what was copied. With such a list, Chrome refuses all that is not in it, also copying.
+  permissions: ["clipboard-read", "clipboard-write"],
+});
 const page = await context.newPage();
 page.setDefaultTimeout(10 * SECOND);
 
 /** What the browser had to say against the pages. Nobody would see it there. */
 const complaints = [];
-/** While the server is stopped on purpose, requests fail. */
+const complain = (what) => complaints.push(what);
+/** While the server is stopped on purpose, requests fail. Nothing else may go wrong then. */
 let isServerAway = false;
-const complain = (what) => {
-  if (!isServerAway) complaints.push(what);
-};
+/** What the server refuses here on purpose. */
+const REFUSED = [
+  // Closing the dialog cancels its code, and that is gone when a phone has used it.
+  /^DELETE .*\/pairing: 404$/,
+  // A link with a key that nobody was given.
+  /^GET .*\/voicemail-link: 403$/,
+];
 page.on("console", (message) => {
   // The answers below say the same of a request, and which one it was.
   const isKnown = message.text().startsWith("Failed to load resource");
@@ -46,19 +56,21 @@ page.on("pageerror", (error) => complain(error.stack ?? error.message));
 page.on("requestfailed", (request) => {
   const why = request.failure()?.errorText;
   // The page itself does that when it does not need an answer any more.
-  if (why !== "net::ERR_ABORTED") complain(`${request.method()} ${request.url()}: ${why}`);
+  if (isServerAway || why === "net::ERR_ABORTED") return;
+  complain(`${request.method()} ${request.url()}: ${why}`);
 });
 page.on("response", (response) => {
-  if (response.status() < 400) return;
+  if (isServerAway || response.status() < 400) return;
   const what = `${response.request().method()} ${response.url()}: ${response.status()}`;
-  // Closing the dialog cancels its code, and that is gone when a phone has used it.
-  if (!/^DELETE .*\/pairing: 404$/.test(what)) complain(what);
+  if (!REFUSED.some((known) => known.test(what))) complain(what);
 });
 
 async function step(name, act) {
   const began = Date.now();
   await act();
   assert.deepEqual(complaints, [], `${name}: the browser complains`);
+  const kept = await page.evaluate(() => localStorage.length + sessionStorage.length);
+  assert.equal(kept, 0, `${name}: something is in the browser's storage`);
   console.log(`ok ${name}, ${((Date.now() - began) / SECOND).toFixed(1)} s`);
 }
 
@@ -164,7 +176,9 @@ async function run() {
   let secret = "";
 
   await step("the first account", async () => {
-    await page.goto(SITE);
+    const answer = await page.goto(SITE);
+    const policy = answer?.headers()["content-security-policy"] ?? "no policy";
+    assert.match(policy, /^default-src 'none'; /);
     await title("Set up Rusterisk");
     await fill("Setup code", compose("exec", "-T", "server", "cat", "/data/setup-code").trim());
     await fill("Choose a name", "anna");
@@ -207,6 +221,10 @@ async function run() {
     await dialog("Add extension").getByRole("button", { name: "Add extension" }).click();
     await stays("Set up the phone for 101");
     await sees("The call engine is ready for this phone.");
+    await press("Copy password");
+    await button("Copied").waitFor();
+    const password = await page.getByLabel("Password", { exact: true }).innerText();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), password);
     await press("I have entered or saved them");
     await sees("Extension 101 was added.");
     await hasFocus("Add extension");
@@ -276,10 +294,23 @@ async function run() {
     await page.waitForResponse(look, { timeout: 20 * SECOND });
     isServerAway = true;
     compose("pause", "server");
-    // Good news is worth something for 21 seconds, and the page looks at its clock every second.
+    // The page notices it 18 to 20 seconds after the last good news.
     await sees(LAST, 24).finally(() => compose("unpause", "server"));
     await isGone(LAST, 15);
     isServerAway = false;
+  });
+
+  await step("a link from an email leaves no key behind", async () => {
+    const link = `${SITE}/voicemail`;
+    const address = () => page.evaluate(() => location.href);
+    await page.goto(`${link}#key=${"ab".repeat(32)}`);
+    await title("This link does not work any more");
+    assert.equal(await address(), link);
+    await page.goBack();
+    await title("101 Reception");
+    await page.goForward();
+    await title("Open the link in the email again");
+    assert.equal(await address(), link);
   });
 
   await step("a narrow screen, light and dark", async () => {
