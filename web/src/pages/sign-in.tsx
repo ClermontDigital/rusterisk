@@ -19,7 +19,8 @@ import { NotEncrypted } from "../ui/not-encrypted.tsx";
 
 const ENDED =
   "You were signed out. That happens after 30 minutes without use, after 12 hours, after five " +
-  "wrong confirmations, and when your account was changed somewhere else.";
+  "wrong confirmations, when your account was changed somewhere else, and when the server could " +
+  "not save anything for 30 minutes.";
 
 const FAREWELLS: Record<Farewell, string> = {
   ended: `${ENDED} If you were changing something, it was not done. Sign in to go on.`,
