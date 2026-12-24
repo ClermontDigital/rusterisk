@@ -945,7 +945,7 @@ async fn a_site_that_has_worked_for_long_does_not_wait() {
 }
 
 const CHANGE_FAILS: &str = "The last change to the phones does not work";
-const NOTHING_WORKS: &str = "No phone works";
+const LITTLE_WORKS: &str = "Phones may not work";
 
 /// For that it needs no server, and gets nothing from this one.
 #[tokio::test]
@@ -956,8 +956,8 @@ async fn the_engine_tries_a_site_again_by_itself() {
     setup.sets_aside(site.for_emergency()).await;
     let aside = setup.engine.set_aside().unwrap();
     assert_eq!(aside.in_use, InUse::EmergencyOnly);
-    setup.until_reason("no phone is signed in").await;
-    setup.mailed(&[NOTHING_WORKS]).await;
+    setup.until_reason("desk phones may not work").await;
+    setup.mailed(&[LITTLE_WORKS]).await;
 
     setup.fake.has(Some(site.clone()));
     setup.until_nothing_waits().await;
@@ -965,7 +965,7 @@ async fn the_engine_tries_a_site_again_by_itself() {
     // It fails at once, so all is as it was before.
     setup.sets_aside(site.for_emergency()).await;
     assert_eq!(setup.engine.set_aside(), Some(aside));
-    setup.mailed(&[NOTHING_WORKS]).await;
+    setup.mailed(&[LITTLE_WORKS]).await;
 
     // The one before works at least.
     let before = link::Site {
@@ -975,7 +975,7 @@ async fn the_engine_tries_a_site_again_by_itself() {
     setup.fake.has(Some(before));
     setup.until_reason("uses what was set before").await;
     assert_eq!(setup.engine.set_aside().unwrap().in_use, InUse::Previous);
-    setup.mailed(&[NOTHING_WORKS, CHANGE_FAILS]).await;
+    setup.mailed(&[LITTLE_WORKS, CHANGE_FAILS]).await;
 
     // It has started again for the next try.
     setup.fake.stop();

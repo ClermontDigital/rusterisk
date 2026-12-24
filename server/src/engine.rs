@@ -217,8 +217,10 @@ impl Trouble {
                  something, or try it again."
             }
             Self::SetAside(InUse::EmergencyOnly) => {
-                "The call engine has failed with this site at every start, so no phone is signed \
-                 in. It tries again by itself. Change something, or have it tried again now."
+                "The call engine has failed with this site at every start, so it works with only \
+                 a part of what was set before. Nobody can make or take calls in the app or in a \
+                 browser, and desk phones may not work. It may not try again by itself. Change \
+                 something, or have it tried again now."
             }
             Self::GoesBack(InUse::Previous, _) => {
                 "The call engine keeps going back to an older configuration, so a phone that was \
@@ -226,9 +228,10 @@ impl Trouble {
                  it gets the newest one again. Change something, or try it again now."
             }
             Self::GoesBack(InUse::EmergencyOnly, _) => {
-                "The call engine keeps going back to an older configuration, so no phone is signed \
-                 in. Its disk may be full or broken. After a while it gets the newest one again. \
-                 Change something, or try it again now."
+                "The call engine keeps going back to an older configuration, and works with only a \
+                 part of that. Nobody can make or take calls in the app or in a browser, and desk \
+                 phones may not work. Its disk may be full or broken. After a while it gets the \
+                 newest one again. Change something, or try it again now."
             }
             Self::Refused(Broken { row, rule }) => {
                 return format!("The call engine refused the changes, because of {row}: {rule}")
