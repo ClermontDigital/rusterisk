@@ -4,11 +4,27 @@
 //! Messages between two parts can cross. So a part has done nothing wrong as long as it cannot know
 //! yet what the other one has said.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use link::Entry;
 use types::{
-    Caller, Lane, LegId, Maker, OfferId, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
+    Caller, Lane, LegId, Maker, OfferId, Side, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
+};
+
+use crate::message::{Message, Start, tag};
+
+/// In a round during a call, neither sip nor calls may take longer than this. An exchange that gets
+/// no answer stops waiting after 100 seconds.
+const LONGEST_TURN: Duration = Duration::from_secs(105);
+/// So long the engine waits for the `ACK` after its first 200 (RFC 3261, 13.3.1.4).
+const ACK_WITHIN: Duration = Duration::from_secs(32);
+/// The round in the first `INVITE` of a phone.
+const FIRST: OfferId = OfferId {
+    by: Side::Them,
+    n: 0,
 };
 
 #[derive(Default)]
@@ -29,10 +45,34 @@ struct SoundLeg {
     asked: BTreeSet<OfferId>,
 }
 
+/// Who has to say something next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Sip,
+    Calls,
+    /// The round is over.
+    Nobody,
+}
+
+/// One round of offer and answer with a phone. Exactly one message ends it.
+struct Round {
+    /// The phone wants our offer. Then its answer to that ends the round, and not our offer.
+    is_late: bool,
+    /// What sip and calls know. Each hears of the other one a moment later.
+    sip: Turn,
+    calls: Turn,
+    since: Duration,
+}
+
 #[derive(Default)]
 pub struct Referee {
+    pub now: Duration,
     legs: BTreeMap<LegId, Leg>,
     sound: BTreeMap<LegId, SoundLeg>,
+    rounds: BTreeMap<(LegId, OfferId), Round>,
+    /// When the engine has answered a phone that called, by `Call-ID`. `None`: nobody has to wait
+    /// for the `ACK` any more.
+    answered: BTreeMap<String, Option<Duration>>,
     began: BTreeSet<u64>,
     ended: BTreeSet<u64>,
     pub fouls: Vec<String>,
@@ -45,8 +85,61 @@ impl Referee {
         }
     }
 
+    /// RFC 3261, 15: whoever has answered a call may only end it when the `ACK` is there, or when it
+    /// has waited for that long enough. The phone cannot see that, because its `ACK` may be on its
+    /// way.
+    pub fn engine_sends(&mut self, message: &Message) {
+        let (now, call) = (self.now, message.need("Call-ID"));
+        let is_invite = message.cseq().is_some_and(|(_, method)| method == "INVITE");
+        match &message.start {
+            Start::Reply { code: 200, .. } if is_invite => {
+                self.answered.entry(call.into()).or_insert(Some(now));
+            }
+            // Here the phone was called, or the call is up.
+            Start::Request { .. } if is_invite => {
+                self.answered.entry(call.into()).or_insert(None);
+            }
+            Start::Request { method, .. } if method == "BYE" => {
+                let since = self.answered.get(call).copied().flatten();
+                let can_end = since.is_none_or(|since| now >= since + ACK_WITHIN);
+                self.need(can_end, "sip", "a BYE before the ACK", call);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whoever offers something in the call has the 200 as well, also if its `ACK` got lost.
+    pub fn engine_gets(&mut self, message: &Message) {
+        let is_in_call = message.method() == "INVITE" && tag(message.need("To")).is_some();
+        if (is_in_call || message.method() == "ACK")
+            && let Some(since) = self.answered.get_mut(message.need("Call-ID"))
+        {
+            *since = None;
+        }
+    }
+
     pub fn sip_says(&mut self, event: &SignalEvent) {
         let text = format!("{event:?}");
+        match event {
+            SignalEvent::Called { leg, sdp: None, .. } => {
+                self.begins("sip", (*leg, FIRST), true, &text);
+            }
+            SignalEvent::Offered { leg, id, sdp } => {
+                self.begins("sip", (*leg, *id), sdp.is_none(), &text);
+            }
+            SignalEvent::Accepted { leg, id, .. } => {
+                self.sip_ends((*leg, *id), &[Turn::Sip], &text);
+            }
+            // The phone can also take back what it has offered.
+            SignalEvent::Rejected { leg, id, .. } if id.by == Side::Them => {
+                self.sip_ends((*leg, *id), &[Turn::Sip, Turn::Calls], &text);
+            }
+            SignalEvent::Rejected { leg, id, .. } => {
+                self.sip_ends((*leg, *id), &[Turn::Sip], &text);
+            }
+            SignalEvent::Gone { leg, .. } => self.leg_ends(*leg, &text),
+            _ => {}
+        }
         let mut need = |is_kept, what| self.fouls.extend(foul(is_kept, "sip", what, &text));
         match event {
             SignalEvent::Called {
@@ -116,10 +209,27 @@ impl Referee {
         {
             it.calls_know = true;
         }
+        if let SignalEvent::Accepted { leg, id, .. } | SignalEvent::Rejected { leg, id, .. } = event
+            && let Some(round) = self.rounds.get_mut(&(*leg, *id))
+        {
+            round.calls = Turn::Nobody;
+        }
     }
 
     pub fn calls_order(&mut self, order: &SignalOrder) {
         let text = format!("{order:?}");
+        match order {
+            SignalOrder::Offer { leg, id, .. } => {
+                self.begins("calls", (*leg, *id), false, &text);
+            }
+            SignalOrder::Answer { leg, .. } if self.rounds.contains_key(&(*leg, FIRST)) => {
+                self.calls_reply((*leg, FIRST), true, &text);
+            }
+            SignalOrder::Accept { leg, id, .. } => self.calls_reply((*leg, *id), true, &text),
+            SignalOrder::Reject { leg, id, .. } => self.calls_reply((*leg, *id), false, &text),
+            SignalOrder::End { leg, .. } => self.leg_ends(*leg, &text),
+            _ => {}
+        }
         let mut need = |is_kept, what| self.fouls.extend(foul(is_kept, "calls", what, &text));
         let leg = match order {
             SignalOrder::Call { leg, .. } => {
@@ -164,11 +274,83 @@ impl Referee {
     }
 
     pub fn sip_hears(&mut self, order: &SignalOrder) {
-        if let SignalOrder::End { leg, .. } = order
-            && let Some(it) = self.legs.get_mut(leg)
+        let (leg, id, is_yes) = match order {
+            SignalOrder::End { leg, .. } => {
+                if let Some(it) = self.legs.get_mut(leg) {
+                    it.sip_knows = true;
+                }
+                return;
+            }
+            SignalOrder::Offer { leg, id, .. } => {
+                if let Some(round) = self.rounds.get_mut(&(*leg, *id)) {
+                    (round.sip, round.since) = (Turn::Sip, self.now);
+                }
+                return;
+            }
+            SignalOrder::Answer { leg, .. } => (leg, FIRST, true),
+            SignalOrder::Accept { leg, id, .. } => (leg, *id, true),
+            SignalOrder::Reject { leg, id, .. } => (leg, *id, false),
+            _ => return,
+        };
+        // Otherwise the phone has taken its offer back in the meantime.
+        if let Some(round) = self.rounds.get_mut(&(*leg, id))
+            && round.sip == Turn::Calls
         {
-            it.sip_knows = true;
+            round.sip = round.after_reply(is_yes);
+            round.since = self.now;
         }
+    }
+
+    fn begins(&mut self, who: &str, round: (LegId, OfferId), is_late: bool, text: &str) {
+        let is_ours = round.1.by == Side::Us;
+        let new = Round {
+            is_late,
+            // An offer of ours is not there yet.
+            sip: Turn::Calls,
+            calls: if is_ours { Turn::Sip } else { Turn::Calls },
+            since: self.now,
+        };
+        let is_right = is_ours == (who == "calls") && self.rounds.insert(round, new).is_none();
+        self.need(is_right, who, "a round that is not new", text);
+    }
+
+    fn sip_ends(&mut self, round: (LegId, OfferId), turns: &[Turn], text: &str) {
+        self.in_time(round, text);
+        let it = self.rounds.get_mut(&round);
+        let turn = it.map(|it| std::mem::replace(&mut it.sip, Turn::Nobody));
+        let is_right = turn.is_some_and(|turn| turns.contains(&turn));
+        self.need(is_right, "sip", "a round that has no use for this", text);
+    }
+
+    fn calls_reply(&mut self, round: (LegId, OfferId), is_yes: bool, text: &str) {
+        self.in_time(round, text);
+        let turn = self.rounds.get_mut(&round).map(|it| {
+            let after = it.after_reply(is_yes);
+            std::mem::replace(&mut it.calls, after)
+        });
+        let is_right = turn == Some(Turn::Calls);
+        self.need(is_right, "calls", "a round that has no use for this", text);
+    }
+
+    fn leg_ends(&mut self, leg: LegId, text: &str) {
+        let rounds = self.rounds.keys().filter(|(of, _)| *of == leg);
+        for round in rounds.copied().collect::<Vec<_>>() {
+            self.in_time(round, text);
+        }
+    }
+
+    /// Whoever's turn it is has to come to an end. The first round takes as long as a phone rings.
+    fn in_time(&mut self, round: (LegId, OfferId), text: &str) {
+        let Some(it) = self.rounds.get(&round) else {
+            return;
+        };
+        let who = match (it.sip, it.calls) {
+            (Turn::Sip, _) => "sip",
+            (_, Turn::Calls) if round.1 != FIRST => "calls",
+            _ => return,
+        };
+        let is_kept = self.now.saturating_sub(it.since) <= LONGEST_TURN;
+        self.need(is_kept, who, "a round without an end", text);
     }
 
     pub fn calls_order_sound(&mut self, order: &SoundOrder) {
@@ -274,6 +456,22 @@ impl Referee {
         }
     }
 
+    /// Legs, legs with sound, and rounds without a result, as far as anyone still has them.
+    pub fn open(&self) -> [usize; 3] {
+        let is_open = |leg: &LegId| {
+            let leg = self.legs.get(leg);
+            leg.is_some_and(|it| !(it.sip_knows && it.calls_know))
+        };
+        let sound = self.sound.values().filter(|it| !it.sound_knows);
+        let is_over = |it: &Round| (it.sip, it.calls) == (Turn::Nobody, Turn::Nobody);
+        let rounds = self.rounds.iter().filter(|(_, it)| !is_over(it));
+        [
+            self.legs.keys().filter(|leg| is_open(leg)).count(),
+            sound.count(),
+            rounds.filter(|((leg, _), _)| is_open(leg)).count(),
+        ]
+    }
+
     /// What should be over by now, and is not.
     pub fn left(&self) -> Vec<String> {
         let legs = self.legs.iter().filter_map(|(leg, it)| {
@@ -295,6 +493,16 @@ impl Referee {
         let calls = self.began.difference(&self.ended);
         let calls = calls.map(|n| format!("the journal has no end for call {n}"));
         legs.chain(sound).chain(asked).chain(calls).collect()
+    }
+}
+
+impl Round {
+    /// Whose turn it is after calls have said yes or no.
+    fn after_reply(&self, is_yes: bool) -> Turn {
+        match is_yes && self.is_late {
+            true => Turn::Sip,
+            false => Turn::Nobody,
+        }
     }
 }
 
@@ -344,6 +552,165 @@ mod tests {
         assert!(referee.fouls[0].starts_with("sip: a leg that is over"));
         referee.calls_order(&SignalOrder::End { leg, why });
         assert!(referee.fouls[1].starts_with("calls: a leg that is over"));
+    }
+
+    fn sdp() -> types::Sdp {
+        types::Sdp::new("v=0").unwrap()
+    }
+
+    /// 101 is in a call, and everyone knows it.
+    fn in_a_call() -> (Referee, LegId) {
+        let leg = leg(Maker::Signalling, 1);
+        let mut referee = Referee::default();
+        referee.legs.insert(leg, Leg::default());
+        (referee, leg)
+    }
+
+    #[test]
+    fn a_round_ends_once() {
+        for sdp_of_phone in [Some(sdp()), None] {
+            let (mut referee, leg) = in_a_call();
+            let id = OfferId {
+                by: Side::Them,
+                n: 1,
+            };
+            let is_late = sdp_of_phone.is_none();
+            let offered = SignalEvent::Offered {
+                leg,
+                id,
+                sdp: sdp_of_phone,
+            };
+            let accept = SignalOrder::Accept {
+                leg,
+                id,
+                sdp: sdp(),
+            };
+            let accepted = SignalEvent::Accepted {
+                leg,
+                id,
+                sdp: sdp(),
+            };
+            referee.sip_says(&offered);
+            referee.calls_hear(&offered);
+            referee.calls_order(&accept);
+            referee.sip_hears(&accept);
+            if is_late {
+                assert_eq!(referee.open()[2], 1);
+                referee.sip_says(&accepted);
+                referee.calls_hear(&accepted);
+            }
+            assert_eq!(referee.fouls, [""; 0]);
+            assert_eq!(referee.open()[2], 0);
+            referee.calls_order(&accept);
+            assert!(referee.fouls[0].starts_with("calls: a round that has no use"));
+            referee.sip_says(&accepted);
+            assert!(referee.fouls[1].starts_with("sip: a round that has no use"));
+            referee.sip_says(&offered);
+            assert!(referee.fouls[2].starts_with("sip: a round that is not new"));
+        }
+    }
+
+    #[test]
+    fn a_phone_takes_its_offer_back() {
+        let (mut referee, leg) = in_a_call();
+        let id = OfferId {
+            by: Side::Them,
+            n: 1,
+        };
+        let sdp = sdp();
+        let offered = SignalEvent::Offered {
+            leg,
+            id,
+            sdp: Some(sdp.clone()),
+        };
+        let why = types::Rejection::NotAcceptable;
+        let rejected = SignalEvent::Rejected { leg, id, why };
+        let accept = SignalOrder::Accept { leg, id, sdp };
+        referee.sip_says(&offered);
+        referee.calls_hear(&offered);
+        referee.sip_says(&rejected);
+        // These two cross, so nobody is to blame.
+        referee.calls_order(&accept);
+        referee.sip_hears(&accept);
+        referee.calls_hear(&rejected);
+        assert_eq!(referee.fouls, [""; 0]);
+        assert_eq!(referee.open()[2], 0);
+        referee.calls_order(&accept);
+        assert_eq!(referee.fouls.len(), 1);
+    }
+
+    #[test]
+    fn a_round_without_an_end() {
+        for by in [Side::Us, Side::Them] {
+            let (mut referee, leg) = in_a_call();
+            let id = OfferId { by, n: 1 };
+            let sdp = sdp();
+            let who = if by == Side::Us {
+                let offer = SignalOrder::Offer { leg, id, sdp };
+                referee.calls_order(&offer);
+                referee.sip_hears(&offer);
+                "sip"
+            } else {
+                let sdp = Some(sdp);
+                referee.sip_says(&SignalEvent::Offered { leg, id, sdp });
+                "calls"
+            };
+            referee.now = LONGEST_TURN;
+            referee.leg_ends(leg, "");
+            assert_eq!(referee.fouls, [""; 0]);
+            referee.now += Duration::from_secs(1);
+            referee.leg_ends(leg, "");
+            let foul = format!("{who}: a round without an end");
+            assert!(referee.fouls[0].starts_with(&foul), "{:?}", referee.fouls);
+        }
+    }
+
+    fn message(start: &str, cseq: &str) -> Message {
+        let head = "Via: SIP/2.0/UDP 192.168.1.2;branch=z9hG4bK1\r\nMax-Forwards: 70\r\n\
+                    From: <sip:101@192.168.1.2>;tag=a\r\nTo: <sip:102@192.168.1.2>;tag=b\r\n\
+                    Contact: <sip:192.168.1.2>\r\nCall-ID: 1\r\nContent-Length: 0\r\n";
+        Message::read(format!("{start}\r\n{head}CSeq: {cseq}\r\n\r\n").as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn a_bye_before_the_ack() {
+        let yes = message("SIP/2.0 200 OK", "2 INVITE");
+        let ack = message("ACK sip:192.168.1.2 SIP/2.0", "2 ACK");
+        let bye = message("BYE sip:101@192.168.1.101 SIP/2.0", "1 BYE");
+        let ours = message("INVITE sip:101@192.168.1.101 SIP/2.0", "1 INVITE");
+        let again = message("INVITE sip:192.168.1.2 SIP/2.0", "3 INVITE");
+        let mut repeated = message("INVITE sip:102@192.168.1.2 SIP/2.0", "2 INVITE");
+        repeated.headers.retain(|(name, _)| name != "To");
+        let repeated = repeated.with("To", "<sip:102@192.168.1.2>");
+        for (came, wait, is_right) in [
+            (None, 0, false),
+            (None, 31, false),
+            (None, 32, true),
+            (Some(&ack), 0, true),
+            (Some(&again), 0, true),
+            (Some(&repeated), 0, false),
+        ] {
+            let mut referee = Referee::default();
+            // One for a refusal before that.
+            referee.engine_gets(&ack);
+            referee.engine_sends(&yes);
+            // This one can cross the ACK, and says nothing about it.
+            referee.engine_sends(&ours);
+            if let Some(message) = came {
+                referee.engine_gets(message);
+            }
+            referee.now += Duration::from_secs(wait);
+            // It is the first 200 that counts.
+            referee.engine_sends(&yes);
+            referee.engine_sends(&bye);
+            assert_eq!(referee.fouls.is_empty(), is_right, "{:?}", referee.fouls);
+        }
+        // The other phone was called. It may hold the call, and gets a 200 for that.
+        let mut referee = Referee::default();
+        for message in [&ours, &yes, &bye] {
+            referee.engine_sends(message);
+        }
+        assert_eq!(referee.fouls, [""; 0]);
     }
 
     #[test]

@@ -225,9 +225,6 @@ fn both_want_something_at_once() {
 /// Whoever presses hold waits for it. Every third packet is lost while the two offers meet, and then
 /// none any more. So an INVITE arrives after 1.5 seconds at the latest, and a phone that has met an
 /// offer of ours waits up to 4 before it tries again.
-///
-/// Losing every third one all the time says nothing here. When a phone sends three packets again and
-/// again, it is always the same one that gets lost, and nobody can answer what does not arrive.
 #[test]
 fn both_have_their_answers_soon() {
     const DELAYS: [u64; 8] = [0, 1, 2, 4, 7, 20, 100, 300];
@@ -342,12 +339,13 @@ fn a_change_that_does_not_fit_is_refused() {
 }
 
 /// Nobody changes the codec on the way, so both phones have to agree to a new one. If the other one
-/// does not, both go on with the old one.
+/// does not, both go on with the old one, and the phone that asked is told no or the old codec.
 #[test]
 fn another_codec_needs_both_phones() {
-    for (takes_changes, code, codec) in [
-        (TakesChanges::Always, 200, ULAW),
-        (TakesChanges::Never(488), 488, ALAW),
+    for (codecs_now, takes_changes, code, codec) in [
+        (&[ULAW][..], TakesChanges::Always, 200, ULAW),
+        (&[ULAW], TakesChanges::Never(488), 488, ALAW),
+        (&[ULAW, ALAW], TakesChanges::Never(488), 200, ALAW),
     ] {
         in_all_weathers(|setup| {
             let (weather, who) = (setup.weather, setup.seed as usize % 2);
@@ -355,7 +353,7 @@ fn another_codec_needs_both_phones() {
                 return false;
             };
             assert_eq!(codecs(&office), [ALAW, ALAW]);
-            office.phones[who].habits.codecs = vec![ULAW];
+            office.phones[who].habits.codecs = codecs_now.to_vec();
             office.phones[1 - who].habits.takes_changes = takes_changes;
             wants(&mut office, who, Change::GoOn);
             settle(&mut office, who, 1, weather);
@@ -422,6 +420,7 @@ fn someone_hangs_up_during_a_change() {
         let Some(mut office) = talking(setup, |_| {}) else {
             return false;
         };
+        office.any_loss_can_be_the_last = true;
         wants(&mut office, who, change);
         office.run(delay);
         office.hang_up(ends);

@@ -1,0 +1,786 @@
+A message of our own for each case in section 3 of RFC 4475, "SIP Torture Test
+Messages". crates/office/tests/office/odd.rs sends them in fake time, and
+hostile.py over a network. Each case looks like this:
+
+=== section | code | code
+= has what the last reply has to have in it
+= still the code that comes instead of the first one, as long as a fault is there
+# a comment
+the message
+
+The first code is what a stranger gets, and "nothing" means that no reply comes.
+The second one is what a phone gets that has signed the same message. Where it is
+missing, nobody asks for a signature.
+
+These become something else before the message is sent:
+
+{office}   the address of the engine
+{me}       the address and port that the message comes from
+{user}     the name with which the phone signs in
+{n}        another number for each message
+{long}     100 letters
+{length}   the length of the body
+{sdp}      what a phone says about its sound
+{sign}     the signature. Without one, the line is not there
+\x07       this byte
+
+Every line ends with CR and LF.
+
+=== 3.1.1.1 | 401 | 404
+# Spaces and line ends wherever they may be, short names of headers, and unknown things.
+INVITE sip:199@{office};colour=blue;quiet SIP/2.0
+T :
+   sip:199@{office}   ;   side  =   left
+fROm   :  "Anna \"the voice\" O'Hara \\"   <sip:{user}@{office}>
+   ;
+\x09tag   =   odd{n}
+MAX-forwards: 0070
+i : odd-{n}
+{sign}
+L  :   {length}
+cSEQ :  0{n}
+\x09INVITE
+VIA :   SIP  /  2.0
+   /   UDP
+\x09{me}  ;  branch =   z9hG4bK{n}
+Subject :
+sOmEtHiNg-NeW :  one
+   two
+\x09three
+Nobody-Knows-This: ;,,;;,"<
+c: application/sdp
+Route:
+   <sip:way.example.com;lr;with=value;without>
+v :  SIP / 2.0 / TCP    way.example.com : 5070 ;
+   branch = z9hG4bK77  ,
+   SIP  /  2.0/   UDP   192.0.2.7  ;   branch=
+   z9hG4bK78
+M: "A \"quoted\" name, with a comma; and more" <sip:{user}@{me}>  ;   q =
+   0.5 ;   other   ; one = two
+
+{sdp}
+=== 3.1.1.2 | 405
+# Every sign that is allowed. None of them begins a quote, a bracket or an escape here.
+Say.Hello!_*+`'~%41-1 sip:9.z_(yes)!*'~&it=1+1,$/?;x:pass=&+$,wo%20rd@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}-.!%*_+`'~
+Max-Forwards: 255
+To: "a bell \\x07, a zero \\x00 and a delete \\x7F" <sip:9.z@{office}>
+From: one~` two'+_ three*%!.- <sip:odd@example.com>;p''~+*_!.-%="\xE2\x82\xAC";tag=odd{n}~'+`*%!-.
+Call-ID: odd-{n}%ZZ-!.*_+'@w`~)(><:\/"][?}{
+CSeq: {n} Say.Hello!_*+`'~%41-1
+other-!.%*+_`'~: \xEF\xBB\xBF\xE5\xA4\xA9
+Content-Length: 0
+
+=== 3.1.1.3 | 401 | 404
+# Escapes in addresses. They are taken away once and not twice.
+INVITE sip:sip%3A102%40example.com@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: <sip:%31%30%32@{office}>
+From: <sip:with%20a%20space@example.com>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+{sign}
+Contact: <sip:%6Fdd@{me};%6C%72;n%61me=v%61lue%2541>
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.1.1.4 | 401 | 403
+# Escaped zeros. They must not end a name early, so this is the name of nobody.
+REGISTER sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:{user}%00more@{office}
+From: sip:{user}%00more@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} REGISTER
+{sign}
+Contact: <sip:%00@{me}>
+Contact: <sip:%00%00@{me}>
+Expires: 60
+Content-Length: 0
+
+=== 3.1.1.5 | 405
+# There are no escapes in a method or in the name of a header.
+R%45GIST%45R sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK%{n}
+Max-Forwards: 70
+To: "%A%42" <sip:{user}@{office}>
+From: "%A%42" <sip:{user}@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} R%45GIST%45R
+Contact: <sip:one@{me}>
+C%6Fntact: <sip:two@{me}>
+Contact: <sip:three@{me}>
+Content-Length: 0
+
+=== 3.1.1.6 | 200
+OPTIONS sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:someone@{office}
+From: Anna<sip:anna@example.com>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+User-Agent: one that leaves out a space in From
+Content-Length: 0
+
+=== 3.1.1.7 | 401 | 404
+INVITE sip:199@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}{long}{long}
+v: SIP/2.0/TCP h1.example.com;branch=z9hG4bK1{long}
+VIA: SIP/2.0/TCP h2.example.com;branch=z9hG4bK2{long}, SIP/2.0/TCP h3.example.com;{long}
+Max-Forwards: 70
+To: "{long} {long} {long}" <sip:199@{office}:5060;one={long}{long};{long}=two;{long}>
+From: sip:{long}@example.com;tag=odd{n}{long}{long};{long}={long};{long}
+Call-ID: odd-{n}{long}{long}{long}
+CSeq: {n} INVITE
+{sign}
+X-{long}-{long}: {long}{long}{long}{long}{long};{long}
+Contact: "{long}" <sip:{long}@{me};{long}={long}>;{long}={long}
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.1.1.7 many machines on the way | nothing
+# The RFC allows it. The engine takes 10 at most, because in an office there is hardly ever one.
+OPTIONS sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Via: SIP/2.0/UDP h01.example.com, SIP/2.0/UDP h02.example.com, SIP/2.0/UDP h03.example.com
+Via: SIP/2.0/UDP h04.example.com, SIP/2.0/UDP h05.example.com, SIP/2.0/UDP h06.example.com
+Via: SIP/2.0/UDP h07.example.com, SIP/2.0/UDP h08.example.com, SIP/2.0/UDP h09.example.com
+Via: SIP/2.0/UDP h10.example.com
+Max-Forwards: 60
+To: sip:someone@{office}
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+Content-Length: 0
+
+=== 3.1.1.8 | 401 | 200
+= has REGISTER
+# What comes after the message is not a second one.
+REGISTER sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: <sip:{user}@{office}>
+From: <sip:{user}@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} REGISTER
+{sign}
+Contact: <sip:{user}@{me}>
+Expires: 60
+Content-Length: 0
+
+INVITE sip:102@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}2
+Max-Forwards: 70
+To: <sip:102@{office}>
+From: <sip:{user}@{office}>;tag=odd{n}2
+Call-ID: odd-{n}-2
+CSeq: {n} INVITE
+Contact: <sip:{user}@{me}>
+Content-Length: 0
+
+=== 3.1.1.9 | 200
+OPTIONS sip:someone;at=home%40example.com@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:someone@{office}
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+Accept: application/sdp, application/pkcs7-mime, multipart/mixed
+Content-Length: 0
+
+=== 3.1.1.10 | 200
+= has SIP/2.0/CARRIER-PIGEON h3.example.com
+= has SIP/2.0/TCP h4.example.com
+OPTIONS sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Via: SIP/2.0/SCTP h1.example.com;branch=z9hG4bK{n}1
+Via: SIP/2.0/TLS h2.example.com;branch=z9hG4bK{n}2
+Via: SIP/2.0/CARRIER-PIGEON h3.example.com;branch=z9hG4bK{n}3
+Via: SIP/2.0/TCP h4.example.com;branch=z9hG4bK{n}4
+Max-Forwards: 70
+To: sip:someone@{office}
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+Content-Length: 0
+
+=== 3.1.1.11 | 405
+MESSAGE sip:102@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n};rport
+Max-Forwards: 70
+Route: <sip:{office}:5060>
+To: <sip:102@{office}>
+From: <sip:{user}@{office}>;tag=odd{n}
+Call-ID: odd-{n}@{me}
+CSeq: {n} MESSAGE
+Contact: <sip:{user}@{me}>
+Content-Transfer-Encoding: binary
+Content-Type: multipart/mixed;boundary=here
+Content-Length: {length}
+
+--here
+Content-Type: text/plain
+
+Good morning
+--here
+Content-Type: application/octet-stream
+Content-Transfer-Encoding: binary
+
+\x00\x01\x02\xFF\xFE\x00\x0D\x0A\x0D\x0A\x00
+--here--
+=== 3.1.1.11 with a call | 401 | 415
+INVITE sip:102@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: <sip:102@{office}>
+From: <sip:{user}@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+{sign}
+Contact: <sip:{user}@{me}>
+Content-Type: multipart/mixed;boundary=here
+Content-Length: {length}
+
+--here
+Content-Type: application/sdp
+
+{sdp}
+--here
+Content-Type: application/octet-stream
+
+\x00\x01\x02\xFF
+--here--
+=== 3.1.1.12 | nothing
+SIP/2.0 200 = 10*20, \xD0\xB4\xD0\xB0 (yes) \x25\x7E\x24
+Via: SIP/2.0/UDP {office}:5060;branch=z9hG4bK{n}
+To: <sip:102@{office}>;tag=odd{n}2
+From: <sip:101@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Contact: <sip:102@{me}>
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.1.1.13 | nothing
+SIP/2.0 180\x20
+Via: SIP/2.0/UDP {office}:5060;branch=z9hG4bK{n}
+To: <sip:102@{office}>;tag=odd{n}2
+From: <sip:101@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Contact: <sip:102@{me}>
+Content-Length: 0
+
+=== 3.1.2.1 | nothing
+# Its Via cannot be read, so nobody knows how a reply would find its way.
+INVITE sip:102@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};;,;,,
+Max-Forwards: 70
+To: sip:102@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Contact: <sip:{user}@{me}>
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.1.2.1 in Contact | 400
+INVITE sip:102@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:102@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Contact: "Anna" <sip:{user}@{me}>;;;;
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.1.2.2 | 400
+INVITE sip:102@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:102@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Contact: <sip:{user}@{me}>
+Content-Type: application/sdp
+Content-Length: 7777
+
+{sdp}
+=== 3.1.2.3 | 400
+INVITE sip:102@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:102@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Contact: <sip:{user}@{me}>
+Content-Type: application/sdp
+Content-Length: -42
+
+{sdp}
+=== 3.1.2.3 in words | 400
+INVITE sip:102@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:102@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Contact: <sip:{user}@{me}>
+Content-Type: application/sdp
+Content-Length: seven
+
+{sdp}
+=== 3.1.2.4 | 400
+REGISTER sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 256
+To: <sip:{user}@{office}>
+From: <sip:{user}@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: 73786976294838206464 REGISTER
+Contact: <sip:{user}@{me}>;expires=99999999999999
+Expires: 999999999999999999999999999999999999999999999999999999
+Content-Length: 0
+
+=== 3.1.2.4 only the times | 401 | 200
+= has >;expires=3600
+# Longer than anyone may stay, so it becomes the longest time that there is.
+REGISTER sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 256
+To: <sip:{user}@{office}>
+From: <sip:{user}@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} REGISTER
+{sign}
+Contact: <sip:{user}@{me}>;expires=99999999999999
+Expires: 999999999999999999999999999999999999999999999999999999
+Content-Length: 0
+
+=== 3.1.2.5 | nothing
+SIP/2.0 503 Service Unavailable
+Via: SIP/2.0/UDP {office}:5060;branch=z9hG4bK{n}
+To: <sip:102@{office}>;tag=odd{n}2
+From: <sip:101@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: 73786976294838206464 INVITE
+Retry-After: 88888888888888888888888888888888888888888
+Warning: 1000 machine "too many digits"
+Content-Length: 0
+
+=== 3.1.2.6 | 400
+OPTIONS sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: "Ben, who forgot the end <sip:102@{office}>
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+Content-Length: 0
+
+=== 3.1.2.7 | 400
+INVITE <sip:102@{office}> SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:102@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Contact: <sip:{user}@{me}>
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.1.2.8 | 400
+INVITE sip:102@{office}; user=phone SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:102@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Contact: <sip:{user}@{me}>
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.1.2.9 | 400
+INVITE  sip:102@{office}  SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:102@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Contact: <sip:{user}@{me}>
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.1.2.10 | 400
+OPTIONS sip:{office} SIP/2.0\x20\x20
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:someone@{office}
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+Content-Length: 0
+
+=== 3.1.2.11 | 400
+INVITE sip:102@{office}?Subject=hello&Route=%3Csip:elsewhere.example.com%3E SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:102@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Contact: <sip:{user}@{me}>
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.1.2.12 | 401 | 404
+# Nobody here needs the date, so it does no harm.
+INVITE sip:199@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+Date: Mon, 21 Dec 2026 09:15:00 AEST
+To: sip:199@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+{sign}
+Contact: <sip:{user}@{me}>
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.1.2.13 | 401 | 400
+REGISTER sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:{user}@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} REGISTER
+{sign}
+Contact: sip:{user}@{me}?Route=%3Csip:elsewhere.example.com%3E
+Expires: 60
+Content-Length: 0
+
+=== 3.1.2.14 | 400
+OPTIONS sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: "Ben, in the kitchen" < sip:102@{office} >
+From: "Anna" <sip:anna@example.com>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+Content-Length: 0
+
+=== 3.1.2.15 | 200
+# A phone that writes names like this cannot be misunderstood, so it is helped.
+OPTIONS sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: Ben, in the kitchen <sip:102@{office}>
+From: Anna: at (the) desk <sip:anna@example.com>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+Content-Length: 0
+
+=== 3.1.2.16 | 505
+OPTIONS sip:{office} SIP/3.1
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:someone@{office}
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+Content-Length: 0
+
+=== 3.1.2.17 | 400
+OPTIONS sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:someone@{office}
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} REGISTER
+Content-Length: 0
+
+=== 3.1.2.18 | 400
+SING sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:someone@{office}
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Content-Length: 0
+
+=== 3.1.2.19 | nothing
+SIP/2.0 4294967496 More than fits
+Via: SIP/2.0/UDP {office}:5060;branch=z9hG4bK{n}
+To: <sip:102@{office}>;tag=odd{n}2
+From: <sip:101@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Contact: <sip:102@{me}>
+Content-Length: 0
+
+=== 3.2.1 | 200
+OPTIONS sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK
+Max-Forwards: 70
+To: sip:someone@{office}
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+User-Agent: one with a branch like all others have
+Content-Length: 0
+
+=== 3.3.1 | nothing
+# The RFC would like a 400. But a reply has to repeat what is missing here.
+INVITE sip:102@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+CSeq: {n} INVITE
+Max-Forwards: 70
+Contact: <sip:{user}@{me}>
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.3.2 | 416
+OPTIONS nobody-has-this:any-text-at-all SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:someone@{office}
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+Content-Length: 0
+
+=== 3.3.3 | 416
+OPTIONS soap.beep://192.0.2.7:4000 SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:someone@{office}
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+Content-Length: 0
+
+=== 3.3.4 | 401 | 400
+REGISTER sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: isbn:9780000000002
+From: <https://www.example.com>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} REGISTER
+{sign}
+Contact: <mailto:anna@example.com>
+Expires: 60
+Content-Length: 0
+
+=== 3.3.5 | 420
+= has Unsupported: singing, dancing
+= still 200
+OPTIONS sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:someone@{office}
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+Require: singing, dancing
+Proxy-Require: whistling
+Content-Length: 0
+
+=== 3.3.5 with a call | 420
+= has Unsupported: singing, dancing
+INVITE sip:102@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:102@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Require: singing, dancing
+Proxy-Require: whistling
+Contact: <sip:{user}@{me}>
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.3.6 | 401 | 415
+= has Accept: application/sdp
+INVITE sip:102@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:102@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+{sign}
+Contact: <sip:{user}@{me}>
+Content-Type: application/x-nobody-has-this
+Content-Length: {length}
+
+<sound at="{me}"/>
+=== 3.3.7 | 401
+REGISTER sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: <sip:{user}@{office}>
+From: <sip:{user}@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} REGISTER
+Authorization: Handshake with="the left hand", twice=yes
+Contact: <sip:{user}@{me}>
+Expires: 60
+Content-Length: 0
+
+=== 3.3.8 | 400
+INVITE sip:102@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+CSeq: {n} INVITE
+CSeq: 5 REGISTER
+Call-ID: odd-{n}
+Call-ID: odd-{n}-2
+To: <sip:102@{office}>
+To: <sip:103@{office}>
+From: <sip:{user}@{office}>;tag=odd{n}
+From: <sip:anna@example.com>;tag=odd{n}2
+Max-Forwards: 70
+Max-Forwards: 5
+Contact: <sip:{user}@{me}>
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.3.9 | 400
+OPTIONS sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:someone@{office}
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+Content-Type: text/plain
+Content-Length: 7
+Content-Length: 11
+
+Nobody knows which one is right.
+=== 3.3.10 | nothing
+SIP/2.0 200 OK
+Via: SIP/2.0/UDP {office}:5060;branch=z9hG4bK{n}
+Via: SIP/2.0/UDP 255.255.255.255;branch=z9hG4bK{n}2
+To: <sip:102@{office}>;tag=odd{n}2
+From: <sip:101@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+Contact: <sip:102@{me}>
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.3.11 | 200
+OPTIONS sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 0
+To: sip:someone@{office}
+From: sip:anna@example.com;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} OPTIONS
+Content-Length: 0
+
+=== 3.3.12 | 401 | 200
+= has Contact: <sip:{user}@{me}>;expires=60
+# Without brackets, what follows belongs to the header and not to the address.
+REGISTER sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: <sip:{user}@{office}>
+From: <sip:{user}@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} REGISTER
+{sign}
+Contact: sip:{user}@{me};nobody-has-this
+Expires: 60
+Content-Length: 0
+
+=== 3.3.13 | 401 | 200
+= has Contact: <sip:{user}@{me};nobody-has-this>;expires=60
+REGISTER sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: <sip:{user}@{office}>
+From: <sip:{user}@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} REGISTER
+{sign}
+Contact: <sip:{user}@{me};nobody-has-this>
+Expires: 60
+Content-Length: 0
+
+=== 3.3.14 | 401 | 400
+# The RFC allows it. But then a phone could choose headers for the calls that it gets.
+REGISTER sip:{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: <sip:{user}@{office}>
+From: <sip:{user}@{office}>;tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} REGISTER
+{sign}
+Contact: <sip:{user}@{me}?Route=%3Csip:elsewhere.example.com%3E>
+Expires: 60
+Content-Length: 0
+
+=== 3.3.15 | 401 | 404
+# Whoever calls understands SDP, whatever it says that it accepts.
+INVITE sip:199@{office} SIP/2.0
+Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
+Max-Forwards: 70
+To: sip:199@{office}
+From: sip:{user}@{office};tag=odd{n}
+Call-ID: odd-{n}
+CSeq: {n} INVITE
+{sign}
+Contact: <sip:{user}@{me}>
+Accept: text/nobody-has-this
+Content-Type: application/sdp
+Content-Length: {length}
+
+{sdp}
+=== 3.4.1 | 401 | 404
+# As phones wrote it before RFC 3261: no branch, no tag, no length and no limit to the way.
+INVITE sip:199@{office} SIP/2.0
+Via: SIP/2.0/UDP {me}
+To: sip:199@{office};user=phone
+From: <sip:{user}@{office};user=phone>
+Call-ID: odd-{n}@{me}
+CSeq: {n} INVITE
+{sign}
+Record-Route: <sip:199@{office};maddr=way.example.com>
+Contact: <sip:{user}@{me}>
+Content-Type: application/sdp
+
+{sdp}

@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- The caller wants our offer. The 200 has to bring it, and the ACK has the answer (RFC 3261,
+     13.2.1). -->
+<scenario name="An INVITE without an offer">
+  <send retrans="500"><![CDATA[
+
+    INVITE sip:[service]@[remote_ip] SIP/2.0
+    Via: SIP/2.0/UDP [local_ip]:[local_port];rport;branch=[branch]
+    Max-Forwards: 70
+    From: <sip:[me]@[remote_ip]>;tag=[pid]c[call_number]
+    To: <sip:[service]@[remote_ip]>
+    Call-ID: [call_id]
+    CSeq: 1 INVITE
+    Contact: <sip:[me]@[local_ip]:[local_port]>
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="401" auth="true"/>
+  <send><![CDATA[
+
+    ACK sip:[service]@[remote_ip] SIP/2.0
+    Via: SIP/2.0/UDP [local_ip]:[local_port];rport;branch=[branch-3]
+    Max-Forwards: 70
+    From: <sip:[me]@[remote_ip]>;tag=[pid]c[call_number]
+    To: <sip:[service]@[remote_ip]>[peer_tag_param]
+    Call-ID: [call_id]
+    CSeq: 1 ACK
+    Content-Length: 0
+
+  ]]></send>
+  <send retrans="500"><![CDATA[
+
+    INVITE sip:[service]@[remote_ip] SIP/2.0
+    Via: SIP/2.0/UDP [local_ip]:[local_port];rport;branch=[branch]
+    Max-Forwards: 70
+    From: <sip:[me]@[remote_ip]>;tag=[pid]c[call_number]
+    To: <sip:[service]@[remote_ip]>
+    Call-ID: [call_id]
+    CSeq: 2 INVITE
+    [authentication]
+    Contact: <sip:[me]@[local_ip]:[local_port]>
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="100" optional="true"/>
+  <recv response="180" optional="true"/>
+  <recv response="200" rrs="true">
+    <action>
+      <ereg regexp="m=audio [0-9]+ RTP/AVP [0-9 ]*8" search_in="msg" check_it="true" assign_to="offer"/>
+    </action>
+  </recv>
+  <Reference variables="offer"/>
+  <send><![CDATA[
+
+    ACK [next_url] SIP/2.0
+    Via: SIP/2.0/UDP [local_ip]:[local_port];rport;branch=[branch]
+    Max-Forwards: 70
+    From: <sip:[me]@[remote_ip]>;tag=[pid]c[call_number]
+    To: <sip:[service]@[remote_ip]>[peer_tag_param]
+    Call-ID: [call_id]
+    CSeq: 2 ACK
+    Content-Type: application/sdp
+    Content-Length: [len]
+
+    v=0
+    o=- 1 1 IN IP4 [local_ip]
+    s=-
+    c=IN IP4 [media_ip]
+    t=0 0
+    m=audio [media_port] RTP/AVP 8
+    a=rtpmap:8 PCMA/8000
+    a=sendrecv
+
+  ]]></send>
+  <!-- The engine may ask again, now that it knows what both can do. -->
+  <recv request="INVITE" timeout="1000" ontimeout="1"/>
+  <send><![CDATA[
+
+    SIP/2.0 200 OK
+    [last_Via:]
+    [last_From:]
+    [last_To:]
+    [last_Call-ID:]
+    [last_CSeq:]
+    Contact: <sip:[me]@[local_ip]:[local_port]>
+    Content-Type: application/sdp
+    Content-Length: [len]
+
+    v=0
+    o=- 1 2 IN IP4 [local_ip]
+    s=-
+    c=IN IP4 [media_ip]
+    t=0 0
+    m=audio [media_port] RTP/AVP 8
+    a=rtpmap:8 PCMA/8000
+    a=sendrecv
+
+  ]]></send>
+  <recv request="ACK"/>
+  <label id="1"/>
+  <pause milliseconds="3000"/>
+  <send retrans="500"><![CDATA[
+
+    BYE [next_url] SIP/2.0
+    Via: SIP/2.0/UDP [local_ip]:[local_port];rport;branch=[branch]
+    Max-Forwards: 70
+    From: <sip:[me]@[remote_ip]>;tag=[pid]c[call_number]
+    To: <sip:[service]@[remote_ip]>[peer_tag_param]
+    Call-ID: [call_id]
+    CSeq: 3 BYE
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="200"/>
+</scenario>
