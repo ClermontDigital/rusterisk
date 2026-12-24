@@ -111,6 +111,16 @@ fn how_long_phones_ring() {
     assert_eq!(bench.wait(4), []);
     assert_eq!(end_of_wait(&mut bench, 1), Cause::NoAnswer);
 
+    // Some send sound of their own with that word.
+    let mut bench = begin();
+    bench.call("102");
+    bench.ours(B, U0);
+    let early = Some(sdp("their music"));
+    let out = bench.signal(SignalEvent::Rings { leg: B, early });
+    assert_eq!(out.len(), 1);
+    assert_eq!(bench.wait(19), []);
+    assert_eq!(end_of_wait(&mut bench, 1), Cause::NoAnswer);
+
     // Tests can make it shorter than any site can.
     let mut bench = begin();
     bench.exchange.settings.ring = Some(Duration::from_secs(3));
@@ -143,6 +153,14 @@ fn a_call_goes_on_from_phones_that_do_not_say_that_they_ring() {
     assert_eq!(bench.signal(rings(B)), []);
     assert_eq!(bench.wait(29), []);
     assert_eq!(end_of_wait(&mut bench, 1), Cause::NoAnswer);
+
+    // The same for all phones of a group.
+    let mut bench = with_group(Some(to_extension("103")));
+    change_site(&mut bench, |site| site.groups[0].seconds = 120);
+    bench.call("600");
+    assert_eq!(bench.wait(within - 1), []);
+    bench.wait(1);
+    assert_eq!(who_rings(&mut bench), all_of_103());
 
     // Without anybody else, the call is over.
     let mut bench = begin(None);
@@ -700,6 +718,22 @@ fn a_circle_has_an_end() {
         let out = bench.call("102");
         assert_eq!(end_of(&bench, &out), Cause::NoAnswer, "{n}");
     }
+}
+
+/// Nobody waits longer than that, also when nothing on the whole way says that it rings.
+#[test]
+fn five_steps_in_silence_have_an_end() {
+    let mut bench = with(|site| find(site, "102").then = Some(to_extension("102")));
+    let within = limits::RINGS_WITHIN.as_secs();
+    let mut out = bench.call("102");
+    for step in 1..=5 {
+        assert_eq!(written(&out).len(), 1, "{step}");
+        assert_eq!(bench.wait(within - 1), []);
+        out = bench.wait(1);
+    }
+    assert_eq!(written(&out), []);
+    assert_eq!(bench.record(&out), (None, 75, 0, Cause::NoAnswer));
+    assert!(bench.is_empty());
 }
 
 /// The journal has the number that somebody had, and not the one that somebody else has now.
