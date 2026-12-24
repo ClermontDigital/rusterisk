@@ -17,6 +17,9 @@ const LOOK_EVERY: Duration = Duration::from_secs(60);
 #[derive(Debug, Default)]
 pub struct Reserve {
     look_at: Duration,
+    /// At the last look.
+    was_there: bool,
+    /// The disk had no room for it then.
     is_missing: bool,
 }
 
@@ -29,13 +32,15 @@ impl Reserve {
     pub fn due(&mut self, files: &impl Files, now: Duration) {
         if self.look_at <= now {
             self.look_at = now.saturating_add(LOOK_EVERY);
-            self.is_missing = make(files).is_err_and(|error| is_full(&error));
+            let made = make(files);
+            self.was_there = made.is_ok();
+            self.is_missing = made.is_err_and(|error| is_full(&error));
         }
     }
 
-    /// The disk has no room for it.
-    pub fn is_missing(&self) -> bool {
-        self.is_missing
+    /// The disk has no room for it. Whoever writes gives it up between two looks as well.
+    pub fn is_missing(&self, files: &impl Files) -> bool {
+        self.is_missing || (self.was_there && look(files) == Some(false))
     }
 }
 
@@ -62,8 +67,13 @@ fn make(files: &impl Files) -> io::Result<()> {
 }
 
 pub fn is_there(files: &impl Files) -> bool {
-    let names = files.names("").unwrap_or_default();
-    names.iter().any(|name| name == RESERVE)
+    look(files).unwrap_or_default()
+}
+
+/// Whether it is there. `None`: nobody can say.
+fn look(files: &impl Files) -> Option<bool> {
+    let names = files.names("").ok()?;
+    Some(names.iter().any(|name| name == RESERVE))
 }
 
 fn is_full(error: &io::Error) -> bool {
@@ -89,8 +99,10 @@ pub fn with_reserve<T>(
 
 #[cfg(test)]
 mod tests {
+    use tempfile::NamedTempFile;
+
     use super::*;
-    use crate::files::{made_up::MadeUp, read, replace};
+    use crate::files::{Folder, made_up::MadeUp, read, replace};
 
     const FILE: &str = "sites/1/current.json";
     const MOST: usize = 100;
@@ -104,25 +116,28 @@ mod tests {
         let files = MadeUp::default();
         let mut reserve = Reserve::default();
         reserve.due(&files, at(0));
-        assert!(is_there(&files) && !reserve.is_missing());
+        assert!(is_there(&files) && !reserve.is_missing(&files));
         assert_eq!(files.used(), PARTS * PART);
         files.limit(files.used());
         for content in [b"first", b"again"] {
             replace(&files, FILE, content).unwrap();
             assert_eq!(read(&files, FILE, MOST).unwrap().unwrap(), content);
             assert!(!is_there(&files));
+            // The status says so then.
+            assert!(reserve.is_missing(&files));
         }
-        // It does not look all the time.
+        // It does not try to make another one all the time.
+        let steps = files.steps();
         reserve.due(&files, at(59));
-        assert!(!reserve.is_missing());
+        assert_eq!(files.steps(), steps);
         reserve.due(&files, at(60));
-        assert!(reserve.is_missing());
+        assert!(files.steps() > steps && reserve.is_missing(&files));
         assert_eq!(files.all(), ["sites", "sites/1", FILE]);
 
         files.limit(usize::MAX);
         assert_eq!(reserve.next_due(), at(120));
         reserve.due(&files, at(120));
-        assert!(is_there(&files) && !reserve.is_missing());
+        assert!(is_there(&files) && !reserve.is_missing(&files));
         let steps = files.steps();
         reserve.due(&files, at(180));
         assert_eq!(files.steps(), steps);
@@ -141,7 +156,13 @@ mod tests {
         files.fail(0..usize::MAX);
         let mut reserve = Reserve::default();
         reserve.due(&files, at(0));
-        assert!(!is_there(&files) && !reserve.is_missing());
+        assert!(!is_there(&files) && !reserve.is_missing(&files));
+
+        // Nor is one that does not even say what is on it.
+        reserve.due(&MadeUp::default(), at(60));
+        let no_folder = NamedTempFile::new().unwrap();
+        let broken = Folder::open(no_folder.path()).unwrap();
+        assert!(broken.names("").is_err() && !reserve.is_missing(&broken));
     }
 
     /// Half of one must not count as one.
