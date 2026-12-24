@@ -8,7 +8,7 @@ import sqlite3
 import time
 
 from .audio import TONE_A, TONE_B
-from .both import AGAIN, calls_work, is_pending, refuses
+from .both import AGAIN, calls_work, is_pending, let_in_again, refuses
 from .host import host, kill, start, stop
 from .journal import DATABASE, Callers, Ledger, entries
 from .office import Changes, Office, is_well
@@ -110,17 +110,13 @@ def site_set_aside(office, ledger, in_use_since):
         start("engine")
         answers_again()
         kills += 1
-    lost = office.devices["104"]["desk"]["username"]
-    with office.sip("104", register=True) as removed, office.sip("105", register=True), \
+    with let_in_again(office, "104") as removed, office.sip("105", register=True), \
          office.sip("103", register=True) as other:
-        # The server asks every 10 seconds who is signed in.
-        says = office.until(lambda says: says["removed_phones"], 15, "it to name the phone")
+        says = office.status()
         check(says["set_aside"]["in_use"] == "previous" and not says["set_aside"]["again_at"],
               f"{says['set_aside']}")
         check(says["pending"]["state"] == "not_applied", f"{says['pending']}")
         check(not says["engine_trouble"], f"{says['engine_trouble']}")
-        named = [phone["username"] for phone in says["removed_phones"]]
-        check(named == [lost], f"{len(named)} phones are named, and not the one that was removed")
         check(office.add("109"), "the engine does not use the next change")
         in_use_since = time.monotonic()
         check(is_well(office.status()), f"{office.status()}")
@@ -270,9 +266,7 @@ def closed_disk(office, ledger):
                 break
         check(says["set_aside"] and says["set_aside"]["again_at"],
               f"after {kills} failures, the engine gets the site again: {says}")
-        with office.sip("109", register=True) as removed:
-            says = office.until(lambda says: says["removed_phones"], 15, "it to name the phone")
-            check(len(says["removed_phones"]) == 1, "it names another one")
+        with let_in_again(office, "109") as removed:
             check(office.api("POST", "/engine/try-again")["applied"], "the engine did not take it")
             refuses(removed, "109")
         # The journal of this run has a name of its own, because it cannot reserve any numbers.

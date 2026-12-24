@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 
 from .audio import TONE_A, TONE_B
 from .host import host, kill, start, stop
@@ -376,6 +377,22 @@ def engine_hangs(office):
     return f"they agreed after {took:.1f} s"
 
 
+@contextmanager
+def let_in_again(office, number):
+    """A removed phone that the engine lets in, because it has an older site. The server names it.
+
+    Once the engine has the `devices.json` of ARCHITECTURE.md, such a phone stays out. Then this has
+    to say the opposite, for b13, d3 and d8.
+    """
+    username = office.devices[number]["desk"]["username"]
+    with office.sip(number, register=True) as phone:
+        # The server asks every 10 seconds who is signed in.
+        says = office.until(lambda says: says["removed_phones"], 15, "it to name the phone")
+        named = [phone["username"] for phone in says["removed_phones"]]
+        check(named == [username], f"{len(named)} phones are named, and not the one of {number}")
+        yield phone
+
+
 def fails_with_a_change(office):
     """The engine is killed each time before it has said that it uses a change, and could not write
     down which one that is. So the server has to notice, and must not try that for ever.
@@ -390,9 +407,7 @@ def fails_with_a_change(office):
         host("release")
     check(says["set_aside"]["in_use"] == "previous" and says["set_aside"]["again_at"],
           f"{says['set_aside']}")
-    with office.sip("101", register=True) as removed:
-        says = office.until(lambda says: says["removed_phones"], 15, "it to name the phone")
-        check(len(says["removed_phones"]) == 1, "it names another one")
+    with let_in_again(office, "101") as removed:
         check(office.api("POST", "/engine/try-again")["applied"], "the engine did not take it")
         refuses(removed, "101")
     check(is_well(office.status()), f"{office.status()}")
