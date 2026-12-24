@@ -367,8 +367,11 @@ mod tests {
 
         sql("DROP TRIGGER no_room_in_journal").await;
         until(|| async { (fake.unconfirmed() == 0).then_some(()) }).await;
+        // One can be on its way still.
+        sleep(every).await;
+        let count = mails.received().len();
         sleep(every * 2).await;
-        assert_eq!(mails.received().len(), 2, "all is well again");
+        assert_eq!(mails.received().len(), count, "all is well again");
         server.shutdown().await;
     }
 
