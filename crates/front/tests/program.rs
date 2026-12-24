@@ -7,7 +7,7 @@ mod support;
 
 use std::{
     fs::File,
-    io::{self, Read, Write},
+    io::{Read, Write},
     net::{Ipv4Addr, TcpStream},
     process::Command,
     sync::Arc,
@@ -30,7 +30,7 @@ use crate::support::{
     Behind, Client, LONG, NAME, PAGES, PHONES_NAME, PROOF, Running, Site, Tried, address,
     ended_by_itself, is_closed, local, long_hello,
     made::{self, Authority},
-    many_files, much, now, tcp, until,
+    many_files, much, now, pour, poured, tcp, until,
 };
 
 /// What a client says. The tests look for it in the log, where it must never be.
@@ -403,37 +403,14 @@ fn a_phone_that_the_engine_has_closed_gives_its_place_back_at_once() {
     assert!((9.5..13.0).contains(&ended.lasted), "{ended:?}");
 }
 
-/// Writes until nothing more is taken for a while, and gives how much was taken. Whoever
-/// writes has to give up after a moment for this, when it writes and when it reads.
-fn pour(into: &mut impl Write) -> usize {
-    let piece = much(4096);
-    let mut taken = 0;
-    while taken < 64 * 1024 * 1024 {
-        match into.write(&piece) {
-            Ok(some) => taken += some,
-            Err(error) => {
-                let kinds = [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut];
-                assert!(kinds.contains(&error.kind()), "{error}");
-                break;
-            }
-        }
-    }
-    taken
-}
-
-/// What `pour` has written, as far as it goes.
-fn poured(bytes: usize) -> Vec<u8> {
-    let piece = much(4096);
-    piece.iter().copied().cycle().take(bytes).collect()
-}
-
 #[test]
 fn whoever_is_slow_makes_the_other_side_wait() {
-    // More than the front and the kernel hold for one connection, and far less than a front
-    // would take that kept everything.
-    let most = 1024 * 1024;
+    // How much waits at most for the other side behind the front, and for a client: one and a
+    // half times what was measured, with what the client of this test and the kernel hold.
+    // Measured were 90,112 and 102,400 bytes for desk phones, 86,016 and 167,936 for pages.
+    let roles = [("phones", 135_168, 153_600), ("web", 129_024, 251_904)];
     let moment = Some(Duration::from_millis(500));
-    for role in ["phones", "web"] {
+    for (role, most_behind, most_for_client) in roles {
         let site = Site::new(role);
         let behind = Behind::new(&site);
         let front = Running::start(&site);
@@ -445,7 +422,10 @@ fn whoever_is_slow_makes_the_other_side_wait() {
         sender.tls.sock.set_write_timeout(moment).unwrap();
         sender.tls.sock.set_read_timeout(moment).unwrap();
         let sent = pour(&mut sender.tls);
-        assert!(sent < most, "{role}: {sent} bytes could be sent to nobody");
+        assert!(
+            sent <= most_behind,
+            "{role}: {sent} bytes could be sent to nobody"
+        );
         eprintln!("{role}: waiting at most, when nobody reads behind the front: {sent} bytes");
         // What it sent is all there when somebody reads at last.
         let mut reader = behind.next();
@@ -470,7 +450,7 @@ fn whoever_is_slow_makes_the_other_side_wait() {
         writer.stream.set_write_timeout(moment).unwrap();
         let sent = pour(&mut writer.stream);
         assert!(
-            sent < most,
+            sent <= most_for_client,
             "{role}: {sent} bytes could be sent to a client that is deaf"
         );
         assert!(receiver.receive(sent) == poured(sent), "{role}");
