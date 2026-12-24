@@ -141,6 +141,7 @@ pub struct Sip {
     legs: Legs,
     begun: Option<Begun>,
     cannot_register: Complaints,
+    ran_out: Complaints,
     cannot_read: Complaints,
     strangers: Strangers,
     breaks: Complaints,
@@ -159,6 +160,7 @@ impl Sip {
             legs: Legs::default(),
             begun: None,
             cannot_register: Complaints::default(),
+            ran_out: Complaints::default(),
             cannot_read: Complaints::default(),
             strangers: Strangers::default(),
             breaks: Complaints::default(),
@@ -425,13 +427,23 @@ impl Sip {
         for leg in self.legs.due(now) {
             self.step(now, leg, out, |leg, cx| leg.due(cx));
         }
-        for (device, _) in self.registrar.expire(now) {
-            out.events.push(unregistered(device));
-        }
+        self.expire(now, out);
         self.begin(out);
         self.registrar.ask(now, self.settings.office, out);
+        // Whoever has just stopped replying may have stayed only because it did.
+        self.expire(now, out);
         self.replies.forget(now);
         self.forget_removed();
+    }
+
+    fn expire(&mut self, now: Duration, out: &mut Out) {
+        for (device, path) in self.registrar.expire(now) {
+            if let Some(unsaid) = self.ran_out.add(now) {
+                let address = path.remote().map(display);
+                info!(unsaid, %device, address, "a phone did not sign in again in time");
+            }
+            out.events.push(unregistered(device));
+        }
     }
 
     /// When to call `due`, counted from the start.
@@ -677,7 +689,10 @@ impl Sip {
         let contact = self.registrar.find(&device);
         let mut draft = request.echo.reply(code, &self.auth.tag(&request.echo));
         if let Some(contact) = contact.filter(|_| code == 200) {
-            draft = draft.header("Contact", contact.describe(now));
+            // Some phones read only one of the two.
+            let (uri, seconds) = (&contact.uri, contact.seconds_left(now));
+            draft = draft.header("Contact", format!("<{uri}>;expires={seconds}"));
+            draft = draft.header("Expires", seconds);
         }
         let reply = draft.finish(None);
         out.packets.push((path, reply.clone()));

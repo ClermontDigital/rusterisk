@@ -82,6 +82,11 @@ impl Asking {
         self.habit == Habit::Silent
     }
 
+    /// Whether the phone has replied to the last question that it had time for.
+    pub fn replies(&self) -> bool {
+        self.habit == Habit::Replies
+    }
+
     pub fn is_reply(&self, response: &Response) -> bool {
         let open = self.open.as_ref();
         open.is_some_and(|open| open.branch == response.branch && open.method == response.method)
