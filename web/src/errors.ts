@@ -43,6 +43,9 @@ const TEXTS: Record<string, string> = {
     "An extension number has 2 to 6 digits and does not start with 0. Change it and try again.",
   emergency_number:
     "This number is kept for emergency calls. Choose a different one for the extension.",
+  outside_number:
+    "Numbers with six digits that start with 13 belong to businesses in Australia, and nobody here " +
+    "could call that business any more. Choose a different one for the extension.",
   invalid_name:
     "A name has 1 to 40 letters, digits, spaces, dots, apostrophes or hyphens. Remove anything " +
     "else and try again.",
@@ -88,6 +91,9 @@ const TEXTS: Record<string, string> = {
     "see whether it was done before you try again.",
 
   // The rest is from these pages, for when what to do next depends on what was asked.
+  not_taken:
+    "The call engine does not use the change yet. The server keeps trying, and this notice goes " +
+    "away when it has worked.",
   sign_in_failed_recovery:
     "The name, the password or the recovery code is wrong. Check the recovery code, or use " +
     "another one. Each works once.",

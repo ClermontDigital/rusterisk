@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { ApiError } from "./api.ts";
@@ -20,6 +20,14 @@ const NOT_FOR_PEOPLE = [
   "bad_request",
   "invalid_device_name",
   "invalid_username",
+  "invalid_id",
+  "invalid_call_id",
+  "invalid_secret",
+  "invalid_key_hash",
+  "invalid_origin",
+  "invalid_full_number",
+  "invalid_country",
+  "invalid_network",
   "invalid_digest",
   "invalid_platform",
   "invalid_provider",
@@ -33,8 +41,13 @@ const NOT_FOR_PEOPLE = [
 ];
 
 test("every error that the server can give to these pages has words of its own", () => {
-  const source = ["api/error.rs", "types.rs", "types/accounts.rs"]
-    .map((file) => readFileSync(new URL(`../../server/src/${file}`, import.meta.url), "utf8"))
+  const folders = ["server/src/api", "server/src/types", "crates/types/src"];
+  const source = folders
+    .map((folder) => new URL(`../../${folder}/`, import.meta.url))
+    .flatMap((folder) => readdirSync(folder).map((file) => new URL(file, folder)))
+    .concat(new URL("../../server/src/types.rs", import.meta.url))
+    .filter((file) => file.pathname.endsWith(".rs"))
+    .map((file) => readFileSync(file, "utf8"))
     .join("\n");
   const codes = [
     ...source.matchAll(/StatusCode::[A-Z_]+,\s*"([a-z_]+)"/g),
