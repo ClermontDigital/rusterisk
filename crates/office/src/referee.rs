@@ -16,9 +16,11 @@ use types::{
 
 use crate::message::{Message, Start, tag};
 
-/// In a round during a call, neither sip nor calls may take longer than this. An exchange that gets
-/// no answer stops waiting after 100 seconds.
-const LONGEST_TURN: Duration = Duration::from_secs(105);
+/// So long sip may take in a round. It repeats an `INVITE` for 32 seconds. If that had to wait for
+/// another one until then, it still has 4 more.
+const SIP_WITHIN: Duration = Duration::from_secs(37);
+/// The same for calls. An exchange that gets no answer stops waiting after 100 seconds.
+const CALLS_WITHIN: Duration = Duration::from_secs(105);
 /// So long the engine waits for the `ACK` after its first 200 (RFC 3261, 13.3.1.4).
 const ACK_WITHIN: Duration = Duration::from_secs(32);
 /// The round in the first `INVITE` of a phone.
@@ -344,12 +346,12 @@ impl Referee {
         let Some(it) = self.rounds.get(&round) else {
             return;
         };
-        let who = match (it.sip, it.calls) {
-            (Turn::Sip, _) => "sip",
-            (_, Turn::Calls) if round.1 != FIRST => "calls",
+        let (who, limit) = match (it.sip, it.calls) {
+            (Turn::Sip, _) => ("sip", SIP_WITHIN),
+            (_, Turn::Calls) if round.1 != FIRST => ("calls", CALLS_WITHIN),
             _ => return,
         };
-        let is_kept = self.now.saturating_sub(it.since) <= LONGEST_TURN;
+        let is_kept = self.now.saturating_sub(it.since) <= limit;
         self.need(is_kept, who, "a round without an end", text);
     }
 
@@ -645,17 +647,17 @@ mod tests {
             let (mut referee, leg) = in_a_call();
             let id = OfferId { by, n: 1 };
             let sdp = sdp();
-            let who = if by == Side::Us {
+            let (who, limit) = if by == Side::Us {
                 let offer = SignalOrder::Offer { leg, id, sdp };
                 referee.calls_order(&offer);
                 referee.sip_hears(&offer);
-                "sip"
+                ("sip", SIP_WITHIN)
             } else {
                 let sdp = Some(sdp);
                 referee.sip_says(&SignalEvent::Offered { leg, id, sdp });
-                "calls"
+                ("calls", CALLS_WITHIN)
             };
-            referee.now = LONGEST_TURN;
+            referee.now = limit;
             referee.leg_ends(leg, "");
             assert_eq!(referee.fouls, [""; 0]);
             referee.now += Duration::from_secs(1);

@@ -390,17 +390,12 @@ impl Office {
     /// outside.
     fn look_for_leftovers(&mut self) {
         for lane in [Lane::Ordinary, Lane::Emergency] {
-            let count = self.exchange.legs(lane);
-            if count > 0 {
-                self.astray.push(format!("calls still count {count} legs"));
-            }
-            // If it has one that is not in this list, it ends that one with a message to its phone.
-            let (mut out, legs) = (sip::Out::default(), Vec::new());
-            let order = SignalOrder::Check { lane, legs };
-            self.sip.order(self.moment(), order, &mut out);
-            for (_, bytes) in &out.packets {
-                let what = Message::read(bytes).map_or_else(|e| e, |m| m.summary());
-                self.astray.push(format!("sip still had a leg: {what}"));
+            let counts = [
+                ("calls", self.exchange.legs(lane)),
+                ("sip", self.sip.legs(lane)),
+            ];
+            for (who, count) in counts.into_iter().filter(|(_, count)| *count > 0) {
+                self.astray.push(format!("{who} still count {count} legs"));
             }
         }
         // Each leg with sound has a report to send some time.

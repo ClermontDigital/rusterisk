@@ -1539,9 +1539,10 @@ impl Phone {
                 it.there = message.need("To").into();
                 it.target = address(message.need("Contact")).into();
                 let target = it.target.clone();
-                let has_offered = !it.invite.body.is_empty();
+                let offered = it.invite.body.clone();
                 // Without an offer in our INVITE this is one, and the ACK has the answer (13.2.1).
-                let late = (!has_offered).then(|| self.take_offer(now, call, &message.body));
+                let is_late = offered.is_empty();
+                let late = is_late.then(|| self.take_offer(now, call, &message.body));
                 let answer = match &late {
                     Some(Ok(answer)) => answer.clone(),
                     _ => String::new(),
@@ -1564,7 +1565,7 @@ impl Phone {
                     return late.map(|_| ());
                 }
                 let offer = Offer {
-                    codecs: self.habits.codecs.clone(),
+                    codecs: talk::read(&offered)?.codecs,
                     way: Direction::BOTH,
                 };
                 self.take_answer(now, call, &message.body, &offer)?;
