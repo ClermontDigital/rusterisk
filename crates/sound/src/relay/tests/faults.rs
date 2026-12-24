@@ -30,7 +30,7 @@ fn legs_that_only_one_side_knows() {
     assert_eq!(bench.sound.ports.free, [10002]);
 
     // One that has failed only has its port. The exchange may have missed that.
-    bench.order(SoundOrder::Silence { leg: A });
+    bench.order(SoundOrder::Apart { leg: A });
     assert_eq!(bench.order(check(&[A])), [failed(A)]);
     assert_eq!(bench.order(check(&[])), []);
     assert_eq!(bench.sound.ports.free, [10002, 10000]);
@@ -80,7 +80,7 @@ fn a_panic_ends_one_call() {
     assert_eq!(events, [ready, failed(A), failed(B)]);
 
     // Nothing is left of them but their ports.
-    assert_eq!((bench.sound.legs.len(), bench.sound.reports.len()), (2, 2));
+    assert_eq!((bench.sound.legs.len(), bench.sound.timers.len()), (2, 2));
     let sound = rtp(8, 9000, 0, 1, b"1");
     assert_eq!(bench.packet(10000, A_AT, &sound), []);
     assert_eq!(bench.packet(10002, B_AT, &sound), []);
@@ -145,7 +145,7 @@ fn a_panic_in_a_report_that_is_due() {
         assert_eq!(bench.heard(10004, C_AT, &sound(2)).to, to);
         if lane == Lane::Ordinary {
             assert_eq!(events, [SoundEvent::Failed { leg: a }]);
-            assert_eq!(bench.sound.reports.len(), 3);
+            assert_eq!(bench.sound.timers.len(), 3);
             continue;
         }
         // The call for help goes on, and so do its reports when they can be made again.
@@ -156,7 +156,7 @@ fn a_panic_in_a_report_that_is_due() {
         let now = bench.now();
         bench.sound.due(now, &mut bench.out);
         assert!(bench.out.packets.iter().any(|(port, ..)| *port == 10001));
-        assert_eq!(bench.sound.reports.len(), 4);
+        assert_eq!(bench.sound.timers.len(), 4);
     }
 }
 
@@ -200,5 +200,5 @@ fn goes_on_after_a_panic(lanes: [Lane; 2]) {
     assert_eq!(events, unusable(caller, id, Unusable::Malformed));
     bench.hear_each_other(6000, 6000);
     bench.report();
-    assert_eq!(bench.sound.reports.len(), 2);
+    assert_eq!(bench.sound.timers.len(), 2);
 }

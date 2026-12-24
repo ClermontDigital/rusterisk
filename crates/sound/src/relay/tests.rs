@@ -5,6 +5,7 @@ use types::{Clip, Lane, Maker, OfferId, Repeatable, Side, Timestamp, Unusable, l
 
 use super::*;
 
+mod clips;
 mod emergency;
 mod faults;
 mod rounds;
@@ -164,20 +165,26 @@ impl Bench {
 
     /// The same for one that somebody hears.
     fn heard(&mut self, port: u16, from: &str, packet: &[u8]) -> Heard {
-        let out = self.packet(port, from, packet);
-        let [(port, to, packet)] = out.as_slice() else {
-            panic!("{out:?}");
-        };
-        Heard {
-            port: *port,
-            to: to.to_string(),
-            marker: packet[1] & 0x80 != 0,
-            number: packet[1] & 0x7f,
-            sequence: u16::from_be_bytes([packet[2], packet[3]]),
-            timestamp: u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]),
-            source: packet[8..12].to_vec(),
-            sound: packet[12..].to_vec(),
+        match self.packet(port, from, packet).as_slice() {
+            [packet] => Heard::read(packet),
+            other => panic!("{other:?}"),
         }
+    }
+
+    /// Lets time pass, and gives what we have sent of our own, without reports.
+    fn listen(&mut self, time: Duration) -> Vec<Heard> {
+        let end = self.now + time;
+        let mut heard = Vec::new();
+        while let Some(due) = self.sound.next_due().filter(|due| *due < end) {
+            self.now = self.now.max(due);
+            let now = self.now();
+            self.sound.due(now, &mut self.out);
+            let packets = std::mem::take(&mut self.out.packets);
+            let sound = packets.iter().filter(|(port, ..)| port % 2 == 0);
+            heard.extend(sound.map(Heard::read));
+        }
+        self.now = end;
+        heard
     }
 
     /// Waits for the next report and gives it.
@@ -208,11 +215,11 @@ impl Bench {
 
     fn is_empty(&self) -> bool {
         let sound = &self.sound;
-        sound.legs.is_empty() && sound.reports.is_empty() && sound.ports.used.is_empty()
+        sound.legs.is_empty() && sound.timers.is_empty() && sound.ports.used.is_empty()
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Heard {
     port: u16,
     to: String,
@@ -222,6 +229,21 @@ struct Heard {
     timestamp: u32,
     source: Vec<u8>,
     sound: Vec<u8>,
+}
+
+impl Heard {
+    fn read((port, to, packet): &Packet) -> Self {
+        Self {
+            port: *port,
+            to: to.to_string(),
+            marker: packet[1] & 0x80 != 0,
+            number: packet[1] & 0x7f,
+            sequence: u16::from_be_bytes([packet[2], packet[3]]),
+            timestamp: u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]),
+            source: packet[8..12].to_vec(),
+            sound: packet[12..].to_vec(),
+        }
+    }
 }
 
 fn open(leg: LegId, address: &str) -> SoundOrder {
@@ -815,7 +837,6 @@ fn orders_that_cannot_be_done_end_the_leg() {
         ),
         // What comes in later stages.
         (vec![], play),
-        (vec![], SoundOrder::Silence { leg: A }),
         (vec![], SoundOrder::Apart { leg: A }),
         (vec![], SoundOrder::Start { leg: A }),
         // The same one again.
@@ -832,7 +853,7 @@ fn orders_that_cannot_be_done_end_the_leg() {
         let failed = [SoundEvent::Failed { leg: A }];
         assert_eq!(bench.order(order.clone()), failed, "{order:?}");
         // It is gone, but keeps its port until it is closed.
-        assert!(bench.sound.legs.is_empty() && bench.sound.reports.is_empty());
+        assert!(bench.sound.legs.is_empty() && bench.sound.timers.is_empty());
         assert_eq!(bench.sound.ports.free, []);
         if !matches!(order, SoundOrder::Open { .. }) {
             assert_eq!(bench.order(order), []);
@@ -869,7 +890,7 @@ fn only_desk_phones_work_yet() {
 fn a_failed_leg_leaves_the_other_one_alone() {
     let mut bench = Bench::new([10000, 10002]);
     bench.call("8", "8");
-    bench.order(SoundOrder::Silence { leg: A });
+    bench.order(SoundOrder::Apart { leg: A });
     let packet = rtp(8, 1, 0, 1, b"1");
     assert_eq!(bench.packet(10000, A_AT, &packet), []);
     assert_eq!(bench.packet(10002, B_AT, &packet), []);
@@ -1009,7 +1030,7 @@ fn any_order() -> impl Strategy<Value = SoundOrder> {
     let formats = prop::sample::select(vec!["8", "0 8 101", "0", "101 8 0", "18"]);
     let more = vec!["", "a=sendonly\r\n", "m=video 1 RTP/AVP 9\r\n", "m="];
     let more = prop::sample::select(more);
-    (0..20u8, leg.clone(), leg, id, formats, more).prop_map(
+    (0..23u8, leg.clone(), leg, id, formats, more).prop_map(
         |(kind, leg, other, id, formats, more)| {
             let like = Some(other).filter(|_| kind % 2 == 0);
             let sdp = Sdp::new(self::sdp(A_IP, 5004, formats) + more).unwrap();
@@ -1025,11 +1046,13 @@ fn any_order() -> impl Strategy<Value = SoundOrder> {
                     lane: Lane::Ordinary,
                     legs: vec![leg, other],
                 },
-                18 => SoundOrder::Play {
+                18..21 => SoundOrder::Play {
                     leg,
-                    clips: vec![],
-                    repeat: false,
+                    // Without a clip it is a fault.
+                    clips: vec![Clip::Ringing; usize::from(kind) - 18],
+                    repeat: kind == 20,
                 },
+                21 => SoundOrder::Silence { leg },
                 _ => SoundOrder::Close { leg },
             }
         },
@@ -1092,11 +1115,11 @@ proptest! {
             }
             let sound = &bench.sound;
             prop_assert_eq!(sound.ports.free.len() + sound.ports.used.len(), 3);
-            prop_assert_eq!(sound.reports.len(), sound.legs.len());
+            prop_assert_eq!(sound.timers.len(), sound.legs.len());
             for (id, leg) in &sound.legs {
                 prop_assert_eq!(*id, leg.id);
                 prop_assert!(sound.ports.legs().any(|used| used == *id));
-                prop_assert!(sound.reports.contains(&(leg.report_at, *id)));
+                prop_assert!(sound.timers.contains(&(leg.due_at(), *id)));
                 // Both know of each other.
                 if let Some(other) = leg.joined {
                     prop_assert_eq!(sound.legs[&other].joined, Some(*id));
