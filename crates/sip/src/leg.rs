@@ -10,8 +10,8 @@ mod rounds;
 use std::{net::SocketAddr, time::Duration};
 
 use types::{
-    Caller, Cause, DeviceId, Gone, LegId, Random, RecordId, Refusal, Rejection, Sdp, SignalEvent,
-    limits,
+    Caller, Cause, DeviceId, Gone, LegId, Presence, Random, RecordId, Refusal, Rejection, Sdp,
+    SignalEvent, limits,
 };
 
 use crate::{
@@ -653,7 +653,11 @@ impl Leg {
             self.requests
                 .retain(|sent| response.code < 200 || !is_for(sent));
             if response.method == Method::Options && self.requests.len() < before {
-                self.asked(!self.is_forgotten(response.code), cx);
+                let phone = match self.is_forgotten(response.code) {
+                    true => Presence::Gone,
+                    false => Presence::Replied,
+                };
+                self.asked(phone, cx);
             }
             return;
         }
@@ -690,10 +694,10 @@ impl Leg {
         code == 481 && self.has_begun_anew
     }
 
-    fn asked(&mut self, replied: bool, cx: &mut Context<'_>) {
+    fn asked(&mut self, phone: Presence, cx: &mut Context<'_>) {
         if self.is_open() {
             let leg = self.id;
-            cx.out.events.push(SignalEvent::Asked { leg, replied });
+            cx.out.events.push(SignalEvent::Asked { leg, phone });
         }
     }
 
@@ -825,7 +829,7 @@ impl Leg {
             !is_over
         });
         if is_silent {
-            self.asked(false, cx);
+            self.asked(Presence::Mute, cx);
         }
     }
 

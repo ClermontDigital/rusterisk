@@ -1,4 +1,4 @@
-use types::{Dialled, FullNumber, Refusal, ToSend, TrunkId};
+use types::{Dialled, FullNumber, OfferId, Refusal, Rejection, Side, ToSend, TrunkId};
 
 use super::*;
 use crate::leg::{Context, Leg, NewCall, Party};
@@ -1118,34 +1118,68 @@ fn a_request_that_we_do_not_know() {
 
 // What the exchange says.
 
+/// Also what was said before the end, if the end has overtaken it.
 #[test]
 fn a_dead_leg_stays_dead() {
-    let mut world = World::new();
-    let caller = Caller::calls(&mut world, "102");
-    let a = caller.leg;
-    world.end(a, Cause::Busy);
-    world.got_one(ANNA_AT, "486");
-    let (b, invite) = ring_ben(&mut world, 1);
-    world.send(BEN_AT, &invite.reply("180 Ringing", "ben", ""));
-    world.event();
-    world.end(b, Cause::HungUp);
-    world.got_one(BEN_AT, "CANCEL");
-    for leg in [a, b, leg(99)] {
-        world.order(SignalOrder::Progress { leg, early: None });
-        answer(&mut world, leg);
-        world.end(leg, Cause::HungUp);
-        let id = types::OfferId {
-            by: types::Side::Us,
-            n: 1,
-        };
-        world.order(SignalOrder::Offer {
-            leg,
-            id,
-            sdp: sdp(OFFER),
-        });
+    let ended: [fn(&mut World) -> LegId; 5] = [
+        |world| {
+            let leg = Caller::calls(world, "102").leg;
+            world.end(leg, Cause::Busy);
+            world.got_one(ANNA_AT, "486");
+            leg
+        },
+        |world| {
+            let (leg, invite) = ring_ben(world, 1);
+            world.send(BEN_AT, &invite.reply("180 Ringing", "ben", ""));
+            world.event();
+            world.end(leg, Cause::HungUp);
+            world.got_one(BEN_AT, "CANCEL");
+            leg
+        },
+        |world| {
+            let leg = Caller::talks(world).0.leg;
+            world.end(leg, Cause::MadeRoom);
+            world.got_one(ANNA_AT, "BYE");
+            leg
+        },
+        |world| {
+            let (leg, _) = talk_to_ben(world, 1);
+            world.end(leg, Cause::MadeRoom);
+            world.got_one(BEN_AT, "BYE");
+            leg
+        },
+        |_| leg(99),
+    ];
+    for end in ended {
+        let mut world = World::new();
+        let leg = end(&mut world);
+        for by in [Side::Us, Side::Them] {
+            let (id, why) = (OfferId { by, n: 1 }, Rejection::NotAcceptable);
+            let (early, result) = (Some(sdp(ANSWER)), Ok(()));
+            for order in [
+                SignalOrder::Progress { leg, early },
+                SignalOrder::Offer {
+                    leg,
+                    id,
+                    sdp: sdp(OFFER),
+                },
+                SignalOrder::Accept {
+                    leg,
+                    id,
+                    sdp: sdp(ANSWER),
+                },
+                SignalOrder::Reject { leg, id, why },
+                SignalOrder::Ask { leg },
+                SignalOrder::TransferResult { leg, result },
+            ] {
+                world.order(order);
+            }
+            answer(&mut world, leg);
+            world.end(leg, Cause::HungUp);
+        }
+        world.nothing_went_out();
+        world.no_event();
     }
-    world.nothing_went_out();
-    world.no_event();
 }
 
 #[test]
