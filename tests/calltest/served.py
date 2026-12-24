@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .audio import TONE_A, TONE_B
-from .link import ALIVE_EVERY, SILENT_AFTER, Server
+from .link import ALIVE_EVERY, SILENT_AFTER, Server, phones_of
 from .results import check, run, wait_until
 from .sip import SipPhone, ring
 from .site import Site
@@ -27,8 +27,10 @@ LEGS = 200
 MIDDLE = 0.0002  # seconds that half of all packets may take through the engine. Measured: 0.00005
 LATEST = 0.005  # and 999 of 1,000. Measured: 0.0009 at most, but this one swings the most
 ALL_AT_ONCE = 1  # seconds for 200 phones to sign in, and for 100 calls to begin. Measured: 0.2
-MEMORY_MB = 5  # of its own, with all calls. Measured: 2
-KEPT_MB = 2  # more than before, once all calls are over. Measured: 1
+MEMORY_KB = 5120  # of its own, with all calls. Measured: 2
+KEPT_KB = 2048  # more than before, once all calls are over. Measured: 1
+TALK = 10  # seconds
+WORK_MS = 40_000  # of the processor in that time
 CROWD = [str(1000 + n) for n in range(LEGS)]
 
 
@@ -84,8 +86,8 @@ def phones_from_the_server(site, server):
         got = phone.invite("102")
         check(got.answered, f"101 could not call 102: {got}")
         status = server.status()
-    signed_in = {site.username(number) for number in ("101", "102")}
-    check(set(status["registered"]) == signed_in and status["revision"] == 1, f"{status}")
+    both = {site.username(number) for number in ("101", "102")}
+    check(phones_of(status) == both and status["revision"] == 1, f"{status}")
     return f"the site was in use after {seconds * 1000:.0f} ms"
 
 
@@ -116,8 +118,8 @@ def removed(site, server, talkers):
             got = anna.invite(number)
             check(got.status == 404, f"{number} is removed, and who calls it hears {got}")
         status = server.status()
-        gone = {site.username(number) for number in REMOVED} & set(status["registered"])
-        check(not gone, "the engine says that they are signed in")
+        gone = {site.username(number) for number in REMOVED}
+        check(not gone & phones_of(status), "the engine says that they are signed in")
     return f"both were out of their calls after {took * 1000:.0f} ms. Meanwhile\n{talkers.heard}"
 
 
@@ -183,8 +185,8 @@ def mistakes(site, talkers):
                      b"[" * 100_000):
             server.send_bytes(body)
         after = server.status()
-        for what in ("revision", "registered"):
-            check(after[what] == before[what], f"{what} was {before[what]}, and is {after[what]}")
+        check(after["revision"] == before["revision"] and phones_of(after) == phones_of(before),
+              f"it was {before}, and is {after}")
         # A length that nobody may send. The next connection is as good as the first.
         server.send_raw((1 << 31).to_bytes(4))
         server.wait_closed(1)
@@ -293,7 +295,7 @@ def crowd(site):
          site.sip("101", register=True) as late, site.sip("102", register=True):
         started = time.monotonic()
         server.use(site.after(lambda new: None))
-        before = server.status()["memory_mb"]
+        before = server.status()["memory_kb"]
         sound = Sound(late.ip)
         Member.sound_port = sound.port
         phones = list(pool.map(lambda n: site.sip(n, register=True, kind=Member), CROWD))
@@ -309,15 +311,17 @@ def crowd(site):
             check(server.status()["legs"] == LEGS, f"{server.status()['legs']} legs, not {LEGS}")
             got = late.invite("102")
             check(got.status == 503, f"one more call gets {got}, not 503")
-            sent = sound.talk(late.server, pairs, 10)
+            work = server.status()["processor_ms"]
+            sent = sound.talk(late.server, pairs, TALK)
             status, lost_here = server.status(), sound.lost_here()
+            work = status["processor_ms"] - work
         finally:
             list(pool.map(SipPhone.close, phones))
             sound.close()
         wait_until(lambda: server.status()["legs"] == 0, 5, "all legs to be gone")
         got = late.invite("102")
         check(got.answered, f"after all of them have hung up, 101 could not call 102: {got}")
-        after = server.status()["memory_mb"]
+        after = server.status()["memory_kb"]
     times = sorted(sound.times)
     check(times, "nobody heard anything")
     middle, most, worst = (times[int((len(times) - 1) * part)] for part in (0.5, 0.999, 1))
@@ -326,7 +330,8 @@ def crowd(site):
               f"{sent} packets sent, {len(times)} heard, {lost_here} lost by the test itself\n"
               f"{middle * 1000:.2f} ms on their way in the middle, 999 of 1000 less than "
               f"{most * 1000:.2f} ms, the last one {worst * 1000:.2f} ms\n"
-              f"memory: {before} MB before, {status['memory_mb']} MB with all calls, {after} MB "
+              f"{work} ms of the processor in {TALK} s of sound\n"
+              f"memory: {before} KB before, {status['memory_kb']} KB with all calls, {after} KB "
               f"afterwards")
     check(not sound.strays, f"{sound.strays} packets went to someone else\n{detail}")
     check(len(times) + lost_here > 0.999 * sent, f"too many packets were lost\n{detail}")
@@ -334,6 +339,7 @@ def crowd(site):
     check(most < LATEST, f"sound is more than {LATEST * 1000:.0f} ms late\n{detail}")
     check(middle < MIDDLE, f"half of the sound takes more than {MIDDLE * 1000:.1f} ms\n{detail}")
     check(max(signed_in, connected) < ALL_AT_ONCE, f"more than {ALL_AT_ONCE} s\n{detail}")
-    check(status["memory_mb"] <= MEMORY_MB, f"more than {MEMORY_MB} MB\n{detail}")
-    check(after <= before + KEPT_MB, f"it keeps more than {KEPT_MB} MB\n{detail}")
+    check(work < WORK_MS, f"more than {WORK_MS} ms of the processor\n{detail}")
+    check(status["memory_kb"] <= MEMORY_KB, f"more than {MEMORY_KB} KB\n{detail}")
+    check(after <= before + KEPT_KB, f"it keeps more than {KEPT_KB} KB\n{detail}")
     return detail

@@ -96,9 +96,11 @@ md5_of() {
 }
 extension() { # number, user, password
   cat <<END
-    { "number": "$1", "name": "Phone $1", "mailbox": null, "devices": [{
+    { "id": "$(md5_of "$1")", "number": "$1", "name": "Phone $1", "takes_messages": false,
+      "shows": null, "minutes_a_day": null, "seconds": 30, "then": null, "away": false,
+      "devices": [{
         "id": "$2", "kind": "Desk", "digest": "$(md5_of "$2:rusterisk:$3")",
-        "connection_key": null, "can_wake": false, "may_listen": false }] }
+        "connection_key": null, "can_wake": false, "office": null }] }
 END
 }
 
