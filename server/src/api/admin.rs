@@ -341,7 +341,7 @@ pub async fn create(
                 DbError::AlreadyExists => ApiError::EXTENSION_EXISTS,
                 other => other.into(),
             })?;
-        let applied = state.engine.apply().await;
+        let applied = state.engine.apply_to(&number, Some(&desk.username)).await;
         let created = CreatedExtension {
             number: number.to_string(),
             name: name.to_string(),
@@ -387,7 +387,7 @@ pub async fn rename(
     let name = DisplayName::parse(&body.name)?;
     to_the_end(async move {
         state.db.rename_extension(&caller, &number, &name).await?;
-        Ok(state.tell_engine().await)
+        Ok(state.tell_engine_of(&number).await)
     })
     .await
 }
@@ -410,7 +410,7 @@ pub async fn add_desk_phone(
             .db
             .add_desk_phone(&caller, &number, (&desk).into())
             .await?;
-        let applied = state.engine.apply().await;
+        let applied = state.engine.apply_to(&number, Some(&desk.username)).await;
         let device = desk.into();
         Ok((
             StatusCode::CREATED,

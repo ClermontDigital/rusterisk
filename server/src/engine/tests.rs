@@ -113,7 +113,7 @@ impl Setup {
     /// The same as the API does it. Says whether the engine has it.
     async fn add(&self, extension: &str) -> bool {
         self.store(extension).await;
-        self.engine.apply().await
+        self.engine.apply_to(&number(extension), None).await
     }
 
     async fn pair(&self, extension: &str) -> DeviceId {
@@ -366,7 +366,7 @@ async fn a_row_that_the_engine_does_not_like_holds_up_nothing_else() {
     assert!(setup.engine.apply().await);
     setup.fake.dislikes(&["extension 102", "extension 103"]);
     for extension in ["102", "103"] {
-        assert!(setup.add(extension).await);
+        assert!(!setup.add(extension).await, "{extension} is not in use");
     }
     assert!(setup.remove(&stolen).await);
     let site = setup.fake.site().unwrap();
@@ -385,7 +385,7 @@ async fn a_row_that_the_engine_does_not_like_holds_up_nothing_else() {
 
     // So does an engine that takes the place of this one.
     setup.fake.dislikes(&["extension 105"]);
-    assert!(setup.add("105").await);
+    assert!(!setup.add("105").await);
     let site = setup.fake.site().unwrap();
     assert!(!has(&site, "105"));
     setup.fake.stop();

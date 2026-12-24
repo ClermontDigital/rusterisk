@@ -41,6 +41,7 @@ use crate::{
     mail::Caretaker,
     push::Reach,
     site::{Facts, describe, format_for},
+    types::{DeviceId, ExtensionNumber},
     wake::WakeEvent,
 };
 
@@ -163,7 +164,10 @@ impl Trouble {
                 "The call engine names a change with a number that cannot be right, and no later \
                  one can follow it. Ask whoever runs the server to restore a backup."
             }
-            Self::Db(_) => "The database could not be read.",
+            Self::Db(_) => {
+                "The server's database could not be read or changed. The server's log has the \
+                 details."
+            }
             Self::Unreachable(_) | Self::Gone => "The call engine cannot be reached.",
             Self::Silent => "The call engine does not answer.",
             Self::NotLetIn => {
@@ -316,11 +320,27 @@ impl Engine {
     /// Call this after every change to the database. Says whether the engine uses it. When it does
     /// not, the loop keeps trying.
     pub async fn apply(&self) -> bool {
+        self.apply_with(&[]).await
+    }
+
+    /// The same for what was added to this extension or changed in it, and for a new phone of it.
+    /// An engine that does not like it gets the site without it, and then does not use it.
+    pub async fn apply_to(&self, number: &ExtensionNumber, device: Option<&DeviceId>) -> bool {
+        let mut rows = vec![format!("extension {number}")];
+        rows.extend(device.map(|device| format!("device {device}")));
+        self.apply_with(&rows).await
+    }
+
+    async fn apply_with(&self, rows: &[String]) -> bool {
         let mut mine = 0;
         self.progress.send_modify(|progress| mine = progress.want());
         let mut progress = self.progress.subscribe();
         let tried = timeout(self.wait, progress.wait_for(|p| p.tried >= mine)).await;
-        matches!(tried, Ok(Ok(progress)) if progress.applied >= mine)
+        let Ok(Ok(progress)) = tried else {
+            return false;
+        };
+        let is_left_out = |row: &String| progress.problems.iter().any(|p| *p.row == **row);
+        progress.applied >= mine && !rows.iter().any(is_left_out)
     }
 
     /// The same for a change that nobody has to wait for, such as that a phone can be woken.

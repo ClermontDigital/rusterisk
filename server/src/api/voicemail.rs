@@ -141,7 +141,7 @@ pub async fn change(
     to_the_end(async move {
         state.db.change_voicemail(&caller, &number, &change).await?;
         state.mailer.look_soon();
-        Ok(state.tell_engine().await)
+        Ok(state.tell_engine_of(&number).await)
     })
     .await
 }
@@ -164,7 +164,7 @@ pub async fn new_person(
         state.mailer.look_soon();
         // The files of the person before have to go.
         state.voicemail.look_soon();
-        Ok(state.tell_engine().await)
+        Ok(state.tell_engine_of(&number).await)
     })
     .await
 }

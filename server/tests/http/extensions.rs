@@ -177,6 +177,45 @@ async fn a_removal_that_the_engine_does_not_know_of_is_not_called_applied() {
     assert_eq!(test.engine.site().unwrap().extensions, []);
 }
 
+/// An older engine can know a stricter rule. It uses everything else.
+#[tokio::test]
+async fn what_the_engine_does_not_like_is_not_called_applied() {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    let lost = test.pair("101").await;
+    test.engine.dislikes(&["extension 102"]);
+    assert_eq!(test.create("102").await["applied"], false);
+    let path = "/api/v1/extensions/102";
+    let changes = [
+        (path.to_owned(), json!({"name": "Sam"})),
+        (format!("{path}/voicemail"), json!({"on": false})),
+    ];
+    for (path, change) in changes {
+        let changed = test.admin("PATCH", &path, change).await;
+        assert!(!changed.applied(), "{path}");
+    }
+    let path = format!("{path}/new-person");
+    let changed = test.admin("POST", &path, json!({"name": "Alex"})).await;
+    assert!(!changed.applied());
+    let username = lost["sip"]["username"].as_str().unwrap();
+    let path = format!("/api/v1/devices/{username}");
+    assert!(test.admin("DELETE", &path, Value::Null).await.applied());
+    let status = test.admin("GET", "/api/v1/status", Value::Null).await;
+    let status = status.json();
+    assert_eq!(status["pending"], Value::Null);
+    assert_eq!(status["problems"][0]["row"], "extension 102");
+
+    test.engine.dislikes(&[]);
+    test.engine.dislikes_new_phones();
+    let path = "/api/v1/extensions/101";
+    let added = test.admin("POST", &format!("{path}/devices"), Value::Null);
+    assert_eq!(added.await.json()["applied"], false);
+    assert_eq!(test.pair("101").await["applied"], false);
+    assert_eq!(test.create("103").await["applied"], false);
+    let renamed = test.admin("PATCH", path, json!({"name": "Sam"})).await;
+    assert!(renamed.applied());
+}
+
 #[tokio::test]
 async fn an_extension_can_be_renamed() {
     let test = TestServer::start().await;
