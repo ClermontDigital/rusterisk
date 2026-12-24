@@ -8,7 +8,7 @@ use crate::{
     db::{Message, Removed},
     engine::{InUse, SetAside},
     time::{local_day, local_minute},
-    types::{DisplayName, ExtensionNumber, LinkKey, MailAddress},
+    types::{AccountName, DisplayName, ExtensionNumber, LinkKey, MailAddress},
 };
 
 pub struct Letter {
@@ -127,6 +127,14 @@ pub fn moved(person: Person<'_>) -> Letter {
     }
 }
 
+fn one_a_line(removed: &[Removed]) -> String {
+    let line = |phone: &Removed| match &phone.extension {
+        Some(number) => format!("- {} of extension {number}\n", phone.device),
+        None => format!("- {}\n", phone.device),
+    };
+    removed.iter().map(line).collect()
+}
+
 /// Whoever looks after the site, and what a mail to them needs.
 #[derive(Debug, Clone)]
 pub struct Caretaker {
@@ -153,7 +161,7 @@ impl Caretaker {
         };
         let (why, next) = match (aside.again_at, aside.in_use) {
             (Some(_), _) => (
-                "The call engine keeps going back to an older configuration. It has taken the \
+                "The call engine keeps going back to an older configuration. It was given the \
                  newest one more than once, and came back without it each time. Its disk may be \
                  full or broken.",
                 "Rusterisk tries again by itself, at most once an hour.",
@@ -170,18 +178,70 @@ impl Caretaker {
         let mut text = format!("{why} Since {since} {now}\n\n{next}\n");
         if !removed.is_empty() {
             text += "\nThese phones were removed and are signed in again:\n";
-        }
-        for phone in removed {
-            text += &match &phone.extension {
-                Some(number) => format!("- {} of extension {number}\n", phone.device),
-                None => format!("- {}\n", phone.device),
-            };
+            text += &one_a_line(removed);
         }
         if let Some(url) = &self.url {
             text += &format!("\nTo change something or to try again now: {url}\n");
         }
         Letter {
             subject: subject.into(),
+            text,
+            recording: None,
+        }
+    }
+
+    /// The first of them has signed in after the mail about the site.
+    pub fn phones_back(&self, removed: &[Removed]) -> Letter {
+        let mut text = format!(
+            "The call engine does not use the last change, so phones that were removed since then \
+             can sign in. These have done so:\n{}\n\
+             They can call until the engine takes a change again.\n",
+            one_a_line(removed)
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nTo change something or to try again now: {url}\n");
+        }
+        Letter {
+            subject: "A removed phone works again".into(),
+            text,
+            recording: None,
+        }
+    }
+
+    pub fn older_copy(&self) -> Letter {
+        let mut text = String::from(
+            "The call engine knows a newer configuration than the database of the server. So an \
+             older copy of the database is in use, such as one from a backup.\n\n\
+             What was changed after that copy was made is gone. Phones and accounts that were \
+             removed since then may work again, and so may old passwords.\n\n\
+             Look through the phones and the accounts now, and remove what should not be there.\n",
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nThe pages: {url}\n");
+        }
+        Letter {
+            subject: "An older copy of the data is in use".into(),
+            text,
+            recording: None,
+        }
+    }
+
+    /// Somebody has the password of this account and guesses the second factor.
+    pub fn password_known(&self, account: &AccountName) -> Letter {
+        let mut text = format!(
+            "Somebody has entered the right password of the account {account} many times in the \
+             last 24 hours, and a wrong code from the authenticator app each time. They are not \
+             signed in.\n\n\
+             Ask the person with this account. If it was not them, somebody else knows the \
+             password. Then they should choose a new one now, which they use nowhere else.\n\n\
+             The page \"Activity\" says from where it came. This mail comes at most once a day \
+             for each account.\n"
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nThe pages: {url}\n");
+        }
+        Letter {
+            subject: "Somebody else may know a password".into(),
             text,
             recording: None,
         }
@@ -329,6 +389,9 @@ mod tests {
         let letter = without_pages.site_set_aside(aside, &removed);
         let phones = format!("signed in again:\n- {known} of extension 102\n- {unknown}\n");
         assert!(letter.text.ends_with(&phones), "{}", letter.text);
+        let letter = without_pages.phones_back(&removed);
+        let phones = format!("have done so:\n- {known} of extension 102\n- {unknown}\n\n");
+        assert!(letter.text.contains(&phones), "{}", letter.text);
     }
 
     #[test]

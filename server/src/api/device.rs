@@ -79,7 +79,9 @@ pub async fn pair(
                 }
                 other => other.into(),
             })?;
-        let applied = state.engine.apply().await;
+        let applied = (state.engine)
+            .apply_to(&extension, Some(&phone.username))
+            .await;
         let paired = Paired {
             device_token: token.expose().to_owned(),
             extension: extension.to_string(),

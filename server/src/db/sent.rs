@@ -9,7 +9,7 @@ use super::{
     Action, Caller, Db, DbError, from_unix_seconds, mail::insert_notice, text, unix_seconds,
 };
 use crate::{
-    engine::InUse,
+    engine::{InUse, Told},
     mail::Letter,
     types::{DatabaseId, DeviceId, ExtensionNumber, MailAddress},
 };
@@ -21,6 +21,12 @@ pub struct Removed {
     /// Whose it was.
     pub extension: Option<ExtensionNumber>,
 }
+
+/// The engine can name very many phones, so this must be quick for each of them.
+const REMOVED_AMONG: &str = "\
+    SELECT value AS device, \
+           (SELECT extension FROM audit WHERE device = value ORDER BY id DESC LIMIT 1) AS extension \
+    FROM json_each(?) WHERE value NOT IN (SELECT username FROM devices)";
 
 impl Db {
     /// The name of this database, which it keeps for ever.
@@ -68,6 +74,55 @@ impl Db {
         Ok(next)
     }
 
+    /// Call this with the highest revision of this database that the engine names. If this database
+    /// has never given it, it is an older copy, and what was removed since then is back. Says
+    /// whether that is news, and puts the mail about it in line.
+    pub async fn notice_older_copy(
+        &self,
+        highest: u64,
+        mail: Option<(&MailAddress, Letter)>,
+    ) -> Result<bool, DbError> {
+        let mut tx = self.begin().await?;
+        // The next site gets a higher number than this.
+        let is_older = sqlx::query(
+            "UPDATE site SET older_since = ?1, revision = ?2, content = NULL WHERE revision < ?2",
+        )
+        .bind(unix_seconds(SystemTime::now()))
+        .bind(stored(highest)?)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if is_older {
+            if let Some((to, letter)) = mail {
+                insert_notice(&mut tx, to, &letter).await?;
+            }
+            tx.commit().await?;
+        }
+        Ok(is_older)
+    }
+
+    /// Since when an older copy is in use that nobody has looked through.
+    pub async fn older_copy(&self) -> Result<Option<SystemTime>, DbError> {
+        let row = sqlx::query("SELECT older_since FROM site").fetch_one(&self.pool);
+        let since: Option<i64> = row.await?.try_get("older_since")?;
+        Ok(since.map(from_unix_seconds))
+    }
+
+    /// Somebody has looked through phones and accounts, and removed what should not be there.
+    pub async fn check_older_copy(&self, by: &Caller) -> Result<(), DbError> {
+        let mut tx = self.begin_for(by).await?;
+        let done = sqlx::query("UPDATE site SET older_since = NULL WHERE older_since IS NOT NULL")
+            .execute(&mut *tx)
+            .await?;
+        if done.rows_affected() > 0 {
+            self.record_site(&mut tx, by, Action::CheckOlderCopy)
+                .await?;
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+
     /// Gives the site a new revision without a change, for an engine that has failed with it. It
     /// would not get the one from before again.
     pub async fn try_site_again(&self, by: &Caller) -> Result<(), DbError> {
@@ -80,13 +135,13 @@ impl Db {
         Ok(())
     }
 
-    /// Since when the engine uses this in the place of the site with this revision, and whether a
-    /// mail about it was written. The first time is now.
+    /// Since when the engine uses this in the place of the site with this revision, and what was
+    /// mailed about it. The first time is now.
     pub async fn set_aside(
         &self,
         revision: u64,
         in_use: InUse,
-    ) -> Result<(SystemTime, bool), DbError> {
+    ) -> Result<(SystemTime, Told), DbError> {
         let revision = stored(revision)?;
         let mut tx = self.begin().await?;
         let known =
@@ -96,10 +151,12 @@ impl Db {
                 .fetch_optional(&mut *tx)
                 .await?;
         if let Some(row) = known {
-            return Ok((
-                from_unix_seconds(row.try_get("since")?),
-                row.try_get("told")?,
-            ));
+            let told = match row.try_get("told")? {
+                0 => Told::Nothing,
+                1 => Told::TheEvent,
+                _ => Told::RemovedPhones,
+            };
+            return Ok((from_unix_seconds(row.try_get("since")?), told));
         }
         let now = unix_seconds(SystemTime::now());
         sqlx::query("REPLACE INTO set_aside (one, revision, in_use, since) VALUES (1, ?, ?, ?)")
@@ -109,7 +166,7 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok((from_unix_seconds(now), false))
+        Ok((from_unix_seconds(now), Told::Nothing))
     }
 
     /// The engine has worked for a while with the site that it should have.
@@ -124,11 +181,18 @@ impl Db {
     pub async fn tell_set_aside(
         &self,
         revision: u64,
+        told: Told,
         to: &MailAddress,
         letter: &Letter,
     ) -> Result<(), DbError> {
+        let told = match told {
+            Told::Nothing => 0,
+            Told::TheEvent => 1,
+            Told::RemovedPhones => 2,
+        };
         let mut tx = self.begin().await?;
-        sqlx::query("UPDATE set_aside SET told = 1 WHERE revision = ?")
+        sqlx::query("UPDATE set_aside SET told = ? WHERE revision = ?")
+            .bind(told)
             .bind(stored(revision)?)
             .execute(&mut *tx)
             .await?;
@@ -141,15 +205,10 @@ impl Db {
     /// older site, the engine can have let one in again.
     pub async fn removed_among(&self, phones: &[DeviceId]) -> Result<Vec<Removed>, DbError> {
         let ids: Vec<&str> = phones.iter().map(DeviceId::as_str).collect();
-        let rows = sqlx::query(
-            "SELECT value AS device, \
-             (SELECT extension FROM audit WHERE device = value ORDER BY id DESC LIMIT 1) \
-             AS extension \
-             FROM json_each(?) WHERE value NOT IN (SELECT username FROM devices)",
-        )
-        .bind(serde_json::json!(ids).to_string())
-        .fetch_all(&self.pool)
-        .await?;
+        let rows = sqlx::query(REMOVED_AMONG)
+            .bind(serde_json::json!(ids).to_string())
+            .fetch_all(&self.pool)
+            .await?;
         let removed = rows.iter().filter_map(|row| {
             let device = text(row, "device").ok()??;
             let extension = text(row, "extension").ok()?;
@@ -240,6 +299,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_older_copy_is_news_once() {
+        let (_dir, db) = open().await;
+        let last = db.revision_of("a", 0, None).await.unwrap();
+        let notice = async |highest| db.notice_older_copy(highest, None).await.unwrap();
+        for known in [0, last - 1, last] {
+            assert!(!notice(known).await, "{known}");
+        }
+        assert_eq!(db.older_copy().await.unwrap(), None);
+        assert_eq!(db.revision_of("a", last, None).await.unwrap(), last);
+
+        let newer = last + 1_000_000;
+        assert!(notice(newer).await);
+        assert!(db.older_copy().await.unwrap().is_some());
+        assert!(!notice(newer).await);
+        // Also if it is the same as before, because the engine knows that number as something else.
+        assert_eq!(db.revision_of("a", newer, None).await.unwrap(), newer + 1);
+        let by = Caller::admin();
+        for _ in 0..2 {
+            db.check_older_copy(&by).await.unwrap();
+            assert_eq!(db.older_copy().await.unwrap(), None);
+        }
+        let (audit, _) = db.audit(None, 10).await.unwrap();
+        let actions: Vec<_> = audit.iter().map(|entry| &*entry.action).collect();
+        assert_eq!(actions, ["check_older_copy"]);
+    }
+
+    #[tokio::test]
     async fn a_database_keeps_its_name() {
         let (dir, db) = open().await;
         let name = db.name().await.unwrap();
@@ -254,8 +340,8 @@ mod tests {
     async fn a_site_is_set_aside_since_the_first_time() {
         let (dir, db) = open().await;
         let (previous, nothing) = (InUse::Previous, InUse::EmergencyOnly);
-        let (_, is_told) = db.set_aside(5, previous).await.unwrap();
-        assert!(!is_told);
+        let (_, told) = db.set_aside(5, previous).await.unwrap();
+        assert_eq!(told, Told::Nothing);
         sqlx::query("UPDATE set_aside SET since = 1000")
             .execute(&db.pool)
             .await
@@ -266,7 +352,8 @@ mod tests {
             recording: None,
         };
         let to = MailAddress::parse("sam@office.example").unwrap();
-        db.tell_set_aside(5, &to, &letter).await.unwrap();
+        let event = Told::TheEvent;
+        db.tell_set_aside(5, event, &to, &letter).await.unwrap();
         db.close().await;
 
         let db = Db::open(&dir.path().join("test.db")).await.unwrap();
@@ -278,16 +365,20 @@ mod tests {
         let due = db.due_notices(SystemTime::now(), patience).await.unwrap();
         assert_eq!((due.len(), &*due[0].subject), (1, "News"));
         let since = from_unix_seconds(1000);
-        assert_eq!(db.set_aside(5, previous).await.unwrap(), (since, true));
+        assert_eq!(db.set_aside(5, previous).await.unwrap(), (since, event));
+        let phones = Told::RemovedPhones;
+        db.tell_set_aside(5, phones, &to, &letter).await.unwrap();
+        assert_eq!(db.set_aside(5, previous).await.unwrap(), (since, phones));
         // It has become worse, and then someone has tried it again.
         for (revision, in_use) in [(5, nothing), (6, nothing)] {
-            let (since, is_told) = db.set_aside(revision, in_use).await.unwrap();
-            assert!(since > from_unix_seconds(1000) && !is_told, "{revision}");
+            let (since, told) = db.set_aside(revision, in_use).await.unwrap();
+            assert!(since > from_unix_seconds(1000), "{revision}");
+            assert_eq!(told, Told::Nothing, "{revision}");
         }
-        db.tell_set_aside(6, &to, &letter).await.unwrap();
+        db.tell_set_aside(6, event, &to, &letter).await.unwrap();
         db.forget_set_aside().await.unwrap();
-        let (_, is_told) = db.set_aside(6, nothing).await.unwrap();
-        assert!(!is_told, "it has worked in between");
+        let (_, told) = db.set_aside(6, nothing).await.unwrap();
+        assert_eq!(told, Told::Nothing, "it has worked in between");
     }
 
     #[tokio::test]
@@ -310,5 +401,25 @@ mod tests {
         ];
         assert_eq!(db.removed_among(&among).await.unwrap(), expected);
         assert_eq!(db.removed_among(&[]).await.unwrap(), []);
+    }
+
+    /// While this goes on, nothing else can use the database.
+    #[tokio::test]
+    async fn the_record_is_not_read_through_for_each_phone() {
+        let (_dir, db) = open().await;
+        let plan = format!("EXPLAIN QUERY PLAN {REMOVED_AMONG}");
+        let plan = sqlx::query(&plan).bind("[]").fetch_all(&db.pool);
+        let steps: Vec<String> = plan
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get("detail"))
+            .collect();
+        assert!(
+            steps.iter().any(|step| step.contains("audit_by_device")),
+            "{steps:?}"
+        );
+        let reads_all = |step: &String| step.starts_with("SCAN audit");
+        assert!(!steps.iter().any(reads_all), "{steps:?}");
     }
 }

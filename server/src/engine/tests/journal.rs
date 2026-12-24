@@ -2,7 +2,7 @@
 
 use ::types::{Caller as Phone, Cause, Dialled, RecordId};
 use link::{Entry, Store};
-use sqlx::{Row, sqlite::SqliteRow};
+use sqlx::{Connection as _, Row, sqlite::SqliteRow};
 use tokio::time::sleep;
 
 use super::*;
@@ -178,11 +178,17 @@ async fn an_entry_that_only_a_newer_server_can_read_is_kept() {
     let long = format!("\"{}\"", "x".repeat(10_000));
     setup.fake.writes_something_new(Store::Calls, &long);
     setup.fake.writes(Store::Calls, call());
+    // This one it can read, and it would fill the disk all the same.
+    let limit = "x".repeat(100_000).into();
+    let device = None;
+    let too_long = Entry::LimitReached { limit, device };
+    setup.fake.writes(Store::Calls, too_long);
     setup.until_confirmed().await;
-    assert_eq!(setup.saved("calls").await, all(1..=3));
+    assert_eq!(setup.saved("calls").await, all(1..=4));
     let rows = setup.rows("calls").await;
     assert_eq!(rows[0].get::<&str, _>("entry"), new);
     assert_eq!(rows[1].get::<&str, _>("entry"), &long[..2_000]);
+    assert_eq!(rows[3].get::<&str, _>("entry").len(), 2_000);
     assert_eq!(setup.fake.hellos(), 1);
 }
 
@@ -214,4 +220,65 @@ async fn nothing_is_saved_after_an_entry_that_could_not_be() {
     setup.until_confirmed().await;
     assert_eq!(setup.saved("calls").await, all(1..=5));
     assert!(setup.engine.saves_journal());
+}
+
+/// Or each connection would begin with the same entries, and end for the same reason.
+#[tokio::test]
+async fn a_new_connection_does_not_end_the_rest_after_a_failure() {
+    let timing = EngineTiming {
+        journal_again: Duration::from_secs(1),
+        ..QUICK
+    };
+    let setup = Setup::with(timing.clone(), false).await;
+    setup.fake.start_again();
+    setup
+        .sql(
+            "CREATE TRIGGER no_room BEFORE INSERT ON journal \
+             BEGIN SELECT RAISE(ABORT, 'no room'); END",
+        )
+        .await;
+    let start = Instant::now();
+    setup.fake.writes(Store::Calls, call());
+    until(|| async { (!setup.engine.saves_journal()).then_some(()) }).await;
+    setup.sql("DROP TRIGGER no_room").await;
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    setup.fake.start_again();
+    setup.until_confirmed().await;
+    assert!(start.elapsed() >= timing.journal_again);
+    assert_eq!(setup.saved("calls").await, all(1..=1));
+}
+
+/// Its disk is slow, or somebody copies it. Calls and sleeping phones have nothing to do with that.
+#[tokio::test]
+async fn an_engine_never_thinks_that_a_slow_database_is_a_server_that_is_gone() {
+    let patience = Duration::from_secs(1);
+    let setup = Setup::new().await;
+    setup.fake.has_patience(patience);
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    let held = setup.hold_database().await;
+    setup.fake.start_again();
+    sleep(patience * 2).await;
+    held.close().await.unwrap();
+    setup.until_connected(true).await;
+    setup.until_nothing_waits().await;
+    assert_eq!(setup.fake.silences(), 0);
+
+    // It counts them when it reads them.
+    let hellos = 2;
+    until(|| async { (setup.fake.hellos() == hellos).then_some(()) }).await;
+    for is_entry in [true, false] {
+        let held = setup.hold_database().await;
+        if is_entry {
+            setup.fake.writes(Store::Calls, call());
+        } else {
+            setup.engine.update();
+        }
+        sleep(patience * 2).await;
+        held.close().await.unwrap();
+        setup.until_confirmed().await;
+        setup.until_nothing_waits().await;
+        assert_eq!((setup.fake.silences(), setup.fake.hellos()), (0, hellos));
+    }
 }

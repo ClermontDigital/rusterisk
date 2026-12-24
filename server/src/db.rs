@@ -6,6 +6,7 @@ use std::{
     io,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -18,7 +19,7 @@ use sqlx::{
     },
 };
 use thiserror::Error;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use tracing::error;
 
 use crate::{
@@ -97,38 +98,19 @@ pub enum DbError {
     LastRevision,
 }
 
-impl DbError {
-    /// Whether another change is going on that does not come to its end.
-    fn is_held(&self) -> bool {
-        match self {
-            // It keeps the only connection, or was left open on it.
-            Self::Sql(sqlx::Error::PoolTimedOut | sqlx::Error::InvalidSavePointStatement) => true,
-            Self::Sql(sqlx::Error::Database(error)) => {
-                let code = error.code().and_then(|code| code.parse::<u32>().ok());
-                // SQLITE_BUSY. The higher bits say more about it.
-                code.is_some_and(|code| code & 0xff == 5)
-            }
-            _ => false,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct DbTiming {
-    /// How often to look whether a change can begin.
+    /// How often to look whether our connection comes back.
     pub look_every: Duration,
-    /// How often while none can.
-    pub look_again: Duration,
-    /// After so long, something is wrong that does not get better by itself.
-    pub held_for: Duration,
+    /// After so long, a change does not come to its end any more.
+    pub stuck_for: Duration,
 }
 
 impl Default for DbTiming {
     fn default() -> Self {
         Self {
             look_every: Duration::from_secs(10),
-            look_again: Duration::from_secs(1),
-            held_for: Duration::from_secs(60),
+            stuck_for: Duration::from_secs(60),
         }
     }
 }
@@ -215,6 +197,8 @@ impl SiteChange {
 #[derive(Clone)]
 pub struct Db {
     pool: SqlitePool,
+    /// When somebody got the only connection the last time.
+    handed_out: Arc<Mutex<Instant>>,
     keep: Keep,
 }
 
@@ -249,14 +233,20 @@ impl Db {
         file.set_permissions(Permissions::from_mode(0o600))?;
         drop(file);
         migrate(path, migrations).await?;
+        let handed_out = Arc::new(Mutex::new(Instant::now()));
+        let last = handed_out.clone();
         let pool = SqlitePoolOptions::new()
             // Changes take milliseconds, so nothing gains from more, and none has to wait for a
             // lock that another one holds.
             .max_connections(1)
+            // It does not get old, and another program can hold the file when a new one is opened.
+            .max_lifetime(None)
+            .idle_timeout(None)
             // SQLite takes a change back by itself when the disk is full, but sqlx goes on
             // believing that it has begun. Such a connection can never begin another, so a new one
             // takes its place.
-            .before_acquire(|connection, _| {
+            .before_acquire(move |connection, _| {
+                *last.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
                 let is_free = !connection.is_in_transaction();
                 Box::pin(async move { Ok(is_free) })
             })
@@ -264,6 +254,7 @@ impl Db {
             .await?;
         Ok(Self {
             pool,
+            handed_out,
             keep: Keep::default(),
         })
     }
@@ -272,22 +263,23 @@ impl Db {
         self.pool.close().await;
     }
 
-    /// Ends when no change could begin for a long time, because another one does not come to its
-    /// end. A full disk or a file that cannot be written is something else: a restart would not
-    /// help.
-    pub async fn until_held(self, timing: DbTiming) {
+    /// Ends when whoever has our only connection has not given it back for a long time, so nobody
+    /// else can read or change anything. A new start gives us another one. It would not help
+    /// against another program that holds the file, or a full disk.
+    pub async fn until_stuck(self, timing: DbTiming) {
         loop {
-            let begins = async {
-                // One that has begun is taken back at once.
-                while self.begin().await.is_err_and(|error| error.is_held()) {
-                    sleep(timing.look_again).await;
-                }
-            };
-            if timeout(timing.held_for, begins).await.is_err() {
-                let seconds = timing.held_for.as_secs();
+            // It goes back at once. Nothing is asked of the file, because that could take long, and
+            // everybody else would have to wait.
+            drop(timeout(timing.stuck_for, self.pool.acquire()).await);
+            let handed_out = *self
+                .handed_out
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if handed_out.elapsed() >= timing.stuck_for {
+                let seconds = timing.stuck_for.as_secs();
                 error!(
                     seconds,
-                    "nothing could be changed, because something holds the database"
+                    "a change to the database does not come to its end, and nothing else can begin"
                 );
                 return;
             }
@@ -908,20 +900,37 @@ mod tests {
 
     const IMPATIENT: DbTiming = DbTiming {
         look_every: Duration::from_millis(10),
-        look_again: Duration::from_millis(10),
-        held_for: Duration::from_millis(100),
+        stuck_for: Duration::from_millis(300),
     };
 
     #[tokio::test]
     async fn a_change_that_nobody_ends_is_noticed() {
         let (_dir, db) = open().await;
         let watch = async || {
-            let wait = Duration::from_secs(1);
-            timeout(wait, db.clone().until_held(IMPATIENT)).await
+            let wait = Duration::from_secs(2);
+            timeout(wait, db.clone().until_stuck(IMPATIENT)).await
         };
         assert!(watch().await.is_err(), "all is well");
         db.forget_a_change().await;
         watch().await.unwrap();
+    }
+
+    /// Pushes and pages need to read only.
+    #[tokio::test]
+    async fn looking_after_the_connection_holds_up_nobody() {
+        let (dir, db) = open().await;
+        let file = dir.path().join("test.db");
+        let mut other = options(&file).connect().await.unwrap();
+        let begun = sqlx::raw_sql("BEGIN IMMEDIATE").execute(&mut other);
+        begun.await.unwrap();
+        let watch = tokio::spawn(db.clone().until_stuck(IMPATIENT));
+        for _ in 0..20 {
+            sleep(IMPATIENT.look_every).await;
+            let read = timeout(Duration::from_secs(1), db.extensions()).await;
+            read.expect("nobody holds it up").unwrap();
+        }
+        assert!(!watch.is_finished());
+        watch.abort();
     }
 
     /// It does not end the service either, which would not make any room.
@@ -941,7 +950,6 @@ mod tests {
         }
         let error = full.unwrap_err();
         assert!(error.to_string().contains("full"), "{error}");
-        assert!(!error.is_held());
         // Only the connection from before has no room.
         add(&db, "101").await.unwrap();
     }
@@ -971,7 +979,7 @@ mod tests {
         );
         // Another one does wait, and hears that it was in vain.
         let error = add(&db, "101").await.unwrap_err();
-        assert!(error.is_held(), "{error}");
+        assert!(error.to_string().contains("locked"), "{error}");
     }
 
     pub(super) async fn add(db: &Db, number: &str) -> Result<DeviceId, DbError> {

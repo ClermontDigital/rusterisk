@@ -69,14 +69,15 @@ text_type! {
     DeviceName
 }
 
+/// Whether a text with this can read as something that it is not. To Unicode, line separators and
+/// direction overrides are not control characters.
+pub fn hides_text(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')
+}
+
 impl DeviceName {
     pub fn parse(value: &str) -> Result<Self, Invalid> {
-        // Line separators and direction overrides are not control characters to Unicode, but can
-        // make a list of devices read as something it is not.
-        let hides_text = |c: char| {
-            c.is_control()
-                || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}')
-        };
         let valid = (1..=64).contains(&value.chars().count())
             && !value.chars().any(hides_text)
             && !value.trim().is_empty();

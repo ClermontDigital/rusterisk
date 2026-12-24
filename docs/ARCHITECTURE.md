@@ -17,15 +17,16 @@ It is made of two programs. The **engine** makes the calls. The **server** has t
 | | State |
 |---|---|
 | Calls between desk phones, changes to a call, what happens when a part fails | Work |
-| The link: `Hello`, `Alive`, `Apply`, `Status` | Works. A new site is checked and in use at once. It is not kept on the disk yet, so `saved` is false |
+| The link: `Hello`, `Alive`, `Apply`, `Status` | Works. A new site is checked and in use at once, and the engine keeps it on its disk. `saved` says whether that has gone well |
 | The site and its rules, all messages of the link, all entries of the journal, the form of numbers, the table of prefixes | Can be written, read and checked. Both sides can be built against them |
 | Offices, lines, outside numbers, groups, hours and limits | The engine takes a site that has them, and does nothing with them yet. An outside number or a group gets 404. A call to 000 gets 503 and is written down, and the status says for each office `NoTrunkAnswers`, or `NoRoute` if the site has no route |
 | Emergency calls | Each one from a phone that is signed in gets 503 at once and is written down. Room for them is kept free. The rest of the section "Emergency calls" is not built. A phone whose sign-in fails gets 401 and nothing is written down, and `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` has no effect yet |
-| Asking phones whether they are there, G.722, Opus and converting, the limit for calls that a device starts, what happens to a call without sound | Not in the engine yet |
+| G.722, Opus and converting, the limit for calls that a device starts, what happens to a call without sound | Not in the engine yet |
 | Transfers, voicemail, feature codes, waking a mobile phone | Not in the engine yet |
 | Apps and browsers | Cannot connect yet. Nothing can be signed in the name of a browser, and `Ticket` is answered with a `Done` that says so |
-| The journal | The engine writes `Began`, `Answered`, `Ended` and `Emergency` into its log. There is no journal on a disk, and the server gets nothing of it yet |
-| The server | Was written for an earlier design, and is being moved to this one. The routes under "API" exist, and those under "Planned routes" do not. The status has no `certificate` yet |
+| The journal | Works in the engine, for `Started`, `Began`, `Answered`, `Ended` and `Emergency`. The others come with what they are about. The server keeps all of them |
+| The server | Works with the link of the new engine: phones, the journal, waking phones, the status. That is tested against a stand-in for the engine, and not together with the engine itself yet. The routes under "API" exist, and those under "Planned routes" do not. The status has no `certificate` yet |
+| The proxy with its certificate and its settings, the containers of the server and the proxy, installation, updates and backups | Not there. What this page says about them is not final, see "The proxy" and "Installation, updates and backups" |
 
 ## Principles
 
@@ -69,7 +70,7 @@ The mobile app lives in a separate repository.
 
 The engine uses the host's network, because publishing hundreds of ports for sound through a bridge is slow and hides the addresses of callers.
 
-All containers run without root, with a read-only file system, without capabilities, with `no-new-privileges` and with a memory limit. The Docker socket is never mounted.
+All containers run without root, with a read-only file system, without capabilities, with `no-new-privileges`, with a memory limit and without core dumps, which would hold passwords, keys and the sound of calls. The Docker socket is never mounted.
 
 | Volume | `engine` | `server` | `proxy` |
 |---|---|---|---|
@@ -93,7 +94,8 @@ Both sockets accept one user each, which the kernel vouches for: `engine.sock` t
 | Sound | The sockets for sound, and `Sound` |
 | Link | The connection of the server. Reads and checks a whole site without holding up a call |
 | Disk, two | The site and the journal, and recordings |
-| Watchdog | Looks once a second whether every other thread has moved on, and ends the process when one has missed five checks in a row. It counts checks and not seconds, so a machine that was paused loses no calls |
+| Log | What the engine writes to its output. While Docker is stopped, nobody reads that. So no other thread ever waits for it: what has no room is counted, and the log says where lines are missing and how many. Warnings have some room of their own, and so does each call to 000 |
+| Watchdog | Looks once a second whether every thread has moved on, but not those for the disk and the log, and ends the process when one has missed five checks in a row. It counts checks and not seconds, so a machine that was paused loses no calls |
 
 One thread owns all calls, because a transfer, a group, a limit and "an emergency call takes the place of another call" concern several calls at once. With one owner there are no locks.
 
@@ -111,7 +113,7 @@ One thread owns all calls, because a transfer, a group, a limit and "an emergenc
 
 The engine listens on `/run/engine/engine.sock` and accepts user 10001 only. While one connection lives, a second one is closed at once. The engine speaks first. The server answers with `Hello`. If anything but `Alive` comes before that, or the `Hello` has another version, the engine closes the connection and says why in its log.
 
-**Framing.** Each message is a length of 4 bytes, big endian, and then JSON. `Apply` may have 2 MB, everything else 256 KB. A length of 0 or above the limit closes the connection. Both sides send `Alive` every 2 seconds, and after 5 seconds without anything the other side counts as gone.
+**Framing.** Each message is a length of 4 bytes, big endian, and then JSON. `Apply` may have 2 MB, everything else 256 KB. A length of 0 or above the limit closes the connection. Both sides send `Alive` every 2 seconds, and after 5 seconds without anything the other side counts as gone. The server goes on with that while it waits for its database.
 
 **The names in the JSON are those of the Rust types** in `crates/link`, such as `{"Seen":{"store":"Calls","seq":7}}` and `"Alive"`. In messages, a field that is not known is ignored. In a site, it is a mistake.
 
@@ -128,7 +130,7 @@ The engine listens on `/run/engine/engine.sock` and accepts user 10001 only. Whi
 |---|---|
 | `Hello` | The version of the messages, the formats of a site that it reads, the site that it uses, the one that it has set aside, and its journal |
 | `Alive` | |
-| `Applied` | The site is in use. `saved` says whether it is on the disk as well |
+| `Applied` | The site is in use. `saved` says whether it is on the disk as well. If it is not, the engine goes on trying, and `saved` in each `Status` says whether it is there now |
 | `Rejected` | The site broke a rule, with up to 100 of the rows that did. The one before stays in use |
 | `Status` | Phones that are signed in, legs, memory, how each line is, what a call to 000 would find from each office, minutes to the outside, who was dropped, and warnings |
 | `Done` | A request was carried out, such as `Ticket` or a change of a message, or why not |
@@ -136,6 +138,8 @@ The engine listens on `/run/engine/engine.sock` and accepts user 10001 only. Whi
 | `Journal` | Something that happened, for the record |
 
 There is no order to dial, to run something or to read a file.
+
+**The server does not trust the engine,** which reads what strangers send. Before it uses a message, it cuts what is too long: lists to the numbers in "Limits", texts to 200 characters without anything that begins a new line or turns the direction of the text, and entries of the journal to 2,000 bytes.
 
 ### The site
 
@@ -161,17 +165,17 @@ A number that can be shown is not a 13, 1300, 1800 or 190 number, because those 
 
 **A site that breaks a rule is refused whole.** Three things also need a flag from the server, because they are usually an accident: a site without phones that replaces one with phones, a site from another database, and a site that takes the last route for 000 away from any office. An office that never had a route is accepted, and the pages warn about it.
 
-**One bad row must not block everything else,** such as removing a stolen phone. So the server leaves out the rows that `check` names, and those that an older engine refuses, and warns about them on the pages.
+**One bad row must not block everything else,** such as removing a stolen phone. So the server leaves out the rows that `check` names, and those that an older engine refuses, and warns about them on the pages. Whoever has added or changed something that was left out gets `applied: false`.
 
 **Versions.** An update of the engine waits for calls, so a new server with an older engine is normal. The engine says which formats it reads, and the server writes the newest of them that it knows. Both know the present format and the one before. A rule of `check` that gets looser is a new format as well, or an older engine would refuse what its server accepts. Until the first release, the format is 1 and can still change.
 
 **Planned: a site that was set aside.** If the engine has failed with a site, it goes on with the one before, or with what is left for 000. `revision` in its `Hello` is always the site that is really in use, and 0 while that is only `emergency.json`. `set_aside` is the revision that it has failed with. It stays until that site or one that came after it has run for a minute, also when the engine or the server starts again.
 
 - The server never sends that revision again by itself, or it would end the calls that work now. The next change has a new revision and is sent as always. "Try again" on the page makes one without a change. A new revision is always higher than both numbers in `Hello`, also after a restore.
-- While the site before it is in use, phones work, and nothing else happens. But a phone that was removed since then works again, and so does an old password. The page and the mail name those phones.
+- While the site before it is in use, phones work, and nothing else happens. But a phone that was removed since then works again, and so does an old password. The page names those phones when they are signed in, and so does a mail. If none is signed in yet when the engine has just started, there is one more mail when the first of them is.
 - While only `emergency.json` is in use, no phone is signed in. Then the engine tries the sites that it has kept again: after 10 minutes, after that once an hour, and only while no leg is up. Each time it tries the newest, and if it fails with that, the one before at once. So each of them gets the mark that is described below, also one that has run before. It needs no server for that.
 - Pages, status and a mail say which site is in use and since when, and that the last change does not work. `applied` is false.
-- An engine whose disk takes nothing cannot write down which site it has failed with. It comes back with an older one and names none, after it had answered `Applied`. The first time the server sends the site again at once, because somebody may only have restarted the engine. The second time in a row it waits 10 minutes, and after that an hour each time. Pages, status and the mail say that the engine keeps going back to an older configuration. A change by a person is sent at once, and so is "Try again". A site that was in use for an hour starts from the beginning, and an engine without any site gets one at once, because it has no calls that could end.
+- An engine whose disk takes nothing cannot write down which site it has failed with. It comes back with an older one and names none. The first time the server sends the site again at once, because somebody may only have restarted the engine. If the engine had not even answered, the second time as well, because the connection may have ended for another reason. The next time in a row it waits 10 minutes, and after that an hour each time. Pages, status and the mail say that the engine keeps going back to an older configuration. A change by a person is sent at once, and so is "Try again". A site that was in use for an hour starts from the beginning, and an engine without any site gets one at once, because it has no calls that could end.
 
 ### The journal
 
@@ -188,31 +192,59 @@ Each call has one name, its `record`: 32 random hex digits that are the same in 
 | `Emergency` | A call to 000, with the office where the phone was. Once for each line when it is tried, and again when it answers. Once if there was no line to try |
 | `Trunk`, `LimitReached`, `Spent`, `RanAlone` | A line has changed, a limit was reached, 80, 100 or 120 percent of some minutes are used up, the server was away |
 
-The server saves an entry and its number in one database transaction and then confirms it with `Seen`. An entry that it cannot read, for example from a newer engine, is kept as it is and confirmed, so that it cannot block the others. If the engine has lost its disk, its journal has a new ID, and the server starts counting again. It keeps what it has seen for each ID, because an engine that cannot write to its disk takes an ID for that run only.
+The server saves an entry and its number in one database transaction and then confirms it with `Seen`. An entry that it cannot read, for example from a newer engine, is kept as it is and confirmed, so that it cannot block the others. Of one that is longer than 2,000 bytes, only the beginning is kept. If the engine has lost its disk, its journal has a new ID, and the server starts counting again. It keeps what it has seen for each ID, because an engine that cannot write to its disk takes an ID for that run only.
 
-**Planned.** An entry is sent at once, and goes to the engine's disk at the same time. So a full or slow disk keeps nothing from the server. No number is used twice, because the engine reserves them on its disk before it gives them. So there can be gaps, and nobody waits for a number that is missing. What is confirmed is deleted, except calls to 000 from the last 24 hours.
+**Sending and keeping.** An entry is sent at once, and goes to the engine's disk at the same time. So a full or slow disk keeps nothing from the server. Up to 100 of each store can be on their way before the server confirms them, and those in `Emergency` go first. What is confirmed is deleted, except calls to 000 from the last 24 hours. No number is used twice, because the engine reserves them on its disk before it gives them. At each start it begins above everything that it had reserved. So there can be gaps, and nobody waits for a number that is missing.
 
-**Planned: a server that has seen more.** At each start the engine begins above everything that it had reserved. A number from the server, in `Hello` or `Seen`, is compared with the last one that was given. A `Seen` above that is ignored, with a warning. If `Hello` is above it and the ID was read from the disk at this start, the disk is an old copy: the engine takes a new ID, once in a run, and closes the connection, so that its next `Hello` says it. Entries from before this start are not sent again and not deleted. If the ID is of this run already, the server is wrong: nothing of the journal is sent on this connection, the status warns, and `Apply` and everything else go on.
+**A new ID.** An entry belongs to one ID for ever, and the numbers go on from one ID to the next. If the disk does not let the engine reserve more numbers, the next entries get a new ID, because after a crash the old one could give them again. The server hears of it once it has everything that belongs to the old one: the engine closes the connection, and its next `Hello` says the new ID.
+
+**A server that has seen more** than the engine has made. A number from the server is compared with the last one that was sent in this run, and before anything is sent with the end of what was reserved before the start. A number counts as sent before its first byte is on its way, so no server can be too quick. A `Seen` above that is ignored, with a warning. If `Hello` is above it, there are two cases:
+
+- The ID was read from the disk at this start. Then the disk is an old copy, and the same numbers mean something else to the server. So everything since this start gets a new ID, once in a run. Entries from before it are not sent again and not deleted.
+- The ID is of this run. Then the server is wrong. Nothing of the journal is sent on this connection, the status warns, and `Apply` and everything else go on.
+
+**What can still be lost:**
+
+- The oldest entries of a store that is full. The status says how many.
+- If an old copy of the disk starts several times without the server, nobody notices that it is one. The server never gets a number twice, but it can take entries from those starts for some that it has.
+- If the disk does not answer at a start, or the engine reads nothing because it has failed while it was reading, the journal of that run is only in memory.
 
 ### What the engine keeps on its disk
 
-**Planned.** Today it keeps nothing.
+`minutes.json` and `machine` are planned.
 
 | In `/var/lib/engine` | For |
 |---|---|
-| `lock`, `starts.json` | Only one engine can use the volume. How often it failed within a minute, the site that it is about to use, and the one that it has set aside |
+| `lock`, `starts.json` | Only one engine can use the volume. How often it failed within a minute, on which start of the machine and with which release, when it has failed in the last 24 hours, the site that it is about to use, the one that it has set aside, and when what it left out goes |
 | `sites/<format>/current.json`, `previous.json` | The site in use and the one before, with checksums. Written under a new name, saved and renamed. A site becomes `previous.json` only after it has run for a minute, and one that was set aside never does |
 | `emergency.json` | A small site with only what 000 needs: offices, lines, their main numbers, which lead to the extension for calls back, and no phones. Written when a site that has a line has run for a minute, or at once if there is none yet |
+| `*.aside.json` | What the engine has failed with. A day after it is of no more use, it goes, because it holds digests of phones that may have been removed. A new start does not make it stay any longer |
+| `reserve` | 8 MB that are there only to be given up |
 | `registrations.json` | Where the desk phones are, and for how many seconds that is still good. Not until when, because the clock can be wrong after a power cut |
-| `journal/`, `emergency/`, `lines/`, `journal-id` | The three stores |
+| `journal/`, `emergency/`, `lines/` | The three stores `Calls`, `Emergency` and `Lines`, in files of up to 1,000 entries. Each line begins with its checksum, so a fault costs one entry and not the others |
+| `journal-id` | The ID of the journal, or several if the server does not have everything of the first yet. Up to which numbers may have been given, and up to which the server has them |
 | `minutes.json` | How many minutes to the outside there were in the last 24 hours |
 | `machine` | The machine that this data is right for. See "After a restore" |
 
 **After a power cut** the engine reads the current site, or else the one before. If there is none, it starts without phones and says so. The last good site never runs out. The engine needs no server, no DNS and no right clock to start.
 
-**If the engine fails while it begins to use a new site,** that one is set aside at once. For this, the engine writes down which one it is about to use, unless that site has already run for a minute. The mark goes when the site is saved or could not be saved. If the disk does not take the mark, the site is used without one, or a full disk could hold up the removal of a stolen phone.
+**If the engine fails while it begins to use a new site,** that one is set aside at once. For this, the engine writes down which one it is about to use, unless that site has already run for a minute. The mark goes when the site is saved, or when it has run for a minute. Until then the next start would not find that site, and would blame the good one that it finds instead. If the disk does not take the mark, the site is used without one, or a full disk could hold up the removal of a stolen phone.
 
 **If saved data makes the engine fail at every start,** it leaves out more each time: after three starts within a minute the registrations, then the current site, and then everything but `emergency.json`. Only a fault, a hang or a kill counts. A stop on request does not, from the signal on, and neither does a setting, a port or an address that does not fit, or a machine that has started again. Phones on local networks can then still call 000. What it left out is kept, and the status says what happened. See "a site that was set aside" above.
+
+- If it fails with `emergency.json` as well, it runs without any site for a minute and tries that one again. If it fails again, the next try comes with those of the whole sites.
+- If it is still reading when it fails for the fourth time in a row, or later, nobody knows with which file. So it reads none, and then tries them one after the other as if they had been left out. If only the older site works then, the engine puts the newer one aside. The server does not hear of that, and sends it again like a new one.
+- With another release, the last failure does not count, and what was set aside gets another try. The new release may have repaired the fault, or the old one may never have had it.
+- With `RUSTERISK_SITE_FILE`, nothing of this is counted until the server has sent a site. So it does not belong on a machine with a server: if the engine fails with the site of the server, no start would ever name it.
+- The status says how often the engine has ended in the last 24 hours without being asked to, however long it had run. A site that it fails with only after an hour is never set aside, so somebody has to see that.
+
+**A kept site that breaks a rule** is used all the same, and the status says which rule. The engine has written it itself, and a release with stricter rules must not leave an office without phones. Only a site that comes from the server is refused.
+
+**If the disk is full,** the engine gives up its `reserve` and tries once more, and the status says so. It makes the file again when there is room.
+
+**If the disk does not answer,** nobody waits for it for long. A start waits 10 seconds, begins without a site and says so, and hears all the same when it is asked to stop. What comes from the disk later is used only if the server has not brought a site by then. The phones have to sign in again in that case.
+
+**If the disk can only be read,** the engine works, but its starts cannot be counted. Then each of them begins with the same site.
 
 ## Types
 
@@ -269,8 +301,9 @@ A route must state who may call it. A route without a rule is refused.
 | Route | Who | Result |
 |---|---|---|
 | `GET /healthz` | anyone | `200 {"status":"ok"}`, even when the engine is down |
-| `GET /api/v1/status` | admin | `{"engine":"connected" or "unreachable","pending_changes":bool,"pending":{"since","reason"},"push":{"apns","fcm"},"mail","voicemail":{"state","bytes","limit"},"ignored_settings":[names],"certificate":{"expires_at","problem"},"engine_status":{"version","legs","emergency_legs","memory_mb","warnings":[text],"dropped":[{"address","times"}]},"emergency":[{"office","state"}],"set_aside":{"since","in_use":"previous" or "emergency_only","again_at"},"removed_phones":[{"username","extension"}],"journal","problems":[{"row","rule"}]}`. `engine_status` and `emergency` are null while nobody knows. The `state` of an office is `line_answers`, `other_office`, `no_line_answers` or `no_route`. `set_aside` is null when all is well, see "a site that was set aside". `again_at` is when the server sends that site again, and null when the engine has set it aside itself. `removed_phones` names phones that are signed in although they were removed, because the engine does not have the newest site. It is empty when nothing is pending, and null while nobody knows. `extension` is null when the audit record no longer says whose it was. `journal` is `ready`, or `failing` when the engine's journal could not be saved. The engine keeps it and sends it again every minute. `problems` names what was left out of the site. `pending` is null when nothing is waiting, and `certificate` in development. `push` says if mobile phones can be woken: `ready`, `not_configured` or `failing`, and `mail` says the same of mail. The `state` of voicemail is `ready`, `full`, `unreadable` or `off`. `ignored_settings` names settings that are not valid, see "Network and settings" |
+| `GET /api/v1/status` | admin | `{"engine":"connected" or "unreachable","engine_trouble":{"kind","reason"},"pending_changes":bool,"pending":{"since","reason","state":"not_applied" or "not_saved"},"push":{"apns","fcm"},"mail","voicemail":{"state","bytes","limit"},"ignored_settings":[names],"certificate":{"expires_at","problem"},"engine_status":{"version","legs","emergency_legs","memory_mb","warnings":[text],"dropped":[{"address","times"}]},"emergency":[{"office","state"}],"set_aside":{"since","in_use":"previous" or "emergency_only","again_at"},"older_copy":{"since"},"removed_phones":[{"username","extension"}],"journal","problems":[{"row","rule"}]}`. `engine_status` and `emergency` are null while nobody knows. The `state` of an office is `line_answers`, `other_office`, `no_line_answers` or `no_route`. `set_aside` is null when all is well, see "a site that was set aside". `again_at` is when the server sends that site again, and null when the engine has set it aside itself. `older_copy` is null when all is well. Otherwise the database is an older copy, and phones and accounts that were removed since it was made may work again, see "After a restore". `removed_phones` names phones that are signed in although they were removed, because the engine does not have the newest site. It is empty when nothing is pending, and null while nobody knows. `extension` is null when the audit record no longer says whose it was. `journal` is `ready`, or `failing` when the engine's journal could not be saved. The engine keeps it and sends it again every minute. `problems` names what was left out of the site. `pending` is null when nothing is waiting, and `certificate` in development. `push` says if mobile phones can be woken: `ready`, `not_configured` or `failing`, and `mail` says the same of mail. The `state` of voicemail is `ready`, `full`, `unreadable` or `off`. `ignored_settings` names settings that are not valid, see "Network and settings" |
 | `POST /api/v1/engine/try-again` | admin | `200 {"applied":bool}`. Gives the engine the site again that it has set aside, with a new revision. In the audit record as `try_site_again` |
+| `POST /api/v1/older-copy/checked` | admin | `204`. Somebody has looked through phones and accounts, and `older_copy` in the status is null again. In the audit record as `check_older_copy` |
 | `GET /api/v1/extensions` | admin | `[{"number","name","devices":[{"username","kind":"desk" or "mobile","name","platform","created_at"}],"nearly_full":bool}]`, with no secrets. A desk device has null for `name` and `platform`. `nearly_full` is about the mailbox, see "Voicemail" |
 | `POST /api/v1/extensions` | admin | Body `{"number","name"}`. `201` with one desk device: `{"number","name","device":{"username","password","realm"},"applied":bool}` |
 | `DELETE /api/v1/extensions/{number}` | admin | `200 {"applied":bool}`. Removes its devices too |
@@ -326,11 +359,25 @@ The GUI is one page that shows what belongs to its address. Anyone may load it, 
 | `GET /icon.svg` | anyone | The icon |
 | `GET /assets/{file}` | anyone | Scripts and styles. Their names change with their contents, so browsers may keep them |
 
-`applied` is false when the change is saved but the engine does not have it yet. The server keeps trying. Until then a removed phone still works, so whoever removed it must be told. Once it is applied, the phone cannot sign in, and its calls end within 5 seconds, except an emergency call.
+`applied` is false when the change is saved but the engine does not use it. Mostly it does not have it yet, and the server keeps trying. Until then a removed phone still works, so whoever removed it must be told. Once it is applied, the phone cannot sign in, and its calls end within 5 seconds, except an emergency call. If `applied` is false and nothing is `pending` in the status, the engine has refused something new, and `problems` says why.
 
 `expires_at` is UTC, such as `2026-01-31T09:30:00Z`. A value that breaks a rule gets `400`, a number that is taken gets `409`, and a pairing code that is unknown, used or expired gets `403` with the code `invalid_code`. An extension has at most 10 devices, and pairing one more gets `409`.
 
-In `GET /api/v1/status`, `since` is when the oldest change that is still waiting was made, and `reason` is a sentence for the admin.
+In `GET /api/v1/status`, `since` is when the oldest change that is still waiting was made, and `reason` is a sentence for the admin. `state` is `not_applied` while the engine does not use that change, so a removed phone may still ring. It is `not_saved` when the engine uses all changes, but does not have them on its disk: a removed phone can only work again if the engine restarts before this server reaches it. That follows `saved` in the engine's `Status`, and ends as soon as it is true.
+
+`engine_trouble` says why the server and the engine do not work together, also when no change waits for that. It is null when they do. `reason` is a sentence for the admin, and `kind` is one of these:
+
+| `kind` | What it means |
+|---|---|
+| `unreachable` | Nothing answers, or the engine has closed the connection. It is down or starts just now |
+| `silent` | The engine takes the connection and says nothing |
+| `wrong_user` | The engine runs, and lets only the user 10001 in. This server runs as another one |
+| `another_server` | The engine runs, and another server is connected to it |
+| `other_version` | The engine runs, and is of a release that does not fit to this server |
+| `other_database` | The engine runs with the phones of another database, and keeps them |
+| `unknown` | The engine says something that makes no sense. The server's log has more |
+
+Starting the engine again ends all calls. It can only help if it is `unreachable` or `silent`. With `other_database`, and for some releases with `other_version`, `engine` is `connected`.
 
 In a message, `left_at` is UTC, and `delete_on` is the day on which the message will be deleted, in the time zone of the site, such as `2027-03-24`. `number` is null when the caller hid it, and can be faked by a caller from outside. `name` is null unless one of our own phones called.
 
@@ -375,9 +422,10 @@ None of these exists yet. A route moves into the table above together with the c
 
 ### Protecting the API
 
-- **Audit record.** Every change, sign-in, refusal and emergency attempt is recorded with who, what and from where. The record is kept in the database, apart from request logs, so that a flood of requests cannot push it out. The newest 10,000 changes, 10,000 entries about messages, 1,000 sign-ins, 1,000 refusals and 1,000 emergency attempts are kept, each counted on its own. A refusal is recorded once a minute for each address, a token that does not work once an hour, and all of them together at most 60 times a minute. A sign-in with the right password and a wrong second factor is recorded as `second_factor`, because someone else may know that password. The answer does not say so. A link from a mail that does not work is recorded as `voicemail_link`. The GUI shows the record on the page "Activity".
+- **Audit record.** Every change, sign-in, refusal and emergency attempt is recorded with who, what and from where. The record is kept in the database, apart from request logs, so that a flood of requests cannot push it out. The newest 10,000 changes, 10,000 entries about messages, 1,000 sign-ins, 1,000 refusals and 1,000 emergency attempts are kept, each counted on its own. A refusal is recorded once a minute for each address, a token that does not work once an hour, and all of them together at most 60 times a minute. A sign-in with the right password and a wrong second factor is recorded as `second_factor`, because someone else may know that password. The answer does not say so. These and wrong confirmations have 60 a minute and 1,000 entries of their own, so that nobody without a password can hide them. The tenth `second_factor` of an account within 24 hours sends a mail, at most one a day for each account. A link from a mail that does not work is recorded as `voicemail_link`. The GUI shows the record on the page "Activity".
+- **The log has a limit for strangers.** Requests that came without a session or a token that works get 60 lines a minute together, and so do failures of the server. The next line says how many were left out. A request that is signed in always has its line.
 - **What let someone in is checked again** when all of the request has arrived and its turn has come, because that can take half a minute, and a session, the admin token or a phone can be removed in that time. Changes made by people check it once more, inside the change itself.
-- **One change at a time.** That is how the database works. Whoever is not signed in gets no turn before their code or key was found by reading. The only thing that is written for a stranger is the record of a refusal, with the limits above. If no change can begin for a minute, because another one does not come to its end, the server says so in its log and ends, and Docker starts it again. Calls do not need it.
+- **One change at a time.** That is how the database works. Whoever is not signed in gets no turn before their code or key was found by reading. The only thing that is written for a stranger is the record of a refusal, with the limits above. If one does not come to its end for a minute, the server says so in its log and ends, and whatever runs it has to start it again: nothing else can use its connection to the database, not even to remove a phone. If another program holds the database, a new start would not help. Then the server says so in its log, refuses changes, and goes on with everything else, such as the pages, pushes and the mail "Calls are not being recorded". Calls need neither.
 - **Behind a proxy.** The forwarded client address is used only when the request comes from an address in `RUSTERISK_TRUSTED_PROXIES`. The limits for each address then apply to the client behind the proxy.
 - **Guessing pairing codes and link keys.** After 10 failed attempts from one address in a minute, more get `429` with the code `too_many_attempts`. Attempts that work do not count.
 - **Encryption.** If `RUSTERISK_URL` is `https://`, every answer has `Strict-Transport-Security` for a year. The address given to mobile apps must be `wss://`. Plain `ws://` is accepted only for this machine, for development. The address is `RUSTERISK_WS_URL`. Without it, pairing gets `409` with the code `no_app_address`.
@@ -392,8 +440,8 @@ People sign in to the web GUI with a named account, a password and a code from a
 
 - **First account.** While there is no account, the GUI shows the setup page. It asks for the code in `/data/setup-code`, which only someone with access to the machine can read. The file is deleted when it has been used. Nothing is saved until the person has shown that their authenticator works. The `enrolment` from the first step is a 256-bit secret that lasts 10 minutes and allows five wrong codes. Deleting or resetting an account also cancels the setup codes it made, and so does changing its password or authenticator, because someone else may have made them.
 - **Every account is an administrator** in the first release. An audit entry names the account. A refused sign-in is recorded with the name only if that account exists, because people type passwords into the name field by mistake.
-- **Stored secrets.** Authenticator secrets are encrypted with the key in `/data/totp-key` (mode 0600), so that a copy of the database alone does not reveal them. Each is tied to its account. `rusterisk backup` saves it with the database, encrypted to a key that is not on the machine. Any other copy should keep the two apart. A snapshot of the whole disk has both, so whoever can read snapshots can read the secrets. Without it the authenticators stop working, but recovery codes still do.
-- **Lost authenticator or password.** A recovery code replaces the authenticator code once. To replace the authenticator for good, a signed-in person uses the account page. Someone with access to the machine can also run `rusterisk-server reset-account <name>`. It keeps the name, cancels the password, authenticator, recovery codes and sessions, and prints a setup code that works for that name only. It can be repeated, it is audited, and it works while the server runs.
+- **Stored secrets.** Authenticator secrets are encrypted with the key in `/data/totp-key` (mode 0600), so that a copy of the database alone does not reveal them. Each is tied to its account. **Planned:** a backup has it as well, locked with a key that is not on the machine. Any other copy should keep the two apart. A snapshot of the whole disk has both, so whoever can read snapshots can read the secrets. Without it the authenticators stop working, but recovery codes still do.
+- **Lost authenticator or password.** A recovery code replaces the authenticator code once. Recovery codes go on working after a change of the password. Nobody can sign in with them alone, and if they ended with it, whoever has them on paper would find that out on the day when they need one. Whoever thinks that somebody has seen them replaces the authenticator, which makes new ones. To replace the authenticator for good, a signed-in person uses the account page. Someone with access to the machine can also run `rusterisk-server reset-account <name>`. It keeps the name, cancels the password, authenticator, recovery codes and sessions, and prints a setup code that works for that name only. It can be repeated, it is audited, and it works while the server runs.
 - **Damaged accounts.** If the stored name or ID of an account makes no sense, nobody can sign in to it or reset it. The others still work, and such an account does not count when someone wants to delete the last one that can sign in. If all accounts are damaged, the way back in is `reset-account`, with any name. It shows their names, asks for a `yes`, and then removes them, which is audited. When the server starts the next time, it offers a setup code as it did the first time. Extensions and phones stay. This never happens by itself or over the network, because otherwise someone who can damage an account could make a new one.
 - **Cookie.** `__Host-rusterisk`, with `Secure`, `HttpOnly`, `SameSite=Strict` and `Path=/`. A session ends after 30 minutes without use, and after 12 hours in any case. One that was last used in the future ends too, because the clock was wrong. Requests that a page sends by itself carry `X-Rusterisk-Background: 1` and do not count as use, and neither does `GET /api/v1/session`. The session ID changes at every sign-in.
 - **Requests from other sites.** `RUSTERISK_URL` is the address of the site, `https://` except on this machine. Every changing request without a bearer token, including setup and sign-in, must have `Content-Type: application/json` and exactly that `Origin`. Anything else gets 403. `Host` and forwarded headers are never used for this, because a proxy can change them. Pairing is exempt, because the app sends no `Origin` and uses no cookie. Without the setting nobody can sign in.
@@ -502,9 +550,11 @@ The owner pays for whatever is dialled, also after a break-in. An answered call 
 
 The numbers are 000, 0000 (for people used to dialling 0 for a line), 106, 110, 111, 112, 117, 118, 119, 911, 933 and 999.
 
-They are part of the program. No setting can add or remove one. `+61` in front of one of them is ignored. A trunk is sent 106 for 106, and 000 for all others, because 112 does not work from fixed lines.
+They are part of the program. No setting can add or remove one. `+61` in front of one of them is ignored, and so is a `#` behind it, because many phones send a number with that key. A trunk is sent 106 for 106, and 000 for all others, because 112 does not work from fixed lines.
 
 **Who may call them.** Every phone that is signed in. **Planned:** a phone on a local network whose sign-in fails may as well, once it has answered one challenge with anything, because that proves its address. `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` is on by default.
+
+**Never refused for its form.** `urn:service:sos` counts as 000. Of a message with several parts, such as a location, only the one about the sound is read. If nobody can read it, the phone gets our offer. It does not matter what the message requires, whether it has one usable `Contact`, or whether there are headers behind the address (`?x=y`). And a call that a signed-in phone has made and that cannot be carried at all is written down like every other one. Three things are left out, and get a refusal without an entry: a message that cannot be read, one of another version of SIP, and one with the tag of a call that we do not know. That last one changes an old call, for example after a restart, and must never become a new call to 000.
 
 No limit for ordinary calls applies, on number, time or money. **Planned:** these are the only ones, so that one phone cannot use up what is kept free for all:
 
@@ -551,15 +601,16 @@ A wrong address is better than no call, because the person at 000 asks.
 
 ## SIP
 
-The engine speaks SIP over UDP with desk phones and trunks, and over a WebSocket behind the proxy with the app. It understands `REGISTER`, `INVITE`, `ACK`, `CANCEL`, `BYE`, `OPTIONS`, `REFER`, `NOTIFY`, and `SUBSCRIBE` for the lamp that shows new messages. `Allow` and `Supported` name only what works, and a message that needs more gets 420 or 405.
+The engine speaks SIP over UDP with desk phones and trunks, and over a WebSocket behind the proxy with the app. It understands `REGISTER`, `INVITE`, `ACK`, `CANCEL`, `BYE`, `OPTIONS`, `REFER`, `NOTIFY`, and `SUBSCRIBE` for the lamp that shows new messages. `Allow` and `Supported` name only what works. A method that we do not have gets 405. A request that begins something and requires more than we can do gets 420, except a call to 000. During a call we ignore what a request requires, because the call matters more.
 
 - **Signing in.** Every `REGISTER` and `INVITE` is challenged, except on a connection that was opened with a ticket: Digest with MD5, because that is what desk phones know, `qop=auth`, and the realm `rusterisk`. A challenge is good for 5 minutes and for the address it was sent to, and an answer works once. An unknown device, a wrong password and the name of a browser look alike.
+- **Phones that are refused.** The phone hears only that it is refused, or nothing at all. The log says from which address it came and why: a wrong name or password, a signature that is not what we asked for or not for this request, a `Contact` that cannot be used, a message that cannot be used, or a network where no phone may be. There is one line for each of these kinds in 10 seconds at most, and it says how many were left out. For a network where no phone may be it is one line in an hour, with the number of packets and of addresses. A username is written in full only if it has the form of ours, because people type the password into the wrong field.
 - **Nothing is remembered** of a UDP sender that has not answered a challenge. It gets one reply, at most twice as large as its request, and only if it is on a local network.
 - **Who may change a call.** Later requests must come from the same device, by its address, its connection or a new sign-in. The identifiers of a call prove nothing.
-- **Where messages go.** To the address that the phone signed in from, never to one that a message names. For trunks, `Contact` and `Route` are followed within `networks`, and to the addresses that the name of the trunk's own server gives. If one of those is missing in `networks`, the page warns until somebody has added it. Names in a message are never looked up.
-- **One phone, one place.** A new registration replaces the old one. It lasts as long as the phone asks, from 1 minute to 1 hour. For a browser it lasts as long as its connection.
-- Every 30 seconds the engine asks each phone whether it is there. One that does not answer is not rung until it signs in again or answers the next time.
-- **Planned: `X-Rusterisk-Call`** has the name of the call, in our `INVITE` and in our replies to phones. It never goes to a line. `X-PBX-Call-ID` is something else, see "Waking a mobile phone".
+- **Where messages go.** To the address that the phone signed in from, never to one that a message names. The port there is the one that the phone sends from if it asks for that with `rport`, and otherwise the one in its `Via`, or 5060 (RFC 3261, 18.2.2). Some phones listen on another port than they send from. On purpose we leave that rule if `Via` has another address than the one that the packet came from: then a router on the way has changed the address and the port, and only the port that the packet came from leads back through it. For trunks, `Contact` and `Route` are followed within `networks`, and to the addresses that the name of the trunk's own server gives. If one of those is missing in `networks`, the page warns until somebody has added it. Names in a message are never looked up.
+- **One phone, one place.** A new registration replaces the old one. It lasts as long as the phone asks, from 1 to 5 minutes, and the reply says so in `Contact` and in `Expires`. The phone is kept, and is rung, for 32 seconds longer, because its next request can be late or get lost. Some phones ask for an hour and keep to it, whatever they hear. So a phone that replies to our questions stays for the time that it asked for, up to an hour. One that has not replied, has stopped replying, or came back in time before is held to ours. The log says when a phone did not sign in again in time. For a browser the registration lasts as long as its connection. The address in its `Contact` can have 512 bytes, and with a longer one the phone gets 400. Over UDP, whoever gets the address of a phone that has just been switched off gets its questions and its calls until its registration ends.
+- **Asking phones.** Every 30 seconds the engine asks each desk phone with `OPTIONS` whether it is there, not all at the same moment. Any reply will do. A phone that has replied before and says nothing until the next question is not rung until it replies again or signs a request, except for a call back from emergency services. The log says when a phone is gone and when it is back, at most once an hour for each phone, and how often it happened in between. Some phones never reply to such questions, and others stop replying although they work. A phone that signs a request after it was silent counts as one of them until it replies again. They are asked every 5 minutes, are rung as long as they are signed in, and the log says once which ones they are. An app or a browser has a connection instead. The other end of a call is asked in the same way. There, 481 ("no such call") counts as a reply as well, unless the phone has started again since the call began.
+- **`X-Rusterisk-Call`** has the name of the call, in every `INVITE` to a phone and, once the call has begun, in every reply to an `INVITE` of a phone, except where the engine refuses a change by itself (415, 481, 491 and 500). It never goes to a line. `X-PBX-Call-ID` is something else, see "Waking a mobile phone".
 
 ## Sound
 
@@ -633,8 +684,8 @@ If the office address does not exist yet when the engine starts, it tries again 
 | `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` | **Planned.** `yes` or `no`. Whether phones on local networks can call emergency services when their sign-in fails. By default `yes`. While only `emergency.json` is in use, no phone can sign in, so they always can |
 | `RUSTERISK_EXTERNAL_ADDRESS` | **Planned.** The public address, which goes into messages to lines and to phones outside. An IPv4 address, or a name that is looked up every minute, where the last good answer stays. Without it, lines are told the office address, and the status warns |
 | `RUSTERISK_PLACE` | **Planned.** `office`, or `cloud` for a machine in a data centre. With `cloud`, there are no local networks unless `RUSTERISK_LOCAL_NETS` names them, or every machine in the same private network would count as a desk phone. By default `office` |
-| `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out. Without it, a new engine has no phones until the server sends a site. If the file is missing or wrong, the engine does not start |
-| `RUSTERISK_LOG` | How much is logged, such as `info` or `debug` |
+| `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out, and not for a machine with a server. Without it, a new engine has no phones until the server sends a site. If the file is missing or wrong, the engine does not start |
+| `RUSTERISK_LOG` | How much is logged, such as `info` or `debug`. With `debug`, the engine also writes down whom people call |
 
 These are for tests only, and an engine in an office has none of them:
 
@@ -650,18 +701,18 @@ These are for tests only, and an engine in an office has none of them:
 
 | Setting | Meaning |
 |---|---|
-| `RUSTERISK_NAME` | The one name of the site, such as `pbx.example`. The next two are made from it |
+| `RUSTERISK_NAME` | **Planned.** The one name of the site, such as `pbx.example`. The next two are made from it |
 | `RUSTERISK_URL` | The address people use for the web pages, such as `https://pbx.example`. Without it nobody can sign in |
 | `RUSTERISK_WS_URL` | The address that the app connects to, such as `wss://pbx.example/ws`. Without it no mobile phone can be paired |
 | `RUSTERISK_TRUSTED_PROXIES` | Addresses of the proxy in front of the API, so that limits apply to each client and not to the proxy. Name the proxy only, never its whole network |
 | `RUSTERISK_TIMEZONE` | The time zone of the site, such as `Australia/Brisbane` |
 | `RUSTERISK_EXTERNAL_ADDRESS` | The public address of the site. Empty if no phone is used outside and no line needs it |
-| `RUSTERISK_WARNING_MAIL` | Where warnings go: a change that does not work, and once a day that calls cannot be recorded. **Planned:** limits that are nearly reached, confirmed changes, what connections do, a restored machine. Without it, no warnings are sent. It is a setting of the machine, so that nobody can turn the warnings off on a page |
+| `RUSTERISK_WARNING_MAIL` | Where warnings go: a change that does not work, a password that somebody else may know, and once a day that calls cannot be recorded. **Planned:** limits that are nearly reached, confirmed changes, what connections do, a restored machine. Without it, no warnings are sent. It is a setting of the machine, so that nobody can turn the warnings off on a page |
 | `RUSTERISK_MOST_MINUTES_A_DAY`, `RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY` | **Planned.** The highest limits that can be set on a page. Without the first, no line can be added. Without the second, it is 0 |
 | `RUSTERISK_CALLS_DAYS` | **Planned.** How long the history is kept, from 30 to 1,100. Default 400 |
-| `RUSTERISK_CERTIFICATE` | `automatic` (Let's Encrypt, over port 443 only) or `own` (`fullchain.pem` and `key.pem` in `/etc/rusterisk/certificate`) |
-| `RUSTERISK_PHONES_PER_ADDRESS` | Connections of apps from one address, for the proxy. Raise it if the router makes a whole office look like one address |
-| `RUSTERISK_BRIDGE` | First three numbers of the Docker network that the proxy and the server are on. Default `172.30.77` |
+| `RUSTERISK_CERTIFICATE` | **Planned.** `automatic` (Let's Encrypt, over port 443 only) or `own` (`fullchain.pem` and `key.pem` in `/etc/rusterisk/certificate`) |
+| `RUSTERISK_PHONES_PER_ADDRESS` | **Planned.** Connections of apps from one address, for the proxy. Raise it if the router makes a whole office look like one address |
+| `RUSTERISK_BRIDGE` | **Planned.** First three numbers of the Docker network that the proxy and the server are on. Default `172.30.77` |
 
 The server does not stop when one of its settings is not valid. It logs the reason, carries on as if the setting were not there, and names it in `ignored_settings` of the status and on the web pages.
 
@@ -829,7 +880,7 @@ Apple and Google tie the keys to the app, and a key can reach every phone that h
 | `RUSTERISK_APNS_APP_ID` | The app's identifier. Pushes go to `<identifier>.voip` |
 | `RUSTERISK_FCM_KEY_FILE` | Google's service account file, limited to sending messages |
 
-The two files are paths inside the container. A key itself never goes into a variable, because anyone who can look at the container can read those. Mount each file as a secret, which is read-only, with a `compose.override.yaml` beside `compose.yaml`:
+The two files are paths inside the container. A key itself never goes into a variable, because anyone who can look at the container can read those. Mount each file as a secret of the server's container, which is read-only. With Docker Compose, for a service `server`:
 
 ```yaml
 services:
@@ -851,8 +902,6 @@ The settings are then `RUSTERISK_APNS_KEY_FILE=/run/secrets/apns-key` and `RUSTE
 - A phone gets at most 10 pushes a minute, so that repeated calls cannot flood it. Desk phones still ring.
 - **Planned:** a phone also says with `app` which app it is. If the server has no keys for that one, it gets `409 other_app`, and the pages say that nothing can wake this phone.
 - For pushes, the server connects only to Apple's and Google's fixed addresses, over TLS. It never follows a redirect. The only other address that it connects to is the mail server in its settings.
-
-In production, put the key files in `/etc/rusterisk/push`, owned by 10001 with mode 0400, and set `RUSTERISK_APNS_KEY_FILE=/push/apns-key.p8` and `RUSTERISK_FCM_KEY_FILE=/push/fcm-key.json` in `site.env`. `compose.override.yaml` is not read there.
 
 **Pairing QR code:** `<server URL>/pair#code=<code>`. The code is after the `#`, so it is never sent in a web request or written to a proxy log. `ws_url` must be a `wss://` address that phones can reach.
 
@@ -956,7 +1005,9 @@ Mail also needs `RUSTERISK_URL`, for its links. `mail` in the status is `failing
 
 ## After a restore
 
-**Planned.** The commands that this section names will change with the new installation, and what they have to do stays. An older copy of the data brings back what was removed after it was made: phones, accounts, mail addresses, secrets of connections. So a machine with restored data waits for a person, and desk phones, lines and 000 work at once.
+**An older database with a newer engine is noticed today.** The engine names the site that it uses, and the database knows the last one that it has given. If the engine names a newer one of the same database, an older copy of the database is in use, such as one from a backup. The server says so once in its log and by mail, and in the status until an administrator says that they have looked through phones and accounts. The engine gets what the copy has, so what was removed since then may work again until somebody removes it.
+
+**Planned: everything else.** The commands that this section names will change with the new installation, and what they have to do stays. An older copy of the data brings back what was removed after it was made: phones, accounts, mail addresses, secrets of connections. So a machine with restored data waits for a person, and desk phones, lines and 000 work at once.
 
 **How it is noticed.** Before Docker starts, a small unit writes the ID that the machine has in its firmware to `/run/rusterisk/machine`, or `none`. Docker does not depend on it, and starts after 10 seconds in any case. The volume of the server and that of the engine each have a file `machine` with the ID that their data is right for. If the two are not the same, there is a mark. A copy on another machine has another ID, `rusterisk restore` and `rusterisk back` leave the files out, and a unit that has failed leaves nothing, which is not the same either. `rusterisk update` keeps them.
 
@@ -972,7 +1023,7 @@ Mail also needs `RUSTERISK_URL`, for its links. `mail` in the status is `failing
 
 The page then shows one list of everything that may be out of date: accounts, connections, phones, mail addresses, `if_unreachable`, limits, countries, addresses of pages, and how each line is. The person removes what should not be there, and one confirmed click ends the mark.
 
-An old disk that is put back into the same machine is not noticed, and nor is a machine without an ID. For these there is `rusterisk restored`, before the internet is let in again. `rusterisk check` says if a machine has no ID.
+If the data of the server and of the engine are put back together into the same machine, that is not noticed, and nor is a machine without an ID. For these there is `rusterisk restored`, before the internet is let in again. `rusterisk check` says if a machine has no ID.
 
 ## Known limits
 
@@ -980,5 +1031,5 @@ An old disk that is put back into the same machine is not noticed, and nor is a 
 - The sound of desk phones is not encrypted. Whoever can listen on the office network can hear it.
 - A phone without any sign-in cannot answer a challenge, so it cannot call emergency services. Some phones refuse to dial at all then.
 - A backup brings back messages that were erased and phones that were removed after it was made.
-- An old disk in the same machine brings such things back without anybody noticing. See "After a restore".
+- If the data of the server and of the engine are put back together into the same machine, such things come back without anybody noticing. See "After a restore".
 - An administrator can pair a phone with an extension or change its mail address, and so get at its messages. Both are in the audit record.

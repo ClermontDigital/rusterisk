@@ -96,6 +96,8 @@ function change(entry: AuditEntry): string {
       return `${by} used a recovery code instead of the authenticator`;
     case "try_site_again":
       return `${by} had the last change tried again that had not worked`;
+    case "check_older_copy":
+      return `${by} checked phones and accounts after an older copy of the data had come back`;
     default:
       // A newer server can do things that this page does not know.
       return `${by} did something else: ${entry.action.replaceAll("_", " ")}`;

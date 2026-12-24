@@ -160,11 +160,21 @@ fn small_oddities() {
             "Contact: <sip:d00000000000000a1@192.168.1.11:5060>",
             "Contact: <sips:a@[::1]:1;x>;y",
         ),
+        // [badinv01] Semicolons with nothing between them.
+        (";tag=from3", ";;tag=from3"),
+        (";tag=from3", ";tag=from3;"),
+        (TO, "To: <sip:102@192.168.1.2>;\r\n"),
+        (TO, "To: <sip:102@192.168.1.2>;a=b; ;\r\n"),
+        (";branch=", ";;branch="),
+        (";branch=z9hG4bK", "; ;branch=z9hG4bKx;x="),
+        ("a1@192.168.1.11:5060>", "a1@192.168.1.11:5060>;"),
         // Without a length, everything is the body.
         ("Content-Length: ", "Unknown: "),
     ] {
         let ringing = is_a_call(replaced(from, to));
         assert_eq!(ringing.all("From").len(), 1);
+        assert!(!ringing.header("To").contains(";;"));
+        assert!(!ringing.header("Via").contains(";;"));
     }
     // [longreq] Very long values.
     let long = "x".repeat(3000);
@@ -247,6 +257,16 @@ fn replies_of_phones_that_are_odd_but_right() {
         world.send(BEN_AT, &reply);
         assert_eq!(world.event(), SignalEvent::Rings { leg, early: None });
     }
+    let mut world = World::new();
+    let (leg, invite) = ring_ben(&mut world, 1);
+    let ok = invite.reply("200 OK", "ben", ANSWER);
+    world.send(BEN_AT, &ok.replace(";tag=ben", ";;tag=ben; ;"));
+    let answered = SignalEvent::Answered {
+        leg,
+        sdp: Some(sdp(ANSWER)),
+    };
+    assert_eq!(world.event(), answered);
+    assert_eq!(world.got_one(BEN_AT, "ACK").tag("To"), "ben");
     // Sound before the answer, and an answer without it and without a place.
     let mut world = World::new();
     let (leg, invite) = ring_ben(&mut world, 1);
@@ -374,9 +394,6 @@ fn a_message_can_pass_ten_machines() {
 #[test]
 fn mistakes_that_get_a_reply() {
     for (from, to, code) in [
-        // [badinv01] Separators with nothing between them.
-        (";tag=from3", ";;tag=from3", "400"),
-        (";tag=from3", ";tag=from3;", "400"),
         (FROM, "From: <sip:a@b>;tag=\r\n", "400"),
         (FROM, "From: <sip:a@b>;tag=a b\r\n", "400"),
         // [clerr, ncl, mcl01]
@@ -522,7 +539,6 @@ fn mistakes_that_get_none() {
         ("Via: SIP/2.0/UDP ", "Via: HTTP/2.0/UDP "),
         ("Via: SIP/2.0/UDP ", "Via: SIP/2.0/UDP"),
         ("Via: SIP/2.0/UDP ", "Via: SIP/2.0/UDP a b"),
-        (";branch=", ";;branch="),
         (";branch=", ";branch=a b"),
         // Lines that are none.
         ("Max-Forwards: 70", "Max-Forwards 70"),
@@ -581,7 +597,6 @@ fn replies_with_mistakes_are_dropped() {
             "Via: SIP/2.0/UDP 192.0.2.198;branch=z9hG4bK1saber23\r\nUnknown: ",
         ),
         ("Via: ", "Unknown: "),
-        (";tag=ben", ";tag=ben;;"),
         ("Content-Length: ", "Content-Length: 9"),
         ("Call-ID: ", "Call-ID: a\r\nCall-ID: "),
     ] {

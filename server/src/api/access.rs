@@ -119,18 +119,40 @@ async fn check(State(guard): State<Guard>, request: Request, next: Next) -> Resp
     let method = request.method().clone();
     let path = request.extensions().get::<MatchedPath>().cloned();
     let access = guard.rule(&method, path.as_ref());
-    let response = match admit(&guard.state, access, request).await {
-        Ok((request, _room)) => next.run(request).await,
-        Err(refusal) => refusal.into_response(),
+    let (response, is_signed) = match admit(&guard.state, access, request).await {
+        Ok((request, _room)) => {
+            let is_signed = is_signed(&request);
+            (next.run(request).await, is_signed)
+        }
+        Err(refusal) => (refusal.into_response(), false),
     };
     // The route as written, because the real path may hold what someone typed by mistake.
     let route = path.as_ref().map_or("", MatchedPath::as_str);
     if route != "/healthz" {
-        let status = response.status().as_u16();
-        let ms = started.elapsed().as_millis();
-        info!(%method, route, status, ms, "request");
+        let line = if is_signed {
+            Some(None)
+        } else {
+            guard.state.strangers_logged.line(Instant::now())
+        };
+        if let Some(left_out) = line {
+            let status = response.status().as_u16();
+            let ms = started.elapsed().as_millis();
+            info!(%method, route, status, ms, left_out, "request");
+        }
     }
     response
+}
+
+/// Whether it came with a session or a token that works. Without one, anyone can send as many as
+/// they like, and the log must not grow with them.
+fn is_signed(request: &Request) -> bool {
+    let caller = request.extensions().get::<Caller>();
+    caller.is_some_and(|caller| {
+        matches!(
+            caller.who,
+            Who::Account(_) | Who::AdminToken | Who::Device(_)
+        )
+    })
 }
 
 /// Lets a request in once all of it has arrived, or not. The permit is for as long as it takes to
@@ -373,7 +395,10 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::api::{routes, tests::state};
+    use crate::{
+        api::{LINES_FOR_STRANGERS, routes, tests::state},
+        test_log::capture,
+    };
 
     async fn status(router: &Router, method: Method, path: &str, token: &str) -> (u16, String) {
         let request = Request::builder()
@@ -451,6 +476,31 @@ mod tests {
             .collect();
         assert!(!documented.is_empty());
         assert_eq!(built, documented);
+    }
+
+    /// Anyone can send requests without end, and the log is on the same disk as the database.
+    #[tokio::test]
+    async fn strangers_cannot_fill_the_log() {
+        let (logged, _guard) = capture(tracing::Level::INFO);
+        let (_dir, state) = state().await;
+        let router = routes().build(state);
+        let ask = async |path, token| status(&router, Method::GET, path, token).await.0;
+        for _ in 0..200 {
+            assert_eq!(ask("/api/v1/status", "guess").await, 401);
+            assert_eq!(ask("/api/v1/session", "").await, 200);
+        }
+        let lines = |route: &str| {
+            let text = logged.text();
+            let lines = text.lines().filter(|line| line.contains(route));
+            lines.count()
+        };
+        let by_strangers = lines("/api/v1/status") + lines("/api/v1/session");
+        assert_eq!(by_strangers, LINES_FOR_STRANGERS);
+        // They take no room from those who are signed in.
+        for _ in 0..LINES_FOR_STRANGERS {
+            assert_eq!(ask("/api/v1/extensions", "admin").await, 200);
+        }
+        assert_eq!(lines("/api/v1/extensions"), LINES_FOR_STRANGERS);
     }
 
     /// Every closed route, asked with no token, a wrong one, and the other kind.

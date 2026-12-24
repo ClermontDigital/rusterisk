@@ -10,7 +10,9 @@ CREATE TABLE site (
     revision INTEGER NOT NULL,
     -- A hash of the site with this revision. Null if the next site has to have a new one, even if
     -- it is the same.
-    content  TEXT
+    content  TEXT,
+    -- Since when an older copy of this database is in use, until somebody has looked through it.
+    older_since INTEGER
 ) STRICT;
 
 INSERT INTO site (one, database, revision) VALUES (1, lower(hex(randomblob(16))), 0);
@@ -23,8 +25,9 @@ CREATE TABLE set_aside (
     -- The site before it, or only what calls to emergency services need.
     in_use   TEXT    NOT NULL CHECK (in_use IN ('previous', 'emergency_only')),
     since    INTEGER NOT NULL,
-    -- Whether there is a mail about it.
-    told     INTEGER NOT NULL DEFAULT 0
+    -- 0: nobody has mail about it. 1: there is one. 2: it says which removed phones are signed in,
+    -- or one more does.
+    told     INTEGER NOT NULL DEFAULT 0 CHECK (told IN (0, 1, 2))
 ) STRICT;
 
 -- What the call engine has written down: calls, uses of lines, and calls to emergency services.
@@ -188,6 +191,8 @@ CREATE TABLE accounts (
     totp_step       INTEGER NOT NULL DEFAULT 0,
     created_at      INTEGER NOT NULL,
     last_sign_in_at INTEGER,
+    -- When a mail said last that somebody else may know the password.
+    warned_at       INTEGER,
     CHECK ((password_hash IS NULL) = (totp_secret IS NULL))
 ) STRICT;
 
@@ -242,7 +247,7 @@ CREATE TABLE audit (
     -- The oldest entries are deleted when there are many. Each kind is counted on its own, so
     -- that a flood of one does not push out the others.
     kind      TEXT    NOT NULL CHECK (kind IN (
-        'change', 'refusal', 'emergency', 'sign-in', 'voicemail')),
+        'change', 'refusal', 'serious-refusal', 'emergency', 'sign-in', 'voicemail')),
     action    TEXT    NOT NULL,
     -- A kind and a name. Otherwise an account could be called like a device.
     who_kind  TEXT    NOT NULL CHECK (who_kind IN (
@@ -260,3 +265,4 @@ CREATE TABLE audit (
 ) STRICT;
 
 CREATE INDEX audit_by_kind ON audit (kind, id);
+CREATE INDEX audit_by_device ON audit (device, id);

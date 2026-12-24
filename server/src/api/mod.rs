@@ -32,28 +32,34 @@ use axum::{
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::Semaphore;
 use tower_http::{limit::RequestBodyLimitLayer, timeout::TimeoutLayer};
-use tracing::error;
+use tracing::{error, warn};
 
 use self::{
     access::{Access, Routes},
     client::TrustedProxies,
     error::ApiError,
-    limit::{AtOnce, Budget, RateLimit, Recent, RefusalLimit},
+    limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
     web::WebFiles,
 };
 use crate::{
     db::{Db, NewDevice, Refusal},
     engine::Engine,
-    mail::Mailer,
+    mail::{Caretaker, Mailer},
     push::Pusher,
     signin::{Checks, SignIn, site::SiteUrl},
-    types::{AccountName, DeviceId, MessageId, Secret, SipDigest, new_device_id, new_password},
+    types::{
+        AccountName, DeviceId, ExtensionNumber, MessageId, Secret, SipDigest, new_device_id,
+        new_password,
+    },
     voicemail::Voicemail,
     wake::Calls,
 };
 
 /// Every body this service accepts is a small JSON object.
 const MAX_BODY_BYTES: usize = 16 * 1024;
+
+/// In the log, in a minute. One page of the web GUI needs about ten.
+pub const LINES_FOR_STRANGERS: usize = 60;
 
 /// A player asks for a recording in several parts. All of them are one time of listening.
 pub const ONE_PLAY: Duration = Duration::from_secs(10 * 60);
@@ -65,6 +71,8 @@ pub struct Service {
     pub pusher: Arc<Pusher>,
     pub voicemail: Arc<Voicemail>,
     pub mailer: Arc<Mailer>,
+    /// Who gets a mail when somebody else may know a password.
+    pub caretaker: Option<Caretaker>,
     pub sign_in: SignIn,
     pub web: WebFiles,
     pub ws_url: Option<String>,
@@ -74,6 +82,7 @@ pub struct Service {
     pub pair_limit: RateLimit,
     pub link_limit: RateLimit,
     pub refusal_limit: RefusalLimit,
+    pub strangers_logged: LogLimit,
     pub trusted_proxies: TrustedProxies,
     /// Room for requests at the same time. Phones, pairing and links have their own, so that none
     /// of them can keep the admin out.
@@ -118,6 +127,12 @@ fn routes() -> Routes {
             Method::POST,
             "/api/v1/engine/try-again",
             admin::try_site_again,
+        )
+        .add(
+            Admin,
+            Method::POST,
+            "/api/v1/older-copy/checked",
+            admin::check_older_copy,
         )
         .add(Admin, Method::GET, "/api/v1/extensions", admin::list)
         .add(Admin, Method::POST, "/api/v1/extensions", admin::create)
@@ -332,6 +347,12 @@ impl Service {
         Json(Outcome { applied })
     }
 
+    /// For something new in an extension, which an engine may not like.
+    async fn tell_engine_of(&self, number: &ExtensionNumber) -> Json<Outcome> {
+        let applied = self.engine.apply_to(number, None).await;
+        Json(Outcome { applied })
+    }
+
     fn checks(&self) -> Result<&Checks, ApiError> {
         self.sign_in.checks.as_ref().ok_or(ApiError::SIGN_IN_OFF)
     }
@@ -359,7 +380,26 @@ impl Service {
             if let Err(error) = recorded.await {
                 error!(%error, ?refusal, "a refusal is missing from the audit record");
             }
+            if let (Refusal::SecondFactor, Some(account)) = (refusal, account) {
+                service.warn_of_guesses(&account).await;
+            }
         });
+    }
+
+    async fn warn_of_guesses(&self, account: &AccountName) {
+        let Some(caretaker) = &self.caretaker else {
+            return;
+        };
+        let letter = caretaker.password_known(account);
+        let to = &caretaker.address;
+        match self.db.warn_of_guesses(account, to, &letter).await {
+            Ok(true) => {
+                warn!(%account, "somebody else may know the password of an account");
+                self.mailer.look_soon();
+            }
+            Ok(false) => {}
+            Err(error) => error!(%error, "a warning about a password is not mailed"),
+        }
     }
 }
 
@@ -440,7 +480,9 @@ async fn to_the_end<T: Send + 'static>(
 mod tests {
     use std::{net::SocketAddr, path::Path, time::SystemTime};
 
+    use ::types::limits::SERVER_USER;
     use axum::extract::ConnectInfo;
+    use jiff::tz::TimeZone;
     use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
     use tempfile::TempDir;
     use tokio::time::timeout;
@@ -449,22 +491,23 @@ mod tests {
     use super::*;
     use crate::{
         config::Config,
-        db::{Caller, NewMobile},
+        db::{Caller, NewMobile, Patience},
         engine::{EngineSettings, EngineTiming},
         fake_engine::FakeEngine,
         mail::MailTiming,
         push::{Network, PushSettings, PushTiming, Reach},
         site::Facts,
         types::{
-            ConnectionKey, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform,
-            SecretHash,
+            ConnectionKey, DeviceName, DisplayName, MailAddress, PairingCode, Platform, SecretHash,
         },
+        voicemail::office::until,
     };
 
     /// Looks for the engine at `engine.sock` in this folder.
     pub fn engine(dir: &Path, db: &Db) -> Engine {
         let settings = EngineSettings {
             socket: dir.join("engine.sock"),
+            user: SERVER_USER,
             facts: Facts {
                 zone: "UTC".into(),
                 reach: Reach {
@@ -561,6 +604,11 @@ mod tests {
             )),
             voicemail,
             mailer,
+            caretaker: Some(Caretaker {
+                address: MailAddress::parse("sam@office.example").unwrap(),
+                url: None,
+                zone: TimeZone::UTC,
+            }),
             sign_in,
             web: WebFiles::default(),
             ws_url: Some("wss://pbx.example/ws".into()),
@@ -569,6 +617,7 @@ mod tests {
             pair_limit: RateLimit::new(10),
             link_limit: RateLimit::new(10),
             refusal_limit: RefusalLimit::new(60),
+            strangers_logged: LogLimit::new(LINES_FOR_STRANGERS),
             trusted_proxies: TrustedProxies::default(),
             requests: Semaphore::new(64),
             phones: Semaphore::new(64),
@@ -578,6 +627,35 @@ mod tests {
             push_changes: Budget::new(10),
             playing: Recent::new(ONE_PLAY),
         })
+    }
+
+    #[tokio::test]
+    async fn the_caretaker_hears_that_somebody_guesses_with_the_right_password() {
+        let (dir, state) = state().await;
+        let options = SqliteConnectOptions::new().filename(dir.path().join("test.db"));
+        let mut database = options.connect().await.unwrap();
+        sqlx::query("INSERT INTO accounts (id, name, created_at) VALUES ('a', 'alice', 0)")
+            .execute(&mut database)
+            .await
+            .unwrap();
+        let alice = AccountName::parse("alice").unwrap();
+        for n in 0..12 {
+            let address = IpAddr::from([192, 0, 2, n]);
+            state.record_refusal_for(Refusal::SecondFactor, address, Some(alice.clone()));
+        }
+        let mail = until(|| async {
+            let patience = Patience {
+                tries: 1,
+                timeouts: 1,
+                longest_wait: Duration::from_secs(60),
+            };
+            let due = state.db.due_notices(SystemTime::now(), patience).await;
+            due.unwrap().pop()
+        });
+        let mail = mail.await;
+        assert_eq!(mail.address.expose(), "sam@office.example");
+        assert_eq!(mail.subject, "Somebody else may know a password");
+        assert!(mail.text.contains("the account alice many times"));
     }
 
     /// When a connection closes, its request is dropped wherever it was. Here that is while the

@@ -7,13 +7,13 @@ mod phone;
 
 use std::net::UdpSocket as Socket;
 
-use ::link::{Allow, EngineStatus, Event, Order};
+use ::link::{Allow, EngineStatus, Entry, Event, Order, Store};
 use tempfile::TempDir;
 use types::{DeviceId, Secret, SipDigest};
 
 use self::phone::{Dialog, Phone, id_of, password_of};
 use super::*;
-use crate::test_support::Server;
+use crate::{files::made_up::MadeUp, journal::Each, kept::Kept, test_support::Server};
 
 struct Office {
     folder: TempDir,
@@ -59,6 +59,7 @@ fn settings() -> Settings {
         phone_port: free.local_addr().unwrap().port(),
         sound_ports,
         socket: "/nowhere/engine.sock".into(),
+        data: "/nowhere".into(),
         calls: calls::Settings::default(),
     }
 }
@@ -75,6 +76,42 @@ impl Office {
         change: impl FnOnce(Exchange) -> R + Send + 'static,
     ) -> Self {
         let folder = TempDir::new().unwrap();
+        std::fs::create_dir(folder.path().join("data")).unwrap();
+        Self::open_in(folder, settings, site, change)
+    }
+
+    /// With what an earlier engine has kept in this folder.
+    fn open_in<R: Rules>(
+        folder: TempDir,
+        settings: Settings,
+        site: Option<Site>,
+        change: impl FnOnce(Exchange) -> R + Send + 'static,
+    ) -> Self {
+        Self::open_after(Duration::ZERO, folder, settings, site, change)
+    }
+
+    /// As if it had run for so long already.
+    fn open_after<R: Rules>(
+        time: Duration,
+        folder: TempDir,
+        settings: Settings,
+        site: Option<Site>,
+        change: impl FnOnce(Exchange) -> R + Send + 'static,
+    ) -> Self {
+        let mut threads = Threads::default();
+        let disk = threads.start_disk(folder.path().join("data")).unwrap();
+        Self::open_on(threads, disk, time, folder, settings, site, change)
+    }
+
+    fn open_on<R: Rules>(
+        threads: Threads,
+        (disk, at_start): (Disk, AtStart),
+        time: Duration,
+        folder: TempDir,
+        settings: Settings,
+        site: Option<Site>,
+        change: impl FnOnce(Exchange) -> R + Send + 'static,
+    ) -> Self {
         let site_file = site.map(|site| {
             let file = folder.path().join("site.json");
             std::fs::write(&file, serde_json::to_vec(&site).unwrap()).unwrap();
@@ -83,13 +120,20 @@ impl Office {
         let settings = Settings {
             site_file,
             socket: folder.path().join("engine.sock"),
+            data: folder.path().join("data"),
             ..settings
         };
         let phones = (HERE, settings.phone_port).into();
-        let (ask, asked) = mpsc::channel(2);
+        let (ask, mut asked) = mpsc::channel(2);
         let engine = thread::spawn(move || {
             let runtime = new_runtime()?;
-            let engine = Engine::open(&settings, &runtime, own_user())?;
+            let clock = || Clock::started(time);
+            let prepared = prepare(&settings, at_start, &mut asked, clock);
+            let Some(prepared) = runtime.block_on(prepared)? else {
+                runtime.block_on(threads.give_up(disk));
+                return Ok(());
+            };
+            let engine = Engine::open(&settings, prepared, disk, &runtime, own_user())?;
             let engine = Engine {
                 rules: change(engine.rules),
                 clock: engine.clock,
@@ -98,10 +142,13 @@ impl Office {
                 socket: engine.socket,
                 ports: engine.ports,
                 link: engine.link,
+                phones: engine.phones,
+                disk: engine.disk,
+                journal: engine.journal,
                 used: engine.used,
             };
-            let threads = engine.start(runtime, GOODBYE)?;
-            new_runtime()?.block_on(threads.watch(asked, PATIENCE))
+            let work = engine.start(threads, runtime, GOODBYE)?;
+            new_runtime()?.block_on(work.watch(asked, PATIENCE))
         });
         Self {
             folder,
@@ -118,9 +165,10 @@ impl Office {
         (server, hello)
     }
 
-    fn close(self) {
+    fn close(self) -> TempDir {
         self.ask.try_send(()).unwrap();
         self.engine.join().unwrap().unwrap();
+        self.folder
     }
 }
 
@@ -131,7 +179,7 @@ fn apply(server: &mut Server, site: Site, allow: Allow) -> Option<Event> {
 }
 
 fn applied(revision: u64) -> Option<Event> {
-    let saved = false;
+    let saved = true;
     Some(Event::Applied { revision, saved })
 }
 
@@ -193,10 +241,233 @@ fn an_office_without_a_file_works_as_soon_as_the_server_has_sent_a_site() {
     office.close();
 }
 
+/// The server may be down for days, and a phone may sign in again only after an hour.
+#[test]
+fn after_a_restart_the_phones_work_without_the_server() {
+    let numbers = ["101", "102"];
+    let settings = settings();
+    let office = Office::open_with(settings.clone(), None, |exchange| exchange);
+    let (mut server, _) = office.server();
+    let new = site(3, &numbers);
+    assert_eq!(apply(&mut server, new, Allow::default()), applied(3));
+    assert!(ask(&mut server).saved);
+    let [mut first, second] = numbers.map(|number| {
+        let mut phone = Phone::new(number, office.phones);
+        phone.sign_in();
+        phone
+    });
+    let folder = office.close();
+
+    let office = Office::open_in(folder, settings, None, |exchange| exchange);
+    let (mut server, hello) = office.server();
+    let is_the_same = matches!(hello, Some(Event::Hello { revision: 3, .. }));
+    assert!(is_the_same, "{hello:?}");
+    assert!(ask(&mut server).saved);
+    drop(server);
+    first.call("102");
+    second.expect("INVITE ");
+    office.close();
+}
+
+/// The server is away during a call, and the engine starts again before it is back.
+#[test]
+fn the_server_gets_every_entry_once_also_after_a_restart() {
+    let numbers = ["101", "102"];
+    let settings = settings();
+    let office = Office::open_with(settings.clone(), None, |exchange| exchange);
+    let (mut server, _) = office.server();
+    let new = site(3, &numbers);
+    assert_eq!(apply(&mut server, new, Allow::default()), applied(3));
+    drop(server);
+    let [mut first, mut second] = numbers.map(|number| {
+        let mut phone = Phone::new(number, office.phones);
+        phone.sign_in();
+        phone
+    });
+    let mut call = connect(&mut first, &mut second);
+    first.hang_up(&mut call);
+    second.is_hung_up();
+    let folder = office.close();
+
+    // It has never confirmed anything.
+    let office = Office::open_in(folder, settings.clone(), None, |exchange| exchange);
+    let mut server = Server::connect(&office.folder.path().join("engine.sock"));
+    let Some(Event::Hello { journal, .. }) = server.hear() else {
+        panic!("no greeting");
+    };
+    server.greet_with(Some(journal), &Each::default());
+    let entries = server.entries();
+    let of = |store| {
+        let ours = entries.iter().filter(move |(its, ..)| *its == store);
+        ours.map(|(_, seq, entry)| (*seq, entry))
+            .collect::<Vec<_>>()
+    };
+    let (calls, lines) = (of(Store::Calls), of(Store::Lines));
+    assert!(
+        matches!(
+            calls.iter().map(|(_, entry)| *entry).collect::<Vec<_>>()[..],
+            [
+                Entry::Started,
+                Entry::Began { .. },
+                Entry::Answered { .. },
+                Entry::Ended { .. },
+                Entry::Started,
+            ]
+        ),
+        "{calls:?}"
+    );
+    assert_eq!(lines.len(), 2);
+    assert!(calls.is_sorted_by_key(|(seq, _)| *seq));
+    let seen = Each {
+        calls: calls.last().unwrap().0,
+        emergency: 0,
+        lines: lines.last().unwrap().0,
+    };
+    let folder = office.close();
+
+    // Now it says that it has them, and nothing comes again but the news of this start.
+    let office = Office::open_in(folder, settings, None, |exchange| exchange);
+    let mut server = Server::connect(&office.folder.path().join("engine.sock"));
+    let hello = server.hear();
+    let is_the_same = matches!(hello, Some(Event::Hello { journal: its, .. }) if its == journal);
+    assert!(is_the_same, "{hello:?}");
+    server.greet_with(Some(journal), &seen);
+    for (store, seq, entry) in server.entries() {
+        assert_eq!(entry, Entry::Started);
+        assert!(seq > *seen.get(store));
+    }
+    office.close();
+}
+
+/// Nobody can call for help until the engine has started.
+#[test]
+fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
+    let start = |files: &MadeUp, patience| {
+        let mut kept = Kept::open_somewhere(files.clone());
+        kept.uses(Duration::ZERO, Arc::new(site(3, &["101"])));
+        kept.end(Duration::ZERO);
+        let (disk, opening, at_start) = disk::begin(patience);
+        let (mut threads, files) = (Threads::default(), files.clone());
+        let hangs = Box::leak(Box::new(files.clone())).hang();
+        let run = move || {
+            opening
+                .run(|| Ok(files))
+                .map_err(|InUse| io::Error::other("in use"))
+        };
+        threads.start_unwatched("disk", run).unwrap();
+        let (folder, disk) = (TempDir::new().unwrap(), (disk, at_start));
+        let time = Duration::ZERO;
+        let office = Office::open_on(threads, disk, time, folder, settings(), None, |it| it);
+        (office, hangs)
+    };
+    let (office, hangs) = start(&MadeUp::default(), Duration::from_millis(50));
+    let (mut server, hello) = office.server();
+    assert!(
+        matches!(hello, Some(Event::Hello { revision: 0, .. })),
+        "{hello:?}"
+    );
+    // There is no site, and the status says why.
+    let begin = Instant::now();
+    while status(&mut server).1 != 2 {
+        assert!(begin.elapsed() < LONG, "{:?}", ask(&mut server).warnings);
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop((server, hangs));
+    let begin = Instant::now();
+    while !matches!(office.server().1, Some(Event::Hello { revision: 3, .. })) {
+        assert!(begin.elapsed() < LONG, "it stays without phones");
+        thread::sleep(Duration::from_millis(100));
+    }
+    Phone::new("101", office.phones).sign_in();
+    office.close();
+
+    // It hears that it has to stop, also while it waits.
+    let (office, _hangs) = start(&MadeUp::default(), 10 * LONG);
+    let begin = Instant::now();
+    office.close();
+    assert!(begin.elapsed() < LONG, "{:?}", begin.elapsed());
+}
+
+/// It was kept by a release with other rules. Every part has to live with that.
+#[test]
+fn a_kept_site_that_breaks_many_rules_still_has_phones() {
+    let mut broken = site(3, &["101", "102", "102"]);
+    broken.zone = "Nowhere".into();
+    broken.offices.clear();
+    broken.extensions[1].shows = Some(types::FullNumber::parse("+61733334444").unwrap());
+    let mut nobody = site(3, &["103"]).extensions;
+    nobody[0].devices[0].digest = None;
+    broken.extensions.append(&mut nobody);
+    assert!(::link::check(&broken).unwrap_err().len() > 3);
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let files = Folder::open(&data).unwrap();
+    let mut kept = Kept::open(files, world::machine(), Clock::start().now());
+    kept.uses(Duration::ZERO, Arc::new(broken));
+    kept.end(Duration::ZERO);
+    drop(kept);
+
+    let office = Office::open_in(folder, settings(), None, |exchange| exchange);
+    let (mut server, _) = office.server();
+    let [mut first, mut second] = ["101", "102"].map(|number| Phone::new(number, office.phones));
+    first.sign_in();
+    second.sign_in();
+    connect(&mut first, &mut second);
+    assert_eq!(status(&mut server).1, 1);
+    office.close();
+}
+
+/// The server is down, and the engine has failed with the site again and again. Now it works, for
+/// example because the memory of the machine was the reason.
+#[test]
+fn without_phones_it_tries_the_last_site_again_by_itself() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let begin = || {
+        let files = Folder::open(&data).unwrap();
+        let mut kept = Kept::open(files, world::machine(), Clock::start().now());
+        let site = kept.choose();
+        (kept, site)
+    };
+    let (mut kept, _) = begin();
+    kept.uses(Duration::ZERO, Arc::new(site(3, &["101"])));
+    drop(kept);
+    while begin().1.is_some() {}
+
+    let settings = settings();
+    let ten_minutes = Duration::from_secs(10 * 60);
+    let office = Office::open_after(ten_minutes, folder, settings, None, |exchange| exchange);
+    let start = Instant::now();
+    loop {
+        let (_, hello) = office.server();
+        let Some(Event::Hello {
+            revision,
+            set_aside,
+            ..
+        }) = hello
+        else {
+            panic!("{hello:?}");
+        };
+        assert_eq!(set_aside, Some(3));
+        if revision == 3 {
+            break;
+        }
+        assert!(start.elapsed() < LONG, "it stays without phones");
+        thread::sleep(Duration::from_millis(100));
+    }
+    Phone::new("101", office.phones).sign_in();
+    office.close();
+}
+
 #[test]
 fn a_site_of_the_server_takes_the_place_of_the_one_from_the_file() {
     let office = Office::open(Some(site(5, &["101", "102"])));
+    // Whatever that site does, it says nothing about the one that the engine has kept.
+    let record = office.folder.path().join("data/starts.json");
     let (mut server, hello) = office.server();
+    assert!(!record.exists());
     let Some(Event::Hello { revision: 5, .. }) = hello else {
         panic!("{hello:?}");
     };
@@ -225,6 +496,7 @@ fn a_site_of_the_server_takes_the_place_of_the_one_from_the_file() {
         ..Allow::default()
     };
     assert_eq!(apply(&mut server, other, allow), applied(6));
+    assert!(record.exists());
     // The phone that is not in it is out at once, and the new one gets in.
     assert_eq!(status(&mut server).0, [id_of("101")]);
     second.is_refused();
@@ -261,9 +533,8 @@ fn the_status_says_who_tries_from_where_no_phone_can_be() {
 
 #[test]
 fn what_it_says_to_phones_is_marked_as_signalling() {
-    let runtime = new_runtime().unwrap();
-    let (socket, _) = open_ports(&settings(), HERE, &runtime).unwrap();
-    let mark = socket2::SockRef::from(&socket).tos_v4().unwrap();
+    let opened = Opened::new(&settings()).unwrap();
+    let mark = socket2::SockRef::from(&opened.socket).tos_v4().unwrap();
     assert_eq!(mark, Mark::Signalling as u32);
 }
 

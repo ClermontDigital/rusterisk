@@ -4,7 +4,7 @@
 
 use libfuzzer_sys::fuzz_target;
 
-use crate::message::{Parsed, parse};
+use crate::message::{Content, Parsed, parse};
 
 /// Nobody outside of `sip` can reach it, so it is taken from its file.
 #[allow(dead_code)]
@@ -15,7 +15,9 @@ fuzz_target!(|bytes: &[u8]| {
     let source = "192.168.1.5:5060".parse().ok();
     let echo = match parse(bytes, source) {
         Ok(Parsed::Request(request)) => {
-            let _ = request.contact();
+            let _ = (request.contact(), request.any_contact());
+            let plain = request.plain();
+            assert!(!matches!(plain.content, Content::Other(_)), "{plain:?}");
             request.echo
         }
         Ok(Parsed::Refused { echo, .. }) => echo,

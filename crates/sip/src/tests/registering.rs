@@ -1,4 +1,4 @@
-use types::{KeyHash, Registration};
+use types::{ContactState, KeyHash, Refusal, Registration};
 
 use super::*;
 use crate::{
@@ -52,43 +52,158 @@ fn a_phone_signs_in() {
     let contact = "Contact: \"Ben\" <sip:ben@192.168.1.12:5060;line=1;x=\u{25}41>;q=0.5\r\n";
     let ok = register(&mut world, &mut ben, contact);
     assert_eq!(ok.what(), "200");
-    let contact = "<sip:ben@192.168.1.12:5060;line=1;x=\u{25}41>;expires=3600";
+    let contact = "<sip:ben@192.168.1.12:5060;line=1;x=\u{25}41>;expires=300";
     assert_eq!(ok.header("Contact"), contact);
     assert!(matches!(world.event(), SignalEvent::Registered { .. }));
 }
 
+/// How much longer a phone is kept than it hears.
+const LONGER: f64 = 32.0;
+
+/// Some phones keep to the time that they wanted. They stay that long if they reply when they are
+/// asked whether they are there.
 #[test]
 fn how_long_a_phone_stays() {
-    for (headers, seconds) in [
-        ("m: <sip:ben@a>", 3600),
-        ("m: <sip:ben@a>;expires=600", 600),
-        ("m: <sip:ben@a>;EXPIRES = 600\r\nExpires: 1200", 600),
-        ("m: <sip:ben@a>\r\nExpires: 1200", 1200),
-        ("m: sip:ben@a;expires=600", 600),
-        ("m: <sip:ben@a>;expires=1", 60),
-        ("m: <sip:ben@a>;expires=61", 61),
-        ("m: <sip:ben@a>;expires=3601", 3600),
-        ("m: <sip:ben@a>;expires=99999999999999999999", 3600),
-        ("m: <sip:ben@a>;expires=-1\r\nExpires: 600", 600),
-        ("m: <sip:ben@a>;expires=soon", 3600),
+    for (headers, told, wanted) in [
+        ("m: <sip:ben@a>", 300, 3600),
+        ("m: <sip:ben@a>;expires=120", 120, 120),
+        ("m: <sip:ben@a>;EXPIRES = 120\r\nExpires: 240", 120, 120),
+        ("m: <sip:ben@a>\r\nExpires: 240", 240, 240),
+        ("m: sip:ben@a;expires=120", 120, 120),
+        ("m: <sip:ben@a>;expires=1", 60, 60),
+        ("m: <sip:ben@a>;expires=61", 61, 61),
+        ("m: <sip:ben@a>;expires=300", 300, 300),
+        ("m: <sip:ben@a>;expires=301", 300, 301),
+        ("m: <sip:ben@a>;expires=1800", 300, 1800),
+        ("m: <sip:ben@a>;expires=3601", 300, 3600),
+        ("m: <sip:ben@a>;expires=99999999999999999999", 300, 3600),
+        ("m: <sip:ben@a>;expires=-1\r\nExpires: 120", 120, 120),
+        ("m: <sip:ben@a>;expires=soon", 300, 3600),
         (
             "m: <sip:ben@a>\r\nExpires: Thu, 01 Dec 1994 16:00:00 GMT",
+            300,
             3600,
         ),
-        ("m: <sip:old@a>;expires=0, <sip:ben@a>;expires=600", 600),
+        (
+            "m: <sip:old@a>;expires=0, <sip:ben@a>;expires=120",
+            120,
+            120,
+        ),
     ] {
-        let mut world = World::new();
-        let ok = register(&mut world, &mut Phone::ben(), &format!("{headers}\r\n"));
-        let contact = format!("<sip:ben@a>;expires={seconds}");
-        assert_eq!(ok.header("Contact"), contact, "{headers}");
-        world.event();
-        world.wait(f64::from(seconds) - 0.1);
-        world.no_event();
-        world.wait(0.1);
-        assert_eq!(world.event(), unregistered(BEN), "{headers}");
-        world.nothing_went_out();
-        assert_eq!(world.sip.next_due(), None);
+        for (replies, seconds) in [(false, told), (true, wanted)] {
+            let mut world = World::new();
+            world.phones_say_yes = replies;
+            let ok = register(&mut world, &mut Phone::ben(), &format!("{headers}\r\n"));
+            let contact = format!("<sip:ben@a>;expires={told}");
+            assert_eq!(ok.header("Contact"), contact, "{headers}");
+            assert_eq!(ok.header("Expires"), told.to_string(), "{headers}");
+            world.event();
+            world.wait(f64::from(seconds) + LONGER - 0.1);
+            world.no_event();
+            world.wait(0.1);
+            assert_eq!(world.event(), unregistered(BEN), "{headers}");
+            assert_eq!(world.sip.next_due(), None);
+        }
     }
+}
+
+/// Its request takes a moment, and may get lost once or twice. Until then its calls go on to it.
+#[test]
+fn a_phone_that_comes_back_a_little_late_has_not_been_away() {
+    let mut world = World::new();
+    world.phones_say_yes = false;
+    let mut ben = Phone::ben();
+    let contact = ben.register(&mut world);
+    world.wait(331.0);
+    world.packets.clear();
+    for (n, lane) in [(1, Lane::Ordinary), (2, Lane::Emergency)] {
+        let leg = LegId { lane, ..leg(n) };
+        call(&mut world, leg, contact);
+        world.got_one(BEN_AT, "INVITE");
+        world.end(leg, Cause::HungUp);
+    }
+    ben.nonce.clear();
+    assert_eq!(ben.register(&mut world), contact);
+    world.wait(331.0);
+    world.no_event();
+}
+
+#[test]
+fn a_phone_that_keeps_to_its_own_hour_is_rung_all_the_time() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    let contact = ben.register(&mut world);
+    // It is switched off and on, and then somebody changes a setting. That is not our time.
+    for (seconds, starts) in [(100.0, 2), (10.0, 2)] {
+        world.wait(seconds);
+        ben.starts = starts;
+        assert_eq!(ben.register(&mut world), contact);
+    }
+    let mut n = 0;
+    for _ in 0..3 {
+        for _ in 0..12 {
+            world.wait(300.0);
+            n += 1;
+            call(&mut world, leg(n), contact);
+            let invite = world.got_one(BEN_AT, "INVITE");
+            world.send(BEN_AT, &invite.reply("486 Busy Here", "ben", ""));
+            world.got_one(BEN_AT, "ACK");
+            let (leg, code, why) = (leg(n), 486, Refusal::Busy);
+            assert_eq!(world.event(), SignalEvent::Refused { leg, code, why });
+        }
+        world.wait(1.0);
+        ben.nonce.clear();
+        assert_eq!(ben.register(&mut world), contact);
+    }
+}
+
+/// Then nobody knows any more whether it is still that phone that is there.
+#[test]
+fn a_phone_that_stops_replying_does_not_stay_longer_than_it_was_told() {
+    let failed = |contact| {
+        let state = ContactState::Failed;
+        SignalEvent::Contact { contact, state }
+    };
+    let mut world = World::new();
+    let contact = Phone::ben().register(&mut world);
+    world.wait(1800.0);
+    world.no_event();
+    world.phones_say_yes = false;
+    world.wait(60.0);
+    world.events(&[failed(contact), unregistered(BEN)]);
+
+    // An outage within its first minutes, and whatever is there afterwards replies.
+    let mut world = World::new();
+    let contact = Phone::ben().register(&mut world);
+    world.wait(90.0);
+    world.phones_say_yes = false;
+    world.wait(60.0);
+    assert_eq!(world.event(), failed(contact));
+    world.phones_say_yes = true;
+    world.wait(60.0);
+    world.packets.clear();
+    assert!(matches!(world.event(), SignalEvent::Contact { .. }));
+    world.wait(121.9);
+    world.no_event();
+    world.wait(0.1);
+    assert_eq!(world.event(), unregistered(BEN));
+}
+
+/// If one that always came back in time does not, then it is gone, whoever replies at its address.
+#[test]
+fn a_phone_that_keeps_to_our_time_is_held_to_it() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    let contact = ben.register(&mut world);
+    for _ in 0..3 {
+        world.wait(150.0);
+        ben.nonce.clear();
+        assert_eq!(ben.register(&mut world), contact);
+    }
+    world.wait(331.9);
+    world.no_event();
+    world.wait(0.1);
+    assert_eq!(world.event(), unregistered(BEN));
 }
 
 #[test]
@@ -96,7 +211,9 @@ fn a_renewal_keeps_the_contact_and_a_move_does_not() {
     let mut world = World::new();
     let mut ben = Phone::ben();
     let first = ben.register(&mut world);
-    world.wait(1800.0);
+    world.wait(200.0);
+    assert_eq!(ben.register(&mut world), first);
+    world.wait(100.0);
     // The challenge is too old by now, so the phone gets a new one.
     let headers = format!("Contact: <sip:{BEN}@{BEN_AT}>\r\n");
     let stale = register(&mut world, &mut ben, &headers);
@@ -104,15 +221,16 @@ fn a_renewal_keeps_the_contact_and_a_move_does_not() {
     assert!(stale.header("WWW-Authenticate").ends_with(", stale=true"));
     ben.take_challenge(&stale);
     assert_eq!(ben.register(&mut world), first);
-    world.wait(3599.0);
+    world.wait(299.0);
     world.no_event();
     let moved = "192.168.1.12:40001";
     let mut ben = Phone::new(BEN, "ben's", moved);
     let second = ben.register(&mut world);
     assert_ne!(second, first);
+    world.wait(100.0);
     assert_eq!(ben.register(&mut world), second);
     // The time of the old place does not count for the new one.
-    world.wait(3599.0);
+    world.wait(299.0 + LONGER);
     world.no_event();
     world.wait(1.0);
     assert_eq!(world.event(), unregistered(BEN));
@@ -148,7 +266,7 @@ fn a_phone_asks_or_leaves() {
     world.no_event();
     ben.register(&mut world);
     world.wait(100.0);
-    let here = format!("<sip:{BEN}@{BEN_AT};x=y>;expires=3500");
+    let here = format!("<sip:{BEN}@{BEN_AT};x=y>;expires=200");
     assert_eq!(register(&mut world, &mut ben, "").header("Contact"), here);
     // It moved, and takes back where it was before.
     let old = "Contact: <sip:elsewhere@192.168.1.12>;expires=0\r\n";
@@ -235,6 +353,37 @@ fn a_phone_registers_for_itself_only() {
         let refused = register(&mut world, &mut ben, &headers);
         assert_eq!(refused.what(), "400", "{contact}");
         world.no_event();
+    }
+}
+
+/// It is kept, and it stands twice in every question to the phone.
+#[test]
+fn a_contact_has_512_bytes_at_most() {
+    for (length, count) in [(512, 0), (513, 1)] {
+        let start = format!("sip:{BEN}@{BEN_AT};x=");
+        let rest = "y".repeat(length - start.len());
+        let contact = format!("Contact: \"Ben\" <{start}{rest}>;expires=300\r\n");
+        let is_long = count == 1;
+        let lines = Lines::default();
+        let said = || {
+            let lines = std::mem::take(&mut *lines.lock().unwrap());
+            let why = "its Contact is longer than 512 bytes";
+            lines.iter().filter(|line| line.contains(why)).count()
+        };
+
+        let mut world = World::new();
+        with_log(&lines, || {
+            let reply = register(&mut world, &mut Phone::ben(), &contact);
+            assert_eq!(reply.what(), if is_long { "400" } else { "200" });
+        });
+        assert_eq!((said(), world.events.len()), (count, 1 - count));
+
+        let mut world = World::new();
+        let more = format!("{contact}{}", with_body(OFFER));
+        let invite = Phone::ben().request("INVITE", "sip:101@192.168.1.2", "<sip:a@b>", &more);
+        with_log(&lines, || world.send(BEN_AT, &invite));
+        world.got_one(BEN_AT, if is_long { "400" } else { "401" });
+        assert_eq!(said(), count);
     }
 }
 
@@ -496,10 +645,10 @@ fn whoever_guesses_gets_one_answer_in_five_seconds() {
 
 #[test]
 fn phones_with_a_mistake_do_not_fill_the_log() {
-    let lines = Arc::new(AtomicUsize::new(0));
+    let lines = Lines::default();
     with_log(&lines, || {
         let mut world = World::new();
-        let expect = |count: usize| assert_eq!(lines.load(Ordering::Relaxed), count);
+        let expect = |count: usize| assert_eq!(lines.lock().unwrap().len(), count);
         // Each address has tries of its own, so the brake does not stop these.
         let guess = |world: &mut World, from: u32| {
             for n in from..from + 100 {
@@ -648,9 +797,12 @@ fn page_is_here(world: &mut World) -> ContactId {
         panic!("not a request");
     };
     let device = DeviceId::parse(PAGE).unwrap();
-    let registrar = &mut world.sip.registrar;
-    let change = registrar.register(world.now, &device, PAGE_AT, &request);
-    assert_eq!(change, Ok(Change::Here { same_phone: false }));
+    let Sip {
+        registrar, random, ..
+    } = &mut world.sip;
+    let change = registrar.register(world.now, &device, PAGE_AT, &request, &mut **random);
+    let (same_phone, anew) = (false, false);
+    assert_eq!(change, Ok(Change::Here { same_phone, anew }));
     registrar.find(&device).unwrap().id
 }
 
@@ -743,7 +895,7 @@ fn a_device_of_another_kind_has_to_sign_in_again() {
 #[test]
 fn nothing_can_be_signed_in_the_name_of_a_page() {
     let tries = |site: Arc<Site>, digest: Option<&'static str>| {
-        let lines = Arc::new(AtomicUsize::new(0));
+        let lines = Lines::default();
         let answers = with_log(&lines, || {
             let mut world = World::with(site);
             let mut page = Phone::new(PAGE, "", BEN_AT);
@@ -764,7 +916,8 @@ fn nothing_can_be_signed_in_the_name_of_a_page() {
             world.no_event();
             answers
         });
-        (answers, lines.load(Ordering::Relaxed))
+        let lines = lines.lock().unwrap().clone();
+        (answers, lines)
     };
     // An empty password, an empty digest, and the digest of an empty text.
     for digest in [None, Some(""), Some("d41d8cd98f00b204e9800998ecf8427e")] {
@@ -772,8 +925,8 @@ fn nothing_can_be_signed_in_the_name_of_a_page() {
         let codes: Vec<&str> = answers.iter().flatten().map(Got::what).collect();
         // Ten before the brake, one after it, and the one for the call for help.
         assert_eq!(codes, ["401"; 12]);
-        assert_eq!(lines, 0);
-        // A device that does not exist gets the same, byte for byte.
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        // A device that does not exist gets the same, byte for byte, and the log calls it the same.
         assert_eq!(tries(site(PEOPLE), digest), (answers, lines));
     }
 }
@@ -809,6 +962,17 @@ fn only_a_new_password_or_kind_signs_a_phone_out() {
     }
 }
 
+/// Its connection says by itself when it is over.
+#[test]
+fn a_page_is_not_asked_whether_it_is_there() {
+    let mut world = World::with(with_a_page());
+    world.phones_say_yes = false;
+    page_is_here(&mut world);
+    world.wait(299.0);
+    world.nothing_went_out();
+    world.no_event();
+}
+
 /// Its connection does not survive a restart.
 #[test]
 fn a_page_is_not_kept_for_a_restart() {
@@ -820,7 +984,7 @@ fn a_page_is_not_kept_for_a_restart() {
         device: DeviceId::parse(id).unwrap(),
         contact: "sip:a@192.168.1.12".into(),
         address: BEN_AT.parse().unwrap(),
-        seconds_left: 3000,
+        seconds_left: 200,
     };
     let kept = vec![was_here(PAGE), was_here(BEN)];
     let mut world = World::with(with_a_page());
