@@ -21,6 +21,8 @@ use crate::{
 
 /// How often signalling and sound are told which legs there are.
 const CHECK_EVERY: Duration = Duration::from_secs(10);
+/// How often the log can say that an emergency call was not connected. The journal has each one.
+const COMPLAIN_EVERY: Duration = Duration::from_secs(10);
 
 /// What is the same for every site. Tests make both shorter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +106,10 @@ pub struct Exchange {
     /// One for each call: when, and which.
     timers: BTreeSet<(Duration, u64)>,
     next_check: Duration,
+    /// When the log has said last that an emergency call was not connected, and how many there have
+    /// been since.
+    complained: Option<Duration>,
+    unsaid: u64,
     has_stopped: bool,
     /// Numbers are not used again.
     last_call: u64,
@@ -124,6 +130,8 @@ impl Exchange {
             legs: BTreeMap::new(),
             timers: BTreeSet::new(),
             next_check: CHECK_EVERY,
+            complained: None,
+            unsaid: 0,
             has_stopped: false,
             last_call: 0,
             last_leg: 0,
@@ -322,7 +330,7 @@ impl Exchange {
             return;
         }
         match plan(&self.site, &arrival.from, &arrival.dialled) {
-            Plan::Emergency(plan) => self.emergency(arrival, &plan, out),
+            Plan::Emergency(plan) => self.emergency(now, arrival, &plan, out),
             _ if self.has_stopped => self.refuse(now, arrival, Cause::Full, out),
             Plan::Ordinary(plan) if self.room(leg.lane) > 0 => {
                 self.begin(now, arrival, plan, out);
@@ -335,11 +343,24 @@ impl Exchange {
     /// There is no trunk yet that could take it. The phone hears that at once, so that it can try
     /// another way. This needs no phone that has signed in: that event may still be on its way,
     /// because emergency calls overtake everything else.
-    fn emergency(&mut self, arrival: Arrival, plan: &EmergencyPlan, out: &mut Vec<Output>) {
-        tracing::error!(
-            number = plan.number.dialled(),
-            "an emergency call was not connected, because there is no trunk"
-        );
+    fn emergency(
+        &mut self,
+        now: Duration,
+        arrival: Arrival,
+        plan: &EmergencyPlan,
+        out: &mut Vec<Output>,
+    ) {
+        let is_early = |last: Duration| now.saturating_sub(last) < COMPLAIN_EVERY;
+        if self.complained.is_some_and(is_early) {
+            self.unsaid = self.unsaid.saturating_add(1);
+        } else {
+            self.complained = Some(now);
+            tracing::error!(
+                number = plan.number.dialled(),
+                unsaid = std::mem::take(&mut self.unsaid),
+                "an emergency call was not connected, because there is no trunk"
+            );
+        }
         out.push(Output::Signal(SignalOrder::End {
             leg: arrival.leg,
             why: Cause::NoTrunk,
