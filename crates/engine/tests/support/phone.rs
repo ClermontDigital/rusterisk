@@ -1,7 +1,7 @@
 //! A desk phone that does the least that RFC 3261 asks for, and no more.
 
 use std::{
-    net::{SocketAddr, UdpSocket},
+    net::{Ipv4Addr, SocketAddr, UdpSocket},
     time::Duration,
 };
 
@@ -17,6 +17,9 @@ pub struct Phone {
     password: String,
     sip: UdpSocket,
     pub sound: UdpSocket,
+    /// The port after it, where the engine reports about the sound. If another phone had it, that
+    /// one would take a report for sound.
+    reports: UdpSocket,
     engine: SocketAddr,
     /// Makes every branch and every call a new one.
     count: u32,
@@ -105,21 +108,55 @@ pub fn password_of(number: &str) -> String {
     format!("example-{number}")
 }
 
+fn open(address: Ipv4Addr, port: u16) -> Option<UdpSocket> {
+    let socket = UdpSocket::bind((address, port)).ok()?;
+    socket.set_read_timeout(Some(LONG)).unwrap();
+    Some(socket)
+}
+
+/// One port for sound, and the one after it.
+fn open_two(address: Ipv4Addr) -> [UdpSocket; 2] {
+    let two = |_| {
+        let sound = open(address, 0)?;
+        let next = sound.local_addr().unwrap().port().checked_add(1)?;
+        Some([sound, open(address, next)?])
+    };
+    (0..100).find_map(two).unwrap()
+}
+
 impl Phone {
     pub fn new(number: &str, engine: SocketAddr) -> Self {
-        let open = || {
-            let socket = UdpSocket::bind((HERE, 0)).unwrap();
-            socket.set_read_timeout(Some(LONG)).unwrap();
-            socket
-        };
+        let [sound, reports] = open_two(HERE);
         Self {
             number: number.into(),
             id: id_of(number),
             password: password_of(number),
-            sip: open(),
-            sound: open(),
+            sip: open(HERE, 0).unwrap(),
+            sound,
+            reports,
             engine,
             count: 0,
+        }
+    }
+
+    pub fn has_sound_at(&mut self, address: Ipv4Addr) {
+        [self.sound, self.reports] = open_two(address);
+    }
+
+    /// The last report about the sound of a call. Others can come before it.
+    pub fn hears_goodbye(&self) {
+        const GOODBYE: u8 = 203;
+        let mut bytes = [0; 2000];
+        loop {
+            let (length, _) = self.reports.recv_from(&mut bytes).unwrap();
+            let mut parts = &bytes[..length];
+            while let [_, kind, high, low, ..] = *parts {
+                if kind == GOODBYE {
+                    return;
+                }
+                let words = usize::from(u16::from_be_bytes([high, low]));
+                parts = &parts[4 + 4 * words..];
+            }
         }
     }
 
