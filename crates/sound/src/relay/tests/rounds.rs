@@ -301,13 +301,21 @@ fn the_first_order_of_a_round_decides_who_offers() {
 #[test]
 fn sound_can_be_faster_than_the_answer() {
     let mut bench = Bench::new([10000, 10002]);
-    bench.call("0", "0");
-    bench.order(take_offer(A, their(1), &sdp(A_IP, 5004, "0 8")));
-    bench.ours(A, their(1), Some(B));
-    // B has never been asked for the second one before.
-    let offer = bench.ours(B, our(1), Some(A));
-    assert_eq!(line(&offer, "m="), "m=audio 10002 RTP/AVP 0 8");
-    assert_eq!(bench.heard(10002, B_AT, &rtp(8, 1, 0, 1, b"1")).number, 8);
+    let digits = "a=rtpmap:96 telephone-event/8000\r\n";
+    bench.open(A, A_IP);
+    bench.take_offer(A, &(sdp(A_IP, 5004, "8 96") + digits));
+    bench.open(B, B_IP);
+    bench.make_offer(B, A);
+    bench.take_answer(B, &sdp(B_IP, 6000, "8 101"));
+    bench.make_answer(A, B);
+    bench.join(A, B);
+    bench.hear_each_other(5004, 6000);
+    let key = |sequence| rtp(101, sequence, 0, 1, &[5, 10, 0, 1]);
+    assert_eq!(bench.packet(10000, A_AT, &key(1002)), []);
+    // We always have the same number for digits, and it is not the one of A.
+    let offer = bench.ours(A, our(1), None);
+    assert_eq!(line(&offer, "m="), "m=audio 10000 RTP/AVP 8 0 101");
+    assert_eq!(bench.heard(10000, A_AT, &key(1003)).number, 101);
 }
 
 #[test]
@@ -341,17 +349,17 @@ fn what_we_say_has_a_new_version_when_it_changes() {
 fn the_codec_stays_in_later_rounds() {
     let mut bench = Bench::new([10000, 10002]);
     let (_, answer) = bench.call("0 8", "8 0");
-    assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 8");
-    // By the order of the offer it would be the other one.
+    assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 8 0");
+    // By the order of the offer the other one would come first.
     bench.order(take_offer(A, their(1), &sdp(A_IP, 5004, "0 8")));
     let answer = bench.ours(A, their(1), None);
-    assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 8");
+    assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 8 0");
     // Also what the phone has chosen itself.
     bench.ours(A, our(0), None);
     bench.order(take_answer(A, our(0), &sdp(A_IP, 5004, "0")));
     bench.order(take_offer(A, their(2), &sdp(A_IP, 5004, "8 0")));
     let answer = bench.ours(A, their(2), None);
-    assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 0");
+    assert_eq!(line(&answer, "m="), "m=audio 10000 RTP/AVP 0 8");
 }
 
 /// A has offered two codecs, and one of them was agreed. The other one counts no more, unless A

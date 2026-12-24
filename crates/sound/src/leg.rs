@@ -371,7 +371,7 @@ impl Leg {
     /// Lets this phone hear a frame that lies in `packet`.
     pub fn send(&mut self, now: Duration, frame: &Frame, packet: &mut [u8]) -> Option<Packet> {
         let theirs = self.theirs().filter(|it| it.direction.hears)?;
-        let number = theirs.formats.number_of(frame.codec)?;
+        let number = self.takes()?.number_of(frame.codec)?;
         // It must not miss the beginning, so this does not wait for its first packet.
         let at_first = SocketAddr::new(self.signed_in_from, theirs.port);
         let to = self.sound.found().unwrap_or(at_first);
