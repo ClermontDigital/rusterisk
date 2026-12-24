@@ -29,6 +29,8 @@ fn emergency_call() -> Entry {
         office: None,
         tried: None,
         connected: false,
+        more: 0,
+        more_tried: 0,
     }
 }
 

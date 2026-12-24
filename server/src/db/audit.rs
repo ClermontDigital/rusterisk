@@ -97,7 +97,7 @@ pub(super) enum Action {
     /// Instead of the authenticator, which may be in other hands.
     UseRecoveryCode,
     SignIn,
-    /// The settings of a mailbox.
+    /// The settings.
     ChangeVoicemail,
     /// Someone opened the link in the test mail.
     ConfirmMail,
@@ -106,8 +106,6 @@ pub(super) enum Action {
     PlayVoicemail,
     MarkVoicemail,
     DeleteVoicemail,
-    /// Someone heard or deleted messages with `*97`.
-    ListenVoicemail,
     /// The engine was given a site again with which it had failed.
     TrySiteAgain,
 }
@@ -138,7 +136,6 @@ impl Action {
             Self::PlayVoicemail => "play_voicemail",
             Self::MarkVoicemail => "mark_voicemail",
             Self::DeleteVoicemail => "delete_voicemail",
-            Self::ListenVoicemail => "listen_voicemail",
             Self::TrySiteAgain => "try_site_again",
         }
     }
@@ -148,10 +145,7 @@ impl Action {
     fn kind(self) -> &'static str {
         match self {
             Self::SignIn => SIGN_IN,
-            Self::PlayVoicemail
-            | Self::MarkVoicemail
-            | Self::DeleteVoicemail
-            | Self::ListenVoicemail => VOICEMAIL,
+            Self::PlayVoicemail | Self::MarkVoicemail | Self::DeleteVoicemail => VOICEMAIL,
             _ => CHANGE,
         }
     }

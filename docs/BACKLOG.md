@@ -42,7 +42,6 @@ Rusterisk is not ready for production. An office also needs these:
 ## Voicemail
 
 - Tell the app of a new message with a push. Apple allows the pushes that wake a phone only for calls, so this needs a second token.
-- Say date, time and number of a message on `*97`.
 - Greetings for a holiday that end by themselves.
 - Offer other voices and languages for the prompts.
 - Rescue what was recorded when the machine stops in the middle of a message.

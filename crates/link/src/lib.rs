@@ -7,8 +7,9 @@ mod check;
 mod frame;
 mod message;
 mod site;
+mod small;
 
-pub use self::{check::*, frame::*, message::*, site::*};
+pub use self::{check::*, frame::*, message::*, site::*, small::*};
 
 /// The version of the messages. Both sides say theirs in `Hello`.
 pub const PROTOCOL: u16 = 1;

@@ -28,9 +28,11 @@ fn site(revision: u64, numbers: &[&str]) -> Site {
         let id = DeviceId::parse(&id_of(number)).unwrap();
         let digest = SipDigest::new(&id, &Secret::parse(&password_of(number)).unwrap());
         serde_json::json!({
-            "number": number, "name": number, "mailbox": null, "devices": [{
+            "id": format!("{number:0>32}"), "number": number, "name": number,
+            "takes_messages": false, "shows": null, "minutes_a_day": null, "seconds": 30,
+            "then": null, "away": false, "devices": [{
                 "id": id, "kind": "Desk", "digest": digest.expose(), "connection_key": null,
-                "can_wake": false, "may_listen": false
+                "can_wake": false, "office": null
             }]
         })
     });
@@ -206,10 +208,10 @@ fn connect(caller: &mut Phone, other: &mut Phone) -> Dialog {
 /// The phones that have signed in, and what the status warns of.
 fn status(server: &mut Server) -> (Vec<String>, usize) {
     let status = ask(server);
-    let registered = status.registered.iter().map(ToString::to_string);
-    let mut registered: Vec<_> = registered.collect();
-    registered.sort();
-    (registered, status.warnings.len())
+    let phones = status.phones.iter().map(|phone| phone.device.to_string());
+    let mut phones: Vec<_> = phones.collect();
+    phones.sort();
+    (phones, status.warnings.len())
 }
 
 #[test]

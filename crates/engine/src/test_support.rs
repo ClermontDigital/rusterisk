@@ -13,8 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use link::{Entry, Event, Order, Reader, Site, Store};
-use types::{JournalId, Lane, LegId, Maker, RecordId, Repeatable, Timestamp};
+use link::{Entry, Event, Order, PhoneStatus, Reader, Site, Store};
+use types::{DeviceId, JournalId, Lane, LegId, Maker, RecordId, Repeatable, Timestamp};
 
 use crate::{
     disk::Disk,
@@ -59,6 +59,17 @@ pub fn leg(lane: Lane, n: u64) -> LegId {
 
 pub fn record() -> RecordId {
     RecordId::generate(&mut Repeatable::new(5))
+}
+
+pub fn signed_in(device: DeviceId) -> PhoneStatus {
+    PhoneStatus {
+        device,
+        address: HERE.into(),
+        since: Timestamp::UNIX_EPOCH,
+        encrypted: false,
+        model: None,
+        replies: None,
+    }
 }
 
 /// One that nobody writes down.

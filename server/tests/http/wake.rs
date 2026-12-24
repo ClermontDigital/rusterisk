@@ -1,6 +1,6 @@
 //! Calls to mobile phones, from what the call engine says to the answer that a phone gets.
 
-use ::types::{CallId, ExtensionNumber};
+use ::types::CallId;
 use link::Event;
 use serde_json::{Value, json};
 
@@ -14,10 +14,7 @@ async fn ask(test: &TestServer, token: &str, call: &str) -> Response {
 }
 
 fn rings(test: &TestServer, call: &str) {
-    test.engine.says(&Event::Ring {
-        call: CallId::parse(call).unwrap(),
-        extension: ExtensionNumber::parse("101").unwrap(),
-    });
+    test.engine.rings(call, "101");
 }
 
 fn is_over(test: &TestServer, call: &str, answered: bool) {

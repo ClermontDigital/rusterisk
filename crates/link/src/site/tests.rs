@@ -1,3 +1,5 @@
+use std::slice;
+
 use super::*;
 use crate::{
     check,
@@ -54,6 +56,34 @@ fn a_site_of_an_earlier_version_is_refused_with_the_reason() {
     let error = serde_json::from_str::<Site>(EARLIER).unwrap_err();
     let why = error.to_string();
     assert!(why.starts_with("missing field `offices`"), "{why}");
+
+    // What the engine can have kept from the time when an extension was only a number.
+    for (place, earlier, expected) in [
+        (
+            "/extensions/0",
+            r#"{ "number": "101", "name": "Reception", "devices": [], "mailbox": 1,
+                "shows": null, "minutes_a_day": null }"#,
+            "unknown field `mailbox`",
+        ),
+        (
+            "/extensions/0/devices/0",
+            r#"{ "id": "d3f9c2a81b7e4d605", "kind": "Desk", "can_wake": false,
+                "digest": "4448482b460c0d39e4aeb9cf9c69898a", "connection_key": null,
+                "may_listen": true }"#,
+            "unknown field `may_listen`",
+        ),
+        (
+            "/numbers/0/target",
+            r#"{ "Extension": "101" }"#,
+            "This is not an ID",
+        ),
+        ("/groups/0/members/0", "\"101\"", "This is not an ID"),
+        ("/emergency/0/callback", "\"101\"", "This is not an ID"),
+    ] {
+        let earlier: serde_json::Value = serde_json::from_str(earlier).unwrap();
+        let why = read(|site| *site.pointer_mut(place).unwrap() = earlier).unwrap_err();
+        assert!(why.starts_with(expected), "{place}: {why}");
+    }
 }
 
 #[test]
@@ -63,6 +93,7 @@ fn a_field_that_is_missing_or_unknown_is_named() {
         "/offices/0",
         "/extensions/0",
         "/extensions/0/devices/0",
+        "/extensions/1/then/Outside",
         "/trunks/0",
         "/trunks/0/sign_in",
         "/numbers/0",
@@ -83,6 +114,9 @@ fn a_field_that_is_missing_or_unknown_is_named() {
     for (place, field) in [
         ("", "origins"),
         ("/offices/0", "area_code"),
+        ("/extensions/0", "id"),
+        ("/extensions/0", "seconds"),
+        ("/extensions/0", "away"),
         ("/trunks/0", "main_number"),
         ("/trunks/0", "our_port"),
         ("/numbers/0", "target"),
@@ -107,6 +141,13 @@ fn values_that_make_no_sense() {
             "/numbers/0/target",
             serde_json::json!({ "Extension": "000" }),
         ),
+        (
+            "/numbers/0/target",
+            serde_json::json!({ "Outside": { "number": "000", "seconds": 20, "then": null } }),
+        ),
+        ("/extensions/0/id", "101".into()),
+        ("/extensions/0/seconds", 256.into()),
+        ("/extensions/0/away", "no".into()),
         ("/numbers/0/number", "0733334444".into()),
         ("/numbers/0/if_unreachable", "000".into()),
         ("/extensions/0/shows", "000".into()),
@@ -138,48 +179,51 @@ fn a_very_deep_target_does_not_use_up_the_stack() {
     assert!(deep(10_000).is_err());
 }
 
-/// 000 works from it alone, whatever the site was.
-#[test]
-fn what_is_kept_for_emergency_calls_follows_the_rules() {
-    let sites = (0..500).map(random).chain([small(), largest()]);
-    for site in sites {
-        let kept = site.for_emergency();
-        assert_eq!(check(&kept), Ok(()), "{site:?}");
-        assert_eq!(kept.emergency, site.emergency);
-        assert_eq!(kept.offices, site.offices);
-        // All that a trunk needs, with its password. Also those without a route, because a wrong
-        // address is better than no call.
-        assert_eq!(kept.trunks, site.trunks);
-        for trunk in &kept.trunks {
-            // A call back goes to whoever is rung, or else to the mobile that the number names.
-            let number = |site: &Site| {
-                let mut numbers = site.numbers.iter();
-                numbers.find(|it| it.number == trunk.main_number).cloned()
-            };
-            // Never to a sentence, because that is an end.
-            let kept_number = number(&kept).unwrap();
-            let Target::Extension(rung) = &kept_number.target else {
-                panic!("{kept_number:?}");
-            };
-            let mut routes = site.emergency.iter();
-            if let Some(route) = routes.find(|route| route.trunk == trunk.id) {
-                assert_eq!(*rung, route.callback);
-            }
-            assert!(kept.extensions.iter().any(|it| it.number == *rung));
-            let before = number(&site).unwrap();
-            assert_eq!(kept_number.if_unreachable, before.if_unreachable);
-            assert_eq!(kept_number.trunk, trunk.id);
-        }
-        // Nothing else, and above all no password of a phone.
-        assert_eq!(kept.numbers.len(), kept.trunks.len());
-        assert!(kept.extensions.len() <= kept.emergency.len().max(1));
-        assert!(kept.extensions.iter().all(|it| it.devices.is_empty()));
-        assert!(kept.groups.is_empty() && kept.schedules.is_empty() && kept.origins.is_empty());
-        // The server hears that its own site is not in use.
-        assert_eq!((kept.revision, kept.database), (0, site.database));
-        // Once more changes nothing.
-        assert_eq!(kept.for_emergency(), kept);
+fn phone(device: &DeviceId, address: &str) -> PhoneStatus {
+    PhoneStatus {
+        device: device.clone(),
+        address: address.parse().unwrap(),
+        since: types::Timestamp::UNIX_EPOCH,
+        encrypted: false,
+        model: None,
+        replies: None,
     }
+}
+
+/// A call to emergency services would tell them the address of another office.
+#[test]
+fn a_phone_whose_office_nobody_knows() {
+    let mut site = small();
+    let (inside, elsewhere) = ("192.168.1.20", "10.7.0.20");
+    assert_eq!(
+        site.office_at(inside.parse().unwrap()),
+        Some(site.offices[0].id)
+    );
+    assert_eq!(site.office_at(elsewhere.parse().unwrap()), None);
+    let desk = site.extensions[0].devices[0].id.clone();
+    let app = site.extensions[1].devices[0].id.clone();
+    let unsaid = |site: &Site, address: &str| {
+        let phones = [phone(&desk, address), phone(&app, address)];
+        let phones = site.without_office(&phones).into_iter().cloned();
+        phones.collect::<Vec<DeviceId>>()
+    };
+    let nobody: Vec<DeviceId> = Vec::new();
+    // There is only one.
+    site.extensions[0].devices[0].office = None;
+    assert_eq!(unsaid(&site, elsewhere), nobody);
+    let second = Office {
+        id: OfficeId(2),
+        networks: vec!["10.2.0.0/16".parse().unwrap()],
+        ..site.offices[0].clone()
+    };
+    site.offices.push(second);
+    assert_eq!(check(&site), Ok(()));
+    // An app is carried around, so nobody expects to know it.
+    assert_eq!(unsaid(&site, elsewhere), slice::from_ref(&desk));
+    assert_eq!(unsaid(&site, inside), nobody);
+    assert_eq!(unsaid(&site, "10.2.0.9"), nobody);
+    site.extensions[0].devices[0].office = Some(OfficeId(2));
+    assert_eq!(unsaid(&site, elsewhere), nobody);
 }
 
 #[test]
@@ -197,6 +241,16 @@ fn the_random_sites_are_not_all_alike() {
             numbers.any(|it| matches!(it.target, Target::ByHours { .. }))
         },
         |site| site.numbers.iter().any(|it| it.if_unreachable.is_some()),
+        |site| site.extensions.iter().any(|it| it.away),
+        |site| {
+            let mut then = site.extensions.iter().map(|it| &it.then);
+            then.any(|then| matches!(then, Some(Target::Outside { .. })))
+        },
+        |site| {
+            let mut devices = site.extensions.iter().flat_map(|it| &it.devices);
+            devices.any(|it| it.office.is_some())
+        },
+        |site| site.offices.len() > 1 && site.offices.iter().any(|it| it.networks.is_empty()),
     ] {
         assert!(has(what) > 20);
     }

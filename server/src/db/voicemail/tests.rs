@@ -49,10 +49,10 @@ pub fn message(n: u32, heard: bool, since: SystemTime) -> FoundMessage {
     }
 }
 
-pub async fn mailbox(db: &Db, extension: &str) -> MailboxId {
+pub async fn id_of(db: &Db, extension: &str) -> ExtensionId {
     let stored = db.extensions().await.unwrap().extensions;
     let found = stored.into_iter().find(|e| e.number.as_str() == extension);
-    found.unwrap().mailbox.unwrap().id
+    found.unwrap().id
 }
 
 pub async fn follow(db: &Db, disk: &Found) -> Followed {
@@ -62,9 +62,9 @@ pub async fn follow(db: &Db, disk: &Found) -> Followed {
 }
 
 /// Says if there is mail to be sent.
-pub async fn look(db: &Db, mailbox: MailboxId, messages: Vec<FoundMessage>) -> bool {
+pub async fn look(db: &Db, extension: ExtensionId, messages: Vec<FoundMessage>) -> bool {
     let disk = Found {
-        mailboxes: HashMap::from([(mailbox, messages)]),
+        mailboxes: HashMap::from([(extension, messages)]),
         ..Found::default()
     };
     follow(db, &disk).await.is_mail_due
@@ -139,7 +139,7 @@ async fn new_extensions_take_messages() {
     let (_dir, db) = open().await;
     add(&db, "101").await.unwrap();
     let (settings, messages) = db.voicemail(&number("101")).await.unwrap();
-    assert!(settings.on && settings.desk_listening && settings.mail_link);
+    assert!(settings.on && settings.mail_link);
     assert!(!settings.mail_confirmed && !settings.mail_recording);
     assert!(settings.mail_to.is_none() && messages.is_empty());
     let unknown = db.voicemail(&number("102")).await;
@@ -150,10 +150,10 @@ async fn new_extensions_take_messages() {
 async fn what_someone_wants_shows_at_once_and_stays_until_it_is_done() {
     let (_dir, db) = open().await;
     add(&db, "101").await.unwrap();
-    let box_101 = mailbox(&db, "101").await;
+    let id_101 = id_of(&db, "101").await;
     let since = ago(DAY);
     let both = vec![message(1, false, since), message(2, false, since)];
-    look(&db, box_101, both.clone()).await;
+    look(&db, id_101, both.clone()).await;
     for _ in 0..2 {
         want(&db, message_id(1), Wanted::Heard).await;
     }
@@ -172,17 +172,17 @@ async fn what_someone_wants_shows_at_once_and_stays_until_it_is_done() {
     assert!(shown[0].heard);
 
     // The engine has done nothing yet.
-    look(&db, box_101, both).await;
+    look(&db, id_101, both).await;
     assert_eq!(messages(&db, "101").await, shown);
     assert_eq!(
         db.tasks().await.unwrap(),
         [
-            Task::MarkHeard(box_101, message_id(1)),
-            Task::Delete(box_101, message_id(2)),
+            Task::MarkHeard(id_101, message_id(1)),
+            Task::Delete(id_101, message_id(2)),
         ]
     );
 
-    look(&db, box_101, vec![message(1, true, since)]).await;
+    look(&db, id_101, vec![message(1, true, since)]).await;
     assert!(db.tasks().await.unwrap().is_empty());
     assert_eq!(messages(&db, "101").await, shown);
     // What someone asked for was recorded then, and nobody else did it.
@@ -195,10 +195,10 @@ async fn everyone_has_only_their_own_messages() {
     let desk = add(&db, "101").await.unwrap();
     let other = add(&db, "102").await.unwrap();
     confirm(&db, "101", SAM).await;
-    let box_101 = mailbox(&db, "101").await;
+    let id_101 = id_of(&db, "101").await;
     let since = ago(DAY);
     let both = vec![message(1, false, since), message(2, false, since)];
-    assert!(look(&db, box_101, both).await);
+    assert!(look(&db, id_101, both).await);
     let (first, second) = (message_id(1), message_id(2));
     let link = new_link("key");
     mail_link(&db, first, &link).await;
@@ -241,8 +241,8 @@ async fn a_link_expires_and_can_be_replaced() {
     let (_dir, db) = open().await;
     add(&db, "101").await.unwrap();
     confirm(&db, "101", SAM).await;
-    let box_101 = mailbox(&db, "101").await;
-    look(&db, box_101, vec![message(1, false, ago(DAY))]).await;
+    let id_101 = id_of(&db, "101").await;
+    look(&db, id_101, vec![message(1, false, ago(DAY))]).await;
     let (id, to) = (message_id(1), address(SAM));
     let old = NewLink {
         expires_at: ago(Duration::from_secs(1)),
@@ -286,8 +286,8 @@ async fn links_and_waiting_mails_end_with_what_they_were_for() {
         let (_dir, db) = open().await;
         add(&db, "101").await.unwrap();
         confirm(&db, "101", SAM).await;
-        let box_101 = mailbox(&db, "101").await;
-        look(&db, box_101, vec![message(1, false, ago(DAY))]).await;
+        let id_101 = id_of(&db, "101").await;
+        look(&db, id_101, vec![message(1, false, ago(DAY))]).await;
         let link = new_link("key");
         mail_link(&db, message_id(1), &link).await;
 
@@ -312,8 +312,8 @@ async fn a_new_person_gets_nothing_of_the_one_before() {
     let (mobile, token) = pair(&db, &used).await.unwrap();
     let unused = new_code(&db, "101", DAY).await;
     confirm(&db, "101", SAM).await;
-    let old_box = mailbox(&db, "101").await;
-    look(&db, old_box, vec![message(1, false, ago(DAY))]).await;
+    let old_id = id_of(&db, "101").await;
+    look(&db, old_id, vec![message(1, false, ago(DAY))]).await;
     let link = new_link("key");
     mail_link(&db, message_id(1), &link).await;
 
@@ -335,10 +335,10 @@ async fn a_new_person_gets_nothing_of_the_one_before() {
     assert_eq!(extension.name, name);
     let devices: Vec<_> = extension.devices.iter().map(|d| &d.username).collect();
     assert_eq!(devices, [&desk], "without {mobile}");
-    let new_box = extension.mailbox.clone().unwrap();
-    assert!(new_box.on);
-    assert_ne!(new_box.id, old_box);
-    assert_eq!(db.tasks().await.unwrap(), [Task::Erase(old_box)]);
+    // To the engine, this is somebody whom it has never known.
+    assert_ne!(extension.id, old_id);
+    assert!(extension.takes_messages);
+    assert_eq!(db.tasks().await.unwrap(), [Task::Erase(old_id)]);
 
     assert!(db.device_with_token(&token).await.unwrap().is_none());
     assert!(pair(&db, &unused).await.is_err());
@@ -348,34 +348,29 @@ async fn a_new_person_gets_nothing_of_the_one_before() {
     assert!(settings.mail_to.is_none() && !settings.mail_confirmed);
     assert!(messages.is_empty());
     // The files are still there for a while, and belong to nobody.
-    look(&db, old_box, vec![message(1, false, ago(DAY))]).await;
+    look(&db, old_id, vec![message(1, false, ago(DAY))]).await;
     assert!(db.voicemail(&number("101")).await.unwrap().1.is_empty());
 
     let nobody = db.new_person(&by, &number("102"), &name).await;
     assert!(matches!(nobody, Err(DbError::NotFound)));
 }
 
-/// One bad row must not keep anyone from calling, or the other messages from being listed.
+/// One bad row must not keep the messages of the others from being listed.
 #[tokio::test]
-async fn a_damaged_mailbox_does_not_stop_calls() {
+async fn an_extension_with_a_damaged_id_holds_up_no_other() {
     let (_dir, db) = open().await;
     for extension in ["101", "102", "103"] {
         add(&db, extension).await.unwrap();
     }
-    let good = mailbox(&db, "103").await;
-    for (extension, bad) in [("101", 0), ("102", 4_294_967_296_i64)] {
-        let sql = "UPDATE extensions SET mailbox = ? WHERE number = ?";
+    let good = id_of(&db, "103").await;
+    for (extension, bad) in [("101", "../103"), ("102", "")] {
+        let sql = "UPDATE extensions SET id = ? WHERE number = ?";
         let changed = sqlx::query(sql).bind(bad).bind(extension).execute(&db.pool);
         assert_eq!(changed.await.unwrap().rows_affected(), 1);
     }
-    let stored = db.extensions().await.unwrap();
-    assert_eq!(stored.extensions.len(), 3);
-    assert_eq!(stored.extensions[0].mailbox, None);
-    assert_eq!(stored.extensions[1].mailbox, None);
-    assert_eq!(stored.problems.len(), 2);
     look(&db, good, vec![message(1, false, ago(DAY))]).await;
     assert_eq!(messages(&db, "103").await.len(), 1);
-    // It is none, so nothing has to be erased for it.
+    // They can be deleted, and no folder can have had such a name.
     for extension in ["101", "102"] {
         db.delete_extension(&Caller::admin(), &number(extension))
             .await
@@ -388,19 +383,19 @@ async fn a_damaged_mailbox_does_not_stop_calls() {
 async fn a_message_that_cannot_be_read_stays_in_the_list() {
     let (_dir, db) = open().await;
     add(&db, "101").await.unwrap();
-    let box_101 = mailbox(&db, "101").await;
+    let id_101 = id_of(&db, "101").await;
     let since = ago(DAY);
     let both = vec![message(1, false, since), message(2, false, since)];
-    look(&db, box_101, both).await;
+    look(&db, id_101, both).await;
     let disk = Found {
-        mailboxes: HashMap::from([(box_101, vec![message(1, false, since)])]),
+        mailboxes: HashMap::from([(id_101, vec![message(1, false, since)])]),
         unknown_messages: HashSet::from([message_id(2)]),
         ..Found::default()
     };
     follow(&db, &disk).await;
     assert_eq!(messages(&db, "101").await.len(), 2);
     let disk = Found {
-        unknown: HashSet::from([box_101]),
+        unknown: HashSet::from([id_101]),
         ..Found::default()
     };
     follow(&db, &disk).await;

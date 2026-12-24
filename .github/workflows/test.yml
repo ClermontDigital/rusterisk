@@ -34,14 +34,15 @@ jobs:
       # The fuzz targets are not in the workspace.
       - run: |
           bad=0
-          for part in link sip sound; do
+          for part in link preface sip sound; do
             cargo fmt --manifest-path "crates/$part/fuzz/Cargo.toml" --check || bad=1
           done
           cargo fmt --manifest-path tests/stand_ins/rsip/Cargo.toml --check || bad=1
           exit $bad
-      # These three have no sockets, no clock, no threads and no async, so that a whole office can
-      # be tested in fake time. Whoever adds a name here has to know that it keeps to that.
-      - name: What calls, sip and sound may use
+      # The first three have no sockets, no clock, no threads and no async, so that a whole office
+      # can be tested in fake time. Whoever adds a name here has to know that it keeps to that. The
+      # last one is read before anything else about a stranger, so it uses nothing.
+      - name: What these crates may use
         run: |
           uses() {
             cargo tree --locked --package "$1" --edges normal --depth 1 --prefix none --format '{lib}' |
@@ -49,7 +50,7 @@ jobs:
           }
           for part in "calls:link tracing types" \
             "sip:hmac link md5 sha2 subtle tracing types" \
-            "sound:tracing types"; do
+            "sound:tracing types" "preface:"; do
             found=$(uses "${part%%:*}")
             if [ "$found" != "${part#*:}" ]; then
               echo "::error::crates/${part%%:*} uses: $found"
@@ -86,7 +87,7 @@ jobs:
       - if: ${{ !cancelled() }}
         run: |
           bad=0
-          for part in link sip sound; do
+          for part in link preface sip sound; do
             cargo clippy --locked --manifest-path "crates/$part/fuzz/Cargo.toml" -- -D warnings || bad=1
           done
           cargo clippy --locked --manifest-path tests/stand_ins/rsip/Cargo.toml -- -D warnings || bad=1
@@ -238,7 +239,7 @@ jobs:
       # not have it. So only this check allows it.
       - run: |
           sed 's/^    "MIT",$/&\n    "NCSA",/' deny.toml > "$RUNNER_TEMP/deny.toml"
-          for part in link sip sound; do
+          for part in link preface sip sound; do
             "$RUNNER_TEMP/cargo-deny" --manifest-path "crates/$part/fuzz/Cargo.toml" \
               --config "$RUNNER_TEMP/deny.toml" --locked check
           done

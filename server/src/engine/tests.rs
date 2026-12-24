@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::{
     db::{Caller, DueNotice, NewDevice, NewMobile, Patience},
-    fake_engine::{FakeEngine, Fault},
+    fake_engine::{FakeEngine, Fault, phone},
     test_log::capture,
     types::{
         ConnectionKey, DeviceId, DeviceName, DisplayName, MailAddress, Platform, SecretHash,
@@ -1212,12 +1212,12 @@ async fn what_the_engine_says_has_a_limit() {
     let setup = Setup::with(timing, false).await;
     setup.fake.start_again();
     let mut status = until(|| async { setup.engine.status() }).await;
-    status.registered = vec![new_device_id(); limits::DEVICES + 1];
+    status.phones = vec![phone(&new_device_id()); limits::DEVICES + 1];
     status.version = "1\n".repeat(500).into();
     setup.fake.says(&Event::Status(status));
     let said = || async { setup.engine.status().filter(|now| &*now.version != "0.1.0") };
     let status = until(said).await;
-    assert_eq!(status.registered.len(), limits::DEVICES);
+    assert_eq!(status.phones.len(), limits::DEVICES);
     assert_eq!(*status.version, "1 ".repeat(100));
 }
 
@@ -1225,11 +1225,8 @@ async fn what_the_engine_says_has_a_limit() {
 async fn the_engine_says_when_phones_have_to_be_woken() {
     let mut setup = Setup::new().await;
     let call = ::types::CallId::parse("00000000-0000-4000-8000-000000000001").unwrap();
-    let (extension, answered) = (number("101"), true);
-    setup.fake.says(&Event::Ring {
-        call,
-        extension: extension.clone(),
-    });
+    let (extension, answered) = (setup.fake.id_of("101"), true);
+    setup.fake.says(&Event::Ring { call, extension });
     setup.fake.says(&Event::RingOver { call, answered });
     let started = WakeEvent::Started { call, extension };
     assert_eq!(setup.wakes.recv().await, Some(started));

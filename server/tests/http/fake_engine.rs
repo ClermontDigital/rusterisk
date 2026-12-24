@@ -12,12 +12,12 @@ use std::{
 };
 
 use ::types::{
-    DeviceId, JournalId, Timestamp,
+    CallId, DeviceId, ExtensionId, JournalId, PhoneModel, Timestamp,
     limits::{BROKEN_ROWS_TOLD, SILENT_AFTER},
 };
 use link::{
     Allow, Broken, EmergencyState, EngineStatus, Entry, Event, FORMAT, OfficeStatus, Order,
-    PROTOCOL, Reader, Site, Store, check,
+    PROTOCOL, PhoneStatus, Reader, Site, Store, check,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -106,7 +106,8 @@ struct State {
     fault: Fault,
     protocol: u16,
     formats: Vec<u16>,
-    /// Rows that this engine does not take, although they follow the rules of the link.
+    /// Rows that this engine does not take, although they follow the rules of the link. Tests name
+    /// an extension by its number.
     dislikes: HashSet<String>,
     /// How many of those it names at once.
     names: usize,
@@ -334,6 +335,21 @@ impl FakeEngine {
     /// How often it has closed the connection because the server was silent.
     pub fn silences(&self) -> usize {
         lock(&self.shared.state).silences
+    }
+
+    /// The ID that this extension has in the site.
+    pub fn id_of(&self, number: &str) -> ExtensionId {
+        let site = self.site().expect("a site");
+        let mut extensions = site.extensions.iter();
+        let extension = extensions.find(|it| it.number.as_str() == number);
+        extension.expect("the engine has it").id
+    }
+
+    /// Says that the phones of this extension have to be woken.
+    pub fn rings(&self, call: &str, number: &str) {
+        let call = CallId::parse(call).unwrap();
+        let extension = self.id_of(number);
+        self.says(&Event::Ring { call, extension });
     }
 
     /// Says this to the server that is connected.
@@ -643,8 +659,9 @@ impl State {
             saved: self.is_saved,
             legs: self.legs,
             emergency_legs: 0,
-            memory_mb: 40,
-            registered: self.signed_in.clone(),
+            memory_kb: 40_000,
+            processor_ms: 1_500,
+            phones: self.signed_in.iter().map(phone).collect(),
             lines: Vec::new(),
             offices: offices
                 .map(|office| OfficeStatus {
@@ -683,10 +700,15 @@ impl State {
             let known = self.only_phones.as_ref();
             known.is_some_and(|known| row.starts_with("device ") && !known.contains(row))
         };
+        let as_in_site = |row: String| {
+            let mut extensions = new.extensions.iter();
+            let named = extensions.find(|it| row == format!("extension {}", it.number));
+            named.map_or(row, |it| format!("extension {}", it.id))
+        };
         let disliked: Vec<Broken> = rows
             .filter(|row| self.dislikes.contains(row) || is_new_phone(row))
             .take(self.names)
-            .map(|row| problem(&row, "This engine does not like it."))
+            .map(|row| problem(&as_in_site(row), "This engine does not like it."))
             .collect();
         if !disliked.is_empty() {
             return disliked;
@@ -709,6 +731,19 @@ impl State {
             problems.push(problem("site", "This would remove every phone."));
         }
         problems
+    }
+}
+
+/// Where a phone is that is signed in.
+#[allow(dead_code)]
+pub fn phone(device: &DeviceId) -> PhoneStatus {
+    PhoneStatus {
+        device: device.clone(),
+        address: [203, 0, 113, 9].into(),
+        since: Timestamp::UNIX_EPOCH,
+        encrypted: false,
+        model: PhoneModel::of("Desk phone 5"),
+        replies: Some(true),
     }
 }
 

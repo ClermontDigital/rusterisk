@@ -4,15 +4,26 @@ use std::{
 };
 
 use types::{
-    CountryCode, DeviceId, DeviceKind, ExtensionNumber, FullNumber, KeyHash, MailboxId, Net,
-    NumberKind, OfficeId, Origin, Repeatable, SipDigest, TrunkId, limits,
+    CountryCode, DeviceId, DeviceKind, ExtensionNumber, FullNumber, KeyHash, Net, NumberKind,
+    OfficeId, Origin, Repeatable, SipDigest, TrunkId, limits,
 };
 
 use super::*;
 use crate::{
     Day, Open, Prompt, SpecialDay, Spending, TimeOfDay, TrunkSignIn,
-    sample::{full_number, largest, long_target, random, small},
+    sample::{extension_id, full_number, largest, long_target, random, small},
 };
+
+const TOO_FAR: &str = "A call can take at most 5 steps, and cannot come back to where it was.";
+
+/// The two of the small site.
+fn reception() -> ExtensionId {
+    small().extensions[0].id
+}
+
+fn zoe() -> ExtensionId {
+    small().extensions[1].id
+}
 
 /// What is wrong after one change to a site that follows every rule.
 fn broken(change: impl FnOnce(&mut Site)) -> Vec<(String, String)> {
@@ -61,8 +72,8 @@ fn grow(site: &mut Site, extensions: usize, devices: usize) {
             ..sample.devices[0].clone()
         };
         site.extensions.push(Extension {
+            id: extension_id(n),
             number: number(&(200_000 + n).to_string()),
-            mailbox: None,
             devices: (0..devices).map(phone).collect(),
             ..sample.clone()
         });
@@ -78,8 +89,8 @@ fn grow_last(site: &mut Site, devices: usize) {
         ..sample.devices[0].clone()
     };
     site.extensions.push(Extension {
+        id: extension_id(9_999),
         number: number("300000"),
-        mailbox: None,
         devices: (0..devices).map(phone).collect(),
         ..sample.clone()
     });
@@ -119,6 +130,14 @@ fn by_hours(open: Target, closed: Target) -> Target {
         schedule: ScheduleId(1),
         open: Box::new(open),
         closed: Box::new(closed),
+    }
+}
+
+fn outside(seconds: u8, then: Option<Target>) -> Target {
+    Target::Outside {
+        number: full("+61491570156"),
+        seconds,
+        then: then.map(Box::new),
     }
 }
 
@@ -269,16 +288,12 @@ fn offices() {
     });
     good(|site| site.offices[0].networks = many(50));
 
-    // The networks decide who is where, so one office needs none, and several need them all.
-    good(|site| site.offices[0].networks.clear());
-    let rule = "With several offices, each needs the networks of its phones.";
-    one(row, rule, |site| {
-        grow_offices(site, 2);
-        site.offices[0].networks.clear();
-    });
-    one("office 101", rule, |site| {
-        grow_offices(site, 2);
-        site.offices[1].networks.clear();
+    // A phone can name its office instead.
+    good(|site| {
+        grow_offices(site, 10);
+        for office in &mut site.offices {
+            office.networks.clear();
+        }
     });
     good(|site| grow_offices(site, 10));
 
@@ -305,6 +320,8 @@ fn offices() {
     let rules: Vec<&str> = broken.iter().map(|(_, rule)| &**rule).collect();
     let expected = [
         "There has to be at least one office.",
+        // The desk phone, and the trunk.
+        "The office has to exist.",
         "The office has to exist.",
     ];
     assert_eq!(rules, expected);
@@ -316,15 +333,44 @@ fn broken_without_offices() -> Vec<(String, String)> {
 
 #[test]
 fn extensions() {
-    let row = "extension 102";
-    one(row, "Each extension needs a number of its own.", |site| {
+    let row = &format!("extension {}", zoe());
+    let again = |site: &Site| Extension {
+        devices: Vec::new(),
+        ..site.extensions[1].clone()
+    };
+    let new = extension_id(7);
+    let of_new = format!("extension {new}");
+    one(
+        &of_new,
+        "Each extension needs a number of its own.",
+        |site| {
+            let again = again(site);
+            site.extensions.push(Extension { id: new, ..again });
+        },
+    );
+    one(row, "Each extension needs an ID of its own.", |site| {
+        let again = again(site);
         site.extensions.push(Extension {
-            devices: Vec::new(),
-            ..site.extensions[1].clone()
+            number: number("103"),
+            // Nobody looks at this one, because it would have the same name as that of the first.
+            then: Some(Target::Extension(new)),
+            ..again
         });
     });
-    one(row, "Each extension needs a mailbox of its own.", |site| {
-        site.extensions[1].mailbox = Some(MailboxId(1));
+    for seconds in [0, 4, 121, 255] {
+        one(row, "An extension rings for 5 to 120 seconds.", |site| {
+            site.extensions[1].seconds = seconds;
+        });
+    }
+    for seconds in [5, 120] {
+        good(|site| site.extensions[1].seconds = seconds);
+    }
+    good(|site| site.extensions[1].then = None);
+    // Whoever is away can still be a member, take messages, and be rung by emergency services.
+    good(|site| {
+        for extension in &mut site.extensions {
+            extension.away = true;
+        }
     });
     let add = |site: &mut Site, count: usize| {
         let mut random = Repeatable::new(9);
@@ -343,7 +389,7 @@ fn extensions() {
 /// Nobody may show a number that is not theirs.
 #[test]
 fn numbers_that_an_extension_shows() {
-    let row = "extension 102";
+    let row = &format!("extension {}", zoe());
     let shows = |number: &str| {
         let number = full(number);
         |site: &mut Site| site.extensions[1].shows = Some(number)
@@ -404,6 +450,7 @@ fn devices() {
     one(app, "Each app needs a connection key of its own.", |site| {
         let first = &mut site.extensions[0].devices[0];
         first.kind = DeviceKind::App;
+        first.office = None;
         first.connection_key = Some(KeyHash::of("example-key"));
     });
     for (row, extension) in [(desk, 0), (app, 1)] {
@@ -415,6 +462,16 @@ fn devices() {
         let digest = site.extensions[0].devices[0].digest.clone();
         site.extensions[1].devices[1].digest = digest;
     });
+    let rule = "Only a desk phone can have an office.";
+    for (row, device) in [(app, 0), (browser, 1)] {
+        one(row, rule, |site| {
+            site.extensions[1].devices[device].office = Some(OfficeId(1));
+        });
+    }
+    one(desk, "The office has to exist.", |site| {
+        site.extensions[0].devices[0].office = Some(OfficeId(2));
+    });
+    good(|site| site.extensions[0].devices[0].office = None);
     let add_browser = |site: &mut Site, extension: usize| {
         let another = Device {
             id: DeviceId::parse("dffffffffffffffff").unwrap(),
@@ -610,52 +667,98 @@ fn numbers() {
     }
 }
 
+type Set = fn(&mut Site, Target);
+
+/// The same target as that of a number, and as the `then` of an extension and of a group. The rows
+/// of the last two are of their own, so that the phones stay when the server leaves them out.
+fn everywhere() -> [(String, Set); 3] {
+    [
+        ("number +61733335555".into(), |site, target| {
+            site.numbers[1].target = target;
+        }),
+        (format!("then of extension {}", zoe()), |site, target| {
+            site.extensions[1].then = Some(target);
+        }),
+        ("then of group 1".into(), |site, target| {
+            site.groups[0].then = Some(target);
+        }),
+    ]
+}
+
 #[test]
 fn targets() {
-    let row = "number +61733335555";
-    let to = |target: Target| |site: &mut Site| site.numbers[1].target = target;
-    let nobody = || Target::Extension(number("103"));
+    let nobody = || Target::Extension(extension_id(3));
     let hours = |schedule| Target::ByHours {
         schedule: ScheduleId(schedule),
         open: Box::new(Target::Say(Prompt::NotInUse)),
-        closed: Box::new(Target::Messages(number("101"))),
+        closed: Box::new(Target::Messages(reception())),
     };
-    let rule = "What a call goes to has to exist.";
-    for target in [
-        nobody(),
-        Target::Group(GroupId(2)),
-        Target::Messages(number("103")),
-        hours(2),
-        by_hours(nobody(), Target::Say(Prompt::Closed)),
-        by_hours(Target::Say(Prompt::Closed), nobody()),
-    ] {
-        one(row, rule, to(target.clone()));
-        one("group 1", rule, |site| site.groups[0].then = Some(target));
-    }
-    good(to(hours(1)));
+    for (row, set) in everywhere() {
+        let rule = "What a call goes to has to exist.";
+        for target in [
+            nobody(),
+            Target::Group(GroupId(2)),
+            Target::Messages(extension_id(3)),
+            hours(2),
+            by_hours(nobody(), Target::Say(Prompt::Closed)),
+            by_hours(Target::Say(Prompt::Closed), nobody()),
+            outside(20, Some(nobody())),
+        ] {
+            one(&row, rule, |site| set(site, target));
+        }
+        good(|site| set(site, hours(1)));
 
-    let rule = "An extension that takes messages needs a mailbox.";
-    let messages = || Target::Messages(number("102"));
-    one(row, rule, to(messages()));
-    one(row, rule, to(by_hours(messages(), messages())));
-    one("group 1", rule, |site| {
-        site.groups[0].then = Some(messages())
-    });
+        let rule = "Messages can only go to an extension that takes them.";
+        let messages = || Target::Messages(zoe());
+        for target in [
+            messages(),
+            by_hours(messages(), messages()),
+            outside(20, Some(messages())),
+        ] {
+            one(&row, rule, |site| set(site, target));
+        }
+
+        let rule = "A number outside rings for 5 to 120 seconds.";
+        for seconds in [0, 4, 121, 255] {
+            for target in [
+                outside(seconds, None),
+                outside(20, Some(outside(seconds, None))),
+                by_hours(outside(seconds, None), Target::Say(Prompt::Closed)),
+            ] {
+                one(&row, rule, |site| set(site, target));
+            }
+        }
+        for seconds in [5, 120] {
+            good(|site| set(site, outside(seconds, None)));
+        }
+    }
+    // The page warns of these, because the table of countries is not for `check`.
+    for number in ["+61733334444", "+870123456789", "+61190012345"] {
+        good(|site| {
+            site.numbers[1].target = Target::Outside {
+                number: full(number),
+                seconds: 20,
+                then: None,
+            };
+        });
+    }
 }
 
-/// Five steps at most, and a group is one as well.
+/// Five steps at most, and whoever rings is one as well.
 #[test]
 fn how_far_a_call_can_go() {
     let row = "number +61733335555";
-    let rule = "A call can take at most 5 steps, and cannot come back to where it was.";
     let to = |target: Target| |site: &mut Site| site.numbers[1].target = target;
     good(to(steps(5)));
-    one(row, rule, to(steps(6)));
+    one(row, TOO_FAR, to(steps(6)));
     // As deep as JSON can be. Each step has two ways, and nobody looks at all of them.
-    one(row, rule, to(steps(100)));
-    one(row, rule, to(long_with_a_known_schedule(8)));
+    one(row, TOO_FAR, to(steps(100)));
+    one(row, TOO_FAR, to(long_with_a_known_schedule(8)));
+    let outside_again = |count| (1..count).fold(outside(20, None), |to, _| outside(20, Some(to)));
+    good(to(outside_again(5)));
+    one(row, TOO_FAR, to(outside_again(6)));
 
-    // The other number gets to the group in its second step.
+    // This number gets to the group in its second step.
     let through_group = |count: usize| {
         move |site: &mut Site| {
             site.groups[0].then = Some(steps(count));
@@ -664,10 +767,20 @@ fn how_far_a_call_can_go() {
     };
     good(through_group(3));
     // Too far for whoever calls the number, and not for whoever dials the group.
-    one("number +61733334444", rule, through_group(4));
-    let found = broken(through_group(5));
-    let rows: Vec<&str> = found.iter().map(|(row, _)| &**row).collect();
-    assert_eq!(rows, ["number +61733334444", "group 1"]);
+    one("number +61733334444", TOO_FAR, through_group(4));
+    // Too far for everybody. The number is good as soon as the group is.
+    one("then of group 1", TOO_FAR, through_group(5));
+
+    let through_extension = |count: usize| {
+        move |site: &mut Site| {
+            site.extensions[1].then = Some(steps(count));
+            site.numbers[1].target = by_hours(Target::Extension(zoe()), steps(1));
+        }
+    };
+    good(through_extension(3));
+    one(row, TOO_FAR, through_extension(4));
+    let row = format!("then of extension {}", zoe());
+    one(&row, TOO_FAR, through_extension(5));
 }
 
 /// `long_target` names a schedule of the largest site.
@@ -681,31 +794,97 @@ fn long_with_a_known_schedule(count: usize) -> Target {
     change(long_target(count))
 }
 
+/// Only what is in the circle is named, and never a number or anything else that leads to it. If
+/// the server had to leave out those as well, a customer would not get through any more.
 #[test]
 fn circles() {
-    let rule = "A call can take at most 5 steps, and cannot come back to where it was.";
-    let circles: [fn(&mut Site); 3] = [
-        |site| site.groups[0].then = Some(Target::Group(GroupId(1))),
-        |site| {
+    let of_reception = format!("then of extension {}", reception());
+    let of_zoe = format!("then of extension {}", zoe());
+    let of_group = "then of group 1".to_owned();
+    let second = |site: &mut Site, then| {
+        site.groups.push(Group {
+            id: GroupId(2),
+            number: None,
+            then: Some(then),
+            ..site.groups[0].clone()
+        });
+    };
+    type Change<'a> = &'a dyn Fn(&mut Site);
+    let circles: [(&[&String], Change<'_>); 8] = [
+        (&[&of_group], &|site| {
+            site.groups[0].then = Some(Target::Group(GroupId(1)));
+        }),
+        (&[&of_group], &|site| {
             let back = by_hours(Target::Group(GroupId(1)), Target::Say(Prompt::Closed));
             site.groups[0].then = Some(back);
-        },
-        |site| {
+        }),
+        (&[&of_group, &"then of group 2".to_owned()], &|site| {
             site.groups[0].then = Some(Target::Group(GroupId(2)));
-            site.groups.push(Group {
-                id: GroupId(2),
-                number: None,
-                then: Some(Target::Group(GroupId(1))),
-                ..site.groups[0].clone()
-            });
-        },
+            second(site, Target::Group(GroupId(1)));
+        }),
+        // Zoë leads to the reception, and the number leads to Zoë.
+        (&[&of_reception], &|site| {
+            site.extensions[0].then = Some(Target::Extension(reception()));
+        }),
+        (&[&of_reception], &|site| {
+            let back = outside(20, Some(Target::Extension(reception())));
+            site.extensions[0].then = Some(back);
+        }),
+        (&[&of_reception, &of_zoe], &|site| {
+            site.extensions[0].then = Some(Target::Extension(zoe()));
+        }),
+        (&[&of_zoe, &of_group], &|site| {
+            site.extensions[1].then = Some(Target::Group(GroupId(1)));
+            site.groups[0].then = Some(outside(20, Some(Target::Extension(zoe()))));
+        }),
+        // The longest that there can be within five steps.
+        (&[&of_reception, &of_zoe, &of_group], &|site| {
+            site.extensions[0].then = Some(outside(20, Some(Target::Extension(zoe()))));
+            site.extensions[1].then = Some(Target::Group(GroupId(1)));
+            let back = by_hours(Target::Say(Prompt::Closed), Target::Extension(reception()));
+            site.groups[0].then = Some(back);
+        }),
     ];
-    for change in circles {
-        let broken = broken(change);
-        assert!(broken.iter().all(|(_, found)| found == rule), "{broken:?}");
-        assert_eq!(broken[0].0, "number +61733334444");
-        assert_eq!(broken[1].0, "group 1");
+    for (rows, change) in circles {
+        let expected: Vec<_> = rows
+            .iter()
+            .map(|row| (row.to_string(), TOO_FAR.to_owned()))
+            .collect();
+        assert_eq!(broken(change), expected);
+        // What the server does with them.
+        good(|site| {
+            change(site);
+            for extension in &mut site.extensions {
+                if rows.contains(&&format!("then of extension {}", extension.id)) {
+                    extension.then = None;
+                }
+            }
+            for group in &mut site.groups {
+                if rows.contains(&&format!("then of group {}", group.id)) {
+                    group.then = None;
+                }
+            }
+        });
     }
+}
+
+/// Such a circle is too long for the search for circles, and each of its steps is too far.
+#[test]
+fn a_circle_of_everybody() {
+    let mut site = small();
+    grow(&mut site, 498, 0);
+    let ids: Vec<_> = site.extensions.iter().map(|it| it.id).collect();
+    let next = ids.iter().copied().cycle().skip(1);
+    for (extension, next) in site.extensions.iter_mut().zip(next) {
+        extension.then = Some(Target::Extension(next));
+    }
+    let broken = check(&site).unwrap_err();
+    let rows: Vec<_> = broken.iter().map(|it| it.row.to_string()).collect();
+    let expected: Vec<_> = ids
+        .iter()
+        .map(|id| format!("then of extension {id}"))
+        .collect();
+    assert_eq!(rows, expected);
 }
 
 #[test]
@@ -722,7 +901,7 @@ fn emergency_routes() {
         },
     );
     one(row, "The extension for calls back has to exist.", |site| {
-        site.emergency[0].callback = number("103");
+        site.emergency[0].callback = extension_id(3);
     });
     // A site can be without a route.
     good(|site| site.emergency.clear());
@@ -783,7 +962,7 @@ fn groups() {
     let members = |site: &mut Site, count: usize| {
         grow(site, count, 0);
         let new = site.extensions.iter().skip(2);
-        site.groups[0].members = new.map(|it| it.number.clone()).collect();
+        site.groups[0].members = new.map(|it| it.id).collect();
     };
     for count in [0, 33] {
         one(row, "A group has 1 to 32 members.", |site| {
@@ -794,14 +973,11 @@ fn groups() {
         good(|site| members(site, count));
     }
     let rule = "Each member of a group has to be an extension.";
-    // A group in a group is none either.
-    for member in ["103", "600"] {
-        one(row, rule, |site| {
-            site.groups[0].members.push(number(member))
-        });
-    }
+    one(row, rule, |site| {
+        site.groups[0].members.push(extension_id(3))
+    });
     one(row, "Each member can be in a group once.", |site| {
-        site.groups[0].members.push(number("101"));
+        site.groups[0].members.push(reception());
     });
     for seconds in [0, 4, 121, 255] {
         one(row, "A group rings for 5 to 120 seconds.", |site| {
@@ -884,7 +1060,8 @@ fn without_the_broken_rows_the_rest_is_good() {
     });
     let broken = check(&site).unwrap_err();
     let rows: Vec<&str> = broken.iter().map(|broken| &*broken.row).collect();
-    let expected = ["device d3f9c2a81b7e4d605", "extension 102", "group 2"];
+    let fourth = format!("extension {}", extension_id(1));
+    let expected = ["device d3f9c2a81b7e4d605", &fourth, "group 2"];
     assert_eq!(rows, expected);
     site.extensions[2].devices.remove(1);
     site.extensions.remove(3);

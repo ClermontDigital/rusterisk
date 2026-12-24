@@ -60,7 +60,9 @@ struct EngineView {
     /// Phones in calls, and those of them in calls to emergency services.
     legs: u16,
     emergency_legs: u16,
-    memory_mb: u32,
+    memory_kb: u32,
+    /// How long processors have worked for it since it started.
+    processor_ms: u64,
     warnings: Vec<String>,
     /// Who sends most from outside the local networks without being let in.
     dropped: Vec<DroppedView>,
@@ -132,7 +134,8 @@ impl From<&EngineStatus> for EngineView {
             version: status.version.to_string(),
             legs: status.legs,
             emergency_legs: status.emergency_legs,
-            memory_mb: status.memory_mb,
+            memory_kb: status.memory_kb,
+            processor_ms: status.processor_ms,
             warnings: status.warnings.iter().map(ToString::to_string).collect(),
             dropped: dropped
                 .map(|(address, times)| DroppedView {
@@ -199,7 +202,9 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
         // What the engine has said last can be from before the last change.
         _ if pending.is_none() => Some(Vec::new()),
         Some(status) => {
-            let removed = state.db.removed_among(&status.registered).await.ok();
+            let signed_in = status.phones.iter().map(|phone| phone.device.clone());
+            let signed_in: Vec<_> = signed_in.collect();
+            let removed = state.db.removed_among(&signed_in).await.ok();
             removed.map(|phones| phones.into_iter().map(RemovedView::from).collect())
         }
         None => None,

@@ -44,7 +44,7 @@ The office router forwards two ports to the machine, and none at all if no app i
 | TCP 443, the server of another system | Connections that an administrator has made | A secret of 256 bits. It reaches only its own extensions, cannot dial, and can be taken back |
 | UDP 3478, sound of apps and browsers | Those that are in a call | A packet counts only if it is signed with the password of an open call |
 | UDP 5060, desk phones | Phones on local networks | Others are dropped unread. Each sign-in and each call is challenged. Passwords are random and never chosen by people |
-| The port of a trunk | That provider's networks | Others are dropped. A call from there reaches only what the site says for its number, and never another line, except the one number that the owner has chosen for when no phone can be reached |
+| The port of a trunk | That provider's networks | Others are dropped. A call from there reaches only what the site says for its number, and never another line, except a number that the owner has chosen for calls that no phone takes |
 | `engine.sock` | The server | The kernel says which user is on the other end |
 | `ws.sock` | The proxy | The same |
 
@@ -88,7 +88,7 @@ Every container runs without root and without extra rights, on a read-only file 
 
 ## Emergency calls are the exception
 
-000 has to work even when something is wrong with a phone. So a phone on a **local network** may call it even if its sign-in fails. To do so, it has to answer one challenge, which proves its address. The number of such calls is limited, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off, except for the time in which the engine has only what emergency calls need, because no phone can sign in then.
+000 has to work even when something is wrong with a phone. So a phone on a **local network** may call it even if its sign-in fails. To do so, it has to answer one challenge, which proves its address. The number of such calls is limited, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off. **Planned:** while `devices.json` is missing or cannot be read and the site is from the disk, they always can, because no phone can sign in then. In that state a phone from another network cannot call 000 at all, not even one with an encrypted connection: the engine cannot tell it from a stranger.
 
 ## What this does not protect
 

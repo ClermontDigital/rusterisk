@@ -7,7 +7,10 @@
 //! `Ledger` knows only what has gone in and out. After every step it is compared with what the
 //! exchange has.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    mem,
+};
 
 use proptest::{prelude::*, sample::Index};
 use types::EMERGENCY_NUMBERS;
@@ -27,8 +30,8 @@ const PHONES: [(&str, u8); 7] = [
     ("911", 1),
     ("999", 9),
 ];
-const NUMBERS: [&str; 9] = [
-    "101", "102", "103", "103", "103", "104", "555", "000", "911",
+const NUMBERS: [&str; 10] = [
+    "101", "102", "103", "103", "103", "104", "555", "000", "911", "600",
 ];
 /// How long sound can take to look at an answer, and a phone to answer an offer.
 const PATIENCE: Duration = Duration::from_secs(100);
@@ -243,11 +246,44 @@ struct Ledger {
     is_pair: bool,
     /// It cannot go on, so it has to be gone after this step.
     is_lost: bool,
+    /// For a caller: where the call goes next, and how many steps it has taken.
+    way: Option<Target>,
+    steps: usize,
+    /// For a caller: the phones that have to ring from this step on, and those that do.
+    wanted: BTreeSet<DeviceId>,
+    rung: BTreeSet<DeviceId>,
     /// For a caller: why phones have stopped ringing.
     reasons: Vec<Cause>,
-    /// For a caller: when the phones stop ringing, and when it is over after an answer.
+    /// For a caller: how long the phones ring once the first one does, when they stop, and when it
+    /// is over after an answer.
+    ring_for: Option<Duration>,
     rings_until: Duration,
     ends: Duration,
+}
+
+/// Everybody leads to somebody else, and in the end to where it began. It follows no rule, as a site
+/// that was kept on the disk may not.
+fn roundabout() -> Site {
+    let mut site = site();
+    let to = |number| Some(Target::Extension(id_of(number)));
+    let outside = Target::Outside {
+        number: FullNumber::parse("+61491570156").unwrap(),
+        seconds: 20,
+        then: to("103").map(Box::new),
+    };
+    let ways = [
+        to("102"),
+        Some(outside),
+        Some(Target::Group(GroupId(1))),
+        Some(Target::Say(Prompt::Closed)),
+        to("104"),
+    ];
+    for (extension, (then, seconds)) in site.extensions.iter_mut().zip(ways.into_iter().zip(5..)) {
+        extension.then = then;
+        extension.seconds = seconds;
+    }
+    site.groups = vec![group("600", &["911", "101", "103"], to("101"))];
+    site
 }
 
 struct Town {
@@ -277,15 +313,19 @@ struct Town {
 
 impl Town {
     fn new() -> Self {
-        let large = Arc::new(site());
-        let mut small = site();
+        let large = roundabout();
+        let mut small = large.clone();
+        let large = Arc::new(large);
         small.extensions.retain(|e| e.number.as_str() != "102");
         small.extensions[1].devices.remove(1);
         // 911 has another password there.
         let phone = &mut small.extensions[3].devices[0];
         phone.digest = Some(password(&phone.id, "another"));
+        small.extensions[3].away = true;
+        let mut bench = Bench::new();
+        assert_eq!(bench.handle(Input::Site(large.clone())), []);
         Self {
-            bench: Bench::new(),
+            bench,
             site: large.clone(),
             large,
             small: Arc::new(small),
@@ -636,19 +676,24 @@ impl Town {
                 sdp,
                 ..
             }) => {
-                let must = self.expected_of(from, dialled);
                 let mut new = Ledger {
                     in_signalling: true,
                     ..Ledger::default()
                 };
-                if let (Must::Ring(_), Caller::Device(device)) = (&must, from) {
-                    new.call = self.began + 1;
-                    new.device = Some(device.clone());
-                    new.said.extend(sdp.clone().map(|sdp| (T0, sdp)));
-                    new.rings_until = self.bench.now + Settings::default().ring;
-                }
+                let first = match (self.expected_of(from, dialled), from) {
+                    (Ok(target), Caller::Device(device)) => {
+                        new.call = self.began + 1;
+                        new.device = Some(device.clone());
+                        new.said.extend(sdp.clone().map(|sdp| (T0, sdp)));
+                        new.way = Some(target);
+                        None
+                    }
+                    (Ok(target), _) => panic!("a stranger gets to {target:?}"),
+                    (Err(must), _) => Some(must),
+                };
                 assert!(self.ledger.insert(*leg, new).is_none());
-                return must;
+                return first
+                    .unwrap_or_else(|| Must::End(self.goes_on(*leg).into_iter().collect()));
             }
             Input::Signal(event) => match leg_of(event) {
                 Some(leg) => leg,
@@ -664,6 +709,13 @@ impl Town {
         };
         if !self.is_alive(leg) {
             return Must::Nothing;
+        }
+        if matches!(input, Input::Signal(SignalEvent::Rings { .. })) {
+            let caller = self.ledger[&leg].caller.unwrap();
+            let caller = self.ledger.get_mut(&caller).unwrap();
+            if let Some(time) = caller.ring_for.take() {
+                caller.rings_until = caller.rings_until.min(self.bench.now + time);
+            }
         }
         let known = self.ledger.get_mut(&leg).unwrap();
         let is_pair = known.is_pair;
@@ -694,42 +746,113 @@ impl Town {
         }
     }
 
-    fn expected_of(&self, from: &Caller, dialled: &Dialled) -> Must {
+    /// Where a new call goes first, or what happens to it if it is none.
+    fn expected_of(&self, from: &Caller, dialled: &Dialled) -> Result<Target, Must> {
         if EMERGENCY_NUMBERS.contains(&dialled.as_str()) {
-            return Must::Emergency;
+            return Err(Must::Emergency);
         }
         if self.has_stopped {
-            return Must::Refuse(Cause::Full);
+            return Err(Must::Refuse(Cause::Full));
         }
         let mut devices = self.site.extensions.iter().flat_map(|e| &e.devices);
         let Caller::Device(id) = from else {
-            return Must::Refuse(Cause::NotAllowed);
+            return Err(Must::Refuse(Cause::NotAllowed));
         };
         if !devices.any(|device| device.id == *id) {
-            return Must::Refuse(Cause::NotAllowed);
+            return Err(Must::Refuse(Cause::NotAllowed));
+        }
+        if dialled.as_str() == "600" {
+            return Ok(Target::Group(GroupId(1)));
         }
         let mut extensions = self.site.extensions.iter();
-        let Some(called) = extensions.find(|e| e.number.as_str() == dialled.as_str()) else {
-            return Must::Refuse(Cause::NotFound);
-        };
-        let places = &self.bench.exchange.places;
-        let others = called.devices.iter().map(|device| &device.id);
-        let phones = others.filter(|other| *other != id && places.contains_key(other));
-        Must::Ring(phones.count())
+        let called = extensions.find(|e| e.number.as_str() == dialled.as_str());
+        let called = called.ok_or(Must::Refuse(Cause::NotFound))?;
+        Ok(Target::Extension(called.id))
     }
 
-    fn expected_of_due(&self) -> Must {
-        let due = self.callers().filter_map(|caller| {
+    /// Finds the next phones that have to ring for this caller, or the end of its call.
+    fn goes_on(&mut self, caller: LegId) -> Option<(u64, Cause)> {
+        let site = self.site.clone();
+        let places = &self.bench.exchange.places;
+        let known = self.ledger.get_mut(&caller).unwrap();
+        let find = |id: &ExtensionId| site.extensions.iter().find(|it| it.id == *id);
+        while let Some(target) = known.way.take() {
+            if known.steps == limits::TARGET_STEPS {
+                break;
+            }
+            known.steps += 1;
+            let (extensions, seconds) = match target {
+                Target::Extension(id) => {
+                    let Some(it) = find(&id) else { break };
+                    known.way.clone_from(&it.then);
+                    (vec![it], it.seconds)
+                }
+                Target::Group(_) => {
+                    let it = &site.groups[0];
+                    known.way.clone_from(&it.then);
+                    (it.members.iter().filter_map(find).collect(), it.seconds)
+                }
+                Target::Outside { then, .. } => {
+                    known.way = then.map(|then| *then);
+                    continue;
+                }
+                _ => break,
+            };
+            let here = extensions.iter().filter(|it| !it.away);
+            let here: Vec<_> = here.collect();
+            if here.is_empty() {
+                known.reasons.push(Cause::NoAnswer);
+            }
+            let phones = here.iter().flat_map(|it| &it.devices).map(|it| &it.id);
+            let others = phones.filter(|id| Some(*id) != known.device.as_ref());
+            let others: BTreeSet<_> = others
+                .filter(|id| places.contains_key(*id))
+                .cloned()
+                .collect();
+            if !others.is_empty() {
+                let time = Duration::from_secs(seconds.into());
+                known.wanted = others;
+                known.ring_for = Some(time);
+                known.rings_until = self.bench.now + limits::RINGS_WITHIN + time;
+                return None;
+            }
+        }
+        // The reason that says most to the caller, and the first one of those.
+        let order: [&[Cause]; 4] = [
+            &[Cause::Busy],
+            &[Cause::NoCodec],
+            &[Cause::Broken, Cause::HungUp],
+            &[Cause::NoAnswer],
+        ];
+        let reasons = &known.reasons;
+        let first = |whys: &&[Cause]| reasons.iter().copied().find(|why| whys.contains(why));
+        let why = order.iter().find_map(first).unwrap_or(Cause::Offline);
+        Some((known.call, why))
+    }
+
+    fn expected_of_due(&mut self) -> Must {
+        let callers: Vec<_> = self.callers().collect();
+        let mut ends = BTreeMap::new();
+        for caller in callers {
             let leg = &self.ledger[&caller];
             let is_tried = self.phones_of(caller).any(|(_, phone)| phone.is_tried);
             let (until, why) = match (leg.is_joined, is_tried) {
-                (true, _) => (leg.ends, Cause::TooLong),
-                (false, true) => (leg.ends, Cause::Broken),
-                (false, false) => (leg.rings_until, Cause::NoAnswer),
+                (true, _) => (leg.ends, Some(Cause::TooLong)),
+                (false, true) => (leg.ends, Some(Cause::Broken)),
+                (false, false) => (leg.rings_until, None),
             };
-            (until <= self.bench.now).then_some((leg.call, why))
-        });
-        Must::End(due.collect())
+            if until > self.bench.now {
+                continue;
+            }
+            if let Some(why) = why {
+                ends.insert(leg.call, why);
+                continue;
+            }
+            // Whatever was before, someone could still have answered.
+            self.ledger.get_mut(&caller).unwrap().reasons = vec![Cause::NoAnswer];
+            ends.extend(self.goes_on(caller));
+        }
+        Must::End(ends)
     }
 
     /// Everyone who has no place in the new site, or a new password, is out of their calls, but
@@ -784,15 +907,7 @@ impl Town {
         if self.phones_of(caller).any(|(_, phone)| !phone.is_lost) {
             return None;
         }
-        // The reason that says most to the caller, and the first one of those.
-        let reasons = &self.ledger[&caller].reasons;
-        let order: [&[Cause]; 3] = [
-            &[Cause::Busy],
-            &[Cause::NoCodec],
-            &[Cause::Broken, Cause::HungUp],
-        ];
-        let first = |whys: &&[Cause]| reasons.iter().copied().find(|why| whys.contains(why));
-        Some((n, order.iter().find_map(first).unwrap_or(Cause::Offline)))
+        self.goes_on(caller)
     }
 
     fn is_alive(&self, leg: LegId) -> bool {
@@ -931,6 +1046,9 @@ impl Town {
                     assert!(known.caller.is_none() && known.made.is_empty());
                     known.caller = Some(like);
                     known.call = call;
+                    let device = known.device.clone().unwrap();
+                    let caller = self.ledger.get_mut(&like).unwrap();
+                    assert!(caller.rung.insert(device), "it rings twice");
                 } else {
                     self.follow_ours(*leg, *id, like, false);
                 }
@@ -1034,14 +1152,6 @@ impl Town {
                 expected.insert(self.began, *why);
                 matches!(&out[0], Output::Signal(SignalOrder::End { why: told, .. }) if told == why)
             }
-            Must::Ring(count) => {
-                can_break = true;
-                expected.extend((*count == 0).then_some((self.began, Cause::Offline)));
-                let offers = out
-                    .iter()
-                    .filter(|output| matches!(output, Output::Sound(SoundOrder::MakeOffer { .. })));
-                offers.count() == *count || has_broken
-            }
             Must::End(ends) => {
                 can_break = true;
                 expected = ends.clone();
@@ -1049,6 +1159,10 @@ impl Town {
             }
         };
         assert!(is_right && (can_break || !has_broken), "{context}");
+        for caller in self.ledger.values_mut() {
+            let (wanted, rung) = (mem::take(&mut caller.wanted), mem::take(&mut caller.rung));
+            assert!(has_broken || wanted == rung, "{context}: {wanted:?} ring");
+        }
 
         let pairs: Vec<_> = self.bench.exchange.pairs.keys().copied().collect();
         let mut others: BTreeSet<_> = expected.keys().chain(ends.keys()).copied().collect();
@@ -1257,8 +1371,6 @@ enum Must {
     Reply,
     Emergency,
     Refuse(Cause),
-    /// So many phones. Without any, the call is over.
-    Ring(usize),
     /// These calls end, and no other one.
     End(BTreeMap<u64, Cause>),
 }
@@ -1355,7 +1467,9 @@ fn day(actions: Vec<Action>, evening: &Evening) {
     }
     town.settle();
     if let Evening::TimePasses = evening {
-        for longest in [Settings::default().ring, PATIENCE, limits::LONGEST_CALL] {
+        // As often as phones can ring in one call.
+        let ringing = [limits::RINGS_WITHIN + Duration::from_secs(20); limits::TARGET_STEPS];
+        for longest in ringing.into_iter().chain([PATIENCE, limits::LONGEST_CALL]) {
             town.wait(longest);
             town.settle();
         }

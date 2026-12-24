@@ -29,7 +29,7 @@ struct Site {
     office: Office,
     server: FakeServer,
     mailer: Arc<Mailer>,
-    mailbox: MailboxId,
+    extension: ExtensionId,
 }
 
 fn url() -> SiteUrl {
@@ -44,7 +44,7 @@ impl Site {
     /// The extension 101 has mail about messages sent to Sam. Nothing is running yet.
     async fn with(server: FakeServer, timing: MailTiming) -> Self {
         let office = Office::new().await;
-        let (mailbox, _) = office.add("101").await;
+        let (extension, _) = office.add("101").await;
         office.mail_to("101", SAM, VoicemailChange::default()).await;
         let mailer = Arc::new(Mailer::new(
             &server.settings(),
@@ -59,7 +59,7 @@ impl Site {
             office,
             server,
             mailer,
-            mailbox,
+            extension,
         }
     }
 
@@ -70,7 +70,7 @@ impl Site {
 
     fn leave(&self, n: u32) {
         let sample = Sample::new(ago(600) + u64::from(n), n);
-        self.office.leave(self.mailbox, &sample);
+        self.office.leave(self.extension, &sample);
         self.office.voicemail.look_soon();
     }
 
@@ -182,8 +182,8 @@ async fn a_recording_that_cannot_be_read_is_left_out() {
     };
     site.change(change).await;
     let sample = Sample::new(ago(60), 1);
-    site.office.leave(site.mailbox, &sample);
-    let folder = site.office.folder(site.mailbox);
+    site.office.leave(site.extension, &sample);
+    let folder = site.office.folder(site.extension);
     fs::remove_file(folder.join(format!("{}.wav", sample.id))).unwrap();
     site.run();
     let mail = site.until_received(1).await.remove(0);
@@ -208,7 +208,7 @@ async fn callers_cannot_write_into_a_mail() {
             number: Some(number),
             ..Sample::new(ago(60) + u64::from(n), n)
         };
-        site.office.leave(site.mailbox, &sample);
+        site.office.leave(site.extension, &sample);
     }
     site.run();
     for mail in site.until_received(numbers.len()).await {
@@ -269,7 +269,7 @@ async fn a_mail_without_an_answer_holds_up_no_other_and_ends() {
         number: Some("0411111111"),
         ..Sample::new(ago(60), 1)
     };
-    site.office.leave(site.mailbox, &hopeless);
+    site.office.leave(site.extension, &hopeless);
     site.office.voicemail.look_soon();
     site.until_received(1).await;
     // It hangs now, and will do so for a second.
@@ -675,7 +675,7 @@ async fn a_new_link_takes_the_place_of_the_old_one() {
     };
     assert!(matches!(refused, MailTrouble::TooMany(_)), "{refused}");
     // Without the one that failed, and with the one about the message.
-    assert_eq!(site.server.received().len(), ASKED_PER_MAILBOX);
+    assert_eq!(site.server.received().len(), ASKED_PER_EXTENSION);
 }
 
 #[tokio::test]

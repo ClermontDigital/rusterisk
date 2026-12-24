@@ -57,26 +57,24 @@ CREATE TABLE journal_seen (
     PRIMARY KEY (journal, store)
 ) STRICT;
 
--- Every mailbox there has ever been. No number is used again, because the files of the one before
--- could still be there. They are random, so that this also holds after a database was lost.
-CREATE TABLE mailboxes (
-    id    INTEGER NOT NULL PRIMARY KEY CHECK (id BETWEEN 1 AND 4294967295),
-    -- 'erase' when nobody has it any more, until the engine says that its files are gone.
-    state TEXT    NOT NULL DEFAULT 'used' CHECK (state IN ('used', 'erase', 'gone'))
+-- The messages of whoever has no extension any more. A row stays for good, because the files can
+-- come back with a volume from a backup.
+CREATE TABLE old_mailboxes (
+    extension_id TEXT NOT NULL PRIMARY KEY,
+    -- 'erase' until the engine says that the files are gone.
+    state        TEXT NOT NULL CHECK (state IN ('erase', 'gone'))
 ) STRICT;
 
 CREATE TABLE extensions (
-    -- Random and never used again, because a number can be given to someone else.
+    -- 32 random hex digits. The engine knows the extension by it, and it is the name of the folder
+    -- with its messages. A person who gets the number of somebody else gets a new one, and none is
+    -- ever used again, so nobody finds what belonged to the person before.
     id                  TEXT    NOT NULL PRIMARY KEY,
     number              TEXT    NOT NULL UNIQUE,
     name                TEXT    NOT NULL,
     created_at          INTEGER NOT NULL,
-    -- It changes when the number goes to another person.
-    mailbox             INTEGER NOT NULL UNIQUE,
     -- Whether it takes messages.
     voicemail           INTEGER NOT NULL DEFAULT 1,
-    -- Whether the desk phones may listen. Not when several people share the desk.
-    desk_listening      INTEGER NOT NULL DEFAULT 1,
     mail_to             TEXT,
     -- Whether its owner has opened the link in the test mail. Nothing else is mailed before that.
     mail_confirmed      INTEGER NOT NULL DEFAULT 0,
@@ -90,7 +88,9 @@ CREATE TABLE extensions (
 
 CREATE TABLE devices (
     username         TEXT    NOT NULL PRIMARY KEY,
-    extension_id     TEXT    NOT NULL REFERENCES extensions (id) ON DELETE CASCADE,
+    -- The desk phones stay when the number goes to another person.
+    extension_id     TEXT    NOT NULL
+                     REFERENCES extensions (id) ON UPDATE CASCADE ON DELETE CASCADE,
     kind             TEXT    NOT NULL CHECK (kind IN ('desk', 'mobile')),
     name             TEXT,
     platform         TEXT    CHECK (platform IN ('ios', 'android')),
