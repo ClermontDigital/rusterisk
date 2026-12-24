@@ -741,7 +741,8 @@ impl Site {
         let mut config = Config {
             data_dir: dir.path().join("data"),
             engine_socket: engine.socket().into(),
-            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+            listen: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
+            name: "test".parse().ok(),
             ws_url: Some("wss://pbx.example/ws".into()),
             push: fakes.settings.clone(),
             ..Config::default()
@@ -766,7 +767,7 @@ impl Site {
     }
 
     async fn ask(&self, request: &str, body: &serde_json::Value) -> serde_json::Value {
-        let answer = http(self.server.addr(), &self.admin, request, body).await;
+        let answer = http(self.server.addr().unwrap(), &self.admin, request, body).await;
         serde_json::from_str(&answer).unwrap()
     }
 
@@ -790,7 +791,7 @@ impl Site {
     async fn send_token(&self, phone: &Phone, provider: &str, token: &str) {
         let push = json!({"provider": provider, "token": token, "environment": "production"});
         let request = "PUT /api/v1/device/push";
-        http(self.server.addr(), &phone.token, request, &push).await;
+        http(self.server.addr().unwrap(), &phone.token, request, &push).await;
     }
 
     fn ring(&self, call: &str, extension: &str) {
