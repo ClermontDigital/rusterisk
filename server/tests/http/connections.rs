@@ -1,6 +1,6 @@
 //! Clients that are slow or many, and the front that passes them on.
 
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 use rusterisk_server::{config::Config, http::listener::WebUsers};
 use serde_json::{Value, json};
@@ -103,9 +103,9 @@ async fn connections_above_the_limit_wait_for_their_turn() {
 #[tokio::test]
 async fn the_front_can_fill_all_its_places() {
     let test = TestServer::without_engine(|config| config.limits.head = PATIENCE * 10).await;
-    let mut open = Vec::new();
+    let mut open = VecDeque::new();
     for _ in 0..256 {
-        open.push(connect(&test, "").await);
+        open.push_back(connect(&test, "").await);
     }
     let ask = async || {
         let mut stream = test.knock().await;
@@ -113,8 +113,27 @@ async fn the_front_can_fill_all_its_places() {
         let _ = stream.write_all(all.as_bytes()).await;
         rest_of(stream).await
     };
+    // It closes one and opens another at once, and the server may see the new one first.
+    let mut refused = 0;
+    for _ in 0..500 {
+        let mut new = test.knock().await;
+        drop(open.pop_front());
+        let all = first_line(HERE) + "GET /healthz HTTP/1.1\r\nHost: test\r\n\r\n";
+        let _ = new.write_all(all.as_bytes()).await;
+        let mut answer = [0; 12];
+        let answered = new.read_exact(&mut answer).await;
+        refused += u32::from(answered.is_err() || &answer != b"HTTP/1.1 200");
+        open.push_back(new);
+    }
+    assert_eq!(refused, 0);
+
+    // The few places more run out as well, once the server has noticed the last end.
+    sleep(A_MOMENT).await;
+    for _ in 0..8 {
+        open.push_back(connect(&test, "").await);
+    }
     assert_eq!(ask().await, b"");
-    let last = open.pop().unwrap();
+    let last = open.pop_back().unwrap();
     assert_eq!(exchange(last, HEALTHZ.as_bytes()).await.status, 200);
     until(async || ask().await.starts_with(b"HTTP/1.1 200")).await;
 }
@@ -383,6 +402,45 @@ async fn one_client_has_64_requests_at_the_same_time() {
     }
     waiting.pop();
     until(async || ask(here, "/api/v1/status").await.status == 401).await;
+}
+
+/// Not only until all of it has arrived. Most of the work comes afterwards.
+#[tokio::test]
+async fn a_request_counts_until_it_is_answered() {
+    let test = TestServer::with(|config| config.limits.requests_per_address = 2).await;
+    let admin = test.admin_token();
+    test.engine.goes_wrong(Fault::IsSlow);
+    let status_from = async |client: &str| {
+        let request = format!(
+            "GET /api/v1/status HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\
+             Authorization: Bearer {admin}\r\n\r\n"
+        );
+        let stream = test.connect_for(client).await;
+        exchange(stream, request.as_bytes()).await.status
+    };
+    let (here, there) = ("192.0.2.1", "192.0.2.2");
+    let mut waiting = Vec::new();
+    for number in ["101", "102"] {
+        let new = json!({"number": number, "name": "Reception"}).to_string();
+        let mut creating = let_in_for(&test, here, "POST /api/v1/extensions", &admin, &new).await;
+        creating.write_all(new.as_bytes()).await.unwrap();
+        waiting.push(creating);
+    }
+    // Both changes are made, and the engine says nothing about them.
+    until(async || {
+        let extensions = test.admin("GET", "/api/v1/extensions", Value::Null).await;
+        extensions.body.contains("\"102\"") && extensions.body.contains("\"101\"")
+    })
+    .await;
+    assert_eq!(status_from(here).await, 429);
+    assert_eq!(status_from(there).await, 200);
+    for creating in waiting {
+        test.engine.answers();
+        test.engine.answers();
+        let answer = finish(creating, "").await;
+        assert!(answer.starts_with("HTTP/1.1 201"), "{answer}");
+    }
+    until(async || status_from(here).await == 200).await;
 }
 
 /// All of them pass the first check, because none has failed yet.

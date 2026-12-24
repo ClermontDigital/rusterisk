@@ -65,6 +65,8 @@ clean_up() {
   rm -rf "$scratch"
 }
 scratch=$(mktemp -d)
+# What a server finds on its machine: no update is being tried, and the machine has no ID.
+mkdir "$scratch/trial" "$scratch/machine" && echo none >"$scratch/machine/machine"
 trap clean_up EXIT
 
 # An internal one, so nothing that a test does gets to the internet or to a telephone line. The
@@ -92,6 +94,13 @@ docker build --quiet --tag "$phones_image" --target "$phones" "$root/tests" >/de
 make_network
 
 if [ "${1:-}" = --selftest ]; then
+  # Docker's own network has a way out. Whoever looks for one before the tests has to see it there.
+  if ! docker run --rm --name "$run-phones" --read-only --cap-drop ALL \
+    --security-opt no-new-privileges "$phones_image" \
+    python3 -c "import sys; from calltest.site import has_a_way_out; sys.exit(not has_a_way_out())"; then
+    echo "The tests would not notice that their network has a way out." >&2
+    exit 1
+  fi
   docker run --rm --name "$run-phones" --init --read-only --cap-drop ALL --network "$run" \
     --security-opt no-new-privileges --tmpfs /work:uid=10001,mode=700,size=128m \
     "$phones_image" python3 -m calltest.selftest
@@ -111,6 +120,7 @@ suite() {
     --env RUSTERISK_TEST_ENGINE="${engine_state:-}" \
     --env RUSTERISK_TEST_SERVER_RESTARTS="${server_restarts:-0}" \
     --env RUSTERISK_TEST_PROGRAM="${program:-}" \
+    --env RUSTERISK_TEST_PROVIDERS="${providers:-}" \
     "$phones_image" python3 -m calltest.suite "$name" "$1"
 }
 
@@ -142,6 +152,7 @@ start_server() {
     --pids-limit 64 --ulimit core=0 --restart on-failure \
     --volume "$run-run:/run/engine:ro" --volume "$run-data:/data" \
     --volume "$run-web:/run/web:nocopy" --env RUSTERISK_NAME="$site_name" \
+    --volume "$scratch/trial:/trial:ro" --volume "$scratch/machine:/run/rusterisk:ro" \
     ${settings[@]+"${settings[@]}"} "$server_image" >/dev/null
 }
 
@@ -174,6 +185,8 @@ fi
 docker volume create "$run-work" >/dev/null
 docker volume create --opt type=tmpfs --opt device=tmpfs \
   --opt o=size=64k,mode=755,uid=10002,gid=10002 "$run-run" >/dev/null
+# A stand-in for a provider starts here, at ${engine_address%.*}.201 and on. Then "providers" has all
+# these addresses, and the tests refuse a line to any other.
 suite prepare </dev/null
 
 # As compose.yaml has it, except for what the tests need. That the engine finds its own address is
@@ -194,6 +207,14 @@ for _ in $(seq 100); do
 done
 if ! is_ready; then
   echo "The engine did not start. It says:" >&2
+  docker logs "$run-engine" >&2
+  exit 1
+fi
+# It knows by the sum of its own program which release it is, so it has to be able to read that in this
+# image. With a site from a file, it does not look.
+if [ -z "$site_file" ] &&
+  ! grep -qE "release=[^ ]+ [0-9a-f]{12}$" <<<"$(docker logs "$run-engine" 2>&1)"; then
+  echo "The engine does not say which program it is. It says:" >&2
   docker logs "$run-engine" >&2
   exit 1
 fi
@@ -231,6 +252,11 @@ carry_out() {
     state)
       docker inspect --format '{{.State.Running}} {{.State.ExitCode}} {{.RestartCount}}' "$run-$2"
       ;;
+    # No desk phone is gone, and yes. There are no accounts here, so any name will do.
+    restored)
+      printf 'none\nyes\n' |
+        docker exec --interactive "$run-server" rusterisk-server restored nobody
+      ;;
     # Another container for the server, with other settings.
     server)
       docker logs "$run-server" >>"$scratch/server.log" 2>&1
@@ -255,6 +281,7 @@ invite() {
     --user "$1:$1" --read-only --cap-drop ALL --security-opt no-new-privileges \
     --volume "$run-run:/run/engine:ro" --tmpfs "/data:uid=$1,mode=700" \
     --volume "$run-guest-web:/run/web:nocopy" --env RUSTERISK_NAME="$site_name" \
+    --volume "$scratch/trial:/trial:ro" --volume "$scratch/machine:/run/rusterisk:ro" \
     "$server_image" >/dev/null || return 1
   start_front guest-front guest-web || return 1
   for _ in $(seq 100); do
@@ -369,8 +396,9 @@ if [ "$bad" = 0 ]; then exit 0; fi
 # Everyone can read this. See masked in calltest/results.py.
 end_of_log() {
   echo "The end of the $1's log:"
-  docker logs --tail 40 "$run-$1" 2>&1 |
-    sed -E 's/(^|[^0-9a-f])d[0-9a-f]{16}([^0-9a-f]|$)/\1(a phone)\2/g'
+  # Twice, because two of them can have only one character in between.
+  local phone='s/(^|[^0-9a-f])d[0-9a-f]{16}([^0-9a-f]|$)/\1(a phone)\2/g'
+  docker logs --tail 40 "$run-$1" 2>&1 | sed -E -e "$phone" -e "$phone"
 }
 end_of_log engine
 if [ -n "$has_server" ]; then

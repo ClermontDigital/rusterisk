@@ -68,6 +68,8 @@ function change(entry: AuditEntry): string {
       return `${account} set up the account again after a reset`;
     case "reset_account":
       return `${by} reset the account ${account}`;
+    case "restored":
+      return `${by} ended the wait after a restore. Nobody from before gets in any more`;
     case "delete_account":
       return own ? `${account} removed their own account` : `${by} removed the account ${account}`;
     case "change_password":
