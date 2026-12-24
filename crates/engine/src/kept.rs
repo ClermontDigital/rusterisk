@@ -252,6 +252,8 @@ pub struct Kept<F> {
     record: Record,
     /// As it is on the disk. `None`: nobody knows.
     written: Option<Record>,
+    /// What it says there about the last site of the server, if that is certain.
+    noted: Option<FileSum>,
     leaves_out: LeavesOut,
     /// Whether the next start should know how this one has ended.
     counts: bool,
@@ -321,6 +323,7 @@ impl<F: Files> Kept<F> {
             files,
             started: started.unwrap_or(now.wall),
             record: written.clone().unwrap_or_default(),
+            noted: written.as_ref().and_then(|it| it.newest),
             written,
             leaves_out: LeavesOut::Nothing,
             counts: false,
@@ -729,7 +732,9 @@ impl<F: Files> Kept<F> {
     /// The site in use, if the next start would find it and everything that counts of it.
     pub fn saved(&self) -> Option<&Arc<Site>> {
         let in_use = self.in_use.as_ref()?;
-        let is_saved = in_use.unsaved.is_none() && in_use.unsaved_list.is_none();
+        // Without the note, the next start takes only a part of a whole site.
+        let has_note = in_use.is_rest() || self.noted == Some(in_use.named.sum);
+        let is_saved = in_use.unsaved.is_none() && in_use.unsaved_list.is_none() && has_note;
         is_saved.then_some(&in_use.site)
     }
 
@@ -954,8 +959,10 @@ impl<F: Files> Kept<F> {
         if self.written.as_ref() != Some(&self.record) {
             // If it fails, either of them can be there.
             self.written = None;
+            self.noted = self.noted.filter(|sum| self.record.newest == Some(*sum));
             files::replace_json(&self.files, RECORD, &self.record)?;
             self.written = Some(self.record.clone());
+            self.noted = self.record.newest;
         }
         Ok(())
     }
