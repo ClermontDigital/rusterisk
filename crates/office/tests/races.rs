@@ -348,7 +348,10 @@ fn the_first_sound_of_a_caller() {
         for (listener, speaker) in [(1, 0), (0, 1)] {
             let ear = &office.call(listener).unwrap().ear;
             let first = ear.heard[&(speaker as u16)].missed_at_first;
-            assert!(first <= 1, "{first} packets of phone {speaker} came to nobody");
+            assert!(
+                first <= 1,
+                "{first} packets of phone {speaker} came to nobody"
+            );
             missed[speaker] += first;
         }
         close(office);
