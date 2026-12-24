@@ -248,6 +248,10 @@ impl Leg {
     pub fn play(&mut self, playing: Playing) {
         self.playing = Some(playing);
         self.is_ready = false;
+        // What both had agreed on can be gone. Then this one waits, and no part of it is lost.
+        if self.clip_format().is_none() {
+            self.play_at = None;
+        }
     }
 
     /// From here on it hears the other phone again.
