@@ -271,21 +271,19 @@ impl Tls {
     }
 }
 
+/// For tests, here and elsewhere: what a front needs for a handshake.
 #[cfg(test)]
-mod tests {
+pub mod testing {
     use rustls::{
-        CertificateError, ClientConfig, ClientConnection, InvalidMessage, PeerIncompatible,
-        RootCertStore,
         crypto::aws_lc_rs::default_provider,
-        pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject},
-        server::Acceptor,
+        pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     };
 
     use super::*;
     use crate::made::{self, Authority, Made};
 
-    const NAME: &str = "pbx.example";
-    const PHONES_NAME: &str = "phones.pbx.example";
+    pub const NAME: &str = "pbx.example";
+    pub const PHONES_NAME: &str = "phones.pbx.example";
 
     fn certified(made: &Made) -> Arc<CertifiedKey> {
         let key = PrivateKeyDer::from_pem_slice(made.key.as_bytes()).unwrap();
@@ -298,7 +296,7 @@ mod tests {
     }
 
     /// A front as it is with or without a certificate, and with or without a proof.
-    fn tls(role: Role, site: bool, proof: bool) -> Tls {
+    pub fn tls(role: Role, site: bool, proof: bool) -> Tls {
         let (name, other_name) = match role {
             Role::Phones => (PHONES_NAME, None),
             Role::Web => (NAME, Some(PHONES_NAME)),
@@ -316,6 +314,19 @@ mod tests {
         )
         .unwrap()
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustls::{
+        CertificateError, ClientConfig, ClientConnection, InvalidMessage, PeerIncompatible,
+        RootCertStore, crypto::aws_lc_rs::default_provider, pki_types::ServerName,
+    };
+
+    use super::{
+        testing::{NAME, PHONES_NAME, tls},
+        *,
+    };
 
     /// What the front answers to the first message of a client that asks for a name, or for
     /// none, and names protocols. With it comes what the front would speak then.
@@ -333,7 +344,7 @@ mod tests {
         let mut client = ClientConnection::new(Arc::new(client), asked).unwrap();
         let mut hello = Vec::new();
         client.write_tls(&mut hello).unwrap();
-        let mut acceptor = Acceptor::default();
+        let mut acceptor = rustls::server::Acceptor::default();
         acceptor.read_tls(&mut hello.as_slice()).unwrap();
         let Ok(Some(accepted)) = acceptor.accept() else {
             panic!("the first message of a client was not read");

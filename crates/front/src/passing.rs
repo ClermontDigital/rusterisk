@@ -5,6 +5,9 @@
 //! it. What goes to a client waits in `rustls` once, and no more is taken from the engine or the
 //! server until the kernel has it. So whoever is slow makes the other side wait, and the front
 //! holds one piece of at most 16 KB each way.
+//!
+//! And however much waits for one connection, it passes on only so much at a time, each way.
+//! Then the other connections have their turn, and the thread looks at its clock.
 
 use std::{
     future::poll_fn,
@@ -78,6 +81,9 @@ struct Passing<'a> {
     until: Option<Instant>,
     /// The clock has to be set anew.
     set: bool,
+    /// How much went each way since this connection last let the others go on.
+    went_up: usize,
+    went_down: usize,
 }
 
 /// Passes bytes on both ways until the connection ends, and says how it ended.
@@ -94,6 +100,8 @@ pub async fn pass(front: &Front, mark: &Mark, client: Client, backend: UnixStrea
         last: now,
         until: None,
         set: false,
+        went_up: 0,
+        went_down: 0,
     };
     let mut clock = pin!(sleep_until(now + front.numbers.silence));
     poll_fn(|cx| passing.poll(cx, clock.as_mut())).await
@@ -101,6 +109,8 @@ pub async fn pass(front: &Front, mark: &Mark, client: Client, backend: UnixStrea
 
 impl Passing<'_> {
     fn poll(&mut self, cx: &mut Context<'_>, mut clock: Pin<&mut Sleep>) -> Poll<End> {
+        // A new round for this connection.
+        (self.went_up, self.went_down) = (0, 0);
         loop {
             let before = (self.up, self.down);
             if let Some(end) = self.go_up(cx) {
@@ -136,6 +146,16 @@ impl Passing<'_> {
                 return Poll::Pending;
             }
         }
+    }
+
+    /// Whether one way has passed on as much as a round allows. If so, the connection asks to
+    /// be called again, which is after the others that have something to do.
+    fn rests(went: usize, cx: &mut Context<'_>) -> bool {
+        if went < limits::ROUND_BYTES {
+            return false;
+        }
+        cx.waker().wake_by_ref();
+        true
     }
 
     fn passed(&mut self) {
@@ -188,6 +208,9 @@ impl Passing<'_> {
         loop {
             match self.up {
                 Up::Open => {
+                    if Self::rests(self.went_up, cx) {
+                        return None;
+                    }
                     // What has come lies in `rustls` until the other side has taken it.
                     let came = match Pin::new(&mut self.client).poll_fill_buf(cx) {
                         Poll::Pending => return None,
@@ -209,6 +232,7 @@ impl Passing<'_> {
                         Came::Taken(taken) => {
                             Pin::new(&mut self.client).consume(taken);
                             self.heard = true;
+                            self.went_up = self.went_up.saturating_add(taken);
                             self.passed();
                         }
                         Came::ClientEnded => {
@@ -228,6 +252,9 @@ impl Passing<'_> {
                     Poll::Ready(_) => self.up = Up::Over,
                 },
                 Up::Dropped => {
+                    if Self::rests(self.went_up, cx) {
+                        return None;
+                    }
                     // Until the client has seen that it is over. Closing before that can cost
                     // it the last of what was sent to it.
                     let came = match Pin::new(&mut self.client).poll_fill_buf(cx) {
@@ -236,7 +263,10 @@ impl Passing<'_> {
                         Poll::Ready(Ok(bytes)) => Some(bytes.len()),
                     };
                     match came {
-                        Some(dropped) => Pin::new(&mut self.client).consume(dropped),
+                        Some(dropped) => {
+                            Pin::new(&mut self.client).consume(dropped);
+                            self.went_up = self.went_up.saturating_add(dropped);
+                        }
                         None => self.up = Up::Over,
                     }
                 }
@@ -260,6 +290,9 @@ impl Passing<'_> {
                             Poll::Ready(Ok(())) => {}
                         }
                     }
+                    if Self::rests(self.went_down, cx) {
+                        return None;
+                    }
                     // A piece stands here only for the moment in which it goes into `rustls`.
                     let mut space = [MaybeUninit::<u8>::uninit(); limits::WAITING];
                     let mut piece = ReadBuf::uninit(&mut space);
@@ -275,7 +308,10 @@ impl Passing<'_> {
                     }
                     let piece = piece.filled();
                     match Pin::new(&mut self.client).poll_write(cx, piece) {
-                        Poll::Ready(Ok(taken)) if taken == piece.len() => self.passed(),
+                        Poll::Ready(Ok(taken)) if taken == piece.len() => {
+                            self.went_down = self.went_down.saturating_add(taken);
+                            self.passed();
+                        }
                         Poll::Ready(Err(_)) => return Some(End::Closed),
                         // `rustls` had nothing waiting, so it takes a whole piece.
                         _ => return Some(End::Fault),
@@ -288,5 +324,114 @@ impl Passing<'_> {
                 Down::Over => return None,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        net::{Ipv4Addr, SocketAddr, TcpStream},
+        os::unix::net::UnixStream as Behind,
+        path::PathBuf,
+        sync::Arc,
+        task::Waker,
+        thread,
+        time::Duration,
+    };
+
+    use rustls::{ClientConnection, Stream, pki_types::ServerName};
+    use tokio::{net::TcpSocket, runtime, time::sleep};
+
+    use super::*;
+    use crate::{connection::greet, health, log::Log, tls::testing};
+
+    /// Far longer than anything here takes. Reached only when a test fails.
+    const LONG: Duration = Duration::from_secs(10);
+
+    /// Everything that has arrived behind the front, without waiting for more.
+    fn arrived(behind: &mut Behind) -> usize {
+        let (mut all, mut some) = (0, vec![0; 64 * 1024]);
+        loop {
+            match behind.read(&mut some) {
+                Ok(0) => return all,
+                Ok(more) => all += more,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return all,
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+
+    /// A client sends far more than one round takes, and all of it waits in the kernel. The
+    /// connection passes on what a round allows, and asks to be called again.
+    #[test]
+    fn one_connection_passes_on_only_so_much_in_one_round() {
+        let tls = testing::tls(Role::Web, true, false);
+        let log = Log::new(steady::Log::default());
+        let front = Front::new(Role::Web, PathBuf::from("/nowhere"), tls, log);
+        let runtime = runtime::Builder::new_current_thread().enable_all().build();
+        runtime.unwrap().block_on(async {
+            // The kernel keeps much for this connection, so that it is the front that decides
+            // how much goes on.
+            let socket = TcpSocket::new_v4().unwrap();
+            socket.set_recv_buffer_size(1024 * 1024).unwrap();
+            let own = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            socket.bind(own).unwrap();
+            let listener = socket.listen(1).unwrap();
+            let at = listener.local_addr().unwrap();
+            let sender = thread::spawn(move || {
+                let mut tcp = TcpStream::connect(at).unwrap();
+                let name = ServerName::try_from(testing::NAME).unwrap();
+                let config = Arc::new(health::config().unwrap());
+                let mut client = ClientConnection::new(config, name).unwrap();
+                let mut tls = Stream::new(&mut client, &mut tcp);
+                // Until the front has gone, which is long before it has taken all of this.
+                let _ = tls.write_all(&vec![7; 4 * 1024 * 1024]);
+            });
+            let (tcp, _) = listener.accept().await.unwrap();
+            let Ok((client, _)) = greet(&front, tcp, Instant::now() + LONG).await else {
+                panic!("the handshake has failed");
+            };
+            let (backend, mut behind) = Behind::pair().unwrap();
+            backend.set_nonblocking(true).unwrap();
+            behind.set_nonblocking(true).unwrap();
+            let backend = UnixStream::from_std(backend).unwrap();
+            let entered = front
+                .places
+                .enter(Ipv4Addr::LOCALHOST, std::time::Instant::now());
+            let Ok((_, mark)) = entered else {
+                panic!("there was no place");
+            };
+            let now = Instant::now();
+            let mut passing = Passing {
+                front: &front,
+                mark: &mark,
+                client,
+                backend,
+                up: Up::Open,
+                down: Down::Open,
+                heard: false,
+                last: now,
+                until: None,
+                set: false,
+                went_up: 0,
+                went_down: 0,
+            };
+            let mut clock = pin!(sleep_until(now + front.numbers.silence));
+            let most = limits::ROUND_BYTES + limits::WAITING;
+            for _ in 0..2 {
+                // What the client sends piles up meanwhile.
+                sleep(Duration::from_millis(500)).await;
+                let mut cx = Context::from_waker(Waker::noop());
+                assert!(passing.poll(&mut cx, clock.as_mut()).is_pending());
+                let went = arrived(&mut behind);
+                assert!(
+                    (limits::ROUND_BYTES..most).contains(&went),
+                    "{went} bytes in one round"
+                );
+            }
+            drop(passing);
+            sender.join().unwrap();
+        });
     }
 }
