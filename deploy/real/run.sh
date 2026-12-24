@@ -39,7 +39,6 @@ c=$top/copies
 t=$top/trial/trial
 told=/var/lib/rusterisk-told
 seen=$told/seen
-W=$(mktemp -d) || exit 1
 REAL_DOCKER=$(command -v docker) || exit 1
 export REAL_DOCKER
 ok=0
@@ -113,6 +112,15 @@ env_file() {
     "$O" "$E" "$H"
 }
 
+# The same once more, right before the first command that changes the machine: a copy of this
+# file without its top stops here as well.
+if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] ||
+  [ "$(id -u)" != 0 ] || [ -e /etc/rusterisk ] || [ -e /var/lib/rusterisk ]; then
+  echo 'Only as root on a runner that GitHub hosts, where nothing of an installation is.'
+  exit 2
+fi
+
+W=$(mktemp -d) || exit 1
 docker version --format 'Docker {{.Server.Version}}'
 echo "Compose $(docker compose version --short), bash $BASH_VERSION, $(docker info --format \
   'images in {{.Driver}}')"
@@ -399,6 +407,11 @@ other=$(started engine)
 # ---- update-server ----
 
 if [ "$part" = update-server ]; then
+  # And once more for this part alone, where the run has made an installation of its own.
+  if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || [ "$(id -u)" != 0 ]; then
+    echo 'Only as root on a runner that GitHub hosts.'
+    exit 2
+  fi
   section 'An update, and back'
   fresh
   docker image rm --force "$N" > /dev/null 2>&1
@@ -734,6 +747,11 @@ fi
 # ---- back-server ----
 
 if [ "$part" = back-server ]; then
+  # And once more for this part alone, where the run has made an installation of its own.
+  if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || [ "$(id -u)" != 0 ]; then
+    echo 'Only as root on a runner that GitHub hosts.'
+    exit 2
+  fi
   section 'What back-server refuses'
   fresh
   update
@@ -932,6 +950,11 @@ fi
 # ---- replace ----
 
 if [ "$part" = replace ]; then
+  # And once more for this part alone, where the run has made an installation of its own.
+  if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || [ "$(id -u)" != 0 ]; then
+    echo 'Only as root on a runner that GitHub hosts.'
+    exit 2
+  fi
   section 'What replace refuses'
   fresh
   before=$(all)
@@ -1282,6 +1305,11 @@ fi
 # ---- What Docker does where the scripts count on it ----
 
 if [ "$part" = docker ]; then
+  # And once more for this part alone, where the run has made an installation of its own.
+  if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] || [ "$(id -u)" != 0 ]; then
+    echo 'Only as root on a runner that GitHub hosts.'
+    exit 2
+  fi
   section 'An image by its digest'
   docker image rm --force "$F" > /dev/null 2>&1
   a=$(docker image inspect "$F" > /dev/null 2>&1; echo $?)
