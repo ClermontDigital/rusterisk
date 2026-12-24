@@ -241,6 +241,8 @@ test("after a lost answer, a new password is not said to be the old one", async 
     }),
   );
   await page.click("Change password");
+  await page.sees("Your recovery codes go on working after this.");
+  assert.ok(page.says("replace your authenticator, which gives you new ones"));
   page.type("New password", "correct horse battery");
   page.type("Password you have now", "old password 12");
   page.type("Code from your authenticator", "123456");
