@@ -32,9 +32,6 @@ If the computer sleeps during a run, calls lose sound and hit their time limit,
 and tests fail that should not. The script keeps a Mac awake, but not with its
 lid closed. Keep any other computer awake yourself.
 
-`command/` and `production/` test the installation on a server: the command
-`rusterisk`, updates, backups and the proxy. They wait for the engine as well.
-
 ## What proves which rule
 
 What the engine promises so far, each with the tests that fail when it does not
