@@ -11,6 +11,7 @@ import { parseRoute } from "./route.ts";
 import { Shell } from "./shell.tsx";
 import { useWhenBack } from "./ui/hooks.ts";
 import { navigate, usePath } from "./ui/navigation.tsx";
+import { useOnce } from "./ui/once.tsx";
 
 /** Why someone has to sign in, when they did not expect that. */
 export type Farewell =
@@ -54,6 +55,17 @@ export function Visitor() {
     onSignedOut(() => leave(ended()));
     return () => onSignedOut(() => {});
   }, [leave]);
+
+  // Whoever comes here next must not read what was shown to somebody else.
+  const { cover } = useOnce();
+  const lastName = useRef<string | null>(null);
+  useEffect(() => {
+    if (session === null) return;
+    const name = session.state === "signed_in" ? session.account.name : null;
+    const isOther = lastName.current !== null && lastName.current !== name;
+    if (name === null || isOther) cover();
+    lastName.current = name;
+  }, [session, cover]);
 
   // Another tab or window may have signed in or out meanwhile, even as someone else.
   const wasSignedIn = session?.state === "signed_in";
