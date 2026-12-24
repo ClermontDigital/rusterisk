@@ -631,6 +631,73 @@ test("signing in does not seem to do nothing when the server goes away", async (
   await page.sees("Reception");
 });
 
+/** The server cannot do it now, and has nothing against what was typed. */
+const PUT_OFF = [
+  new Refused(429, "too_many_requests"),
+  new Refused(429, "too_many_attempts"),
+  new Refused(503, "database_held"),
+];
+const CODE = "Code from your authenticator";
+
+test("a sign-in that the server puts off leaves everything that was typed", async (t) => {
+  hurry(t);
+  for (const refusal of PUT_OFF) {
+    let isIn = false;
+    let isPutOff = true;
+    const page = open(
+      "/",
+      server({
+        "GET session": () => (isIn ? ANNA : { state: "signed_out" }),
+        "POST session": ({ totp }) => {
+          if (isPutOff) return refusal;
+          isIn = totp === "123456";
+          return undefined;
+        },
+      }),
+    );
+    await page.sees("I cannot sign in");
+    page.type("Name", "anna");
+    page.type("Password", "correct horse battery");
+    page.type(CODE, "123456");
+    await page.click("Sign in");
+    await until(`${refusal.code} is explained`, () => document.querySelector("form .error"));
+    isPutOff = false;
+    await page.click("Sign in");
+    await page.sees("Reception");
+  }
+});
+
+test("what the server puts off signs nobody out, and leaves a dialog as it is", async (t) => {
+  hurry(t);
+  const invitation = { setup_code: "the-setup-code", expires_at: "2026-02-01T09:30:00Z" };
+  for (const refusal of PUT_OFF) {
+    let isPutOff = true;
+    let asked = 0;
+    const page = open(
+      "/account",
+      server({
+        "GET session": () => {
+          asked += 1;
+          return asked > 1 && isPutOff ? refusal : ANNA;
+        },
+        "POST accounts": ({ totp }) => {
+          assert.equal(totp, "123456");
+          return isPutOff ? refusal : invitation;
+        },
+      }),
+    );
+    await page.click("Invite another person");
+    await page.confirm();
+    await page.click("Make a setup code");
+    await until(`${refusal.code} is explained`, () => page.dialog()?.querySelector(".error"));
+    page.comeBack();
+    await until("the page has asked who is signed in", () => asked > 1);
+    isPutOff = false;
+    await page.click("Make a setup code");
+    await page.sees("the-setup-code");
+  }
+});
+
 test("a wrong recovery code does not send anyone to the authenticator that they lost", async () => {
   const page = open(
     "/",
@@ -646,6 +713,7 @@ test("a wrong recovery code does not send anyone to the authenticator that they 
   page.type("Code from your authenticator", "123456");
   await page.click("Sign in");
   await page.sees("wait until your authenticator shows the next one");
+  assert.equal(page.field(CODE).value, "", "it works once");
   await page.click("Use a recovery code instead");
   page.type("Recovery code", "abcd");
   await page.click("Sign in");

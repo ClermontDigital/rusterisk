@@ -112,6 +112,10 @@ test("a server that is busy for a moment is asked again, also to change somethin
     waits.push(wait);
     return setTimeout(act, 0);
   });
+  let signedOut = 0;
+  onSignedOut(() => {
+    signedOut += 1;
+  });
   const busy = `{"error":{"code":"${BUSY}","message":"Try again in a moment."}}`;
   for (const [times, ask] of [
     [2, () => api.accounts(true)],
@@ -130,10 +134,19 @@ test("a server that is busy for a moment is asked again, also to change somethin
     assert.deepEqual(waits, [1000, 1000]);
     assert.ok(knowsAllEndings(), "the server has not begun with it");
   }
-  // Asking again helps only then.
-  const asked = answer(429, '{"error":{"code":"too_many_attempts","message":"Wait."}}');
+  // Nobody sits in front of a page that does nothing for so long. The page says it instead.
+  let asked = answer(429, busy, { "Retry-After": "3" });
+  await assert.rejects(api.accounts(true), (error: ApiError) => error.retryAfter === 3);
+  assert.equal(asked.length, 1);
+  asked = answer(429, busy, { "Retry-After": "2" });
+  waits.length = 0;
+  await assert.rejects(api.accounts(true));
+  assert.deepEqual([asked.length, waits], [2, [2000]]);
+  // This one is about wrong tries, and asking again does not help.
+  asked = answer(429, '{"error":{"code":"too_many_attempts","message":"Wait."}}');
   await assert.rejects(api.accounts(true));
   assert.equal(asked.length, 1);
+  assert.equal(signedOut, 0);
 });
 
 test("errors from a proxy get a code as well", () => {

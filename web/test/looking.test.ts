@@ -144,6 +144,20 @@ test("a busy server is an alarm only when what the page knows is too old", async
   await until("all is well again", () => !page.says(ALARM) && !page.says(NONE));
 });
 
+test("the page waits for as long as a busy server asks it to", async (t) => {
+  const { setTimeout } = globalThis;
+  const waits: number[] = [];
+  t.mock.method(globalThis, "setTimeout", (act: () => void, wait = 0) => {
+    waits.push(wait);
+    return setTimeout(act, wait >= 1000 ? 1 : wait);
+  });
+  for (const route of ["GET status", "GET extensions"]) {
+    waits.length = 0;
+    open("/", server({ [route]: () => new Refused(429, "too_many_requests", 40) }));
+    await until(`${route} waits`, () => waits.includes(40_000));
+  }
+});
+
 test("what was so before a laptop slept is not shown for long after it", async (t) => {
   checkOften(t);
   // Someone can also set the clock back meanwhile.
