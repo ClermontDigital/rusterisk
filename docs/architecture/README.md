@@ -70,7 +70,8 @@ So the engine always knows the whole office, and never depends on having receive
 | What fails | Goes on | Stops until it is back |
 |---|---|---|
 | The server | All calls, emergency calls, recording messages | Web pages, mail, waking phones, changes to the office. What happened is kept in the engine's journal and fetched later |
-| The proxy | Desk phones in the office, and the sound of calls that are up | Web pages. Apps and desk phones outside cannot connect, and those phones cannot call 000 |
+| The proxy for web pages and apps | All desk phones, and the sound of calls that are up | Web pages. Apps cannot connect |
+| The proxy for desk phones | Desk phones in the office, web pages, apps, and the sound of calls that are up | Desk phones outside cannot connect, and cannot call 000 |
 | The internet | Calls inside the office | Lines, apps and desk phones outside, mail, pushes |
 | The engine | Web pages | All calls. Docker starts it again, and it remembers where the desk phones in the office are. Those outside sign in again |
 | Power | Nothing | Afterwards, the engine starts from the last good site on its disk. It needs no server, no DNS and no correct clock |

@@ -38,7 +38,7 @@ flowchart LR
     server -->|"engine.sock, only the server"| engine
 ```
 
-For apps, the office router forwards two ports to the machine, and none at all if no app is used outside. **Planned:** for desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. Do not open them before that is built.
+For apps, the office router forwards two ports to the machine, and none at all if no app is used outside. **Planned:** for desk phones outside it forwards TCP 5061 and UDP 10000 to 10519 as well. Do not open any of these ports before what is behind them is built.
 
 ## Each door, and who stands in it
 
@@ -100,7 +100,7 @@ Every container runs without root and without extra rights, on a read-only file 
 
 000 has to work even when something is wrong with a phone. **Planned:** so a desk phone may call it even if its sign-in fails. On a **local network** it has to answer one challenge, which proves its address. Over TLS an address proves nothing. There it also has to give the name of a desk phone of the site, which is long and random. The number of such calls is limited, for each of the two ways by itself, so that nobody can use up the lines that are kept for people who need them. The owner of a site can switch this off, for both ways at once. While `devices.json` is missing or cannot be read and the site is from the disk, phones on local networks always can, because no phone can sign in then. In that state a phone from another network cannot call 000 at all, not even one with an encrypted connection: the engine cannot tell it from a stranger.
 
-**Keep a mobile phone for 000 in every office with desk phones that connect over the internet.** Without the internet they cannot call 000. After a break they can take minutes to notice that their connection is dead, and look as always until then. If 000 does not ring within 10 seconds, hang up and use the mobile.
+**Until emergency calls have been proven, every office needs another phone for them.** After that, keep a mobile phone for 000 in every office with desk phones that connect over the internet. Without the internet they cannot call 000. After a break they can take minutes to notice that their connection is dead, and look as always until then. If 000 does not ring within 10 seconds, hang up and use the mobile.
 
 ## What this does not protect
 
