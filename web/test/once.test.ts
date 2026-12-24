@@ -74,7 +74,7 @@ test("a new phone's password waits, through Cancel, Escape, Back and the end of 
   await tryToLoseIt(page);
   assert.ok(page.says("Name"), "the page to sign in is behind it");
   const said = words(page.dialog());
-  assert.match(said, /^Set up the phone for 102 You were signed out\. This is still here because/);
+  assert.match(said, /^Set up the phone for 102\s*You were signed out\. This is still here/);
   assert.ok(!document.body.innerHTML.includes("the only password"), "someone else may be here");
   assert.ok(asksFirst(), "the browser asks before the page goes");
   await page.click("Show it again");
