@@ -88,7 +88,10 @@ export interface Status {
   /** What the engine says about itself. Null while nobody knows. */
   engine_status: {
     version: string;
-    /** How many phones are in calls, and how many of them in calls to emergency services. */
+    /**
+     * How many phones are in ordinary calls, and how many are in calls to emergency services. Each
+     * phone counts in one of the two, so nobody is on the phone only when both are 0.
+     */
     legs: number;
     emergency_legs: number;
     warnings: string[];
