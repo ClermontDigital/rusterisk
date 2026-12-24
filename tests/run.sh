@@ -4,6 +4,7 @@
 #   tests/run.sh             start the engine, place calls, and check what each side hears
 #   tests/run.sh --selftest  only prove that the check of the sound catches bad sound
 #   tests/run.sh --server    the engine with a server that comes, goes and makes mistakes
+#   tests/run.sh --hostile   messages that nobody should send, while two phones talk
 #   tests/run.sh --faults    an engine that breaks when someone dials *990 to *993
 #
 # Everything has the number of this run in its name, and nothing is published on this computer. So
@@ -27,9 +28,10 @@ case "${1:-}" in
     sound_ports=10000-10519 # all that there are, for all calls that there can be
     site_file=              # the server brings it
     ;;
+  --hostile) name=hostile ;;
   --faults) name=faults ;;
   *)
-    echo "Unknown option $1. There are --selftest, --server and --faults." >&2
+    echo "Unknown option $1. There are --selftest, --server, --hostile and --faults." >&2
     exit 1
     ;;
 esac

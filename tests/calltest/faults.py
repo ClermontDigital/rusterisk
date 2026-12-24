@@ -32,6 +32,7 @@ def everything():
         run("f2", pause, server, first, second)
         run("f4", still_connected, server)
     # The last one, because all calls and all phones are lost with it.
+    server.close()
     run("f3", stall, site)
 
 
@@ -69,8 +70,10 @@ def pause(server, first, second):
     sides = end_call(first, second, (TONE_A, TONE_B), talked)
     detail = confirm(sides)
     if server.closed_at:  # see f4
-        server = Server.when_it_lets_us_in()
-    after = server.status()["registered"]
+        with Server.when_it_lets_us_in() as another:
+            after = another.status()["registered"]
+    else:
+        after = server.status()["registered"]
     check(after == registered,
           f"signed in were {len(registered)} phones, and now {len(after)}")
     return f"the engine did not say a word for {silence:.1f} s\n{detail}"
