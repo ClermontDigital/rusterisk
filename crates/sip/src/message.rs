@@ -15,6 +15,9 @@ use types::Sdp;
 /// office there is hardly ever one.
 const MOST_ON_THE_WAY: usize = 10;
 
+/// How many seconds a phone should wait before it asks again for what we cannot do just now.
+const RETRY_AFTER: u32 = 2;
+
 /// All that we understand.
 pub const ALLOW: &str = "INVITE, ACK, CANCEL, BYE, OPTIONS, REGISTER";
 
@@ -187,6 +190,15 @@ pub enum Content {
     Nothing,
     Sdp(Sdp),
     Other,
+}
+
+impl Content {
+    pub fn sdp(&self) -> Option<Sdp> {
+        match self {
+            Self::Sdp(sdp) => Some(sdp.clone()),
+            Self::Nothing | Self::Other => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -497,6 +509,11 @@ impl Echo {
         if (101..300).contains(&code) {
             lines.0.push_str(&self.routes);
         }
+        match code {
+            415 => lines.add("Accept", "application/sdp"),
+            500 => lines.add("Retry-After", RETRY_AFTER),
+            _ => {}
+        }
         Draft(lines)
     }
 }
@@ -568,6 +585,7 @@ fn reason(code: u16) -> &'static str {
         486 => "Busy Here",
         487 => "Request Terminated",
         488 => "Not Acceptable Here",
+        491 => "Request Pending",
         500 => "Server Internal Error",
         503 => "Service Unavailable",
         505 => "Version Not Supported",

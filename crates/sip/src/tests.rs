@@ -5,6 +5,7 @@ mod calls;
 mod hostile;
 mod odd;
 mod registering;
+mod rounds;
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
@@ -12,7 +13,7 @@ use link::{Device, Extension, FORMAT, Site};
 use md5::{Digest, Md5};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionNumber,
-    Lane, LegId, Maker, Now, Repeatable, Sdp, Secret, Shown, SignalEvent, SignalOrder, SipDigest,
+    Gone, Lane, LegId, Maker, Now, Repeatable, Sdp, Secret, Shown, SignalEvent, SignalOrder, SipDigest,
     Timestamp,
 };
 
@@ -226,6 +227,14 @@ impl World {
     }
 
     #[track_caller]
+    fn got_all(&mut self, at: &str, what: &[&str]) -> Vec<Got> {
+        let got = self.got(at);
+        let all: Vec<&str> = got.iter().map(Got::what).collect();
+        assert_eq!(all, what);
+        got
+    }
+
+    #[track_caller]
     fn nothing_went_out(&mut self) {
         assert_eq!(self.packets.drain(..).collect::<Vec<_>>(), []);
     }
@@ -235,6 +244,12 @@ impl World {
         let event = self.events.pop_front().expect("an event");
         assert_eq!(self.events, [], "one at a time");
         event
+    }
+
+    #[track_caller]
+    fn events(&mut self, expected: &[SignalEvent]) {
+        let events: Vec<SignalEvent> = self.events.drain(..).collect();
+        assert_eq!(events, expected);
     }
 
     #[track_caller]
@@ -471,6 +486,40 @@ impl Caller {
              From: {from}\r\nTo: {to}\r\nCall-ID: {call}\r\nCSeq: {number} {method}\r\n{more}"
         )
     }
+}
+
+/// When a message is sent again, if it is one that has at most 4 seconds between two times.
+const OFTEN: [f64; 10] = [0.5, 1.5, 3.5, 7.5, 11.5, 15.5, 19.5, 23.5, 27.5, 31.5];
+/// The same for a call to a phone.
+const SELDOM: [f64; 6] = [0.5, 1.5, 3.5, 7.5, 15.5, 31.5];
+
+fn each(times: &[f64], what: &str) -> Vec<(f64, String)> {
+    times.iter().map(|time| (*time, what.to_owned())).collect()
+}
+
+fn gone(leg: LegId, why: Gone) -> SignalEvent {
+    SignalEvent::Gone { leg, why }
+}
+
+fn answer(world: &mut World, leg: LegId) {
+    let sdp = sdp(ANSWER);
+    world.order(SignalOrder::Answer { leg, sdp });
+}
+
+/// How much memory the only leg takes up.
+#[track_caller]
+fn size(world: &World) -> usize {
+    let sizes: Vec<usize> = world.sip.legs.iter().map(|leg| leg.bytes()).collect();
+    let [size] = sizes[..] else {
+        panic!("{sizes:?}");
+    };
+    size
+}
+
+/// Ten values for `Record-Route`, as long as they can be.
+fn long_routes() -> String {
+    let route = format!("<sip:{}>", "r".repeat(690));
+    format!("Record-Route: {}\r\n", [&*route; 10].join(","))
 }
 
 fn leg(n: u64) -> LegId {
