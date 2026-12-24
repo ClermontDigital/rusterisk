@@ -1,7 +1,10 @@
 use types::{Dialled, FullNumber, OfferId, Refusal, Rejection, Side, ToSend, TrunkId};
 
 use super::*;
-use crate::leg::{Context, Leg, NewCall, Party};
+use crate::{
+    leg::{Context, Leg, NewCall, Party},
+    message::{Parsed, parse},
+};
 
 #[test]
 fn a_whole_call() {
@@ -467,6 +470,133 @@ fn a_phone_that_says_nothing() {
     world.no_event();
 }
 
+/// When a call goes out again to a phone that has said only 100, counted from that reply.
+const TRYING: [f64; 4] = [1.0, 3.0, 7.0, 11.0];
+
+#[test]
+fn a_phone_that_has_said_only_100_is_called_again() {
+    // Some say it again each time. That does not begin the count anew.
+    for says_it_again in [false, true] {
+        let mut world = World::new();
+        let (leg, invite) = ring_ben(&mut world, 1);
+        let before = size(&world);
+        let trying = invite.reply("100 Trying", "", "");
+        world.wait(0.3);
+        world.send(BEN_AT, &trying);
+        for wait in [1.0, 2.0, 4.0, 4.0] {
+            world.wait(wait - 0.001);
+            world.nothing_went_out();
+            world.wait(0.001);
+            assert_eq!(world.got_one(BEN_AT, "INVITE"), invite);
+            if says_it_again {
+                world.send(BEN_AT, &trying);
+            }
+        }
+        // It may still ring for as long as the exchange lets it, and the message is not kept.
+        assert!(size(&world) + invite.text.len() <= before);
+        assert_eq!(world.repeats(140.0, BEN_AT), []);
+        world.no_event();
+        world.send(BEN_AT, &invite.reply("180 Ringing", "ben", ""));
+        let early = None;
+        assert_eq!(world.event(), SignalEvent::Rings { leg, early });
+    }
+}
+
+#[test]
+fn a_phone_that_says_more_than_100_is_not_called_again() {
+    for status in ["180 Ringing", "183 Listen", "200 OK", "486 Busy"] {
+        for has_said_100 in [true, false] {
+            let mut world = World::new();
+            let (_, invite) = ring_ben(&mut world, 1);
+            let trying = invite.reply("100 Trying", "", "");
+            if has_said_100 {
+                world.send(BEN_AT, &trying);
+                assert_eq!(world.repeats(2.0, BEN_AT), each(&TRYING[..1], "INVITE"));
+            }
+            world.send(BEN_AT, &invite.reply(status, "ben", ANSWER));
+            assert_eq!(world.events.len(), 1, "{status}");
+            // An older reply that was slower.
+            world.send(BEN_AT, &trying);
+            world.packets.retain(|(_, got)| got.what() != "ACK");
+            assert_eq!(world.repeats(140.0, BEN_AT), [], "{status}");
+            assert_eq!(world.events.len(), 1, "{status}");
+        }
+    }
+}
+
+/// Otherwise a phone that has forgotten the call would ring anew.
+#[test]
+fn after_a_cancel_a_phone_is_not_called_again() {
+    for hangs_up in [false, true] {
+        let mut world = World::new();
+        let (leg, invite) = ring_ben(&mut world, 1);
+        world.send(BEN_AT, &invite.reply("100 Trying", "", ""));
+        assert_eq!(world.repeats(5.0, BEN_AT), each(&TRYING[..2], "INVITE"));
+        if hangs_up {
+            world.send(BEN_AT, &bye_before_the_answer(&invite));
+            assert_eq!(world.event(), gone(leg, Gone::HungUp));
+            world.got_all(BEN_AT, &["200", "CANCEL"]);
+        } else {
+            world.end(leg, Cause::NoAnswer);
+            world.got_one(BEN_AT, "CANCEL");
+        }
+        assert_eq!(world.repeats(100.0, BEN_AT), each(&OFTEN, "CANCEL"));
+        world.no_event();
+        world.no_leg_is_left();
+    }
+    // The end came before the 100.
+    let mut world = World::new();
+    let (leg, invite) = ring_ben(&mut world, 1);
+    world.end(leg, Cause::NoAnswer);
+    assert_eq!(world.repeats(1.0, BEN_AT), each(&SELDOM[..1], "INVITE"));
+    world.send(BEN_AT, &invite.reply("100 Trying", "", ""));
+    world.got_one(BEN_AT, "CANCEL");
+    assert_eq!(world.repeats(100.0, BEN_AT), each(&OFTEN, "CANCEL"));
+    world.no_event();
+    world.no_leg_is_left();
+}
+
+#[test]
+fn only_a_phone_over_udp_is_called_again_after_a_100() {
+    let phone = types::Caller::Device(DeviceId::parse(BEN).unwrap());
+    let trunk = types::Caller::Trunk(TrunkId(1));
+    let connection = Path::App { connection: 1 };
+    for (peer, path, times) in [
+        (phone.clone(), path(BEN_AT), 4),
+        (phone, connection, 0),
+        (trunk, path(BEN_AT), 0),
+    ] {
+        let mut out = Out::default();
+        let mut context = Context {
+            now: Duration::ZERO,
+            office: OFFICE.parse().unwrap(),
+            random: &mut Repeatable::new(1),
+            out: &mut out,
+        };
+        let mut leg = call_from_a_leg(peer, path, &mut context);
+        let (_, invite) = context.out.packets.remove(0);
+        let text = String::from_utf8(invite.clone()).unwrap();
+        let trying = Got { text }.reply("100 Trying", "", "");
+        let Ok(Parsed::Response(trying)) = parse(trying.as_bytes(), None) else {
+            panic!("no reply");
+        };
+        leg.response(&trying, &mut context);
+        let mut repeats = Vec::new();
+        while leg.is_open()
+            && let Some(next) = leg.next_due()
+        {
+            context.now = next;
+            leg.due(&mut context);
+            for (_, message) in context.out.packets.drain(..) {
+                assert_eq!(message, invite);
+                repeats.push(next.as_secs_f64());
+            }
+        }
+        assert_eq!(repeats, &TRYING[..times]);
+        assert!(leg.is_open());
+    }
+}
+
 #[test]
 fn the_first_reply_is_told_whatever_it_says() {
     for status in [
@@ -546,22 +676,6 @@ fn a_trunk_is_told_less_than_a_phone() {
     let trunk = types::Caller::Trunk(TrunkId(1));
     let name = record().to_string();
     for (peer, rings, names) in [(phone, vec!["140"], vec![&*name]), (trunk, vec![], vec![])] {
-        let party = Party {
-            id: leg(1),
-            record: record(),
-            tag: "tag".into(),
-            peer,
-            path: path(BEN_AT),
-        };
-        let call = NewCall {
-            party,
-            call_id: "call".into(),
-            target: "sip:0400000000@192.168.1.12".into(),
-            from: "<sip:101@192.168.1.2>".into(),
-            to: "<sip:0400000000@192.168.1.12>".into(),
-            call: None,
-            sdp: &sdp(OFFER),
-        };
         let mut out = Out::default();
         let mut context = Context {
             now: Duration::ZERO,
@@ -569,12 +683,33 @@ fn a_trunk_is_told_less_than_a_phone() {
             random: &mut Repeatable::new(1),
             out: &mut out,
         };
-        Leg::call(call, &mut context);
+        call_from_a_leg(peer, path(BEN_AT), &mut context);
         let text = String::from_utf8(out.packets.remove(0).1).unwrap();
         let got = Got { text };
         assert_eq!(got.all("Expires"), rings);
         assert_eq!(got.all("X-Rusterisk-Call"), names);
     }
+}
+
+/// For someone who cannot sign in yet.
+fn call_from_a_leg(peer: types::Caller, path: Path, context: &mut Context<'_>) -> Leg {
+    let party = Party {
+        id: leg(1),
+        record: record(),
+        tag: "tag".into(),
+        peer,
+        path,
+    };
+    let call = NewCall {
+        party,
+        call_id: "call".into(),
+        target: "sip:0400000000@192.168.1.12".into(),
+        from: "<sip:101@192.168.1.2>".into(),
+        to: "<sip:0400000000@192.168.1.12>".into(),
+        call: None,
+        sdp: &sdp(OFFER),
+    };
+    Leg::call(call, context)
 }
 
 #[test]
@@ -899,6 +1034,12 @@ fn from_ben(method: &str, ours: &Got) -> String {
     )
 }
 
+/// Its 200 was lost. This has its tag, which we have not seen in an answer.
+fn bye_before_the_answer(invite: &Got) -> String {
+    let here = format!("From: {}", invite.header("To"));
+    from_ben("BYE", invite).replace(&here, &format!("{here};tag=ben"))
+}
+
 #[test]
 fn both_sides_hang_up_at_once() {
     let mut world = World::new();
@@ -924,12 +1065,7 @@ fn a_phone_hangs_up_before_we_know_that_it_has_answered() {
     let (leg, invite) = ring_ben(&mut world, 1);
     world.send(BEN_AT, &invite.reply("180 Ringing", "ben", ""));
     world.event();
-    // Its 200 was lost. This has its tag, which we have not seen in an answer.
-    let bye = from_ben("BYE", &invite).replace(
-        &format!("From: {}", invite.header("To")),
-        &format!("From: {};tag=ben", invite.header("To")),
-    );
-    world.send(BEN_AT, &bye);
+    world.send(BEN_AT, &bye_before_the_answer(&invite));
     assert_eq!(world.event(), gone(leg, Gone::HungUp));
     let got = world.got(BEN_AT);
     let got: Vec<&str> = got.iter().map(Got::what).collect();

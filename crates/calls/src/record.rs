@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use link::{Entry, Party};
-use types::{Caller, Cause, Dialled, RecordId};
+use types::{Caller, Cause, Dialled, ExtensionId, RecordId};
 
 /// Apart from the call, so that it can still be written down when the call has broken.
 #[derive(Debug)]
@@ -33,6 +33,13 @@ impl Record {
             record: self.id,
             from,
             dialled,
+        }
+    }
+
+    pub fn rings(&self, extensions: Vec<ExtensionId>) -> Entry {
+        Entry::Rings {
+            record: self.id,
+            extensions,
         }
     }
 

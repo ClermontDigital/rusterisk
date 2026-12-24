@@ -29,6 +29,7 @@ serde_json.workspace = true
 sip.workspace = true
 socket2.workspace = true
 sound.workspace = true
+steady.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

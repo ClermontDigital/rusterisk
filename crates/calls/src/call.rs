@@ -53,7 +53,7 @@ pub struct Call {
     /// even if it does not follow them, and nobody may ring in a circle.
     steps: usize,
     ringing: Vec<Phone>,
-    /// How long they ring, until the first one of them does.
+    /// How long they ring once the first one of them says that it does. `None`: one has.
     ring_for: Option<Duration>,
     ring_until: Duration,
     /// Why no phone has answered that has stopped ringing. The reason that says most.
@@ -211,7 +211,10 @@ impl Call {
     fn ring_extension(&mut self, id: ExtensionId, office: &mut Office) -> Outcome {
         let extension = extension(office.site, id).ok_or(Cause::NotFound)?;
         self.next = extension.then.clone().map(Step::To);
-        if extension.away {
+        // Whoever dials their own number wants their other phones to ring. Whoever only comes to it
+        // because nobody else has answered does not.
+        let is_dialled = self.steps.saturating_add(1) == limits::TARGET_STEPS;
+        if extension.away || (!is_dialled && self.is_own(extension)) {
             return Err(Cause::NoAnswer);
         }
         self.ring(&[extension], extension.seconds, office)
@@ -222,34 +225,59 @@ impl Call {
         let mut groups = site.groups.iter();
         let group = groups.find(|it| it.id == id).ok_or(Cause::NotFound)?;
         self.next = group.then.clone().map(Step::To);
-        let members = group.members.iter().filter_map(|id| extension(site, *id));
-        let members: Vec<_> = members.filter(|member| !member.away).collect();
-        if members.is_empty() {
+        // A site from the disk may have a member twice.
+        let mut seen = BTreeSet::new();
+        let members = group.members.iter().filter(|id| seen.insert(**id));
+        let members = members.filter_map(|id| extension(site, *id));
+        // None of the caller's own phones rings, because nobody there can take the call.
+        let others = members.filter(|member| !member.away && !self.is_own(member));
+        let others: Vec<_> = others.collect();
+        if others.is_empty() {
             return Err(Cause::NoAnswer);
         }
-        self.ring(&members, group.seconds, office)
+        self.ring(&others, group.seconds, office)
     }
 
-    /// Rings all their phones at once, except the one that calls.
+    /// Whether this is the extension of whoever calls.
+    fn is_own(&self, extension: &Extension) -> bool {
+        let mut devices = extension.devices.iter();
+        devices.any(|device| self.is_caller(&device.id))
+    }
+
+    fn is_caller(&self, device: &DeviceId) -> bool {
+        matches!(&self.record.from, Caller::Device(id) if id == device)
+    }
+
+    /// Rings as many of their phones as can ring, all at once, and never the one that calls.
     fn ring(&mut self, extensions: &[&Extension], seconds: u8, office: &mut Office) -> Outcome {
         let mut phones = Vec::new();
         for extension in extensions {
             // This tells the phones of one person that it is the same call.
             let call = CallId::generate(office.random);
-            for device in &extension.devices {
-                let is_caller = matches!(&self.record.from, Caller::Device(id) if *id == device.id);
-                let place = office.places.get(&device.id).filter(|_| !is_caller);
-                phones.extend(place.map(|place| (*extension, device, *place, call)));
+            let devices = extension.devices.iter();
+            let others = devices.filter(|it| !self.is_caller(&it.id));
+            let here = others.filter_map(|it| Some((it, *office.places.get(&it.id)?)));
+            let mut here: Vec<_> = here.collect();
+            here.sort_by_key(|(_, place)| place.seems_gone);
+            for (n, (device, place)) in here.into_iter().enumerate() {
+                phones.push((n, place, *extension, device, call));
             }
         }
-        phones.truncate(limits::PHONES_PER_CALL);
         if phones.is_empty() {
             return Err(Cause::Offline);
         }
-        if phones.len() > office.room {
+        // Phones that reply come before all others. Among those, each person has one that rings
+        // before anybody has two.
+        phones.sort_by_key(|(n, place, ..)| (place.seems_gone, *n));
+        phones.truncate(most_phones(office.room));
+        if phones.is_empty() {
             return Err(Cause::Full);
         }
-        for (extension, device, place, call) in phones {
+        // Whoever has a phone here has their first one here.
+        let first = phones.iter().filter(|(n, ..)| *n == 0);
+        let who = first.map(|(_, _, extension, ..)| extension.id);
+        office.journal(self.record.rings(who.collect()));
+        for (_, place, extension, device, call) in phones {
             let mut leg = Leg::of_called(self.lane(), office);
             leg.open(device.kind, place.address, office);
             office.sound(SoundOrder::MakeOffer {
@@ -269,10 +297,9 @@ impl Call {
             });
         }
         let site_says = Duration::from_secs(seconds.into());
-        let time = office.settings.ring.unwrap_or(site_says);
-        let begins = office.now.saturating_add(limits::RINGS_WITHIN);
-        self.ring_for = Some(time);
-        self.ring_until = begins.saturating_add(time);
+        self.ring_for = Some(office.settings.ring.unwrap_or(site_says));
+        // Until then the caller may hear nothing at all.
+        self.ring_until = office.now.saturating_add(limits::RINGS_WITHIN);
         Ok(())
     }
 
@@ -318,7 +345,7 @@ impl Call {
         if let Some(phone) = self.phone(leg) {
             phone.early = early.or(phone.early.take());
             if let Some(time) = self.ring_for.take() {
-                self.ring_until = self.ring_until.min(office.now.saturating_add(time));
+                self.ring_until = office.now.saturating_add(time);
             }
             if !self.hears_ringing {
                 self.hears_ringing = true;
@@ -490,8 +517,15 @@ impl Call {
             phone.party.due(office);
             return self.agree(office);
         }
+        // Only if a phone has said that it rings could somebody have answered for the whole time.
+        // Otherwise what was before still counts.
+        let has_rung = self.ring_for.is_none();
         self.stop_ringing(Cause::NoAnswer, office);
-        self.unanswered = Cause::NoAnswer;
+        if has_rung {
+            self.unanswered = Cause::NoAnswer;
+        } else {
+            self.nobody_there(Cause::NoAnswer);
+        }
         self.go_on(office)
     }
 
@@ -604,6 +638,14 @@ impl Call {
 
 fn extension(site: &Site, id: ExtensionId) -> Option<&Extension> {
     site.extensions.iter().find(|it| it.id == id)
+}
+
+/// How many phones a call can ring when so many legs are free. A large group leaves room for other
+/// calls, but a few of its phones ring as long as there is any.
+fn most_phones(free: usize) -> usize {
+    let spare = free.saturating_sub(limits::LEGS_KEPT);
+    let most = spare.max(limits::GROUP_RINGS).min(free);
+    most.min(limits::PHONES_PER_CALL)
 }
 
 pub fn cause_of(gone: Gone) -> Cause {
