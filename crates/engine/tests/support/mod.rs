@@ -74,6 +74,17 @@ impl Site {
         fs::write(path, [sum.as_bytes(), b"\n", content].concat()).unwrap();
     }
 
+    /// The same with the last site that the server has sent.
+    pub fn has_kept_whole(&self, json: &[u8]) {
+        let site: link::Site = serde_json::from_slice(json).unwrap();
+        let sum = FileSum::of(json);
+        let list = link::DeskPhones::of(&site, sum).unwrap();
+        self.has_kept("sites/1/current.json", json);
+        self.has_kept("devices.json", &serde_json::to_vec(&list).unwrap());
+        let record = serde_json::json!({ "newest": sum });
+        self.has_kept("starts.json", record.to_string().as_bytes());
+    }
+
     pub fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rusterisk-engine"));
         command

@@ -19,6 +19,7 @@ use types::{DeviceId, JournalId, Lane, LegId, Maker, RecordId, Repeatable, Times
 use crate::{
     disk::Disk,
     journal::{Book, Each, Journal, Past},
+    kept::Chosen,
     sound::Ports,
 };
 
@@ -111,6 +112,11 @@ pub fn journal(disk: &Disk) -> Journal {
 /// Two phones, a trunk and a route for 000.
 pub fn site() -> Site {
     serde_json::from_str(include_str!("../../link/testdata/site.json")).unwrap()
+}
+
+/// As it is when it has just come from the server.
+pub fn sent(site: Arc<Site>) -> Chosen {
+    Chosen::new(site).unwrap()
 }
 
 pub fn phone() -> (UdpSocket, SocketAddr) {

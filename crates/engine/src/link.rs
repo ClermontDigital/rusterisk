@@ -40,6 +40,7 @@ use crate::{
     complaints::Complaints,
     disk::{self, Disk},
     journal::{Each, Journal},
+    kept::{Chosen, has_phones},
     memory::{self, Level, Memory},
     queue::{Message, Sender},
     watchdog::{self, Pulse},
@@ -508,9 +509,11 @@ impl Desk {
         if !broken.is_empty() {
             return self.refuse(revision, broken);
         }
-        let site = Arc::new(site);
-        self.disk.announce(Arc::clone(&site)).await;
-        if !self.hand_over(&site).await {
+        let Some(site) = Chosen::new(Arc::new(site)) else {
+            return self.refuse(revision, vec![rule(IS_A_REST)]);
+        };
+        self.disk.announce(site.clone()).await;
+        if !self.hand_over(site.site()).await {
             self.disk.take_back();
             let why = "The engine has too much to do to take it now. Send it again.";
             return self.refuse(revision, vec![rule(why)]);
@@ -560,7 +563,7 @@ impl Desk {
             let Some(site) = self.disk.try_again().await else {
                 continue;
             };
-            if self.hand_over(&site).await {
+            if self.hand_over(site.site()).await {
                 self.disk.uses(site).await;
             } else {
                 self.disk.take_back();
@@ -614,6 +617,7 @@ impl Desk {
             disk.is_behind.then_some(DISK_IS_BEHIND),
             disk.is_slow.then_some(DISK_IS_SLOW),
             disk.reads_nothing.then_some(READS_NOTHING),
+            disk.has_no_list.then_some(NO_LIST),
             journal.is_server_wrong.then_some(SERVER_IS_WRONG),
             journal.is_in_memory.then_some(ONLY_IN_MEMORY),
             journal.leaves_some.then_some(LEAVES_SOME),
@@ -663,6 +667,8 @@ pub const NO_SITE: &str =
 const TOO_EARLY: &str = "The engine does not know yet which site is on its disk, so it takes none \
      without phones. Send it again.";
 
+const IS_A_REST: &str = "A site with the revision 0 is only what was left of another one.";
+
 const DISK_IS_FULL: &str = "The disk is full, and the engine has no reserve left on it.";
 
 pub const DISK_IS_SLOW: &str =
@@ -673,6 +679,10 @@ const DISK_IS_BEHIND: &str = "The engine cannot write to its disk, and tries aga
 
 const READS_NOTHING: &str = "The engine has failed again and again while it was reading its disk, \
      so it reads as little as it can.";
+
+const NO_LIST: &str = "The engine cannot read its list of phones, so none can sign in until the \
+     server sends its site. At most those on a local network can call emergency services, and none \
+     outside the office can.";
 
 const HAS_FAILED: &str =
     "The engine has ended without being asked to. So often in the last 24 hours:";
@@ -712,10 +722,6 @@ fn rule(rule: impl Into<Box<str>>) -> Broken {
         row: "site".into(),
         rule: rule.into(),
     }
-}
-
-fn has_phones(site: &Site) -> bool {
-    site.extensions.iter().any(|it| !it.devices.is_empty())
 }
 
 /// What follows every rule and is still a mistake most of the time, unless the server says that it

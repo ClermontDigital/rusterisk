@@ -11,11 +11,11 @@ use types::{DeviceId, Lane, TrunkId};
 use super::*;
 use crate::{
     disk::disk,
-    files::made_up::MadeUp,
+    files::{self, made_up::MadeUp},
     kept::Kept,
     memory::Meter,
     queue::{Crowd, Receiver, queue},
-    test_support::{self, LONG, Server, log_of, own_user, signed_in, site},
+    test_support::{self, LONG, Server, log_of, own_user, sent, signed_in, site},
 };
 
 /// The thread, and the test in place of the exchange and the network.
@@ -388,6 +388,12 @@ fn a_site_with_a_mistake_is_refused_by_this_thread_alone() {
     server.say_json(&json);
     rejected(7, "site", "a value is not what it has to be", server.hear());
 
+    // It would be on the disk as the newest one, and its apps would stay away.
+    let revision = 0;
+    server.say(&apply(Site { revision, ..site() }));
+    rejected(0, "site", IS_A_REST, server.hear());
+    assert!(!bench.files.all().iter().any(|path| path == "devices.json"));
+
     // As large as it can be. Nobody looks at each row of that.
     let mut large = site();
     let extension = large.extensions[0].clone();
@@ -643,7 +649,7 @@ fn the_status_says_that_the_kept_site_breaks_a_rule() {
     let mut kept = Kept::open_somewhere(files.clone());
     let mut broken = site();
     broken.emergency[0].trunk = TrunkId(9);
-    kept.uses(Duration::ZERO, Arc::new(broken));
+    kept.uses(Duration::ZERO, sent(Arc::new(broken)));
     kept.end(Duration::ZERO);
     let mut kept = Kept::open_somewhere(files.clone());
     let site = kept.choose();
@@ -662,7 +668,7 @@ fn the_status_says_what_the_disk_does_not_take() {
     let mut kept = Kept::open_somewhere(files.clone());
     files.fail(0..usize::MAX);
     let site = Arc::new(site());
-    kept.uses(Duration::ZERO, Arc::clone(&site));
+    kept.uses(Duration::ZERO, sent(Arc::clone(&site)));
     let (folder, clock) = (TempDir::new().unwrap(), Clock::start());
     let path = folder.path().join("engine.sock");
     let bench = bench_on(folder, path, own_user(), Some(site), (files, kept), clock);
@@ -685,10 +691,10 @@ fn the_status_says_how_the_last_starts_have_ended() {
     let warnings = |files: MadeUp| warnings_with(open(&files), files);
     let files = MadeUp::default();
     let mut kept = open(&files);
-    kept.uses(Duration::ZERO, Arc::new(site()));
+    kept.uses(Duration::ZERO, sent(Arc::new(site())));
     kept.due(Duration::from_secs(60));
     let revision = 8;
-    kept.announce(Arc::new(Site { revision, ..site() }));
+    kept.announce(sent(Arc::new(Site { revision, ..site() })));
     let (failed, aside) = (format!("{HAS_FAILED} 1"), format!("{SET_ASIDE} 8"));
     assert_eq!(*warnings(files), [failed.into(), aside.into()]);
 
@@ -706,6 +712,38 @@ fn the_status_says_how_the_last_starts_have_ended() {
     let kept = Kept::open_somewhere(files.clone());
     assert_eq!(kept.failed_at().len(), 1);
     assert_eq!(*warnings_with(kept, files), [NO_SITE.into()]);
+}
+
+/// Whatever has gone wrong with the disk, this is what the people in the office notice of it.
+#[test]
+fn the_status_says_so_while_the_engine_knows_no_phones() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let files = MadeUp::default();
+    let mut kept = Kept::open_somewhere(files.clone());
+    kept.uses(Duration::ZERO, sent(Arc::new(site())));
+    kept.end(Duration::ZERO);
+    files.damage("devices.json", |bytes| bytes.truncate(100));
+    let mut kept = Kept::open_somewhere(files.clone());
+    let site_of_disk = kept.choose();
+    let bench = bench_on(
+        folder,
+        path,
+        own_user(),
+        site_of_disk,
+        (files, kept),
+        Clock::start(),
+    );
+    let mut server = bench.server();
+    for _ in 0..2 {
+        let status = bench.status(&mut server);
+        assert_eq!((status.revision, status.saved), (0, true));
+        assert_eq!(*status.warnings, [NO_LIST.into()]);
+    }
+    server.say(&apply(site()));
+    bench.use_site();
+    assert!(matches!(server.hear(), Some(Event::Applied { .. })));
+    assert!(bench.status(&mut server).warnings.is_empty());
 }
 
 fn ended(n: u32) -> Entry {
@@ -998,37 +1036,37 @@ fn a_new_site_is_written_down_before_anyone_uses_it() {
     }
 }
 
-/// The server decides by what the engine uses, so it has to hear of each change.
+fn known(server: &mut Server) -> (u64, Option<u64>) {
+    let Some(Event::Hello {
+        revision,
+        set_aside,
+        ..
+    }) = server.hear()
+    else {
+        panic!("no greeting");
+    };
+    (revision, set_aside)
+}
+
 #[test]
-fn without_phones_it_tries_the_last_site_again_when_nobody_calls() {
+fn with_only_a_small_site_it_tries_the_last_one_again_when_nobody_calls() {
     let files = MadeUp::default();
     let mut kept = Kept::open_somewhere(files.clone());
-    kept.uses(Duration::ZERO, Arc::new(site()));
+    kept.uses(Duration::ZERO, sent(Arc::new(site())));
     let begin = || {
         let mut kept = Kept::open_somewhere(files.clone());
         let site = kept.choose();
         (kept, site)
     };
     let mut starts = (0..20).map(|_| begin());
-    let has_no_phones = starts.find(|(_, site)| site.as_ref().unwrap().revision == 0);
-    let (kept, small) = has_no_phones.expect("it always has phones");
+    let is_small = starts.find(|(_, site)| site.as_ref().unwrap().revision == 0);
+    let (kept, small) = is_small.expect("it always has a whole one");
     let folder = TempDir::new().unwrap();
     let path = folder.path().join("engine.sock");
     let clock = Clock::started(Duration::from_secs(10 * 60));
     let bench = bench_on(folder, path, own_user(), small, (files, kept), clock);
-    let hello = |server: &mut Server| {
-        let Some(Event::Hello {
-            revision,
-            set_aside,
-            ..
-        }) = server.hear()
-        else {
-            panic!("no greeting");
-        };
-        (revision, set_aside)
-    };
     let mut server = Server::connect(&bench.path);
-    assert_eq!(hello(&mut server), (0, Some(7)));
+    assert_eq!(known(&mut server), (0, Some(7)));
 
     for (legs, emergency_legs) in [(1, 0), (0, 1), (0, 0)] {
         let Task::Look(say) = bench.task() else {
@@ -1042,29 +1080,59 @@ fn without_phones_it_tries_the_last_site_again_when_nobody_calls() {
         say.send(seen).unwrap();
         server.say(&Order::Alive);
     }
-    assert_eq!(bench.use_site().revision, 7);
-    // Nothing of it has been said on this connection, so it is over, and not because the server
-    // was silent.
-    let start = Instant::now();
-    assert_eq!(server.hear(), None);
-    assert!(start.elapsed() < 2 * ALIVE_EVERY);
+    let again = bench.use_site();
+    // Without its apps, it is not the one of the server.
+    assert_eq!((again.revision, again.groups.len()), (0, 1));
+    drop(server);
     let mut server = Server::connect(&bench.path);
-    assert_eq!(hello(&mut server), (7, Some(7)));
+    assert_eq!(known(&mut server), (0, Some(7)));
+}
+
+/// The server decides by what the engine has said, so it has to hear of each change.
+#[test]
+fn the_server_hears_that_another_release_works_with_what_is_left() {
+    let files = MadeUp::default();
+    let mut kept = Kept::open_somewhere(files.clone());
+    kept.uses(Duration::ZERO, sent(Arc::new(site())));
+    for _ in 0..4 {
+        Kept::open_somewhere(files.clone()).choose();
+    }
+    let read = files::read_json(&files, "starts.json", 1024 * 1024);
+    let mut record: serde_json::Value = read.unwrap().unwrap();
+    record["release"] = "another".into();
+    files::replace_json(&files, "starts.json", &record).unwrap();
+
+    let mut kept = Kept::open_somewhere(files.clone());
+    let site = kept.choose();
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let almost_a_minute = Clock::started(Duration::from_secs(57));
+    let disk = (files, kept);
+    let bench = bench_on(folder, path, own_user(), site, disk, almost_a_minute);
+    let mut server = Server::connect(&bench.path);
+    assert_eq!(known(&mut server), (0, Some(7)));
+    // The server is not silent, and the connection ends all the same.
+    let start = Instant::now();
+    while let Some(event) = server.next() {
+        assert_eq!(event, Event::Alive);
+        assert!(start.elapsed() < LONG, "it goes on");
+        server.say(&Order::Alive);
+    }
+    let mut server = Server::connect(&bench.path);
+    assert_eq!(known(&mut server), (0, None));
 }
 
 /// A server that has lost its phones could otherwise take away those that the disk still has.
 #[test]
 fn a_site_without_phones_waits_while_nobody_knows_what_is_on_the_disk() {
-    let was_too_slow = |files: &MadeUp| {
+    // The disk was too slow, or the engine has failed again and again while it was reading.
+    let begin = |files: &MadeUp, reads_nothing: bool| {
         let mut kept = Kept::open_somewhere(files.clone());
-        kept.uses(Duration::ZERO, Arc::new(site()));
-        kept.came_too_late(Duration::ZERO);
-        kept
-    };
-    // It has failed while it was reading, again and again.
-    let reads_nothing = |files: &MadeUp| {
-        let mut kept = Kept::open_somewhere(files.clone());
-        kept.uses(Duration::ZERO, Arc::new(site()));
+        kept.uses(Duration::ZERO, sent(Arc::new(site())));
+        if !reads_nothing {
+            kept.came_too_late(Duration::ZERO);
+            return kept;
+        }
         for _ in 0..4 {
             Kept::open_somewhere(files.clone());
         }
@@ -1083,11 +1151,13 @@ fn a_site_without_phones_waits_while_nobody_knows_what_is_on_the_disk() {
         other_database: true,
         ..has_lost_them
     };
-    let begins: [&dyn Fn(&MadeUp) -> Kept<MadeUp>; 2] = [&was_too_slow, &reads_nothing];
     let goods = [(&empty, is_meant), (&site(), Allow::default())];
-    for (begin, (good, allow)) in begins.into_iter().flat_map(|it| goods.map(|good| (it, good))) {
+    for (reads_nothing, (good, allow)) in [false, true]
+        .into_iter()
+        .flat_map(|it| goods.map(|good| (it, good)))
+    {
         let files = MadeUp::default();
-        let kept = begin(&files);
+        let kept = begin(&files, reads_nothing);
         let folder = TempDir::new().unwrap();
         let path = folder.path().join("engine.sock");
         let disk = (files, kept);
