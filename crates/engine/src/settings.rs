@@ -313,8 +313,8 @@ pub fn read_site(file: &Path) -> Result<Site, StartError> {
 pub fn default_address() -> Result<Ipv4Addr, StartError> {
     // An address that belongs to nobody, so it is on the other side of the default route.
     let nobody = (Ipv4Addr::new(192, 0, 2, 1), 9);
-    let found = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|socket| {
-        socket.connect(nobody)?;
+    let found = bind((Ipv4Addr::UNSPECIFIED, 0).into()).and_then(|socket| {
+        SockRef::from(&socket).connect(&SocketAddr::from(nobody).into())?;
         socket.local_addr()
     });
     match found.map(|found| found.ip()) {
@@ -323,9 +323,15 @@ pub fn default_address() -> Result<Ipv4Addr, StartError> {
     }
 }
 
+/// Nobody can give this a name, so it asks nobody for an address.
+#[expect(clippy::disallowed_methods, reason = "it takes only an address")]
+fn bind(at: SocketAddr) -> io::Result<UdpSocket> {
+    UdpSocket::bind(at)
+}
+
 pub fn open_port(listen: Ipv4Addr, port: u16) -> Result<UdpSocket, StartError> {
     let open = || {
-        let socket = UdpSocket::bind((listen, port))?;
+        let socket = bind((listen, port).into())?;
         socket.set_nonblocking(true)?;
         Ok(socket)
     };

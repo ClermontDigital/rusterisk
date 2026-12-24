@@ -5,6 +5,9 @@
 //! fifth one writes to the disk. They share nothing but queues. The main thread sees to it that all
 //! of them move on, except the one that may have to wait for a disk.
 
+// Tests have addresses of this machine, and no names.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 mod complaints;
 mod disk;
 mod exchange;
