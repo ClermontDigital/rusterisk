@@ -296,6 +296,7 @@ fn status(phones: usize) -> EngineStatus {
         version: "0.1.0".into(),
         revision: 7,
         saved: true,
+        takes_apps: true,
         legs: 2,
         emergency_legs: 0,
         memory_kb: 40_000,
@@ -717,6 +718,19 @@ fn an_older_hello_is_understood() {
         journal,
     };
     assert_eq!(read_one::<Event>(&frame(json.as_bytes())), Ok(expected));
+}
+
+#[test]
+fn an_engine_that_does_not_know_apps_takes_none() {
+    let json = serde_json::to_string(&status(0)).unwrap();
+    let older = json.replace(r#","takes_apps":true"#, "");
+    assert_ne!(older, json);
+    let expected = EngineStatus {
+        takes_apps: false,
+        ..status(0)
+    };
+    let read: EngineStatus = serde_json::from_str(&older).unwrap();
+    assert_eq!(read, expected);
 }
 
 /// The engine before this one wrote each attempt, and said nothing of others.

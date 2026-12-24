@@ -13,6 +13,7 @@ use std::{
 
 use link::{Renumbered, Site};
 use tokio::{sync::oneshot, time};
+use tracing::info;
 use types::{Now, Registration, Timestamp};
 
 use crate::{
@@ -246,8 +247,13 @@ pub struct Opening {
 }
 
 impl Opening {
-    /// The whole life of the thread. It fails if another engine has the folder.
-    pub fn run<F: Files>(self, open: impl FnOnce() -> Result<F, InUse>) -> Result<(), InUse> {
+    /// The whole life of the thread. It fails if another engine has the folder. `release` can take
+    /// a while, because it reads the program.
+    pub fn run<F: Files>(
+        self,
+        open: impl FnOnce() -> Result<F, InUse>,
+        release: impl FnOnce() -> Box<str>,
+    ) -> Result<(), InUse> {
         let files = match open() {
             Ok(files) => files,
             Err(InUse) => {
@@ -263,7 +269,9 @@ impl Opening {
         };
         self.shared.state().busy_since = Some(Instant::now());
         let mut kept = if needs_site {
-            Kept::open(files, world::machine(), clock.now())
+            let release = release();
+            info!(%release, "looking for what the last engine has left");
+            Kept::open(files, world::machine(), &release, clock.now())
         } else {
             Kept::open_uncounted(files, clock.now())
         };
