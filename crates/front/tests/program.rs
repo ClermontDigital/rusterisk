@@ -665,10 +665,12 @@ fn a_new_connection_always_gets_a_place() {
     let site = Site::new("phones");
     let behind = Behind::new(&site);
     let front = Running::start(&site);
-    // As many as there are places, and none of them says anything. One address holds the most.
+    // As many as there are places, and none of them says anything. The address that came first
+    // holds fewer than the one that came after it.
+    let fewer = 40;
     let crowd: Vec<TcpStream> = (0..UNFINISHED)
         .map(|number| {
-            let from = if number < 60 { address(1) } else { address(2) };
+            let from = if number < fewer { address(1) } else { address(2) };
             tcp(from, front.at, None)
         })
         .collect();
@@ -679,13 +681,15 @@ fn a_new_connection_always_gets_a_place() {
     let mut engine = behind.next();
     assert_eq!(engine.receive(ASKED.len()), ASKED);
 
-    // The oldest one of the address that holds the most went for it, and nobody else.
-    assert_eq!(line(&front.end_of(local(&crowd[0]))), ("-", "pushed_out"));
+    // The oldest one of the address that holds the most went for it, and nobody else. It is
+    // not the oldest one of all.
+    let went = local(&crowd[fewer]);
+    assert_eq!(line(&front.end_of(went)), ("-", "pushed_out"));
     thread::sleep(Duration::from_millis(100));
     let closed: Vec<usize> = (0..crowd.len())
         .filter(|number| is_closed(&crowd[*number]))
         .collect();
-    assert_eq!(closed, [0]);
+    assert_eq!(closed, [fewer]);
     assert_eq!(front.all_ended().len(), 1);
 }
 

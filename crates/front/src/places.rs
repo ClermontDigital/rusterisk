@@ -326,26 +326,27 @@ mod tests {
     fn a_new_connection_always_gets_a_place() {
         let places = Places::new(450, false);
         let now = Instant::now();
-        // Two addresses take every place. The first has more of them.
+        // Two addresses take every place. The one that came first has fewer of them.
         let mut held = Vec::new();
         for number in 0..limits::UNFINISHED {
-            let address = if number % 5 < 3 { A } else { B };
+            let address = if number % 5 < 2 { B } else { A };
             held.push((address, places.enter(address, now).unwrap()));
         }
         assert_eq!(places.taken(), (limits::UNFINISHED, 0));
         assert!(held.iter().all(|(_, (_, mark))| !mark.pushed_out()));
 
-        // Somebody else comes, and the oldest one of the first address goes.
+        // Somebody else comes. The oldest one of the address that holds the most goes, which
+        // is not the oldest one of all.
         let (id, mark) = places.enter(C, now).unwrap();
         assert_eq!(places.taken(), (limits::UNFINISHED, 0));
         assert!(!mark.pushed_out());
         let gone: Vec<usize> = (0..held.len())
             .filter(|number| held[*number].1.1.pushed_out())
             .collect();
-        assert_eq!(gone, [0]);
-        assert_eq!(held[0].0, A);
+        assert_eq!(gone, [2]);
+        assert_eq!((held[0].0, held[2].0), (B, A));
         // Whoever was pushed out gives nothing back, and whoever leaves does.
-        places.leave(held[0].1.0);
+        places.leave(held[2].1.0);
         assert_eq!(places.taken(), (limits::UNFINISHED, 0));
         places.leave(id);
         places.leave(id);
