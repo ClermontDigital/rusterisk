@@ -111,9 +111,12 @@ const ACCOUNT: Account = {
 export class Refused {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string) {
+  /** Seconds. */
+  readonly retryAfter: number | null;
+  constructor(status: number, code: string, retryAfter: number | null = null) {
     this.status = status;
     this.code = code;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -292,6 +295,9 @@ export function open(path: string, answers: Server = server()): Page {
 
 afterEach(() => page?.close());
 
-function refuse({ status, code }: Refused): Response {
-  return Response.json({ error: { code, message: `The server says ${code}.` } }, { status });
+function refuse({ status, code, retryAfter }: Refused): Response {
+  const headers: Record<string, string> = {};
+  if (retryAfter !== null) headers["Retry-After"] = String(retryAfter);
+  const error = { code, message: `The server says ${code}.` };
+  return Response.json({ error }, { status, headers });
 }

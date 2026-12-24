@@ -124,6 +124,19 @@ test("a message stays new when someone plays it here, until they say otherwise",
   await until("the focus is where the button was", () => words(document.activeElement) === "Heard");
 });
 
+test("a message that cannot be played now can be tried again at once", async () => {
+  let isHeld = true;
+  const answers = {
+    "GET voicemail/v1/audio": () => (isHeld ? new Refused(503, "database_held", 60) : SOUND),
+  };
+  const page = openPage(mailbox({ messages: [MESSAGE], can_play: true }, answers).answers);
+  await press(page, "Play the message from 0412345678");
+  await page.sees("The server could not do this, because another program holds its database");
+  isHeld = false;
+  await press(page, "Play the message from 0412345678");
+  await until("the player", () => players().length === 1);
+});
+
 test("only one recording is there at a time", async () => {
   const page = openPage(mailbox({ messages: [MESSAGE, KITCHEN], can_play: true }).answers);
   await press(page, "Play the message from 0412345678");
