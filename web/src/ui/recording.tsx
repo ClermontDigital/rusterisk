@@ -104,8 +104,8 @@ export function Recording({ what, look = "plain", load, onStarted }: Props) {
         <p className="error" role="alert">
           <WarningIcon />
           <span>
-            The message has arrived, but this browser cannot play it. Try another browser, or listen
-            on a phone of the extension, with *97.
+            The message has arrived, but this browser cannot play it. Try another browser, or the
+            Rusterisk app on a mobile phone of the extension.
           </span>
         </p>
       )}

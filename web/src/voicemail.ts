@@ -52,8 +52,8 @@ export function isMailed({ mail_to, mail_confirmed }: Voicemail): boolean {
  * whom, and has to know that others can as well.
  */
 export function whoElse(number: string, voicemail: Voicemail): string {
-  const { can_play, desk_listening, mail_to, mail_recording, mail_link } = voicemail;
-  const phones = `people with a ${desk_listening ? "" : "mobile "}phone of ${number}`;
+  const { can_play, mail_to, mail_recording, mail_link } = voicemail;
+  const phones = `people with a mobile phone of ${number}`;
   const hasSound = isMailed(voicemail) && (mail_recording || mail_link);
   const hearers = hasSound ? `${phones} or with the mail to ${mail_to}` : phones;
   const mail =
@@ -78,7 +78,7 @@ export function whatGoes({ devices, name }: Extension, voicemail: Voicemail | nu
     voicemail === null
       ? "All voicemail messages"
       : `Voicemail: ${messageCount(voicemail.messages).toLowerCase()}${unheard}`,
-    `Greetings that ${apart(name)} has recorded`,
+    "Recorded greetings, if there are any",
     voicemail === null || voicemail.mail_to === null
       ? "The mail address for voicemail, if there is one"
       : `The mail address ${voicemail.mail_to}, and the links in mails sent there`,

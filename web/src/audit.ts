@@ -90,8 +90,6 @@ function change(entry: AuditEntry): string {
       return `${by} changed the voicemail settings of ${extension}`;
     case "confirm_mail":
       return `${by} confirmed the mail address for the voicemail of ${extension}`;
-    case "listen_voicemail":
-      return `${by} opened the voicemail of ${extension}`;
     case "use_recovery_code":
       return `${by} used a recovery code instead of the authenticator`;
     case "try_site_again":

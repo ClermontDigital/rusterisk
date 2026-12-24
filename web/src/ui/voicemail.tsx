@@ -33,7 +33,7 @@ type Open = { dialog: "switch-off" } | { dialog: "mail" } | { dialog: "delete"; 
 
 /** Said beside what it is about, because the top of the page is out of sight from here. */
 interface Said {
-  at: "taking" | "desk" | "mail" | "messages";
+  at: "taking" | "mail" | "messages";
   text: string;
 }
 
@@ -62,17 +62,15 @@ export function VoicemailOf({ extension, loaded }: Props) {
     site.refreshStatus();
     reload();
   };
+  // The call engine may not be able to take any. Until it can, a switch is only a wish.
+  const isTaking = site.status?.voicemail?.state !== "off";
   const switchOn = useAction(() =>
-    change("taking", { on: true }, "Callers can leave a message from now on."),
-  );
-  const isAtDesk = voicemail?.desk_listening === true;
-  const switchDesk = useAction(() =>
     change(
-      "desk",
-      { desk_listening: !isAtDesk },
-      isAtDesk
-        ? "Desk phones cannot play messages any more."
-        : "Desk phones can play messages from now on.",
+      "taking",
+      { on: true },
+      isTaking
+        ? "Callers can leave a message from now on."
+        : "Callers can leave a message once the call engine takes messages.",
     ),
   );
   const testMail = useAction(async () => {
@@ -102,7 +100,7 @@ export function VoicemailOf({ extension, loaded }: Props) {
     <>
       <h2>Voicemail</h2>
       <LoadState loaded={loaded} />
-      {site.status?.voicemail?.state === "off" && (
+      {!isTaking && (
         <p className="once">
           <WarningIcon />
           <span>
@@ -128,38 +126,13 @@ export function VoicemailOf({ extension, loaded }: Props) {
         >
           {on ? (
             <>
-              <strong>On.</strong> Callers can leave a message when nobody answers.
+              <strong>On.</strong> Callers can leave a message when nobody answers
+              {isTaking ? "." : ", once the call engine takes messages."}
             </>
           ) : (
             <>
               <strong>Off.</strong> Callers cannot leave a message.
               {messages.length > 0 && " Those that are here can still be heard."}
-            </>
-          )}
-        </Setting>
-        <Setting
-          title="Listening on desk phones"
-          said={saidAt("desk")}
-          error={switchDesk.error}
-          buttons={
-            <Button
-              onClick={() => switchDesk.submit()}
-              aria-disabled={switchDesk.busy}
-              aria-label={`Switch ${isAtDesk ? "off" : "on"} listening on desk phones`}
-            >
-              Switch {isAtDesk ? "off" : "on"}
-            </Button>
-          }
-        >
-          {isAtDesk ? (
-            <>
-              <strong>On.</strong> The lamp of a desk phone shows new messages, and *97 plays them
-              to whoever is at the phone. Switch this off for a desk that several people share.
-            </>
-          ) : (
-            <>
-              <strong>Off,</strong> as for a shared desk. Desk phones show no new messages and
-              cannot play any. Mobile phones of {number} can.
             </>
           )}
         </Setting>
@@ -222,9 +195,7 @@ export function VoicemailOf({ extension, loaded }: Props) {
         <SwitchOff
           number={number}
           voicemail={voicemail}
-          onSwitchOff={() =>
-            change("taking", { on: false }, "Callers cannot leave a message any more.")
-          }
+          onSwitchOff={() => change("taking", { on: false }, "Taking messages is switched off.")}
           onClose={close}
         />
       )}

@@ -90,7 +90,6 @@ export const MESSAGE: Message = {
 };
 export const VOICEMAIL: Voicemail = {
   on: true,
-  desk_listening: true,
   mail_to: null,
   mail_confirmed: false,
   mail_recording: false,
