@@ -1010,7 +1010,7 @@ fn a_call_that_nobody_has_answered_cannot_change() {
 }
 
 #[test]
-fn who_named_the_call_waits_longer_before_the_next_try() {
+fn who_named_the_call_waits_longer() {
     // The last two are no "no" to what we offer, so it is worth trying them again as well.
     let codes = ["491 Pending", "500 Trouble", "503 Busy"];
     for ((mut world, phone), (least, most)) in both().into_iter().zip([(0, 2000), (2100, 4000)]) {

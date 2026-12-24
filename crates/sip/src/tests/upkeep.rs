@@ -263,7 +263,7 @@ fn breaks_and_ends(world: &mut World, leg: LegId, act: impl FnOnce(&mut Sip, Now
 }
 
 #[test]
-fn a_fault_ends_one_call_and_its_phone_hears_of_it() {
+fn a_fault_ends_one_leg_and_leaves_nothing_of_it() {
     for answers in [false, true] {
         let mut world = World::new();
         let (other, _) = talk_to_ben(&mut world, 1);
