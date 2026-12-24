@@ -1,12 +1,18 @@
 //! Makes the calls. Gives `calls`, `sip` and `sound` their sockets, clock and threads.
 //!
 //! Three threads do the work. The network speaks SIP, the exchange decides about calls, and the
-//! sound is passed on by a thread that does nothing else. A fourth one talks to the server. They
-//! share nothing but queues. The main thread sees to it that all of them move on.
+//! sound is passed on by a thread that does nothing else. A fourth one talks to the server, and a
+//! fifth one writes to the disk. They share nothing but queues. The main thread sees to it that all
+//! of them move on, except the one that may have to wait for a disk.
 
 mod complaints;
+mod disk;
 mod exchange;
+mod files;
+mod journal;
+mod kept;
 mod link;
+mod log;
 mod memory;
 mod network;
 mod panics;
@@ -19,8 +25,9 @@ mod watchdog;
 mod world;
 
 use std::{
-    io,
-    net::{Ipv4Addr, SocketAddr},
+    io, mem,
+    net::{self, SocketAddr},
+    path::PathBuf,
     process::ExitCode,
     sync::Arc,
     thread,
@@ -28,8 +35,12 @@ use std::{
 };
 
 use crate::{
+    disk::{AtStart, Disk, Found},
     exchange::{ExchangeThread, Rules, bell},
-    link::{Link, LinkThread, NO_SITE},
+    files::{Folder, InUse},
+    journal::{Book, Journal},
+    link::{DISK_IS_SLOW, Link, LinkThread, NO_SITE},
+    log::Log,
     memory::{Memory, Meter, Used},
     network::{GOODBYE, NetworkThread, Signalling},
     queue::{Crowd, queue},
@@ -52,16 +63,29 @@ use tokio::{
 };
 use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
-use types::{DatabaseId, JournalId, limits::SERVER_USER};
+use types::{DatabaseId, Registration, limits::SERVER_USER};
+
+/// How the program ends if another engine has the same volume.
+const OTHER_ENGINE: u8 = 3;
+
+/// For the last lines. If nobody reads them, the engine ends all the same.
+const LAST_LINES: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
-    match run() {
+    let log = Log::default();
+    if let Err(error) = log.write_to(io::stdout()) {
+        eprintln!("rusterisk-engine: cannot start: {error}");
+        return ExitCode::FAILURE;
+    }
+    let ended = run(&log);
+    if let Err(error) = &ended {
+        log.say(format_args!("rusterisk-engine: {error}"));
+    }
+    log.finish(LAST_LINES);
+    match ended {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            // Not through the log, which a setting can turn off.
-            eprintln!("rusterisk-engine: {error}");
-            ExitCode::FAILURE
-        }
+        Err(EngineError::Start(StartError::InUse(_))) => OTHER_ENGINE.into(),
+        Err(_) => ExitCode::FAILURE,
     }
 }
 
@@ -79,6 +103,10 @@ const PATIENCE: Patience = Patience {
     look_every: LOOK_EVERY,
     longest_end: Duration::from_secs(5),
 };
+/// How long a start waits for each answer of the disk. Some take minutes when a machine starts.
+const LONGEST_READ: Duration = Duration::from_secs(10);
+/// Between two attempts to get the address of the office.
+const TRY_AGAIN: Duration = Duration::from_secs(1);
 /// When a thread hangs, the others get only this long to tell the phones. The engine has to be back
 /// soon.
 const END_AFTER_HANG: Duration = Duration::from_secs(2);
@@ -100,23 +128,31 @@ enum EngineError {
     Hung(&'static str),
 }
 
-fn run() -> Result<(), EngineError> {
-    panics::limit();
+fn run(log: &Log) -> Result<(), EngineError> {
+    panics::limit(log.clone());
     let settings = Settings::from_env()?;
+    let lines = tracing_subscriber::fmt::layer().with_ansi(false);
     tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_ansi(false))
+        .with(lines.with_writer(log.clone()))
         .with(settings.log.clone())
         .init();
     // Before anything else, so that a signal that comes during the start is not lost. This thread
     // only listens to them, so that it still hears one when another thread hangs.
     let listener = new_runtime()?;
     let asked = listener.block_on(async { signals() });
-    let asked = asked.map_err(StartError::System)?;
+    let mut asked = asked.map_err(StartError::System)?;
+    let mut threads = Threads::default();
+    let (disk, at_start) = threads.start_disk(settings.data.clone())?;
+    let prepared = prepare(&settings, at_start, &mut asked, Clock::start);
+    let Some(prepared) = listener.block_on(prepared)? else {
+        listener.block_on(threads.give_up(disk));
+        return Ok(());
+    };
     let runtime = new_runtime()?;
-    let engine = Engine::open(&settings, &runtime, SERVER_USER)?;
+    let engine = Engine::open(&settings, prepared, disk, &runtime, SERVER_USER)?;
+    let work = engine.start(threads, runtime, GOODBYE)?;
     info!("ready for calls");
-    let threads = engine.start(runtime, GOODBYE)?;
-    listener.block_on(threads.watch(asked, PATIENCE))
+    listener.block_on(work.watch(asked, PATIENCE))
 }
 
 fn new_runtime() -> Result<Runtime, StartError> {
@@ -142,6 +178,100 @@ fn signals() -> io::Result<mpsc::Receiver<()>> {
     Ok(asked)
 }
 
+/// What only the machine can give. If something of it is missing, no site is to blame.
+struct Opened {
+    /// What phones are told.
+    office: SocketAddr,
+    socket: net::UdpSocket,
+    ports: Ports,
+}
+
+impl Opened {
+    fn new(settings: &Settings) -> Result<Self, StartError> {
+        let address = settings
+            .address
+            .map_or_else(settings::default_address, Ok)?;
+        let office = SocketAddr::from((address, settings.phone_port));
+        let listen = settings.listen.unwrap_or(address);
+        settings::allow_open_files(settings.sound_ports.len())?;
+        let socket = settings::open_port(listen, settings.phone_port)?;
+        mark([&socket], Mark::Signalling);
+        let ports = Ports::open(listen, settings.sound_ports.clone())?;
+        info!(address = %office, %listen, sound_ports = ?settings.sound_ports, "everything is open");
+        Ok(Self {
+            office,
+            socket,
+            ports,
+        })
+    }
+}
+
+/// Tries again as long as this machine does not have its address yet.
+async fn once_it_can<T>(mut open: impl FnMut() -> Result<T, StartError>) -> Result<T, StartError> {
+    let mut is_told = false;
+    loop {
+        match open() {
+            Err(error) if error.may_pass() => {
+                if !mem::replace(&mut is_told, true) {
+                    warn!("waiting for the network: {error}");
+                }
+            }
+            opened => return opened,
+        }
+        time::sleep(TRY_AGAIN).await;
+    }
+}
+
+/// What the engine has before it begins.
+struct Prepared {
+    opened: Opened,
+    clock: Clock,
+    found: Found,
+}
+
+impl Prepared {
+    async fn new(
+        settings: &Settings,
+        mut at_start: AtStart,
+        clock: impl FnOnce() -> Clock,
+    ) -> Result<Self, StartError> {
+        // First, so that a second engine ends at once.
+        let in_use = |InUse| StartError::InUse(settings.data.clone());
+        at_start.open().await.map_err(in_use)?;
+        let opened = once_it_can(|| Opened::new(settings)).await?;
+        let from_file = settings.site_file.as_deref().map(settings::read_site);
+        let from_file = from_file.transpose()?;
+        // Only from here on, it counts as a start.
+        let clock = clock();
+        let found = at_start.read(clock, from_file.is_none()).await;
+        let mut found = found.unwrap_or_else(|| {
+            warn!("{DISK_IS_SLOW}");
+            Found::default()
+        });
+        if let Some(site) = from_file {
+            found.site = Some(Arc::new(site));
+        }
+        Ok(Self {
+            opened,
+            clock,
+            found,
+        })
+    }
+}
+
+/// `None`: somebody has asked it to stop before it had everything.
+async fn prepare(
+    settings: &Settings,
+    at_start: AtStart,
+    asked: &mut mpsc::Receiver<()>,
+    clock: impl FnOnce() -> Clock,
+) -> Result<Option<Prepared>, StartError> {
+    tokio::select! {
+        prepared = Prepared::new(settings, at_start, clock) => prepared.map(Some),
+        _ = asked.recv() => Ok(None),
+    }
+}
+
 /// Everything that is open and ready, before the threads begin.
 struct Engine<R, S, B> {
     clock: Clock,
@@ -151,16 +281,28 @@ struct Engine<R, S, B> {
     socket: UdpSocket,
     ports: Ports,
     link: Link,
+    phones: Vec<Registration>,
+    disk: Disk,
+    journal: Journal,
     used: Used,
 }
 
 impl Engine<Exchange, Sip, Sound> {
     /// Only `server` can connect as the server.
-    fn open(settings: &Settings, runtime: &Runtime, server: u32) -> Result<Self, StartError> {
+    fn open(
+        settings: &Settings,
+        prepared: Prepared,
+        disk: Disk,
+        runtime: &Runtime,
+        server: u32,
+    ) -> Result<Self, StartError> {
         let random = || SystemRandom::new().map_err(StartError::System);
-        let in_use = settings.site_file.as_deref().map(settings::read_site);
-        let in_use = in_use.transpose()?.map(Arc::new);
-        let site = match &in_use {
+        let Prepared {
+            opened,
+            clock,
+            found,
+        } = prepared;
+        let site = match &found.site {
             Some(site) => Arc::clone(site),
             None => {
                 warn!("{NO_SITE}");
@@ -168,21 +310,16 @@ impl Engine<Exchange, Sip, Sound> {
                 Arc::new(Site::empty(DatabaseId::generate(&mut random()?)))
             }
         };
-        let address = settings
-            .address
-            .map_or_else(settings::default_address, Ok)?;
-        let office = SocketAddr::from((address, settings.phone_port));
-        let listen = settings.listen.unwrap_or(address);
-        settings::allow_open_files(settings.sound_ports.len())?;
-        let (socket, ports) = open_ports(settings, listen, runtime)?;
-        info!(
-            address = %office,
-            %listen,
-            revision = site.revision,
-            extensions = site.extensions.len(),
-            sound_ports = ?settings.sound_ports,
-            "everything is open"
-        );
+        let (revision, extensions) = (site.revision, site.extensions.len());
+        info!(revision, extensions, "beginning with this site");
+        let Opened {
+            office,
+            socket,
+            ports,
+        } = opened;
+        let book = Book::new(found.journal, Box::new(random()?), clock.now().wall);
+        let _inside = runtime.enter();
+        let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
         let sip_settings = sip::Settings {
             office,
             // There is no setting for it yet, and nothing that needs it.
@@ -191,13 +328,13 @@ impl Engine<Exchange, Sip, Sound> {
             emergency_without_sign_in: settings.emergency_without_sign_in,
         };
         let sound_settings = ::sound::Settings {
-            office: address.into(),
+            office: office.ip(),
             public: None,
             local: settings.local.clone(),
             ports: settings.sound_ports.clone().step_by(2).collect(),
         };
         Ok(Self {
-            clock: Clock::start(),
+            clock,
             rules: Exchange::new(
                 settings.calls.clone(),
                 Arc::clone(&site),
@@ -210,28 +347,23 @@ impl Engine<Exchange, Sip, Sound> {
             link: Link {
                 path: settings.socket.clone(),
                 user: server,
-                journal: JournalId::generate(&mut random()?),
-                site: in_use,
+                site: found.site,
             },
+            phones: found.phones,
+            journal: Journal::new(book, disk.clone()),
+            disk,
             used: memory::used,
         })
     }
 }
 
-fn open_ports(
-    settings: &Settings,
-    listen: Ipv4Addr,
-    runtime: &Runtime,
-) -> Result<(UdpSocket, Ports), StartError> {
-    let socket = settings::open_port(listen, settings.phone_port)?;
-    mark([&socket], Mark::Signalling);
-    let _inside = runtime.enter();
-    let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
-    Ok((socket, Ports::open(listen, settings.sound_ports.clone())?))
-}
-
 impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
-    fn start(self, runtime: Runtime, goodbye: Duration) -> Result<Threads, StartError> {
+    fn start(
+        self,
+        mut threads: Threads,
+        runtime: Runtime,
+        goodbye: Duration,
+    ) -> Result<Work, StartError> {
         let (bell, rung) = bell();
         let [bell_for_sound, bell_for_link] = [bell.clone(), bell.clone()];
         let network_rung = Arc::new(Notify::new());
@@ -261,6 +393,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             to_network,
             to_sound,
             memory: memory.clone(),
+            journal: self.journal.clone(),
         };
         let sound = SoundThread {
             bridge: self.bridge,
@@ -278,6 +411,8 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             to_exchange,
             crowd: crowd.clone(),
             goodbye,
+            were_here: self.phones,
+            disk: self.disk.clone(),
             state: network::State::default(),
         };
         let link = LinkThread {
@@ -285,6 +420,8 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             clock: self.clock,
             to_exchange: link_to_exchange,
             memory: memory.clone(),
+            disk: self.disk.clone(),
+            journal: self.journal,
         };
         let meter = Meter {
             memory,
@@ -293,7 +430,6 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             used: self.used,
         };
         let link_runtime = new_runtime()?;
-        let mut threads = Threads::new(stop, meter);
         threads.start("exchange", move |pulse| {
             let _keep_link: oneshot::Sender<()> = keep_link;
             exchange.run(pulse)
@@ -309,7 +445,12 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             runtime.block_on(network.run(stopped, pulse));
             Ok(())
         })?;
-        Ok(threads)
+        Ok(Work {
+            threads,
+            stop,
+            meter,
+            disk: self.disk,
+        })
     }
 }
 
@@ -325,16 +466,14 @@ async fn look_after(watchdog: &mut Watchdog, meter: &Meter, every: Duration) -> 
     }
 }
 
-/// The threads that work. When one of them ends, the others end as well, because each of them
-/// notices when the queue that it reads is over.
+/// When one of them ends, the others end as well, because each of them notices when the queue that
+/// it reads is over.
 struct Threads {
     all: Vec<(&'static str, thread::JoinHandle<io::Result<()>>)>,
-    stop: oneshot::Sender<()>,
     /// Each thread has a copy, and says so when it ends, also by a panic.
     end: mpsc::Sender<()>,
     ended: mpsc::Receiver<()>,
     watchdog: Watchdog,
-    meter: Meter,
 }
 
 struct SaysWhenItEnds(mpsc::Sender<()>);
@@ -345,17 +484,27 @@ impl Drop for SaysWhenItEnds {
     }
 }
 
-impl Threads {
-    fn new(stop: oneshot::Sender<()>, meter: Meter) -> Self {
+impl Default for Threads {
+    fn default() -> Self {
         let (end, ended) = mpsc::channel(8);
         Self {
             all: Vec::new(),
-            stop,
             end,
             ended,
             watchdog: Watchdog::default(),
-            meter,
         }
+    }
+}
+
+impl Threads {
+    /// The first of them, because nobody else may wait for a disk without a limit.
+    fn start_disk(&mut self, folder: PathBuf) -> Result<(Disk, AtStart), StartError> {
+        let (disk, opening, at_start) = disk::begin(LONGEST_READ);
+        self.start_unwatched("disk", move || {
+            let opened = opening.run(|| Folder::open(&folder));
+            opened.map_err(|InUse| io::Error::other("another engine has the same folder"))
+        })?;
+        Ok((disk, at_start))
     }
 
     fn start(
@@ -363,17 +512,48 @@ impl Threads {
         name: &'static str,
         work: impl FnOnce(&Pulse) -> io::Result<()> + Send + 'static,
     ) -> Result<(), StartError> {
-        let end = SaysWhenItEnds(self.end.clone());
         let pulse = self.watchdog.watch(name);
+        self.start_unwatched(name, move || work(&pulse))
+    }
+
+    /// For a thread that may hang without ending the engine.
+    fn start_unwatched(
+        &mut self,
+        name: &'static str,
+        work: impl FnOnce() -> io::Result<()> + Send + 'static,
+    ) -> Result<(), StartError> {
+        let end = SaysWhenItEnds(self.end.clone());
         let builder = thread::Builder::new().name(name.into());
         let handle = builder.spawn(move || {
             let _end = end;
-            work(&pulse)
+            work()
         });
         self.all.push((name, handle.map_err(StartError::System)?));
         Ok(())
     }
 
+    /// The engine does not begin after all.
+    async fn give_up(self, disk: Disk) {
+        info!("stopping");
+        // The next start has to know that nobody is to blame.
+        disk.end();
+        drop(disk);
+        let Self { end, mut ended, .. } = self;
+        drop(end);
+        let all = async { while ended.recv().await.is_some() {} };
+        let _ = time::timeout(PATIENCE.longest_end, all).await;
+    }
+}
+
+/// The engine, once it takes calls.
+struct Work {
+    threads: Threads,
+    stop: oneshot::Sender<()>,
+    meter: Meter,
+    disk: Disk,
+}
+
+impl Work {
     /// Waits until it is asked to stop or a thread fails or hangs, and then until all threads have
     /// ended.
     async fn watch(
@@ -382,22 +562,30 @@ impl Threads {
         patience: Patience,
     ) -> Result<(), EngineError> {
         let Self {
-            all,
+            threads,
             stop,
+            meter,
+            disk,
+        } = self;
+        let Threads {
+            all,
             end,
             mut ended,
             mut watchdog,
-            meter,
-        } = self;
+        } = threads;
         drop(end);
-        // Nothing is logged from here on. If nobody reads the log, whoever writes to it waits for
-        // ever, and this is the thread that has to notice it.
         let hung = tokio::select! {
-            _ = asked.recv() => None,
+            _ = asked.recv() => {
+                // Now, because Docker may kill it before it has ended.
+                disk.end();
+                None
+            }
             // The others follow.
             _ = ended.recv() => None,
             thread = look_after(&mut watchdog, &meter, patience.look_every) => Some(thread),
         };
+        // Its thread goes on as long as there is a copy of this.
+        drop(disk);
         let _ = stop.send(());
         let mut longest_end = patience.longest_end;
         if hung.is_some() {

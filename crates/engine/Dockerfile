@@ -36,5 +36,6 @@ RUN install -d -o 10002 -g 10002 -m 0755 /empty
 FROM scratch
 COPY --from=build /src/target/release/rusterisk-engine /
 COPY --from=build --chown=10002:10002 /empty /run/engine
+COPY --from=build --chown=10002:10002 /empty /var/lib/engine
 USER 10002:10002
 ENTRYPOINT ["/rusterisk-engine"]

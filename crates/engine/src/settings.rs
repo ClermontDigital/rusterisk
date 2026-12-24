@@ -31,11 +31,14 @@ const LOG: &str = "RUSTERISK_LOG";
 const PHONE_PORT: &str = "RUSTERISK_TEST_PHONE_PORT";
 const SOUND_PORTS: &str = "RUSTERISK_TEST_SOUND_PORTS";
 const SOCKET: &str = "RUSTERISK_TEST_SOCKET";
+const DATA: &str = "RUSTERISK_TEST_DATA";
 const RING_SECONDS: &str = "RUSTERISK_TEST_RING_SECONDS";
 const MAX_CALL_SECONDS: &str = "RUSTERISK_TEST_MAX_CALL_SECONDS";
 
 /// Where the server connects. The folder belongs to the engine, and the server can only read it.
 const SERVER_SOCKET: &str = "/run/engine/engine.sock";
+/// What the engine keeps for its next start.
+const DATA_FOLDER: &str = "/var/lib/engine";
 
 /// Where phones may be, unless the settings say something else: all private ranges, because phones
 /// often have a network of their own.
@@ -61,8 +64,24 @@ pub enum StartError {
     BrokenSite { file: PathBuf, broken: Vec<Broken> },
     #[error("UDP port {} on {} cannot be opened: {error}{}", .at.port(), .at.ip(), advice(.error))]
     Port { at: SocketAddr, error: io::Error },
+    #[error(
+        "another engine uses {} already. Stop that one first, or give this one a volume of its own",
+        .0.display()
+    )]
+    InUse(PathBuf),
     #[error("the system does not give what is needed: {0}")]
     System(io::Error),
+}
+
+impl StartError {
+    /// Whether it is only too early. After a power cut, the network can come up after the engine.
+    pub fn may_pass(&self) -> bool {
+        match self {
+            Self::NoAddress => true,
+            Self::Port { error, .. } => error.kind() == io::ErrorKind::AddrNotAvailable,
+            _ => false,
+        }
+    }
 }
 
 fn rows(broken: &[Broken]) -> String {
@@ -99,6 +118,7 @@ pub struct Settings {
     pub phone_port: u16,
     pub sound_ports: RangeInclusive<u16>,
     pub socket: PathBuf,
+    pub data: PathBuf,
     pub calls: calls::Settings,
 }
 
@@ -132,6 +152,7 @@ impl Settings {
             phone_port: limits::PHONE_PORT,
             sound_ports: limits::SOUND_PORTS,
             socket: SERVER_SOCKET.into(),
+            data: DATA_FOLDER.into(),
             calls: calls::Settings::default(),
         };
         if let Some(value) = get(ADDRESS)? {
@@ -162,6 +183,9 @@ impl Settings {
         }
         if let Some(value) = get(SOCKET)? {
             settings.socket = value.into();
+        }
+        if let Some(value) = get(DATA)? {
+            settings.data = value.into();
         }
         if let Some(value) = get(RING_SECONDS)? {
             settings.calls.ring = seconds(RING_SECONDS, &value)?;
@@ -344,6 +368,7 @@ mod tests {
         let settings = settings(&[]).unwrap();
         assert_eq!(settings.site_file, None);
         assert_eq!(settings.socket, Path::new("/run/engine/engine.sock"));
+        assert_eq!(settings.data, Path::new("/var/lib/engine"));
         assert_eq!((settings.address, settings.listen), (None, None));
         let is_local = |address: &str| {
             let address = address.parse().unwrap();
@@ -380,6 +405,7 @@ mod tests {
             (PHONE_PORT, "5070"),
             (SOUND_PORTS, "10000-10039"),
             (SOCKET, "/tmp/engine.sock"),
+            (DATA, "/tmp/data"),
             (RING_SECONDS, "3"),
             (MAX_CALL_SECONDS, "15"),
         ]);
@@ -395,6 +421,7 @@ mod tests {
             phone_port: 5070,
             sound_ports: 10000..=10039,
             socket: "/tmp/engine.sock".into(),
+            data: "/tmp/data".into(),
             calls: calls::Settings {
                 ring: Duration::from_secs(3),
                 longest_call: Duration::from_secs(15),
@@ -414,6 +441,7 @@ mod tests {
             PHONE_PORT,
             SOUND_PORTS,
             SOCKET,
+            DATA,
             RING_SECONDS,
             MAX_CALL_SECONDS,
         ];

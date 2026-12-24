@@ -1,0 +1,585 @@
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+use types::{Cause, Repeatable};
+
+use super::{shelf::Shelf, *};
+use crate::{
+    files::{
+        Files,
+        made_up::{MadeUp, any},
+    },
+    test_support,
+};
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const CALLS: Store = Store::Calls;
+
+fn at(seconds: i64) -> Timestamp {
+    Timestamp::from_second(seconds).unwrap()
+}
+
+fn entry(n: u32) -> Entry {
+    Entry::Ended {
+        record: test_support::record(),
+        rang: n,
+        talked: 0,
+        why: Cause::HungUp,
+    }
+}
+
+/// What a server has saved. It looks at names and numbers, and at nothing else.
+#[derive(Default)]
+struct Database {
+    seen: HashMap<JournalId, Each<u64>>,
+    /// Which ones there are of each store, in the order in which they came.
+    entries: Each<Vec<u32>>,
+}
+
+impl Database {
+    /// The message as it comes, and the name that the engine has told.
+    fn save(&mut self, journal: JournalId, message: &[u8]) -> (Store, u64) {
+        let (length, json) = message.split_at(4);
+        assert_eq!(length, u32::try_from(json.len()).unwrap().to_be_bytes());
+        let Ok(Event::Journal {
+            store, seq, entry, ..
+        }) = serde_json::from_slice(json)
+        else {
+            panic!("not an entry");
+        };
+        let seen = self.seen.entry(journal).or_default().get_mut(store);
+        assert!(seq > *seen, "the number {seq} comes after {seen}");
+        *seen = seq;
+        if let Entry::Ended { rang, .. } = entry {
+            self.entries.get_mut(store).push(rang);
+        }
+        (store, seq)
+    }
+}
+
+/// An engine and its server, without threads.
+struct World {
+    files: MadeUp,
+    book: Mutex<Book>,
+    shelf: Shelf<MadeUp>,
+    now: Duration,
+    database: Database,
+    /// Everything that has happened so far.
+    made: Each<Vec<u32>>,
+    count: u32,
+}
+
+/// Every run has other randomness.
+fn start(files: &MadeUp) -> (Shelf<MadeUp>, Mutex<Book>) {
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+    let mut random = Repeatable::new(RUNS.fetch_add(1, Ordering::Relaxed) << 32);
+    let (shelf, past) = Shelf::open(files.clone(), &mut random);
+    let book = Book::new(Some(past), Box::new(random), at(0));
+    (shelf, Mutex::new(book))
+}
+
+impl World {
+    fn new() -> Self {
+        let files = MadeUp::default();
+        let (shelf, book) = start(&files);
+        Self {
+            files,
+            book,
+            shelf,
+            now: Duration::ZERO,
+            database: Database::default(),
+            made: Each::default(),
+            count: 0,
+        }
+    }
+
+    /// The last run is over, whatever it had not done yet.
+    fn restart_on(&mut self, files: MadeUp) {
+        self.files = files;
+        (self.shelf, self.book) = start(&self.files);
+        self.now = Duration::ZERO;
+    }
+
+    fn restart(&mut self) {
+        self.restart_on(self.files.clone());
+    }
+
+    fn power_cut(&mut self, random: &mut Repeatable) {
+        self.restart_on(self.files.power_cut(random));
+    }
+
+    fn add(&mut self, store: Store, count: usize) {
+        for _ in 0..count {
+            self.count += 1;
+            self.made.get_mut(store).push(self.count);
+            open(&self.book).add(store, entry(self.count), at(0));
+        }
+    }
+
+    /// So long after the last time that the disk tries again.
+    fn catch_up(&mut self) {
+        self.now += Duration::from_secs(10);
+        self.shelf.catch_up(&self.book, self.now);
+    }
+
+    /// One connection, up to so many entries. `confirms` is asked after each of them.
+    fn talk(&mut self, most: usize, mut confirms: impl FnMut() -> bool) {
+        let mut book = open(&self.book);
+        let told = book.id();
+        let seen = self.database.seen.get(&told);
+        let known = seen.map(|_| told);
+        book.hello(told, known, &seen.cloned().unwrap_or_default());
+        for _ in 0..most {
+            if book.id() != told {
+                break;
+            }
+            let Some(message) = book.next() else {
+                break;
+            };
+            let (store, seq) = self.database.save(told, &message);
+            if confirms() {
+                book.seen(store, seq);
+            }
+        }
+        book.hang_up();
+        assert!(!book.is_server_wrong);
+    }
+
+    fn talk_to_the_end(&mut self) {
+        loop {
+            let told = open(&self.book).id();
+            self.talk(usize::MAX, || true);
+            if open(&self.book).id() == told {
+                break;
+            }
+        }
+        for store in STORES {
+            assert!(open(&self.book).stores.get(store).unseen.is_empty());
+        }
+    }
+
+    /// Everything has come, once and in its order.
+    fn is_complete(&self) {
+        assert_eq!(self.database.entries, self.made);
+    }
+
+    fn files_of(&self, folder: &str) -> usize {
+        self.files.names(folder).unwrap().len()
+    }
+}
+
+#[test]
+fn an_entry_comes_until_the_server_has_it() {
+    let mut world = World::new();
+    world.add(CALLS, 3);
+    // It has all of them, and the engine never hears so.
+    world.talk(usize::MAX, || false);
+    world.is_complete();
+    // The next connection begins with that.
+    world.talk_to_the_end();
+    world.is_complete();
+
+    // Another server has nothing, and gets what the engine still has.
+    world.add(CALLS, 2);
+    world.talk(1, || false);
+    world.database = Database::default();
+    world.made.calls.drain(..3);
+    world.talk_to_the_end();
+    world.is_complete();
+}
+
+/// A server can be as quick as it wants, and a connection can break in the middle of an entry.
+#[test]
+fn a_number_counts_as_sent_before_the_first_byte_is_on_its_way() {
+    let mut world = World::new();
+    world.talk_to_the_end();
+    // The names of a run before this one are those that a wrong number would cost.
+    world.restart();
+    world.talk_to_the_end();
+    world.add(CALLS, 2);
+    let mut book = open(&world.book);
+    let told = book.id();
+    let seen = world.database.seen[&told].clone();
+    let numbers = [1, 2].map(|n| seen.calls + n);
+    let with = |calls| Each {
+        calls,
+        ..seen.clone()
+    };
+    book.hello(told, Some(told), &seen);
+    // The engine does nothing between these two.
+    assert!(book.next().is_some());
+    book.seen(CALLS, numbers[0]);
+    assert_eq!(book.stores.calls.unseen.len(), 1);
+
+    assert!(book.next().is_some());
+    book.hang_up();
+    // Nobody knows whether it has got there. Both are right.
+    for (calls, comes_again) in [(numbers[0], true), (numbers[1], false)] {
+        book.hello(told, Some(told), &with(calls));
+        assert_eq!(book.id(), told);
+        assert_eq!(book.next().is_some(), comes_again);
+    }
+    assert!(!book.is_server_wrong);
+}
+
+#[test]
+fn calls_for_help_go_first_and_a_limited_number_is_on_the_way() {
+    let mut world = World::new();
+    world.add(CALLS, 150);
+    world.add(Store::Emergency, 150);
+    let mut book = open(&world.book);
+    let told = book.id();
+    assert!(book.next().is_none(), "there is no server");
+    book.hello(told, None, &Each::default());
+    let mut take = |book: &mut Book| {
+        let messages = std::iter::from_fn(|| book.next());
+        let stores = messages.map(|message| world.database.save(told, &message).0);
+        stores.collect::<Vec<_>>()
+    };
+    let first = take(&mut book);
+    let expected = [
+        vec![Store::Emergency; 100],
+        vec![Store::Lines],
+        vec![CALLS; 100],
+    ];
+    assert_eq!(first, expected.concat());
+    book.seen(Store::Emergency, 10);
+    assert_eq!(take(&mut book), [Store::Emergency; 10]);
+    // What it cannot have changes nothing.
+    book.seen(CALLS, 101);
+    book.seen(CALLS, u64::MAX);
+    assert!(take(&mut book).is_empty());
+    assert_eq!(book.stores.calls.unseen.len(), 151);
+    book.seen(CALLS, 100);
+    assert_eq!(take(&mut book), [CALLS; 51]);
+}
+
+/// Such as one that is broken, or wants to do harm. It costs one name at most.
+#[test]
+fn a_server_that_always_says_the_highest_number_gets_nothing() {
+    let mut world = World::new();
+    world.add(CALLS, 3);
+    world.talk_to_the_end();
+    world.restart();
+    world.add(CALLS, 3);
+    let highest = Each::new(|_| u64::MAX);
+    let mut names = vec![open(&world.book).id()];
+    for _ in 0..5 {
+        let mut book = open(&world.book);
+        let told = book.id();
+        book.hello(told, Some(told), &highest);
+        assert!(book.next().is_none());
+        for store in STORES {
+            book.seen(store, u64::MAX);
+        }
+        names.push(book.id());
+        assert_eq!(book.is_server_wrong, names.len() > 2);
+        assert_eq!(book.report(at(0)).is_server_wrong, book.is_server_wrong);
+    }
+    names.dedup();
+    assert_eq!(names.len(), 2);
+    // Nothing of it is lost for one that is right.
+    world.talk_to_the_end();
+    world.is_complete();
+}
+
+/// The first number after those that are used would be an entry that does not exist yet.
+#[test]
+fn a_number_that_is_reserved_and_not_used_is_too_much_as_well() {
+    let mut world = World::new();
+    world.talk_to_the_end();
+    world.restart();
+    world.add(CALLS, 3);
+    let mut book = open(&world.book);
+    let old = book.id();
+    let given = book.stores.calls.last;
+    assert!(book.stores.calls.reserved > given + 10);
+    let with = |calls| Each {
+        calls,
+        ..Each::default()
+    };
+    book.hello(old, Some(old), &with(given + 10));
+    let new = book.id();
+    assert_ne!(new, old);
+    // The connection has heard the old one, so nothing may come on it.
+    assert!(book.next().is_none());
+    book.hello(old, Some(old), &with(0));
+    assert!(book.next().is_none());
+    book.hello(new, Some(new), &with(given + 10));
+    assert_eq!((book.id(), book.is_server_wrong), (new, true));
+    drop(book);
+    world.talk_to_the_end();
+    world.is_complete();
+}
+
+/// Somebody has gone back to a copy of the disk. The numbers of its next run are used already.
+#[test]
+fn an_old_copy_of_the_disk_costs_a_name_and_no_entry() {
+    let mut world = World::new();
+    world.add(CALLS, 10);
+    world.catch_up();
+    world.talk_to_the_end();
+    let copy = world.files.power_cut(&mut Repeatable::new(1));
+    world.restart();
+    world.add(CALLS, 700);
+    world.add(Store::Lines, 5);
+    world.catch_up();
+    world.talk_to_the_end();
+
+    world.restart_on(copy);
+    // More than the server has, so what was given says nothing.
+    world.add(CALLS, 900);
+    world.add(Store::Emergency, 2);
+    world.catch_up();
+    world.talk_to_the_end();
+    world.is_complete();
+    assert_eq!(world.database.seen.len(), 2);
+
+    // From here on, everything is as usual.
+    world.catch_up();
+    world.restart();
+    world.add(CALLS, 5);
+    world.talk_to_the_end();
+    world.is_complete();
+    assert_eq!(world.database.seen.len(), 2);
+}
+
+/// The disk is full or broken for a while. The server is there all the time, or never.
+#[test]
+fn a_disk_that_fails_in_the_middle_costs_a_name_and_no_entry() {
+    for has_server in [true, false] {
+        let mut world = World::new();
+        world.add(CALLS, 200);
+        world.catch_up();
+        world.files.fail(0..usize::MAX);
+        for n in 0..12 {
+            world.add([CALLS, Store::Lines, Store::Emergency][n % 3], 400);
+            world.catch_up();
+            if has_server {
+                world.talk_to_the_end();
+                world.is_complete();
+            }
+        }
+        // What the server knows would not tell the next start apart from this one.
+        assert_eq!(world.database.seen.len(), if has_server { 2 } else { 0 });
+        world.files.fail(0..0);
+        world.add(CALLS, 1);
+        world.catch_up();
+        // All that is not with the server is on the disk now.
+        world.power_cut(&mut Repeatable::new(1));
+        world.add(CALLS, 300);
+        world.talk_to_the_end();
+        world.is_complete();
+        assert_eq!(world.database.seen.len(), 2);
+    }
+}
+
+#[test]
+fn without_a_disk_the_journal_is_only_in_memory() {
+    let names = [1, 2].map(|seed| {
+        let mut world = World::new();
+        let random = Box::new(Repeatable::new(seed));
+        world.book = Mutex::new(Book::new(None, random, at(0)));
+        world.add(CALLS, 3_000);
+        assert!(open(&world.book).stores.calls.unsaved.is_empty());
+        world.talk_to_the_end();
+        world.is_complete();
+        assert_eq!(world.database.seen.len(), 1);
+        open(&world.book).id()
+    });
+    assert_ne!(names[0], names[1]);
+}
+
+/// Whoever calls all the time cannot push out who has called for help.
+#[test]
+fn a_store_that_is_full_loses_its_oldest_and_counts_them() {
+    let mut world = World::new();
+    world.add(Store::Emergency, 1);
+    for _ in 0..30 {
+        world.add(CALLS, 400);
+        world.catch_up();
+    }
+    assert!(world.files_of("journal") <= 12);
+    // With the news of the start.
+    let lost = 12_001 - JOURNAL_ENTRIES;
+    let report = open(&world.book).report(at(0));
+    assert_eq!(report.lost, lost as u64);
+    let a_day_later = at(24 * 60 * 60);
+    assert_eq!(open(&world.book).report(a_day_later).lost, 0);
+    // The next run still says so. The news of its start has pushed out one more.
+    world.shelf.end(&world.book, world.now);
+    world.restart();
+    assert_eq!(open(&world.book).report(at(0)).lost, lost as u64 + 1);
+    world.talk_to_the_end();
+    // The first one that was lost was the news of the first start.
+    world.made.calls.drain(..lost);
+    world.is_complete();
+
+    // The next loss begins another count.
+    let mut book = open(&world.book);
+    book.count_loss(a_day_later);
+    assert_eq!(book.report(a_day_later).lost, 1);
+}
+
+#[test]
+fn what_the_server_has_goes_from_the_disk_except_calls_for_help_of_a_day() {
+    let mut world = World::new();
+    for store in STORES {
+        world.add(store, 10);
+    }
+    world.catch_up();
+    let count = |world: &World| ["journal", "lines", "emergency"].map(|it| world.files_of(it));
+    assert_eq!(count(&world), [1, 1, 1]);
+    // They stay until the server has them, also over a start.
+    world.restart();
+    world.catch_up();
+    assert_eq!(count(&world), [2, 2, 1]);
+    world.talk_to_the_end();
+    world.catch_up();
+    // The last file of each is still in use.
+    assert_eq!(count(&world), [1, 1, 1]);
+    world.now = DAY - Duration::from_secs(11);
+    world.catch_up();
+    assert_eq!(count(&world), [1, 1, 1]);
+    world.catch_up();
+    assert_eq!(count(&world), [1, 1, 0]);
+
+    // With ten thousand of them, a day is too long.
+    for _ in 0..25 {
+        world.add(Store::Emergency, 450);
+        world.catch_up();
+        world.talk_to_the_end();
+    }
+    world.catch_up();
+    assert!(world.files_of("emergency") <= 11);
+}
+
+/// The server had it before the disk. After a power cut, the engine still has to know whom to ring
+/// when emergency services call back.
+#[test]
+fn a_call_for_help_goes_to_the_disk_although_the_server_has_it() {
+    let mut world = World::new();
+    world.catch_up();
+    world.files.fail(0..usize::MAX);
+    world.add(Store::Emergency, 1);
+    world.add(Store::Lines, 1);
+    world.catch_up();
+    world.talk_to_the_end();
+    world.files.fail(0..0);
+    world.catch_up();
+    world.power_cut(&mut Repeatable::new(1));
+    let stores = &open(&world.book).stores;
+    assert_eq!(stores.emergency.unseen.len(), 1);
+    // Of the other store, there is only the news of both starts.
+    assert_eq!(stores.lines.unseen.len(), 2);
+}
+
+/// Random starts, crashes, power cuts and servers that hang up. In every second world, the disk
+/// also fails for a while, but nothing else goes wrong until it works again.
+#[test]
+fn nothing_is_lost_or_comes_twice() {
+    for seed in 0..12 {
+        let has_faults = seed % 2 == 1;
+        let mut random = Repeatable::new(seed);
+        let mut world = World::new();
+        for _ in 0..40 {
+            let store = STORES[any(&mut random, 3)];
+            match any(&mut random, if has_faults { 9 } else { 8 }) {
+                0..=2 => {
+                    world.add(store, any(&mut random, 400));
+                    world.catch_up();
+                }
+                3 | 4 => {
+                    let (most, often) = (any(&mut random, 300), any(&mut random, 4) + 1);
+                    world.talk(most, || any(&mut random, often) == 0);
+                }
+                // The server has these before the disk.
+                5 => {
+                    world.add(store, any(&mut random, 400));
+                    world.talk_to_the_end();
+                    match any(&mut random, 2) {
+                        0 => world.power_cut(&mut random),
+                        _ => world.catch_up(),
+                    }
+                }
+                6 => world.power_cut(&mut random),
+                7 => {
+                    if any(&mut random, 2) == 0 {
+                        world.shelf.end(&world.book, world.now);
+                    }
+                    world.restart();
+                }
+                _ => {
+                    world.files.fail(any(&mut random, 9)..usize::MAX);
+                    for _ in 0..3 {
+                        world.add(store, any(&mut random, 900));
+                        world.catch_up();
+                        world.talk(any(&mut random, 300), || true);
+                    }
+                    world.files.fail(0..0);
+                    world.catch_up();
+                }
+            }
+        }
+        world.talk_to_the_end();
+        world.is_complete();
+        let names = world.database.seen.len();
+        assert!(names == 1 || has_faults, "{names} names in world {seed}");
+    }
+}
+
+/// The same with crashes while the disk fails, and with old copies of it. Entries can get lost
+/// then. But the server never gets a number again that it knows, which would hide an entry.
+#[test]
+fn whatever_happens_no_number_means_two_things() {
+    let mut names = 0;
+    for seed in 0..12 {
+        let mut random = Repeatable::new(seed);
+        let mut world = World::new();
+        let mut copy = MadeUp::default();
+        for _ in 0..40 {
+            match any(&mut random, 10) {
+                0..=2 => {
+                    let store = STORES[any(&mut random, 3)];
+                    world.add(store, any(&mut random, 900));
+                }
+                3 => world.catch_up(),
+                4 => {
+                    let (most, often) = (any(&mut random, 300), any(&mut random, 4) + 1);
+                    world.talk(most, || any(&mut random, often) == 0);
+                }
+                5 => world.files.fail(any(&mut random, 9)..usize::MAX),
+                6 => world.files.fail(0..any(&mut random, 9)),
+                7 => copy = world.files.power_cut(&mut random),
+                8 => world.restart_on(copy.power_cut(&mut random)),
+                _ => world.power_cut(&mut random),
+            }
+        }
+        world.talk_to_the_end();
+        names += world.database.seen.len();
+    }
+    // Otherwise this test has seen nothing.
+    assert!(names > 20, "{names}");
+}
+
+/// The file with the names cannot be read, so nobody knows what the server has of the old entries.
+#[test]
+fn without_its_names_the_journal_begins_anew_and_removes_nothing() {
+    let mut world = World::new();
+    world.add(CALLS, 10);
+    world.catch_up();
+    world.files.damage("journal-id", |bytes| bytes.push(b' '));
+    let id = open(&world.book).id();
+    world.restart();
+    assert_ne!(open(&world.book).id(), id);
+    world.add(CALLS, 5);
+    world.made.calls.drain(..10);
+    world.catch_up();
+    world.talk_to_the_end();
+    world.catch_up();
+    world.is_complete();
+    assert_eq!(world.files_of("journal"), 2);
+}
