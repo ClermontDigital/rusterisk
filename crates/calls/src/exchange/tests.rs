@@ -934,20 +934,33 @@ fn no_call_is_endless() {
     assert!(bench.is_empty());
 }
 
-/// Whoever calls, whatever extensions there are, and whether anyone has signed in or not.
+/// Whoever has a phone, whatever extensions there are, and whether anyone has signed in or not.
 #[test]
 fn emergency_numbers_come_first() {
     let known = Caller::Device(device("101", 1));
     let removed = Caller::Device(device("999", 9));
-    let callers = [known, removed, Caller::Stranger, Caller::Trunk(TrunkId(1))];
+    let callers = [known, removed, Caller::Stranger];
     let leg = LegId {
         lane: Lane::Emergency,
         ..A
     };
-    let numbers = types::EMERGENCY_NUMBERS;
-    let forms = numbers.map(|number| [number.to_owned(), format!("+61{number}")]);
+    let forms = types::EMERGENCY_NUMBERS.map(|number| {
+        ["", "#"].map(|key| ["", "+61"].map(|code| format!("{code}{number}{key}")))
+    });
+    let is_for_help = |it: &Output| matches!(it, Output::Journal(Store::Emergency, _));
     for mut bench in [Bench::empty(), Bench::new()] {
-        for form in forms.as_flattened() {
+        for form in forms.as_flattened().as_flattened() {
+            // A call on a line goes where every other one for a number that is not ours goes.
+            for lane in [Lane::Ordinary, Lane::Emergency] {
+                let mut comes_in = |number| {
+                    let line = Caller::Trunk(TrunkId(1));
+                    let out = bench.call_from(LegId { lane, ..A }, line, number);
+                    assert!(!out.iter().any(is_for_help), "{number}: {out:?}");
+                    orders(out)
+                };
+                assert_eq!(comes_in(form), comes_in("0733334444"), "{form}");
+                assert!(bench.is_empty());
+            }
             for from in &callers {
                 let entry = Entry::Emergency {
                     record: record_of(leg),

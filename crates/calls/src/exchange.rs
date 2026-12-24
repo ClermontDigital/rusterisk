@@ -361,7 +361,7 @@ impl Exchange {
             return;
         }
         // First and alone, so that nothing that breaks in the rest can end a call for help.
-        if let Some(plan) = emergency(&arrival.dialled) {
+        if let Some(plan) = emergency(&arrival.from, &arrival.dialled) {
             return self.emergency(now, arrival, &plan, out);
         }
         #[cfg(any(test, feature = "faults"))]
