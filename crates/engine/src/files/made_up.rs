@@ -27,6 +27,7 @@ struct State {
     steps: usize,
     fails: Range<usize>,
     panics: bool,
+    panics_at: Option<String>,
     /// For all files together.
     room: usize,
     meanwhile: Option<Box<dyn FnMut() + Send>>,
@@ -42,6 +43,7 @@ impl Default for State {
             steps: 0,
             fails: 0..0,
             panics: false,
+            panics_at: None,
             room: usize::MAX,
             meanwhile: None,
         }
@@ -168,6 +170,11 @@ impl MadeUp {
         self.state().panics = true;
     }
 
+    /// Whoever reads this file from now on ends in a panic.
+    pub fn panic_at(&self, path: &str) {
+        self.state().panics_at = Some(path.into());
+    }
+
     /// How many steps there were.
     pub fn steps(&self) -> usize {
         self.state().steps
@@ -253,7 +260,9 @@ impl MadeUp {
 
 impl Files for MadeUp {
     fn read(&self, path: &str, most: usize) -> io::Result<Option<Vec<u8>>> {
-        match self.state().content(path) {
+        let mut state = self.state();
+        assert_ne!(state.panics_at.as_deref(), Some(path), "on purpose");
+        match state.content(path) {
             Ok(content) if content.bytes.len() > most => Err(io::Error::other("it is too long")),
             Ok(content) => Ok(Some(content.bytes.clone())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),

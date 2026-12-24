@@ -41,7 +41,8 @@ jobs:
           exit $bad
       # The first three have no sockets, no clock, no threads and no async, so that a whole office
       # can be tested in fake time. Whoever adds a name here has to know that it keeps to that. The
-      # last one is read before anything else about a stranger, so it uses nothing.
+      # last two use nothing: `preface` is read before anything else about a stranger, and `steady`
+      # is for programs that must not depend on the engine.
       - name: What these crates may use
         run: |
           uses() {
@@ -50,7 +51,7 @@ jobs:
           }
           for part in "calls:link tracing types" \
             "sip:hmac link md5 sha2 subtle tracing types" \
-            "sound:tracing types" "preface:"; do
+            "sound:tracing types" "preface:" "steady:"; do
             found=$(uses "${part%%:*}")
             if [ "$found" != "${part#*:}" ]; then
               echo "::error::crates/${part%%:*} uses: $found"

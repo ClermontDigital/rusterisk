@@ -310,11 +310,12 @@ fn check(lane: Lane, signalling: &[LegId], sound: &[LegId]) -> [Output; 2] {
 #[test]
 fn the_others_are_told_every_ten_seconds_which_legs_there_are() {
     let mut bench = Bench::talking();
-    // One phone has refused already, and signalling has not heard of the last one yet.
+    // One phone has refused already, one rings, and signalling has not heard of the last one yet.
     bench.call_from(A2, caller(), "103");
     for leg in [C, D] {
         bench.ours(leg, U0);
     }
+    bench.signal(rings(D));
     bench.refuse(C, Refusal::Busy);
     let rest = ours(4);
     let ordinary = check(Lane::Ordinary, &[A, A2, B, D], &[A, A2, B, D, rest]);
