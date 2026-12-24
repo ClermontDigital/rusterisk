@@ -152,30 +152,45 @@ def server_is_killed(office, ledger):
 
 
 def full_disk(office, ledger):
-    """The server is away, something else has filled the disk of the engine, and then the engine is
-    killed as well. More entries wait than can be on their way at once.
+    """The server is away, and something else has filled the disk of the engine. More entries wait
+    than can be on their way at once. Those of ordinary calls wait in memory then, so they are lost
+    if the engine is killed. What it has written down about a call for help is not.
     """
     with Callers(office, CALLERS) as callers, office.sip("103") as help_needed:
         before = helps()
+
+        def calls_for_help():
+            got = help_needed.invite("000")  # there is no line, and nobody outside
+            check(got.status == 503, f"a call for help without a line gets {got}")
+
+        def all_is_there(number_of_helps, killed=()):
+            start("server")
+            took = office.agree(AGAIN)
+            ledger.add(callers, killed)
+            detail = ledger.balance()
+            got = helps() - before
+            check(got == number_of_helps, f"{got} calls for help are there, not {number_of_helps}")
+            return f"they agreed after {took:.1f} s\n{detail}"
         stop("server")
         host("disk", "full")
         try:
             callers.call(150)
-            got = help_needed.invite("000")  # there is no line, and nobody outside
-            check(got.status == 503, f"a call for help without a line gets {got}")
+            calls_for_help()
+            first = all_is_there(1)
+            office.until_warned("The disk is full")
+            stop("server")
+            began = time.monotonic()
+            callers.call(20)
+            calls_for_help()
             kill("engine")
             start("engine")
             answers_again()
+            back = time.monotonic()
             callers.call(10)
-            start("server")
-            took = office.agree(AGAIN)
-            office.until_warned("The disk is full")
-            ledger.add(callers)
-            detail = ledger.balance()
-            check(helps() - before == 1, f"the call for help is there {helps() - before} times")
+            second = all_is_there(2, [(began, back)])
         finally:
             host("disk", "free")
-    return f"they agreed after {took:.1f} s\n{detail}"
+    return f"{first}\nafter the engine was killed, {second}"
 
 
 def helps():
