@@ -94,8 +94,6 @@ type Unknown<Sent, Known, In extends string> = Sent extends readonly (infer One)
  * they do not know, and for one that the server does not send any more.
  */
 export const NOT_SHOWN: Record<Unknown<typeof real, Answers, "">, string> = {
-  "engine_status.legs": "Nobody has to do anything about how many phones are in calls.",
-  "engine_status.emergency_legs": "The same.",
   "engine_status.memory_kb": "The engine warns when it is too much.",
   "engine_status.processor_ms": "It says nothing that an office could act on.",
   "engine_status.dropped": "For whoever runs the server. It does not stop calls.",

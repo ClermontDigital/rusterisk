@@ -212,7 +212,15 @@ test("someone can have the last change tried again, after hearing what it can do
   await page.click("Try it now");
   await page.sees("The call engine has not said yet that it uses the last change.");
   assert.ok(!page.says("The call engine uses the last change now."));
+  // Each time that the engine is told can end all calls, so nobody presses again and again.
+  assert.ok(!page.has("Try it now"));
+  await until("the focus is where the button was", () =>
+    words(document.activeElement).startsWith("To try it once more, close this"),
+  );
+  await page.click("Close");
+  await until("it is closed", () => !page.dialog());
 
+  await page.click(TRY);
   answer = { applied: true };
   status = FINE;
   await page.click("Try it now");
@@ -221,6 +229,41 @@ test("someone can have the last change tried again, after hearing what it can do
   await focusOn("H1");
   assert.ok(!page.dialog());
   assert.equal(page.changes.filter((change) => change === "POST engine/try-again").length, 3);
+});
+
+test("nobody can end the calls of others without knowing of them, or a call for help", async () => {
+  const calls = (legs: number, emergency_legs: number): Status => {
+    const { engine_status: said, ...others } = real("previous");
+    assert.ok(said);
+    return { ...others, engine_status: { ...said, legs, emergency_legs } };
+  };
+  let answer: unknown = calls(2, 0);
+  const page = open("/", server({ "GET status": () => answer }));
+  const says = (text: string) =>
+    until(`the question says "${text}"`, () => words(page.dialog()).includes(text));
+  await page.click(TRY);
+  await says("2 phones are in calls now.");
+  assert.ok(page.has("Try it now"));
+  // Someone was about to press it.
+  [...document.querySelectorAll("button")].find((one) => words(one) === "Try it now")?.focus();
+  answer = calls(2, 1);
+  await page.later();
+  await says("2 phones are in calls now, 1 of them to emergency services.");
+  assert.ok(!page.has("Try it now"));
+  assert.ok(page.has("Not now"));
+  await until("the focus is where the button was", () =>
+    words(document.activeElement).startsWith("Somebody needs help."),
+  );
+
+  answer = new Refused(502, "bad_gateway");
+  await page.later();
+  await page.later();
+  await says("This page does not know whether anybody is on the phone.");
+  answer = calls(0, 0);
+  await page.later();
+  await says("Nobody is on the phone now.");
+  assert.ok(page.has("Try it now"));
+  assert.deepEqual(page.changes, []);
 });
 
 test("the question goes on when what it is about has gone meanwhile", async () => {

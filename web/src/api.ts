@@ -86,7 +86,13 @@ export interface Status {
    */
   engine_trouble: { kind: string; reason: string } | null;
   /** What the engine says about itself. Null while nobody knows. */
-  engine_status: { version: string; warnings: string[] } | null;
+  engine_status: {
+    version: string;
+    /** How many phones are in calls, and how many of them in calls to emergency services. */
+    legs: number;
+    emergency_legs: number;
+    warnings: string[];
+  } | null;
   /** What a call to emergency services would find, for each office. Null while nobody knows. */
   emergency: OfficeEmergency[] | null;
   pending_changes: boolean;

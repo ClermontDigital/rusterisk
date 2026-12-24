@@ -1,13 +1,13 @@
 import { useState } from "react";
 
 import { ApiError, api, type Status } from "../api.ts";
-import { emergencyWarning, type Notice } from "../notices.ts";
+import { emergencyWarning, type Notice, whoIsCalling } from "../notices.ts";
 import { useSite } from "../site.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { FormError, Submit, TryAgain } from "./form.tsx";
 import { useAction } from "./hooks.ts";
 import { WarningIcon } from "./icons.tsx";
-import { closeAndFocusTitle } from "./navigation.tsx";
+import { closeAndFocusTitle, useLostFocus } from "./navigation.tsx";
 
 /** Above everything else, on every page, for as long as it is so. */
 export function EmergencyWarning({ status }: { status: Status | null }) {
@@ -63,10 +63,21 @@ export function Notices({ list }: { list: Notice[] }) {
 
 function TryLastChange({ onClose }: { onClose: () => void }) {
   const site = useSite();
+  const [isTold, setTold] = useState(false);
+  const isUrgent = (site.status?.engine_status?.emergency_legs ?? 0) > 0;
+  // Each time that the engine is told, all calls can end. So nobody can press again and again.
+  const instead = isTold
+    ? "To try it once more, close this and begin again."
+    : isUrgent
+      ? "Somebody needs help. Do not try it before that call has ended."
+      : null;
   const action = useAction(async () => {
     const { applied } = await api.tryAgain();
     site.refreshStatus();
-    if (!applied) throw new ApiError("not_taken", "The call engine does not use it yet.");
+    if (!applied) {
+      setTold(true);
+      throw new ApiError("not_taken", "The call engine does not use it yet.");
+    }
     site.say("The call engine uses the last change now.");
     closeAndFocusTitle(onClose);
   });
@@ -77,14 +88,30 @@ function TryLastChange({ onClose }: { onClose: () => void }) {
           If the call engine fails with it again, <strong>all calls that are going on end</strong>,
           also those to emergency services. Wait until nobody is on the phone.
         </p>
+        <p role="status">
+          <strong>{whoIsCalling(site.status)}</strong>
+        </p>
         <FormError error={action.error} />
+        {instead !== null && <Instead key={instead}>{instead}</Instead>}
         <div className="buttons">
-          <Submit action={action} busy="Trying">
-            Try it now
-          </Submit>
-          <CloseButton>Not now</CloseButton>
+          {instead === null && (
+            <Submit action={action} busy="Trying">
+              Try it now
+            </Submit>
+          )}
+          <CloseButton>{isTold ? "Close" : "Not now"}</CloseButton>
         </div>
       </form>
     </Dialog>
+  );
+}
+
+/** Takes the place of the button, and the focus with it. */
+function Instead({ children }: { children: string }) {
+  const text = useLostFocus<HTMLParagraphElement>();
+  return (
+    <p ref={text} tabIndex={-1}>
+      {children}
+    </p>
   );
 }

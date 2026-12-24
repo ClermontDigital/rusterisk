@@ -112,7 +112,10 @@ export function isUnderstood(status: Status): boolean {
     ["connected", "unreachable"].includes(status.engine) &&
     (trouble === null || (isText(trouble?.kind) && isText(trouble.reason))) &&
     (said === null ||
-      (isText(said?.version) && Array.isArray(said.warnings) && said.warnings.every(isText))) &&
+      (isText(said?.version) &&
+        [said.legs, said.emergency_legs].every(Number.isInteger) &&
+        Array.isArray(said.warnings) &&
+        said.warnings.every(isText))) &&
     (emergency === null ||
       (Array.isArray(emergency) && emergency.every(({ state }) => EMERGENCY.includes(state)))) &&
     typeof status.pending_changes === "boolean" &&
