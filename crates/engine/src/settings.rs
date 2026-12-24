@@ -482,7 +482,11 @@ mod tests {
             ("\"revision\"", "\"version\"", "unknown field `version`"),
             ("\"port\": null", "\"port\": \"hunter2\"", "a value is not"),
             ("\"format\":", "\"format\"", "expected `:` at line 2"),
-            ("\"102\"", "\"101\"", "\n  extension 101: Each extension"),
+            (
+                "\"102\"",
+                "\"101\"",
+                "\n  extension b60e3a5d18c7429f9e02d47f6a1c8b35: Each extension",
+            ),
             ("\"format\": 1,", "\"format\": 2,", "\n  site: The format"),
         ] {
             let json = EXAMPLE.replacen(from, to, 1);
