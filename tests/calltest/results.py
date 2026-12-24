@@ -35,6 +35,17 @@ SERVER = {
     "s6": "100 calls at once, and no more: sound is not late, and memory stays in its limit",
     "s7": "The engine is small, and ready for calls within half a second",
 }
+BOTH = {
+    "0b": "Both programs run through all of this without a fault, and the engine stops when told",
+    "b1": "The engine lets the server in, and neither a second one nor another user",
+    "b2": "A phone that is added in the server signs in and calls at once",
+    "b3": "A phone that is removed in the server is out of its calls, and rings no more",
+    "b4": "The server is killed or stopped, also during a change. Calls go on, and both agree again",
+    "b5": "The engine is killed. Phones can call again, without the server too, and both agree again",
+    "b6": "An older copy of the database: both agree on it, and the server says that it is one",
+    "b7": "Another database is refused, and calls go on with the phones that the engine has",
+    "b8": "With RUSTERISK_START_EMPTY=yes, the engine takes the other database",
+}
 FAULTS = {
     "0f": "The log says what broke and nothing else, and Docker had to start the engine once",
     "f1": "A fault in the exchange, SIP or the sound ends one call, and nothing is left of it",
@@ -63,9 +74,9 @@ STAND_INS = {
     "t8": "Nothing is left of all these calls",
     "t9": "Two phones made of rsipstack, and each has to agree when the other changes the codec",
 }
-SUITES = {"calls": CALLS, "server": SERVER, "faults": FAULTS, "hostile": HOSTILE,
+SUITES = {"calls": CALLS, "server": SERVER, "both": BOTH, "faults": FAULTS, "hostile": HOSTILE,
           "stand-ins": STAND_INS}
-TESTS = CALLS | SERVER | FAULTS | HOSTILE | STAND_INS
+TESTS = CALLS | SERVER | BOTH | FAULTS | HOSTILE | STAND_INS
 
 # These need something that the engine cannot do yet. They are not run, and the summary says so.
 LATER = {
@@ -166,6 +177,12 @@ def wait_until(condition, timeout, what):
 _output = threading.Lock()
 
 
+def say(text):
+    """In one piece, because two phases can run at the same time."""
+    with _output:
+        print(f"{text}\n", end="", flush=True)
+
+
 def run(test, function, *args):
     """Run one test, print the result and save it for the summary."""
     started = time.monotonic()
@@ -175,14 +192,11 @@ def run(test, function, *args):
         ok, detail = False, str(e) if isinstance(e, Failed) else f"{type(e).__name__}: {e}"
     result = {"test": test, "ok": ok, "detail": detail,
               "seconds": round(time.monotonic() - started, 1)}
-    with _output:
-        with open(RESULTS, "a") as f:
-            f.write(json.dumps(result) + "\n")
-        # In one piece, because two phases can run at the same time.
-        verdict = "PASS" if ok else "KNOWN" if test in KNOWN_FAULTS else "FAIL"
-        lines = [f"{verdict:<5} {test:<3} {TESTS[test]} ({result['seconds']} s)"]
-        lines += [f"          {line}" for line in detail.splitlines()]
-        print("\n".join(lines) + "\n", end="", flush=True)
+    with _output, open(RESULTS, "a") as f:
+        f.write(json.dumps(result) + "\n")
+    verdict = "PASS" if ok else "KNOWN" if test in KNOWN_FAULTS else "FAIL"
+    lines = [f"{verdict:<5} {test:<3} {TESTS[test]} ({result['seconds']} s)"]
+    say("\n".join(lines + [f"          {line}" for line in detail.splitlines()]))
     return ok
 
 
