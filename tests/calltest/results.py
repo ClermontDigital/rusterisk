@@ -46,8 +46,20 @@ HOSTILE = {
     "h2": "Ten seconds of nonsense as fast as it goes, and nobody notices",
     "h3": "20,000 calls without a signature leave nothing behind",
 }
-SUITES = {"calls": CALLS, "server": SERVER, "faults": FAULTS, "hostile": HOSTILE}
-TESTS = CALLS | SERVER | FAULTS | HOSTILE
+STAND_INS = {
+    "0t": "The engine starts, runs through all of this without a fault, and stops when told",
+    "t1": "A phone made of rsipstack calls, holds, goes on and hangs up",
+    "t2": "A phone made of rsipstack is called, and the other side holds and goes on",
+    "t3": "SIPp calls without an offer, and says in its ACK what it takes of ours",
+    "t4": "SIPp never confirms our answer, and the call is over after 32 seconds",
+    "t5": "SIPp calls in the oddest words that are allowed",
+    "t6": "SIPp answers without a word before that",
+    "t7": "SIPp says with the ringing what sound it wants, and not again with the answer",
+    "t8": "Nothing is left of all these calls",
+}
+SUITES = {"calls": CALLS, "server": SERVER, "faults": FAULTS, "hostile": HOSTILE,
+          "stand-ins": STAND_INS}
+TESTS = CALLS | SERVER | FAULTS | HOSTILE | STAND_INS
 
 # These need something that the engine cannot do yet. They are not run, and the summary says so.
 # Some still have the words of the phone system that was here before. See later.py.
