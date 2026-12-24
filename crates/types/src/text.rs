@@ -309,7 +309,11 @@ impl FileSum {
         loop {
             match file.read(&mut part) {
                 Ok(0) => return Ok(Self(sum.finalize().into())),
-                Ok(length) => sum.update(part.get(..length).unwrap_or(&part)),
+                Ok(length) => {
+                    let read = part.get(..length);
+                    let too_much = || io::Error::other("more than there is room for");
+                    sum.update(read.ok_or_else(too_much)?);
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
             }
@@ -717,6 +721,21 @@ mod tests {
             let error = in_parts(file, true).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         }
+    }
+
+    /// Says once that it has read more than there is room for.
+    struct SaysTooMuch(bool);
+
+    impl io::Read for SaysTooMuch {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            let is_first = std::mem::take(&mut self.0);
+            Ok(if is_first { into.len() + 1 } else { 0 })
+        }
+    }
+
+    #[test]
+    fn a_reader_that_says_too_much_gives_no_sum() {
+        assert!(FileSum::read(SaysTooMuch(true)).is_err());
     }
 
     #[test]
