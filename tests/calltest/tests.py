@@ -1,4 +1,7 @@
-"""The tests that need the server and Asterisk. Each takes the site under test.
+"""Tests with softphones. Each takes the site under test.
+
+Those that suite.py runs work with the engine alone. The others wait for a later
+stage, and still speak of Asterisk, which was here before the engine.
 
 Numbers that start with 29 belong to devices that have a trunk for emergency
 calls: see tests/test-trunk.conf. For everyone else there is none.
@@ -20,14 +23,14 @@ from . import api
 from .audio import TONE_A, TONE_B, measure
 from .results import GENERATED, WORK, Failed, check, wait_until
 from .sip import EchoPhone, SipPhone, challenge, forward, reject, ring
-from .site import asterisk
+from .site import engine
 from .softphone import (PhoneError, connect, end_call, place_call, talk, wait_for_audio,
                         wait_for_recording)
 
 TALK_SECONDS = 3.0
 # Set once for the engine and the tests together.
 RING_SECONDS = float(os.environ["RUSTERISK_TEST_RING_SECONDS"])
-CALL_SECONDS = float(os.environ["RUSTERISK_TEST_MAX_CALL_SECONDS"])
+CALL_SECONDS = float(os.environ.get("RUSTERISK_TEST_MAX_CALL_SECONDS") or 0)
 CALL_RECORDS = "/asterisk-spool/log/cdr-csv/Master.csv"
 AT_ONCE = 1.0  # seconds
 # A call may keep at most this many changes. A phone that changes networks often
@@ -203,7 +206,7 @@ def transfer_comes_back(site, target):
 # -- who may call, and what ------------------------------------------------
 
 
-def rings_nobody(site, bystander, attempts):
+def rings_nobody(site, bystander, attempts, caller="121", called="105"):
     """Make attempts that must fail, then one that must work.
 
     The last call shows that the bystander could have been rung, so silence
@@ -212,17 +215,18 @@ def rings_nobody(site, bystander, attempts):
     bystander.wait_registered()
     since = bystander.mark()
     detail = attempts(site)
-    with site.sip("121") as phone:
-        good = phone.invite("105")
-    check(good.answered, f"a valid call to 105 should work, got: {good}")
+    with site.sip(caller) as phone:
+        good = phone.invite(called)
+    check(good.answered, f"a valid call to {called} should work, got: {good}")
     rung = {e["id"] for e in bystander.seen(
         "CALL_INCOMING", "CALL_REMOTE_SDP", "CALL_ESTABLISHED", since=since) if "id" in e}
-    check(len(rung) == 1, f"105 was called {len(rung)} times, only the valid call should ring")
-    return f"{detail}\n105 rang only for the valid call"
+    check(len(rung) == 1,
+          f"{called} was called {len(rung)} times, only the valid call should ring")
+    return f"{detail}\n{called} rang only for the valid call"
 
 
-def strangers(site):
-    known = site.username("121")
+def strangers(site, number="121", called="105"):
+    known = site.username(number)
     callers = {
         "anonymous": ("anonymous", None),
         "an extension number": ("101", None),
@@ -232,8 +236,8 @@ def strangers(site):
     }
 
     def attempt(who):
-        with SipPhone(asterisk(), *callers[who]) as phone:
-            return phone.invite("105")
+        with SipPhone(engine(), *callers[who]) as phone:
+            return phone.invite(called)
     return all_get(callers, attempt, lambda a: a.refused)
 
 
@@ -270,17 +274,17 @@ def all_get(cases, attempt, wanted):
     return "\n".join(f"{status}: {'  '.join(c)}" for status, c in groups.items())
 
 
-def wrong_passwords(site):
-    with site.sip("121") as phone:
+def wrong_passwords(site, number="121"):
+    with site.sip(number) as phone:
         right = phone.register()
         check(right.answered, f"the right password should register, got: {right}")
         phone.register(expires=0)
 
-    users = {"known": site.username("121"), "unknown": random_device()}
+    users = {"known": site.username(number), "unknown": random_device()}
     for method in ("register", "invite"):
         seen = {}
         for who, username in users.items():
-            with SipPhone(asterisk(), username, secrets.token_hex(16)) as phone:
+            with SipPhone(engine(), username, secrets.token_hex(16)) as phone:
                 attempt = phone.register() if method == "register" else phone.invite("105")
             check(attempt.refused, f"{method} by {who} device: {attempt}")
             seen[who] = [shape(r) for r in attempt.first + (attempt.signed or [])]
@@ -304,7 +308,7 @@ def random_device():
 
 
 def ami_unreachable(site):
-    here = asterisk()
+    here = engine()
     # Docker prints words such as "invalid IP" where there is no address.
     addresses = [a for a in os.environ["RUSTERISK_TEST_ADDRESSES"].split() if is_address(a)]
     check(here in addresses, f"asterisk is {here}, but Docker reports {addresses}")
@@ -942,7 +946,7 @@ def unchanged_behind_nat(site):
 
 
 def forwarding(site, trunk):
-    server = asterisk()
+    server = engine()
     contacts = [f"<sip:{t}@{server}>" for t in
                 ("172", "000", "Local%2F172%40extensions", "Local%2F000%40emergency",
                  f"PJSIP%2F{site.username('172')}")]

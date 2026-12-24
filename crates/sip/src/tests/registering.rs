@@ -1,0 +1,614 @@
+use super::*;
+
+const SERVER: &str = "sip:192.168.1.2";
+
+fn to(id: &str) -> String {
+    format!("<sip:{id}@192.168.1.2>")
+}
+
+/// Registers with these headers and gives the reply.
+fn register(world: &mut World, phone: &mut Phone, headers: &str) -> Got {
+    let id = to(phone.id);
+    phone.signed(world, "REGISTER", SERVER, &id, headers);
+    let mut got = world.got(&phone.at);
+    assert_eq!(got.len(), 1);
+    got.remove(0)
+}
+
+fn unregistered(id: &str) -> SignalEvent {
+    let device = DeviceId::parse(id).unwrap();
+    SignalEvent::Unregistered { device }
+}
+
+#[test]
+fn a_phone_signs_in() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    let request = ben.request("REGISTER", SERVER, &to(BEN), "");
+    world.send(BEN_AT, &request);
+    let challenge = world.got_one(BEN_AT, "401");
+    let header = challenge.header("WWW-Authenticate");
+    assert!(header.starts_with("Digest realm=\"rusterisk\", nonce=\""));
+    assert!(header.ends_with("\", algorithm=MD5, qop=\"auth\""));
+    let via =
+        format!("SIP/2.0/UDP {BEN_AT};branch=z9hG4bK{BEN}.1;received=192.168.1.12;rport=5060");
+    assert_eq!(challenge.header("Via"), via);
+    // Nothing is kept, and the same request gets the same tag.
+    world.send(BEN_AT, &request);
+    let again = world.got_one(BEN_AT, "401");
+    assert_eq!(again.header("To"), challenge.header("To"));
+    assert_ne!(again.header("WWW-Authenticate"), header);
+    world.no_event();
+    assert_eq!(world.sip.next_due(), None);
+    // Someone could write another sender on a request, who then gets the reply.
+    assert!(challenge.text.len() < 2 * request.len());
+
+    let contact = "Contact: \"Ben\" <sip:ben@192.168.1.12:5060;line=1;x=\u{25}41>;q=0.5\r\n";
+    let ok = register(&mut world, &mut ben, contact);
+    assert_eq!(ok.what(), "200");
+    let contact = "<sip:ben@192.168.1.12:5060;line=1;x=\u{25}41>;expires=3600";
+    assert_eq!(ok.header("Contact"), contact);
+    assert!(matches!(world.event(), SignalEvent::Registered { .. }));
+}
+
+#[test]
+fn how_long_a_phone_stays() {
+    for (headers, seconds) in [
+        ("m: <sip:ben@a>", 3600),
+        ("m: <sip:ben@a>;expires=600", 600),
+        ("m: <sip:ben@a>;EXPIRES = 600\r\nExpires: 1200", 600),
+        ("m: <sip:ben@a>\r\nExpires: 1200", 1200),
+        ("m: sip:ben@a;expires=600", 600),
+        ("m: <sip:ben@a>;expires=1", 60),
+        ("m: <sip:ben@a>;expires=61", 61),
+        ("m: <sip:ben@a>;expires=3601", 3600),
+        ("m: <sip:ben@a>;expires=99999999999999999999", 3600),
+        ("m: <sip:ben@a>;expires=-1\r\nExpires: 600", 600),
+        ("m: <sip:ben@a>;expires=soon", 3600),
+        (
+            "m: <sip:ben@a>\r\nExpires: Thu, 01 Dec 1994 16:00:00 GMT",
+            3600,
+        ),
+        ("m: <sip:old@a>;expires=0, <sip:ben@a>;expires=600", 600),
+    ] {
+        let mut world = World::new();
+        let ok = register(&mut world, &mut Phone::ben(), &format!("{headers}\r\n"));
+        let contact = format!("<sip:ben@a>;expires={seconds}");
+        assert_eq!(ok.header("Contact"), contact, "{headers}");
+        world.event();
+        world.wait(f64::from(seconds) - 0.1);
+        world.no_event();
+        world.wait(0.1);
+        assert_eq!(world.event(), unregistered(BEN), "{headers}");
+        world.nothing_went_out();
+        assert_eq!(world.sip.next_due(), None);
+    }
+}
+
+#[test]
+fn a_renewal_keeps_the_contact_and_a_move_does_not() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    let first = ben.register(&mut world);
+    world.wait(1800.0);
+    // The challenge is too old by now, so the phone gets a new one.
+    let headers = format!("Contact: <sip:{BEN}@{BEN_AT}>\r\n");
+    let stale = register(&mut world, &mut ben, &headers);
+    assert_eq!(stale.what(), "401");
+    assert!(stale.header("WWW-Authenticate").ends_with(", stale=true"));
+    ben.take_challenge(&stale);
+    assert_eq!(ben.register(&mut world), first);
+    world.wait(3599.0);
+    world.no_event();
+    let moved = "192.168.1.12:40001";
+    let mut ben = Phone::new(BEN, "ben's", moved);
+    let second = ben.register(&mut world);
+    assert_ne!(second, first);
+    assert_eq!(ben.register(&mut world), second);
+    // The time of the old place does not count for the new one.
+    world.wait(3599.0);
+    world.no_event();
+    world.wait(1.0);
+    assert_eq!(world.event(), unregistered(BEN));
+}
+
+#[test]
+fn a_repeated_register_gets_the_same_reply() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    let headers = format!("Contact: <sip:{BEN}@{BEN_AT}>\r\n");
+    let id = to(BEN);
+    let request = ben.signed(&mut world, "REGISTER", SERVER, &id, &headers);
+    let ok = world.got_one(BEN_AT, "200");
+    world.event();
+    world.wait(31.0);
+    world.send(BEN_AT, &request);
+    assert_eq!(world.got_one(BEN_AT, "200"), ok);
+    world.no_event();
+    // Someone else who has seen it gets nothing for it, and nor does anyone later.
+    world.send("192.168.1.66:5060", &request);
+    world.got_one("192.168.1.66:5060", "401");
+    world.wait(1.0);
+    world.send(BEN_AT, &request);
+    world.got_one(BEN_AT, "401");
+    world.no_event();
+}
+
+#[test]
+fn a_phone_asks_or_leaves() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    assert!(register(&mut world, &mut ben, "").all("Contact").is_empty());
+    world.no_event();
+    ben.register(&mut world);
+    world.wait(100.0);
+    let here = format!("<sip:{BEN}@{BEN_AT};x=y>;expires=3500");
+    assert_eq!(register(&mut world, &mut ben, "").header("Contact"), here);
+    // It moved, and takes back where it was before.
+    let old = "Contact: <sip:elsewhere@192.168.1.12>;expires=0\r\n";
+    assert_eq!(register(&mut world, &mut ben, old).header("Contact"), here);
+    world.no_event();
+    for wrong in ["Contact: *\r\n", "Contact: *\r\nExpires: 60\r\n"] {
+        assert_eq!(register(&mut world, &mut ben, wrong).what(), "400");
+    }
+    let both = "Contact: *, <sip:ben@a>\r\nExpires: 0\r\n";
+    assert_eq!(register(&mut world, &mut ben, both).what(), "400");
+    world.no_event();
+
+    let same = format!("Contact: <sip:{BEN}@{BEN_AT}>\r\nExpires: 0\r\n");
+    for leave in ["Contact: *\r\nExpires: 0\r\n", &same] {
+        let ok = register(&mut world, &mut ben, leave);
+        assert_eq!((ok.what(), ok.all("Contact").len()), ("200", 0));
+        assert_eq!(world.event(), unregistered(BEN));
+        assert_eq!(register(&mut world, &mut ben, leave).what(), "200");
+        world.no_event();
+        ben.register(&mut world);
+    }
+}
+
+#[test]
+fn a_late_register_does_not_undo_a_newer_one() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    ben.register(&mut world);
+    // Both have to use a challenge that nobody has used, because they come in the wrong order.
+    let challenges: Vec<Got> = (0..2)
+        .map(|_| {
+            let nonce = std::mem::take(&mut ben.nonce);
+            let request = ben.request("REGISTER", SERVER, &to(BEN), "");
+            ben.nonce = nonce;
+            world.send(BEN_AT, &request);
+            world.got_one(BEN_AT, "401")
+        })
+        .collect();
+    ben.take_challenge(&challenges[0]);
+    let leave = "Contact: *\r\nExpires: 0\r\n";
+    let older = ben.request("REGISTER", SERVER, &to(BEN), leave);
+    ben.take_challenge(&challenges[1]);
+    let headers = format!("Contact: <sip:{BEN}@{BEN_AT}>\r\n");
+    let newer = ben.request("REGISTER", SERVER, &to(BEN), &headers);
+    world.send(BEN_AT, &newer);
+    world.got_one(BEN_AT, "200");
+    world.event();
+    world.send(BEN_AT, &older);
+    world.got_one(BEN_AT, "500");
+    world.no_event();
+}
+
+#[test]
+fn a_phone_registers_for_itself_only() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    for (to, code) in [
+        (format!("<sip:{ANNA}@192.168.1.2>"), "403"),
+        ("<sip:192.168.1.2>".into(), "403"),
+        ("<tel:101>".into(), "400"),
+        ("<name:ben>".into(), "400"),
+    ] {
+        ben.signed(
+            &mut world,
+            "REGISTER",
+            SERVER,
+            &to,
+            "Contact: <sip:a@b>\r\n",
+        );
+        world.got_one(BEN_AT, code);
+        world.no_event();
+    }
+    for contact in [
+        "<tel:101>",
+        "<name:ben>",
+        "ben",
+        "<sip:a b@c>",
+        "<sip:a@b?Route=c>",
+        "sip:a@b?c",
+        "<sip:a@b",
+        ",<sip:a@b>",
+    ] {
+        let headers = format!("Contact: {contact}\r\n");
+        let refused = register(&mut world, &mut ben, &headers);
+        assert_eq!(refused.what(), "400", "{contact}");
+        world.no_event();
+    }
+}
+
+#[test]
+fn a_phone_that_was_switched_off_counts_again() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    for _ in 0..5 {
+        ben.register(&mut world);
+    }
+    world.wait(60.0);
+    // It uses the same name for its registrations, but its numbers begin at 1.
+    let first = Phone::ben().register(&mut world);
+    assert_eq!(ben.register(&mut world), first);
+}
+
+// Passwords.
+
+#[test]
+fn an_unknown_device_looks_like_a_wrong_password() {
+    let mut world = World::new();
+    let mut wrong = Phone::new(BEN, "anna's", BEN_AT);
+    let mut unknown = Phone::new("d00000000000000ff", "anna's", BEN_AT);
+    let mut nonsense = Phone::new("ben", "anna's", BEN_AT);
+    let mut refuse = |phone: &mut Phone| {
+        let got = register(&mut world, phone, "Contact: <sip:a@b>\r\n");
+        world.no_event();
+        let nonce = got.header("WWW-Authenticate").split('"').nth(3).unwrap();
+        let text = got
+            .text
+            .replace(nonce, "nonce")
+            .replace(got.tag("To"), "tag");
+        text.replace(phone.id, "id")
+    };
+    let first = refuse(&mut wrong);
+    assert!(first.starts_with("SIP/2.0 401 ") && !first.contains("stale"));
+    assert_eq!(first, refuse(&mut unknown));
+    assert_eq!(first, refuse(&mut nonsense));
+}
+
+#[test]
+fn a_challenge_is_good_for_one_address_and_five_minutes() {
+    let headers = format!("Contact: <sip:{BEN}@{BEN_AT}>\r\n");
+    let is_stale = |got: &Got| got.header("WWW-Authenticate").contains("stale=true");
+
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    ben.register(&mut world);
+    let elsewhere = "192.168.1.66:5060";
+    let request = ben.request("REGISTER", SERVER, &to(BEN), &headers);
+    world.send(elsewhere, &request);
+    assert!(is_stale(&world.got_one(elsewhere, "401")));
+    // Another port is no other address.
+    let port = "192.168.1.12:999";
+    world.send(port, &request);
+    world.got_one(port, "200");
+    world.event();
+
+    world.wait(299.0);
+    let ok = register(&mut world, &mut ben, &headers);
+    assert_eq!(ok.what(), "200");
+    world.event();
+    world.wait(1.0);
+    assert!(is_stale(&register(&mut world, &mut ben, &headers)));
+
+    // One that we never made, although everything else is right.
+    ben.nonce = format!("500.1.{}", "0".repeat(32));
+    assert!(is_stale(&register(&mut world, &mut ben, &headers)));
+    ben.nonce = "é".into();
+    assert!(is_stale(&register(&mut world, &mut ben, &headers)));
+    world.no_event();
+}
+
+#[test]
+fn a_signature_is_good_once() {
+    let mut world = World::new();
+    let mut anna = Phone::anna();
+    anna.invite(&mut world, "102");
+    world.got_one(ANNA_AT, "100");
+    world.event();
+    anna.count -= 1;
+    anna.invite(&mut world, "102");
+    let refused = world.got_one(ANNA_AT, "401");
+    assert!(refused.header("WWW-Authenticate").contains("stale=true"));
+    world.no_event();
+    // Nor is it after something has changed in the office.
+    let same = site(&[(ANNA, "anna's"), (BEN, "ben's")]);
+    world.act(|sip, now, out| sip.site(now, same, out));
+    anna.count -= 1;
+    anna.invite(&mut world, "102");
+    world.got_one(ANNA_AT, "401");
+    world.no_event();
+}
+
+#[test]
+fn a_signature_is_good_for_one_number_and_one_method() {
+    let mut world = World::new();
+    let mut anna = Phone::anna();
+    anna.invite(&mut world, "102");
+    world.got_one(ANNA_AT, "100");
+    world.event();
+    let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
+    let uri = "sip:102@192.168.1.2";
+    let invite = anna.request("INVITE", uri, "<sip:x@y>", &more);
+    for (from, to) in [
+        (
+            "INVITE sip:102@192.168.1.2 ",
+            "INVITE sip:0900@192.168.1.2 ",
+        ),
+        ("INVITE sip:102@192.168.1.2 ", "INVITE sip:102@192.168.1.3 "),
+        ("INVITE sip:102@192.168.1.2 ", "INVITE tel:102 "),
+        (
+            "uri=\"sip:102@192.168.1.2\"",
+            "uri=\"sip:0900@192.168.1.2\"",
+        ),
+        ("realm=\"rusterisk\"", "realm=\"other\""),
+        ("algorithm=MD5", "algorithm=SHA-256"),
+        ("qop=auth", "qop=auth-int"),
+        ("nc=00000002", "nc=00000003"),
+        ("cnonce=\"c0\"", "cnonce=\"c1\""),
+        ("Digest", "NoOneKnowsThis"),
+    ] {
+        assert!(invite.contains(from), "{from}");
+        world.send(ANNA_AT, &invite.replace(from, to));
+        let refused = world.got_one(ANNA_AT, "401");
+        assert!(
+            !refused.header("WWW-Authenticate").contains("stale"),
+            "{to}"
+        );
+        world.no_event();
+    }
+    // None of that has used it up. The same address can be written in several ways, and there can
+    // be more than one signature.
+    let invite = invite.replace(
+        "INVITE sip:102@192.168.1.2 ",
+        "INVITE SIP:102@192.168.1.2:5060;a=b ",
+    );
+    let other = "Authorization: NoOneKnowsThis a=b\r\nAuthorization: Digest";
+    world.send(ANNA_AT, &invite.replace("Authorization: Digest", other));
+    world.got_one(ANNA_AT, "100");
+    world.event();
+}
+
+#[test]
+fn a_removed_phone_is_signed_out() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    ben.register(&mut world);
+    let mut anna = Phone::anna();
+    anna.register(&mut world);
+    let new_site = |world: &mut World, devices| {
+        world.act(|sip, now, out| sip.site(now, site(devices), out));
+    };
+    new_site(&mut world, &[(ANNA, "anna's"), (BEN, "ben's")]);
+    world.no_event();
+    new_site(&mut world, &[(ANNA, "anna's")]);
+    assert_eq!(world.event(), unregistered(BEN));
+    let headers = format!("Contact: <sip:{BEN}@{BEN_AT}>\r\n");
+    assert_eq!(register(&mut world, &mut ben, &headers).what(), "401");
+    // Someone who stays does not notice anything.
+    let headers = format!("Contact: <sip:{ANNA}@{ANNA_AT}>\r\n");
+    assert_eq!(register(&mut world, &mut anna, &headers).what(), "200");
+    world.event();
+    new_site(&mut world, &[(ANNA, "a new one")]);
+    assert_eq!(world.event(), unregistered(ANNA));
+}
+
+/// The exchange hears of each end once, also of a call that it does not know yet.
+#[test]
+fn a_phone_that_is_signed_out_loses_its_calls_except_those_for_help() {
+    let mut world = World::new();
+    let (mut anna, _) = Caller::talks(&mut world);
+    let mut calls = |world: &mut World, number| {
+        anna.phone.invite(world, number);
+        world.got_one(ANNA_AT, "100");
+        let SignalEvent::Called { leg, .. } = world.event() else {
+            panic!("no call");
+        };
+        leg
+    };
+    let begins = calls(&mut world, "102");
+    let help = calls(&mut world, "000");
+    let contact = Phone::ben().register(&mut world);
+    call(&mut world, leg(1), contact);
+    call(&mut world, leg(2), contact);
+    let invites = world.got_all(BEN_AT, &["INVITE", "INVITE"]);
+    world.send(BEN_AT, &invites[0].reply("200 OK", "ben", ANSWER));
+    world.got_one(BEN_AT, "ACK");
+    world.event();
+    world.send(BEN_AT, &invites[1].reply("180 Ringing", "ben", ""));
+    world.event();
+    let new_site = |world: &mut World, devices| {
+        world.act(|sip, now, out| sip.site(now, site(devices), out));
+    };
+
+    new_site(&mut world, &[(ANNA, "a new one"), (BEN, "ben's")]);
+    let lost = [anna.leg, begins];
+    world.events(&lost.map(|leg| gone(leg, Gone::Lost)));
+    world.got_all(ANNA_AT, &["BYE", "403"]);
+    // What the exchange says about those that it knows changes nothing any more.
+    for leg in lost {
+        world.end(leg, Cause::DeviceRemoved);
+    }
+    world.nothing_went_out();
+    world.no_event();
+    answer(&mut world, help);
+    world.got_one(ANNA_AT, "200");
+
+    // The calls of a phone that is not there any more, the one that rings as well.
+    new_site(&mut world, &[(ANNA, "a new one")]);
+    world.events(&[
+        unregistered(BEN),
+        gone(leg(1), Gone::Lost),
+        gone(leg(2), Gone::Lost),
+    ]);
+    world.got_all(BEN_AT, &["BYE", "CANCEL"]);
+}
+
+/// A signed request with this password, and what came back.
+fn try_password(world: &mut World, phone: &mut Phone, password: &'static str) -> Vec<Got> {
+    phone.password = password;
+    let contact = format!("Contact: <sip:{}@{}>\r\n", phone.id, phone.at);
+    phone.signed(world, "REGISTER", SERVER, &to(phone.id), &contact);
+    world.got(&phone.at)
+}
+
+#[test]
+fn whoever_guesses_gets_one_answer_in_five_seconds() {
+    // It makes no difference whether the device exists.
+    for id in [BEN, "d00000000000000ff"] {
+        let mut world = World::new();
+        let mut guesser = Phone::new(id, "wrong", BEN_AT);
+        let answers = |world: &mut World, guesser: &mut Phone, times: usize| {
+            let tries = (0..times).map(|_| try_password(world, guesser, "wrong"));
+            tries
+                .filter(|got| got.iter().any(|got| got.what() == "401"))
+                .count()
+        };
+        assert_eq!(answers(&mut world, &mut guesser, 30), 10);
+        for _ in 0..20 {
+            world.wait(4.9);
+            assert_eq!(answers(&mut world, &mut guesser, 30), 0);
+            world.wait(0.1);
+            assert_eq!(answers(&mut world, &mut guesser, 30), 1);
+        }
+        // Not even the right password gets through any sooner.
+        world.wait(4.9);
+        assert_eq!(try_password(&mut world, &mut guesser, "ben's"), []);
+        world.no_event();
+        // Someone else is not held up, and nor is another device at the same address.
+        Phone::new(BEN, "ben's", "192.168.1.66:5060").register(&mut world);
+        Phone::new(ANNA, "anna's", BEN_AT).register(&mut world);
+        // A minute later everything is as it was.
+        world.wait(60.0);
+        assert_eq!(answers(&mut world, &mut guesser, 30), 10);
+        world.no_event();
+    }
+}
+
+#[test]
+fn phones_with_a_mistake_do_not_fill_the_log() {
+    let lines = Arc::new(AtomicUsize::new(0));
+    tracing::subscriber::with_default(Log(Arc::clone(&lines)), || {
+        let mut world = World::new();
+        let expect = |count: usize| assert_eq!(lines.load(Ordering::Relaxed), count);
+        // Each address has tries of its own, so the brake does not stop these.
+        let guess = |world: &mut World, from: u32| {
+            for n in from..from + 100 {
+                let at = format!("192.168.2.{n}:5060");
+                try_password(world, &mut Phone::new(BEN, "wrong", &at), "wrong");
+            }
+        };
+        guess(&mut world, 0);
+        expect(1);
+        world.wait(9.9);
+        guess(&mut world, 100);
+        expect(1);
+        world.wait(0.1);
+        guess(&mut world, 0);
+        expect(2);
+        // Another mistake has a line of its own.
+        let mut ben = Phone::ben();
+        let forbidden = |world: &mut World, ben: &mut Phone| {
+            for _ in 0..15 {
+                ben.signed(
+                    world,
+                    "REGISTER",
+                    SERVER,
+                    &to(ANNA),
+                    "Contact: <sip:a@b>\r\n",
+                );
+                world.got_one(BEN_AT, "403");
+            }
+        };
+        forbidden(&mut world, &mut ben);
+        expect(3);
+        world.wait(10.0);
+        forbidden(&mut world, &mut ben);
+        expect(4);
+    });
+}
+
+#[test]
+fn a_phone_that_gets_the_right_password_can_go_on() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    for _ in 0..3 {
+        for _ in 0..9 {
+            let [refused] = &try_password(&mut world, &mut ben, "wrong")[..] else {
+                panic!("not one");
+            };
+            assert_eq!(refused.what(), "401");
+        }
+        let [ok] = &try_password(&mut world, &mut ben, "ben's")[..] else {
+            panic!("not one");
+        };
+        assert_eq!(ok.what(), "200");
+        world.event();
+    }
+}
+
+#[test]
+fn a_challenge_that_was_made_up_says_nothing_about_the_password() {
+    let mut world = World::new();
+    let mut guesser = Phone::new(BEN, "wrong", BEN_AT);
+    let made_up = format!("3e8.1.{}", "0".repeat(32));
+    let reply = |world: &mut World, guesser: &mut Phone, password: &'static str| {
+        guesser.nonce.clone_from(&made_up);
+        let [got] = &try_password(world, guesser, password)[..] else {
+            panic!("not one");
+        };
+        let challenge = got.header("WWW-Authenticate");
+        challenge.replace(challenge.split('"').nth(3).unwrap(), "")
+    };
+    let wrong = reply(&mut world, &mut guesser, "wrong");
+    assert!(wrong.ends_with("stale=true"));
+    assert_eq!(reply(&mut world, &mut guesser, "ben's"), wrong);
+    // The sender may be made up as well, so none of this is held against that address.
+    for _ in 0..50 {
+        reply(&mut world, &mut guesser, "wrong");
+    }
+    Phone::ben().register(&mut world);
+}
+
+#[test]
+fn an_emergency_call_is_not_held_up() {
+    let mut world = World::new();
+    let mut anna = Phone::anna();
+    for _ in 0..20 {
+        try_password(&mut world, &mut anna, "wrong");
+    }
+    anna.password = "anna's";
+    anna.invite(&mut world, "102");
+    world.nothing_went_out();
+    world.no_event();
+    anna.invite(&mut world, "000");
+    world.got_one(ANNA_AT, "100");
+    let SignalEvent::Called { leg, .. } = world.event() else {
+        panic!("no call");
+    };
+    assert_eq!(leg.lane, Lane::Emergency);
+}
+
+#[test]
+fn a_call_without_a_password() {
+    let mut world = World::new();
+    let mut anna = Phone::anna();
+    let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
+    for number in ["102", "000"] {
+        let uri = format!("sip:{number}@192.168.1.2");
+        let invite = anna.request("INVITE", &uri, "<sip:x@y>", &more);
+        for _ in 0..3 {
+            world.send(ANNA_AT, &invite);
+            world.got_one(ANNA_AT, "401");
+        }
+        let ack = invite.replace("INVITE", "ACK");
+        world.send(ANNA_AT, &ack);
+        world.nothing_went_out();
+        world.no_event();
+        world.no_leg_is_left();
+        assert_eq!(world.sip.next_due(), None);
+    }
+}
