@@ -54,10 +54,9 @@ fn a_phone_can_have_its_sound_at_another_local_address() {
     let site = small_site();
     let running = Running::start(&site);
     let [mut caller, mut other] = phones(&site);
-    other.sound = std::net::UdpSocket::bind(("127.0.0.2", 0)).unwrap();
-    other.sound.set_read_timeout(Some(support::LONG)).unwrap();
+    caller.sound = std::net::UdpSocket::bind(("127.0.0.2", 0)).unwrap();
+    caller.sound.set_read_timeout(Some(support::LONG)).unwrap();
     let call = connect(&mut caller, &mut other);
-    // The caller speaks first, so nothing has come from that address yet.
     talk(&call, &caller, &other);
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
