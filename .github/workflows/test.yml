@@ -164,7 +164,7 @@ jobs:
           }
       - name: The server starts
         run: |
-          docker run --detach --name server rusterisk-server
+          docker run --detach --name server --env RUSTERISK_NAME=pbx.example rusterisk-server
           timeout 60 sh -c 'until docker exec server rusterisk-server healthcheck; do sleep 1; done' ||
             { docker logs server; exit 1; }
       # One file of a kind that the server does not know is enough for it to send no page at all.
@@ -184,7 +184,7 @@ jobs:
             [ "$type" = "${kind#*=}; charset=utf-8" ]
           done
       # The limits are a few times what it is now, here and in the test: 15 MB, 24 MB, 1 MB of
-      # memory at rest, and 50 ms for a start.
+      # memory at rest, 9 MB with every connection that there can be, and 50 ms for a start.
       - name: The size of the program and of the image
         run: |
           docker cp server:/usr/local/bin/rusterisk-server "$RUNNER_TEMP/"
@@ -196,28 +196,51 @@ jobs:
       - name: Memory, and the time that a start takes
         env:
           RUSTERISK_SHIPPED: ${{ runner.temp }}/rusterisk-server
-        run: cargo test --locked --package rusterisk-server --test http weight -- --ignored --nocapture
+        # One after the other, so that they do not hold each other up.
+        run: |
+          cargo test --locked --package rusterisk-server --test http weight -- \
+            --ignored --nocapture --test-threads 1
       - name: The server as compose.yaml describes it, beside the call engine
         env:
           COMPOSE_PROFILES: server
           RUSTERISK_SITE_FILE: ${{ github.workspace }}/crates/link/testdata/site.json
           RUSTERISK_START_EMPTY: "yes"
+          RUSTERISK_NAME: pbx.example
         run: |
           docker compose up --detach
           server=$(docker compose ps --quiet server)
-          address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$server")
+          folder=$(docker volume inspect --format '{{.Mountpoint}}' rusterisk_web)
+          # Asks as this user of the machine, in the way of the front.
           ask() {
             token=$(docker exec "$server" cat /data/admin-token)
-            curl --silent --show-error --fail --header "Authorization: Bearer $token" \
-              "http://$address:8080/api/v1/$1" "${@:2}"
+            printf '1 192.0.2.1 50000 1.3\n%s HTTP/1.1\r\nHost: pbx.example\r\nConnection: close\r\n' "$2"
+            printf 'Authorization: Bearer %s\r\nContent-Type: application/json\r\n' "$token"
+            printf 'Content-Length: %s\r\n\r\n%s' "${#3}" "$3"
           }
-          works() { ask status | jq --exit-status '.engine == "connected" and .pending == null'; }
+          answer() {
+            ask "$@" | sudo sh -c 'cd "$1" && exec setpriv --reuid "$2" --regid "$2" --clear-groups \
+              nc -U web.sock' - "$folder" "$1" | sed '1,/^\r$/d'
+          }
+          works() {
+            answer 10003 "GET /api/v1/status" |
+              jq --exit-status '.engine == "connected" and .pending == null'
+          }
           for try in $(seq 61); do
             works && break
             [ "$try" -le 60 ] || { docker compose logs; exit 1; }
             sleep 1
           done
-          ask extensions --json '{"number":"109","name":"Reception"}' | jq --exit-status .applied
+          answer 10003 "POST /api/v1/extensions" '{"number":"109","name":"Reception"}' |
+            jq --exit-status .applied
+          # The user of the health check gets nothing else, and nobody else gets anything.
+          answer 10001 "GET /api/v1/status" | jq --exit-status '.error.code == "forbidden"'
+          [ -z "$(answer 0 "GET /healthz")" ]
+          healthy() { [ "$(docker inspect --format '{{.State.Health.Status}}' "$server")" = healthy ]; }
+          for try in $(seq 61); do
+            healthy && break
+            [ "$try" -le 60 ] || { docker inspect "$server"; exit 1; }
+            sleep 1
+          done
           docker exec "$server" sh -euxc '
             [ "$(id -u):$(id -g)" = 10001:10001 ]
             grep "^CapBnd:[[:space:]]*0*$" /proc/1/status
@@ -225,6 +248,7 @@ jobs:
             grep "^Max core file size *0 *0 " /proc/1/limits
             grep " / [^ ]* ro," /proc/mounts
             grep " /run/engine [^ ]* ro," /proc/mounts
+            grep "^tmpfs /run/web " /proc/mounts
           '
           [ -z "$(docker port "$server")" ]
           how=$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.LogConfig.Config}}' "$server")
