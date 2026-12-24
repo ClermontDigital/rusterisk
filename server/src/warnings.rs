@@ -190,9 +190,9 @@ impl Warnings {
 
     fn line(&self, warning: Warning) -> String {
         match warning {
-            Warning::Trial { file, .. } => self.gate.text(Shut::Trial(Trial::On(file))),
-            Warning::NoFolder => self.gate.text(Shut::Trial(Trial::NoFolder)),
-            Warning::Waits(waits) => self.gate.text(Shut::Data(waits)),
+            Warning::Trial { file, .. } => self.gate.why(Shut::Trial(Trial::On(file))),
+            Warning::NoFolder => self.gate.why(Shut::Trial(Trial::NoFolder)),
+            Warning::Waits(waits) => self.gate.why(Shut::Data(waits)),
             Warning::Disk(free) => format!("only {free} % of the disk with the data is free"),
         }
     }
@@ -277,10 +277,19 @@ mod tests {
             done.await.unwrap();
         }
 
-        /// Runs for long enough to look many times.
-        async fn after(&self, warnings: Warnings, mails: usize) -> Vec<String> {
+        /// Runs until there are so many mails and the database knows of these, and then for long
+        /// enough to look many times.
+        async fn after(&self, warnings: Warnings, mails: usize, known: &[&str]) -> Vec<String> {
             let running = tokio::spawn(warnings.run());
             until(|| async { (self.mails.received().len() >= mails).then_some(()) }).await;
+            for word in known {
+                let is_known = || async {
+                    let (_, at) = self.db.warned(word).await.unwrap()?;
+                    let minute = Duration::from_secs(60);
+                    at.elapsed().is_ok_and(|ago| ago < minute).then_some(())
+                };
+                until(is_known).await;
+            }
             sleep(QUICK.look_every * 40).await;
             running.abort();
             self.mails.subjects()
@@ -306,23 +315,28 @@ mod tests {
     #[tokio::test]
     async fn each_word_is_mailed_once_a_day() {
         let site = Site::new().await;
-        assert_eq!(site.after(site.warnings(None, QUICK), 0).await, [""; 0]);
+        assert_eq!(
+            site.after(site.warnings(None, QUICK), 0, &[]).await,
+            [""; 0]
+        );
         let waits = Some(Waits::OlderCopy);
         let full = WarningRules {
             least_free: 101,
             ..QUICK
         };
-        let mut subjects = site.after(site.warnings(waits, full.clone()), 2).await;
+        let both = ["older_copy", "disk"];
+        let warnings = site.warnings(waits, full.clone());
+        let mut subjects = site.after(warnings, 2, &both).await;
         subjects.sort();
         assert_eq!(subjects, [DISK, OLDER]);
         // Also after a new start.
-        let subjects = site.after(site.warnings(waits, full.clone()), 2).await;
+        let warnings = site.warnings(waits, full.clone());
+        let subjects = site.after(warnings, 2, &both).await;
         assert_eq!(subjects.len(), 2);
 
         // It is another word, so it comes at once.
-        let subjects = site
-            .after(site.warnings(Some(Waits::NoMachine), full), 3)
-            .await;
+        let warnings = site.warnings(Some(Waits::NoMachine), full);
+        let subjects = site.after(warnings, 3, &["no_machine"]).await;
         assert_eq!(subjects[2..], ["The ID of this machine could not be read"]);
         for wrong in ["at - 86401", "at + 86401"] {
             // A day has gone by, or the clock was wrong.
@@ -331,7 +345,8 @@ mod tests {
                 "UPDATE warned SET at = {wrong} WHERE word = 'older_copy'"
             ))
             .await;
-            let subjects = site.after(site.warnings(waits, QUICK), before + 1).await;
+            let warnings = site.warnings(waits, QUICK);
+            let subjects = site.after(warnings, before + 1, &["older_copy"]).await;
             assert_eq!(subjects[before..], [OLDER], "{wrong}");
         }
     }
@@ -341,10 +356,14 @@ mod tests {
         let site = Site::new().await;
         let day = Duration::from_secs(24 * 60 * 60);
         site.is_on_trial_since(SystemTime::now());
-        assert_eq!(site.after(site.warnings(None, QUICK), 0).await, [""; 0]);
+        assert_eq!(
+            site.after(site.warnings(None, QUICK), 0, &[]).await,
+            [""; 0]
+        );
         let first = SystemTime::UNIX_EPOCH + 20_000 * day;
         site.is_on_trial_since(first);
-        assert_eq!(site.after(site.warnings(None, QUICK), 1).await, [TRIAL]);
+        let warnings = site.warnings(None, QUICK);
+        assert_eq!(site.after(warnings, 1, &[]).await, [TRIAL]);
         let mail = site.mails.received().remove(0);
         assert_eq!(mail.to, ["casey@office.example"]);
         let text = mail.text.replace("=\r\n", "");
@@ -352,7 +371,8 @@ mod tests {
         assert!(text.contains("The way back goes on 11 Oct 2024"), "{text}");
         // The next one.
         site.is_on_trial_since(first + day);
-        assert_eq!(site.after(site.warnings(None, QUICK), 2).await, [TRIAL; 2]);
+        let warnings = site.warnings(None, QUICK);
+        assert_eq!(site.after(warnings, 2, &[]).await, [TRIAL; 2]);
     }
 
     /// Then this mail is what somebody needs most.
@@ -368,7 +388,7 @@ mod tests {
             least_free: 101,
             ..QUICK
         };
-        assert_eq!(site.after(site.warnings(None, low), 1).await, [DISK]);
+        assert_eq!(site.after(site.warnings(None, low), 1, &[]).await, [DISK]);
     }
 
     #[tokio::test]
@@ -399,7 +419,7 @@ mod tests {
             caretaker: None,
             ..site.warnings(None, low)
         };
-        assert_eq!(site.after(warnings, 0).await, [""; 0]);
+        assert_eq!(site.after(warnings, 0, &[]).await, [""; 0]);
         assert_eq!(
             logged
                 .text()

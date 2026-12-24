@@ -297,8 +297,9 @@ def older_database(office, talkers):
             refused = office.api("DELETE", "/extensions/108", status=503)
             check(refused["error"]["code"] == "data_waits", f"it says {refused}")
             check(restarts("server") == 1, "Docker had to start it more than once for that")
-            host("restored")
-            wait_until(lambda: health(office) == "ok", AGAIN, "the server to wait no longer")
+            said = host("restored")
+            what = f"the server to wait no longer, after restored said: {said}"
+            wait_until(lambda: health(office) == "ok", AGAIN, what)
             office.agree(AGAIN)
             check(restarts("server") == 2, "Docker had to start it more than once after restored")
             calls_work(phone, "after restored")
