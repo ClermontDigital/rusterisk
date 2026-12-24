@@ -425,7 +425,10 @@ fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
 
 #[test]
 fn it_says_when_the_server_cannot_get_everything_that_is_on_the_disk() {
-    let folder = Office::open(None).close();
+    let office = Office::open(None);
+    // Once the server can connect, the journal has begun.
+    drop(office.server());
+    let folder = office.close();
     let names = folder.path().join("data").join("journal-id");
     assert!(names.exists());
     std::fs::write(names, "?").unwrap();
