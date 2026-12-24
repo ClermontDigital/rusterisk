@@ -1,0 +1,376 @@
+//! What phones want during a call: to hold it, to go on, another place or another codec for their
+//! sound. The office answers for itself, because all sound goes through it. So a phone that holds
+//! the call says so to the office only, and the other phone does not have to agree.
+
+use std::time::Duration;
+
+use link::Entry;
+use office::{
+    Office, PhoneId, Setup, Weather,
+    phone::{Change, Direction, TakesChanges},
+    talk::{ALAW, ULAW},
+};
+use types::Cause;
+
+use crate::common::{SECOND, both_talk, close, connect, has_ended, in_all_weathers, open_with};
+
+const BOTH: Direction = Direction::BOTH;
+const SENDS: Direction = Direction::SENDS;
+const NEITHER: Direction = Direction::NEITHER;
+
+/// Who wants what, what the two phones do after that, and who hears the other one.
+type Step = (PhoneId, Change, [Direction; 2], [bool; 2]);
+
+/// 101 talks with 102. `None` if a storm was in the way.
+fn talking(setup: Setup, change: impl FnOnce(&mut Office)) -> Option<Office> {
+    let mut office = open_with(setup, change);
+    if connect(&mut office, 0, "102", 1) {
+        return Some(office);
+    }
+    close(office);
+    None
+}
+
+fn wants(office: &mut Office, who: PhoneId, change: Change) {
+    office.do_with(who, |phone, now| phone.offer_again(now, 0, change));
+}
+
+/// What this phone has got for what it wanted. After a 491 it tries again by itself.
+fn replies(office: &Office, who: PhoneId) -> Vec<u16> {
+    let mut codes = office.call(who).unwrap().later_offers.clone();
+    codes.retain(|code| *code != 491);
+    codes
+}
+
+/// Waits until this phone has a reply, and until what was on its way has arrived.
+fn settle(office: &mut Office, who: PhoneId, count: usize, weather: Weather) {
+    let patience = office.patience() + 10 * SECOND;
+    office.wait("a reply, or the end of the call", patience, |o| {
+        replies(o, who).len() >= count || has_ended(o, who)
+    });
+    // In a storm, the last message can get lost again and again.
+    office.run(match weather {
+        Weather::Fine => 2 * SECOND,
+        Weather::EveryThird => 3 * SECOND,
+        Weather::Storm => 8 * SECOND,
+    });
+}
+
+fn ways(office: &Office) -> [Direction; 2] {
+    [0, 1].map(|phone| office.call(phone).unwrap().terms.way)
+}
+
+fn codecs(office: &Office) -> [u8; 2] {
+    [0, 1].map(|phone| office.call(phone).unwrap().voice.as_ref().unwrap().codec)
+}
+
+/// Which of the two hears the other one: everything that the network has not lost, or nothing.
+fn hears(office: &mut Office) -> [bool; 2] {
+    let heard = |office: &Office| [office.heard(0, 1), office.heard(1, 0)];
+    let before = heard(office);
+    office.run(2 * SECOND);
+    let after = heard(office);
+    [0, 1].map(|phone| match after[phone] - before[phone] {
+        0 => false,
+        25.. => true,
+        few => panic!("phone {phone} has heard {few} packets"),
+    })
+}
+
+/// `false` if a storm was in the way. In any other weather the phones get what they want.
+fn go_well(office: &mut Office, weather: Weather, steps: &[Step]) -> bool {
+    for (who, change, to_do, to_hear) in steps {
+        let count = replies(office, *who).len() + 1;
+        wants(office, *who, *change);
+        settle(office, *who, count, weather);
+        let codes = replies(office, *who);
+        if !both_talk(office, 0, 1) || codes.last() != Some(&200) {
+            let what = format!("{change:?} of phone {who} got {codes:?}");
+            assert_eq!(weather, Weather::Storm, "{what}");
+            return false;
+        }
+        assert_eq!(ways(office), *to_do, "{change:?} of phone {who}");
+        assert_eq!(hears(office), *to_hear, "{change:?} of phone {who}");
+    }
+    true
+}
+
+fn check(steps: &[Step]) {
+    in_all_weathers(|setup| {
+        let weather = setup.weather;
+        let Some(mut office) = talking(setup, |_| {}) else {
+            return false;
+        };
+        let is_good = go_well(&mut office, weather, steps);
+        close(office);
+        is_good
+    });
+}
+
+#[test]
+fn hold_and_resume() {
+    check(&[
+        (0, Change::Hold, [SENDS, BOTH], [false, true]),
+        (0, Change::GoOn, [BOTH, BOTH], [true, true]),
+        (1, Change::Hold, [BOTH, SENDS], [true, false]),
+        (0, Change::Hold, [SENDS, SENDS], [false, false]),
+        (1, Change::GoOn, [SENDS, BOTH], [false, true]),
+        (1, Change::Pause, [SENDS, NEITHER], [false, false]),
+        (0, Change::GoOn, [BOTH, NEITHER], [false, false]),
+        (1, Change::GoOn, [BOTH, BOTH], [true, true]),
+    ]);
+}
+
+/// RFC 3264, 8.3.1.
+#[test]
+fn the_sound_of_a_phone_moves() {
+    check(&[
+        (0, Change::Move, [BOTH, BOTH], [true, true]),
+        (1, Change::Move, [BOTH, BOTH], [true, true]),
+        (1, Change::Hold, [BOTH, SENDS], [true, false]),
+        (1, Change::Move, [BOTH, SENDS], [true, false]),
+        (1, Change::GoOn, [BOTH, BOTH], [true, true]),
+    ]);
+}
+
+/// RFC 3261, 14.1: an INVITE without an offer gets one, and the ACK has the answer.
+#[test]
+fn a_late_offer_during_a_call() {
+    check(&[
+        (0, Change::Ask, [BOTH, BOTH], [true, true]),
+        (1, Change::Ask, [BOTH, BOTH], [true, true]),
+        (0, Change::Hold, [SENDS, BOTH], [false, true]),
+        (0, Change::Ask, [SENDS, BOTH], [false, true]),
+        (0, Change::GoOn, [BOTH, BOTH], [true, true]),
+    ]);
+}
+
+/// The same when a call begins (RFC 3261, 13.2.1).
+#[test]
+fn a_late_offer_in_the_first_invite() {
+    in_all_weathers(|setup| {
+        let weather = setup.weather;
+        let is_late = |office: &mut Office| office.phones[0].habits.offers_late = true;
+        let Some(mut office) = talking(setup, is_late) else {
+            return false;
+        };
+        settle(&mut office, 0, 0, weather);
+        let mut is_good = both_talk(&office, 0, 1);
+        assert!(is_good || weather == Weather::Storm);
+        if is_good {
+            assert_eq!(hears(&mut office), [true, true]);
+            let steps = [
+                (0, Change::Hold, [SENDS, BOTH], [false, true]),
+                (1, Change::Ask, [SENDS, BOTH], [false, true]),
+                (0, Change::GoOn, [BOTH, BOTH], [true, true]),
+            ];
+            is_good = go_well(&mut office, weather, &steps);
+        }
+        close(office);
+        is_good
+    });
+}
+
+#[test]
+fn both_want_something_at_once() {
+    in_all_weathers(|setup| {
+        let weather = setup.weather;
+        // They meet in another place each time.
+        let delay = Duration::from_millis([0, 1, 2, 4, 7][setup.seed as usize % 5]);
+        let Some(mut office) = talking(setup, |_| {}) else {
+            return false;
+        };
+        wants(&mut office, 0, Change::Hold);
+        office.run(delay);
+        wants(&mut office, 1, Change::Move);
+        for who in [0, 1] {
+            settle(&mut office, who, 1, weather);
+        }
+        let codes = [0, 1].map(|who| replies(&office, who));
+        let is_good = both_talk(&office, 0, 1) && codes == [[200], [200]];
+        assert!(is_good || weather == Weather::Storm, "{codes:?}");
+        if is_good {
+            assert_eq!(ways(&office), [SENDS, BOTH]);
+            assert_eq!(hears(&mut office), [false, true]);
+        }
+        close(office);
+        is_good
+    });
+}
+
+/// What the phone that asked wants is between it and the office. So it gets that, also if the other
+/// phone wants to hear nothing of it.
+#[test]
+fn the_other_phone_refuses_and_the_change_is_made_all_the_same() {
+    let changes = |who: PhoneId| {
+        let ways = |way| if who == 0 { [way, BOTH] } else { [BOTH, way] };
+        let hears = [who != 0, who != 1];
+        [
+            (who, Change::Move, [BOTH, BOTH], [true, true]),
+            (who, Change::Hold, ways(SENDS), hears),
+            (who, Change::GoOn, [BOTH, BOTH], [true, true]),
+            (who, Change::Pause, ways(NEITHER), [false, false]),
+            (who, Change::GoOn, [BOTH, BOTH], [true, true]),
+        ]
+    };
+    in_all_weathers(|setup| {
+        let (weather, who) = (setup.weather, setup.seed as usize % 2);
+        let never = TakesChanges::Never(488);
+        let refuses = |office: &mut Office| office.phones[1 - who].habits.takes_changes = never;
+        let Some(mut office) = talking(setup, refuses) else {
+            return false;
+        };
+        let is_good = go_well(&mut office, weather, &changes(who));
+        assert_eq!(office.call(1 - who).unwrap().changes, 0);
+        assert_eq!(codecs(&office), [ALAW, ALAW]);
+        close(office);
+        is_good
+    });
+}
+
+/// The phone hears that it cannot have that, and both go on as before.
+#[test]
+fn a_change_that_does_not_fit_is_refused() {
+    in_all_weathers(|setup| {
+        let (weather, who) = (setup.weather, setup.seed as usize % 2);
+        let Some(mut office) = talking(setup, |_| {}) else {
+            return false;
+        };
+        // Nobody here has this one.
+        office.phones[who].habits.codecs = vec![18];
+        wants(&mut office, who, Change::GoOn);
+        settle(&mut office, who, 1, weather);
+        let codes = replies(&office, who);
+        let is_good = both_talk(&office, 0, 1) && codes == [488];
+        assert!(is_good || weather == Weather::Storm, "{codes:?}");
+        if is_good {
+            assert_eq!(codecs(&office), [ALAW, ALAW]);
+            assert_eq!(hears(&mut office), [true, true]);
+        }
+        close(office);
+        is_good
+    });
+}
+
+/// Nobody changes the codec on the way, so both phones have to agree to a new one. If the other one
+/// does not, both go on with the old one.
+#[test]
+fn another_codec_needs_both_phones() {
+    for (takes_changes, code, codec) in [
+        (TakesChanges::Always, 200, ULAW),
+        (TakesChanges::Never(488), 488, ALAW),
+    ] {
+        in_all_weathers(|setup| {
+            let (weather, who) = (setup.weather, setup.seed as usize % 2);
+            let Some(mut office) = talking(setup, |_| {}) else {
+                return false;
+            };
+            assert_eq!(codecs(&office), [ALAW, ALAW]);
+            office.phones[who].habits.codecs = vec![ULAW];
+            office.phones[1 - who].habits.takes_changes = takes_changes;
+            wants(&mut office, who, Change::GoOn);
+            settle(&mut office, who, 1, weather);
+            let codes = replies(&office, who);
+            let is_good = both_talk(&office, 0, 1) && codes == [code];
+            assert!(is_good || weather == Weather::Storm, "{codes:?}");
+            if is_good {
+                assert_eq!(codecs(&office), [codec, codec]);
+                assert_eq!(hears(&mut office), [true, true]);
+            }
+            close(office);
+            is_good
+        });
+    }
+}
+
+/// RFC 3261, 14.1: a phone that says nothing any more, or that it does not know the call, has lost
+/// it. That is not the same as a no.
+#[test]
+fn a_phone_that_has_lost_the_call_ends_it() {
+    in_all_weathers(|setup| {
+        let (weather, seed) = (setup.weather, setup.seed as usize);
+        let who = seed % 2;
+        let lost = [
+            TakesChanges::Silent,
+            TakesChanges::Never(481),
+            TakesChanges::Never(408),
+        ];
+        let has_lost_it = |office: &mut Office| {
+            office.phones[1 - who].habits.takes_changes = lost[seed % 3];
+        };
+        let Some(mut office) = talking(setup, has_lost_it) else {
+            return false;
+        };
+        wants(&mut office, who, Change::Hold);
+        // The office sends its INVITE for 32 seconds.
+        let patience = office.patience() + 33 * SECOND;
+        let is_good = office.wait("the end of the call", patience, |o| {
+            has_ended(o, 0) && has_ended(o, 1)
+        });
+        if weather != Weather::Storm {
+            office.run(5 * SECOND);
+            // Its INVITE has a reply all the same.
+            let codes = replies(&office, who);
+            assert!(codes.len() == 1 && codes[0] >= 400, "{codes:?}");
+            let ends = office.journal.iter().filter_map(|(_, entry)| match entry {
+                Entry::Call { why, .. } => Some(*why),
+                _ => None,
+            });
+            assert_eq!(ends.collect::<Vec<_>>(), [Cause::Broken]);
+        }
+        close(office);
+        is_good
+    });
+}
+
+#[test]
+fn someone_hangs_up_during_a_change() {
+    in_all_weathers(|setup| {
+        let seed = setup.seed as usize;
+        let change = [Change::Hold, Change::Move, Change::Ask][seed % 3];
+        let (who, ends) = (seed % 2, seed / 2 % 2);
+        let delay = Duration::from_millis([0, 2, 5, 30, 700][seed / 4 % 5]);
+        let Some(mut office) = talking(setup, |_| {}) else {
+            return false;
+        };
+        wants(&mut office, who, change);
+        office.run(delay);
+        office.hang_up(ends);
+        let patience = office.patience();
+        let is_good = office.wait("both to be free", patience, |o| {
+            has_ended(o, 0) && has_ended(o, 1)
+        });
+        close(office);
+        is_good
+    });
+}
+
+/// 15.1.2: also an INVITE that is still open when the call ends gets its reply.
+#[test]
+fn a_change_gets_a_reply_when_someone_hangs_up() {
+    let delays = (0..12).map(|n| (TakesChanges::Always, Duration::from_millis(n)));
+    let delays = delays.chain([(TakesChanges::Silent, 3 * SECOND)]);
+    for (n, (takes_changes, delay)) in delays.enumerate() {
+        for change in [Change::Hold, Change::Ask] {
+            for (who, ends) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let setup = Setup {
+                    seed: n as u64,
+                    ..Setup::default()
+                };
+                let takes = |office: &mut Office| {
+                    office.phones[1 - who].habits.takes_changes = takes_changes;
+                };
+                let mut office = talking(setup, takes).unwrap();
+                wants(&mut office, who, change);
+                office.run(delay);
+                office.hang_up(ends);
+                office.run(SECOND);
+                assert!(has_ended(&office, 0) && has_ended(&office, 1));
+                let codes = replies(&office, who);
+                let has_reply = codes.len() == 1 && codes[0] >= 200;
+                assert!(has_reply, "{change:?} got {codes:?}");
+                close(office);
+            }
+        }
+    }
+}
