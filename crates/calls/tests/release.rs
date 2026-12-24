@@ -47,7 +47,7 @@ fn numbers_that_break_something_do_not_exist() {
         since_start: Duration::from_secs(1),
         wall: Timestamp::UNIX_EPOCH,
     };
-    for (n, number) in (1..).zip(["*990", "*991", "*992", "*993"]) {
+    for (n, number) in (1..).zip(["*990", "*991", "*992", "*993", "*994", "*995"]) {
         let leg = LegId {
             maker: Maker::Signalling,
             lane: Lane::Ordinary,

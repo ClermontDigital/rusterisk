@@ -14,7 +14,7 @@ use types::{
 use crate::{
     call::{Arrival, Call, Outcome, cause_of},
     leg::{Leg, Office, Place},
-    plan::{EmergencyPlan, OrdinaryPlan, Plan, office, owner, plan},
+    plan::{EmergencyPlan, OrdinaryPlan, emergency, office, owner, plan},
     record::Record,
     round::Party,
 };
@@ -114,6 +114,9 @@ pub struct Exchange {
     /// Numbers are not used again.
     last_call: u64,
     last_leg: u64,
+    /// Someone has dialled the number after which the next search for an office breaks.
+    #[cfg(any(test, feature = "faults"))]
+    breaks_an_office: bool,
     #[cfg(test)]
     fuse: Option<u32>,
     /// How many legs each lane can have, if that is fewer than usual. So a test need not fill them.
@@ -138,6 +141,8 @@ impl Exchange {
             has_stopped: false,
             last_call: 0,
             last_leg: 0,
+            #[cfg(any(test, feature = "faults"))]
+            breaks_an_office: false,
             #[cfg(test)]
             fuse: None,
             #[cfg(test)]
@@ -355,15 +360,43 @@ impl Exchange {
             tracing::error!(?leg, "a call came in with the ID of another one");
             return;
         }
-        match plan(&self.site, &arrival.from, &arrival.dialled) {
-            Plan::Emergency(plan) => self.emergency(now, arrival, &plan, out),
-            _ if self.has_stopped => self.refuse(now, arrival, Cause::Full, out),
-            Plan::Ordinary(plan) if self.room(leg.lane) > 0 => {
-                self.begin(now, arrival, plan, out);
-            }
-            Plan::Ordinary(_) => self.refuse(now, arrival, Cause::Full, out),
-            Plan::Refuse(why) => self.refuse(now, arrival, why, out),
+        // First and alone, so that nothing that breaks in the rest can end a call for help.
+        if let Some(plan) = emergency(&arrival.dialled) {
+            return self.emergency(now, arrival, &plan, out);
         }
+        #[cfg(any(test, feature = "faults"))]
+        if crate::plan::breaks_an_office(&arrival.dialled) {
+            self.breaks_an_office = true;
+        }
+        let mut from = party(&arrival, None);
+        let plan = self.ask(|site| {
+            from = party(&arrival, Some(site));
+            plan(site, &arrival.from, &arrival.dialled)
+        });
+        match plan.unwrap_or(Err(Cause::Broken)) {
+            _ if self.has_stopped => self.refuse(now, arrival, from, Cause::Full, out),
+            Ok(plan) if self.room(leg.lane) > 0 => self.begin(now, arrival, from, plan, out),
+            Ok(_) => self.refuse(now, arrival, from, Cause::Full, out),
+            Err(why) => self.refuse(now, arrival, from, why, out),
+        }
+    }
+
+    /// Asks the site about a call. `None`: that broke. Then only this call has to do without the
+    /// answer.
+    fn ask<T>(&mut self, question: impl FnOnce(&Site) -> T) -> Option<T> {
+        let ask = || {
+            #[cfg(test)]
+            crate::leg::burn(&mut self.fuse);
+            let answer = question(&self.site);
+            #[cfg(test)]
+            crate::leg::burn(&mut self.fuse);
+            answer
+        };
+        let answer = catch_unwind(AssertUnwindSafe(ask)).ok();
+        if answer.is_none() {
+            tracing::error!("a fault: the site gives no answer about a call");
+        }
+        answer
     }
 
     /// There is no trunk yet that could take it. The phone hears that at once, so that it can try
@@ -391,13 +424,20 @@ impl Exchange {
             leg: arrival.leg,
             why: Cause::NoTrunk,
         }));
-        let office = office(&self.site, &arrival.from, arrival.address);
+        #[cfg(any(test, feature = "faults"))]
+        let breaks = std::mem::take(&mut self.breaks_an_office);
+        // If this breaks, nobody knows the office, and the call goes on all the same.
+        let office = self.ask(|site| {
+            #[cfg(any(test, feature = "faults"))]
+            assert!(!breaks, "the fault that someone has dialled");
+            office(site, &arrival.from, arrival.address)
+        });
         let entry = Entry::Emergency {
             record: arrival.record,
             by: arrival.from,
             address: arrival.address,
             dialled: arrival.dialled,
-            office,
+            office: office.flatten(),
             tried: None,
             connected: false,
             // Each one is written.
@@ -408,37 +448,19 @@ impl Exchange {
     }
 
     /// Without ever having a leg here.
-    fn refuse(&mut self, now: Duration, arrival: Arrival, why: Cause, out: &mut Vec<Output>) {
+    fn refuse(
+        &mut self,
+        now: Duration,
+        arrival: Arrival,
+        from: link::Party,
+        why: Cause,
+        out: &mut Vec<Output>,
+    ) {
         let leg = arrival.leg;
         out.push(Output::Signal(SignalOrder::End { leg, why }));
-        let from = self.party(&arrival);
         let record = Record::new(self.new_call(), arrival.record, arrival.from, now);
         for entry in [record.began(from, arrival.dialled), record.ended(now, why)] {
             out.push(Output::Journal(Store::Calls, entry));
-        }
-    }
-
-    /// Who is calling, as the journal has it.
-    fn party(&self, arrival: &Arrival) -> link::Party {
-        match &arrival.from {
-            // It may have been removed since it has signed in.
-            Caller::Device(id) => match owner(&self.site, id) {
-                Some((extension, _)) => link::Party::Extension {
-                    id: extension.id,
-                    number: extension.number.clone(),
-                    device: id.clone(),
-                },
-                None => link::Party::Stranger,
-            },
-            Caller::Stranger => link::Party::Stranger,
-            Caller::Trunk(trunk) => {
-                let shown = arrival.shown.as_ref();
-                let number = shown.and_then(|shown| shown.number.as_deref());
-                link::Party::Line {
-                    trunk: *trunk,
-                    number: number.and_then(Dialled::parse),
-                }
-            }
         }
     }
 
@@ -446,21 +468,20 @@ impl Exchange {
         &mut self,
         now: Duration,
         arrival: Arrival,
+        from: link::Party,
         plan: OrdinaryPlan,
         out: &mut Vec<Output>,
     ) {
-        let party = self.party(&arrival);
         let Arrival {
             leg,
             record,
-            from,
             address,
             dialled,
             sdp,
             ..
         } = arrival;
-        let record = Record::new(self.new_call(), record, from, now);
-        out.push(Output::Journal(Store::Calls, record.began(party, dialled)));
+        let record = Record::new(self.new_call(), record, arrival.from, now);
+        out.push(Output::Journal(Store::Calls, record.began(from, dialled)));
         let sound = (plan.kind, address);
         let call = Call::new(record, Leg::of_caller(leg), plan);
         self.know(&call);
@@ -661,6 +682,30 @@ impl Exchange {
             known.leg.end(why, out);
         }
         out.push(Output::Journal(Store::Calls, record.ended(now, why)));
+    }
+}
+
+/// Who is calling, as the journal has it. Without the site, a phone is one that nobody knows.
+fn party(arrival: &Arrival, site: Option<&Site>) -> link::Party {
+    match &arrival.from {
+        // It may have been removed since it has signed in.
+        Caller::Device(id) => match site.and_then(|site| owner(site, id)) {
+            Some((extension, _)) => link::Party::Extension {
+                id: extension.id,
+                number: extension.number.clone(),
+                device: id.clone(),
+            },
+            None => link::Party::Stranger,
+        },
+        Caller::Stranger => link::Party::Stranger,
+        Caller::Trunk(trunk) => {
+            let shown = arrival.shown.as_ref();
+            let number = shown.and_then(|shown| shown.number.as_deref());
+            link::Party::Line {
+                trunk: *trunk,
+                number: number.and_then(Dialled::parse),
+            }
+        }
     }
 }
 
