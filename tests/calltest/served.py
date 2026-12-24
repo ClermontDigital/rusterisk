@@ -21,13 +21,14 @@ REMOVED = ["104", "107"]
 REMOVED_WITHIN = 5  # seconds
 
 LEGS = 200
-# What 100 calls may cost. These are goals and no estimates: each is a few times what we have
-# measured, so that whatever makes the engine slower or larger is noticed at once. Raise one only
-# on purpose, and say why in the commit.
-MIDDLE = 0.001  # seconds that half of all packets may take through the engine. Measured: 0.00002
-LATEST = 0.005  # and 999 of 1,000. Measured: 0.0009 at most
-ALL_AT_ONCE = 2  # seconds for 200 phones to sign in, and for 100 calls to begin. Measured: 0.2
-MEMORY_MB = 10  # of its own, with all calls. Measured: 2
+# What 100 calls may cost. Each limit leaves room for a machine of GitHub that is busy with other
+# things, and no more. An engine that gets a little slower passes, one that gets five times slower
+# does not. Raise one only on purpose, and say why in the commit.
+MIDDLE = 0.0002  # seconds that half of all packets may take through the engine. Measured: 0.00005
+LATEST = 0.005  # and 999 of 1,000. Measured: 0.0009 at most, but this one swings the most
+ALL_AT_ONCE = 1  # seconds for 200 phones to sign in, and for 100 calls to begin. Measured: 0.2
+MEMORY_MB = 5  # of its own, with all calls. Measured: 2
+KEPT_MB = 2  # more than before, once all calls are over. Measured: 1
 CROWD = [str(1000 + n) for n in range(LEGS)]
 
 
@@ -331,7 +332,8 @@ def crowd(site):
     check(len(times) + lost_here > 0.999 * sent, f"too many packets were lost\n{detail}")
     # One in a thousand may be later. The machine of the tests is not alone on its computer.
     check(most < LATEST, f"sound is more than {LATEST * 1000:.0f} ms late\n{detail}")
-    check(middle < MIDDLE, f"half of the sound takes more than {MIDDLE * 1000:.0f} ms\n{detail}")
+    check(middle < MIDDLE, f"half of the sound takes more than {MIDDLE * 1000:.1f} ms\n{detail}")
     check(max(signed_in, connected) < ALL_AT_ONCE, f"more than {ALL_AT_ONCE} s\n{detail}")
     check(status["memory_mb"] <= MEMORY_MB, f"more than {MEMORY_MB} MB\n{detail}")
+    check(after <= before + KEPT_MB, f"it keeps more than {KEPT_MB} MB\n{detail}")
     return detail

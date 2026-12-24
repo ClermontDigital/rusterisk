@@ -68,6 +68,8 @@ SUITES = {
     "stand-ins": (lambda: prepare(stand_ins.NUMBERS), stand_ins.everything, "0t",
                   ran_without_fault),
 }
+# Once with a site that the engine reads from a file, and once without any.
+SMALL_AND_QUICK = {"calls": "0r", "server": "s7"}
 
 
 def main():
@@ -79,8 +81,8 @@ def main():
         during()
     elif phase == "summary":
         run(test, judge, sys.stdin.read())
-        if suite == "server":
-            run("s7", small_and_quick)
+        if suite in SMALL_AND_QUICK:
+            run(SMALL_AND_QUICK[suite], small_and_quick)
         return summary(suite)
     else:
         sys.exit(f"unknown phase {phase}")
