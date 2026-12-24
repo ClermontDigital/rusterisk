@@ -631,6 +631,21 @@ fn a_fault_before_there_is_a_leg() {
 }
 
 #[test]
+fn a_fault_in_a_new_site_leaves_the_last_one() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    ben.register(&mut world);
+    let mut new = Site::clone(&site(&[(ANNA, "a new one")]));
+    new.revision = crate::auth::FAULTY_SITE;
+    let out = breaks(&mut world, Out::default(), |sip, now, out| {
+        sip.site(now, Arc::new(new), out);
+    });
+    assert_eq!(out, Out::default());
+    ben.register(&mut world);
+    Phone::anna().register(&mut world);
+}
+
+#[test]
 fn nothing_to_recover_from() {
     let mut world = World::new();
     let mut out = only(gone(leg(1), Gone::HungUp));

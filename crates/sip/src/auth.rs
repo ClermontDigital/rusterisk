@@ -18,7 +18,14 @@ use subtle::ConstantTimeEq;
 use tracing::info;
 use types::{DeviceId, REALM, Random, limits};
 
-use crate::message::{Echo, Name, Request, Uri, split};
+use crate::{
+    complaints::Complaints,
+    message::{Echo, Name, Request, Uri, split},
+};
+
+/// The number of a site that breaks while it is put to use.
+#[cfg(test)]
+pub const FAULTY_SITE: u64 = u64::MAX;
 
 pub struct Auth {
     key: [u8; 64],
@@ -28,8 +35,10 @@ pub struct Auth {
     /// Stands in for a device that does not exist, so that both take the same way.
     nobody: String,
     brake: Brake,
+    wrong_passwords: Complaints,
 }
 
+#[derive(Debug, Clone)]
 struct Device {
     digest: Box<str>,
     used: Used,
@@ -70,31 +79,38 @@ impl Auth {
             devices: BTreeMap::new(),
             nobody: hex(&nobody),
             brake: Brake::default(),
+            wrong_passwords: Complaints::default(),
         };
         auth.set_site(site);
         auth
     }
 
     /// Gives the devices that cannot go on: those that are gone, or have a new password.
+    ///
+    /// Nothing changes before the new table is ready. If something broke on the way, no phone could
+    /// sign in any more.
     pub fn set_site(&mut self, site: &Site) -> Vec<DeviceId> {
-        let mut old = std::mem::take(&mut self.devices);
-        let devices = site.extensions.iter().flat_map(|e| &e.devices);
-        for device in devices {
+        let mut devices = BTreeMap::new();
+        for device in site.extensions.iter().flat_map(|e| &e.devices) {
             let digest = device.digest.expose();
-            let is_same = |known: &Device| *known.digest == *digest;
-            let known = match old.get(&device.id).is_some_and(is_same) {
-                true => old.remove(&device.id),
-                false => None,
-            };
-            let known = known.unwrap_or_else(|| Device {
+            let known = self.devices.get(&device.id);
+            let known = known.filter(|known| *known.digest == *digest);
+            let device_now = known.cloned().unwrap_or_else(|| Device {
                 digest: digest.into(),
                 used: Used::default(),
                 asked: Asked::default(),
                 called_for_help: Asked::default(),
                 asked_in_calls_for_help: Asked::default(),
             });
-            self.devices.insert(device.id.clone(), known);
+            devices.insert(device.id.clone(), device_now);
         }
+        #[cfg(test)]
+        assert!(site.revision != FAULTY_SITE, "a site that breaks");
+        let mut old = std::mem::replace(&mut self.devices, devices);
+        old.retain(|id, before| {
+            let now = self.devices.get(id);
+            now.is_none_or(|now| now.digest != before.digest)
+        });
         old.into_keys().collect()
     }
 
@@ -136,8 +152,8 @@ impl Auth {
         let expected = signed.expected(digest.unwrap_or(&self.nobody), request.method.as_str());
         let is_right = bool::from(expected.as_bytes().ct_eq(signed.response.as_bytes()));
         let Some(device) = device.filter(|_| is_right) else {
-            if exists {
-                info!(device = %pair.0, %address, "a phone has a wrong password");
+            if exists && let Some(unsaid) = self.wrong_passwords.add(now) {
+                info!(unsaid, device = %pair.0, %address, "a phone has a wrong password");
             }
             self.brake.failed(now, pair);
             return Err(Unproven);
@@ -222,7 +238,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// When a device has begun something within the last second.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Asked(VecDeque<Duration>);
 
 impl Asked {
@@ -245,6 +261,10 @@ type Pair = (DeviceId, IpAddr);
 
 /// Slows down whoever tries one password after the other. Also for devices that do not exist, or
 /// this would tell them apart.
+///
+/// It keeps only so many pairs, and the one that has been quiet for the longest time makes room. So
+/// it cannot hold up someone who uses very many names, and it does not have to: a password has 32
+/// random characters, and nobody finds that by trying. What the brake saves is work and noise.
 #[derive(Debug, Default)]
 struct Brake {
     /// The times of the last failures of each pair, oldest first.
@@ -289,7 +309,7 @@ impl Brake {
 }
 
 /// The challenges that a device has used, each with its highest counter.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Used {
     counters: Vec<(u64, u32)>,
     /// This one and all before it are not remembered any more, so they are not accepted.
