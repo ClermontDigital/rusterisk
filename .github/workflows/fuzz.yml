@@ -79,12 +79,20 @@ jobs:
             cp -R "$FOLDER/artifacts/$TARGET" "$RUNNER_TEMP/found/inputs"
           fi
           if [ "$code" != 0 ]; then
-            echo "::error::It has found something, or could not run. The artefact of this run says what. Do not write about it in public before it is repaired."
+            echo "::error::It has found something, or could not run. Do not write about it in public before it is repaired."
+            # Everyone can download an artefact, so only the owner of the key can read this one.
+            cd "$RUNNER_TEMP"
+            if tar -cf found.tar found && openssl cms -encrypt -binary -aes256 -outform DER \
+              -in found.tar -out locked.cms "$GITHUB_WORKSPACE/.github/fuzz-findings.crt"; then
+              mv locked.cms found.cms
+            else
+              echo "::error::It could not be encrypted, so this run keeps nothing of it."
+            fi
             exit 1
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
         with:
           name: found-${{ matrix.part }}-${{ matrix.target }}
-          path: ${{ runner.temp }}/found
+          path: ${{ runner.temp }}/found.cms
           if-no-files-found: ignore
