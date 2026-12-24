@@ -118,22 +118,23 @@ impl Drop for Container {
 struct Alone(String);
 
 impl Alone {
-    fn start(container: &Container) -> Self {
+    /// `also` is what is different about it.
+    fn start(container: &Container, also: &[&str]) -> Self {
         let alone = Self(format!("{}-alone", container.project));
         let how = ["run", "--detach", "--network", "none", "--name", &alone.0];
-        well(&[&how[..], &["rusterisk-engine"]].concat());
+        well(&[&how[..], also, &["rusterisk-engine"]].concat());
         alone
     }
 
-    /// Whether it ended well, and all it said.
-    fn end(&self) -> (bool, String) {
+    /// With which code it ended, and all it said.
+    fn end(&self) -> (String, String) {
         let state = "{{.State.Status}} {{.State.ExitCode}}";
         let start = Instant::now();
         loop {
             let state = well(&["inspect", "--format", state, &self.0]);
             let said = well(&["logs", &self.0]);
             if let Some(code) = state.strip_prefix("exited ") {
-                return (code == "0", said);
+                return (code.into(), said);
             }
             assert!(start.elapsed() < LONG, "it does not end: {said}");
             std::thread::sleep(Duration::from_millis(50));
@@ -199,8 +200,21 @@ fn the_container_can_do_no_more_than_it_has_to() {
     assert_eq!(well(&["inspect", "--format", mode, &name]), "non-blocking");
 
     // Without a network, there is no address that phones could be told.
-    let (is_well, said) = Alone::start(&container).end();
-    assert!(!is_well && said.contains("RUSTERISK_ADDRESS"), "{said}");
+    let (code, said) = Alone::start(&container, &[]).end();
+    assert!(code == "1" && said.contains("RUSTERISK_ADDRESS"), "{said}");
+
+    // Only the engine can read what it keeps, and no other engine can use it.
+    let stat = |path| {
+        let volume = format!("{}_engine:/data:ro", container.project);
+        let how = ["run", "--rm", "--network", "none", "--volume", &volume, NODE];
+        well(&[&how[..], &["stat", "-c", "%u %a", path]].concat())
+    };
+    assert_eq!(stat("/data"), format!("{ENGINE_USER} 700"));
+    assert_eq!(stat("/data/lock"), format!("{ENGINE_USER} 600"));
+    let volume = format!("{}_engine:/var/lib/engine", container.project);
+    let (code, said) = Alone::start(&container, &["--volume", &volume]).end();
+    let expected = "another engine uses /var/lib/engine already";
+    assert!(code == "3" && said.contains(expected), "{said}");
 
     // The server gets in, and nobody else, not even root or the engine's own user. Nobody can take
     // away the socket.

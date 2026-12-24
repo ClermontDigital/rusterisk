@@ -59,6 +59,7 @@ fn settings() -> Settings {
         phone_port: free.local_addr().unwrap().port(),
         sound_ports,
         socket: "/nowhere/engine.sock".into(),
+        data: "/nowhere".into(),
         calls: calls::Settings::default(),
     }
 }
@@ -83,6 +84,7 @@ impl Office {
         let settings = Settings {
             site_file,
             socket: folder.path().join("engine.sock"),
+            data: folder.path().into(),
             ..settings
         };
         let phones = (HERE, settings.phone_port).into();
@@ -98,6 +100,7 @@ impl Office {
                 socket: engine.socket,
                 ports: engine.ports,
                 link: engine.link,
+                folder: engine.folder,
                 used: engine.used,
             };
             let threads = engine.start(runtime, GOODBYE)?;

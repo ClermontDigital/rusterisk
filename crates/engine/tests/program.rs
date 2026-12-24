@@ -172,6 +172,29 @@ fn it_stops_when_asked_although_nobody_reads_the_log() {
     assert!(is_well || errors.contains("ended by force"), "{errors}");
 }
 
+/// Both would write into the same files.
+#[test]
+fn a_second_engine_with_the_same_volume_ends_at_once() {
+    let (site, other) = (Site::new(SITE), Site::new(SITE));
+    let running = Running::start(&site);
+    let mut second = other.command();
+    let second = second.env("RUSTERISK_TEST_DATA", site.data());
+    let Output { status, stderr, .. } = second.output().unwrap();
+    assert_eq!(status.code(), Some(3));
+    let said = String::from_utf8(stderr).unwrap();
+    let expected = format!("another engine uses {} already", site.data().display());
+    assert!(said.contains(&expected), "{said}");
+
+    let (is_well, said) = running.stop(Signal::TERM);
+    assert!(is_well, "{said}");
+    // Now it is free, however the first one had ended.
+    let running = Running::start_with(second);
+    running.signal(Signal::KILL);
+    running.end();
+    let (is_well, said) = Running::start_with(second).stop(Signal::TERM);
+    assert!(is_well, "{said}");
+}
+
 #[test]
 fn it_says_what_is_wrong_when_it_cannot_start() {
     let site = Site::new(SITE);

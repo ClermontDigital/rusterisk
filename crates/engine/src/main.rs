@@ -6,6 +6,9 @@
 
 mod complaints;
 mod exchange;
+// The site is the first that will be kept in one.
+#[allow(dead_code)]
+mod files;
 mod link;
 mod memory;
 mod network;
@@ -29,6 +32,7 @@ use std::{
 
 use crate::{
     exchange::{ExchangeThread, Rules, bell},
+    files::{Folder, InUse},
     link::{Link, LinkThread, NO_SITE},
     memory::{Memory, Meter, Used},
     network::{GOODBYE, NetworkThread, Signalling},
@@ -54,14 +58,18 @@ use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use types::{DatabaseId, JournalId, limits::SERVER_USER};
 
+/// How the program ends if another engine has the same volume.
+const OTHER_ENGINE: u8 = 3;
+
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            // Not through the log, which a setting can turn off.
-            eprintln!("rusterisk-engine: {error}");
-            ExitCode::FAILURE
-        }
+    let Err(error) = run() else {
+        return ExitCode::SUCCESS;
+    };
+    // Not through the log, which a setting can turn off.
+    eprintln!("rusterisk-engine: {error}");
+    match error {
+        EngineError::Start(StartError::InUse(_)) => OTHER_ENGINE.into(),
+        _ => ExitCode::FAILURE,
     }
 }
 
@@ -151,12 +159,15 @@ struct Engine<R, S, B> {
     socket: UdpSocket,
     ports: Ports,
     link: Link,
+    folder: Folder,
     used: Used,
 }
 
 impl Engine<Exchange, Sip, Sound> {
     /// Only `server` can connect as the server.
     fn open(settings: &Settings, runtime: &Runtime, server: u32) -> Result<Self, StartError> {
+        let folder = Folder::open(&settings.data);
+        let folder = folder.map_err(|InUse| StartError::InUse(settings.data.clone()))?;
         let random = || SystemRandom::new().map_err(StartError::System);
         let in_use = settings.site_file.as_deref().map(settings::read_site);
         let in_use = in_use.transpose()?.map(Arc::new);
@@ -213,6 +224,7 @@ impl Engine<Exchange, Sip, Sound> {
                 journal: JournalId::generate(&mut random()?),
                 site: in_use,
             },
+            folder,
             used: memory::used,
         })
     }
@@ -293,7 +305,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             used: self.used,
         };
         let link_runtime = new_runtime()?;
-        let mut threads = Threads::new(stop, meter);
+        let mut threads = Threads::new(stop, meter, self.folder);
         threads.start("exchange", move |pulse| {
             let _keep_link: oneshot::Sender<()> = keep_link;
             exchange.run(pulse)
@@ -335,6 +347,8 @@ struct Threads {
     ended: mpsc::Receiver<()>,
     watchdog: Watchdog,
     meter: Meter,
+    /// No other engine gets it before all of them have ended.
+    folder: Folder,
 }
 
 struct SaysWhenItEnds(mpsc::Sender<()>);
@@ -346,7 +360,7 @@ impl Drop for SaysWhenItEnds {
 }
 
 impl Threads {
-    fn new(stop: oneshot::Sender<()>, meter: Meter) -> Self {
+    fn new(stop: oneshot::Sender<()>, meter: Meter, folder: Folder) -> Self {
         let (end, ended) = mpsc::channel(8);
         Self {
             all: Vec::new(),
@@ -355,6 +369,7 @@ impl Threads {
             ended,
             watchdog: Watchdog::default(),
             meter,
+            folder,
         }
     }
 
@@ -388,6 +403,7 @@ impl Threads {
             mut ended,
             mut watchdog,
             meter,
+            folder: _folder,
         } = self;
         drop(end);
         // Nothing is logged from here on. If nobody reads the log, whoever writes to it waits for
