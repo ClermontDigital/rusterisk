@@ -43,6 +43,7 @@ impl SignalEvent {
             | Self::Unregistered { .. }
             | Self::Contact { .. }
             | Self::Trunk { .. } => (None, Lane::Ordinary),
+            Self::InVain { .. } => (None, Lane::Emergency),
         }
     }
 }
@@ -143,8 +144,8 @@ mod tests {
     use super::*;
     use crate::{
         Caller, Clip, ContactId, ContactState, Destination, DeviceId, Dialled, Gone, Maker,
-        OfferId, RecordId, Refusal, Rejection, Repeatable, Sdp, Shown, Side, SoundKind, TrunkId,
-        TrunkState, Unusable,
+        OfferId, Presence, RecordId, Refusal, Rejection, Repeatable, Sdp, Shown, Side, SoundKind,
+        TrunkId, TrunkState, Unusable,
     };
 
     const LANES: [Lane; 2] = [Lane::Emergency, Lane::Ordinary];
@@ -195,7 +196,10 @@ mod tests {
                 leg,
                 why: Gone::HungUp,
             },
-            SignalEvent::Asked { leg, replied: true },
+            SignalEvent::Asked {
+                leg,
+                phone: Presence::Replied,
+            },
             SignalEvent::Offered { leg, id, sdp: None },
             SignalEvent::Accepted { leg, id, sdp },
             SignalEvent::Rejected {
@@ -382,10 +386,18 @@ mod tests {
     }
 
     #[test]
-    fn the_numbers_that_may_be_calling_back_overtake() {
+    fn what_is_about_emergency_services_overtakes_also_without_a_leg() {
         let numbers = Vec::new();
         let order = SignalOrder::LetThrough { numbers };
         assert_eq!((order.leg(), order.lane()), (None, Lane::Emergency));
+        let event = SignalEvent::InVain {
+            record: RecordId::generate(&mut Repeatable::new(1)),
+            from: Caller::Stranger,
+            address: HERE,
+            dialled: Dialled::parse("000").unwrap(),
+            count: 1,
+        };
+        assert_eq!((event.leg(), event.lane()), (None, Lane::Emergency));
     }
 
     #[test]

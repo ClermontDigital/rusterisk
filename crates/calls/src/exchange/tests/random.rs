@@ -1393,7 +1393,8 @@ fn leg_of(event: &SignalEvent) -> Option<LegId> {
         | SignalEvent::Registered { .. }
         | SignalEvent::Unregistered { .. }
         | SignalEvent::Contact { .. }
-        | SignalEvent::Trunk { .. } => None,
+        | SignalEvent::Trunk { .. }
+        | SignalEvent::InVain { .. } => None,
     }
 }
 
