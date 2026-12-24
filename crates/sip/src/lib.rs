@@ -468,7 +468,11 @@ impl Sip {
         }
         self.expire(now, out);
         self.begin(out);
-        self.registrar.ask(now, self.settings.office, out);
+        for (device, path) in self.registrar.ask(now, self.settings.office, out) {
+            for leg in self.legs.of_device(&device) {
+                leg.phone_is_late(path);
+            }
+        }
         // Whoever has just stopped replying may have stayed only because it did.
         self.expire(now, out);
         self.replies.forget(now);

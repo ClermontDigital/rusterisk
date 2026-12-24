@@ -745,25 +745,53 @@ fn starts_again(world: &mut World) {
     ben.register(world);
 }
 
+/// Ben's phone gets the next usual question and replies after so many seconds.
+#[track_caller]
+fn replies_after(world: &mut World, seconds: f64) {
+    world.phones_say_yes = false;
+    let (_, question) = next_question(world);
+    world.wait(seconds);
+    world.packets.clear();
+    world.send(BEN_AT, &question.reply("200 OK", "ben", ""));
+    world.phones_say_yes = true;
+}
+
 #[test]
 fn a_phone_that_was_switched_off_has_forgotten_its_call() {
-    for (starts_before, starts_during, phone) in [
-        (false, false, Presence::Replied),
-        (false, true, Presence::Gone),
+    #[derive(Debug, Clone, Copy)]
+    enum Away {
+        /// For so many seconds after a usual question.
+        For(f64),
+        /// It says nothing to a question in the call.
+        InTheCall,
+    }
+    use Away::{For, InTheCall};
+    for (starts_before, starts_during, away, phone) in [
+        (false, true, For(8.0), Presence::Gone),
+        (false, true, For(29.9), Presence::Gone),
+        (false, true, InTheCall, Presence::Gone),
+        // It was there all the time, and has a new name each time that it signs in.
+        (false, true, For(0.0), Presence::Replied),
+        // A few packets got lost.
+        (false, true, For(7.0), Presence::Replied),
         // It knows this call. It says 481 for a reason of its own.
-        (true, false, Presence::Replied),
+        (false, false, For(8.0), Presence::Replied),
+        (true, false, For(8.0), Presence::Replied),
+        (true, false, InTheCall, Presence::Replied),
     ] {
         let mut world = World::new();
         let contact = Phone::ben().register(&mut world);
         if starts_before {
+            // What was before the call does not count.
+            replies_after(&mut world, 8.0);
             starts_again(&mut world);
         }
         let leg = leg(1);
-        call(&mut world, leg, contact);
-        let invite = world.got_one(BEN_AT, "INVITE");
-        world.send(BEN_AT, &invite.reply("200 OK", "ben", ANSWER));
-        world.got_one(BEN_AT, "ACK");
-        world.event();
+        ben_answers(&mut world, leg, contact);
+        match away {
+            For(seconds) => replies_after(&mut world, seconds),
+            InTheCall => _ = without_a_reply(&mut world, leg),
+        }
         if starts_during {
             starts_again(&mut world);
         }
@@ -771,10 +799,34 @@ fn a_phone_that_was_switched_off_has_forgotten_its_call() {
             world.order(SignalOrder::Ask { leg });
             let question = world.got_one(BEN_AT, "OPTIONS");
             world.send(BEN_AT, &question.reply(status, "", ""));
-            assert_eq!(world.event(), asked(leg, phone), "{status}");
+            assert_eq!(world.event(), asked(leg, phone), "{status}, {away:?}");
         }
         assert_eq!(world.sip.open(), [leg]);
     }
+}
+
+/// Another phone with the same password was away, and not the one that has this call.
+#[test]
+fn only_a_phone_at_the_address_of_the_call_can_have_been_away() {
+    let mut world = World::new();
+    let old = Phone::ben().register(&mut world);
+    let leg = leg(1);
+    ben_answers(&mut world, leg, old);
+    let elsewhere = "192.168.1.99:5060";
+    let mut other = Phone::new(BEN, "ben's", elsewhere);
+    other.starts = 2;
+    other.register(&mut world);
+    world.phones_say_yes = false;
+    world.wait(70.0);
+    world.packets.clear();
+    world.phones_say_yes = true;
+    let mut ben = Phone::ben();
+    ben.starts = 3;
+    ben.register(&mut world);
+    world.order(SignalOrder::Ask { leg });
+    let question = world.got_one(BEN_AT, "OPTIONS");
+    world.send(BEN_AT, &question.reply("481 Unknown", "", ""));
+    assert_eq!(world.event(), asked(leg, Presence::Replied));
 }
 
 /// After a restart of ours, nobody knows under which name the phone was signed in before.
@@ -783,11 +835,8 @@ fn a_phone_that_signs_in_after_our_restart_still_knows_its_call() {
     let mut world = World::new();
     let contact = restore_ben(&mut world);
     let leg = leg(1);
-    call(&mut world, leg, contact);
-    let invite = world.got_one(BEN_AT, "INVITE");
-    world.send(BEN_AT, &invite.reply("200 OK", "ben", ANSWER));
-    world.got_one(BEN_AT, "ACK");
-    world.event();
+    ben_answers(&mut world, leg, contact);
+    replies_after(&mut world, 8.0);
     let says = |world: &mut World, phone| {
         world.order(SignalOrder::Ask { leg });
         let question = world.got_one(BEN_AT, "OPTIONS");
