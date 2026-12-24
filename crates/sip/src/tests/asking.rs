@@ -267,10 +267,10 @@ fn phones_are_not_asked_all_at_once() {
 
 #[test]
 fn the_log_says_once_that_a_phone_is_gone_or_back() {
-    let lines = Arc::new(AtomicUsize::new(0));
+    let lines = Lines::default();
     with_log(&lines, || {
         let mut world = new_world();
-        let expect = |count: usize| assert_eq!(lines.load(Ordering::Relaxed), count);
+        let expect = |count: usize| assert_eq!(lines.lock().unwrap().len(), count);
         silent_ben(&mut world);
         expect(1);
         world.wait(60.0);

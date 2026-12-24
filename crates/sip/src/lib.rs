@@ -25,7 +25,7 @@ use std::{
 };
 
 use link::Site;
-use tracing::{debug, error, info};
+use tracing::{debug, error, field::display, info};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
     Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent, SignalOrder,
@@ -34,9 +34,9 @@ use types::{
 
 use crate::{
     auth::{Auth, NotSignedIn, Wish},
-    complaints::Complaints,
+    complaints::{Complaints, clean},
     dialog::tag_of_branch,
-    gate::Gate,
+    gate::{Dropped, Gate},
     leg::{Context, Leg, NewCall},
     legs::Legs,
     message::{ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response},
@@ -140,6 +140,8 @@ pub struct Sip {
     legs: Legs,
     begun: Option<Begun>,
     cannot_register: Complaints,
+    cannot_read: Complaints,
+    strangers: Complaints,
     breaks: Complaints,
     refuses_ordinary: bool,
     /// How many legs and names there have been. So none is used twice.
@@ -156,6 +158,8 @@ impl Sip {
             legs: Legs::default(),
             begun: None,
             cannot_register: Complaints::default(),
+            cannot_read: Complaints::default(),
+            strangers: Complaints::default(),
             breaks: Complaints::default(),
             refuses_ordinary: false,
             made: 0,
@@ -217,6 +221,7 @@ impl Sip {
             Ok(message) => message,
             Err(why) => {
                 debug!(?path, ?why, "dropped a packet");
+                self.turned_away(now, path, why);
                 return;
             }
         };
@@ -226,13 +231,38 @@ impl Sip {
                 self.request(now, path, &request, out);
             }
             Ok(Parsed::Response(response)) => self.response(now, path, &response, out),
-            Ok(Parsed::Refused { code, echo }) => {
-                debug!(?path, code, "refused a request with a mistake");
+            Ok(Parsed::Refused { code, echo, why }) => {
+                self.unreadable(now, path, why);
                 let draft = echo.reply(code, &self.auth.tag(&echo));
                 reply_to_stranger(path.for_replies(&echo), &echo, draft, out);
             }
-            Err(why) => debug!(?path, why = why.0, "dropped a message"),
+            Err(why) => self.unreadable(now, path, why.0),
         }
+    }
+
+    // A phone that is refused shows only that it does not work. The log says why.
+
+    fn turned_away(&mut self, now: Duration, path: Path, why: Dropped) {
+        match why {
+            Dropped::Nothing => {}
+            Dropped::TooLong => self.unreadable(now, path, "it is too long"),
+            Dropped::TooManyHeaders => self.unreadable(now, path, "it has too many headers"),
+            Dropped::Stranger => {
+                if let Some(unsaid) = self.strangers.add(now) {
+                    let address = path.remote().map(|remote| display(remote.ip()));
+                    info!(unsaid, address, "a packet from a network where no phone may be");
+                }
+            }
+        }
+    }
+
+    fn unreadable(&mut self, now: Duration, path: Path, why: &str) {
+        let Some(unsaid) = self.cannot_read.add(now) else {
+            debug!(?path, why, "a message that cannot be used");
+            return;
+        };
+        let address = path.remote().map(|remote| display(remote.ip()));
+        info!(unsaid, address, "a message that cannot be used: {why}");
     }
 
     pub fn order(&mut self, now: Now, order: SignalOrder, out: &mut Out) {
@@ -592,7 +622,12 @@ impl Sip {
         let remote = path.remote()?;
         let echo = &request.echo;
         let draft = match self.wants_too_much(request) {
-            Some(draft) => draft,
+            Some(draft) => {
+                let required = request.headers.all(Name::Require).next();
+                let required = clean(required.unwrap_or_default(), 40);
+                self.unreadable(now, path, &format!("it requires {required}"));
+                draft
+            }
             None => match self.auth.check(now, remote.ip(), request, is_emergency) {
                 Ok(device) => {
                     self.registrar.heard(&device, path, out);
@@ -664,6 +699,7 @@ impl Sip {
             return;
         }
         let Some(contact) = request.contact() else {
+            self.unreadable(now, path, "a mistake in its Contact");
             self.reply(400, path, request, out);
             return;
         };

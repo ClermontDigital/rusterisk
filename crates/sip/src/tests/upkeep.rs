@@ -640,7 +640,7 @@ fn a_timer_that_breaks_a_call_for_help_rests() {
 
 #[test]
 fn a_call_for_help_that_breaks_again_and_again_does_not_fill_the_log() {
-    let lines = Arc::new(AtomicUsize::new(0));
+    let lines = Lines::default();
     with_log(&lines, || {
         let mut world = World::new();
         let leg = Caller::calls(&mut world, "000").leg;
@@ -651,7 +651,7 @@ fn a_call_for_help_that_breaks_again_and_again_does_not_fill_the_log() {
             a_timer_breaks(&mut world);
         }
     });
-    assert_eq!(lines.load(Ordering::Relaxed), 2);
+    assert_eq!(lines.lock().unwrap().len(), 2);
 }
 
 #[test]
