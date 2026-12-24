@@ -186,6 +186,28 @@ async fn either_all_of_them_are_saved_or_none() {
     assert!(saved(&db, Calls).await.is_empty());
 }
 
+/// If only one of them were saved, the other would be lost: an entry that comes again is saved, and
+/// recorded, only if it is not there yet.
+#[tokio::test]
+async fn an_emergency_call_and_its_line_in_the_audit_record_are_saved_together() {
+    let (_dir, db) = open().await;
+    let fail = "CREATE TRIGGER fail BEFORE INSERT ON audit \
+         BEGIN SELECT RAISE(ABORT, 'no room'); END";
+    sqlx::query(fail).execute(&db.pool).await.unwrap();
+    let call = [emergency(1, ::types::Caller::Stranger, None, false)];
+    assert!(db.save_journal(journal(1), &call).await.is_err());
+    assert!(saved(&db, Store::Emergency).await.is_empty());
+    assert_eq!(db.journal_seen(journal(1)).await.unwrap(), Seen::default());
+
+    let repair = sqlx::query("DROP TRIGGER fail").execute(&db.pool);
+    repair.await.unwrap();
+    db.save_journal(journal(1), &call).await.unwrap();
+    assert_eq!(saved(&db, Store::Emergency).await.len(), 1);
+    let (entries, _) = db.audit(None, 20).await.unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].action, "emergency_call_failed");
+}
+
 #[tokio::test]
 async fn every_attempt_to_reach_emergency_services_is_in_the_audit_record() {
     let (_dir, db) = open().await;
