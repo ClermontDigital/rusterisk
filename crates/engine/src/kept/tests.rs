@@ -343,42 +343,6 @@ fn the_largest_site_is_saved_and_found_again() {
     assert!(to_save.max(to_find) < LONG);
 }
 
-/// Until then, an older engine can come back and find its own.
-#[test]
-fn sites_of_another_format_go_after_a_day() {
-    let files = MadeUp::default();
-    let theirs = [
-        "sites/0/current.json",
-        "sites/2/current.json",
-        "sites/2/previous.aside.json",
-        "sites/2/previous.json.new",
-        "sites/3/notes.txt",
-        "sites/3/previous.json",
-        "sites/copy/current.json",
-    ];
-    for path in theirs {
-        files::replace(&files, path, b"theirs").unwrap();
-    }
-    let has = |path: &str| files.all().iter().any(|file| file == path);
-    let (mut kept, _) = start(&files);
-    // Without a site of this format, they are all there is.
-    kept.due(at(2 * DAY));
-    kept.uses(at(3 * DAY), numbered(1));
-    kept.due(at(4 * DAY - 1));
-    assert!(theirs.into_iter().all(has));
-    assert_eq!(kept.next_due(), Some(at(4 * DAY)));
-    kept.due(at(4 * DAY));
-    // Nothing was left out, so there is nothing else to remove.
-    assert_eq!(kept.next_due(), None);
-    for gone in ["sites/0", "sites/2", "sites/3/previous.json"] {
-        assert!(!has(gone), "{gone}");
-    }
-    // Nobody deletes what we did not write.
-    for stays in ["sites/3/notes.txt", "sites/copy/current.json", CURRENT] {
-        assert!(has(stays), "{stays}");
-    }
-}
-
 /// Two good sites, and the small one of the second.
 fn two_sites() -> MadeUp {
     let files = MadeUp::default();
@@ -692,7 +656,7 @@ fn another_release_begins_anew() {
     let (mut kept, site) = start_on("this", &files);
     assert_eq!((told(site), kept.failed_with()), (whole(2), None));
     kept.due(at(60));
-    assert_eq!(kept.next_due(), Some(OTHER_FORMATS_STAY));
+    assert_eq!(kept.next_due(), None);
 }
 
 /// How many files were left out and are still there.
@@ -952,7 +916,7 @@ fn a_disk_that_is_full_sets_no_site_aside() {
     let (mut kept, _) = start_on("this", &files);
     kept.announce(numbered(3));
     // The minute is over in the meantime, and that says nothing about the new one.
-    assert_eq!(kept.next_due(), Some(OTHER_FORMATS_STAY));
+    assert_eq!(kept.next_due(), None);
     kept.due(at(60));
     assert_eq!(start_on("this", &copy(&files)).0.failed_with(), Some(3));
     kept.take_back(at(100));
