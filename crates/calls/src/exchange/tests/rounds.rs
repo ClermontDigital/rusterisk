@@ -238,6 +238,8 @@ fn both_phones_want_something_at_once() {
     assert_eq!(bench.offers(B, t(0), Some("hold as well")), []);
     let out = bench.ours(B, u(1));
     assert_eq!(out, [withdraw(B, u(1)), make_answer(A, t(1), B)]);
+    // Nothing is due while its offer waits.
+    assert_eq!(bench.wait(0), []);
     second_offer(&mut bench);
 
     // Our offer was under way to signalling, which has theirs. Or the phone has turned ours away,
@@ -342,6 +344,110 @@ fn something_newer_is_told_and_not_the_old() {
     assert!(bench.is_settled());
 }
 
+/// The phone that waits with its offer cannot get ours. It is asked all the same, or the other one
+/// would never have its answer.
+#[test]
+fn something_newer_while_an_offer_waits() {
+    let mut bench = Bench::told("hold");
+    bench.rejects(A, t(1), Rejection::NoReply);
+    let out = bench.offers(A, t(2), Some("go on"));
+    assert_eq!(out, [take_offer(A, t(2), "go on")]);
+    assert_eq!(bench.offers(B, t(0), Some("hold as well")), []);
+    let out = bench.rejects(B, u(1), crossed(3000));
+    assert_eq!(out, [withdraw(B, u(1)), make_offer(B, u(2), A)]);
+    let out = bench.ours(B, u(2));
+    assert_eq!(out, [withdraw(B, u(2)), make_answer(A, t(2), B)]);
+}
+
+/// Sound may still find that it is of no use. An answer that is ordered right after that would end
+/// the call.
+#[test]
+fn what_sound_has_not_looked_at_gets_no_answer_at_once() {
+    let mut bench = Bench::told("hold");
+    bench.rejects(B, u(1), crossed(1000));
+    bench.ours(A, t(1));
+    bench.wait(1);
+    bench.ours(B, u(2));
+    bench.accepts(B, u(2), "one codec");
+    bench.ours(A, u(0));
+    let out = bench.accepts(A, u(0), "that codec");
+    assert_eq!(out, [take_answer(A, u(0), "that codec")]);
+    let out = bench.offers(A, t(2), Some("that codec"));
+    let expected = [take_offer(A, t(2), "that codec"), make_offer(B, u(3), A)];
+    assert_eq!(out, expected);
+}
+
+/// What a phone says does not count as known if nothing came of it the first time.
+#[test]
+fn what_has_failed_is_new_when_it_comes_again() {
+    // The phone took it back.
+    let mut bench = Bench::told("hold");
+    bench.accepts(B, u(1), "fine");
+    bench.ours(A, t(1));
+    bench.rejects(A, t(1), Rejection::NoReply);
+    bench.ours(B, u(2));
+    bench.accepts(B, u(2), "fine");
+    let out = bench.offers(A, t(2), Some("hold"));
+    let expected = [take_offer(A, t(2), "hold"), make_offer(B, u(3), A)];
+    assert_eq!(out, expected);
+
+    // It did not fit what the other phone could do, and now it does.
+    let mut bench = Bench::told("other codec");
+    bench.accepts(B, u(1), "fine");
+    bench.unusable(A, t(1));
+    bench.ours(B, u(2));
+    bench.accepts(B, u(2), "fine");
+    assert!(bench.is_settled());
+    bench.offers(B, t(0), None);
+    bench.ours(B, t(0));
+    let out = bench.accepts(B, t(0), "one codec");
+    let expected = [take_answer(B, t(0), "one codec"), make_offer(A, u(0), B)];
+    assert_eq!(out, expected);
+    bench.ours(A, u(0));
+    let out = bench.accepts(A, u(0), "other codec");
+    let expected = [
+        take_answer(A, u(0), "other codec"),
+        make_offer(B, u(3), A),
+    ];
+    assert_eq!(out, expected);
+
+    // The same with an answer that did not fit our offer.
+    let mut bench = Bench::told("hold");
+    bench.accepts(B, u(1), "other codec");
+    bench.unusable(B, u(1));
+    bench.ours(A, t(1));
+    assert!(bench.is_settled());
+    bench.offers(A, t(2), None);
+    bench.ours(A, t(2));
+    let out = bench.accepts(A, t(2), "one codec");
+    let expected = [take_answer(A, t(2), "one codec"), make_offer(B, u(2), A)];
+    assert_eq!(out, expected);
+    bench.ours(B, u(2));
+    let out = bench.accepts(B, u(2), "other codec");
+    let expected = [
+        take_answer(B, u(2), "other codec"),
+        make_offer(A, u(0), B),
+    ];
+    assert_eq!(out, expected);
+}
+
+/// Sound has a newer round open by then, and what was agreed in the old one stands behind that.
+#[test]
+fn an_offer_that_is_taken_back_during_the_next_round() {
+    let mut bench = Bench::told("hold");
+    bench.accepts(B, u(1), "fine");
+    bench.ours(A, t(1));
+    let out = bench.offers(B, t(0), Some("hold as well"));
+    let expected = [take_offer(B, t(0), "hold as well"), make_offer(A, u(0), B)];
+    assert_eq!(out, expected);
+    assert_eq!(bench.rejects(A, t(1), Rejection::NoReply), []);
+    assert_eq!(bench.ours(A, u(0)), [offer(A, u(0))]);
+    let out = bench.accepts(A, u(0), "fine");
+    assert_eq!(out, [take_answer(A, u(0), "fine"), make_answer(B, t(0), A)]);
+    bench.ours(B, t(0));
+    assert!(bench.is_settled());
+}
+
 #[test]
 fn a_phone_takes_back_its_offer() {
     let why = Rejection::NoReply;
@@ -432,6 +538,26 @@ fn a_phone_wants_our_offer_during_a_call() {
     assert!(bench.is_settled());
 }
 
+/// One at a time, so that nobody has to think about two.
+#[test]
+fn an_offer_waits_until_the_other_phone_has_answered_ours() {
+    let mut bench = Bench::talking();
+    bench.offers(A, t(1), None);
+    bench.ours(A, t(1));
+    assert_eq!(bench.offers(B, t(0), Some("hold")), []);
+    let out = bench.accepts(A, t(1), "one codec");
+    let expected = [
+        take_answer(A, t(1), "one codec"),
+        take_offer(B, t(0), "hold"),
+        make_offer(A, u(0), B),
+    ];
+    assert_eq!(out, expected);
+    bench.ours(A, u(0));
+    bench.accepts(A, u(0), "one codec");
+    assert_eq!(bench.ours(B, t(0)), [accept(B, t(0))]);
+    assert!(bench.is_settled());
+}
+
 /// 101 has called 102 or 103 without saying anything about its sound, and the phones ring.
 fn late(number: &str) -> Bench {
     let mut bench = Bench::new();
@@ -494,6 +620,15 @@ fn a_phone_calls_and_wants_our_offer() {
     bench.accepts(A, T0, "nonsense");
     assert_eq!(orders(bench.unusable(A, T0)), over);
     assert!(bench.is_empty());
+}
+
+#[test]
+fn an_offer_that_nobody_has_ordered_is_not_used() {
+    let mut bench = late("102");
+    assert_eq!(bench.ours(A, T0), []);
+    let out = bench.answer(B);
+    let expected = [take_answer(B, U0, "their answer"), make_offer(A, T0, B)];
+    assert_eq!(out, expected);
 }
 
 /// Sound makes one offer in a round. So the next phone has to do with what was made for the first.
