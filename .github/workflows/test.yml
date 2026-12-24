@@ -210,6 +210,7 @@ jobs:
           grep --ignore-case "^content-type: text/html; charset=utf-8" "$RUNNER_TEMP/headers"
           grep --ignore-case "^content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; " \
             "$RUNNER_TEMP/headers"
+          grep --ignore-case "^x-robots-tag: noindex" "$RUNNER_TEMP/headers"
           for kind in js=text/javascript css=text/css; do
             name=$(grep --only-matching "/assets/[^\"]*\.${kind%=*}" "$RUNNER_TEMP/page")
             type=$(get "$name" --output /dev/null --write-out '%{content_type}')
