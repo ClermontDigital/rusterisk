@@ -1061,7 +1061,9 @@ impl Phone {
         let number = message.cseq().map(|(number, _)| number);
         let is_next = number > it.their_number;
         it.their_number = number;
-        let was_open = matches!(it.state, State::Talking | State::Answered);
+        // Someone has answered, and we have never heard of it (15.1.2).
+        let was_calling = it.is_outgoing && it.state == State::Ringing;
+        let was_open = was_calling || matches!(it.state, State::Talking | State::Answered);
         let is_ours = matches!(&message.start, Start::Request { uri, .. } if *uri == contact);
         self.answer_once(now, message, 200, "OK", Some(call))?;
         if was_open {
@@ -1448,8 +1450,12 @@ impl Phone {
         let must_end = it.must_end;
         match code {
             100..200 => {
-                if code > 100 && it.state == State::Calling {
-                    self.change(now, call, State::Ringing);
+                if code > 100 {
+                    // 12.1.2: from here on, the other side has a name in this call.
+                    it.there = message.need("To").into();
+                    if it.state == State::Calling {
+                        self.change(now, call, State::Ringing);
+                    }
                 }
                 if must_end {
                     self.cancel(now, call);
@@ -1871,8 +1877,8 @@ impl Phone {
     /// The call is over, and an INVITE of ours in it still has to get its reply (15.1.2).
     fn needs_reply_soon(&mut self, now: Duration, call: usize) {
         for sent in &mut self.sent {
-            let is_later = sent.message.method() == "INVITE" && is_later(&sent.message);
-            if sent.call == Some(call) && is_later && sent.until == Duration::MAX {
+            let is_invite = sent.message.method() == "INVITE";
+            if sent.call == Some(call) && is_invite && sent.until == Duration::MAX {
                 sent.until = now + GIVE_UP;
             }
         }

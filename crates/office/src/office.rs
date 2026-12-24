@@ -36,6 +36,26 @@ const EVERYTHING_IS_OVER_IN_A_STORM: Duration = Duration::from_secs(140);
 /// Which phone, counted from 0 in the order of `Setup::extensions`.
 pub type PhoneId = usize;
 
+/// Where a message of the signalling goes, seen from the office.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    From(PhoneId),
+    To(PhoneId),
+}
+
+/// How much of everything there is right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Open {
+    /// As the exchange counts them, and as follows from what the parts say to each other.
+    pub legs: [usize; 2],
+    /// Each of them has two ports.
+    pub with_sound: usize,
+    /// During a call, and without a result so far.
+    pub rounds: usize,
+}
+
+type Loses = Box<dyn FnMut(Way, &Message) -> bool>;
+
 pub struct Setup {
     /// Numbers, and how many phones each of them has.
     pub extensions: Vec<(&'static str, usize)>,
@@ -99,6 +119,7 @@ pub struct Office {
     /// A test sets this before two phones want something at the same moment. Only then may the
     /// number of a description jump, see `Phone::jumps`.
     pub offers_may_cross: bool,
+    loses: Option<Loses>,
 }
 
 impl Setup {
@@ -189,6 +210,7 @@ impl Setup {
             strangers: BTreeMap::new(),
             sent: Vec::new(),
             offers_may_cross: false,
+            loses: None,
         }
     }
 }
@@ -278,6 +300,12 @@ impl Office {
         self.network.change(weather);
     }
 
+    /// From now on, each message of the signalling gets lost of which this says so. Nothing else
+    /// about the weather changes.
+    pub fn lose(&mut self, which: impl FnMut(Way, &Message) -> bool + 'static) {
+        self.loses = Some(Box::new(which));
+    }
+
     pub fn phone(&self, phone: PhoneId) -> &Phone {
         self.phones.get(phone).expect("a phone")
     }
@@ -360,6 +388,16 @@ impl Office {
     /// Nothing is left open, although not everything is over yet.
     pub fn is_free(&self) -> bool {
         self.referee.left().is_empty()
+    }
+
+    pub fn open_now(&self) -> Open {
+        let [legs, with_sound, rounds] = self.referee.open();
+        let counted = [Lane::Ordinary, Lane::Emergency].map(|lane| self.exchange.legs(lane));
+        Open {
+            legs: [counted.iter().sum(), legs],
+            with_sound,
+            rounds,
+        }
     }
 
     // --- What happens ---
@@ -598,7 +636,10 @@ impl Office {
         if to == SocketAddr::from((OFFICE, SIP_PORT)) {
             self.sent.push(packet.bytes.clone());
         }
-        let arrivals = self.network.carry(&packet);
+        let mut arrivals = self.network.carry(&packet);
+        if self.is_lost(&packet) {
+            arrivals.clear();
+        }
         if from.port() == SIP_PORT {
             let what = Message::read(&packet.bytes).map_or_else(|e| e, |m| m.summary());
             let fate = match arrivals.len() {
@@ -615,6 +656,19 @@ impl Office {
         for delay in arrivals {
             self.at(self.now + delay, Event::Arrives(packet.clone()));
         }
+    }
+
+    fn is_lost(&mut self, packet: &Packet) -> bool {
+        let Some(loses) = &mut self.loses else {
+            return false;
+        };
+        let phone = |at| self.phones.iter().position(|phone| phone.address == at);
+        let way = match (phone(packet.from), phone(packet.to)) {
+            (Some(phone), _) => Way::From(phone),
+            (_, Some(phone)) => Way::To(phone),
+            _ => return false,
+        };
+        Message::read(&packet.bytes).is_ok_and(|message| loses(way, &message))
     }
 
     fn at(&mut self, at: Duration, event: Event) {

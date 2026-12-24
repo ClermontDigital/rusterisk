@@ -8,9 +8,11 @@ pub const SECOND: Duration = Duration::from_secs(1);
 
 /// Runs a test in fine weather, then with every third packet lost, and then in storms.
 ///
-/// With every third packet lost, each message arrives at the third attempt at the latest, so
-/// everything has to work. A storm can lose every copy of a message. Then a call may fail, but
-/// nothing may be left of it, and it may not happen often.
+/// With every third packet lost, everything has to work. A message mostly arrives at the third
+/// attempt at the latest. But when a phone sends three packets again and again, it is always the same
+/// one that gets lost, so one `INVITE` took 19 seconds until something else came in between. A storm
+/// can lose every copy of a message. Then a call may fail, but nothing may be left of it, and it may
+/// not happen often.
 pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
     // A long run finds what is rare: OFFICE_TIMES=20 cargo test --release --package office
     let times = std::env::var("OFFICE_TIMES").map_or(1, |times| times.parse::<u64>().unwrap());
