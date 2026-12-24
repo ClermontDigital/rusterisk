@@ -12,7 +12,7 @@ node test/built.ts  # after the build: whether the server can send it, and its s
 npm run dev      # http://localhost:5173, with the server at http://localhost:8080
 ```
 
-`npm run dev` needs a running server. The one that `compose.yaml` starts with `--profile server` cannot be reached from a browser, because its port is not published. Start the server from this repository with `RUSTERISK_URL=http://localhost:8080`, or set `RUSTERISK_DEV_SERVER` to its address, exactly as in its `RUSTERISK_URL`.
+`npm run dev` needs a running server. The one that `compose.yaml` starts with `--profile server` cannot be reached from a browser, because it has no port. Start the server from this repository with `RUSTERISK_DEV_LISTEN=127.0.0.1:8080`, `RUSTERISK_NAME=localhost` and `RUSTERISK_URL=http://localhost:8080`. For another port, set `RUSTERISK_DEV_SERVER` to its address, exactly as in its `RUSTERISK_URL`.
 
 ## Rules
 
