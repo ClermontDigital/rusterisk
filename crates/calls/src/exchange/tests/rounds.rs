@@ -405,10 +405,7 @@ fn what_has_failed_is_new_when_it_comes_again() {
     assert_eq!(out, expected);
     bench.ours(A, u(0));
     let out = bench.accepts(A, u(0), "other codec");
-    let expected = [
-        take_answer(A, u(0), "other codec"),
-        make_offer(B, u(3), A),
-    ];
+    let expected = [take_answer(A, u(0), "other codec"), make_offer(B, u(3), A)];
     assert_eq!(out, expected);
 
     // The same with an answer that did not fit our offer.
@@ -424,10 +421,7 @@ fn what_has_failed_is_new_when_it_comes_again() {
     assert_eq!(out, expected);
     bench.ours(B, u(2));
     let out = bench.accepts(B, u(2), "other codec");
-    let expected = [
-        take_answer(B, u(2), "other codec"),
-        make_offer(A, u(0), B),
-    ];
+    let expected = [take_answer(B, u(2), "other codec"), make_offer(A, u(0), B)];
     assert_eq!(out, expected);
 }
 
