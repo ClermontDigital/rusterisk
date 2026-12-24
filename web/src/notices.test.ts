@@ -6,26 +6,25 @@ import type { Platform, ServiceState, Status } from "./api.ts";
 import {
   isAboutAside,
   isUnderstood,
-  NOT_REACHED,
-  NOT_SAVED,
-  REFUSED,
   SMALL_PROBLEMS,
   smallProblem,
   takesPhone,
   triesAgain,
 } from "./engine.ts";
-import { emergencyWarning, mobilePlatforms, notices } from "./notices.ts";
+import { emergencyWarning, mobilePlatforms, notices, TROUBLES } from "./notices.ts";
 import { stillWaiting } from "./removals.ts";
 
 const NO_PUSH: Status["push"] = { apns: "not_configured", fcm: "not_configured" };
 /** Better than any version is yet: it has a phone line. */
 const FINE: Status = {
   engine: "connected",
+  engine_trouble: null,
   engine_status: { version: "0.1.0", warnings: [] },
   emergency: [{ office: 1, state: "line_answers" }],
   pending_changes: false,
   pending: null,
   set_aside: null,
+  older_copy: null,
   removed_phones: [],
   journal: "ready",
   push: { apns: "ready", fcm: "ready" },
@@ -35,23 +34,27 @@ const FINE: Status = {
   problems: [],
 };
 const SINCE = "2026-01-31T09:30:00Z";
-const WAITING: Status = {
+const waits = (reason: string): Status => ({
   ...FINE,
   pending_changes: true,
-  pending: { since: SINCE, reason: "The call engine is being told now." },
-};
-const DOWN: Status = {
-  ...FINE,
-  engine: "unreachable",
-  pending_changes: true,
-  pending: { since: SINCE, reason: NOT_REACHED },
-};
+  pending: { since: SINCE, reason, state: "not_applied" },
+});
+const WAITING = waits("The call engine is being told now.");
+/** What the server says when it cannot work with the engine, and a change waits for that. */
+const troubled = (kind: string, reason: string, engine: Status["engine"] = "unreachable") => ({
+  ...waits(reason),
+  engine,
+  engine_trouble: { kind, reason },
+});
+const DOWN = troubled("unreachable", "The call engine cannot be reached.");
 /** The engine has the changes, and only its disk has not. */
-const UNSAVED: Status = { ...WAITING, pending: { since: SINCE, reason: NOT_SAVED } };
-const FAILED = "The call engine has failed with the last change at every start.";
+const UNSAVED: Status = {
+  ...FINE,
+  pending_changes: true,
+  pending: { since: SINCE, reason: "It cannot save them.", state: "not_saved" },
+};
 const ASIDE: Status = {
-  ...WAITING,
-  pending: { since: SINCE, reason: FAILED },
+  ...waits("The call engine has failed with the last change at every start."),
   set_aside: { since: SINCE, in_use: "previous", again_at: null },
 };
 const NOT_TAKEN = "The call engine refused the changes, because of extension 103: No.";
@@ -64,7 +67,9 @@ test("nothing is said when all is well, or when nothing is known yet", () => {
 });
 
 test("each problem has its own notice", () => {
-  assert.deepEqual(ids({ ...FINE, engine: "unreachable" }, true, [], NONE), ["engine"]);
+  assert.deepEqual(ids({ ...DOWN, pending_changes: false, pending: null }, true, [], NONE), [
+    "engine",
+  ]);
   assert.deepEqual(ids(WAITING, true, [], NONE), ["pending"]);
   assert.deepEqual(ids(DOWN, true, [{ what: "the desk phone d1", at: 1 }], NONE), [
     "engine",
@@ -75,7 +80,7 @@ test("each problem has its own notice", () => {
 
 test("what the server does not say, or says in new words, is never taken for good news", () => {
   // Without "engine_status" there is no "emergency" either, and that is said.
-  const rightWhenNull = ["pending", "set_aside", "engine_status"];
+  const rightWhenNull = ["engine_trouble", "engine_status", "pending", "set_aside", "older_copy"];
   for (const field of Object.keys(FINE)) {
     for (const value of [undefined, null, "new"]) {
       if (value === null && rightWhenNull.includes(field)) continue;
@@ -87,8 +92,14 @@ test("what the server does not say, or says in new words, is never taken for goo
   const again_at = "soon";
   for (const change of [
     { engine_status: { version: "0.1.0" } },
-    { pending: { reason: "" } },
-    { pending: { since: "today", reason: "" } },
+    { engine_trouble: { kind: "silent" } },
+    { engine_trouble: { reason: "No." } },
+    { pending: { reason: "", state: "not_applied" } },
+    { pending: { since: "today", reason: "", state: "not_applied" } },
+    { pending: { since: SINCE, reason: "" } },
+    { pending: { since: SINCE, reason: "", state: "new" } },
+    { older_copy: {} },
+    { older_copy: { since: "today" } },
     { set_aside: { since: SINCE, in_use: "previous" } },
     { set_aside: { since: SINCE, in_use: "previous", again_at } },
   ]) {
@@ -103,6 +114,7 @@ test("what the server does not say, or says in new words, is never taken for goo
 test("every state that the server can name is known here", () => {
   const states: [string, string, (state: string) => object][] = [
     ["api/admin.rs", "fn emergency(", (state) => ({ emergency: [{ office: 1, state }] })],
+    ["engine.rs", "fn kind(", (kind) => ({ engine_trouble: { kind, reason: "" } })],
     ["engine/aside.rs", "impl InUse", (in_use) => ({ set_aside: { ...ASIDE.set_aside, in_use } })],
     ["voicemail/keeper.rs", "impl VoicemailState", (state) => ({ voicemail: { state } })],
     ["push/mod.rs", "impl PushState", (state) => ({ push: { apns: state, fcm: state } })],
@@ -110,7 +122,8 @@ test("every state that the server can name is known here", () => {
   for (const [file, start, change] of states) {
     const source = readFileSync(new URL(`../../server/src/${file}`, import.meta.url), "utf8");
     const from = source.indexOf(start);
-    const part = source.slice(from, source.indexOf("\n}\n", from));
+    const end = file === "engine.rs" ? "\n    }\n" : "\n}\n";
+    const part = source.slice(from, source.indexOf(end, from));
     const names = [...part.matchAll(/=> "([a-z_]+)"/g)].map((match) => match[1] ?? "");
     assert.ok(from >= 0 && names.length >= 2, file);
     for (const name of names) {
@@ -119,32 +132,69 @@ test("every state that the server can name is known here", () => {
   }
 });
 
-test("an engine that refuses the server is not restarted, and calls go on", () => {
-  const refused = { ...DOWN, pending: { since: SINCE, reason: REFUSED } };
-  const [engine, pending] = notices(refused, true, [], NONE);
-  assert.equal(engine?.title, "Changes do not reach the phones");
-  assert.match(engine?.text ?? "", /Calls go on, but/);
-  assert.match(engine?.text ?? "", /no second Rusterisk server/);
-  assert.match(engine?.text ?? "", /Do not restart/);
-  assert.doesNotMatch(engine?.text ?? "", /check that the engine is running/);
-  assert.doesNotMatch(pending?.text ?? "", /let this server in/, "said once is enough");
-  // With a removed phone there is no notice about waiting changes that could say it.
-  const removals = [{ what: "the desk phone d1", at: 1 }];
-  assert.deepEqual(notices(refused, true, removals, NONE)[0], engine);
+test("the pages have words for every trouble that the server can name", () => {
+  const source = readFileSync(new URL("../../server/src/engine.rs", import.meta.url), "utf8");
+  const from = source.indexOf("fn kind(");
+  const part = source.slice(from, source.indexOf("\n    }\n", from));
+  const kinds = [...part.matchAll(/=> "([a-z_]+)"/g)].map((match) => match[1] ?? "");
+  assert.deepEqual(kinds.filter((kind) => kind !== "unknown").sort(), Object.keys(TROUBLES).sort());
+});
+
+test("a restart is only the advice when the engine does not answer", () => {
+  const kinds = [...Object.keys(TROUBLES), "unknown", "newer_than_this_page"];
+  for (const kind of kinds) {
+    for (const engine of ["unreachable", "connected"] as const) {
+      const status = troubled(kind, "It is so.", engine);
+      const [notice, pending] = notices(status, true, [], NONE);
+      const text = notice?.text ?? "";
+      assert.equal(notice?.id, "engine", kind);
+      if (["unreachable", "silent"].includes(kind)) {
+        assert.equal(notice?.title, "Calls may not work");
+        assert.match(text, /Try a call/);
+        assert.match(text, /check that the engine is running|start the engine again can help/);
+      } else {
+        assert.match(text, /Do not start the call engine again|without an update does not help/);
+        assert.doesNotMatch(text, /check that the engine is running|again can help/);
+      }
+      // The server wakes phones as long as it is connected.
+      assert.equal(/may not ring while its app is closed/.test(text), engine === "unreachable");
+      assert.match(pending?.text ?? "", /The notice about the call engine says why\.$/);
+      // It is as bad when nothing waits for it.
+      const alone: Status = { ...status, pending_changes: false, pending: null };
+      assert.deepEqual(notices(alone, true, [], NONE), [notice]);
+      assert.ok(!takesPhone(alone, "101", "d1"));
+      // With a removed phone there is no notice about waiting changes that could say it.
+      assert.deepEqual(notices(status, true, [{ what: "d1", at: 1 }], NONE)[0], notice);
+    }
+  }
+});
+
+test("a trouble that these pages do not know is shown in the words of the server", () => {
+  const [notice] = notices(troubled("newer", "The moon is in the way."), true, [], NONE);
+  assert.match(notice?.text ?? "", /^This page cannot tell whether calls work\./);
+  assert.match(notice?.text ?? "", /The moon is in the way\. Ask whoever runs the server/);
+});
+
+test("an engine that is gone for a reason that nobody knows yet is neither well nor broken", () => {
+  const status: Status = { ...FINE, engine: "unreachable" };
+  const [notice, ...others] = notices(status, true, [], NONE);
+  assert.deepEqual(others, []);
+  assert.equal(notice?.title, "It is not known yet whether calls work");
+  assert.doesNotMatch(notice?.text ?? "", /running|start/);
+  assert.ok(!takesPhone(status, "101", "d1"));
 });
 
 test("nobody is told that calls go on when the engine may have stopped", () => {
   const [engine] = notices(DOWN, true, [], NONE);
-  assert.equal(engine?.title, "Calls may not work");
-  assert.match(engine?.text ?? "", /If the engine still runs, calls go on, .*Try a call/);
+  assert.match(engine?.text ?? "", /If the engine still runs, calls go on\. .*Try a call/);
   assert.match(engine?.text ?? "", /Changes are saved, and wait/);
 });
 
 test("the reason for waiting is said whether the engine is there or not", () => {
-  const reason = "The database could not be read.";
-  for (const status of [WAITING, DOWN]) {
-    const pending = { since: SINCE, reason };
-    assert.match(notices({ ...status, pending }, true, [], NONE).at(-1)?.text ?? "", /be read\./);
+  const waiting = waits("The database could not be read.");
+  for (const status of [waiting, { ...DOWN, pending: waiting.pending }]) {
+    const last = notices(status, true, [], NONE).at(-1);
+    assert.match(last?.text ?? "", /be read\. The server keeps trying\.$/);
   }
   assert.doesNotMatch(notices(DOWN, true, [], NONE).at(-1)?.text ?? "", /cannot be reached/);
 });
@@ -153,9 +203,6 @@ test("the reasons that these pages know are those of the server", () => {
   const source = readFileSync(new URL("../../server/src/engine.rs", import.meta.url), "utf8");
   // A long text goes on in the next line there.
   const joined = source.replace(/\\\n\s*/g, "");
-  for (const reason of [REFUSED, NOT_REACHED, NOT_SAVED]) {
-    assert.ok(joined.includes(`"${reason}"`), reason);
-  }
   const from = joined.indexOf("fn reason(");
   const reasons = joined.slice(from, joined.indexOf("\n}\n", from));
   const all = [...reasons.matchAll(/"([^"]+)"/g)];
@@ -167,14 +214,13 @@ test("the reasons that these pages know are those of the server", () => {
 });
 
 test("a page says that the server keeps trying only when it does", () => {
-  const waiting = (reason: string) => ({ ...WAITING, pending: { since: SINCE, reason } });
   const goes_back = { since: SINCE, in_use: "previous", again_at: SINCE } as const;
   const cases: [Status, boolean][] = [
     [WAITING, true],
     [DOWN, true],
     [UNSAVED, true],
-    [waiting("The call engine refused the changes, because of site: It is busy."), true],
-    [waiting(NOT_TAKEN), false],
+    [waits("The call engine refused the changes, because of site: It is busy."), true],
+    [waits(NOT_TAKEN), false],
     [ASIDE, false],
     [{ ...ASIDE, set_aside: goes_back }, true],
   ];
@@ -186,14 +232,14 @@ test("a page says that the server keeps trying only when it does", () => {
       }
     }
   }
-  const refused = notices(waiting(NOT_TAKEN), true, [], NONE).at(-1)?.text ?? "";
+  const refused = notices(waits(NOT_TAKEN), true, [], NONE).at(-1)?.text ?? "";
   assert.match(refused, /because of extension 103: No\. The server does not try this again/);
   assert.match(refused, /look at its log, .* are of the same release\.$/);
 });
 
 test("the reason is said beside a removed phone and a change that was set aside", () => {
   const removals = [{ what: "the desk phone d1", at: 1 }];
-  const waiting = { ...WAITING, pending: { since: SINCE, reason: NOT_TAKEN } };
+  const waiting = waits(NOT_TAKEN);
   assert.match(notices(waiting, true, removals, NONE).at(-1)?.text ?? "", /extension 103: No\./);
   // This reason is about something else than what was set aside.
   const both = { ...waiting, set_aside: ASIDE.set_aside };
@@ -434,9 +480,36 @@ test("a change that was set aside says what works, and what happens next", () =>
 test("changes that only the disk does not have are not said to be waiting", () => {
   const [notice, ...others] = notices(UNSAVED, true, [], NONE);
   assert.deepEqual(others, []);
-  assert.equal(notice?.title, "The call engine cannot save changes");
-  assert.match(notice?.text ?? "", /^It has the last changes, .*removed may work again/);
-  assert.doesNotMatch(notice?.text ?? "", /do not work yet/);
+  assert.equal(notice?.title, "All changes work, but the call engine has not saved them yet");
+  assert.match(notice?.text ?? "", /^Phones that were removed cannot sign in any more\./);
+  assert.match(notice?.text ?? "", /goes away by itself\. Do not start the engine again before/);
+  assert.doesNotMatch(notice?.text ?? "", /do not work yet|waiting|may still/);
+  assert.ok(takesPhone(UNSAVED, "101", "d1"));
+  // The engine may have started again since then, without them.
+  const { engine, engine_trouble } = DOWN;
+  const gone = notices({ ...UNSAVED, engine, engine_trouble }, true, [], NONE);
+  assert.deepEqual(
+    gone.map(({ id }) => id),
+    ["engine", "not-saved"],
+  );
+  assert.doesNotMatch(gone[1]?.text ?? "", /cannot sign in/);
+  assert.match(gone[1]?.text ?? "", /removed may work again until the server reaches/);
+  // A phone that was removed since this was asked for is not in it.
+  const removals = [{ what: "the desk phone d1", at: 1 }];
+  const [removal] = notices(UNSAVED, true, removals, NONE);
+  assert.doesNotMatch(removal?.text ?? "", /It cannot save them|waiting since/);
+});
+
+test("an older copy of the data is for whoever looks after the machine", () => {
+  const older = { ...FINE, older_copy: { since: SINCE } };
+  const [notice, ...others] = notices(older, true, [], NONE, "UTC");
+  assert.deepEqual(others, []);
+  assert.equal(notice?.title, "Phones and accounts that were removed may work again");
+  assert.match(notice?.text ?? "", /^Since .*9:30.* an older copy of its data/);
+  assert.match(notice?.text ?? "", /The person who looks after the machine .* has to deal with/);
+  assert.equal(notice?.canTryAgain, undefined);
+  // It says nothing about the engine, so calls and new phones are as they were.
+  assert.ok(takesPhone(older, "101", "d1"));
 });
 
 test("what is not right in the database is named in plain words", () => {

@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
 import type { Device, Platform, ServiceState, Status } from "../src/api.ts";
-import { NOT_SAVED } from "../src/engine.ts";
 import {
   FINE,
   held,
@@ -94,7 +93,7 @@ test("a phone that the call engine does not use does not ring yet", async (t) =>
 test("a phone rings when only the disk of the engine does not have it", async (t) => {
   t.after(() => mock.restoreAll());
   await nextLook();
-  const pending = { since: "2026-01-31T09:30:00Z", reason: NOT_SAVED };
+  const pending = { since: "2026-01-31T09:30:00Z", reason: "No.", state: "not_saved" } as const;
   const { answers, devices } = site({ status: { pending_changes: true, pending } });
   const page = open("/extensions/101", answers);
   await showCode(page);

@@ -2,25 +2,19 @@
 
 import type { Problem, Status } from "./api.ts";
 
-// The server gives some reasons for a waiting change in these words, and nothing else in the status
-// tells them apart. A test compares them with the server.
+// The server gives these two reasons for a waiting change in words that begin so, and nothing else
+// in the status tells them apart. A test compares them with the server.
 
-/** The engine runs, but does not let the server in. Then a restart does not help. */
-export const REFUSED =
-  "The call engine does not let this server in. The server's log has the details.";
-export const NOT_REACHED = "The call engine cannot be reached.";
-/** Nothing is waiting then. The engine only forgets the changes when it restarts. */
-export const NOT_SAVED =
-  "The call engine uses the changes, but cannot save them to its disk. If it restarts, removed " +
-  "phones may work again until this server reaches it.";
-/** These begin so, and are about the change that the status calls "set aside". */
+/** These are about the change that the status calls "set aside". */
 const ASIDE = ["The call engine has failed with ", "The call engine keeps going back to "];
 /** This one goes on with the row that was refused, and with the rule. */
 const TURNED_DOWN = "The call engine refused the changes, because of ";
 
 /** Whether every change that was made is in effect. */
-export function usesAllChanges({ engine, pending_changes, pending }: Status): boolean {
-  return engine === "connected" && (!pending_changes || pending?.reason === NOT_SAVED);
+export function usesAllChanges(status: Status): boolean {
+  const { engine, engine_trouble: trouble, pending_changes: waits, pending } = status;
+  const hasAll = !waits || pending?.state === "not_saved";
+  return engine === "connected" && trouble === null && hasAll;
 }
 
 export function isAboutAside(reason: string): boolean {
@@ -63,25 +57,32 @@ export function takesPhone(status: Status, number: string, username: string): bo
 const isTime = (at: string) => !Number.isNaN(Date.parse(at));
 const SERVICE = ["ready", "not_configured", "failing"];
 const EMERGENCY = ["line_answers", "other_office", "no_line_answers", "no_route"];
+const PENDING = ["not_applied", "not_saved"];
 
 /**
  * Whether this page knows everything that the status says. The server may have been updated since
  * the page was opened, and what the page cannot read must not pass for good news.
  */
 export function isUnderstood(status: Status): boolean {
-  const { engine_status: said, emergency, pending, set_aside: aside } = status;
-  const { removed_phones: removed } = status;
+  const { engine_trouble: trouble, engine_status: said, emergency, pending } = status;
+  const { set_aside: aside, older_copy: older, removed_phones: removed } = status;
   return (
     ["connected", "unreachable"].includes(status.engine) &&
+    (trouble === null ||
+      (typeof trouble?.kind === "string" && typeof trouble.reason === "string")) &&
     (said === null || (typeof said?.version === "string" && Array.isArray(said.warnings))) &&
     (emergency === null ||
       (Array.isArray(emergency) && emergency.every(({ state }) => EMERGENCY.includes(state)))) &&
     typeof status.pending_changes === "boolean" &&
-    (pending === null || (typeof pending?.reason === "string" && isTime(pending.since))) &&
+    (pending === null ||
+      (typeof pending?.reason === "string" &&
+        isTime(pending.since) &&
+        PENDING.includes(pending.state))) &&
     (aside === null ||
       (["previous", "emergency_only"].includes(aside?.in_use) &&
         isTime(aside.since) &&
         (aside.again_at === null || isTime(aside.again_at)))) &&
+    (older === null || isTime(older?.since)) &&
     // While nothing waits, the server knows that there are none.
     (Array.isArray(removed) || (removed === null && status.pending_changes)) &&
     ["ready", "failing"].includes(status.journal) &&

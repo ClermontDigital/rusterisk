@@ -46,6 +46,11 @@ for (const name of [
   });
 }
 
+/** How long ago the pages think that they were opened, beyond the time that a test takes. */
+let passed = 0;
+const now = performance.now.bind(performance);
+Object.defineProperty(performance, "now", { value: () => now() + passed, configurable: true });
+
 // These look for a document as soon as they are loaded.
 const { createRoot } = await import("react-dom/client");
 const { App } = await import("../src/app.tsx");
@@ -268,6 +273,13 @@ export class Page {
   /** The person goes to another tab and comes back. */
   comeBack(): void {
     document.dispatchEvent(new Event("visibilitychange"));
+  }
+
+  /** The same after a while, so the page asks for the status again. */
+  async later(): Promise<void> {
+    passed += 10_000;
+    this.comeBack();
+    await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
 

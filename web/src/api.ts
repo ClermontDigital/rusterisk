@@ -82,14 +82,21 @@ export interface Pairing {
 
 export interface Status {
   engine: "connected" | "unreachable";
+  /**
+   * Why the server and the engine do not work together, also while they are connected. Null when
+   * they do, and while nobody knows. A server may know more kinds than `notices.ts`.
+   */
+  engine_trouble: { kind: string; reason: string } | null;
   /** What the engine says about itself. Null while nobody knows. */
   engine_status: { version: string; warnings: string[] } | null;
   /** What a call to emergency services would find, for each office. Null while nobody knows. */
   emergency: OfficeEmergency[] | null;
   pending_changes: boolean;
-  pending: { since: string; reason: string } | null;
+  pending: Pending | null;
   /** The engine has failed with the last change, and uses something older. */
   set_aside: SetAside | null;
+  /** The database is older than what the engine knows, and nobody has dealt with that yet. */
+  older_copy: { since: string } | null;
   /** Phones that are signed in although they were removed. Null while nobody knows. */
   removed_phones: { username: string; extension: string | null }[] | null;
   /** Whether the server can save what the engine writes down about calls. */
@@ -102,6 +109,13 @@ export interface Status {
   ignored_settings: string[];
   /** What the engine was not told, because it is not right. A row is such as "extension 101". */
   problems: Problem[];
+}
+
+export interface Pending {
+  since: string;
+  reason: string;
+  /** The engine does not use the change yet, or uses it and only does not have it on its disk. */
+  state: "not_applied" | "not_saved";
 }
 
 export interface Problem {

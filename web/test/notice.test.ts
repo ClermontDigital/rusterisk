@@ -76,20 +76,19 @@ test("nobody is told that calls work when the server stops answering", async () 
   await page.sees("This page cannot tell whether calls work. Try a call.");
   page.close();
 
+  const engine_trouble = { kind: "unreachable", reason: "The call engine cannot be reached." };
+  const gone = { ...FINE, engine: "unreachable", engine_trouble };
   let answers = true;
   const later = open(
     "/",
-    server({
-      "GET status": () =>
-        answers ? { ...FINE, engine: "unreachable" } : new Refused(502, "bad_gateway"),
-    }),
+    server({ "GET status": () => (answers ? gone : new Refused(502, "bad_gateway")) }),
   );
+  await later.sees("Reception");
+  await later.later();
   await later.sees("Calls may not work");
   answers = false;
-  for (let i = 0; i < 2; i += 1) {
-    later.comeBack();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
+  await later.later();
+  await later.later();
   await later.sees("This page cannot tell whether calls work. Try a call.");
   assert.ok(later.says("This was so when the server last answered, and may have changed."));
   assert.ok(later.says("Calls may not work"));
