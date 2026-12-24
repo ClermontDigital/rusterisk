@@ -636,7 +636,7 @@ fn a_site_that_was_read_too_late_is_used_if_there_is_no_other() {
     kept.take_back(at(102));
     assert!(kept.can_try());
     let again = kept.try_again(at(103)).unwrap();
-    assert!(Arc::ptr_eq(again.site(), late.site()));
+    assert_eq!(again.site(), late.site());
     kept.uses(at(104), again);
     assert_eq!((kept.saved(), kept.can_try()), (Some(late.site()), false));
     assert_eq!(kept.next_due(), Some(at(164)));
@@ -658,6 +658,13 @@ fn a_site_that_was_read_too_late_is_used_if_there_is_no_other() {
     // There was none.
     let (mut kept, _) = start(&MadeUp::default());
     kept.came_too_late(at(100));
+    assert!(!kept.can_try());
+
+    // Nobody can read it a second time.
+    let (files, mut kept) = begin();
+    break_file(&files, CURRENT);
+    assert!(kept.try_again(at(101)).is_none());
+    kept.take_back(at(102));
     assert!(!kept.can_try());
 }
 
@@ -1422,6 +1429,18 @@ fn a_phone_that_was_removed_stays_out_of_every_site_from_the_disk() {
     look(&start_on(&machine, &files).1.unwrap());
     let twice = [Told::Cut(2), Told::Cut(1)];
     assert_eq!(had, [&twice[..], &[Told::Small(2)], &twice].concat());
+
+    // The disk was slow at the start, and the other threads did not take the new one.
+    let (files, _) = two_with_another_phone();
+    let (mut kept, _) = start(&files);
+    kept.came_too_late(at(100));
+    let late = kept.try_again(at(101)).unwrap();
+    assert_eq!(told_of(Some(&late)), whole(2));
+    kept.announce(new_site(3));
+    kept.take_back(at(102));
+    let site = Arc::clone(kept.try_again(at(103)).unwrap().site());
+    assert_eq!(phones_of(&site), [STAYS]);
+    assert_eq!(told(Some(site)), cut(2));
 
     // The new one works, and is damaged later.
     let (files, mut kept) = two_with_another_phone();

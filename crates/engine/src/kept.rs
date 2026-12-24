@@ -113,6 +113,18 @@ enum Source {
 }
 
 impl Source {
+    /// `None`: it is not from the disk.
+    fn path(self) -> Option<String> {
+        match self {
+            Self::Server => None,
+            Self::Again {
+                place,
+                is_aside: true,
+            } => Some(place.aside()),
+            Self::Place(place) | Self::Again { place, .. } => Some(place.path()),
+        }
+    }
+
     /// Whether it is only for calls to emergency services.
     fn is_small(self) -> bool {
         match self {
@@ -247,8 +259,8 @@ pub struct Kept<F> {
     in_use: Option<Chosen>,
     /// The other threads may use it any moment.
     about: Option<Chosen>,
-    /// It was found when nobody waited for it any more.
-    late: Option<Chosen>,
+    /// Where the one is that was found when nobody waited for it any more.
+    late: Option<Source>,
     /// Since when, counted from the start.
     since: Duration,
     is_good: bool,
@@ -354,7 +366,7 @@ impl<F: Files> Kept<F> {
         let Some(found) = self.in_use.take() else {
             return;
         };
-        self.late = Some(found);
+        self.late = Some(found.source);
         // The note about this start stays, because soon this site is in use after all.
         self.since = now;
         self.has_phones = false;
@@ -384,7 +396,7 @@ impl<F: Files> Kept<F> {
             return small_again(self);
         }
         for place in Place::WHOLE {
-            let Some(found) = self.read_site(&place.path(), Source::Place(place)) else {
+            let Some(found) = self.read_site(Source::Place(place)) else {
                 continue;
             };
             let named = found.named;
@@ -413,7 +425,7 @@ impl<F: Files> Kept<F> {
                 self.record.has_tried_small = false;
             }
         }
-        let small = self.read_site(EMERGENCY, Source::Place(Place::Small));
+        let small = self.read_site(Source::Place(Place::Small));
         small.or_else(|| small_again(self))
     }
 
@@ -432,16 +444,16 @@ impl<F: Files> Kept<F> {
 
     /// What was left out of this place, or could not even be read.
     fn read_again(&self, place: Place) -> Option<Chosen> {
-        let read = |path: &str, is_aside| {
-            let found = self.read_site(path, Source::Again { place, is_aside })?;
+        let read = |is_aside| {
+            let found = self.read_site(Source::Again { place, is_aside })?;
             // A whole one can be of long ago, with phones that nobody uses any more.
             let is_known = place == Place::Small || self.record.is_left_out(found.named.sum);
             (!is_aside || is_known).then_some(found)
         };
         // Then nothing was put aside.
         let there = self.record.reads_nothing;
-        let there = there.then(|| read(&place.path(), false)).flatten();
-        let found = there.or_else(|| read(&place.aside(), true))?;
+        let there = there.then(|| read(false)).flatten();
+        let found = there.or_else(|| read(true))?;
         let revision = found.named.revision;
         info!(
             revision,
@@ -466,7 +478,9 @@ impl<F: Files> Kept<F> {
     }
 
     /// What counts of it. Nothing else reads a site from the disk.
-    fn read_site(&self, path: &str, source: Source) -> Option<Chosen> {
+    fn read_site(&self, source: Source) -> Option<Chosen> {
+        let path = source.path()?;
+        let path = path.as_str();
         let read = || -> io::Result<Option<Chosen>> {
             let Some(json) = files::read(&self.files, path, SITE_BYTES)? else {
                 return Ok(None);
@@ -578,9 +592,11 @@ impl<F: Files> Kept<F> {
         if !mem::take(&mut self.can_try) {
             return None;
         }
-        if let Some(late) = self.late.clone() {
+        // What counts of it depends on what the server has sent until now.
+        if let Some(late) = self.late.and_then(|late| self.read_site(late)) {
             return Some(self.offer(late));
         }
+        self.late = None;
         let has_none = self.in_use.is_none();
         let is_first = self.has_small_again() && !self.record.has_tried_small;
         self.record.has_tried_small |= has_none;
@@ -911,7 +927,7 @@ impl<F: Files> Kept<F> {
         let Some(in_use) = self.in_use.as_ref().filter(|in_use| !is_done(in_use)) else {
             return Ok(());
         };
-        let small = || self.read_site(EMERGENCY, Source::Place(Place::Small));
+        let small = || self.read_site(Source::Place(Place::Small));
         let has_one = || self.record.reads_nothing || small().is_some();
         if in_use.site.trunks.is_empty() || (!self.is_good && has_one()) {
             return Ok(());
