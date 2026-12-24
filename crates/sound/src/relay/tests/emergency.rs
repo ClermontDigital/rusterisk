@@ -1,8 +1,9 @@
 //! What is different in an emergency call.
 
-use std::ops::Range;
+use std::{ops::Range, slice};
 
-use super::*;
+use super::{clips::in_a_row, *};
+use crate::clip::recording;
 
 const CALLER: LegId = in_emergency(Maker::Signalling);
 const LINE: LegId = in_emergency(Maker::Exchange);
@@ -62,6 +63,33 @@ fn heard(bench: &mut Bench, n: u16) -> [Vec<String>; 2] {
     })
 }
 
+/// After these orders, a caller whose line has gone hears the sentence on, without a gap.
+fn hears_the_sentence_on(orders: &[&SoundOrder]) {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call_between([CALLER, LINE], "8", "8");
+    // So there is no silence in front of the first word.
+    bench.hear_each_other(5004, 6000);
+    bench.close(LINE);
+    let ready = SoundEvent::Ready { leg: CALLER };
+    let sentence = SoundOrder::Play {
+        leg: CALLER,
+        clips: vec![Clip::NoEmergency],
+        repeat: true,
+    };
+    assert_eq!(bench.order(sentence), slice::from_ref(&ready));
+    let mut heard = bench.listen(PACKET * 2);
+    for order in orders {
+        let events = bench.order((*order).clone());
+        let has_failed = events.contains(&SoundEvent::Failed { leg: CALLER });
+        assert!(!has_failed && !events.contains(&ready), "{orders:?}");
+        heard.extend(bench.listen(PACKET * 2));
+    }
+    assert_eq!(bench.out.events, [], "{orders:?}");
+    assert_eq!(heard.len(), 2 + 2 * orders.len(), "{orders:?}");
+    let (sentence, _) = recording(Clip::NoEmergency).unwrap();
+    assert!(sentence.starts_with(&in_a_row(&heard)), "{orders:?}");
+}
+
 /// Each order, and each one after each other one, for the phone that calls and for the one that is
 /// called. After that, the phone can still go on hold and come back.
 #[test]
@@ -105,6 +133,33 @@ fn whatever_is_ordered_an_emergency_call_keeps_its_sound() {
         }
     }
     assert!(ended > 0);
+
+    let mut orders = orders(CALLER, LINE, said[0]);
+    orders.retain(|order| !matches!(order, SoundOrder::Silence { .. }));
+    for first in &orders {
+        hears_the_sentence_on(&[first]);
+        for second in &orders {
+            hears_the_sentence_on(&[first, second]);
+        }
+    }
+}
+
+#[test]
+fn an_emergency_call_goes_on_as_long_as_the_exchange_knows_it() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call_between([CALLER, LINE], "8", "8");
+    let check = |legs: &[LegId]| SoundOrder::Check {
+        lane: Lane::Emergency,
+        legs: legs.to_vec(),
+    };
+    // Until then its list can be older than the call.
+    bench.now += KNOWN_AFTER;
+    assert_eq!(bench.order(check(&[])), []);
+    bench.hear_each_other(5004, 6000);
+    assert_eq!(bench.order(check(&[LINE, CALLER])), []);
+    bench.hear_each_other(5004, 6000);
+    assert_eq!(bench.order(check(&[])), []);
+    assert!(bench.is_empty());
 }
 
 #[test]

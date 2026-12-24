@@ -259,7 +259,8 @@ impl Sound {
         self.ports.give_back(leg);
     }
 
-    /// Compares our legs with those of the exchange, because an order or an event can get lost.
+    /// Compares our legs with those of the exchange, because an order or an event can get lost. A
+    /// leg that it does not know ends, in every kind of call: nobody else could close it.
     fn check(&mut self, now: Now, lane: Lane, known: &[LegId], out: &mut Out) {
         for leg in known {
             if !self.legs.contains_key(leg) {
@@ -400,7 +401,8 @@ impl Sound {
     /// if `id` is gone or the work has panicked. After a panic nothing is sent or said of what the
     /// work had to send or say, its legs have failed, and no other call is touched.
     ///
-    /// Both legs of an emergency call go back even then: disturbed sound is better than none.
+    /// If one of them is in an emergency call, they go back even then: disturbed sound is better
+    /// than none.
     fn step<T>(
         &mut self,
         id: LegId,
