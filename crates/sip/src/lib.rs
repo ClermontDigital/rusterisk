@@ -28,7 +28,7 @@ use crate::{
     dialog::{Context, Leg, NewCall, tag_of_branch},
     gate::Gate,
     legs::Legs,
-    message::{ALLOW, Bad, Content, Method, Name, Parsed, Request, Response},
+    message::{ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response},
     registrar::{Change, Registrar},
     transaction::{Key, Replies},
 };
@@ -128,7 +128,7 @@ impl Sip {
             Ok(Parsed::Refused { code, echo }) => {
                 debug!(?path, code, "refused a request with a mistake");
                 let draft = echo.reply(code, &self.auth.tag(&echo));
-                out.packets.push((path, draft.finish(None)));
+                reply_to_stranger(path, &echo, draft, out);
             }
             Err(why) => debug!(?path, why = why.0, "dropped a message"),
         }
@@ -256,7 +256,7 @@ impl Sip {
         if matches!(code, 200 | 405) {
             draft = draft.header("Allow", ALLOW);
         }
-        out.packets.push((path, draft.finish(None)));
+        reply_to_stranger(path, &request.echo, draft, out);
     }
 
     /// Whether a packet comes from where the phone of this leg is. What names a call can be read by
@@ -322,7 +322,7 @@ impl Sip {
                 }
             },
         };
-        out.packets.push((path, draft.finish(None)));
+        reply_to_stranger(path, echo, draft, out);
         None
     }
 
@@ -453,6 +453,16 @@ impl Sip {
         };
         let leg = Leg::call(call, &mut Context { now, office, out });
         self.legs.put(now, leg);
+    }
+}
+
+/// Nothing is kept of it, and it is never repeated.
+fn reply_to_stranger(path: Path, echo: &Echo, draft: Draft, out: &mut Out) {
+    let reply = draft.finish(None);
+    if echo.is_worth(&reply) {
+        out.packets.push((path, reply));
+    } else {
+        debug!(?path, "the reply would be too long for such a short request");
     }
 }
 

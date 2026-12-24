@@ -185,7 +185,46 @@ fn damage() -> impl Strategy<Value = (usize, usize, Vec<u8>)> {
     (any::<usize>(), 0..12usize, instead)
 }
 
+#[test]
+fn a_short_request_gets_no_long_reply() {
+    let mut world = World::new();
+    let request = "OPTIONS sip:a SIP/2.0\r\nv:SIP/2.0/UDP a\r\nf:<sip:a>\r\nt:<sip:a>\r\ni:1\r\n\
+                   CSeq:1 OPTIONS\r\n";
+    world.send(ANNA_AT, &format!("{request}\r\n"));
+    world.nothing_went_out();
+    world.send(ANNA_AT, &format!("{request}x:{}\r\n\r\n", "y".repeat(200)));
+    world.got_one(ANNA_AT, "200");
+}
+
 proptest! {
+    #[test]
+    fn a_stranger_gets_at_most_twice_what_they_sent(
+        method in prop_oneof![
+            Just("REGISTER"), Just("INVITE"), Just("OPTIONS"), Just("BYE"), Just("SUBSCRIBE"),
+        ],
+        vias in 1..14usize,
+        name in proptest::collection::vec(any::<u8>(), 0..200),
+        more in 0..40usize,
+        damages in proptest::collection::vec(damage(), 0..3),
+    ) {
+        let vias = vec!["SIP/2.0/UDP a"; vias].join(",");
+        let mut request = format!("{method} sip:a SIP/2.0\r\nv:{vias}\r\nf:").into_bytes();
+        request.extend(name);
+        let more = "x:y\r\n".repeat(more);
+        let rest = format!("<sip:a>\r\nt:<sip:a>\r\ni:1\r\nCSeq:1 {method}\r\n{more}\r\n");
+        request.extend(rest.into_bytes());
+        for (place, length, instead) in damages {
+            let start = place % request.len();
+            let end = (start + length).min(request.len());
+            request.splice(start..end, instead);
+        }
+        let mut world = World::new();
+        world.act(|sip, now, out| sip.received(now, path(ANNA_AT), &request, out));
+        let replies = world.packets.iter().map(|(_, got)| got.text.len());
+        prop_assert!(replies.sum::<usize>() <= 2 * request.len());
+        prop_assert!(world.packets.len() <= 1);
+    }
+
     #[test]
     fn anything_in_any_order(
         steps in proptest::collection::vec((0..10u8, any::<usize>()), 1..120),
