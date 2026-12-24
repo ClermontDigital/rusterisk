@@ -248,10 +248,6 @@ impl Leg {
     pub fn play(&mut self, playing: Playing) {
         self.playing = Some(playing);
         self.is_ready = false;
-        // What both had agreed on can be gone. Then this one waits, and no part of it is lost.
-        if self.clip_format().is_none() {
-            self.play_at = None;
-        }
     }
 
     /// From here on it hears the other phone again.
@@ -259,9 +255,14 @@ impl Leg {
         (self.playing, self.play_at) = (None, None);
     }
 
-    /// Begins with the clip as soon as the phone can hear it, and says so once.
+    /// Begins with the clip as soon as the phone can hear it, and says so. If what both had agreed
+    /// on is gone, the clip waits where it is, and no part of it is lost.
     pub fn begins_to_play(&mut self, now: Duration) -> bool {
-        if self.is_ready || self.playing.is_none() || self.clip_format().is_none() {
+        if self.clip_format().is_none() {
+            (self.play_at, self.is_ready) = (None, false);
+            return false;
+        }
+        if self.is_ready || self.playing.is_none() {
             return false;
         }
         self.is_ready = true;

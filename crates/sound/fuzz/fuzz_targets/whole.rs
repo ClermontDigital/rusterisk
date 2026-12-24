@@ -157,6 +157,8 @@ struct Leg {
     sends: bool,
     hears: bool,
     playing: Option<Playing>,
+    /// It has heard something of a clip since this was set back.
+    has_heard: bool,
     /// As the exchange knows it.
     is_quiet: bool,
     /// When it was told that, and when a packet of this phone was heard, each time the last one.
@@ -242,6 +244,12 @@ impl Leg {
             (self.open, self.again) = (None, None);
         }
         self.rounds.remove(self.rounds.len() - 1 - n);
+        // Nothing is left that a clip could be heard in, so it waits.
+        if !self.has_agreed()
+            && let Some(playing) = &mut self.playing
+        {
+            playing.is_ready = false;
+        }
     }
 
     fn hears_a_clip(&self) -> bool {
@@ -390,12 +398,19 @@ impl World {
             // It has up to a hundred packets in a second, and one is like the other.
             millis = millis.min(1_000);
         }
+        for leg in self.legs.values_mut() {
+            leg.has_heard = false;
+        }
         let end = self.now + Duration::from_millis(millis);
         while let Some(next) = self.sound.next_due().filter(|next| *next <= end) {
             self.now = self.now.max(next);
             self.due();
         }
         self.now = self.now.max(end);
+        // No packet is as long as that.
+        let mut legs = self.legs.values().filter(|leg| leg.lives && leg.hears);
+        let is_silent = |leg: &Leg| leg.hears_a_clip() && !leg.has_heard;
+        assert!(millis < 1_000 || !legs.any(is_silent), "no clip comes");
         Ok(())
     }
 
@@ -504,6 +519,7 @@ impl World {
             sends: true,
             hears: true,
             playing: None,
+            has_heard: false,
             is_quiet: true,
             asked: self.now,
             sound: self.now,
@@ -938,8 +954,10 @@ impl World {
                 leg.stream.check_report(packet);
             } else {
                 assert!(leg.hears_a_clip(), "nobody has asked for a clip");
+                assert!(leg.has_agreed(), "it cannot know what this is");
                 leg.check_hears(packet);
                 leg.stream.check_clip(packet);
+                leg.has_heard = true;
             }
         }
     }
