@@ -108,25 +108,34 @@ impl Running {
     }
 
     pub fn start_with(command: &mut Command) -> Self {
+        let mut running = Self::begin(command);
+        running.wait_until("ready for calls");
+        running
+    }
+
+    /// It may never get ready.
+    pub fn begin(command: &mut Command) -> Self {
         let mut child = command.spawn().unwrap();
         let said = Arc::default();
         let readers = vec![
             keep(child.stdout.take().unwrap(), &said),
             keep(child.stderr.take().unwrap(), &said),
         ];
-        let mut running = Self {
+        Self {
             child,
             said,
             readers,
-        };
+        }
+    }
+
+    pub fn wait_until(&mut self, it_says: &str) {
         let start = Instant::now();
-        while !running.said().contains("ready for calls") {
-            let end = running.child.try_wait().unwrap();
-            assert!(end.is_none(), "it ended before it was ready");
-            assert!(start.elapsed() < LONG, "it does not get ready");
+        while !self.said().contains(it_says) {
+            let end = self.child.try_wait().unwrap();
+            assert!(end.is_none(), "it ended before it said: {it_says}");
+            assert!(start.elapsed() < LONG, "it does not say: {it_says}");
             thread::sleep(Duration::from_millis(1));
         }
-        running
     }
 
     fn said(&self) -> String {

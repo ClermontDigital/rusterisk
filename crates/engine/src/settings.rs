@@ -73,6 +73,17 @@ pub enum StartError {
     System(io::Error),
 }
 
+impl StartError {
+    /// Whether it is only too early. After a power cut, the network can come up after the engine.
+    pub fn may_pass(&self) -> bool {
+        match self {
+            Self::NoAddress => true,
+            Self::Port { error, .. } => error.kind() == io::ErrorKind::AddrNotAvailable,
+            _ => false,
+        }
+    }
+}
+
 fn rows(broken: &[Broken]) -> String {
     let told = broken.iter().take(limits::BROKEN_ROWS_TOLD);
     let told = told.map(|Broken { row, rule }| format!("\n  {row}: {rule}"));

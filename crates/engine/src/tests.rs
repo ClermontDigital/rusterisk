@@ -201,7 +201,7 @@ fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
             journal: JournalId::generate(&mut types::Repeatable::new(1)),
             site: None,
         },
-        kept: Kept::open(Folder::open(folder.path()).unwrap()),
+        kept: Kept::open(Folder::open(folder.path()).unwrap(), None),
         used,
     };
     let (ask, asked) = mpsc::channel(2);
@@ -354,7 +354,9 @@ fn a_thread_that_moves_on_too_late_is_no_good_end() {
         clock: Clock::start(),
         used: || None,
     };
-    let mut threads = Threads::new(stop, meter);
+    let kept = Kept::open(Folder::open("/nowhere".as_ref()).unwrap(), None);
+    let (disk, _) = disk(kept, Clock::start());
+    let mut threads = Threads::new(stop, meter, disk);
     let work = move |_: &Pulse| {
         let _ = stopped.blocking_recv();
         Ok(())
@@ -369,4 +371,24 @@ fn a_thread_that_moves_on_too_late_is_no_good_end() {
         .unwrap()
         .block_on(threads.watch(asked, patience));
     assert!(matches!(end, Err(EngineError::Hung("slow"))), "{end:?}");
+}
+
+#[test]
+fn it_starts_as_soon_as_the_machine_has_its_address() {
+    let runtime = new_runtime().unwrap();
+    let fails = |kind: io::ErrorKind| {
+        let (at, error) = ((HERE, 5060).into(), kind.into());
+        Err(StartError::Port { at, error })
+    };
+    let mut from_last = vec![
+        Ok("open"),
+        fails(io::ErrorKind::AddrNotAvailable),
+        Err(StartError::NoAddress),
+    ];
+    let opened = runtime.block_on(once_it_can(|| from_last.pop().unwrap()));
+    assert_eq!(opened.unwrap(), "open");
+    // For anything else, a person has to do something.
+    let mut from_last = vec![Ok("open"), fails(io::ErrorKind::AddrInUse)];
+    let opened = runtime.block_on(once_it_can(|| from_last.pop().unwrap()));
+    assert!(matches!(opened, Err(StartError::Port { .. })));
 }

@@ -1,0 +1,143 @@
+//! What one start of the engine writes down for the next one, so that no site can make it fail for
+//! ever.
+
+use std::mem;
+
+use serde::{Deserialize, Serialize};
+
+use super::Place;
+
+/// From the fourth failure in a row, each one costs a site.
+const FAILURES_WITH_ONE_SITE: u32 = 3;
+/// There is room for two sites that were left out. More than that nobody could find any more.
+const LEFT_OUT: usize = 4;
+
+/// One site and no other. After a restore, the server can give the same revision to another one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Named {
+    pub revision: u64,
+    /// Of its file.
+    pub sum: Box<str>,
+}
+
+/// What this start has to do without.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LeavesOut {
+    #[default]
+    Nothing,
+    /// The best site that is left.
+    TheBest,
+    /// All of them, because the engine fails while it reads them.
+    Everything,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Trying {
+    /// The server has just sent it.
+    New(Named),
+    /// It was left out, and maybe it works now.
+    Again(Place),
+}
+
+/// A newer engine can say more in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Record {
+    /// The sum of the last site that was good.
+    pub good: Option<Box<str>>,
+    /// Which start of the machine this was. `None`: nobody knows.
+    pub machine: Option<Box<str>>,
+    /// The engine has not run for a minute with what it uses, and nobody has asked it to stop. If
+    /// the next start finds this, the engine has failed.
+    pub at_risk: bool,
+    /// It does not have a site yet.
+    pub is_reading: bool,
+    /// How often in a row it has failed in that minute.
+    pub failures: u32,
+    /// The site that it was about to use.
+    pub trying: Option<Trying>,
+    /// The last site from the server that the engine has failed with.
+    pub set_aside: Option<Named>,
+    /// The sum of the last site that the server has sent after that one.
+    pub came_after: Option<Box<str>>,
+    /// The sums of the sites that no start begins with.
+    pub left_out: Vec<Box<str>>,
+    /// It has already tried one of them again.
+    pub has_tried: bool,
+}
+
+impl Record {
+    /// The engine starts. If the machine has started again as well, nobody can say that the engine
+    /// has failed. Most of the time it was the power.
+    pub fn begin(&mut self, machine: Option<Box<str>>) -> LeavesOut {
+        let is_another = matches!((&self.machine, &machine), (Some(a), Some(b)) if a != b);
+        let has_failed = self.at_risk && !is_another;
+        self.machine = machine;
+        self.at_risk = true;
+        let was_reading = mem::replace(&mut self.is_reading, true);
+        match self.trying.take() {
+            Some(Trying::New(site)) if has_failed => {
+                self.leave_out(&site.sum);
+                self.set_aside = Some(site);
+                self.came_after = None;
+            }
+            // Now the one before it, at once.
+            Some(Trying::Again(Place::Current)) if has_failed => {
+                self.trying = Some(Trying::Again(Place::Previous));
+            }
+            Some(Trying::Again(place)) if !has_failed => self.trying = Some(Trying::Again(place)),
+            None if has_failed => {
+                self.failures = self.failures.saturating_add(1);
+                if self.failures > FAILURES_WITH_ONE_SITE {
+                    return match was_reading {
+                        true => LeavesOut::Everything,
+                        false => LeavesOut::TheBest,
+                    };
+                }
+            }
+            _ => {}
+        }
+        LeavesOut::Nothing
+    }
+
+    pub fn is_left_out(&self, sum: &str) -> bool {
+        self.left_out.iter().any(|it| **it == *sum)
+    }
+
+    fn leave_out(&mut self, sum: &str) {
+        if !self.is_left_out(sum) {
+            self.left_out.push(sum.into());
+            let too_many = self.left_out.len().saturating_sub(LEFT_OUT);
+            self.left_out.drain(..too_many);
+        }
+    }
+
+    /// The engine has failed with this one again and again.
+    pub fn set_aside(&mut self, site: Named) {
+        self.leave_out(&site.sum);
+        // The server knows only the last one that it has sent, and not what came before it.
+        if self.set_aside.is_none() || self.came_after.as_ref() == Some(&site.sum) {
+            self.set_aside = Some(site);
+            self.came_after = None;
+        }
+    }
+
+    /// The server has sent this one. It begins anew, also if the engine has failed with it before.
+    pub fn take(&mut self, sum: &str) {
+        self.left_out.retain(|it| **it != *sum);
+        self.came_after = self.set_aside.as_ref().map(|_| sum.into());
+    }
+
+    /// The engine has run for a minute with this one.
+    pub fn trust(&mut self, sum: &str) {
+        self.trying = None;
+        self.has_tried = false;
+        self.left_out.retain(|it| **it != *sum);
+        let is_it = self.set_aside.as_ref().is_some_and(|it| *it.sum == *sum);
+        if is_it || self.came_after.as_deref() == Some(sum) {
+            self.set_aside = None;
+            self.came_after = None;
+            self.left_out.clear();
+        }
+    }
+}

@@ -228,6 +228,16 @@ pub fn replace(files: &impl Files, path: &str, content: &[u8]) -> io::Result<()>
     })
 }
 
+/// Gives a file another name in the same folder, and whatever had that name is gone. Goes well if
+/// there is no such file: maybe the last attempt has only failed to save the new name.
+pub fn rename(files: &impl Files, from: &str, to: &str) -> io::Result<()> {
+    match files.rename(from, to) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        renamed => renamed?,
+    }
+    save_name(files, to)
+}
+
 /// Makes the folders that this file belongs in, if they are not there yet.
 pub fn make_folders(files: &impl Files, path: &str) -> io::Result<()> {
     let mut ends = path.match_indices('/').map(|(end, _)| end);

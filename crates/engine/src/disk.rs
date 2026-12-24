@@ -22,16 +22,25 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// After a panic. Something is wrong with this program then, and it must not go round in circles.
 const REST: Duration = Duration::from_secs(1);
 
-/// What this thread is asked for. Of each kind there is only the last one, so it cannot grow while
-/// the disk hangs.
+/// What this thread is asked for, in the order in which it is done. Of each kind there is only the
+/// last one, so it cannot grow while the disk hangs.
 #[derive(Default)]
 struct Wanted {
+    ends: bool,
     uses: Option<(Arc<Site>, oneshot::Sender<bool>)>,
+    takes_back: bool,
+    next: Option<Next>,
+}
+
+/// What the other threads are about to use.
+enum Next {
+    New(Arc<Site>, oneshot::Sender<()>),
+    Again(oneshot::Sender<Arc<Site>>),
 }
 
 impl Wanted {
     fn is_empty(&self) -> bool {
-        self.uses.is_none()
+        !self.ends && self.uses.is_none() && !self.takes_back && self.next.is_none()
     }
 }
 
@@ -40,6 +49,10 @@ impl Wanted {
 pub struct Report {
     /// The last site that is on the disk.
     pub saved: Option<Arc<Site>>,
+    /// The revision that was set aside.
+    pub failed_with: Option<u64>,
+    /// Whether it is time to ask for `try_again`.
+    pub can_try: bool,
 }
 
 #[derive(Default)]
@@ -81,13 +94,52 @@ impl Drop for Open {
 }
 
 impl Disk {
+    /// The other threads are about to use this site, and the disk should know before they do.
+    /// Afterwards, either `uses` or `take_back` has to follow.
+    pub async fn announce(&self, site: Arc<Site>) {
+        self.ask(|wanted, say| wanted.next = Some(Next::New(site, say)))
+            .await;
+    }
+
+    /// A site that was left out and may work now. It is announced already.
+    pub async fn try_again(&self) -> Option<Arc<Site>> {
+        self.ask(|wanted, say| wanted.next = Some(Next::Again(say)))
+            .await
+    }
+
+    /// The other threads did not take what was announced.
+    pub fn take_back(&self) {
+        self.want(|wanted| {
+            wanted.next = None;
+            wanted.takes_back = true;
+        });
+    }
+
     /// Says that all threads use this site now. Whether it is on the disk as well.
     pub async fn uses(&self, site: Arc<Site>) -> bool {
-        let (say, is_saved) = oneshot::channel();
-        self.shared.state().wanted.uses = Some((site, say));
+        let uses = |wanted: &mut Wanted, say| {
+            // Too late for that.
+            wanted.next = None;
+            wanted.uses = Some((site, say));
+        };
+        self.ask(uses).await.unwrap_or_default()
+    }
+
+    /// Somebody has asked the engine to end.
+    pub fn end(&self) {
+        self.want(|wanted| wanted.ends = true);
+    }
+
+    fn want(&self, change: impl FnOnce(&mut Wanted)) {
+        change(&mut self.shared.state().wanted);
         self.shared.changed.notify_all();
-        let is_saved = time::timeout(PATIENCE, is_saved).await;
-        is_saved.is_ok_and(|is_saved| is_saved.unwrap_or_default())
+    }
+
+    /// `None`: the disk takes too long, or there is no answer.
+    async fn ask<T>(&self, ask: impl FnOnce(&mut Wanted, oneshot::Sender<T>)) -> Option<T> {
+        let (say, answer) = oneshot::channel();
+        self.want(|wanted| ask(wanted, say));
+        time::timeout(PATIENCE, answer).await.ok()?.ok()
     }
 
     pub fn report(&self) -> Report {
@@ -143,18 +195,42 @@ impl<F: Files> DiskThread<F> {
     }
 
     fn work(&mut self, wanted: Wanted) {
+        let now = self.clock.now().since_start;
+        if wanted.ends {
+            self.kept.end(now);
+        }
+        // Of all these, nobody listens any more if it took too long.
         if let Some((site, say)) = wanted.uses {
-            self.kept.uses(self.clock.now().since_start, site);
+            self.kept.uses(now, site);
             self.publish();
-            // Nobody listens any more if it took too long.
             let _ = say.send(self.kept.saved().is_some());
+        }
+        if wanted.takes_back {
+            self.kept.take_back(now);
+        }
+        match wanted.next {
+            Some(Next::New(site, say)) => {
+                self.kept.announce(site);
+                let _ = say.send(());
+            }
+            Some(Next::Again(say)) => {
+                let site = self.kept.try_again(now);
+                if site.is_some_and(|site| say.send(site).is_err()) {
+                    self.kept.take_back(now);
+                }
+            }
+            None => {}
         }
         self.kept.due(self.clock.now().since_start);
     }
 
     fn publish(&self) {
-        let saved = self.kept.saved().cloned();
-        self.shared.state().report = Report { saved };
+        let report = Report {
+            saved: self.kept.saved().cloned(),
+            failed_with: self.kept.failed_with(),
+            can_try: self.kept.can_try(),
+        };
+        self.shared.state().report = report;
     }
 }
 

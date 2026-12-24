@@ -219,6 +219,48 @@ fn a_second_engine_with_the_same_volume_ends_at_once() {
     assert!(is_well, "{said}");
 }
 
+/// After a power cut, the router can take longer than the engine.
+#[test]
+fn without_its_address_it_waits_and_still_stops_when_asked() {
+    let site = Site::new(SITE);
+    // Reserved for documents, so no machine has it.
+    let mut command = site.command();
+    let mut waiting = Running::begin(command.env("RUSTERISK_ADDRESS", "203.0.113.77"));
+    waiting.wait_until("does not have that address");
+    // Time to try a second time.
+    std::thread::sleep(Duration::from_millis(1500));
+    let (is_well, said) = waiting.stop(Signal::TERM);
+    assert!(is_well, "{said}");
+    assert_eq!(said.matches("waiting for the network").count(), 1, "{said}");
+    // That is no fault of a site.
+    assert!(!site.data().join("starts.json").exists());
+}
+
+/// Killed right after each start, as if the site made it fail.
+#[test]
+fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
+    let site = Site::new(SITE);
+    let older = SITE.replace("\"revision\": 7", "\"revision\": 6");
+    assert_ne!(older, SITE);
+    let small: link::Site = serde_json::from_str(SITE).unwrap();
+    let small = serde_json::to_string(&small.for_emergency()).unwrap();
+    site.has_kept("sites/1/current.json", SITE.as_bytes());
+    site.has_kept("sites/1/previous.json", older.as_bytes());
+    site.has_kept("emergency.json", small.as_bytes());
+    let mut command = site.command();
+    let command = command.env_remove("RUSTERISK_SITE_FILE");
+    for revision in [7, 7, 7, 7, 6, 0] {
+        let running = Running::start_with(command);
+        running.signal(Signal::KILL);
+        let (_, said) = running.end();
+        let expected = format!("beginning with this site revision={revision} ");
+        assert!(said.contains(&expected), "not {revision}: {said}");
+    }
+    // Then there is nothing left, and it still starts.
+    let (is_well, said) = Running::start_with(command).stop(Signal::TERM);
+    assert!(is_well && said.contains("no site yet"), "{said}");
+}
+
 #[test]
 fn it_says_what_is_wrong_when_it_cannot_start() {
     let site = Site::new(SITE);
@@ -228,10 +270,6 @@ fn it_says_what_is_wrong_when_it_cannot_start() {
     assert!(said.contains("RUSTERISK_SITE_FILE: has to name"), "{said}");
     let said = cannot("RUSTERISK_SITE_FILE", "/nowhere.json");
     assert!(said.contains("/nowhere.json cannot be read"), "{said}");
-    // Reserved for documents, so no machine has it.
-    let said = cannot("RUSTERISK_ADDRESS", "203.0.113.77");
-    assert!(said.contains("does not have that address"), "{said}");
-
     let taken = UdpSocket::bind((HERE, 0)).unwrap();
     let port = taken.local_addr().unwrap().port().to_string();
     let said = cannot("RUSTERISK_TEST_PHONE_PORT", &port);
