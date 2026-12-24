@@ -274,7 +274,7 @@ impl Town {
                         Caller::Device(device(extension, n))
                     }
                 };
-                self.dial(from, number.get(&NUMBERS), is_urgent, can);
+                self.dial(from, *number.get(&NUMBERS), is_urgent, can);
             }
             Action::Talk {
                 who,
@@ -284,7 +284,7 @@ impl Town {
             } => {
                 let (extension, n) = *who.get(&PHONES[..5]);
                 let from = Caller::Device(device(extension, n));
-                self.dial(from, number.get(&NUMBERS[..3]), is_urgent, can);
+                self.dial(from, *number.get(&NUMBERS[..3]), is_urgent, can);
                 self.settle();
                 let mut legs = self.sip.legs.iter();
                 let called = legs.find(|(_, leg)| leg.state == State::IsCalled);
@@ -488,7 +488,11 @@ impl Town {
         self.check_rest();
         let mut wanted = BTreeMap::new();
         for (caller, phone) in self.talking() {
-            let leg = if self.last_leg.is_multiple_of(2) { caller } else { phone };
+            let leg = if self.last_leg.is_multiple_of(2) {
+                caller
+            } else {
+                phone
+            };
             self.sip.offer(leg, Some("80"), false);
             let round = self.sip.legs[&leg].round.as_ref();
             wanted.insert(leg, round.unwrap().theirs());
@@ -949,9 +953,9 @@ impl Town {
             Must::Ring(count) => {
                 can_break = true;
                 expected.extend((*count == 0).then_some((self.began, Cause::Offline)));
-                let offers = out.iter().filter(|output| {
-                    matches!(output, Output::Sound(SoundOrder::MakeOffer { .. }))
-                });
+                let offers = out
+                    .iter()
+                    .filter(|output| matches!(output, Output::Sound(SoundOrder::MakeOffer { .. })));
                 offers.count() == *count || has_broken
             }
             Must::End(ends) => {
@@ -986,7 +990,10 @@ impl Town {
         }
         for (id, leg) in &mut self.ledger {
             if leg.in_sound && !leg.is_pair && pairs.contains(&leg.call) {
-                assert!(has_broken && leg.is_joined && leg.in_signalling, "{context}");
+                assert!(
+                    has_broken && leg.is_joined && leg.in_signalling,
+                    "{context}"
+                );
                 assert_eq!(id.lane, Lane::Emergency);
                 leg.is_pair = true;
             }
