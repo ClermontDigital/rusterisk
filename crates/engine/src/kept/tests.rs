@@ -1280,6 +1280,37 @@ fn the_first_site_is_not_given_up_after_one_failure() {
     assert_eq!(kept.record.failures, 0);
 }
 
+/// The engine has failed again and again with its first site, and has run without one since.
+fn a_minute_without_a_site() -> (MadeUp, Kept<MadeUp>) {
+    let files = MadeUp::default();
+    let (mut kept, _) = start_on("this", &files);
+    for _ in 0..4 {
+        kept.announce(new_site(1));
+        (kept, _) = start_on("this", &files);
+    }
+    assert_eq!(kept.failed_with(), Some(1));
+    kept.due(at(60));
+    (files, kept)
+}
+
+#[test]
+fn after_a_minute_without_a_site_the_next_one_is_not_named_after_one_failure() {
+    let (files, mut kept) = a_minute_without_a_site();
+    kept.announce(new_site(2));
+    let (kept, site) = start_on("this", &files);
+    assert_eq!((told(site), kept.failed_with()), (None, Some(1)));
+}
+
+#[test]
+fn after_a_minute_without_a_site_the_next_one_stays_if_it_is_saved() {
+    let (files, mut kept) = a_minute_without_a_site();
+    let new = new_site(2);
+    kept.announce(new.clone());
+    without_the_note(&files, || kept.uses(at(70), new));
+    let (kept, site) = start_on("this", &files);
+    assert_eq!((told(site), kept.failed_with()), (whole(2), Some(1)));
+}
+
 /// With that one, the phones can call each other.
 #[test]
 fn with_the_small_site_a_new_one_is_still_set_aside_at_once() {

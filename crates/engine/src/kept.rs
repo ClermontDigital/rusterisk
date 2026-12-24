@@ -860,6 +860,8 @@ impl<F: Files> Kept<F> {
         let has_come = |time: Duration| time <= now;
         if self.good_at().is_some_and(has_come) {
             self.is_good = true;
+            // Also without a site. Otherwise the next one would pay for the one before it, and a
+            // single failure could take it away.
             self.record.failures = 0;
             self.catch_up(now);
         }
