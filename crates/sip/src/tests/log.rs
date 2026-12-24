@@ -141,7 +141,7 @@ fn a_call_for_help_that_cannot_be_read_has_a_line_of_its_own() {
     }
     for (from, to) in [
         ("000", "102"),
-        ("000", "0000"),
+        ("000", "0001"),
         ("000@192.168.1.2 ", "a@000 "),
         ("INVITE ", "OPTIONS "),
         ("INVITE ", "a INVITE "),
