@@ -3,7 +3,7 @@
 import { createContext, useContext } from "react";
 
 import type { Status } from "./api.ts";
-import type { Farewell } from "./app.tsx";
+import type { Farewell } from "./visitor.tsx";
 
 /**
  * Said when the server did not hear from the call engine that it uses a change. That can come a
