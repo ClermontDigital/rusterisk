@@ -133,6 +133,12 @@ fn a_phone_that_keeps_to_its_own_hour_is_rung_all_the_time() {
     let mut world = World::new();
     let mut ben = Phone::ben();
     let contact = ben.register(&mut world);
+    // It is switched off and on, and then somebody changes a setting. That is not our time.
+    for (seconds, starts) in [(100.0, 2), (10.0, 2)] {
+        world.wait(seconds);
+        ben.starts = starts;
+        assert_eq!(ben.register(&mut world), contact);
+    }
     let mut n = 0;
     for _ in 0..3 {
         for _ in 0..12 {
