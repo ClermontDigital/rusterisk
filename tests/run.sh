@@ -307,8 +307,8 @@ if [ "$name" = calls ]; then
   waiting
 fi
 if [ "$bad" = 0 ]; then exit 0; fi
-echo "The end of the engine's log:"
-docker logs --tail 40 "$run-engine"
+echo "The end of the engine's log, without the many lines about new sites:"
+docker logs "$run-engine" 2>&1 | grep -v ' using a new site ' | tail -n 200
 if [ -n "$has_server" ]; then
   echo "The end of the server's log:"
   docker logs --tail 40 "$run-server"

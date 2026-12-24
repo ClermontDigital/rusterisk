@@ -44,11 +44,13 @@ def everything():
         talkers = Talkers(first, second)
         run("b3", phones_go, office, talkers)
         run("b4", server_goes, office, talkers)
-        run("b5", engine_goes, office)
         run("b6", older_database, office, talkers)
         run("b7", other_database, office, talkers)
     run("b8", start_empty, office)
     run("b9", held_database, office)
+    # Not before, because now one site has worked for a minute. If the engine is killed just when it
+    # begins to use another one, it goes back to that.
+    run("b5", engine_goes, office)
     run("b10", stuck_database, office)
     run("b11", engine_hangs, office)
     run("b12", several_changes, office)
@@ -185,7 +187,7 @@ def server_goes(office, talkers):
 def engine_goes(office):
     """Its calls end with it. All others begin without anybody signing in again."""
     took = []
-    with office.sip("103", register=True) as anna, office.sip("105", register=True):
+    with office.sip("101", register=True) as anna, office.sip("105", register=True):
         time.sleep(5.5)  # every 5 seconds, it writes down where the phones are
         with Changes(office, ["141", "142", "143"]) as somebody:
             time.sleep(0.3)
