@@ -326,7 +326,7 @@ mod tests {
     use types::{Dialled, Gone, OfferId, Side};
 
     use super::*;
-    use crate::test_support::leg;
+    use crate::{network::Order, test_support::leg};
 
     const LANES: [(Lane, usize, usize); 2] = [
         (Lane::Ordinary, QUEUE_MESSAGES, LEGS),
@@ -426,6 +426,24 @@ mod tests {
             assert_eq!(transfer.lane(), expected);
             comes_last([a, b].map(|leg| SignalEvent::Confirmed { leg }), &transfer);
         }
+    }
+
+    /// Also before what waits for the ordinary calls.
+    #[test]
+    fn a_call_that_makes_room_ends_before_the_one_that_needs_it() {
+        let (ordinary, emergency) = (leg(Lane::Ordinary, 1), leg(Lane::Emergency, 1));
+        let (sender, receiver) = queue(&Crowd::default(), || {});
+        let why = types::Cause::MadeRoom;
+        let end = SignalOrder::End { leg: ordinary, why };
+        let [waits, needs_it] = [ordinary, emergency].map(|leg| SignalOrder::Ask { leg });
+        for order in [&waits, &end, &needs_it] {
+            sender.send(Order::Signal(order.clone())).unwrap();
+        }
+        let orders = std::iter::from_fn(|| match receiver.next()? {
+            Order::Signal(order) => Some(order),
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(orders.collect::<Vec<_>>(), [end, needs_it, waits]);
     }
 
     #[test]
