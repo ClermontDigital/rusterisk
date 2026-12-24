@@ -41,6 +41,8 @@ impl Record {
         Entry::Answered {
             record: self.id,
             by,
+            // Nothing can be transferred yet.
+            instead_of: None,
         }
     }
 
