@@ -15,6 +15,7 @@ use types::{
 
 use super::*;
 
+mod crowd;
 mod faults;
 mod random;
 mod rounds;
@@ -947,20 +948,22 @@ fn emergency_numbers_come_first() {
     let forms = types::EMERGENCY_NUMBERS
         .map(|number| ["", "#"].map(|key| ["", "+61"].map(|code| format!("{code}{number}{key}"))));
     let is_for_help = |it: &Output| matches!(it, Output::Journal(Store::Emergency, _));
-    for mut bench in [Bench::empty(), Bench::new()] {
+    for bench in [Bench::empty, Bench::new] {
         for form in forms.as_flattened().as_flattened() {
             // A call on a line goes where every other one for a number that is not ours goes.
+            let mut on_line = bench();
             for lane in [Lane::Ordinary, Lane::Emergency] {
                 let mut comes_in = |number| {
                     let line = Caller::Trunk(TrunkId(1));
-                    let out = bench.call_from(LegId { lane, ..A }, line, number);
+                    let out = on_line.call_from(LegId { lane, ..A }, line, number);
                     assert!(!out.iter().any(is_for_help), "{number}: {out:?}");
                     orders(out)
                 };
                 assert_eq!(comes_in(form), comes_in("0733334444"), "{form}");
-                assert!(bench.is_empty());
+                assert!(on_line.is_empty());
             }
             for from in &callers {
+                let mut bench = bench();
                 let entry = Entry::Emergency {
                     record: record_of(leg),
                     by: from.clone(),
@@ -1752,23 +1755,18 @@ fn with_log<T>(lines: &Arc<AtomicUsize>, run: impl FnOnce() -> T) -> T {
     tracing::subscriber::with_default(Log(Arc::clone(lines)), run)
 }
 
-/// The log has room for only so much. A phone that dials 000 again and again must not push out what
-/// else is in it.
+/// The engine has a line for each entry that it writes, and that is enough. A phone that dials 000
+/// again and again must not push out what else is in the log.
 #[test]
-fn emergency_calls_do_not_fill_the_log() {
+fn the_exchange_itself_says_nothing_about_calls_for_help() {
     let lines = Arc::new(AtomicUsize::new(0));
     with_log(&lines, || {
         let mut bench = Bench::new();
-        let mut dial = |n, pause| {
-            bench.now += Duration::from_millis(pause);
+        for n in 1..=1000 {
             let out = bench.call_from(theirs(n), Caller::Device(device("101", 1)), "000");
-            assert!(matches!(out[1], Output::Journal(Store::Emergency, _)));
-            (lines.load(Ordering::Relaxed), bench.exchange.unsaid)
-        };
-        assert_eq!(dial(0, 0), (1, 0));
-        for n in 1..1000 {
-            assert_eq!(dial(n, 10), (1, n));
+            assert_eq!(out[0], end(theirs(n), Cause::NoTrunk));
+            bench.wait(1);
         }
-        assert_eq!(dial(1000, 10), (2, 0));
     });
+    assert_eq!(lines.load(Ordering::Relaxed), 0);
 }

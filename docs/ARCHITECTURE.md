@@ -21,7 +21,7 @@ It is made of two programs. The **engine** makes the calls. The **server** has t
 | The site and its rules, all messages of the link, all entries of the journal, the form of numbers, the table of prefixes | Can be written, read and checked. Both sides can be built against them |
 | Which phones of a kept site count | Works. The engine uses a site from its disk whole only if it is the last one that the server has sent. Of any other, only the desk phones count that are still in `devices.json`. See "What the engine keeps on its disk" |
 | Offices, lines, outside numbers, hours and limits | The engine takes a site that has them, and does nothing with them yet. An outside number gets 404. A call to 000 gets 503 and is written down, and the status says for each office `NoTrunkAnswers`, or `NoRoute` if the site has no route |
-| Emergency calls | Each one from a phone that is signed in gets 503 at once and is written down. Room for them is kept free. The rest of the section "Emergency calls" is not built. A phone whose sign-in fails gets 401 and nothing is written down, and `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` has no effect yet |
+| Emergency calls | Each one from a phone that is signed in gets 503 at once. It is in an entry of its own, or in the `more` of a later one, see "The record". Room for these calls is kept free. The rest of the section "Emergency calls" is not built. A phone whose sign-in fails gets 401 and nothing is written down, and `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` has no effect yet |
 | G.722, the exchange between the two kinds of G.711, the limit for calls that a device starts, what happens to a call without sound | Not in the engine yet |
 | Transfers, voicemail, feature codes, waking a mobile phone | Not in the engine yet |
 | Apps and browsers | Cannot connect yet. Nothing can be signed in the name of a browser, and `Ticket` is answered with a `Done` that says so |
@@ -198,7 +198,7 @@ Each call has one name, its `record`: 32 random hex digits that are the same in 
 | `Began`, `Rings`, `Answered`, `Ended` | One call. `Rings` comes each time that phones here are called, and names the extensions that they belong to. Whether one of them does ring is not said. `Answered` comes again for whoever has the call after a transfer, and says who has left it |
 | `Joined` | Whoever has transferred had two calls. They are one now, and this is its name |
 | `LineBegan`, `LineEnded` | One use of a line: the number outside, ours, whose minutes they are by the ID of the extension, the seconds from the answer on, whether any sound came from outside, and the number in the provider's reply if it refused |
-| `Emergency` | A call to 000, with the office where the phone was, if it is known. Once for each line when it is tried, and again when it answers. Once if there was no line to try. `more` is how many attempts before it were not written, and `more_tried` how many of those had reached a line. Today both are always 0 |
+| `Emergency` | A call to 000, with the office where the phone was, if it is known. Once for each line when it is tried, and again when it answers. Once if there was no line to try. Whoever calls again and again has no entry for each call, see "The record": `more` is how many attempts before it were not written, and `more_tried` how many of those had reached a line. Today no attempt reaches one |
 | `Trunk`, `LimitReached`, `Spent`, `RanAlone` | A line has changed, a limit was reached, 80, 100 or 120 percent of some minutes are used up, the server was away |
 
 The server saves an entry and its number in one database transaction and then confirms it with `Seen`. An entry that it cannot read, for example from a newer engine, is kept as it is and confirmed, so that it cannot block the others. Of one that it can read, it saves what it has understood and not the bytes that came. So a field that only a newer engine knows is lost without a word, and whoever adds one updates the server first. Of one that is longer than 2,000 bytes, only the beginning is kept. If the engine has lost its disk, its journal has a new ID, and the server starts counting again. It keeps what it has seen for each ID, because an engine that cannot write to its disk takes an ID for that run only.
@@ -703,18 +703,20 @@ A call with anything else is never cut. Then the new caller hears the sentence, 
 
 **Planned: a transfer to 000** has no time limit any more. If it fails, the call goes back to the phone that transferred it. It never reaches voicemail.
 
-**Planned: the record.** Every attempt of somebody who may call 000 leaves one, connected or not, on the disk of the engine and then in the audit record of the server. So does one that is refused because `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` is `no`, once it has answered a challenge and the sign-in was wrong. Over TLS only if it names a desk phone of the site. Writing it never delays the call.
+**The record.** Every attempt of somebody who may call 000 is in it, connected or not, on the disk of the engine and then in the audit record of the server: in an entry of its own, or in the `more` of a later one. **Planned:** so is one that is refused because `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` is `no`, once it has answered a challenge and the sign-in was wrong. Over TLS only if it names a desk phone of the site. Writing it never delays the call.
+
+An entry that is not written at once waits in the memory of the engine: at most 10 minutes, and at most 20 if it is from somebody who has not signed in. If the engine breaks down, the journal lacks what was waiting: of each phone the last entry, and how many calls came before it since the one that is written. An ordinary stop writes all of it. **Planned:** after a start the counts go on from what the disk has of the last 24 hours. Today they begin anew.
 
 | What | How it is written |
 |---|---|
 | Without a line | The first 5 calls in 10 minutes whole, then one a minute, and after 200 entries in 24 hours one in 10 minutes |
-| On a line, answered or not, whoever ended it | The first 20 calls in 10 minutes whole, then one a minute, and after 200 entries in 24 hours one in 10 minutes. After 60 entries in 10 minutes everything only counts |
+| **Planned:** on a line, answered or not, whoever ended it | The first 20 calls in 10 minutes whole, then one a minute, and after 200 entries in 24 hours one in 10 minutes. After 60 entries in 10 minutes everything only counts |
 | The 200 | Both kinds counted together |
-| One call | One entry for each line, and one more if it answers, however many rounds there are |
+| **Planned:** one call | One entry for each line, and one more if it answers, however many rounds there are |
 | For whom | A device at the address where it is signed in. All its other addresses together. Each address without a sign-in. All without a sign-in together: 50 in 10 minutes, then the same steps |
 | Left out | `more` counts these calls, and `more_tried` those of them that had reached a line |
 | Always whole. This stands above every other line of this table | The first attempt on each line in 24 hours, at once: of a device where it is signed in, of its other addresses together, and of all without a sign-in together. The last one is written when its minute, or its 10 minutes, are over |
-| In the store `Lines` | `LineBegan` and `LineEnded` of a use for 000 are written when its entry is, and not otherwise |
+| **Planned:** in the store `Lines` | `LineBegan` and `LineEnded` of a use for 000 are written when its entry is, and not otherwise |
 | Tables | Two places for each device of the site. Addresses have a table of their own, with 1,000 places, as many as a site can have phones. If that is full, a new one counts only in the common number. One call at once for each address holds all the same, and so does the protection of its sentence. No counter makes room for another |
 
 **Planned: the wait of 2 seconds.** If a caller has ended six calls of their own within a minute, after they had reached a line and before anybody answered, the next one waits for 2 seconds before it goes out.

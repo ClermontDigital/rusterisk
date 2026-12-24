@@ -6,12 +6,6 @@ use std::net::IpAddr;
 use link::{Device, Extension, Site, Target};
 use types::{Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, OfficeId, Shown};
 
-/// A type of its own, so that nothing made for ordinary calls can be applied to it by mistake.
-#[derive(Debug, PartialEq, Eq)]
-pub struct EmergencyPlan {
-    pub number: EmergencyNumber,
-}
-
 /// A call that is not for help. Only `emergency` makes one, so nobody can forget to ask it first.
 #[derive(Debug, Clone, Copy)]
 pub struct Ordinary<'a> {
@@ -47,13 +41,12 @@ pub enum Step {
 pub fn emergency<'a>(
     from: &'a Caller,
     dialled: &'a Dialled,
-) -> Result<EmergencyPlan, Ordinary<'a>> {
+) -> Result<EmergencyNumber, Ordinary<'a>> {
     let number = match from {
         Caller::Device(_) | Caller::Stranger => dialled.emergency(),
         Caller::Trunk(_) => None,
     };
-    let number = number.ok_or(Ordinary { from, dialled })?;
-    Ok(EmergencyPlan { number })
+    number.ok_or(Ordinary { from, dialled })
 }
 
 /// The error is why nobody rings.
