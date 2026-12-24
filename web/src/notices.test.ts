@@ -297,6 +297,9 @@ test("nobody is told that calls work when the server does not answer", () => {
   const [server, ...others] = notices(FINE, false, [], NONE);
   assert.deepEqual(others, []);
   assert.match(server?.text ?? "", /^This page cannot tell whether calls work\. Try a call\. /);
+  // An error is an answer too, such as while another program holds the database.
+  assert.match(server?.title ?? "", /does not answer as it should$/);
+  assert.match(server?.text ?? "", /check that it is running and to look at its log\.$/);
   // What is known to have been wrong before is still said, because it may still be so.
   const [again, ...before] = notices(ASIDE, false, [], NONE);
   assert.deepEqual(again, server);
@@ -373,6 +376,15 @@ test("a setting that the server cannot use is named, with what does not work wit
   const [harmless] = shown("RUSTERISK_LOG", "RUSTERISK_APPLY_WAIT_MS");
   assert.match(harmless?.text ?? "", /This does not affect calls\.$/);
   assert.doesNotMatch(shown("RUSTERISK_LOG", "RUSTERISK_URL")[0]?.text ?? "", /not affect/);
+  // Every one that the server can do without, so that nobody has to guess what is missing.
+  const config = readFileSync(new URL("../../server/src/config.rs", import.meta.url), "utf8");
+  const from = config.indexOf("fn a_bad_setting_that_calls_do_not_need_counts_as_not_set");
+  const list = config.slice(from, config.indexOf("] {", from));
+  const names = new Set([...list.matchAll(/"(RUSTERISK_[A-Z_]+)"/g)].map(([, name = ""]) => name));
+  assert.ok(from >= 0 && names.size >= 12);
+  for (const name of names) {
+    assert.doesNotMatch(shown(name)[0]?.text ?? "", /Its log says what is wrong\.$/, name);
+  }
   // One that is newer than this page.
   assert.match(shown("RUSTERISK_NEW")[0]?.text ?? "", /Its log says what is wrong\.$/);
 });
@@ -558,6 +570,7 @@ test("an older copy of the data is for whoever looks after the machine", () => {
     /\. Look through the phones and the accounts now, and remove what should not be there\. /,
   );
   assert.equal(notice?.canTryAgain, undefined);
+  assert.match(notice?.text ?? "", /Nobody can end this notice on these pages\.$/);
   // It says nothing about the engine, so calls and new phones are as they were.
   assert.ok(takesPhone(older, "101", "d1"));
 });
@@ -650,8 +663,9 @@ test("voicemail that takes no messages says why and what to do", () => {
   const limit = 2_000_000_000;
   const full = (bytes: number): Status => ({ ...FINE, voicemail: { state: "full", bytes, limit } });
   const [messages] = notices(full(limit), true, [], NONE);
-  assert.equal(messages?.title, "Callers cannot leave messages");
-  assert.match(messages?.text ?? "", /may take 2.?000 MB, and they do\. Delete messages/);
+  // Not all of them, because a small mailbox may go beyond the limit.
+  assert.equal(messages?.title, "Callers may not be able to leave messages");
+  assert.match(messages?.text ?? "", /may take 2.?000 MB, and they do\. Only .* less than 20 MB/);
   assert.match(messages?.text ?? "", /RUSTERISK_VOICEMAIL_MB/);
   // There is room for messages, so to delete some would not help.
   const [disk] = notices(full(5), true, [], NONE);
@@ -668,7 +682,7 @@ test("voicemail and mail that do not work are said, and what still works", () =>
   assert.deepEqual(ids(unreadable, true, [], NONE), ["voicemail-unreadable", "mail"]);
   const [files, mail] = notices(unreadable, true, [], NONE);
   assert.match(files?.text ?? "", /That does not mean that they were deleted\. Ask whoever runs/);
-  assert.match(mail?.text ?? "", /^The messages themselves are kept\. Ask whoever runs the server/);
+  assert.match(mail?.text ?? "", /warnings for whoever runs the server\. The messages themselves/);
   assert.deepEqual(ids(unreadable, false, [], NONE), ["server"], "may be over by now");
 });
 
@@ -679,5 +693,5 @@ test("a site without mail is not asked to set it up on every page", () => {
 test("what several settings have in common is said once", () => {
   const ignored_settings = ["RUSTERISK_SMTP_SERVER", "RUSTERISK_SMTP_USER"];
   const [settings] = notices({ ...FINE, ignored_settings }, true, [], NONE);
-  assert.equal(settings?.text.match(/no mail about new messages/g)?.length, 1);
+  assert.equal(settings?.text.match(/the server sends no mail/g)?.length, 1);
 });

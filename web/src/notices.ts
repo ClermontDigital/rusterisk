@@ -57,7 +57,7 @@ export function wakes(platform: Platform | null, { push }: Status): ServiceState
   return kind === undefined ? "not_configured" : push[kind.service];
 }
 
-const NO_MAIL = "Until then, no mail about new messages goes out.";
+const NO_MAIL = "Until then, the server sends no mail, also no warnings.";
 
 /** What people notice of a setting that is not valid, for those that the server can do without. */
 const WITHOUT: Record<string, string> = {
@@ -75,6 +75,7 @@ const WITHOUT: Record<string, string> = {
   RUSTERISK_SMTP_PASSWORD_FILE: NO_MAIL,
   RUSTERISK_SMTP_CA_FILE: NO_MAIL,
   RUSTERISK_MAIL_FROM: NO_MAIL,
+  RUSTERISK_WARNING_MAIL: "Until then, warnings are only in the server's log.",
   RUSTERISK_ADMINS_PLAY_VOICEMAIL: "Until then, nobody can play messages on these pages.",
   RUSTERISK_VOICEMAIL_DAYS: "Until then, messages are deleted after 90 days.",
   RUSTERISK_VOICEMAIL_MB: "Until then, all messages together can take 2,000 MB.",
@@ -113,10 +114,12 @@ export function notices(
     return [
       {
         id: "server",
-        title: "The Rusterisk server does not answer",
+        // It may have answered with an error.
+        title: "The Rusterisk server does not answer as it should",
         text:
-          `${CANNOT_TELL} Nothing can be changed here until the server answers. This page keeps ` +
-          "trying. If it goes on, check your network connection, and that the server is running.",
+          `${CANNOT_TELL} Changes may not be possible until this is over. This page keeps ` +
+          "trying. If it goes on, check your network connection, and ask whoever runs the server " +
+          "to check that it is running and to look at its log.",
       },
       ...serious.map((notice) => ({
         ...notice,
@@ -313,8 +316,8 @@ function olderCopy({ older_copy: older }: Status, zone?: string): Notice[] {
         "such as one from a backup. What was changed after that copy was made is gone, so " +
         "removed phones and accounts can be back, and old passwords too. Look through the phones " +
         "and the accounts now, and remove what should not be there. The person who looks after " +
-        "the machine that the server runs on also has to deal with this, on that machine. This " +
-        "notice stays until then, and nobody can end it on these pages.",
+        "the machine that the server runs on also has to deal with this, on that machine. Nobody " +
+        "can end this notice on these pages.",
     },
   ];
 }
@@ -536,16 +539,16 @@ function voicemail({ mail, voicemail: { state, bytes, limit } }: Status): Notice
     const space = Math.round(limit / 1_000_000).toLocaleString();
     list.push({
       id: "voicemail-full",
-      title: "Callers cannot leave messages",
+      title: "Callers may not be able to leave messages",
       text:
         (bytes >= limit
-          ? `All messages together may take ${space} MB, and they do. Delete messages that nobody ` +
-            "needs any more, on the pages of the extensions, or ask whoever runs the server to " +
-            "set RUSTERISK_VOICEMAIL_MB to more."
+          ? `All messages together may take ${space} MB, and they do. Only mailboxes with less ` +
+            "than 20 MB still take new ones. Delete messages that nobody needs any more, on the " +
+            "pages of the extensions, or ask whoever runs the server to set " +
+            "RUSTERISK_VOICEMAIL_MB to more."
           : "The disk of the server is nearly full, or its space cannot be checked. Ask whoever " +
             "runs the server to look at that.") +
-        " Until then, callers hear that the mailbox is full. This does not affect calls that " +
-        "someone answers.",
+        " This does not affect calls that someone answers.",
     });
   }
   if (state === "unreadable") {
@@ -560,11 +563,12 @@ function voicemail({ mail, voicemail: { state, bytes, limit } }: Status): Notice
   if (mail === "failing") {
     list.push({
       id: "mail",
-      title: "Mail about new messages may not arrive",
+      title: "Mail from the server may not arrive",
       text:
-        "The messages themselves are kept. Ask whoever runs the server to look for the reason in " +
-        "its log, and to check the settings that begin with RUSTERISK_SMTP_ and " +
-        "RUSTERISK_MAIL_FROM. The server tries each mail again for 24 hours.",
+        "That is mail about new messages, and warnings for whoever runs the server. The messages " +
+        "themselves are kept. Ask whoever runs the server to look for the reason in its log, and " +
+        "to check the settings that begin with RUSTERISK_SMTP_ and RUSTERISK_MAIL_FROM. The " +
+        "server tries a mail again for up to 24 hours.",
     });
   }
   return list;
