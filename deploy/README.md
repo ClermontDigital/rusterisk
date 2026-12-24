@@ -32,3 +32,22 @@ it by hand at every `sync`, and then goes the way that the script names. A line 
 
 All right there does not mean that the scripts may be used: the stand-ins only do what their
 authors expect of `docker`.
+
+## With the real docker
+
+    sudo deploy/real/run.sh update-server|back-server|replace|docker
+
+**Only on a machine that is thrown away afterwards.** It writes `/etc/rusterisk` and
+`/var/lib/rusterisk`, takes port 80, removes containers and restarts Docker. So it refuses
+everywhere but on a runner of GitHub, where it runs with every change.
+
+There the three scripts run as they are, as root, with the real `docker`. Only the images are
+stand-ins, which the run builds from `deploy/real/`: a small program that keeps a text file where
+the server has its database, and that answers `calls` and `check-database` as the run tells it.
+They come from a registry of the run's own, because the scripts take only a name with its digest.
+
+Each script is ended after every line as by a power cut, each of its `docker` commands fails once,
+and then the run goes the way that the script or the guide names. The part `docker` looks at what
+Docker itself does at the places where the scripts count on it, and prints one line for each.
+
+This does not show that the real server and the real engine do what the stand-ins do.
