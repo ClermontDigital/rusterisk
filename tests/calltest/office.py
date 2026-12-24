@@ -159,10 +159,13 @@ class Changes(threading.Thread):
         self.count += 1
         return is_in_use
 
-    def check(self, anna):
-        """Call this once the two agree again. Removes what is left. anna calls all the numbers."""
+    def check(self, anna, least=1):
+        """Call this once the two agree again. Removes what is left. anna calls all the numbers.
+        At least so many changes were made before the end. Otherwise something else was in the way.
+        """
         if self.failed:
             raise self.failed
+        check(self.count >= least, f"there were {self.count} changes, and not even {least}")
         listed = self.office.listed()
         there = set().union(*listed.values())
         for username, was_said in self.said.items():
