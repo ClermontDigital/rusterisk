@@ -373,6 +373,8 @@ struct Ports {
     free: VecDeque<u16>,
     /// With the time when the leg was opened.
     used: HashMap<u16, (LegId, Duration)>,
+    /// So many legs of emergency calls have a port, whatever ordinary calls need.
+    kept: usize,
 }
 
 impl Ports {
@@ -383,13 +385,21 @@ impl Ports {
             .filter(|port| *port != 0 && port % 2 == 0);
         // Each of them once.
         let ports: BTreeSet<u16> = even.collect();
+        // Only tests have so few that nothing would be left for ordinary calls.
+        let is_enough = ports.len() > EMERGENCY_LEGS;
         Self {
             free: ports.into_iter().collect(),
             used: HashMap::new(),
+            kept: if is_enough { EMERGENCY_LEGS } else { 0 },
         }
     }
 
     fn take(&mut self, leg: LegId, now: Duration) -> Option<u16> {
+        let emergency = self.legs().filter(|leg| leg.lane == Lane::Emergency);
+        let kept = self.kept.saturating_sub(emergency.count());
+        if leg.lane == Lane::Ordinary && self.free.len() <= kept {
+            return None;
+        }
         let port = self.free.pop_front()?;
         self.used.insert(port, (leg, now));
         Some(port)
