@@ -79,6 +79,9 @@ const TEXTS: Record<string, string> = {
   needs_account: "Only someone who is signed in with an account can do this. Sign in first.",
   too_many_requests:
     "Too many requests came from your network at the same time. Wait a moment and try again.",
+  too_many_sign_ins:
+    "Too many people are signing in at the same time. This was not a wrong try. Wait a few " +
+    "seconds and try again.",
   too_slow: "The server took too long. Wait a moment and try again.",
   internal:
     "Something went wrong on the server. Try again. If it keeps happening, ask whoever runs the " +

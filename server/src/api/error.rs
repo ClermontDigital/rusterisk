@@ -249,6 +249,15 @@ impl ApiError {
             "These pages are shut.",
         )
     };
+    /// Whoever is told this has not used up a try.
+    pub const TOO_MANY_SIGN_INS: Self = Self {
+        retry_after: Some(Duration::from_secs(5)),
+        ..Self::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_sign_ins",
+            "Too many people are signing in at the same time. Try again in a few seconds.",
+        )
+    };
     pub const TOO_MANY_AT_ONCE: Self = Self {
         retry_after: Some(Duration::from_secs(1)),
         ..Self::new(
