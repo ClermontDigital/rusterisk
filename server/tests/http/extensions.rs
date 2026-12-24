@@ -1,5 +1,6 @@
 use std::time::{Duration, SystemTime};
 
+use ::types::DeviceKind;
 use rusterisk_server::time::rfc3339;
 use serde_json::{Value, json};
 
@@ -23,8 +24,14 @@ async fn a_new_extension_comes_with_a_working_desk_phone() {
     );
     assert_eq!(username.len(), 17);
     assert_eq!(password.len(), 32);
-    // The answer came after Asterisk had read the new device.
-    assert!(test.asterisk.knows(&format!("[{username}](endpoint-desk)")));
+    // The answer came after the call engine had taken the new device.
+    let reception = test.extension("101").unwrap();
+    assert_eq!(reception.name.as_str(), "Reception");
+    let [desk] = &reception.devices[..] else {
+        panic!("{reception:?}");
+    };
+    assert_eq!(desk.id.as_str(), username);
+    assert_eq!((desk.kind, desk.connection_key), (DeviceKind::Desk, None));
 }
 
 #[tokio::test]
@@ -36,6 +43,7 @@ async fn the_password_is_shown_once_and_kept_nowhere() {
     let secrets = [
         password,
         paired["sip"]["password"].as_str().unwrap(),
+        paired["sip"]["connection_key"].as_str().unwrap(),
         paired["device_token"].as_str().unwrap(),
     ];
 
@@ -62,14 +70,17 @@ async fn the_password_is_shown_once_and_kept_nowhere() {
         }])
     );
 
-    for folder in ["data", "generated"] {
-        for entry in std::fs::read_dir(test.path(folder)).unwrap() {
-            let path = entry.unwrap().path();
-            let bytes = std::fs::read(&path).unwrap();
-            for secret in secrets {
-                let found = bytes.windows(secret.len()).any(|w| w == secret.as_bytes());
-                assert!(!found, "{path:?} holds a secret");
-            }
+    let site = serde_json::to_vec(&test.engine.site().unwrap()).unwrap();
+    let mut places = vec![("the site".into(), site)];
+    for entry in std::fs::read_dir(test.path("data")).unwrap() {
+        let path = entry.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        places.push((path, bytes));
+    }
+    for (place, bytes) in places {
+        for secret in secrets {
+            let found = bytes.windows(secret.len()).any(|w| w == secret.as_bytes());
+            assert!(!found, "{place:?} holds a secret");
         }
     }
 }
@@ -96,7 +107,7 @@ async fn emergency_numbers_are_refused() {
 }
 
 #[tokio::test]
-async fn deleting_an_extension_removes_its_devices_from_asterisk() {
+async fn deleting_an_extension_takes_its_devices_from_the_engine() {
     let test = TestServer::start().await;
     let created = test.create("101").await;
     let phone = test.pair("101").await;
@@ -106,10 +117,9 @@ async fn deleting_an_extension_removes_its_devices_from_asterisk() {
         .await;
     assert!(response.applied());
     for username in [&created["device"]["username"], &phone["sip"]["username"]] {
-        assert!(!test.asterisk.knows(username.as_str().unwrap()));
+        assert!(!test.knows(username.as_str().unwrap()));
     }
-    assert!(!test.read("generated/directory.conf").contains("[101]"));
-    assert!(test.read("generated/directory.conf").contains("[102]"));
+    assert!(test.extension("101").is_none() && test.extension("102").is_some());
     let again = test.admin("DELETE", "/api/v1/extensions/101", Value::Null);
     assert_eq!(again.await.status, 404);
 }
@@ -122,11 +132,8 @@ async fn revoking_a_device_removes_only_that_device() {
     let username = lost["sip"]["username"].as_str().unwrap();
     let path = format!("/api/v1/devices/{username}");
     assert!(test.admin("DELETE", &path, Value::Null).await.applied());
-    assert!(!test.asterisk.knows(username));
-    assert!(
-        test.asterisk
-            .knows(created["device"]["username"].as_str().unwrap())
-    );
+    assert!(!test.knows(username));
+    assert!(test.knows(created["device"]["username"].as_str().unwrap()));
     let token = lost["device_token"].as_str().unwrap();
     let response = test.call("DELETE", "/api/v1/device", token, Value::Null);
     assert_eq!(response.await.status, 401);
@@ -135,12 +142,12 @@ async fn revoking_a_device_removes_only_that_device() {
 
 /// Whoever removes a phone has to be told when it may still ring.
 #[tokio::test]
-async fn a_removal_that_asterisk_does_not_know_of_is_not_called_applied() {
-    let mut test = TestServer::start().await;
+async fn a_removal_that_the_engine_does_not_know_of_is_not_called_applied() {
+    let test = TestServer::start().await;
     test.create("101").await;
     let (lost, own) = (test.pair("101").await, test.pair("101").await);
     let lost = lost["sip"]["username"].as_str().unwrap();
-    test.asterisk.stop().await;
+    test.engine.stop();
     test.until_status("unreachable", false).await;
     let before = rfc3339(SystemTime::now());
 
@@ -150,11 +157,12 @@ async fn a_removal_that_asterisk_does_not_know_of_is_not_called_applied() {
         .admin("GET", "/api/v1/status", Value::Null)
         .await
         .json();
-    assert_eq!(status["pending"]["reason"], "Asterisk is unreachable.");
+    assert_eq!(
+        status["pending"]["reason"],
+        "The call engine cannot be reached."
+    );
     let since = status["pending"]["since"].as_str().unwrap();
     assert!(since >= before.as_str() && since <= rfc3339(SystemTime::now()).as_str());
-    // It cannot call anyone from this moment, whatever Asterisk was told.
-    assert!(!test.read("generated/directory.conf").contains(lost));
 
     let token = own["device_token"].as_str().unwrap();
     let signed_out = test.call("DELETE", "/api/v1/device", token, Value::Null);
@@ -164,8 +172,9 @@ async fn a_removal_that_asterisk_does_not_know_of_is_not_called_applied() {
     let path = "/api/v1/extensions/101";
     assert!(!test.admin("DELETE", path, Value::Null).await.applied());
 
-    test.asterisk.start();
+    test.engine.start_again();
     test.until_status("connected", false).await;
+    assert_eq!(test.engine.site().unwrap().extensions, []);
 }
 
 #[tokio::test]
@@ -176,8 +185,9 @@ async fn an_extension_can_be_renamed() {
     let path = "/api/v1/extensions/101";
     let renamed = test.admin("PATCH", path, json!({"name": "O’Brien"})).await;
     assert!(renamed.applied());
-    assert!(test.asterisk.knows("callerid=\"O'Brien\" <101>"));
-    assert!(test.asterisk.knows(username));
+    let extension = test.extension("101").unwrap();
+    assert_eq!(extension.name.as_str(), "O'Brien");
+    assert!(test.knows(username));
     let list = test.admin("GET", "/api/v1/extensions", Value::Null).await;
     assert_eq!(list.json()[0]["name"], "O'Brien");
 
@@ -208,10 +218,8 @@ async fn a_lost_password_is_replaced_with_a_second_desk_phone() {
         })
     );
     assert_eq!(password.len(), 32);
-    assert!(test.asterisk.knows(&format!("[{username}](endpoint-desk)")));
     let old = old["device"]["username"].as_str().unwrap();
-    let directory = test.read("generated/directory.conf");
-    assert!(directory.contains("&") && directory.contains(old));
+    assert!(test.knows(username) && test.knows(old));
 
     for _ in 0..8 {
         assert_eq!(test.admin("POST", path, Value::Null).await.status, 201);

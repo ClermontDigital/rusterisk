@@ -1,18 +1,13 @@
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
+use std::fs;
 
-use rusterisk_server::server::Server;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 
-use crate::support::{TestServer, exchange, make_pipe, mode};
+use crate::support::{TestServer, exchange, make_pipe, mode, until};
 
 #[tokio::test]
-async fn healthz_answers_ok_without_asterisk() {
-    let test = TestServer::without_asterisk(|_| {}).await;
+async fn healthz_answers_ok_without_a_call_engine() {
+    let test = TestServer::without_engine(|_| {}).await;
     let response = test.call("GET", "/healthz", "", Value::Null).await;
     assert_eq!(response.status, 200);
     assert_eq!(response.json(), json!({"status": "ok"}));
@@ -65,88 +60,56 @@ async fn shutdown_stops_listening_and_does_not_hang() {
 async fn files_have_the_permissions_in_the_contract() {
     let test = TestServer::start().await;
     test.create("101").await;
-    for name in [
-        "admin-token",
-        "ami-secret",
-        "rusterisk.db",
-        "setup-code",
-        "totp-key",
-    ] {
-        assert_eq!(mode(&test.path("data").join(name)), 0o600, "{name}");
-    }
-    for name in [
-        "manager_users.conf",
-        "pjsip_devices.conf",
-        "directory.conf",
-        "voicemail_boxes.conf",
-        "voicemail_callers.conf",
-        "voicemail_erase",
-    ] {
-        assert_eq!(mode(&test.path("generated").join(name)), 0o640, "{name}");
-    }
     assert_eq!(mode(&test.path("data")), 0o700);
-    assert_eq!(fs::read_dir(test.path("generated")).unwrap().count(), 6);
+    let mut names = Vec::new();
+    for entry in fs::read_dir(test.path("data")).unwrap() {
+        let path = entry.unwrap().path();
+        assert_eq!(mode(&path), 0o600, "{path:?}");
+        names.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+    }
+    // The database has more than one file while it is open.
+    names.retain(|name| !name.starts_with("rusterisk.db-"));
+    names.sort();
+    let expected = ["admin-token", "rusterisk.db", "setup-code", "totp-key"];
+    assert_eq!(names, expected);
 }
 
 #[tokio::test]
-async fn a_restart_keeps_data_and_secrets_and_writes_the_files_again() {
+async fn a_restart_keeps_data_and_secrets_and_tells_the_engine_again() {
     let mut test = TestServer::start().await;
     let desk = test.create("101").await;
     let phone = test.pair("101").await;
     let unused_code = test.pairing_code("101").await;
     let list = test.admin("GET", "/api/v1/extensions", Value::Null).await;
-    let names = [
-        "data/admin-token",
-        "data/ami-secret",
-        "generated/manager_users.conf",
-        "generated/pjsip_devices.conf",
-        "generated/directory.conf",
-    ];
+    let names = ["data/admin-token", "data/setup-code", "data/totp-key"];
     let before = names.map(|name| test.read(name));
+    let site = test.engine.site().unwrap();
 
     test.stop().await;
-    for name in ["pjsip_devices.conf", "directory.conf", "manager_users.conf"] {
-        fs::remove_file(test.path("generated").join(name)).unwrap();
-    }
+    test.engine.has(None);
     test.start_again().await;
+    let again = test.engine.until(|_| true).await;
 
     assert_eq!(names.map(|name| test.read(name)), before);
+    assert_eq!(again.database, site.database);
+    assert_eq!(again.extensions, site.extensions);
+    assert!(again.revision > site.revision);
     let after = test.admin("GET", "/api/v1/extensions", Value::Null).await;
     assert_eq!(after.json(), list.json());
-    let username = desk["device"]["username"].as_str().unwrap();
-    assert!(test.read("generated/directory.conf").contains(username));
+    assert!(test.knows(desk["device"]["username"].as_str().unwrap()));
     assert_eq!(test.pair_with(&unused_code).await.status, 201);
     let token = phone["device_token"].as_str().unwrap();
     let signed_out = test.call("DELETE", "/api/v1/device", token, Value::Null);
     assert!(signed_out.await.applied());
 }
 
-/// Every file below a directory, with its contents.
-fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut found = BTreeMap::new();
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            found.extend(contents(&path));
-        } else {
-            let text = fs::read(&path).unwrap();
-            found.insert(path, text);
-        }
-    }
-    found
-}
-
-async fn refused_start(test: &TestServer) -> String {
-    let started = Server::start(test.config.clone()).await;
-    started.err().expect("this must not start").to_string()
-}
-
-/// The volume with the database is gone or was not mounted, while Asterisk still takes calls.
+/// The volume with the database is gone or was not mounted. The engine still has the phones.
 #[tokio::test]
-async fn lost_data_does_not_empty_the_files() {
+async fn lost_data_takes_no_phones_away() {
     for lost in ["data", "data/rusterisk.db"] {
         let mut test = TestServer::start().await;
         test.create("101").await;
+        let before = test.engine.site().unwrap();
         test.stop().await;
         let path = test.path(lost);
         if path.is_dir() {
@@ -154,25 +117,33 @@ async fn lost_data_does_not_empty_the_files() {
         } else {
             fs::remove_file(&path).unwrap();
         }
-        let before = contents(&test.path(""));
-        // Docker starts it again and again.
+        // Docker may start it again and again.
         for _ in 0..2 {
-            let error = refused_start(&test).await;
-            assert!(error.contains("RUSTERISK_START_EMPTY=yes"), "{error}");
-            assert_eq!(contents(&test.path("")), before);
+            test.start_again().await;
+            until(async || {
+                let status = test.admin("GET", "/api/v1/status", Value::Null).await;
+                let status = status.json();
+                let reason = status["pending"]["reason"].as_str().unwrap_or_default();
+                reason.contains("RUSTERISK_START_EMPTY=yes")
+            })
+            .await;
+            assert_eq!(test.engine.site().as_ref(), Some(&before));
+            test.stop().await;
         }
-        // An empty file is no database either.
-        fs::create_dir_all(test.path("data")).unwrap();
-        fs::write(test.path("data/rusterisk.db"), "").unwrap();
-        assert!(refused_start(&test).await.contains("RUSTERISK_START_EMPTY"));
+        test.start_again().await;
+        assert_eq!(test.create("102").await["applied"], false);
+        assert_eq!(test.engine.site().as_ref(), Some(&before));
+        test.stop().await;
 
         test.config.start_empty = true;
         test.start_again().await;
-        assert!(!test.read("generated/directory.conf").contains("101"));
-        // From then on there is a database, so the setting is not needed again.
+        test.until_status("connected", false).await;
+        assert!(test.extension("101").is_none() && test.extension("102").is_some());
+        // From then on the two belong together, so the setting is not needed again.
         test.stop().await;
         test.config.start_empty = false;
         test.start_again().await;
+        test.until_status("connected", false).await;
     }
 }
 
@@ -180,14 +151,15 @@ async fn lost_data_does_not_empty_the_files() {
 async fn removing_the_last_extension_is_not_a_loss() {
     let mut test = TestServer::start().await;
     test.create("101").await;
-    let before = test.read("generated/directory.conf");
-    test.admin("DELETE", "/api/v1/extensions/101", Value::Null)
-        .await;
+    let before = test.engine.site();
+    let path = "/api/v1/extensions/101";
+    let removed = test.admin("DELETE", path, Value::Null).await;
+    assert!(removed.applied());
     test.stop().await;
-    // Even if the change never reached the files.
-    fs::write(test.path("generated/directory.conf"), before).unwrap();
+    // Even if the change never reached the engine.
+    test.engine.has(before);
     test.start_again().await;
-    assert!(!test.read("generated/directory.conf").contains("101"));
+    test.engine.until(|site| site.extensions.is_empty()).await;
 }
 
 #[tokio::test]
@@ -265,7 +237,7 @@ async fn only_an_encrypted_site_insists_on_encryption() {
         (Some("http://localhost:8080"), false),
         (None, false),
     ] {
-        let test = TestServer::without_asterisk(|config| {
+        let test = TestServer::without_engine(|config| {
             config.url = url.map(|url| url.parse().unwrap());
         })
         .await;

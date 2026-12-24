@@ -12,7 +12,9 @@ use super::{
 };
 use crate::{
     db::{Caller, DbError, NewMobile, Refusal},
-    types::{CallId, ConnectionKey, DeviceName, DeviceToken, Platform, PushTarget, REALM, SecretHash},
+    types::{
+        CallId, ConnectionKey, DeviceName, DeviceToken, Platform, PushTarget, REALM, SecretHash,
+    },
     wake::CallState,
 };
 

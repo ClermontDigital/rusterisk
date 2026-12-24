@@ -35,9 +35,7 @@ async fn payloads_in_every_field_leave_no_trace() {
     test.create("101").await;
     let phone = test.pair("101").await;
     let device_token = phone["device_token"].as_str().unwrap();
-    let files = ["manager_users.conf", "pjsip_devices.conf", "directory.conf"]
-        .map(|name| format!("generated/{name}"));
-    let before = files.clone().map(|name| test.read(&name));
+    let before = test.engine.site();
     let list = test.admin("GET", "/api/v1/extensions", Value::Null).await;
 
     for payload in PAYLOADS {
@@ -76,14 +74,14 @@ async fn payloads_in_every_field_leave_no_trace() {
         }
     }
 
-    assert_eq!(files.map(|name| test.read(&name)), before);
+    assert_eq!(test.engine.site(), before);
     let after = test.admin("GET", "/api/v1/extensions", Value::Null).await;
     assert_eq!(after.json(), list.json());
 }
 
-/// A device name is free text, so it is accepted. It must then stay out of Asterisk's files.
+/// A device name is free text, so it is accepted. The call engine has no use for it.
 #[tokio::test]
-async fn device_names_never_reach_asterisk() {
+async fn device_names_never_reach_the_call_engine() {
     let test = TestServer::start().await;
     test.create("101").await;
     let mut accepted = 0;
@@ -98,10 +96,9 @@ async fn device_names_never_reach_asterisk() {
                 let token = phone["device_token"].as_str().unwrap();
                 let list = test.admin("GET", "/api/v1/extensions", Value::Null).await;
                 assert_eq!(list.json()[0]["devices"][1]["name"], json!(payload));
-                for name in ["pjsip_devices.conf", "directory.conf"] {
-                    let text = test.read(&format!("generated/{name}"));
-                    assert!(!text.contains(payload));
-                }
+                let site = serde_json::to_string(&test.engine.site().unwrap()).unwrap();
+                let written = json!(payload).to_string();
+                assert!(!site.contains(written.trim_matches('"')), "{payload:?}");
                 let response = test.call("DELETE", "/api/v1/device", token, Value::Null);
                 assert!(response.await.applied());
             }

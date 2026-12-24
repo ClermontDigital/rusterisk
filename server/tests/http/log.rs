@@ -30,13 +30,12 @@ impl Drop for Program {
 }
 
 impl Program {
-    /// Without Asterisk. Returns once it listens.
+    /// Without a call engine. Returns once it listens.
     async fn start(dir: &Path, settings: &[(&str, &str)]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_rusterisk-server"))
             .env_clear()
             .env("RUSTERISK_DATA_DIR", dir.join("data"))
-            .env("RUSTERISK_GENERATED_DIR", dir.join("generated"))
-            .env("RUSTERISK_AMI_ADDR", "127.0.0.1:1")
+            .env("RUSTERISK_ENGINE_SOCKET", dir.join("engine.sock"))
             .env("RUSTERISK_LISTEN", "127.0.0.1:0")
             .env("RUSTERISK_APPLY_WAIT_MS", "1")
             .envs(settings.iter().copied())

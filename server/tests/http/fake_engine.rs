@@ -14,12 +14,14 @@ use link::{Allow, Broken, Event, FORMAT, Order, PROTOCOL, Reader, Site, check};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
-    sync::broadcast,
+    sync::{Semaphore, broadcast},
     task::{JoinHandle, JoinSet},
     time::{interval, sleep, timeout},
 };
 
 /// How the engine goes wrong.
+// Not every test program uses all of these.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
     None,
@@ -35,6 +37,8 @@ pub enum Fault {
     NoAnswer,
     /// Uses the site, but has no room for it on its disk.
     CannotSave,
+    /// Uses the site, and says so only when the test calls `answers`.
+    IsSlow,
     TalksNonsense,
 }
 
@@ -50,6 +54,8 @@ pub struct FakeEngine {
 struct Shared {
     state: Mutex<State>,
     events: broadcast::Sender<Vec<u8>>,
+    /// One for each answer that a slow engine may give.
+    answers: Semaphore,
 }
 
 struct State {
@@ -68,7 +74,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-// Not every test program uses all of these.
 #[allow(dead_code)]
 impl FakeEngine {
     /// Listens at `engine.sock` in this folder.
@@ -93,6 +98,7 @@ impl FakeEngine {
                     alives: 0,
                 }),
                 events: broadcast::channel(64).0,
+                answers: Semaphore::new(0),
             }),
             running: Mutex::default(),
         }
@@ -127,6 +133,11 @@ impl FakeEngine {
 
     pub fn goes_wrong(&self, fault: Fault) {
         lock(&self.shared.state).fault = fault;
+    }
+
+    /// Lets one that is slow give one answer.
+    pub fn answers(&self) {
+        self.shared.answers.add_permits(1);
     }
 
     pub fn reads(&self, formats: &[u16]) {
@@ -214,33 +225,40 @@ impl Shared {
         let mut alive = interval(ALIVE_EVERY);
         let mut reader = Reader::<Order>::new();
         let mut buffer = vec![0; 4096];
+        let mut held: Option<Event> = None;
         loop {
             tokio::select! {
                 _ = alive.tick() => say(&mut stream, &Event::Alive).await?,
                 event = events.recv() => stream.write_all(&event.ok()?).await.ok()?,
+                answer = self.answers.acquire(), if held.is_some() => {
+                    answer.ok()?.forget();
+                    say(&mut stream, &held.take()?).await?;
+                }
                 read = stream.read(&mut buffer) => {
                     let count = read.ok().filter(|count| *count > 0)?;
                     reader.add(&buffer[..count]);
                     while let Some(order) = reader.next().expect("the server speaks clearly") {
-                        self.obey(order.expect("the server makes sense"), &mut stream).await?;
+                        let order = order.expect("the server makes sense");
+                        held = self.obey(order, &mut stream).await?.or(held);
                     }
                 }
             }
         }
     }
 
-    async fn obey(&self, order: Order, stream: &mut UnixStream) -> Option<()> {
+    /// Gives back an answer that has to wait.
+    async fn obey(&self, order: Order, stream: &mut UnixStream) -> Option<Option<Event>> {
         let (site, allow) = match order {
             Order::Hello { .. } => {
                 lock(&self.state).hellos += 1;
-                return Some(());
+                return Some(None);
             }
             Order::Alive => {
                 lock(&self.state).alives += 1;
-                return Some(());
+                return Some(None);
             }
             Order::Apply { site, allow } => (*site, allow),
-            Order::Status | Order::Seen { .. } => return Some(()),
+            Order::Status | Order::Seen { .. } => return Some(None),
         };
         let revision = site.revision;
         let (fault, problems) = {
@@ -249,14 +267,9 @@ impl Shared {
             (state.fault, state.problems(&site, allow))
         };
         if !problems.is_empty() {
-            return say(
-                stream,
-                &Event::Rejected {
-                    revision,
-                    why: problems,
-                },
-            )
-            .await;
+            let why = problems;
+            say(stream, &Event::Rejected { revision, why }).await?;
+            return Some(None);
         }
         if fault == Fault::DiesBeforeSaving {
             return None;
@@ -264,10 +277,15 @@ impl Shared {
         lock(&self.state).site = Some(site);
         match fault {
             Fault::DiesAfterSaving => None,
-            Fault::NoAnswer => Some(()),
+            Fault::NoAnswer => Some(None),
             fault => {
                 let saved = fault != Fault::CannotSave;
-                say(stream, &Event::Applied { revision, saved }).await
+                let answer = Event::Applied { revision, saved };
+                if fault == Fault::IsSlow {
+                    return Some(Some(answer));
+                }
+                say(stream, &answer).await?;
+                Some(None)
             }
         }
     }
@@ -300,7 +318,12 @@ impl State {
         let Some(old) = &self.site else {
             return Vec::new();
         };
-        let phones = |site: &Site| site.extensions.iter().map(|e| e.devices.len()).sum::<usize>();
+        let phones = |site: &Site| {
+            site.extensions
+                .iter()
+                .map(|e| e.devices.len())
+                .sum::<usize>()
+        };
         let mut problems = Vec::new();
         if old.database != new.database && !allow.other_database {
             problems.push(problem("site", "It is from another database."));

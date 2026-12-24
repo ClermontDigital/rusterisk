@@ -141,11 +141,14 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
-    use crate::types::{CallerNumber, MessageId};
+    use crate::{
+        random,
+        types::{CallerNumber, MessageId},
+    };
 
     fn message() -> Message {
         Message {
-            id: MessageId::generate(),
+            id: MessageId::generate(&mut random::System),
             // 09:31 in Melbourne.
             left_at: UNIX_EPOCH + Duration::from_secs(1_798_065_060),
             seconds: 42,

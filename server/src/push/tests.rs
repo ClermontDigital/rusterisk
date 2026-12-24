@@ -17,8 +17,13 @@ use super::{
     fake::{APPLE, APPLE_SANDBOX, Fakes, GOOGLE, GOOGLE_TOKENS, Reply, apple_says},
     *,
 };
-// `fake_ami` leaves the samples in mailboxes.
-use crate::{config::Config, server::Server, test_log::capture, voicemail::sample};
+use crate::{
+    config::Config,
+    fake_engine::FakeEngine,
+    server::Server,
+    test_log::capture,
+    types::{ExtensionNumber, new_device_id},
+};
 
 const CALL: &str = "5f0c1d1e-8a39-4b56-9d1c-0123456789ab";
 const APPLE_TOKEN: &str = "00fc13adff785122b4ad28809a3420982341241421348097878e577c991de8f0";
@@ -694,11 +699,6 @@ async fn no_secret_is_logged() {
     }
 }
 
-/// The same stand-in for Asterisk that the tests of the whole service use.
-#[path = "../../tests/http/fake_ami.rs"]
-#[allow(dead_code)]
-mod fake_ami;
-
 async fn http(addr: SocketAddr, token: &str, request: &str, body: &serde_json::Value) -> String {
     let body = body.to_string();
     let mut stream = TcpStream::connect(addr).await.unwrap();
@@ -724,10 +724,10 @@ async fn until(condition: impl AsyncFn() -> bool) {
     timeout(Duration::from_secs(20), wait).await.unwrap();
 }
 
-/// The whole service, with stand-ins for Asterisk, Apple and Google.
+/// The whole service, with stand-ins for the call engine, Apple and Google.
 struct Site {
-    dir: tempfile::TempDir,
-    asterisk: fake_ami::FakeAmi,
+    _dir: tempfile::TempDir,
+    engine: FakeEngine,
     server: Server,
     admin: String,
 }
@@ -740,29 +740,27 @@ struct Phone {
 impl Site {
     async fn start(fakes: &Fakes) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let mut asterisk = fake_ami::FakeAmi::stopped(dir.path().join("generated"));
+        let engine = FakeEngine::start(dir.path());
         let mut config = Config {
             data_dir: dir.path().join("data"),
-            generated_dir: dir.path().join("generated"),
-            ami_addr: asterisk.addr.to_string(),
+            engine_socket: engine.socket().into(),
             listen: SocketAddr::from(([127, 0, 0, 1], 0)),
             ws_url: Some("wss://pbx.example/ws".into()),
             push: fakes.settings.clone(),
             ..Config::default()
         };
         config.timing.push = patient();
-        config.timing.ami.retry_first = Duration::from_millis(10);
-        config.timing.apply.retry_first = Duration::from_millis(10);
+        config.timing.engine.retry_first = Duration::from_millis(10);
+        config.timing.engine.retry_longest = Duration::from_millis(50);
         let server = Server::start_on(config, fakes.network()).await.unwrap();
-        asterisk.start();
         let admin = std::fs::read_to_string(dir.path().join("data/admin-token")).unwrap();
         let site = Self {
-            dir,
-            asterisk,
+            _dir: dir,
+            engine,
             server,
             admin: admin.trim().to_owned(),
         };
-        until(async || site.status().await["asterisk"] == "connected").await;
+        until(async || site.status().await["engine"] == "connected").await;
         for number in ["101", "102"] {
             let new = json!({"number": number, "name": "Reception"});
             site.ask("POST /api/v1/extensions", &new).await;
@@ -799,18 +797,17 @@ impl Site {
     }
 
     fn ring(&self, call: &str, extension: &str) {
-        let fields = [("CallID", call), ("Extension", extension)];
-        self.asterisk.event("WakePhones", &fields);
+        self.engine.says(&link::Event::Ring {
+            call: CallId::parse(call).unwrap(),
+            extension: ExtensionNumber::parse(extension).unwrap(),
+        });
     }
 
-    /// Whether the dialplan waits for this phone to wake.
+    /// Whether the engine waits for this phone to wake.
     fn is_waited_for(&self, phone: &Phone) -> bool {
-        let directory = self.dir.path().join("generated/directory.conf");
-        let directory = std::fs::read_to_string(directory).unwrap_or_default();
-        let section = format!("[{}]\n", phone.username);
-        let (_, section) = directory.split_once(&section).unwrap_or_default();
-        let mut section = section.lines().take_while(|line| !line.starts_with('['));
-        section.any(|line| line == "wake=yes")
+        let site = self.engine.site().unwrap();
+        let mut devices = site.extensions.iter().flat_map(|e| &e.devices);
+        devices.any(|device| device.id.as_str() == phone.username && device.can_wake)
     }
 
     async fn stop(self) {
@@ -820,7 +817,7 @@ impl Site {
     }
 }
 
-/// From the event of the dialplan to the servers of Apple and Google.
+/// From the word of the engine to the servers of Apple and Google.
 #[tokio::test]
 async fn a_call_wakes_the_phones_of_its_extension() {
     let fakes = Fakes::start().await;
@@ -860,15 +857,14 @@ async fn a_call_wakes_the_phones_of_its_extension() {
 
 /// It waits only for phones that a push can wake, and rings the others at once.
 #[tokio::test]
-async fn the_dialplan_is_told_which_phones_to_wait_for() {
+async fn the_engine_is_told_which_phones_to_wait_for() {
     let mut fakes = Fakes::start().await;
-    // The files are written before anyone knows that this does not work.
+    // The engine is told before anyone knows that this does not work.
     fakes.settings.fcm_key_file = Some("/nowhere".into());
     assert!(fakes.settings.reach().fcm);
     let site = Site::start(&fakes).await;
     let (first, second) = (site.pair("101").await, site.pair("102").await);
     let android = site.pair("102").await;
-    let reloads = site.asterisk.count("Reload");
     let waited_for = async |phones: [bool; 3]| {
         until(async || [&first, &second, &android].map(|p| site.is_waited_for(p)) == phones).await;
     };
@@ -891,25 +887,20 @@ async fn the_dialplan_is_told_which_phones_to_wait_for() {
         .await;
     waited_for([true, true, false]).await;
 
-    // The phone is answered even when the file cannot be written, which is made up for later.
-    let generated = site.dir.path().join("generated");
-    let away = site.dir.path().join("away");
-    std::fs::rename(&generated, &away).unwrap();
+    // The phone is answered even while the engine is away, which hears of it later.
+    site.engine.stop();
     site.send_token(&first, "fcm", GOOGLE_TOKEN).await;
-    std::fs::rename(&away, &generated).unwrap();
+    site.engine.start_again();
     waited_for([false, true, false]).await;
 
     apple.next([apple_says(410, "Unregistered")]);
     site.ring(&CALL.replace('5', "6"), "102");
     waited_for([false, false, false]).await;
-    // Asterisk reads the directory on every call, so it was never told to read anything. The one
-    // time that something could not be written, it was, to be sure.
-    assert!(site.asterisk.count("Reload") <= reloads + 1);
     site.stop().await;
 }
 
 #[tokio::test]
-async fn only_settings_that_can_work_make_the_dialplan_wait() {
+async fn only_settings_that_can_work_make_the_engine_wait() {
     let fakes = Fakes::start().await;
     let reach = |settings: &PushSettings| {
         let pusher = Pusher::new(settings, quick(), fakes.network());

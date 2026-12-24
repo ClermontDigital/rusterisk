@@ -36,7 +36,11 @@ pub enum Mood {
     Silent,
     /// Takes the whole mail and then says nothing.
     SilentAtTheEnd,
+    /// The same, but only about a mail with this in it.
+    SilentAbout(&'static str),
     HangsUp,
+    /// Takes the whole mail and is then gone.
+    HangsUpAtTheEnd,
     Busy,
     WithoutTls,
     RefusesRecipients,
@@ -269,10 +273,14 @@ impl Shared {
                 stream.write_all(b"354 go ahead\r\n").await.ok()?;
                 mail.text = text(&mut stream).await?;
                 self.received.lock().unwrap().push(mail.clone());
-                if self.mood() == Mood::SilentAtTheEnd {
-                    std::future::pending::<()>().await;
+                match self.mood() {
+                    Mood::SilentAtTheEnd => std::future::pending().await,
+                    Mood::SilentAbout(word) if mail.text.contains(word) => {
+                        std::future::pending().await
+                    }
+                    Mood::HangsUpAtTheEnd => return None,
+                    _ => "250 taken",
                 }
-                "250 taken"
             } else if line == "QUIT" {
                 "221 bye"
             } else {

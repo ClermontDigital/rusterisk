@@ -236,11 +236,7 @@ impl Db {
     }
 
     /// Forgets notices that will not be sent any more. They have addresses in them.
-    pub async fn forget_notices(
-        &self,
-        now: SystemTime,
-        patience: Patience,
-    ) -> Result<(), DbError> {
+    pub async fn forget_notices(&self, now: SystemTime, patience: Patience) -> Result<(), DbError> {
         sqlx::query(
             "DELETE FROM mail_notices WHERE created_at <= ? \
              OR ((tries >= ? OR timeouts >= ?) AND next_try_at <= ?)",

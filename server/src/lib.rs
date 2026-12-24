@@ -9,6 +9,10 @@ mod complaints;
 pub mod config;
 pub mod db;
 pub mod engine;
+/// The same stand-in that the tests of the whole service use.
+#[cfg(test)]
+#[path = "../tests/http/fake_engine.rs"]
+mod fake_engine;
 mod files;
 pub mod http;
 pub mod mail;

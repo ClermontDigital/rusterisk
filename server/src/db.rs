@@ -130,7 +130,7 @@ pub struct Device {
     pub name: Option<DeviceName>,
     pub platform: Option<Platform>,
     pub digest: SipDigest,
-    /// Every app has one, except those that were paired before there were any.
+    /// Every app has one. `None` if what is stored is not valid.
     pub connection_key: Option<KeyHash>,
     /// The provider whose pushes can wake it, if it has sent a token.
     pub woken_by: Option<&'static str>,
@@ -462,10 +462,7 @@ impl Db {
         Ok((number, name))
     }
 
-    pub async fn device_with_token(
-        &self,
-        token: &SecretHash,
-    ) -> Result<Option<DeviceId>, DbError> {
+    pub async fn device_with_token(&self, token: &SecretHash) -> Result<Option<DeviceId>, DbError> {
         sqlx::query("SELECT username FROM devices WHERE token_hash = ?")
             .bind(token.to_hex())
             .fetch_optional(&self.pool)
@@ -477,11 +474,7 @@ impl Db {
             .transpose()
     }
 
-    pub async fn delete_device(
-        &self,
-        by: &Caller,
-        username: &DeviceId,
-    ) -> Result<(), DbError> {
+    pub async fn delete_device(&self, by: &Caller, username: &DeviceId) -> Result<(), DbError> {
         let mut change = self.begin_site_change(by).await?;
         let tx = &mut change.tx;
         let row = sqlx::query(
@@ -779,7 +772,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::types::{DeviceToken, PairingCode, new_password};
+    use crate::types::{ConnectionKey, DeviceToken, PairingCode, new_device_id, new_password};
 
     struct Credentials {
         username: DeviceId,
@@ -839,6 +832,7 @@ mod tests {
                 name: &DeviceName::parse("Phone").unwrap(),
                 platform: Platform::Ios,
                 token_hash: &token_hash,
+                connection_key: ConnectionKey::generate().hash(),
             },
         )
         .await?;
@@ -941,12 +935,12 @@ mod tests {
                  name       TEXT    NOT NULL,
                  language   TEXT    NOT NULL,
                  created_at INTEGER NOT NULL,
-                 mailbox    TEXT,
+                 mailbox    INTEGER NOT NULL UNIQUE,
                  voicemail  INTEGER NOT NULL,
                  desk_listening INTEGER NOT NULL,
                  mail_to    TEXT,
                  mail_confirmed INTEGER NOT NULL DEFAULT 0,
-                 mail_key_hash TEXT,
+                 mail_key_hash TEXT UNIQUE,
                  mail_key_expires_at INTEGER,
                  mail_recording INTEGER NOT NULL DEFAULT 0,
                  mail_link  INTEGER NOT NULL DEFAULT 1
@@ -971,51 +965,6 @@ mod tests {
         let row = sqlx::query("SELECT count(*) FROM devices");
         let row = row.fetch_one(&db.pool).await.unwrap();
         assert_eq!(row.get::<i64, _>(0), 0);
-    }
-
-    /// A site that was set up before there were accounts.
-    #[tokio::test]
-    async fn the_audit_record_survives_the_move_to_accounts() {
-        let files = tempfile::tempdir().unwrap();
-        let first = "0001_first.sql";
-        let shipped = concat!(env!("CARGO_MANIFEST_DIR"), "/migrations");
-        std::fs::copy(Path::new(shipped).join(first), files.path().join(first)).unwrap();
-        let first = Migrator::new(files.path()).await.unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.db");
-        let db = Db::open_with(&path, &first).await.unwrap();
-        let phone = "d0011223344556677";
-        for (refused, who) in [
-            (0, "admin"),
-            (0, phone),
-            (0, "pairing-code"),
-            (1, "unknown"),
-        ] {
-            let sql = "INSERT INTO audit (at, refused, action, who, address, extension) \
-                       VALUES (1700000000, ?, 'something', ?, '192.0.2.1', '101')";
-            let insert = sqlx::query(sql).bind(refused).bind(who).execute(&db.pool);
-            insert.await.unwrap();
-        }
-        db.close().await;
-
-        let db = Db::open(&path).await.unwrap();
-        let (entries, _) = db.audit(None, 100).await.unwrap();
-        let shown: Vec<_> = entries
-            .iter()
-            .map(|e| {
-                assert_eq!(e.extension.as_deref(), Some("101"));
-                (e.id, e.refused, e.who_kind.as_str(), e.who_name.as_deref())
-            })
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                (4, true, "unknown", None),
-                (3, false, "pairing-code", None),
-                (2, false, "device", Some(phone)),
-                (1, false, "admin-token", None),
-            ]
-        );
     }
 
     #[tokio::test]
@@ -1132,7 +1081,10 @@ mod tests {
         assert_eq!(other.number.as_str(), "102");
         assert_eq!(other.devices.len(), 2);
         assert!(!stored.problems.is_empty());
-        assert!(stored.problems.iter().all(|text| !text.contains('\n')));
+        for problem in &stored.problems {
+            let text = format!("{}: {}", problem.row, problem.rule);
+            assert!(!text.contains('\n') && text.len() < 200, "{text}");
+        }
         stored
     }
 
@@ -1293,5 +1245,89 @@ mod tests {
         let one_more = Credentials::new();
         let result = db.add_desk_phone(&by, &number, one_more.device()).await;
         assert!(matches!(result, Err(DbError::TooManyDevices)));
+    }
+
+    #[tokio::test]
+    async fn a_revision_is_never_used_twice() {
+        let (dir, db) = open().await;
+        let before = unix_seconds(SystemTime::now());
+        let (first, _) = db.next_site().await.unwrap();
+        let (second, _) = db.next_site().await.unwrap();
+        // As high as the time, so that a database from a backup does not begin where it was.
+        assert!(i64::try_from(first.revision).unwrap() >= before);
+        assert!(second.revision > first.revision);
+        assert_eq!(second.database, first.database);
+
+        // Also when the clock was wrong for a while.
+        let far = "UPDATE site SET revision = 9000000000";
+        sqlx::query(far).execute(&db.pool).await.unwrap();
+        db.close().await;
+        let db = Db::open(&dir.path().join("test.db")).await.unwrap();
+        let (third, _) = db.next_site().await.unwrap();
+        assert_eq!(third.revision, 9_000_000_001);
+        assert_eq!(third.database, first.database);
+
+        let (_other, other) = open().await;
+        assert_ne!(other.next_site().await.unwrap().0.database, first.database);
+    }
+
+    #[tokio::test]
+    async fn a_database_without_phones_says_so() {
+        let (_dir, db) = open().await;
+        assert!(!db.next_site().await.unwrap().1.has_phones);
+        let desk = add(&db, "101").await.unwrap();
+        assert!(db.next_site().await.unwrap().1.has_phones);
+        // One that cannot be read is still one.
+        let bad = "UPDATE devices SET digest = 'x'";
+        sqlx::query(bad).execute(&db.pool).await.unwrap();
+        let (_, stored) = db.next_site().await.unwrap();
+        assert!(stored.extensions[0].devices.is_empty() && stored.has_phones);
+        db.delete_device(&Caller::admin(), &desk).await.unwrap();
+        assert!(!db.next_site().await.unwrap().1.has_phones);
+    }
+
+    /// The engine would refuse everything for it, also the removal of a stolen phone.
+    #[tokio::test]
+    async fn a_change_that_breaks_a_rule_is_taken_back() {
+        let (_dir, db) = open().await;
+        add(&db, "101").await.unwrap();
+        let by = Caller::admin();
+        let mut change = db.begin_site_change(&by).await.unwrap();
+        for sql in [
+            "INSERT INTO extensions (id, number, name, mailbox, created_at) \
+             VALUES ('e1', '102', 'Kitchen', 1, 0)",
+            "INSERT INTO devices (username, extension_id, kind, digest, token_hash, \
+             connection_key, created_at) \
+             SELECT 'd00000000000000a1', 'e1', 'mobile', digest, 'x', 'x', 0 FROM devices",
+        ] {
+            sqlx::query(sql).execute(&mut *change.tx).await.unwrap();
+        }
+        let refused = change.commit().await;
+        let Err(DbError::BreaksRule(broken)) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(&*broken.row, "device d00000000000000a1");
+        assert_eq!(db.extensions().await.unwrap().extensions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn what_was_broken_before_stops_no_other_change() {
+        let (_dir, db) = open().await;
+        for number in ["101", "102"] {
+            add(&db, number).await.unwrap();
+        }
+        let code = new_code(&db, "101", MINUTE).await;
+        let (bad, _) = pair(&db, &code).await.unwrap();
+        let change = "UPDATE devices SET connection_key = 'x' WHERE username = ?";
+        let change = sqlx::query(change).bind(bad.as_str()).execute(&db.pool);
+        assert_eq!(change.await.unwrap().rows_affected(), 1);
+
+        add(&db, "103").await.unwrap();
+        let stolen = db.extensions().await.unwrap().extensions[1].devices[0].clone();
+        let by = Caller::admin();
+        db.delete_device(&by, &stolen.username).await.unwrap();
+        // And it can be repaired.
+        db.delete_device(&by, &bad).await.unwrap();
+        assert!(site::broken(db.extensions().await.unwrap()).is_empty());
     }
 }

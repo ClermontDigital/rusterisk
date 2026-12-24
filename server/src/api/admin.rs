@@ -13,7 +13,7 @@ use crate::{
     db::{Caller, DbError, Device, Extension},
     time::rfc3339,
     types::{
-        DeviceName, DeviceId, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
+        DeviceId, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
         SecretHash, kind_name,
     },
 };
