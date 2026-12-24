@@ -518,6 +518,16 @@ impl Db {
         Ok(())
     }
 
+    /// Whoever was pairing a phone makes a new code after a start of the server.
+    pub async fn forget_pairing_codes(&self) -> Result<(), DbError> {
+        let mut tx = self.begin().await?;
+        sqlx::query("DELETE FROM pairing_codes")
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Uses up a pairing code and adds the phone that presented it, or does neither.
     pub async fn pair(
         &self,
