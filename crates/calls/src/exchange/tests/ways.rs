@@ -419,25 +419,152 @@ fn where_a_group_leads_to() {
     assert_eq!(end_of_wait(&mut bench, 10), Cause::NoAnswer);
 }
 
-/// More phones than can ring at once: the first ones do, and the others are left out.
-#[test]
-fn a_large_group() {
-    let numbers = ["201", "202", "203", "204", "205", "206", "207"];
-    let mut bench = Bench::new();
-    for number in numbers {
-        for n in 1..=5 {
-            bench.register(number, n);
-        }
-    }
-    change_site(&mut bench, |site| {
-        site.extensions.extend(numbers.map(|it| extension(it, 5)));
-        site.groups = vec![group("600", &numbers, None)];
+/// The members of the group 600 are a crowd.
+fn with_a_large_group() -> Bench {
+    let mut bench = Bench::with_a_crowd();
+    let out = change_site(&mut bench, |site| {
+        let crowd = CROWD.map(|number| extension(number, PHONES_OF_EACH));
+        site.extensions.extend(crowd);
+        site.groups = vec![group("600", &CROWD, None)];
     });
-    bench.call("600");
-    let phones = who_rings(&mut bench);
-    assert_eq!(phones.len(), limits::PHONES_PER_CALL);
-    let all = numbers.map(|number| [1, 2, 3, 4, 5].map(|n| device(number, n)));
-    assert_eq!(phones, all.as_flattened()[..limits::PHONES_PER_CALL]);
+    assert_eq!(out, []);
+    bench
+}
+
+/// Other calls take the legs until so many are free for phones, apart from the one of the next
+/// caller.
+fn leave(bench: &mut Bench, free: usize) {
+    for n in 1000.. {
+        // Three legs, or two.
+        let number = match limits::LEGS - 1 - free - bench.exchange.legs.len() {
+            0 => return,
+            left if left % 2 == 1 => "103",
+            _ => "101",
+        };
+        let caller = Caller::Device(device("103", 1));
+        bench.call_from(theirs(n), caller, number);
+    }
+}
+
+/// Where the phones are that begin to ring, in this order.
+fn called(out: &[Output]) -> Vec<IpAddr> {
+    let phones = out.iter().filter_map(|output| match output {
+        Output::Sound(SoundOrder::Open {
+            leg,
+            kind: SoundKind::Desk { signed_in_from },
+            ..
+        }) if leg.maker == Maker::Exchange => Some(*signed_in_from),
+        _ => None,
+    });
+    phones.collect()
+}
+
+/// The phones of the crowd: the first one of each, then the second ones, and so on.
+fn one_after_the_other() -> Vec<IpAddr> {
+    let phones = (1..=PHONES_OF_EACH).flat_map(|n| CROWD.map(|it| place(it, n).address));
+    phones.collect()
+}
+
+/// It leaves 40 legs to other calls, but a few of its phones ring as long as there is any room.
+#[test]
+fn how_many_phones_of_a_large_group_ring() {
+    let mut counts = Vec::new();
+    for free in 0..=80 {
+        let mut bench = with_a_large_group();
+        leave(&mut bench, free);
+        let out = bench.call("600");
+        let phones = called(&out);
+        let expected = free.saturating_sub(40).max(5).min(free).min(32);
+        assert_eq!(phones.len(), expected, "{free} are free");
+        assert_eq!(phones, one_after_the_other()[..expected]);
+        assert_eq!(out.contains(&end(A, Cause::Full)), free == 0, "{free}");
+        counts.push(phones.len());
+    }
+    assert!(counts.is_sorted(), "{counts:?}");
+    // One place is one phone. With one for each member, each of them rings.
+    assert_eq!((counts[1], counts[52]), (1, CROWD.len()));
+    assert_eq!(counts[80], limits::PHONES_PER_CALL);
+}
+
+/// A few calls to a large group do not take the places of all others.
+#[test]
+fn other_calls_find_room_beside_a_large_group() {
+    let mut bench = with_a_large_group();
+    let caller = || Caller::Device(device("101", 1));
+    for n in 1..=5 {
+        bench.call_from(theirs(n), caller(), "600");
+    }
+    let free = limits::LEGS - bench.exchange.legs.len();
+    assert_eq!(free, limits::LEGS_KEPT);
+    let out = bench.call_from(theirs(6), caller(), "102");
+    assert_eq!(called(&out), [place("102", 1).address]);
+}
+
+/// A phone that is switched off must not take the place of one that could be answered.
+#[test]
+fn phones_that_reply_ring_before_those_that_do_not() {
+    let gone = ContactState::Failed;
+    let at = |phones: &[(&str, u8)]| -> Vec<_> {
+        phones.iter().map(|(it, n)| place(it, *n).address).collect()
+    };
+    let begin = || {
+        let mut bench = with(|site| site.groups = vec![group("600", &["102", "103", "911"], None)]);
+        bench.replies("102", 1, gone);
+        bench.replies("103", 1, gone);
+        bench
+    };
+    let all = [("103", 2), ("911", 1), ("102", 1), ("103", 3), ("103", 1)];
+    for free in 1..=all.len() {
+        let mut bench = begin();
+        leave(&mut bench, free);
+        let phones = called(&bench.call("600"));
+        assert_eq!(phones, at(&all[..free]), "{free} are free");
+    }
+
+    // It is there again, or signs in again, or was gone from a place where it is not any more.
+    let changes: [fn(&mut Bench); 3] = [
+        |bench| bench.replies("103", 1, ContactState::Alive),
+        |bench| bench.register("103", 1),
+        |bench| {
+            let contact = ContactId(9999);
+            bench.signal(SignalEvent::Registered {
+                device: device("103", 1),
+                contact,
+                address: place("103", 1).address,
+            });
+            bench.replies("103", 1, ContactState::Failed);
+        },
+    ];
+    for change in changes {
+        let mut bench = begin();
+        change(&mut bench);
+        leave(&mut bench, 1);
+        assert_eq!(called(&bench.call("103")), at(&[("103", 1)]));
+    }
+}
+
+/// Somebody who calls the group from the desk is not there to take the call on the mobile.
+#[test]
+fn nobody_calls_their_own_phones_with_a_group() {
+    let begin = |members: &[&str], then| {
+        with(|site| site.groups = vec![group("600", members, then)])
+    };
+    let one_of_103 = || Caller::Device(device("103", 1));
+    let mut bench = begin(&["103", "102"], None);
+    bench.call_from(A, one_of_103(), "600");
+    assert_eq!(who_rings(&mut bench), [device("102", 1)]);
+    // The phones of a colleague all ring.
+    let mut bench = begin(&["103", "102"], None);
+    bench.call_from(A, Caller::Device(device("102", 1)), "600");
+    assert_eq!(who_rings(&mut bench), all_of_103());
+
+    // If nobody else is there, the call goes on at once, or ends.
+    let mut bench = begin(&["103"], Some(to_extension("102")));
+    bench.call_from(A, one_of_103(), "600");
+    assert_eq!(who_rings(&mut bench), [device("102", 1)]);
+    let mut bench = begin(&["103"], None);
+    let out = bench.call_from(A, one_of_103(), "600");
+    assert_eq!(end_of(&bench, &out), Cause::NoAnswer);
 }
 
 /// The phones that stop make room for the next ones.

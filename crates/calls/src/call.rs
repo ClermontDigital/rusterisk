@@ -223,33 +223,44 @@ impl Call {
         let group = groups.find(|it| it.id == id).ok_or(Cause::NotFound)?;
         self.next = group.then.clone().map(Step::To);
         let members = group.members.iter().filter_map(|id| extension(site, *id));
-        let members: Vec<_> = members.filter(|member| !member.away).collect();
-        if members.is_empty() {
+        // None of the caller's own phones rings, because nobody there can take the call.
+        let is_own = |member: &Extension| member.devices.iter().any(|it| self.is_caller(&it.id));
+        let others = members.filter(|member| !member.away && !is_own(member));
+        let others: Vec<_> = others.collect();
+        if others.is_empty() {
             return Err(Cause::NoAnswer);
         }
-        self.ring(&members, group.seconds, office)
+        self.ring(&others, group.seconds, office)
     }
 
-    /// Rings all their phones at once, except the one that calls.
+    fn is_caller(&self, device: &DeviceId) -> bool {
+        matches!(&self.record.from, Caller::Device(id) if id == device)
+    }
+
+    /// Rings as many of their phones as can ring, all at once, and never the one that calls.
     fn ring(&mut self, extensions: &[&Extension], seconds: u8, office: &mut Office) -> Outcome {
         let mut phones = Vec::new();
         for extension in extensions {
             // This tells the phones of one person that it is the same call.
             let call = CallId::generate(office.random);
-            for device in &extension.devices {
-                let is_caller = matches!(&self.record.from, Caller::Device(id) if *id == device.id);
-                let place = office.places.get(&device.id).filter(|_| !is_caller);
-                phones.extend(place.map(|place| (*extension, device, *place, call)));
+            let others = extension.devices.iter().filter(|it| !self.is_caller(&it.id));
+            let here = others.filter_map(|it| Some((it, *office.places.get(&it.id)?)));
+            let mut here: Vec<_> = here.collect();
+            here.sort_by_key(|(_, place)| place.seems_gone);
+            for (n, (device, place)) in here.into_iter().enumerate() {
+                phones.push((n, place, *extension, device, call));
             }
         }
-        phones.truncate(limits::PHONES_PER_CALL);
         if phones.is_empty() {
             return Err(Cause::Offline);
         }
-        if phones.len() > office.room {
+        // Each person has one phone that rings before anybody has two.
+        phones.sort_by_key(|(n, place, ..)| (*n, place.seems_gone));
+        phones.truncate(most_phones(office.room));
+        if phones.is_empty() {
             return Err(Cause::Full);
         }
-        for (extension, device, place, call) in phones {
+        for (_, place, extension, device, call) in phones {
             let mut leg = Leg::of_called(self.lane(), office);
             leg.open(device.kind, place.address, office);
             office.sound(SoundOrder::MakeOffer {
@@ -603,6 +614,14 @@ impl Call {
 
 fn extension(site: &Site, id: ExtensionId) -> Option<&Extension> {
     site.extensions.iter().find(|it| it.id == id)
+}
+
+/// How many phones a call can ring when so many legs are free. A large group leaves room for other
+/// calls, but a few of its phones ring as long as there is any.
+fn most_phones(free: usize) -> usize {
+    let spare = free.saturating_sub(limits::LEGS_KEPT);
+    let most = spare.max(limits::GROUP_RINGS).min(free);
+    most.min(limits::PHONES_PER_CALL)
 }
 
 pub fn cause_of(gone: Gone) -> Cause {
