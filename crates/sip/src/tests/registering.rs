@@ -484,7 +484,13 @@ fn phones_with_a_mistake_do_not_fill_the_log() {
         let mut ben = Phone::ben();
         let forbidden = |world: &mut World, ben: &mut Phone| {
             for _ in 0..15 {
-                ben.signed(world, "REGISTER", SERVER, &to(ANNA), "Contact: <sip:a@b>\r\n");
+                ben.signed(
+                    world,
+                    "REGISTER",
+                    SERVER,
+                    &to(ANNA),
+                    "Contact: <sip:a@b>\r\n",
+                );
                 world.got_one(BEN_AT, "403");
             }
         };

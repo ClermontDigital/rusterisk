@@ -154,7 +154,10 @@ mod tests {
         }
         assert!(gate.strangers.len() <= Gate::MOST_STRANGERS);
         // Who is in the office was not turned away, whatever it says.
-        assert_eq!(gate.check(from("192.168.1.5:5060"), b""), Err(Dropped::Nothing));
+        assert_eq!(
+            gate.check(from("192.168.1.5:5060"), b""),
+            Err(Dropped::Nothing)
+        );
         assert!(gate.strangers.keys().all(|who| !gate.is_local(*who)));
     }
 
