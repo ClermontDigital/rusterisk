@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use jiff::tz::TimeZone;
-use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
+use sqlx::{ConnectOptions, SqliteConnection, sqlite::SqliteConnectOptions};
 use tempfile::TempDir;
 
 use super::*;
@@ -150,6 +150,15 @@ impl Setup {
         let mut database = options.connect().await.unwrap();
         let done = sqlx::raw_sql(statement).execute(&mut database);
         done.await.unwrap();
+    }
+
+    /// Another program has the database to itself until this is closed.
+    async fn hold_database(&self) -> SqliteConnection {
+        let options = SqliteConnectOptions::new().filename(self.dir.path().join("test.db"));
+        let mut other = options.connect().await.unwrap();
+        let begin = sqlx::raw_sql("BEGIN EXCLUSIVE");
+        begin.execute(&mut other).await.unwrap();
+        other
     }
 
     fn reason(&self) -> String {

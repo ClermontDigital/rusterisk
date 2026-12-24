@@ -9,6 +9,7 @@
 use std::{
     borrow::Cow,
     path::PathBuf,
+    pin::pin,
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -27,7 +28,9 @@ use tokio::{
     },
     sync::{mpsc, watch},
     task::JoinHandle,
-    time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout},
+    time::{
+        Instant, Interval, MissedTickBehavior, interval, interval_at, sleep, sleep_until, timeout,
+    },
 };
 use tracing::{debug, info, warn};
 
@@ -83,7 +86,7 @@ pub struct EngineTiming {
     /// after that.
     pub relapse_first: Duration,
     pub relapse_later: Duration,
-    /// When the engine has to send its journal again after it could not be saved.
+    /// How long nothing of the journal is saved after that has failed.
     pub journal_again: Duration,
     /// When a mail says that the journal is not saved, and how often it says so.
     pub warn_after: Duration,
@@ -305,6 +308,7 @@ impl Engine {
             untold: None,
             relapses: Relapses::default(),
             settles: None,
+            journal_rests: None,
             last_warning: None,
             complaints: Complaints::default(),
         };
@@ -411,13 +415,16 @@ struct Worker {
     relapses: Relapses,
     /// When the site that is in use has worked for long enough.
     settles: Option<Instant>,
+    /// Something of the journal could not be saved, and until then nothing else is. Then the
+    /// connection ends, so that all of it comes again.
+    journal_rests: Option<Instant>,
     last_warning: Option<Instant>,
     complaints: Complaints,
 }
 
 /// What it takes that the engine uses the site.
 enum Step {
-    Wait(SiteId),
+    Send(SiteId, Order),
     /// It does so already.
     Nothing(SiteId),
 }
@@ -455,6 +462,51 @@ impl Greeting {
     }
 }
 
+/// From the first word of the engine on.
+struct Connection {
+    wire: Wire,
+    alive: Interval,
+    ask: Interval,
+    /// When the engine has said something last.
+    heard: Instant,
+    /// The engine answers one site before it gets the next, so they cannot pile up.
+    asked: Option<Asked>,
+}
+
+impl Connection {
+    fn new(wire: Wire, timing: &EngineTiming) -> Self {
+        let now = Instant::now();
+        let mut alive = interval_at(now + timing.alive_every, timing.alive_every);
+        alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut ask = interval(timing.ask_every);
+        ask.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        Self {
+            wire,
+            alive,
+            ask,
+            heard: now,
+            asked: None,
+        }
+    }
+
+    /// Waits for the database, which can take longer than the engine waits for a word of this
+    /// server.
+    async fn during<T>(&mut self, work: impl Future<Output = T>) -> T {
+        let mut work = pin!(work);
+        // What was begun is done to its end. Whoever reads next sees that nobody is there.
+        let mut is_gone = false;
+        loop {
+            tokio::select! {
+                done = &mut work => return done,
+                _ = self.alive.tick(), if !is_gone => is_gone = self.wire.stay_alive().is_err(),
+                written = self.wire.output.write_some(), if !is_gone && self.wire.is_writing() => {
+                    is_gone = written.is_err();
+                }
+            }
+        }
+    }
+}
+
 impl Worker {
     /// Runs until it is stopped from outside.
     async fn run(mut self) {
@@ -485,9 +537,10 @@ impl Worker {
             Ok(Err(trouble)) => return trouble,
             Err(_) => return Trouble::Silent,
         };
+        let mut connection = Connection::new(wire, &self.timing);
         // If this cannot be read, all of it comes again, and nothing of that is saved twice.
-        let seen = self.db.journal_seen(greeting.journal).await;
-        let seen = seen.unwrap_or_default();
+        let seen = connection.during(self.db.journal_seen(greeting.journal));
+        let seen = seen.await.unwrap_or_default();
         let hello = Order::Hello {
             protocol: PROTOCOL,
             journal: Some(greeting.journal),
@@ -495,11 +548,11 @@ impl Worker {
             emergency_seen: seen.emergency,
             lines_seen: seen.lines,
         };
-        if let Err(error) = wire.send(&hello) {
+        if let Err(error) = connection.wire.send(&hello) {
             return error.into();
         }
         self.notice(&greeting);
-        match self.keep_in_line(wire, greeting).await {
+        match self.keep_in_line(connection, greeting).await {
             Ok(never) => match never {},
             Err(trouble) => trouble,
         }
@@ -541,34 +594,36 @@ impl Worker {
 
     async fn keep_in_line(
         &mut self,
-        mut wire: Wire,
+        mut connection: Connection,
         mut greeting: Greeting,
     ) -> Result<std::convert::Infallible, Trouble> {
         let mut changes = self.progress.subscribe();
-        let mut alive = interval(self.timing.alive_every);
-        alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut ask = interval(self.timing.ask_every);
-        ask.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut heard = Instant::now();
-        // The engine answers one site before it gets the next, so they cannot pile up.
-        let mut asked: Option<Asked> = None;
         // The last change that was sent, and when to send it again.
         let mut sent = self.progress.borrow().applied;
         let mut again: Option<Instant> = None;
         let mut incoming = Incoming::new(greeting.journal);
+        // If that is over, nothing is missing that comes on this connection.
+        self.journal_rests = self.journal_rests.filter(|until| *until > Instant::now());
         loop {
             let target = changes.borrow_and_update().wanted;
             let is_due = target > sent || again.is_some_and(|again| again <= Instant::now());
-            if asked.is_none() && is_due {
+            if connection.asked.is_none() && is_due {
                 if target > sent {
                     self.refused.clear();
                 }
                 (sent, again) = (target, None);
-                match self.send_site(&mut wire, &greeting).await {
-                    Ok(Step::Wait(id)) => {
+                let step = connection.during(self.next_step(&greeting)).await;
+                let step = step.and_then(|step| {
+                    if let Step::Send(_, order) = &step {
+                        connection.wire.send(order).map_err(Trouble::Write)?;
+                    }
+                    Ok(step)
+                });
+                match step {
+                    Ok(Step::Send(id, _)) => {
                         self.relapses.gets(id.revision);
                         let until = Instant::now() + self.timing.answer_within;
-                        asked = Some(Asked { target, id, until });
+                        connection.asked = Some(Asked { target, id, until });
                     }
                     Ok(Step::Nothing(id)) => again = self.applied(target, id, true),
                     // The connection is still good for waking phones.
@@ -582,61 +637,62 @@ impl Worker {
                     }
                 }
             }
-            if incoming.is_due(wire.has_message()?) {
-                self.save_journal(&mut incoming).await;
+            if incoming.is_due(connection.wire.has_message()?) {
+                connection.during(self.save_journal(&mut incoming)).await;
             }
-            if !wire.is_writing() {
+            if !connection.wire.is_writing() {
                 for (store, seq) in incoming.saved.drain(..) {
-                    wire.send(&Order::Seen { store, seq })?;
+                    connection.wire.send(&Order::Seen { store, seq })?;
                 }
             }
-            let answer = asked.as_ref().map(|asked| asked.until);
+            let is_free = connection.asked.is_none();
+            let answer = connection.asked.as_ref().map(|asked| asked.until);
             let message = tokio::select! {
-                message = wire.next() => message?,
-                _ = alive.tick() => {
-                    if !wire.is_writing() {
-                        wire.send(&Order::Alive)?;
-                    }
+                // The engine is not silent if something of it is waiting here to be read.
+                biased;
+                _ = connection.alive.tick() => {
+                    connection.wire.stay_alive()?;
                     continue;
                 }
-                _ = ask.tick() => {
-                    if wire.is_writing() {
-                        ask.reset_after(ASK_AGAIN);
+                _ = connection.ask.tick() => {
+                    if connection.wire.is_writing() {
+                        connection.ask.reset_after(ASK_AGAIN);
                     } else {
-                        wire.send(&Order::Status)?;
+                        connection.wire.send(&Order::Status)?;
                     }
                     continue;
                 }
-                () = sleep_until(heard + self.timing.silent_after) => return Err(Trouble::Silent),
-                () = until(answer) => return Err(Trouble::Silent),
-                () = until(incoming.ends) => return Err(Trouble::JournalNotSaved),
-                () = until(again), if asked.is_none() => continue,
-                // Cannot fail: this task holds a sender too.
-                _ = changes.wait_for(|progress| progress.wanted > sent), if asked.is_none() => {
-                    continue;
+                () = until(self.journal_rests) => return Err(Trouble::JournalNotSaved),
+                message = connection.wire.next() => message?,
+                () = sleep_until(connection.heard + self.timing.silent_after) => {
+                    return Err(Trouble::Silent);
                 }
+                () = until(answer) => return Err(Trouble::Silent),
+                () = until(again), if is_free => continue,
+                // Cannot fail: this task holds a sender too.
+                _ = changes.wait_for(|progress| progress.wanted > sent), if is_free => continue,
             };
-            heard = Instant::now();
-            let Some(message) = incoming.add(message) else {
+            connection.heard = Instant::now();
+            let Some(message) = incoming.add(message, self.journal_rests.is_some()) else {
                 continue;
             };
             let uses = match &message {
                 Ok(Event::Status(status)) => Some(status.revision),
                 _ => None,
             };
-            let answer = self.take(message, &asked);
+            let answer = self.take(message, &connection.asked);
             if let Some(revision) = uses {
-                if asked.is_none() && greeting.revision != revision {
+                if is_free && greeting.revision != revision {
                     greeting.revision = revision;
                     // The engine has tried by itself whether one works after all.
                     if self.progress.borrow().set_aside.is_some() {
                         again = Some(Instant::now());
                     }
                 }
-                self.look_at_status().await;
+                connection.during(self.look_at_status()).await;
             }
             if let Some(answer) = answer
-                && let Some(asked) = asked.take()
+                && let Some(asked) = connection.asked.take()
             {
                 again = match answer {
                     Ok(is_saved) => self.applied(asked.target, asked.id, is_saved),
@@ -646,7 +702,7 @@ impl Worker {
         }
     }
 
-    async fn send_site(&mut self, wire: &mut Wire, to: &Greeting) -> Result<Step, Trouble> {
+    async fn next_step(&mut self, to: &Greeting) -> Result<Step, Trouble> {
         if format_for(&to.formats).is_none() {
             return Err(Trouble::Formats(to.formats.clone()));
         }
@@ -691,9 +747,7 @@ impl Worker {
         }
         described.site.revision = revision;
         let site = Box::new(described.site);
-        wire.send(&Order::Apply { site, allow })
-            .map_err(Trouble::Write)?;
-        Ok(Step::Wait(id))
+        Ok(Step::Send(id, Order::Apply { site, allow }))
     }
 
     fn tell_problems(&self, problems: Vec<Broken>) {
@@ -839,14 +893,35 @@ async fn until(time: Option<Instant>) {
 /// Messages to and from the engine.
 struct Wire {
     read: OwnedReadHalf,
-    write: OwnedWriteHalf,
     reader: Reader<Event>,
     /// The next message, if it was looked for already.
     waiting: Option<Result<Event, Unreadable>>,
     input: Box<[u8]>,
-    output: Vec<u8>,
-    /// How much of the output has been written.
+    output: Output,
+}
+
+/// What this server has said, and the engine has not read yet.
+struct Output {
+    to: OwnedWriteHalf,
+    bytes: Vec<u8>,
     written: usize,
+}
+
+impl Output {
+    /// Nothing is lost when this is dropped before it is done.
+    async fn write_some(&mut self) -> Result<(), Trouble> {
+        match self.to.write(&self.bytes[self.written..]).await {
+            Ok(0) | Err(_) => Err(Trouble::Gone),
+            Ok(count) => {
+                self.written += count;
+                if self.written == self.bytes.len() {
+                    self.bytes.clear();
+                    self.written = 0;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 impl Wire {
@@ -854,23 +929,33 @@ impl Wire {
         let (read, write) = stream.into_split();
         Self {
             read,
-            write,
             reader: Reader::new(),
             waiting: None,
             input: vec![0; READ_AT_ONCE].into(),
-            output: Vec::new(),
-            written: 0,
+            output: Output {
+                to: write,
+                bytes: Vec::new(),
+                written: 0,
+            },
         }
     }
 
     /// It is written while `next` waits.
     fn send(&mut self, order: &Order) -> Result<(), FrameError> {
-        self.output.extend(link::write(order)?);
+        self.output.bytes.extend(link::write(order)?);
         Ok(())
     }
 
     fn is_writing(&self) -> bool {
-        !self.output.is_empty()
+        !self.output.bytes.is_empty()
+    }
+
+    /// Call this now and then. What is being written shows as well that this server is there.
+    fn stay_alive(&mut self) -> Result<(), FrameError> {
+        if self.is_writing() {
+            return Ok(());
+        }
+        self.send(&Order::Alive)
     }
 
     /// Whether `next` has one at once.
@@ -922,17 +1007,7 @@ impl Wire {
                     Ok(0) | Err(_) => return Err(Trouble::Gone),
                     Ok(count) => self.reader.add(&self.input[..count]),
                 },
-                written = self.write.write(&self.output[self.written..]),
-                    if !self.output.is_empty() => match written {
-                        Ok(0) | Err(_) => return Err(Trouble::Gone),
-                        Ok(count) => {
-                            self.written += count;
-                            if self.written == self.output.len() {
-                                self.output.clear();
-                                self.written = 0;
-                            }
-                        }
-                    },
+                written = self.output.write_some(), if !self.output.bytes.is_empty() => written?,
             }
         }
     }
