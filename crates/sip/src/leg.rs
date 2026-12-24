@@ -10,7 +10,8 @@ mod rounds;
 use std::{net::SocketAddr, time::Duration};
 
 use types::{
-    Caller, Cause, DeviceId, Gone, LegId, Random, Refusal, Rejection, Sdp, SignalEvent, limits,
+    Caller, Cause, DeviceId, Gone, LegId, Random, RecordId, Refusal, Rejection, Sdp, SignalEvent,
+    limits,
 };
 
 use crate::{
@@ -59,6 +60,8 @@ enum Cancel {
 #[derive(Debug, Clone)]
 pub struct Leg {
     pub id: LegId,
+    /// The name of the whole call. A trunk is never told of it, so there it is missing.
+    record: Option<RecordId>,
     /// Who is at the other end.
     pub peer: Caller,
     /// Where our requests go.
@@ -96,12 +99,18 @@ pub struct Leg {
     rests_until: Duration,
 }
 
-/// A call that is about to be made.
-pub struct NewCall<'a> {
+/// The names of a leg that begins, and who is at the other end.
+pub struct Party {
     pub id: LegId,
+    pub record: RecordId,
     pub tag: Box<str>,
     pub peer: Caller,
     pub path: Path,
+}
+
+/// A call that is about to be made.
+pub struct NewCall<'a> {
+    pub party: Party,
     pub call_id: Box<str>,
     pub target: Box<str>,
     /// `From` and `To` without tags.
@@ -112,20 +121,27 @@ pub struct NewCall<'a> {
     pub sdp: &'a Sdp,
 }
 
+impl Party {
+    /// The name of the call, if the other end may know it.
+    fn told(&self) -> Option<RecordId> {
+        match self.peer {
+            Caller::Device(_) | Caller::Stranger => Some(self.record),
+            Caller::Trunk(_) => None,
+        }
+    }
+}
+
 impl Leg {
     /// Nothing is sent before `trying` or `refuse`.
     pub fn received(
         now: Duration,
-        id: LegId,
-        tag: Box<str>,
-        peer: Caller,
-        path: Path,
+        party: Party,
         request: &Request,
         contact: &str,
     ) -> Self {
         let dialog = Dialog {
             call_id: request.call_id.clone(),
-            ours: format!("{};tag={tag}", request.echo.to).into(),
+            ours: format!("{};tag={}", request.echo.to, party.tag).into(),
             theirs: request.from.clone(),
             their_tag: request.from_tag.clone(),
             answer_tag: None,
@@ -134,17 +150,19 @@ impl Leg {
             cseq: 0,
         };
         let invite = Invite::Received(InviteReceived::new(request));
-        let mut leg = Self::new(now, id, tag, peer, path, dialog, invite);
-        leg.key = Some(Key::new(request, path));
+        let key = Key::new(request, party.path);
+        let mut leg = Self::new(now, party, dialog, invite);
+        leg.key = Some(key);
         leg.rounds.they_begin(request);
         leg
     }
 
     pub fn call(call: NewCall<'_>, cx: &mut Context<'_>) -> Self {
         const FIRST: u32 = 1;
+        let party = call.party;
         let dialog = Dialog {
             call_id: call.call_id,
-            ours: format!("{};tag={}", call.from, call.tag).into(),
+            ours: format!("{};tag={}", call.from, party.tag).into(),
             theirs: call.to.into(),
             their_tag: None,
             answer_tag: None,
@@ -152,41 +170,34 @@ impl Leg {
             routes: Vec::new(),
             cseq: FIRST,
         };
-        let branch: Box<str> = branch(&call.tag, 0).into();
+        let branch: Box<str> = branch(&party.tag, 0).into();
         let mut draft = dialog
             .draft(&Method::Invite, &branch, FIRST, cx.office)
             .header("Contact", contact(cx.office))
             .header("Allow", ALLOW);
-        if let Caller::Device(_) = call.peer {
+        if let Caller::Device(_) = party.peer {
             draft = draft.header("Expires", RINGS_AT_MOST.as_secs());
         }
         if let Some(call) = call.call {
             draft = draft.header("X-PBX-Call-ID", call);
         }
-        let request = draft.finish(Some(call.sdp));
-        let invite = InviteSent::new(cx.now, branch, FIRST, call.path, request, cx.out);
-        let invite = Invite::Sent(invite);
-        let NewCall {
+        let request = named(draft, party.told()).finish(Some(call.sdp));
+        let invite = InviteSent::new(cx.now, branch, FIRST, party.path, request, cx.out);
+        Self::new(cx.now, party, dialog, Invite::Sent(invite))
+    }
+
+    fn new(began: Duration, party: Party, dialog: Dialog, invite: Invite) -> Self {
+        let record = party.told();
+        let Party {
             id,
             tag,
             peer,
             path,
             ..
-        } = call;
-        Self::new(cx.now, id, tag, peer, path, dialog, invite)
-    }
-
-    fn new(
-        began: Duration,
-        id: LegId,
-        tag: Box<str>,
-        peer: Caller,
-        path: Path,
-        dialog: Dialog,
-        invite: Invite,
-    ) -> Self {
+        } = party;
         Self {
             id,
+            record,
             peer,
             path,
             tag,
@@ -325,7 +336,7 @@ impl Leg {
         if let Invite::Received(invite) = &mut self.invite
             && let Some(echo) = invite.echo()
         {
-            let draft = echo.reply(code, &self.tag);
+            let draft = named(echo.reply(code, &self.tag), self.record);
             if code == 100 {
                 invite.progress(self.path, draft.finish(None), cx.out);
             } else {
@@ -345,7 +356,7 @@ impl Leg {
         if let Invite::Received(invite) = &mut self.invite
             && let Some(echo) = invite.echo()
         {
-            let draft = echo.reply(200, &self.tag);
+            let draft = named(echo.reply(200, &self.tag), self.record);
             let draft = draft
                 .header("Contact", contact(cx.office))
                 .header("Allow", ALLOW);
@@ -402,8 +413,8 @@ impl Leg {
         if let Invite::Received(invite) = &mut self.invite
             && let Some(echo) = invite.echo()
         {
-            let reply = echo.reply(code, &self.tag).finish(None);
-            invite.refuse(cx.now, self.path, reply, cx.out);
+            let draft = named(echo.reply(code, &self.tag), self.record);
+            invite.refuse(cx.now, self.path, draft.finish(None), cx.out);
         }
     }
 
@@ -646,11 +657,23 @@ impl Leg {
         }
         let is_last = matches!(&self.invite, Invite::Sent(invite)
             if invite.branch == response.branch && invite.cseq == response.cseq);
+        if is_last {
+            self.tried(cx);
+        }
         match response.code {
             ..200 if is_last => self.rings(response, cx),
             200..300 => self.answered(response, is_last, cx),
             300.. => self.refused(response, is_last, cx),
             ..200 => {}
+        }
+    }
+
+    /// Something has come back, whatever it means. Of our first `INVITE`, the exchange wants to know.
+    fn tried(&mut self, cx: &mut Context<'_>) {
+        let is_first = matches!(&self.invite, Invite::Sent(invite) if invite.is_calling());
+        if is_first && self.is_open && self.rounds.now.is_none() {
+            let leg = self.id;
+            cx.out.events.push(SignalEvent::Trying { leg });
         }
     }
 
@@ -813,6 +836,14 @@ impl Leg {
             self.cancel = Cancel::Wanted { reason: None };
             self.send_cancel(cx);
         }
+    }
+}
+
+/// With the name of the call, so that a phone can say which one it means.
+fn named(draft: Draft, record: Option<RecordId>) -> Draft {
+    match record {
+        Some(record) => draft.header("X-Rusterisk-Call", record),
+        None => draft,
     }
 }
 

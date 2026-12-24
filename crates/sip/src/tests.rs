@@ -153,6 +153,9 @@ struct World {
     now: Duration,
     packets: VecDeque<(Path, Got)>,
     events: VecDeque<SignalEvent>,
+    /// The legs from which something has come back. Each call to a phone says so, and only `hears`
+    /// looks at that.
+    tried: Vec<LegId>,
     /// When a phone is asked whether it is there, it says yes, and no test sees anything of that.
     /// Only those that are about it turn this off.
     phones_say_yes: bool,
@@ -175,6 +178,7 @@ impl World {
             now: Duration::from_secs(1000),
             packets: VecDeque::new(),
             events: VecDeque::new(),
+            tried: Vec::new(),
             phones_say_yes: true,
         }
     }
@@ -199,7 +203,9 @@ impl World {
                 false => self.packets.push_back((path, got)),
             }
         }
-        self.events.extend(out.events);
+        for event in out.events {
+            self.hears(event);
+        }
         let begun = self.sip.begun.as_ref();
         assert!(begun.is_none_or(|begun| begun.spare.is_none()));
         let next = self.sip.next_due();
@@ -207,6 +213,24 @@ impl World {
         for (path, question) in questions {
             self.receive(path, &question.reply("200 OK", "here", ""));
         }
+    }
+
+    /// `Trying` comes once, and before what the first reply means.
+    fn hears(&mut self, event: SignalEvent) {
+        match event {
+            SignalEvent::Trying { leg } => {
+                assert!(!self.tried.contains(&leg), "{leg:?} was heard before");
+                self.tried.push(leg);
+                return;
+            }
+            SignalEvent::Rings { leg, .. }
+            | SignalEvent::Answered { leg, .. }
+            | SignalEvent::Refused { leg, code: 1.., .. } => {
+                assert!(self.tried.contains(&leg), "a reply before {leg:?} was heard");
+            }
+            _ => {}
+        }
+        self.events.push_back(event);
     }
 
     fn receive(&mut self, from: Path, message: &str) {
@@ -218,6 +242,9 @@ impl World {
     }
 
     fn order(&mut self, order: SignalOrder) {
+        if let SignalOrder::Call { leg, .. } = order {
+            self.tried.retain(|tried| *tried != leg);
+        }
         self.act(|sip, now, out| sip.order(now, order, out));
     }
 

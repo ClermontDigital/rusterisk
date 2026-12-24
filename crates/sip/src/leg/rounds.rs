@@ -9,7 +9,7 @@ use types::{Gone, Maker, OfferId, Random, Rejection, Sdp, Side, SignalEvent, lim
 use crate::{
     Path,
     dialog::contact,
-    leg::{Cancel, Context, Invite, Leg},
+    leg::{Cancel, Context, Invite, Leg, named},
     message::{ALLOW, Content, Method, Request, Response},
     transaction::{GIVE_UP, InviteReceived, InviteSent, Key},
 };
@@ -120,12 +120,12 @@ impl Leg {
         };
         self.dialog.cseq = self.dialog.cseq.saturating_add(1);
         let (cseq, branch) = (self.dialog.cseq, self.next_branch());
-        let request = self
+        let draft = self
             .dialog
             .draft(&Method::Invite, &branch, cseq, cx.office)
             .header("Contact", contact(cx.office))
-            .header("Allow", ALLOW)
-            .finish(Some(&sdp));
+            .header("Allow", ALLOW);
+        let request = named(draft, self.record).finish(Some(&sdp));
         let invite = InviteSent::new(cx.now, branch, cseq, self.path, request, cx.out);
         self.invite = Invite::Sent(invite.after(cx.now, waited));
         self.rounds.now = Some(id);
