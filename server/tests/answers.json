@@ -1,0 +1,328 @@
+{
+  "GET accounts": [
+    {
+      "created_at": "2026-01-31T09:30:00Z",
+      "last_sign_in_at": "2026-01-31T09:30:00Z",
+      "name": "anna"
+    }
+  ],
+  "GET audit": {
+    "entries": [
+      {
+        "account": null,
+        "action": "create_extension",
+        "address": "127.0.0.1",
+        "at": "2026-01-31T09:30:00Z",
+        "device": "d1",
+        "extension": "101",
+        "id": 1,
+        "number": null,
+        "refused": false,
+        "who": {
+          "kind": "admin-token",
+          "name": null
+        }
+      }
+    ],
+    "more": false
+  },
+  "GET extensions": [
+    {
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "platform": null,
+          "username": "d1"
+        },
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "mobile",
+          "name": "Sam’s iPhone",
+          "platform": "ios",
+          "username": "d2"
+        }
+      ],
+      "name": "Reception",
+      "nearly_full": false,
+      "number": "101"
+    }
+  ],
+  "GET extensions/101/voicemail": {
+    "can_play": true,
+    "desk_listening": true,
+    "mail_confirmed": false,
+    "mail_link": false,
+    "mail_recording": false,
+    "mail_to": null,
+    "messages": [
+      {
+        "delete_on": "2026-05-01",
+        "from": {
+          "name": null,
+          "number": "0299990000"
+        },
+        "heard": false,
+        "id": "00000000000000000000000000000001",
+        "left_at": "2026-01-31T09:30:00Z",
+        "seconds": 2
+      }
+    ],
+    "nearly_full": false,
+    "on": true
+  },
+  "GET session": {
+    "account": {
+      "name": "anna"
+    },
+    "expires_at": "2026-01-31T09:30:00Z",
+    "state": "signed_in"
+  },
+  "GET status": {
+    "emergency_only": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_mb": 40,
+        "version": "0.1.0",
+        "warnings": [
+          "Nothing is kept on the disk yet."
+        ]
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "pending": {
+        "reason": "The call engine has failed with this site at every start, so no phone is signed in. It tries again by itself. Change something, or have it tried again now.",
+        "since": "2026-01-31T09:30:00Z"
+      },
+      "pending_changes": true,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "set_aside": {
+        "again_at": null,
+        "in_use": "emergency_only",
+        "since": "2026-01-31T09:30:00Z"
+      },
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "fine": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_mb": 40,
+        "version": "0.1.0",
+        "warnings": [
+          "Nothing is kept on the disk yet."
+        ]
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "left_out": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_mb": 40,
+        "version": "0.1.0",
+        "warnings": [
+          "Nothing is kept on the disk yet."
+        ]
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "pending": null,
+      "pending_changes": false,
+      "problems": [
+        {
+          "row": "extension 103",
+          "rule": "This engine does not like it."
+        }
+      ],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "previous": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_mb": 40,
+        "version": "0.1.0",
+        "warnings": [
+          "Nothing is kept on the disk yet."
+        ]
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "pending": {
+        "reason": "The call engine has failed with the last change at every start, so it uses what was set before. A phone that was removed since then may work again. Change something, or try it again.",
+        "since": "2026-01-31T09:30:00Z"
+      },
+      "pending_changes": true,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [
+        {
+          "extension": "102",
+          "username": "d3"
+        }
+      ],
+      "set_aside": {
+        "again_at": null,
+        "in_use": "previous",
+        "since": "2026-01-31T09:30:00Z"
+      },
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "unreachable": {
+      "emergency": null,
+      "engine": "unreachable",
+      "engine_status": null,
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "pending": {
+        "reason": "The call engine cannot be reached.",
+        "since": "2026-01-31T09:30:00Z"
+      },
+      "pending_changes": true,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": null,
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    }
+  },
+  "POST account/authenticator/start": {
+    "enrolment": "secret",
+    "totp_secret": "secret",
+    "totp_url": "secret"
+  },
+  "POST accounts": {
+    "expires_at": "2026-01-31T09:30:00Z",
+    "setup_code": "secret"
+  },
+  "POST extensions": {
+    "applied": true,
+    "device": {
+      "password": "secret",
+      "realm": "rusterisk",
+      "username": "d1"
+    },
+    "name": "Reception",
+    "number": "101"
+  },
+  "POST extensions/101/devices": {
+    "applied": true,
+    "device": {
+      "password": "secret",
+      "realm": "rusterisk",
+      "username": "d4"
+    }
+  },
+  "POST extensions/101/pairing": {
+    "code": "secret",
+    "expires_at": "2026-01-31T09:30:00Z"
+  }
+}
