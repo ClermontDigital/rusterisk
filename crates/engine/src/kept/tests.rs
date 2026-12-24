@@ -1539,7 +1539,8 @@ fn without_a_list_that_can_be_read_no_phone_counts() {
         let site = site.unwrap();
         let count = phones_of(&site).len();
         assert_eq!(kept.has_no_list(), count == 0);
-        assert_ne!(site.revision, 2);
+        // The server has to send it once more.
+        assert_eq!(site.revision == 0, count == 0);
         count
     };
     let list = |files: &MadeUp| files.read(LIST, usize::MAX).unwrap().unwrap();
@@ -1604,7 +1605,7 @@ fn who_is_away_does_not_begin_the_minute_anew() {
     let away = |revision: u64| {
         let mut site = Site::clone(&numbered(3));
         site.revision = revision;
-        site.extensions[0].away = revision % 2 == 0;
+        site.extensions[0].away = revision.is_multiple_of(2);
         sent(Arc::new(site))
     };
     let revision_of = |files: &MadeUp| start(&copy(files)).1.unwrap().revision;

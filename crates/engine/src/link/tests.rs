@@ -881,8 +881,8 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     let warnings = facts.warnings();
     // Everything but that there is no site. The server takes 20.
     assert_eq!(warnings.len(), 16);
-    let too_long = |it: &Box<str>| it.chars().count() > WARNING_CHARACTERS;
-    assert!(!warnings.iter().any(too_long));
+    let length = warnings.iter().map(|it| it.chars().count()).max();
+    assert!(length <= Some(WARNING_CHARACTERS), "{length:?}");
     for whole in [
         Level::Short.warning().unwrap(),
         DISK_IS_FULL,
