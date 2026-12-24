@@ -10,7 +10,10 @@ Rusterisk is not ready for production. An office also needs these:
 - **A test with real phones:** at least three makes of desk phone, a cordless system, an adapter for old phones, and two providers.
 - **A week under load** with 200 legs, and a day of fuzzing for each parser.
 - **What the pages say about calls to emergency services.** Today no phone line can be set up, and the pages rightly say that these phones cannot make such calls. Before the first line can be set up:
-  - Say "this page does not know yet" while a page loads. Otherwise that is a false alarm, and people learn to ignore it.
+  - Say wherever a page does not know whether a line answers that it does not know, and not "cannot". Otherwise that is a false alarm, and people learn to ignore it. It is so while a page loads and while the server does not answer. It is always so where nobody has signed in, because only an administrator may ask for the status: signing in, setting up, the page after a fault, `/pair`, `/voicemail` and the fixed words in `index.html`. Until the first line exists, "cannot" is true and clearer. After that it needs words that are true with a line and without one:
+    - On `/pair` and `/voicemail` and in `index.html`: "Do not count on the office's desk phones in an emergency. Call from a mobile phone."
+    - Everywhere else: "This page does not know whether these phones can call emergency services. In an emergency, call from a mobile phone."
+    - The band is an alert. A screen reader must not say "cannot" aloud each time that a page loads.
   - Say in the first words of every page when no phone is signed in, although the lines answer. A person at such a phone cannot call for help, and today only a notice says so.
   - Say that a phone line which answers is not yet proven to reach emergency services. Nobody should be told to try it by calling 000.
   - Name offices by their name, not by their number, and say who has to repair it.
@@ -77,4 +80,6 @@ Rusterisk is not ready for production. An office also needs these:
 - Tell another system of events with a signed request, so that it does not have to ask.
 - Add accounts that can look but not change anything.
 - Test the pages in Firefox and Safari on every change, and with a screen reader before the first release.
+- When the proxy for web pages exists, run `web/browser/pages.mjs` through it, at an `https://` address with a name. Add what cannot be seen before: `Strict-Transport-Security`, a change from another address refused, and the limit for one address.
+- Cover what is shown once when the session has ended that showed it, such as the password of a phone, a setup code or recovery codes. The dialog hides it behind one button, "Show it again", and says why it is still there: "You were signed out. This is still here because it can be shown only once." It is never removed, and no clock runs. This helps against eyes and cameras, and not against somebody at the keyboard.
 - Translate the pages.
