@@ -13,6 +13,9 @@ is always a name with its digest, without a port in the name. Each waits until D
 container healthy, and then asks Docker itself whether it is. So the images of the server, `engine`,
 `phones` and `web` need a health check.
 
+After `./back-server`, links in mails that were sent during the trial never work, and voicemail
+messages of the last 3 days that nobody has heard are mailed again.
+
 **They are not for use yet,** and each says so in its second line. That line stays until they have
 run with the real server and the real engine. "Installation, updates and backups" in
 [the contract](../docs/ARCHITECTURE.md) says what the scripts need of the server: the file that says
