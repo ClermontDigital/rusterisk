@@ -64,6 +64,8 @@ clean_up() {
   rm -rf "$scratch"
 }
 scratch=$(mktemp -d)
+# What a server finds on its machine: no update is being tried, and the machine has no ID.
+mkdir "$scratch/trial" "$scratch/machine" && echo none >"$scratch/machine/machine"
 trap clean_up EXIT
 
 docker build --quiet --tag "$phones_image" --target "$phones" "$root/tests" >/dev/null
@@ -119,6 +121,7 @@ start_server() {
     --pids-limit 64 --ulimit core=0 --restart on-failure \
     --volume "$run-run:/run/engine:ro" --volume "$run-data:/data" \
     --volume "$run-web:/run/web:nocopy" --env RUSTERISK_NAME="$site_name" \
+    --volume "$scratch/trial:/trial:ro" --volume "$scratch/machine:/run/rusterisk:ro" \
     ${settings[@]+"${settings[@]}"} "$server_image" >/dev/null
 }
 
@@ -208,6 +211,11 @@ carry_out() {
     state)
       docker inspect --format '{{.State.Running}} {{.State.ExitCode}} {{.RestartCount}}' "$run-$2"
       ;;
+    # No desk phone is gone, and yes. There are no accounts here, so any name will do.
+    restored)
+      printf 'none\nyes\n' |
+        docker exec --interactive "$run-server" rusterisk-server restored nobody
+      ;;
     # Another container for the server, with other settings.
     server)
       docker logs "$run-server" >>"$scratch/server.log" 2>&1
@@ -232,6 +240,7 @@ invite() {
     --user "$1:$1" --read-only --cap-drop ALL --security-opt no-new-privileges \
     --volume "$run-run:/run/engine:ro" --tmpfs "/data:uid=$1,mode=700" \
     --volume "$run-guest-web:/run/web:nocopy" --env RUSTERISK_NAME="$site_name" \
+    --volume "$scratch/trial:/trial:ro" --volume "$scratch/machine:/run/rusterisk:ro" \
     "$server_image" >/dev/null || return 1
   start_front guest-front guest-web || return 1
   for _ in $(seq 100); do

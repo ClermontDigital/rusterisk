@@ -162,9 +162,14 @@ jobs:
             sleep 60
             docker build --file server/Dockerfile --tag rusterisk-server .
           }
+      # Only with the two folders that every installed server has.
       - name: The server starts
         run: |
-          docker run --detach --name server --env RUSTERISK_NAME=pbx.example rusterisk-server
+          mkdir "$RUNNER_TEMP/trial" "$RUNNER_TEMP/machine"
+          echo none > "$RUNNER_TEMP/machine/machine"
+          docker run --detach --name server --env RUSTERISK_NAME=pbx.example \
+            --volume "$RUNNER_TEMP/trial:/trial:ro" \
+            --volume "$RUNNER_TEMP/machine:/run/rusterisk:ro" rusterisk-server
           timeout 60 sh -c 'until docker exec server rusterisk-server healthcheck; do sleep 1; done' ||
             { docker logs server; exit 1; }
       # One file of a kind that the server does not know is enough for it to send no page at all.

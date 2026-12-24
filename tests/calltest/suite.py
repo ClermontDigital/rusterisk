@@ -64,8 +64,8 @@ def ran_without_fault(log, restarts_of_server=0):
 SUITES = {
     "calls": (lambda: prepare(calls.NUMBERS), place_calls, "0", ran_without_fault),
     "server": (lambda: None, served.everything, "0s", ran_without_fault),
-    # In b10, Docker has to start the server again.
-    "both": (lambda: None, both.everything, "0b", lambda log: ran_without_fault(log, 1)),
+    # Docker has to start the server again twice in b6 and once in b10. Both of them count that.
+    "both": (lambda: None, both.everything, "0b", lambda log: ran_without_fault(log, 3)),
     "disks": (lambda: None, disks.everything, "0d", ran_without_fault),
     "hostile": (lambda: prepare(hostile.NUMBERS), hostile.everything, "0h", ran_without_fault),
     "faults": (lambda: prepare(faults.NUMBERS), faults.everything, "0f", faults.log_is_right),
