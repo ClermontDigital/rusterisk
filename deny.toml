@@ -42,8 +42,21 @@ ignore = false
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
-# C code is a way around everything that Rust checks. Only named libraries may bring any.
+# C code is a way around everything that Rust checks. Only named libraries may bring any:
+#
+# - aws-lc-sys has the ciphers of TLS and of signing. cmake is only there to build it.
+# - libsqlite3-sys is the database.
+# - libfuzzer-sys looks for bugs in our own code. It is in no program that we ship.
 deny = [
+    { crate = "cc", wrappers = [
+        "aws-lc-sys",
+        "cmake",
+        "libfuzzer-sys",
+        "libsqlite3-sys",
+    ], reason = "it compiles C" },
+    { crate = "cmake", wrappers = ["aws-lc-sys"], reason = "it compiles C" },
+    { crate = "bindgen", reason = "whoever needs it calls C" },
+    { crate = "ring", reason = "aws-lc-rs has the same ciphers, and one of them is enough" },
     { crate = "openssl-sys", reason = "rustls does this" },
     { crate = "native-tls", reason = "rustls does this" },
 ]
