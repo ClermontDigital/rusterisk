@@ -133,8 +133,8 @@ struct Leg {
     sends: bool,
     hears: bool,
 
-    /// The newest round and the one before it, which counts until the newest one is agreed, and
-    /// again if that one fails.
+    /// The newest round comes last. The one before it counts until the newest one is agreed, and
+    /// again if that one fails. The third one only counts if one of those is taken back.
     rounds: Vec<Round>,
     /// The newest one if it is still open, and who offers in it.
     open: Option<(OfferId, Side)>,
@@ -156,7 +156,7 @@ impl Leg {
     /// that can count.
     fn is_at(&self, address: IpAddr) -> bool {
         let is_local = LOCAL.iter().any(|net| net.contains(address));
-        let mut rounds = self.rounds.iter();
+        let mut rounds = self.last_two().iter();
         let is_named = rounds.any(|round| round.addresses.contains(&address));
         address == self.signed_in_from || is_local && is_named
     }
@@ -171,11 +171,21 @@ impl Leg {
         assert_ne!(to.port(), 0, "this goes nowhere: {to}");
     }
 
+    /// Those that can count.
+    fn last_two(&self) -> &[Round] {
+        &self.rounds[self.rounds.len().saturating_sub(2)..]
+    }
+
+    /// A phone can take back an offer when our next round has begun, so it need not be the newest.
     fn end_round(&mut self, id: OfferId) {
-        if self.rounds.last().is_some_and(|round| round.id == id) {
-            self.rounds.pop();
+        let mut newest_first = self.rounds.iter().rev();
+        let Some(n @ 0..=1) = newest_first.position(|round| round.id == id) else {
+            return;
+        };
+        if n == 0 {
             (self.open, self.again) = (None, None);
         }
+        self.rounds.remove(self.rounds.len() - 1 - n);
     }
 
     /// Before that, sound goes by what the phone has offered, and nobody else knows of it yet.
@@ -540,7 +550,16 @@ impl World {
                     Side::Us => Verb::TakeAnswer,
                     Side::Them => Verb::MakeAnswer,
                 };
-                (*input.choose(&[answer, answer, Verb::Withdraw])?, round)
+                let before = leg.rounds.iter().rev().nth(1);
+                let before = before.map_or(round, |before| before.id);
+                let (withdraw, answer) = (Verb::Withdraw, (answer, round));
+                *input.choose(&[
+                    answer,
+                    answer,
+                    answer,
+                    (withdraw, round),
+                    (withdraw, before),
+                ])?
             }
         };
         if input.int_in_range(0..=15u8)? == 15 {
@@ -603,8 +622,9 @@ impl World {
                     Verb::MakeOffer => Side::Us,
                     _ => Side::Them,
                 };
-                let last = leg.rounds.pop();
-                leg.rounds = last.into_iter().chain([round]).collect();
+                leg.rounds.push(round);
+                let old = leg.rounds.len().saturating_sub(3);
+                leg.rounds.drain(..old);
                 (leg.open, leg.again) = (Some((id, side)), None);
                 leg.next[usize::from(id.by == Side::Them)] = id.n.saturating_add(1);
             }
@@ -717,7 +737,7 @@ impl World {
         let may_hear = listener.hears || !listener.has_agreed();
         assert!(listener.lives && may_hear, "it does not hear");
         assert_eq!(*our_port, listener.port, "it knows us by another port");
-        let mut rounds = listener.rounds.iter();
+        let mut rounds = listener.last_two().iter();
         assert!(
             rounds.any(|round| round.numbers.contains(&(heard[1] & 0x7f))),
             "it cannot know what this is"
