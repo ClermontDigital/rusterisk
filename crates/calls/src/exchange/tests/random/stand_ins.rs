@@ -1,0 +1,586 @@
+//! `crates/sip` and `crates/sound` as those two promise to be, with the phones behind them. They
+//! stop the test when the exchange asks for something that it must not ask for.
+//!
+//! What a phone says about its sound is a list of codecs, the best first, each of them one digit. A
+//! `?` makes it useless. Behind the `/` is who says it and how often it has said something.
+
+use super::*;
+
+pub type Lanes<T> = [VecDeque<T>; 2];
+
+pub fn lane(leg: LegId) -> usize {
+    usize::from(leg.lane == Lane::Ordinary)
+}
+
+/// All that anyone can do.
+const ALL: &str = "809";
+
+fn codecs(sdp: &Sdp) -> &str {
+    sdp.as_str().split('/').next().unwrap()
+}
+
+/// What the first can do and the second as well.
+fn both(first: &str, second: &str) -> String {
+    first.chars().filter(|it| second.contains(*it)).collect()
+}
+
+/// A leg as sip has it, and what the phone thinks.
+#[derive(Debug)]
+pub struct SipLeg {
+    pub state: State,
+    /// What was said in the first message, by the phone or by us.
+    offer: Option<Sdp>,
+    /// What the phone has said about its sound while it rang.
+    early: Option<Sdp>,
+    /// The number of its next offer.
+    theirs: u32,
+    pub round: Option<Round>,
+    waiting: VecDeque<(OfferId, Sdp)>,
+    /// The last thing that both have agreed on: ours and theirs, and who has offered.
+    pub agreed: Option<(Sdp, Sdp, Side)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Calls,
+    IsCalled,
+    Talks,
+}
+
+/// There is only one at a time.
+#[derive(Debug)]
+pub enum Round {
+    /// The phone waits for our answer, or for our offer.
+    Theirs {
+        id: OfferId,
+        sdp: Option<Sdp>,
+    },
+    /// It has got the offer that it wanted.
+    Late {
+        id: OfferId,
+        ours: Sdp,
+    },
+    Ours {
+        id: OfferId,
+        ours: Sdp,
+    },
+}
+
+impl Round {
+    /// What the phone has offered.
+    pub fn theirs(&self) -> Option<Sdp> {
+        match self {
+            Self::Theirs { sdp, .. } => sdp.clone(),
+            Self::Late { .. } | Self::Ours { .. } => None,
+        }
+    }
+}
+
+/// How a phone answers an offer.
+#[derive(Debug, Clone, Copy)]
+pub enum Reply {
+    Yes {
+        can: &'static str,
+        all: bool,
+    },
+    No,
+    /// It has just made an offer itself.
+    Cross,
+    /// Nothing comes from there any more.
+    Silent,
+}
+
+#[derive(Default)]
+pub struct Sip {
+    pub legs: BTreeMap<LegId, SipLeg>,
+    pub says: Lanes<SignalEvent>,
+    /// For each `Check` on its way: the legs that the exchange knew when it wrote the list.
+    known: Lanes<BTreeSet<LegId>>,
+    said: u32,
+}
+
+impl Sip {
+    fn say(&mut self, event: SignalEvent, leg: LegId) {
+        self.says[lane(leg)].push_back(event);
+    }
+
+    /// Something that nobody has said before.
+    fn text(&mut self, codecs: &str) -> Sdp {
+        self.said += 1;
+        sdp(&format!("{codecs}/phone {}", self.said))
+    }
+
+    /// What a phone says to the first offer. If it can do nothing of that, it says so in a way that
+    /// is of no use to anyone.
+    fn first_answer(&mut self, leg: LegId, can: &str) -> Sdp {
+        let offered = self.legs[&leg].offer.as_ref().unwrap();
+        match both(can, codecs(offered)).as_str() {
+            "" => self.text("?"),
+            both => self.text(both),
+        }
+    }
+
+    pub fn call(&mut self, leg: LegId, from: Caller, dialled: Dialled, can: Option<&str>) {
+        let offer = can.map(|can| self.text(can));
+        let new = SipLeg {
+            state: State::Calls,
+            offer: offer.clone(),
+            early: None,
+            theirs: 1,
+            round: None,
+            waiting: VecDeque::new(),
+            agreed: None,
+        };
+        self.legs.insert(leg, new);
+        let event = SignalEvent::Called {
+            leg,
+            from,
+            address: place("101", 1).address,
+            dialled,
+            sdp: offer,
+        };
+        self.say(event, leg);
+    }
+
+    pub fn ring(&mut self, leg: LegId, early: Option<&str>) {
+        let early = early.map(|can| self.first_answer(leg, can));
+        let it = self.legs.get_mut(&leg).unwrap();
+        it.early = early.clone().or(it.early.take());
+        self.say(SignalEvent::Rings { leg, early }, leg);
+    }
+
+    /// `None`: it says nothing about its sound now, and may have done so before.
+    pub fn answer(&mut self, leg: LegId, can: Option<&str>) {
+        let sdp = can.map(|can| self.first_answer(leg, can));
+        let it = self.legs.get_mut(&leg).unwrap();
+        it.state = State::Talks;
+        let answer = sdp.clone().or(it.early.take());
+        it.agreed = answer.map(|answer| (it.offer.take().unwrap(), answer, Side::Us));
+        self.say(SignalEvent::Answered { leg, sdp }, leg);
+    }
+
+    pub fn end(&mut self, leg: LegId, event: SignalEvent) {
+        self.legs.remove(&leg);
+        self.say(event, leg);
+    }
+
+    /// The phone wants something else, or our offer. It has to wait until nothing is under way.
+    pub fn offer(&mut self, leg: LegId, can: Option<&str>, again: bool) {
+        let last = self.legs[&leg].agreed.clone().map(|(_, theirs, _)| theirs);
+        let new = can.map(|can| self.text(can));
+        let sdp = last.filter(|_| again).or(new);
+        let it = self.legs.get_mut(&leg).unwrap();
+        let id = OfferId {
+            by: Side::Them,
+            n: it.theirs,
+        };
+        it.theirs += 1;
+        it.round = Some(Round::Theirs {
+            id,
+            sdp: sdp.clone(),
+        });
+        self.say(SignalEvent::Offered { leg, id, sdp }, leg);
+    }
+
+    pub fn transfer(&mut self, leg: LegId) {
+        let to = Dialled::parse("103").unwrap();
+        let joining = None;
+        self.say(SignalEvent::Transfer { leg, to, joining }, leg);
+    }
+
+    pub fn take_back(&mut self, leg: LegId) {
+        let it = self.legs.get_mut(&leg).unwrap();
+        if let Some(Round::Theirs { id, .. }) = it.round {
+            it.round = None;
+            let why = Rejection::NoReply;
+            self.say(SignalEvent::Rejected { leg, id, why }, leg);
+            self.go_on(leg);
+        }
+    }
+
+    /// Says whether there was something to reply to.
+    pub fn reply(&mut self, leg: LegId, reply: Reply) -> bool {
+        let it = self.legs.get_mut(&leg).unwrap();
+        let (id, ours) = match &it.round {
+            Some(Round::Late { id, ours } | Round::Ours { id, ours }) => (*id, ours.clone()),
+            _ => return false,
+        };
+        let can = match reply {
+            // It takes the offer, and nobody can use what it says.
+            Reply::Yes { can: "?", .. } => "?".to_owned(),
+            Reply::Yes { can, all } => {
+                let both = both(codecs(&ours), can);
+                let most = if all { both.len() } else { 1 };
+                both.chars().take(most).collect()
+            }
+            _ => String::new(),
+        };
+        let why = match reply {
+            Reply::Cross if id.by == Side::Us => {
+                let wait = Duration::from_millis(1500);
+                Rejection::Crossed { wait }
+            }
+            Reply::Silent if id.by == Side::Us => Rejection::NoReply,
+            _ => Rejection::NotAcceptable,
+        };
+        it.round = None;
+        if can.is_empty() {
+            self.say(SignalEvent::Rejected { leg, id, why }, leg);
+        } else {
+            let sdp = self.text(&can);
+            let it = self.legs.get_mut(&leg).unwrap();
+            it.agreed = Some((ours, sdp.clone(), Side::Us));
+            self.say(SignalEvent::Accepted { leg, id, sdp }, leg);
+        }
+        self.go_on(leg);
+        true
+    }
+
+    fn go_on(&mut self, leg: LegId) {
+        let it = self.legs.get_mut(&leg).unwrap();
+        if it.round.is_none()
+            && let Some((id, ours)) = it.waiting.pop_front()
+        {
+            it.round = Some(Round::Ours { id, ours });
+        }
+    }
+
+    /// The exchange has written a list of the legs in this lane.
+    pub fn is_checked(&mut self, which: Lane) {
+        let is_new = |leg: &LegId| {
+            let mut says = self.says[lane(*leg)].iter();
+            says.any(|it| matches!(it, SignalEvent::Called { leg: new, .. } if new == leg))
+        };
+        let here = self.legs.keys().filter(|leg| leg.lane == which);
+        let known = here.filter(|leg| !is_new(leg)).copied().collect();
+        self.known[usize::from(which == Lane::Ordinary)].push_back(known);
+    }
+
+    pub fn does(&mut self, order: SignalOrder) {
+        match order {
+            SignalOrder::Call { leg, sdp, .. } => {
+                let new = SipLeg {
+                    state: State::IsCalled,
+                    offer: Some(sdp),
+                    early: None,
+                    theirs: 0,
+                    round: None,
+                    waiting: VecDeque::new(),
+                    agreed: None,
+                };
+                assert!(self.legs.insert(leg, new).is_none());
+            }
+            // Its own news about the end of this leg may be on the way.
+            SignalOrder::End { leg, .. } => {
+                self.legs.remove(&leg);
+            }
+            SignalOrder::Check { lane: which, legs } => {
+                for leg in &legs {
+                    if !self.legs.contains_key(leg) {
+                        let (leg, why) = (*leg, Gone::Broken);
+                        self.say(SignalEvent::Gone { leg, why }, leg);
+                    }
+                }
+                let known = &mut self.known[usize::from(which == Lane::Ordinary)];
+                for leg in known.pop_front().unwrap() {
+                    let is_here = self.legs.contains_key(&leg);
+                    assert!(
+                        !is_here || legs.contains(&leg),
+                        "{leg:?} is not on the list"
+                    );
+                }
+            }
+            SignalOrder::Answer { leg, sdp } => {
+                let Some(it) = self.legs.get_mut(&leg) else {
+                    return;
+                };
+                assert_eq!(it.state, State::Calls);
+                it.state = State::Talks;
+                match it.offer.take() {
+                    Some(offer) => it.agreed = Some((sdp, offer, Side::Them)),
+                    None => it.round = Some(Round::Late { id: T0, ours: sdp }),
+                }
+                self.say(SignalEvent::Confirmed { leg }, leg);
+            }
+            SignalOrder::Offer { leg, id, sdp } => {
+                let Some(it) = self.legs.get_mut(&leg) else {
+                    return;
+                };
+                assert_eq!(it.state, State::Talks);
+                if let Some(Round::Theirs { .. }) = it.round {
+                    let wait = Duration::from_millis(2500);
+                    let why = Rejection::Crossed { wait };
+                    self.say(SignalEvent::Rejected { leg, id, why }, leg);
+                } else {
+                    it.waiting.push_back((id, sdp));
+                    self.go_on(leg);
+                }
+            }
+            SignalOrder::Accept { leg, id, sdp } => {
+                if let Some(it) = self.legs.get_mut(&leg)
+                    && let Some(Round::Theirs {
+                        id: known,
+                        sdp: said,
+                    }) = &it.round
+                    && *known == id
+                {
+                    match said.clone() {
+                        Some(said) => {
+                            it.agreed = Some((sdp, said, Side::Them));
+                            it.round = None;
+                        }
+                        None => it.round = Some(Round::Late { id, ours: sdp }),
+                    }
+                    self.go_on(leg);
+                }
+            }
+            SignalOrder::Reject { leg, id, .. } => {
+                if let Some(it) = self.legs.get_mut(&leg)
+                    && let Some(Round::Theirs { id: known, .. }) = &it.round
+                    && *known == id
+                {
+                    it.round = None;
+                    self.go_on(leg);
+                }
+            }
+            SignalOrder::Progress { .. } | SignalOrder::TransferResult { .. } => {}
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct SoundLeg {
+    has_failed: bool,
+    /// The lowest numbers that a round of ours and one of theirs can have.
+    next: [u32; 2],
+    round: Option<Heard>,
+    before: Option<Heard>,
+    pub joined: Option<LegId>,
+}
+
+#[derive(Debug)]
+struct Heard {
+    id: OfferId,
+    offer_by: Side,
+    ours: Option<Sdp>,
+    theirs: Option<Sdp>,
+}
+
+impl Heard {
+    fn is_agreed(&self) -> bool {
+        self.ours.is_some() && self.theirs.is_some()
+    }
+}
+
+impl SoundLeg {
+    fn begin(&mut self, id: OfferId, offer_by: Side) -> &mut Heard {
+        let next = &mut self.next[usize::from(id.by == Side::Them)];
+        assert!(id.n >= *next, "{id:?} was there before");
+        *next = id.n + 1;
+        assert!(
+            self.round.as_ref().is_none_or(Heard::is_agreed),
+            "{id:?} begins before the last one is over"
+        );
+        assert!(id.by == Side::Them || offer_by == Side::Us);
+        self.before = self.round.take();
+        self.round.insert(Heard {
+            id,
+            offer_by,
+            ours: None,
+            theirs: None,
+        })
+    }
+
+    fn go_on(&mut self, id: OfferId, offer_by: Side) -> &mut Heard {
+        let round = self.round.as_mut();
+        let round = round.filter(|it| (it.id, it.offer_by) == (id, offer_by));
+        round.expect("this round is not open")
+    }
+
+    pub fn has_agreed(&self) -> bool {
+        let mut rounds = self.round.iter().chain(&self.before);
+        rounds.any(Heard::is_agreed)
+    }
+
+    fn withdraw(&mut self, id: OfferId) {
+        if self.round.as_ref().is_some_and(|round| round.id == id) {
+            self.round = self.before.take();
+        }
+    }
+
+    /// What the phone has said last, agreed or not.
+    fn can(&self) -> Option<String> {
+        let mut rounds = self.round.iter().chain(&self.before);
+        let theirs = rounds.find_map(|round| round.theirs.as_ref());
+        theirs.map(|sdp| codecs(sdp).to_owned())
+    }
+
+    /// Ours, theirs, and who has offered.
+    pub fn agreed(&self) -> Option<(Sdp, Sdp, Side)> {
+        let round = self.round.as_ref()?;
+        Some((round.ours.clone()?, round.theirs.clone()?, round.offer_by))
+    }
+}
+
+#[derive(Default)]
+pub struct Sound {
+    pub legs: BTreeMap<LegId, SoundLeg>,
+    pub says: Lanes<SoundEvent>,
+    said: u32,
+}
+
+impl Sound {
+    pub fn fails(&mut self, leg: LegId) {
+        let it = self.legs.get_mut(&leg).unwrap();
+        if !it.has_failed {
+            it.has_failed = true;
+            self.says[lane(leg)].push_back(SoundEvent::Failed { leg });
+        }
+    }
+
+    fn text(&mut self, codecs: &str) -> Sdp {
+        self.said += 1;
+        sdp(&format!("{codecs}/ours {}", self.said))
+    }
+
+    /// Says whether it could do that.
+    pub fn does(&mut self, order: SoundOrder) -> bool {
+        let (leg, id, done) = match order {
+            SoundOrder::Open { leg, .. } => {
+                assert!(self.legs.insert(leg, SoundLeg::default()).is_none());
+                return true;
+            }
+            SoundOrder::Close { leg } => {
+                assert!(self.legs.remove(&leg).is_some());
+                for it in self.legs.values_mut() {
+                    if it.joined == Some(leg) {
+                        it.joined = None;
+                    }
+                }
+                return true;
+            }
+            SoundOrder::Check { lane: which, legs } => {
+                let here = self.legs.keys().filter(|leg| leg.lane == which);
+                assert!(here.eq(&legs), "the list is wrong: {legs:?}");
+                for leg in legs {
+                    if self.legs[&leg].has_failed {
+                        self.says[lane(leg)].push_back(SoundEvent::Failed { leg });
+                    }
+                }
+                return true;
+            }
+            SoundOrder::Join { a, b } => {
+                for (one, other) in [(a, b), (b, a)] {
+                    self.legs.get_mut(&one).unwrap().joined = Some(other);
+                }
+                return true;
+            }
+            SoundOrder::Withdraw { leg, id } => {
+                self.legs.get_mut(&leg).unwrap().withdraw(id);
+                return true;
+            }
+            order => {
+                let (SoundOrder::MakeOffer { leg, id, .. }
+                | SoundOrder::MakeAnswer { leg, id, .. }
+                | SoundOrder::TakeOffer { leg, id, .. }
+                | SoundOrder::TakeAnswer { leg, id, .. }) = &order
+                else {
+                    panic!("{order:?}");
+                };
+                let (leg, id) = (*leg, *id);
+                if self.legs[&leg].has_failed {
+                    return true;
+                }
+                (leg, id, self.round(leg, id, order))
+            }
+        };
+        let is_good = done.is_ok();
+        let event = match done {
+            Ok(None) => return true,
+            Ok(Some(sdp)) => SoundEvent::Ours { leg, id, sdp },
+            Err(why) => {
+                self.legs.get_mut(&leg).unwrap().withdraw(id);
+                SoundEvent::Unusable { leg, id, why }
+            }
+        };
+        self.says[lane(leg)].push_back(event);
+        is_good
+    }
+
+    fn round(
+        &mut self,
+        leg: LegId,
+        id: OfferId,
+        order: SoundOrder,
+    ) -> Result<Option<Sdp>, Unusable> {
+        let can = |like: Option<LegId>| {
+            let like = self.legs.get(&like?).filter(|it| !it.has_failed)?;
+            like.can()
+        };
+        let is_useless = |sdp: &Sdp| codecs(sdp).contains('?');
+        match order {
+            SoundOrder::MakeOffer { like, .. } => {
+                let text = can(like).unwrap_or_else(|| ALL.to_owned());
+                let text = self.text(&text);
+                let it = self.legs.get_mut(&leg).unwrap();
+                it.begin(id, Side::Us).ours = Some(text.clone());
+                Ok(Some(text))
+            }
+            SoundOrder::TakeOffer { sdp, .. } => {
+                let it = self.legs.get_mut(&leg).unwrap();
+                let round = it.begin(id, Side::Them);
+                if is_useless(&sdp) {
+                    return Err(Unusable::Malformed);
+                }
+                round.theirs = Some(sdp);
+                Ok(None)
+            }
+            SoundOrder::MakeAnswer { like, .. } => {
+                let like = can(like);
+                let it = self.legs.get_mut(&leg).unwrap();
+                let round = it.go_on(id, Side::Them);
+                let offered = codecs(round.theirs.as_ref().unwrap()).to_owned();
+                let like = like.unwrap_or_else(|| offered.clone());
+                let mut before = round.ours.clone();
+                if before.is_none()
+                    && let Some(last) = &it.before
+                {
+                    before = match last.offer_by {
+                        Side::Us => last.theirs.clone(),
+                        Side::Them => last.ours.clone(),
+                    };
+                }
+                let before = before.map_or(String::new(), |sdp| codecs(&sdp).to_owned());
+                let wanted = before.chars().chain(like.chars());
+                let both = both(&both(&wanted.collect::<String>(), &offered), &like);
+                let codec = both.get(..1).ok_or(Unusable::NoCommonCodec)?;
+                let text = self.text(codec);
+                let it = self.legs.get_mut(&leg).unwrap();
+                it.go_on(id, Side::Them).ours = Some(text.clone());
+                Ok(Some(text))
+            }
+            SoundOrder::TakeAnswer { sdp, .. } => {
+                let it = self.legs.get_mut(&leg).unwrap();
+                let round = it.go_on(id, Side::Us);
+                let ours = round.ours.as_ref().expect("we have offered nothing");
+                assert!(round.theirs.is_none(), "it has answered {id:?} before");
+                if is_useless(&sdp) || both(codecs(&sdp), codecs(ours)).is_empty() {
+                    return Err(Unusable::Malformed);
+                }
+                round.theirs = Some(sdp);
+                Ok(None)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// The codec in which a phone speaks, and those that it understands.
+pub fn speaks((ours, theirs, offer_by): &(Sdp, Sdp, Side)) -> (String, String) {
+    let answer = match offer_by {
+        Side::Us => theirs,
+        Side::Them => ours,
+    };
+    let first = codecs(answer).get(..1).unwrap().to_owned();
+    (first, codecs(theirs).to_owned())
+}

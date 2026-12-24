@@ -1,0 +1,34 @@
+//! The parser gets any bytes. Whoever can be answered gets a reply that is a whole message.
+
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+
+use crate::message::{Parsed, parse};
+
+/// Nobody outside of `sip` can reach it, so it is taken from its file.
+#[allow(dead_code)]
+#[path = "../../src/message.rs"]
+mod message;
+
+fuzz_target!(|bytes: &[u8]| {
+    let source = "192.168.1.5:5060".parse().ok();
+    let echo = match parse(bytes, source) {
+        Ok(Parsed::Request(request)) => {
+            let _ = request.contact();
+            request.echo
+        }
+        Ok(Parsed::Refused { echo, .. }) => echo,
+        Ok(Parsed::Response(_)) | Err(_) => return,
+    };
+    let reply = echo.reply(400, "ours").finish(None);
+    let reply = String::from_utf8(reply).expect("a reply is text");
+    let (head, body) = reply.split_once("\r\n\r\n").expect("the headers end");
+    assert_eq!(body, "", "the headers end too early");
+    let mut lines = head.split("\r\n");
+    assert_eq!(lines.next(), Some("SIP/2.0 400 Bad Request"));
+    for line in lines {
+        assert!(!line.contains(['\r', '\n']), "half of a line end: {line:?}");
+        assert!(line.contains(": "), "not a header: {line:?}");
+    }
+});

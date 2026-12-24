@@ -11,6 +11,13 @@ use std::{
 
 use types::Sdp;
 
+/// How many values `Via` and `Record-Route` can have. Each one is a machine on the way, and in an
+/// office there is hardly ever one.
+const MOST_ON_THE_WAY: usize = 10;
+
+/// How many seconds a phone should wait before it asks again for what we cannot do just now.
+const RETRY_AFTER: u32 = 2;
+
 /// All that we understand.
 pub const ALLOW: &str = "INVITE, ACK, CANCEL, BYE, OPTIONS, REGISTER";
 
@@ -185,6 +192,15 @@ pub enum Content {
     Other,
 }
 
+impl Content {
+    pub fn sdp(&self) -> Option<Sdp> {
+        match self {
+            Self::Sdp(sdp) => Some(sdp.clone()),
+            Self::Nothing | Self::Other => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub method: Method,
@@ -197,17 +213,12 @@ pub struct Request {
     pub call_id: Box<str>,
     pub cseq: u32,
     pub headers: Headers,
+    pub record_route: Vec<Box<str>>,
     pub content: Content,
     pub echo: Echo,
 }
 
 impl Request {
-    /// The way that later requests of the call have to take.
-    pub fn routes(&self) -> Vec<Box<str>> {
-        let routes = self.headers.list(Name::RecordRoute).unwrap_or_default();
-        routes.into_iter().map(Into::into).collect()
-    }
-
     /// Where the phone wants the later requests of the call to be addressed to.
     pub fn contact(&self) -> Option<&str> {
         let [contact] = *self.headers.list(Name::Contact).ok()? else {
@@ -259,8 +270,9 @@ pub fn parse(bytes: &[u8], source: Option<SocketAddr>) -> Result<Parsed, Unreada
     let (head, body) = end
         .and_then(|end| Some((bytes.get(..end)?, bytes.get(end + END.len()..)?)))
         .ok_or(Unreadable("its headers do not end"))?;
-    // Some phones write names in an older character set. That must not stop a call.
-    let head = String::from_utf8_lossy(head);
+    // Some phones write names in an older character set. That must not stop a call. A question mark
+    // is one byte, so nothing gets longer than it was.
+    let head = String::from_utf8_lossy(head).replace(char::REPLACEMENT_CHARACTER, "?");
     let mut lines = head.split("\r\n");
     if lines.clone().any(|line| line.contains(['\r', '\n'])) {
         return Err(Unreadable("a line of it ends in an unusual way"));
@@ -277,7 +289,7 @@ pub fn parse(bytes: &[u8], source: Option<SocketAddr>) -> Result<Parsed, Unreada
     let method = method.ok_or(Unreadable("it does not begin like a message"))?;
     let is_ack = method == Method::Ack;
     let (via, echo) =
-        Echo::read(&headers, source).ok_or(Unreadable("it does not say who sent it"))?;
+        Echo::read(&headers, source, bytes.len()).ok_or(Unreadable("nobody can answer it"))?;
     match read_request(start, method, via, headers, &echo, body) {
         Ok(request) => Ok(Parsed::Request(Box::new(request))),
         // Nobody may answer an ACK.
@@ -330,6 +342,7 @@ fn read_request(
             to_tag: tag(headers.needed(Name::To)?)?,
             call_id: call_id(&headers)?,
             cseq,
+            record_route: record_route(&headers)?,
             content: headers.content(cut(&headers, body)?),
             headers: headers.clone(),
             echo: echo.clone(),
@@ -350,7 +363,6 @@ fn read_response(rest: &str, headers: &Headers, body: &[u8]) -> Result<Response,
     // It is used only if it makes sense, because the call exists all the same.
     let contacts = headers.list(Name::Contact).unwrap_or_default();
     let contact = contacts.first().and_then(|contact| read_contact(contact));
-    let routes = headers.list(Name::RecordRoute)?;
     Ok(Response {
         code: code.filter(|_| is_code).ok_or(Bad)?,
         branch: Via::read(via).ok_or(Bad)?.branch,
@@ -359,9 +371,18 @@ fn read_response(rest: &str, headers: &Headers, body: &[u8]) -> Result<Response,
         cseq,
         method,
         contact: contact.map(Into::into),
-        record_route: routes.into_iter().map(Into::into).collect(),
+        record_route: record_route(headers)?,
         content: headers.content(cut(headers, body)?),
     })
+}
+
+/// The way that later requests of the call have to take.
+fn record_route(headers: &Headers) -> Result<Vec<Box<str>>, Bad> {
+    let routes = headers.list(Name::RecordRoute)?;
+    if routes.len() > MOST_ON_THE_WAY {
+        return Err(Bad);
+    }
+    Ok(routes.into_iter().map(Into::into).collect())
 }
 
 /// A packet can have more in it than the message. Less means that something is missing.
@@ -416,12 +437,18 @@ pub struct Echo {
     routes: Box<str>,
     pub to: Box<str>,
     has_tag: bool,
+    /// How long the request was.
+    length: usize,
 }
 
 impl Echo {
-    /// Takes the first of each header, also when there are too many of them.
-    fn read(headers: &Headers, source: Option<SocketAddr>) -> Option<(Via, Self)> {
+    /// Takes the first of each header, also when there are too many of them, except for `Via`: a
+    /// reply without all of its values would not find its way.
+    fn read(headers: &Headers, source: Option<SocketAddr>, length: usize) -> Option<(Via, Self)> {
         let vias = headers.list(Name::Via).ok()?;
+        if vias.len() > MOST_ON_THE_WAY {
+            return None;
+        }
         let (first, others) = vias.split_first()?;
         let via = Via::read(first)?;
         let mut head = Lines::default();
@@ -449,6 +476,7 @@ impl Echo {
             routes: routes.0.into(),
             has_tag: tag(&to).is_ok_and(|tag| tag.is_some()),
             to,
+            length,
         };
         Some((via, echo))
     }
@@ -456,6 +484,17 @@ impl Echo {
     /// The same whenever the same request comes from the same place.
     pub fn head(&self) -> &str {
         &self.head
+    }
+
+    /// Whether someone who has not signed in may get this reply. Anyone can write the address of
+    /// someone else on a request, so a reply must not be much longer than what it answers. Phones
+    /// say so much about themselves that this stops none of them.
+    pub fn is_worth(&self, reply: &[u8]) -> bool {
+        reply.len() <= self.length.saturating_mul(2)
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.head.len() + self.routes.len() + self.to.len()
     }
 
     /// `tag` is ours. It is left out when the request had one already.
@@ -469,6 +508,11 @@ impl Echo {
         }
         if (101..300).contains(&code) {
             lines.0.push_str(&self.routes);
+        }
+        match code {
+            415 => lines.add("Accept", "application/sdp"),
+            500 => lines.add("Retry-After", RETRY_AFTER),
+            _ => {}
         }
         Draft(lines)
     }
@@ -541,6 +585,7 @@ fn reason(code: u16) -> &'static str {
         486 => "Busy Here",
         487 => "Request Terminated",
         488 => "Not Acceptable Here",
+        491 => "Request Pending",
         500 => "Server Internal Error",
         503 => "Service Unavailable",
         505 => "Version Not Supported",
