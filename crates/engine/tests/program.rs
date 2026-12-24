@@ -6,8 +6,9 @@ mod support;
 
 use std::{
     io::Read,
-    net::UdpSocket,
+    net::{Ipv4Addr, UdpSocket},
     os::unix::net::UnixStream,
+    panic::{AssertUnwindSafe, catch_unwind},
     process::{Command, Output},
     time::{Duration, Instant},
 };
@@ -16,7 +17,8 @@ use rustix::process::Signal;
 
 use crate::support::{
     HERE, LONG, Running, Site,
-    calls::{connect, phones, small_site},
+    calls::{connect, phone, phones, small_site},
+    check_lines,
     phone::Phone,
 };
 
@@ -47,9 +49,102 @@ fn wait_for_socket(site: &Site) -> UnixStream {
     }
 }
 
+/// None of these sites is given to an engine: nothing starts here.
+#[test]
+fn no_site_of_a_test_has_a_line_that_somebody_could_have() {
+    let with = |field: &str, value: serde_json::Value| {
+        let mut site: serde_json::Value = serde_json::from_str(SITE).unwrap();
+        site["trunks"][0][field] = value;
+        site.to_string()
+    };
+    let server = |server: &str| with("server", server.into());
+    let is_refused = |json: &str, because: &str| {
+        // The promise not to dial does not help.
+        let why = check_lines(json.as_bytes(), true).unwrap_err();
+        assert!(why.contains(because), "{because}: {why}");
+        assert!(check_lines(json.as_bytes(), false).is_err(), "{because}");
+    };
+
+    // The first and the last address of each range for documentation.
+    let ranges = [[192, 0, 2], [198, 51, 100], [203, 0, 113]];
+    for (range, last) in ranges.into_iter().flat_map(|it| [(it, 0), (it, 255)]) {
+        let [a, b, c] = range;
+        let json = server(&Ipv4Addr::new(a, b, c, last).to_string());
+        assert_eq!(check_lines(json.as_bytes(), true), Ok(()));
+        assert!(check_lines(json.as_bytes(), false).is_err(), "{json}");
+        // The next one on either side is somebody's.
+        let c = if last == 0 { c - 1 } else { c + 1 };
+        let address = Ipv4Addr::new(a, b, c, 255 - last).to_string();
+        is_refused(&server(&address), &address);
+    }
+    // Public ones, private ones, and those of this machine.
+    for address in [
+        [1, 1, 1, 1],
+        [8, 8, 8, 8],
+        [10, 0, 0, 1],
+        [100, 64, 0, 1],
+        [169, 254, 1, 1],
+        [172, 16, 0, 1],
+        [192, 168, 1, 1],
+        [127, 0, 0, 1],
+        [0, 0, 0, 0],
+        [255, 255, 255, 255],
+    ] {
+        let address = Ipv4Addr::from(address).to_string();
+        is_refused(&server(&address), &address);
+        is_refused(&with("domain", address.as_str().into()), &address);
+        let net = format!("{address}/24");
+        is_refused(&with("networks", serde_json::json!([net])), &net);
+    }
+    for name in ["sip.example.com", "localhost", "203.0.113.10.example.com"] {
+        is_refused(&server(name), name);
+        is_refused(&with("domain", name.into()), name);
+    }
+    // One that is larger than the range has addresses of others.
+    let nets = serde_json::json!(["203.0.113.0/24", "203.0.113.0/23"]);
+    is_refused(&with("networks", nets), "203.0.113.0/23");
+}
+
+/// Without this, nobody would have to keep to the rule.
+#[test]
+fn whatever_takes_a_site_refuses_such_a_line() {
+    let refusal = |run: &dyn Fn()| {
+        let panic = catch_unwind(AssertUnwindSafe(run)).unwrap_err();
+        let text = panic.downcast_ref::<String>().cloned();
+        text.unwrap_or_else(|| (*panic.downcast_ref::<&str>().unwrap()).into())
+    };
+    let somebodys = SITE.replace("203.0.113.10", "sip.example.com");
+    let (may_dial, never_dials) = (small_site(), Site::this_test_never_dials(SITE));
+    let (has_a_line, is_a_name) = ("a test that may dial", "sip.example.com is no address");
+
+    assert!(refusal(&|| drop(Site::new(SITE))).contains(has_a_line));
+    let new = || drop(Site::this_test_never_dials(&somebodys));
+    assert!(refusal(&new).contains(is_a_name));
+    for (site, json, expected) in [
+        (&may_dial, SITE, has_a_line),
+        (&never_dials, somebodys.as_str(), is_a_name),
+    ] {
+        let json = json.as_bytes();
+        for file in ["sites/1/previous.json", "emergency.json"] {
+            let why = refusal(&|| site.has_kept(file, json));
+            assert!(why.contains(expected), "{file}: {why}");
+        }
+        let why = refusal(&|| site.has_kept_whole(json));
+        assert!(why.contains(expected), "{why}");
+        assert_eq!(site.data().read_dir().unwrap().count(), 0);
+    }
+    let why = refusal(&|| {
+        may_dial.has_kept_the_largest();
+    });
+    assert!(why.contains("has lines"), "{why}");
+    // Whoever has promised not to dial gets no phone.
+    let why = refusal(&|| drop(phone(&never_dials, "101")));
+    assert!(why.contains("never dials"), "{why}");
+}
+
 #[test]
 fn it_ends_well_when_asked_and_gives_its_ports_back() {
-    let site = Site::new(SITE);
+    let site = Site::this_test_never_dials(SITE);
     // Twice with the same ports, so the first one has to give them back.
     for signal in [Signal::TERM, Signal::INT] {
         let running = Running::start(&site);
@@ -68,7 +163,7 @@ fn it_ends_well_when_asked_and_gives_its_ports_back() {
 
 #[test]
 fn it_logs_no_secret_of_the_site() {
-    let running = Running::start(&Site::new(SITE));
+    let running = Running::start(&Site::this_test_never_dials(SITE));
     let (_, said) = running.stop(Signal::TERM);
     for secret in [
         "4448482b460c0d39e4aeb9cf9c69898a",
@@ -82,7 +177,7 @@ fn it_logs_no_secret_of_the_site() {
 
 #[test]
 fn without_a_file_it_waits_for_the_server() {
-    let site = Site::new(SITE);
+    let site = Site::this_test_never_dials(SITE);
     let mut command = site.command();
     let running = Running::start_with(command.env_remove("RUSTERISK_SITE_FILE"));
     let (is_well, said) = running.stop(Signal::TERM);
@@ -97,17 +192,19 @@ fn without_a_file_it_waits_for_the_server() {
 }
 
 /// The server may be down for days. This is the largest one that the rules allow.
+///
+/// Its lines have names of the greatest length, and today the engine looks no name up. Before it
+/// does, this test has to move into a container without a network.
 #[test]
 fn it_starts_with_the_site_that_it_has_kept() {
-    let site = Site::new(SITE);
-    let largest = serde_json::to_vec(&link::sample::largest()).unwrap();
-    site.has_kept_whole(&largest);
+    let site = Site::this_test_never_dials(SITE);
+    let bytes = site.has_kept_the_largest();
     let mut command = site.command();
     let start = Instant::now();
     let running = Running::start_with(command.env_remove("RUSTERISK_SITE_FILE"));
     let time = start.elapsed();
     let memory = running.memory();
-    println!("{} bytes, ready in {time:?}, {memory:?}", largest.len());
+    println!("{bytes} bytes, ready in {time:?}, {memory:?}");
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
     let revision = link::sample::largest().revision;
@@ -125,7 +222,7 @@ fn it_starts_with_the_site_that_it_has_kept() {
 /// Whoever runs this test has another number than the server.
 #[test]
 fn only_the_server_can_connect() {
-    let site = Site::new(SITE);
+    let site = Site::this_test_never_dials(SITE);
     let running = Running::start(&site);
     let mut stream = wait_for_socket(&site);
     stream.set_read_timeout(Some(LONG)).unwrap();
@@ -137,7 +234,7 @@ fn only_the_server_can_connect() {
 /// Calls matter more, and above all those for help.
 #[test]
 fn a_socket_that_cannot_be_opened_ends_nothing() {
-    let site = Site::new(SITE);
+    let site = Site::this_test_never_dials(SITE);
     let mut command = site.command();
     let later = site.socket().with_file_name("later").join("engine.sock");
     let running = Running::start_with(command.env("RUSTERISK_TEST_SOCKET", &later));
@@ -216,7 +313,7 @@ fn it_stops_when_asked_although_nobody_reads_the_log() {
 /// Both would write into the same files.
 #[test]
 fn a_second_engine_with_the_same_volume_ends_at_once() {
-    let (site, other) = (Site::new(SITE), Site::new(SITE));
+    let [site, other] = [SITE; 2].map(Site::this_test_never_dials);
     let running = Running::start(&site);
     let mut second = other.command();
     let second = second.env("RUSTERISK_TEST_DATA", site.data());
@@ -239,7 +336,7 @@ fn a_second_engine_with_the_same_volume_ends_at_once() {
 /// After a power cut, the router can take longer than the engine.
 #[test]
 fn without_its_address_it_waits_and_still_stops_when_asked() {
-    let site = Site::new(SITE);
+    let site = Site::this_test_never_dials(SITE);
     // Reserved for documents, so no machine has it.
     let mut command = site.command();
     let mut waiting = Running::begin(command.env("RUSTERISK_ADDRESS", "203.0.113.77"));
@@ -256,7 +353,7 @@ fn without_its_address_it_waits_and_still_stops_when_asked() {
 /// Killed right after each start, as if the site made it fail.
 #[test]
 fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
-    let site = Site::new(SITE);
+    let site = Site::this_test_never_dials(SITE);
     let older = SITE.replace("\"revision\": 7", "\"revision\": 6");
     assert_ne!(older, SITE);
     let small: link::Site = serde_json::from_str(SITE).unwrap();
@@ -301,7 +398,7 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
 
 #[test]
 fn it_says_what_is_wrong_when_it_cannot_start() {
-    let site = Site::new(SITE);
+    let site = Site::this_test_never_dials(SITE);
     let cannot = |name: &str, value: &str| cannot_start(site.command().env(name, value));
 
     let said = cannot("RUSTERISK_SITE_FILE", "");
@@ -314,7 +411,7 @@ fn it_says_what_is_wrong_when_it_cannot_start() {
     assert!(said.contains(&format!("UDP port {port} on")), "{said}");
     assert!(said.contains("Another program uses it"), "{said}");
 
-    let broken = Site::new(&SITE.replace("\"102\"", "\"101\""));
+    let broken = Site::this_test_never_dials(&SITE.replace("\"102\"", "\"101\""));
     let said = cannot_start(&mut broken.command());
     let start = "  extension b60e3a5d18c7429f9e02d47f6a1c8b35: Each extension";
     let is_line = |line: &str| line.starts_with(start);
