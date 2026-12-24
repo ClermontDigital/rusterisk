@@ -714,6 +714,24 @@ async fn after_a_restore_a_new_site_has_a_new_number() {
     assert_eq!(setup.engine.set_aside(), None);
 }
 
+/// The pages say what a call to emergency services would find, so they cannot wait for the second
+/// time that the engine is asked.
+#[tokio::test]
+async fn the_engine_is_asked_how_it_is_at_every_start() {
+    let timing = EngineTiming {
+        ask_every: Duration::from_secs(60 * 60),
+        ..QUICK
+    };
+    let setup = Setup::with(timing, false).await;
+    for _ in 0..20 {
+        setup.fake.start_again();
+        until(|| async { setup.engine.status() }).await;
+        setup.fake.stop();
+        setup.until_connected(false).await;
+        assert!(setup.engine.status().is_none());
+    }
+}
+
 /// It can only come from an engine whose data is damaged.
 #[tokio::test]
 async fn a_number_that_nothing_can_follow_is_told() {
