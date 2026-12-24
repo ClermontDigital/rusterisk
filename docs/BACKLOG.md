@@ -31,6 +31,7 @@ Rusterisk is not ready for production. An office also needs these:
 - Rebuild the images on a schedule, and watch for security advisories of what is in them.
 - Sign the list of image digests of each release, and check it before an update.
 - Put a file with the licences of all crates into the images before they are published. Generate it from `Cargo.lock` in the build. Several licences ask for their text to go with the program.
+- Say in the guide what to do after a break-in at the proxy for desk phones: its certificate needs a new key, and each of these phones a new name as well as a new password.
 
 ## Waking mobile phones
 
