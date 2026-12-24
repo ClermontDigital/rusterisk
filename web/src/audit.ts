@@ -33,9 +33,7 @@ function who({ who }: AuditEntry): string {
 /** Every entry can be read on its own, so nothing here depends on the one before it. */
 export function describe(entry: AuditEntry): Line {
   if (entry.refused) return { kind: "refused", text: refusal(entry) };
-  if (entry.action === "emergency_call" || entry.action === "emergency_call_failed") {
-    return { kind: "emergency", text: emergency(entry) };
-  }
+  if (entry.action.startsWith("emergency_")) return { kind: "emergency", text: emergency(entry) };
   return { kind: "change", text: change(entry) };
 }
 
@@ -94,8 +92,6 @@ function change(entry: AuditEntry): string {
       return `${by} confirmed the mail address for the voicemail of ${extension}`;
     case "listen_voicemail":
       return `${by} opened the voicemail of ${extension}`;
-    case "voicemail_changed_by_phone":
-      return `Voicemail of ${extension} was heard or deleted on a phone. It is not known which`;
     case "use_recovery_code":
       return `${by} used a recovery code instead of the authenticator`;
     case "try_site_again":
@@ -142,7 +138,15 @@ function emergency(entry: AuditEntry): string {
       ? `The phone ${entry.device}`
       : "An unknown phone";
   const number = entry.number ?? "an emergency number";
-  return entry.action === "emergency_call"
-    ? `${from} called ${number}`
-    : `${from} called ${number}, and the call did not connect`;
+  switch (entry.action) {
+    case "emergency_call":
+      return `${from} called ${number}, and the call connected`;
+    case "emergency_call_tried":
+      return `${from} called ${number}. A phone line was tried, and another entry says if it answered`;
+    case "emergency_call_failed":
+      return `${from} called ${number}, and the call did not connect`;
+    default:
+      // Such as one that the server itself could not read.
+      return `${from} called ${number}. It is not known here if the call connected`;
+  }
 }
