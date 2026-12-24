@@ -14,7 +14,7 @@ use types::{
     Caller, Lane, LegId, Maker, OfferId, Side, SignalEvent, SignalOrder, SoundEvent, SoundOrder,
 };
 
-use crate::message::{Message, Start};
+use crate::message::{Message, Start, tag};
 
 /// In a round during a call, neither sip nor calls may take longer than this. An exchange that gets
 /// no answer stops waiting after 100 seconds.
@@ -108,8 +108,10 @@ impl Referee {
         }
     }
 
+    /// Whoever offers something in the call has the 200 as well, also if its `ACK` got lost.
     pub fn engine_gets(&mut self, message: &Message) {
-        if message.method() == "ACK"
+        let is_in_call = message.method() == "INVITE" && tag(message.need("To")).is_some();
+        if (is_in_call || message.method() == "ACK")
             && let Some(since) = self.answered.get_mut(message.need("Call-ID"))
         {
             *since = None;
@@ -676,20 +678,25 @@ mod tests {
         let ack = message("ACK sip:192.168.1.2 SIP/2.0", "2 ACK");
         let bye = message("BYE sip:101@192.168.1.101 SIP/2.0", "1 BYE");
         let ours = message("INVITE sip:101@192.168.1.101 SIP/2.0", "1 INVITE");
-        for (before, wait, is_right) in [
-            (vec![], 0, true),
-            (vec![], 32, true),
-            (vec![], 31, false),
-            (vec![&ack], 0, true),
-            // This one can cross the ACK, and says nothing about it.
-            (vec![&ours], 0, false),
+        let again = message("INVITE sip:192.168.1.2 SIP/2.0", "3 INVITE");
+        let mut repeated = message("INVITE sip:102@192.168.1.2 SIP/2.0", "2 INVITE");
+        repeated.headers.retain(|(name, _)| name != "To");
+        let repeated = repeated.with("To", "<sip:102@192.168.1.2>");
+        for (came, wait, is_right) in [
+            (None, 0, false),
+            (None, 31, false),
+            (None, 32, true),
+            (Some(&ack), 0, true),
+            (Some(&again), 0, true),
+            (Some(&repeated), 0, false),
         ] {
             let mut referee = Referee::default();
             // One for a refusal before that.
             referee.engine_gets(&ack);
             referee.engine_sends(&yes);
-            for message in before {
-                referee.engine_sends(message);
+            // This one can cross the ACK, and says nothing about it.
+            referee.engine_sends(&ours);
+            if let Some(message) = came {
                 referee.engine_gets(message);
             }
             referee.now += Duration::from_secs(wait);
