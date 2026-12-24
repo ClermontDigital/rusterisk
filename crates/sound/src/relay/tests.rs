@@ -353,6 +353,34 @@ fn sound_goes_to_where_it_comes_from() {
     assert_eq!(to(&mut bench), first);
 }
 
+/// A phone rings for up to half a minute. A packet that strays to its leg in that time must not
+/// decide where the sound of the whole call goes.
+#[test]
+fn packets_from_before_the_answer_do_not_count() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.open(A, A_IP);
+    bench.take_offer(A, &sdp(A_IP, 5004, "8"));
+    bench.open(B, B_IP);
+    bench.make_offer(B, A);
+    let mut report = vec![0x80, 200, 0, 6];
+    report.resize(28, 0);
+    for (port, address) in [(10000, A_IP), (10002, B_IP)] {
+        let from = [7000, 7001].map(|port| format!("{address}:{port}"));
+        let sound = rtp(8, 1, 0, 1, b"1");
+        assert_eq!(bench.packet(port, &from[0], &sound), []);
+        assert_eq!(bench.packet(port + 1, &from[1], &report), []);
+    }
+    bench.take_answer(B, &sdp(B_IP, 6000, "8"));
+    bench.make_answer(A, B);
+    bench.join(A, B);
+    let sound = rtp(8, 2, 0, 1, b"2");
+    assert_eq!(bench.heard(10000, A_AT, &sound).to, B_AT);
+    assert_eq!(bench.heard(10002, B_AT, &sound).to, A_AT);
+    let reports = (0..8).flat_map(|_| bench.report());
+    let ports: BTreeSet<u16> = reports.map(|(_, to, _)| to.port()).collect();
+    assert_eq!(ports, BTreeSet::from([5005, 6001]));
+}
+
 /// They have no sound, or a number that nobody knows.
 #[test]
 fn packets_that_only_keep_the_way_open_show_where_the_phone_is() {
