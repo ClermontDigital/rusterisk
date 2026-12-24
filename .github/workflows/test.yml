@@ -578,7 +578,7 @@ jobs:
           good="$good|RFC [0-9]+, [0-9.]+|=== [0-9.]+|--network [0-9.]+"
           name="[\"']server\\\\?[\"']\]? *[:=] *\\\\?[\"'][^\"']*[A-Za-z][^\"']*\.[^\"']*"
           # The one test that needs bad ones, to see that they are refused. No engine gets them.
-          one=no_site_of_a_test_has_a_line_that_somebody_could_have
+          one=a_line_that_somebody_could_have_is_refused
           git grep -nI "" -- tests crates/engine/tests |
             awk -v one="fn $one" 'index($0, one) { skip = 1 }
               !skip
