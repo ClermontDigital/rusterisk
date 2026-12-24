@@ -19,7 +19,7 @@ It is made of two programs. The **engine** makes the calls. The **server** has t
 | Calls between desk phones, groups, where a call goes that nobody takes, changes to a call, what happens when a part fails | Work. If such a call is to go to a number outside, the step behind that is next. At messages, a sentence or hours it ends, because the engine cannot do these yet. So nobody rings without an end or hears silence |
 | The link: `Hello`, `Alive`, `Apply`, `Status` | Works. A new site is checked and in use at once, and the engine keeps it on its disk. `saved` says whether that has gone well |
 | The site and its rules, all messages of the link, all entries of the journal, the form of numbers, the table of prefixes | Can be written, read and checked. Both sides can be built against them |
-| Which phones of a kept site count | Not in the engine yet. With an older kept site, phones that were removed since and old passwords work again until the server has sent its site. So would apps, once they can connect. This ends when `devices.json` is built, see "What the engine keeps on its disk" |
+| Which phones of a kept site count | Works. The engine uses a site from its disk whole only if it is the last one that the server has sent. Of any other, only the desk phones count that are still in `devices.json`. See "What the engine keeps on its disk" |
 | Offices, lines, outside numbers, hours and limits | The engine takes a site that has them, and does nothing with them yet. An outside number gets 404. A call to 000 gets 503 and is written down, and the status says for each office `NoTrunkAnswers`, or `NoRoute` if the site has no route |
 | Emergency calls | Each one from a phone that is signed in gets 503 at once and is written down. Room for them is kept free. The rest of the section "Emergency calls" is not built. A phone whose sign-in fails gets 401 and nothing is written down, and `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` has no effect yet |
 | G.722, the exchange between the two kinds of G.711, the limit for calls that a device starts, what happens to a call without sound | Not in the engine yet |
@@ -136,7 +136,7 @@ The engine listens on `/run/engine/engine.sock` and accepts user 10001 only. Whi
 | `Alive` | |
 | `Applied` | The site is in use. `saved` says whether it is on the disk as well |
 | `Rejected` | The site broke a rule, with up to 100 of the rows that did. The one before stays in use |
-| `Status` | Each phone that is signed in, with its address, since when, whether its way to us is encrypted, what model it says it is, and whether it still replies when it is asked. Legs, memory in KB, the time that processors have worked since the start in milliseconds, how each line is, what a call to 000 would find from each office, minutes to the outside, who was dropped, and warnings |
+| `Status` | Each phone that is signed in, with its address, since when, whether its way to us is encrypted, what model it says it is, and whether it still replies when it is asked. Legs, memory in KB, the time that processors have worked since the start in milliseconds, how each line is, what a call to 000 would find from each office, minutes to the outside, who was dropped, and warnings of up to 200 characters each |
 | `Done` | A request was carried out, such as `Ticket` or a change of a message, or why not |
 | `Ring`, `RingOver` | An extension with sleeping phones rings, and how that ended |
 | `Journal` | Something that happened, for the record |
@@ -173,11 +173,11 @@ A number that can be shown is not a 13, 1300, 1800 or 190 number, because those 
 
 **Versions.** An update of the engine waits for calls, so a new server with an older engine is normal. The engine says which formats it reads, and the server writes the newest of them that it knows. Both know the present format and the one before. A rule of `check` that gets looser is a new format as well, or an older engine would refuse what its server accepts. Until the first release, the format is 1 and can still change. The engine keeps its sites in a folder for each format, and leaves folders of other formats alone. What it does with a site that is only there in an older format is decided when there is a second one.
 
-**Planned: a site that was set aside.** If the engine has failed with a site, it goes on with the one before, or with what is left for 000. `revision` in its `Hello` and its `Status` is always the site that is really in use, and 0 while that is only `emergency.json`, or a site that has lost its apps and browsers. `set_aside` is the revision that it has failed with. It stays until that site or one that came after it has run for a minute, also when the engine or the server starts again. Another release of the engine may name none, see "What the engine keeps on its disk".
+**A site that was set aside.** The engine does its part of this. **Planned:** that of the server and the pages. If the engine has failed with a site, it goes on with the one before, or with what is left for 000. `revision` in its `Hello` and its `Status` is always the site that is really in use, and 0 while that is only `emergency.json`, or a site that has lost its apps and browsers. `set_aside` is the revision that it has failed with. It stays until that site or one that came after it has run for a minute, also when the engine or the server starts again. Another release of the engine may name none, see "What the engine keeps on its disk".
 
 - The server never sends that revision again by itself, or it would end the calls that work now. The next change has a new revision and is sent as always. "Try again" on the page makes one without a change. A new revision is always higher than both numbers in `Hello`, also after a restore.
 - While the site before it is in use, calls work as that site says. `devices.json` says which desk phones count, so one that was removed since then stays out, and so does an old password. Apps and browsers cannot sign in until the server has sent a site. See "which phones of a kept site count".
-- While only `emergency.json` is in use, the desk phones in `devices.json` can sign in and call each other and 000, and nobody else outside. Without that file no phone can sign in. Then the engine tries the sites that it has kept again: after 10 minutes, after that once an hour, and only while no leg is up. Each time it tries the newest, and if it fails with that, the one before at once. So each of them gets the mark that is described below, also one that has run before. It needs no server for that.
+- While only `emergency.json` is in use, the desk phones in `devices.json` can sign in and call each other and 000, and nobody else outside. Without that file no phone can sign in. Then the engine tries the sites that it has kept again: after 10 minutes, after that once an hour, and only while no leg is up. Each time it tries the newest, and if it fails with that, the one before at once. So each of them gets the mark that is described below, also one that has run before. Like every older site from the disk, it counts only in part, so `Hello` says 0 also when it works. The engine needs no server for that.
 - Pages, status and a mail say which site is in use and since when, and that the last change does not work. `applied` is false.
 
 ### The journal
@@ -217,13 +217,13 @@ The server saves an entry and its number in one database transaction and then co
 
 ### What the engine keeps on its disk
 
-`devices.json`, `minutes.json` and `machine` are planned.
+`minutes.json` and `machine` are planned.
 
 | In `/var/lib/engine` | For |
 |---|---|
-| `lock`, `starts.json` | Only one engine can use the volume. How often it failed within a minute, on which start of the machine and with which release, when it has failed in the last 24 hours, the site that it is about to use, the one that it has set aside, and when what it left out goes |
-| `sites/<format>/current.json`, `previous.json` | The site in use and the one before, with checksums. Written under a new name, saved and renamed. A site becomes `previous.json` only after it has run for a minute, and one that was set aside never does |
-| `devices.json` | The desk phones of the newest site, each with its digest, its extension and its office, and the SHA-256 of the file with that site. Also its database and its revision, only for people who read it. Written before the site |
+| `lock`, `starts.json` | Only one engine can use the volume. How often it failed within a minute, on which start of the machine and with which release, when it has failed in the last 24 hours, the last site that the server has sent, the one that it is about to use, the one that it has set aside, and when what it left out goes |
+| `sites/<format>/current.json`, `previous.json` | The site in use and the one before, with checksums. Written under a new name, saved and renamed. A site becomes `previous.json` only after it has run for a minute, and one that was set aside never does. One that differs only in `away` takes the place of the current one and leaves the one before where it is |
+| `devices.json` | The desk phones of the newest site, each with its digest, its extension and its office, and the SHA-256 of the file with that site. Also its database and its revision, only for people who read it. Written before the site, and before any part of the engine uses it |
 | `emergency.json` | A small site with only what 000 needs: offices, lines, their main numbers, which lead to the extension for calls back, and no phones. Written when a site that has a line has run for a minute, or at once if there is none yet |
 | `*.aside.json` | What the engine has failed with. A day after it is of no more use, it goes, because it holds digests of phones that may have been removed. A new start does not make it stay any longer |
 | `reserve` | 8 MB that are there only to be given up |
@@ -235,30 +235,33 @@ The server saves an entry and its number in one database transaction and then co
 
 **After a power cut** the engine reads the current site, or else the one before. If there is none, it starts without phones and says so. The last good site never runs out. The engine needs no server, no DNS and no right clock to start.
 
-**Planned: which phones of a kept site count.** A phone that was removed must not come back with an older file. So every whole site from the disk goes through one function before it is used, `Site::without_removed_phones` in `crates/link`: the current one, the one before, one that was set aside, and one that a slow disk gave too late.
+**Which phones of a kept site count.** A phone that was removed must not come back with an older file. So every whole site from the disk goes through one function before it is used, `Site::without_removed_phones` in `crates/link`: the current one, the one before, one that was set aside, and one that a slow disk gave too late.
 
 | `devices.json` | What counts |
 |---|---|
-| Has the SHA-256 of this very site, as after every ordinary start | Everything |
-| Has another one | The desk phones that are in both with the same digest. No app and no browser |
+| Has the SHA-256 of this very site, and `starts.json` names no later one, as after every ordinary start | Everything |
+| Anything else | The desk phones that are in both with the same digest. No app and no browser |
 | Is missing or cannot be read | No phone at all, also no desk phone. The log and the status say so |
 
-- **Only the SHA-256 decides.** Revisions are never compared, because after a restore of the database the older of two sites can have the higher one, or both the same. So it does not matter which of the two files is newer. The site before the current one, and one that was set aside, are never used whole.
+- **Only the SHA-256 decides.** Revisions are never compared, because after a restore of the database the older of two sites can have the higher one, or both the same. So it does not matter which of the two files is newer. `starts.json` has the SHA-256 of the last site that the server has sent, and is written before the list. The site before the current one, and one that was set aside or gets another try, are never used whole.
+- **While the list is missing or cannot be read,** the status says so and what it means: no phone can sign in, at most those on a local network can call 000, and none outside the office can. This ends with the next site from the server.
 - **Only a site from the server writes the list,** never one from the disk or from a file. What is left of a site has revision 0, and nothing with that makes a list. The list is written first and then the site. `saved` in `Applied` is true only when both are there. If the list cannot be written, the site is used all the same, and the page says that the removal of a phone, an app or a browser is not safe yet: it could come back after a power cut.
 - **A desk phone that belongs to somebody else by now** goes to its new extension. Until the server has sent its site, all phones of that one can call colleagues and emergency services, and nobody else outside. For this, its limit is 0 minutes a day.
 - **A desk phone is in the office that the list says,** if the site has that office. Otherwise it names none, because the one in the older site would be wrong.
-- **A site that was cut is not that revision any more.** `Hello` and `Status` say 0 until the server has sent its site, or it would send nothing and the apps would stay out. What was cut is never written to the disk.
+- **A site that was cut is not that revision any more.** `Hello` and `Status` say 0 until the server has sent its site, or it would send nothing and the apps would stay out. What was cut is never written to the disk. However long the engine runs with it, that says nothing about the whole site: it does not count as a good one, no `emergency.json` is made of it, and what was left out stays where it is.
+- **If somebody else has a number by now** that an extension of the older site has, whoever has a phone keeps it. The other one gets a free number until the server has sent its site, and the status names the numbers.
 - **The list refuses fields that it does not know,** on purpose. So whoever adds one later has to know: after going back to an older engine, no phone counts until the server has sent its site.
 
-This accepts one case. If the disk took neither the new list nor the new site, or if somebody puts a whole old volume back, both files fit each other, and an app that was removed works until the server has sent its site. The server is on the same machine.
+This accepts one case. If the disk took nothing of a new site, not even the note in `starts.json`, or if somebody puts a whole old volume back, both files fit each other, and an app that was removed works until the server has sent its site. The server is on the same machine.
 
-**If the engine fails while it begins to use a new site,** that one is set aside at once. For this, the engine writes down which one it is about to use, unless that site has already run for a minute. The mark goes when the site is saved, or when it has run for a minute. Until then the next start would not find that site, and would blame the good one that it finds instead. If the disk does not take the mark, the site is used without one, or a full disk could hold up the removal of a stolen phone.
+**If the engine fails while it begins to use a new site,** that one is set aside at once. For this, the engine writes down which one it is about to use, unless that site has already run for a minute and the engine has not failed with it since. The mark goes when the site is saved, or when it has run for a minute. Until then the next start would not find that site, and would blame the good one that it finds instead. If the disk does not take the mark, the site is used without one, or a full disk could hold up the removal of a stolen phone.
 
-**If saved data makes the engine fail at every start,** it leaves out more each time: after three starts within a minute the registrations, then the current site, and then everything but `emergency.json`. **Planned:** before that last step it tries `emergency.json` together with `devices.json`. Only a fault, a hang or a kill counts. A stop on request does not, from the signal on, and neither does a setting, a port or an address that does not fit, or a machine that has started again. Phones on local networks can then still call 000. With `emergency.json` alone no phone from another network can, not even over an encrypted connection, because nobody knows whose it is, and an open way to 000 for the whole internet would be worse. What it left out is kept, and the status says what happened. See "a site that was set aside" above.
+**If saved data makes the engine fail at every start,** it leaves out more each time: after three starts within a minute the registrations, then the current site, then the one before, and then the list of phones. So it tries `emergency.json` first with the phones of `devices.json` and then without any. Only a fault, a hang or a kill counts. A stop on request does not, from the signal on, and neither does a setting, a port or an address that does not fit, or a machine that has started again. Phones on local networks can then still call 000. With `emergency.json` alone no phone from another network can, not even over an encrypted connection, because nobody knows whose it is, and an open way to 000 for the whole internet would be worse. What it left out is kept, and the status says what happened. See "a site that was set aside" above.
 
-- If it fails with `emergency.json` as well, it runs without any site for a minute and tries that one again. If it fails again, the next try comes with those of the whole sites.
+- If the list was put aside, no phone counts for `emergency.json`. When a whole site gets another try, the list that was put aside still says which phones count, until there is a new one.
+- If it fails with `emergency.json` alone as well, it runs without any site for a minute and tries that one again. If it fails again, the next try comes with those of the whole sites.
 - If it is still reading when it fails for the fourth time in a row, or later, nobody knows with which file. So it reads none, and then tries them one after the other as if they had been left out. If only the older site works then, the engine puts the newer one aside. The server does not hear of that, and sends it again like a new one.
-- With another release, the last failure does not count, and what was set aside gets another try. The new release may have repaired the fault, or the old one may never have had it. If there is no file of it, because the engine had failed before it was saved, `Hello` does not name it any more, and the server sends it again.
+- With another release, the last failure does not count, and what was set aside gets another try. The new release may have repaired the fault, or the old one may never have had it. Once what is left of that site has run for a minute, `Hello` does not name it any more, and the server sends all of it. With the release that has failed with it, that does not happen, because the fault can be in the part that is missing. If there is no file of it, because the engine had failed before it was saved, `Hello` does not name it any more, and the server sends it again.
 - With `RUSTERISK_SITE_FILE`, nothing of this is counted until the server has sent a site. So it does not belong on a machine with a server: if the engine fails with the site of the server, no start would ever name it.
 - The status says how often the engine has ended in the last 24 hours without being asked to, however long it had run. A site that it fails with only after an hour is never set aside, so somebody has to see that.
 
@@ -266,7 +269,7 @@ This accepts one case. If the disk took neither the new list nor the new site, o
 
 **If the disk is full,** the engine gives up its `reserve` and tries once more, and the status says so. It makes the file again when there is room. Until then, what is left is for sites, the notes about starts, and the entries of `Emergency`. Those of `Calls` and `Lines` wait in memory, or a few busy days could use it up.
 
-**If the disk does not answer,** nobody waits for it for long. A start waits 10 seconds, begins without a site and says so, and hears all the same when it is asked to stop. What comes from the disk later is used only if the server has not brought a site by then. Until the engine knows what is on the disk, it refuses a site without phones, unless the server says that it may be one of another database. A server that has lost its data would otherwise take the phones away. The phones have to sign in again in that case.
+**If the disk does not answer,** nobody waits for it for long. A start waits 10 seconds, begins without a site and says so, and hears all the same when it is asked to stop. What comes from the disk later is used only if the server has not brought a site by then. Until the engine knows what is on the disk, and while it reads nothing from it, it refuses a site without phones, unless the server says that it may be one of another database. A server that has lost its data would otherwise take the phones away. The phones have to sign in again in that case.
 
 **If the disk can only be read,** the engine works, but its starts cannot be counted. Then each of them begins with the same site.
 
@@ -509,7 +512,7 @@ Nothing else is a number, and the phone gets 404.
 3. The office of the number that the extension shows.
 4. The first office.
 
-For a phone over TLS the first one is left out, because an address that a proxy has passed on chooses no office. If that address fits another office than the one that the phone names, the status only warns. If there are several offices, the status warns of each desk phone that names none while no network fits.
+For a phone over TLS the first one is left out, because an address that a proxy has passed on chooses no office. If that address fits another office than the one that the phone names, the status only warns. If there are several offices, the status warns while there are desk phones that name none and that no network fits. It says the numbers of ten extensions at most, and how many more there are.
 
 ### How a line talks to its provider
 
