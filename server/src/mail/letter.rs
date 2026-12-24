@@ -176,7 +176,7 @@ impl Caretaker {
                 "Phones may not work",
                 "it works with only a part of what was set before. Nobody can make or take calls \
                  in the app or in a browser. Desk phones may work, but one that was added or \
-                 changed last does not. In an emergency, call from a mobile phone.",
+                 changed last may not. In an emergency, call from a mobile phone.",
             ),
         };
         let (why, next) = match (aside.again_at, aside.in_use) {
