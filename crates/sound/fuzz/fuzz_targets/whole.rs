@@ -343,7 +343,9 @@ impl World {
             match event {
                 SoundEvent::Failed { leg } => self.fail(*leg),
                 SoundEvent::Ours { leg, sdp, .. } => self.living(*leg).check_description(sdp),
-                SoundEvent::Unusable { leg, .. } => assert!(self.living(*leg).lives),
+                SoundEvent::NoNews { leg, .. } | SoundEvent::Unusable { leg, .. } => {
+                    assert!(self.living(*leg).lives);
+                }
                 SoundEvent::Direction { leg, sends, hears } => {
                     let leg = self.living(*leg);
                     (leg.sends, leg.hears) = (*sends, *hears);
@@ -607,6 +609,10 @@ impl World {
         let is_good = match events.as_slice() {
             [] => !is_question,
             [SoundEvent::Ours { leg: l, id: i, .. }] => is_question && (*l, *i) == (leg, id),
+            [SoundEvent::NoNews { leg: l, id: i }] => {
+                let can_be = matches!(verb, Verb::MakeOffer) && id.by == Side::Us;
+                can_be && like.is_some() && (*l, *i) == (leg, id)
+            }
             [SoundEvent::Unusable { leg: l, id: i, .. }] => (*l, *i) == (leg, id),
             [SoundEvent::Failed { leg: l }] => *l == leg,
             _ => false,

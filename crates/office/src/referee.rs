@@ -232,7 +232,7 @@ impl Referee {
         let text = format!("{event:?}");
         let mut need = |is_kept, what| self.fouls.extend(foul(is_kept, "sound", what, &text));
         let (leg, round) = match event {
-            SoundEvent::Ours { leg, id, .. } => (leg, Some(id)),
+            SoundEvent::Ours { leg, id, .. } | SoundEvent::NoNews { leg, id } => (leg, Some(id)),
             SoundEvent::Unusable { leg, .. }
             | SoundEvent::Failed { leg }
             | SoundEvent::Direction { leg, .. }

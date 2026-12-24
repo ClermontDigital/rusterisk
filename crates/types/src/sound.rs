@@ -20,8 +20,8 @@ pub enum SoundOrder {
         kind: SoundKind,
         wait: bool,
     },
-    /// This and `MakeAnswer` give `Ours`. `like` limits it to what that leg can do, so that
-    /// nothing has to be converted.
+    /// This and `MakeAnswer` give `Ours`, or `NoNews` for an offer that nobody needs. `like` limits
+    /// it to what that leg can do, so that nothing has to be converted.
     MakeOffer {
         leg: LegId,
         id: OfferId,
@@ -81,6 +81,12 @@ pub enum SoundEvent {
         leg: LegId,
         id: OfferId,
         sdp: Sdp,
+    },
+    /// The phone can go on as it does, whatever the other one has said. So there is no offer, and
+    /// the round is over.
+    NoNews {
+        leg: LegId,
+        id: OfferId,
     },
     Unusable {
         leg: LegId,

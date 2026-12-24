@@ -22,6 +22,8 @@ use crate::{
 pub enum Problem {
     /// The phone said something that does not work for us.
     Unusable(Unusable),
+    /// Our offer would tell the phone nothing that it has to know.
+    NoNews,
     /// The exchange wants something that does not follow from what was before.
     OutOfOrder,
 }
@@ -165,7 +167,32 @@ impl Leg {
 
     pub fn make_offer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
         self.begin(id, Side::Us)?;
+        // A phone that wants our offer gets one in any case.
+        if id.by == Side::Us && like.is_some_and(|like| self.suits(like)) {
+            return Err(Problem::NoNews);
+        }
         self.say(Formats::to_offer(like.and_then(Self::can)), like)
+    }
+
+    /// Whether this phone can go on as it does, whatever the other one has said since: it sends
+    /// nothing that the other one does not hear, and packets as long as that one wants.
+    fn suits(&self, other: &Self) -> bool {
+        let agreed = self.current().filter(|round| round.is_agreed());
+        let Some((ours, answer)) = agreed.and_then(|it| it.ours.as_ref().zip(it.answer())) else {
+            return false;
+        };
+        let Some(theirs) = other.wants() else {
+            return false;
+        };
+        let is_waiting = other.round.as_ref().is_some_and(|it| it.ours.is_none());
+        let fits = if is_waiting {
+            // Our answer will name no more than this phone has agreed to.
+            answer.is_in(&theirs.formats)
+        } else {
+            let known = other.takes();
+            known.is_some_and(|known| answer.is_in(known) && known.is_in(answer))
+        };
+        fits && ours.length == theirs.length
     }
 
     pub fn take_offer(&mut self, id: OfferId, sdp: &Sdp) -> Result<(), Problem> {

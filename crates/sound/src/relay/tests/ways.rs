@@ -56,7 +56,7 @@ impl Pair {
         let text = sdp(address, port, "8");
         if is_ours {
             let id = our(self.rounds);
-            self.bench.ours(B, id, Some(A));
+            self.bench.ours(B, id, None);
             assert_eq!(self.bench.order(take_answer(B, id, &text)), []);
         } else {
             let id = their(self.rounds);

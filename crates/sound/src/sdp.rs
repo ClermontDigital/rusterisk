@@ -98,6 +98,11 @@ impl Formats {
         self.0.retain(|(_, codec)| other.has(*codec));
     }
 
+    /// Whether `other` has all of them, in any order and with any numbers.
+    pub fn is_in(&self, other: &Self) -> bool {
+        self.0.iter().all(|(_, codec)| other.has(*codec))
+    }
+
     pub fn has_sound(&self) -> bool {
         self.sounds().next().is_some()
     }

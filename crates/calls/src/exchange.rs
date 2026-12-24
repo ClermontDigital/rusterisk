@@ -293,6 +293,9 @@ impl Exchange {
                     call.ours(leg, id, sdp, office)
                 });
             }
+            SoundEvent::NoNews { leg, id } => {
+                self.leg(now, leg, out, |call, office| call.no_news(leg, id, office));
+            }
             SoundEvent::Unusable { leg, id, .. } => {
                 self.leg(now, leg, out, |call, office| call.unusable(leg, id, office));
             }
