@@ -1629,7 +1629,7 @@ impl Phone {
             return done;
         }
         let is_outgoing = it.is_outgoing;
-        self.is_over(call);
+        self.is_over(now, call);
         self.acknowledge_refusal(place, message);
         if code == 401 && self.take_challenge(message)? && !has_ended {
             let kept = std::mem::replace(&mut self.habits.keeps_challenge, true);
@@ -1660,11 +1660,19 @@ impl Phone {
     }
 
     /// Our INVITE during a call has come to nothing. What was agreed before still counts.
-    fn is_over(&mut self, call: usize) {
+    ///
+    /// If the call has ended, the other side may have agreed a moment before it heard of that. Then
+    /// the last packets go by our offer.
+    fn is_over(&mut self, now: Duration, call: usize) {
+        let has_ended = self.has_ended(call);
         if let Some(it) = self.calls.get_mut(call) {
-            it.moves_to = None;
             it.open = None;
-            it.terms.early = None;
+            let place = it.moves_to.take();
+            if !has_ended {
+                it.terms.early = None;
+            } else if let Some(port) = place {
+                it.has_left = Some((port, now + ON_THE_WAY));
+            }
         }
     }
 

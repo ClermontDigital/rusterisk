@@ -281,6 +281,28 @@ fn both_phones_want_something_at_once() {
     }
 }
 
+/// The first phone was told nothing of it, and its answer goes by what was agreed before. So it has
+/// to hear of it before the other one has its answer.
+#[test]
+fn a_phone_holds_while_the_other_one_gives_up_a_codec() {
+    let mut bench = Bench::talking();
+    bench.offers(A, t(1), Some("hold"));
+    assert_eq!(bench.offers(B, t(0), Some("one codec")), []);
+    assert_eq!(bench.no_news(B, u(1)), [make_answer(A, t(1), B)]);
+    let expected = [
+        accept(A, t(1)),
+        take_offer(B, t(0), "one codec"),
+        make_offer(A, u(0), B),
+    ];
+    assert_eq!(bench.ours(A, t(1)), expected);
+    assert_eq!(bench.ours(A, u(0)), [offer(A, u(0))]);
+    let out = bench.accepts(A, u(0), "that codec");
+    let expected = [take_answer(A, u(0), "that codec"), make_answer(B, t(0), A)];
+    assert_eq!(out, expected);
+    assert_eq!(bench.ours(B, t(0)), [accept(B, t(0))]);
+    assert!(bench.is_settled());
+}
+
 #[test]
 fn an_offer_of_ours_that_has_crossed_one_is_made_again() {
     let mut bench = Bench::told("hold");
