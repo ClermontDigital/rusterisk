@@ -174,7 +174,17 @@ fn it_says_that_a_phone_is_in_another_network() {
     let mut world = World::new();
     let request = signed(&mut world, &mut Phone::ben());
     let lines = said(&mut world, "203.0.113.9:5060", &request);
-    one_line(&lines, &["a network where no phone", "address=203.0.113.9"]);
+    let parts = ["a network where no phone", "address=203.0.113.9"];
+    one_line(&lines, &parts);
+    one_line(&lines, &["packets=1 ", "addresses=1 "]);
+    // It may never stop, so an hour of it is one line.
+    for from in ["203.0.113.9:5060", "203.0.113.10:5060", "203.0.113.9:1"] {
+        world.wait(1000.0);
+        assert_eq!(said(&mut world, from, &request), [""; 0]);
+    }
+    world.wait(600.0);
+    let lines = said(&mut world, "203.0.113.11:5060", &request);
+    one_line(&lines, &["packets=4 ", "addresses=3 "]);
 }
 
 #[test]
@@ -210,7 +220,6 @@ fn every_reason_is_said_once_in_ten_seconds() {
                 (BEN_AT, "REGISTER sip:192", "REGISTER sip:193"),
                 (BEN_AT, "Call-ID: ", "Call-ID: a "),
                 (ELSEWHERE, "", ""),
-                ("203.0.113.9:5060", "", ""),
             ] {
                 let message = match from {
                     "" => request.clone(),
@@ -222,15 +231,15 @@ fn every_reason_is_said_once_in_ten_seconds() {
         for _ in 0..50 {
             send_all(&mut world);
         }
-        assert_eq!(lines.lock().unwrap().len(), 6);
+        assert_eq!(lines.lock().unwrap().len(), 5);
         world.wait(9.9);
         send_all(&mut world);
-        assert_eq!(lines.lock().unwrap().len(), 6);
+        assert_eq!(lines.lock().unwrap().len(), 5);
         world.wait(0.1);
         send_all(&mut world);
     });
     let lines = lines.lock().unwrap();
-    assert_eq!(lines.len(), 12);
-    assert!(lines[..6].iter().all(|line| line.contains("unsaid=0")));
-    assert!(lines[6..].iter().all(|line| line.contains("unsaid=50")));
+    assert_eq!(lines.len(), 10);
+    assert!(lines[..5].iter().all(|line| line.contains("unsaid=0")));
+    assert!(lines[5..].iter().all(|line| line.contains("unsaid=50")));
 }

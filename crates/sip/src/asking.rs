@@ -1,12 +1,17 @@
 //! Asks a phone again and again whether it is there, because one that has lost its power or its
 //! network cannot say so. Any reply will do, whatever its code.
+//!
+//! Some phones never reply to such a question, and would ring all the same. So only a phone that
+//! has replied before can be taken as gone.
 
-use std::{net::SocketAddr, time::Duration};
+use std::{mem, net::SocketAddr, time::Duration};
 
+use tracing::{field::display, info};
 use types::{DeviceId, Random};
 
 use crate::{
     Out, Path,
+    complaints::Complaints,
     dialog::{Dialog, branch, contact},
     host,
     message::{Method, Response},
@@ -15,6 +20,29 @@ use crate::{
 
 /// Less than `GIVE_UP`, so a question is repeated until the next one takes its place.
 const EVERY: Duration = Duration::from_secs(30);
+/// How long a phone is left alone that has never replied.
+const SELDOM: Duration = Duration::from_secs(5 * 60);
+/// How often the log says of the same phone that it is gone.
+const SAY_EVERY: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Habit {
+    /// It has not replied to any question yet, and may never do it.
+    Unknown,
+    Replies,
+    /// It has replied before, but not to the last question, and has not been heard since.
+    Silent,
+}
+
+/// What became of the last question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum News {
+    Nothing,
+    /// The phone replied before, and does not any more.
+    Gone,
+    /// The phone has never replied.
+    Mute,
+}
 
 /// What a phone has been asked, and whether it still replies.
 #[derive(Debug)]
@@ -25,7 +53,7 @@ pub struct Asking {
     next: Duration,
     /// The last question, as long as it has no reply.
     open: Option<RequestSent>,
-    is_silent: bool,
+    habit: Habit,
 }
 
 impl Asking {
@@ -41,7 +69,7 @@ impl Asking {
             count: 0,
             next: from.saturating_add(wait),
             open: None,
-            is_silent: false,
+            habit: Habit::Unknown,
         }
     }
 
@@ -50,9 +78,8 @@ impl Asking {
         Self::new(device, now.saturating_add(EVERY), random)
     }
 
-    /// It has not replied to the last question in time, and has not been heard since.
     pub fn is_silent(&self) -> bool {
-        self.is_silent
+        self.habit == Habit::Silent
     }
 
     pub fn is_reply(&self, response: &Response) -> bool {
@@ -60,10 +87,16 @@ impl Asking {
         open.is_some_and(|open| open.branch == response.branch && open.method == response.method)
     }
 
-    /// The phone is there. Gives whether it was silent before.
-    pub fn heard(&mut self) -> bool {
+    /// Gives whether the phone was silent before.
+    pub fn replied(&mut self) -> bool {
         self.open = None;
-        std::mem::take(&mut self.is_silent)
+        mem::replace(&mut self.habit, Habit::Replies) == Habit::Silent
+    }
+
+    /// The phone has said something else, so it is there. That does not show whether it replies to
+    /// questions. Gives whether it was silent before.
+    pub fn heard(&mut self) -> bool {
+        self.habit != Habit::Unknown && self.replied()
     }
 
     pub fn next_due(&self) -> Duration {
@@ -71,8 +104,8 @@ impl Asking {
         open.map_or(self.next, |open| open.min(self.next))
     }
 
-    /// The time that `next_due` gave has come. Gives whether the phone has become silent now. It is
-    /// asked all the same, because it may come back without a word.
+    /// The time that `next_due` gave has come. A silent phone is asked as often as before, because
+    /// it may come back without a word.
     pub fn due(
         &mut self,
         now: Duration,
@@ -80,19 +113,28 @@ impl Asking {
         path: Path,
         office: SocketAddr,
         out: &mut Out,
-    ) -> bool {
+    ) -> News {
         if now < self.next {
             if let Some(open) = &mut self.open {
                 open.step(now, path, out);
             }
-            return false;
+            return News::Nothing;
         }
-        let was_silent = self.is_silent;
-        self.is_silent |= self.open.take().is_some();
+        let news = match (self.open.take(), self.habit) {
+            (Some(_), Habit::Unknown) => {
+                self.next = now.saturating_add(SELDOM);
+                return News::Mute;
+            }
+            (Some(_), Habit::Replies) => {
+                self.habit = Habit::Silent;
+                News::Gone
+            }
+            (Some(_), Habit::Silent) | (None, _) => News::Nothing,
+        };
         self.next = now.saturating_add(EVERY);
         self.count = self.count.saturating_add(1);
         self.ask(now, uri, path, office, out);
-        self.is_silent && !was_silent
+        news
     }
 
     fn ask(&mut self, now: Duration, uri: &str, path: Path, office: SocketAddr, out: &mut Out) {
@@ -115,6 +157,53 @@ impl Asking {
             .finish(None);
         let open = RequestSent::new(now, branch.into(), method, path, request, out);
         self.open = Some(open);
+    }
+}
+
+/// What the log has said about a phone. It is kept when the phone signs out, or one with a bad
+/// cable would fill the log.
+#[derive(Debug)]
+pub struct Said {
+    outages: Complaints,
+    /// Its last line about an outage was not that the phone is back.
+    is_gone: bool,
+    is_mute: bool,
+}
+
+impl Default for Said {
+    fn default() -> Self {
+        Self {
+            outages: Complaints::every(SAY_EVERY),
+            is_gone: false,
+            is_mute: false,
+        }
+    }
+}
+
+impl Said {
+    pub fn gone(&mut self, now: Duration, device: &DeviceId, path: Path) {
+        if let Some(unsaid) = self.outages.add(now) {
+            let address = path.remote().map(display);
+            info!(unsaid, %device, address, "a phone does not reply any more, and is not rung");
+            self.is_gone = true;
+        }
+    }
+
+    pub fn back(&mut self, device: &DeviceId, path: Path) {
+        if mem::take(&mut self.is_gone) {
+            let address = path.remote().map(display);
+            info!(%device, address, "a phone is there again");
+        }
+    }
+
+    pub fn mute(&mut self, device: &DeviceId, path: Path) {
+        if !mem::replace(&mut self.is_mute, true) {
+            let address = path.remote().map(display);
+            info!(
+                %device,
+                address, "a phone has never replied to OPTIONS, so it is rung while it is signed in"
+            );
+        }
     }
 }
 
