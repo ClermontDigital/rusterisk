@@ -107,13 +107,15 @@ impl Round {
     /// Remembers every address and every number, whatever they are for.
     fn learn(&mut self, description: &str) {
         for line in description.lines().map(str::trim_ascii_end) {
-            let mut words = line.split_ascii_whitespace();
-            if line.starts_with("c=") {
-                let address = words.nth(2).and_then(|word| word.split('/').next());
+            // There can be white space right behind the `=`, which is no word.
+            if let Some(value) = line.strip_prefix("c=") {
+                let address = value.split_ascii_whitespace().nth(2);
+                let address = address.and_then(|word| word.split('/').next());
                 let address = address.and_then(|address| address.parse::<IpAddr>().ok());
                 self.addresses.extend(address.map(|it| it.to_canonical()));
-            } else if line.starts_with("m=") {
-                let numbers = words.skip(3).filter_map(|word| word.parse::<u8>().ok());
+            } else if let Some(value) = line.strip_prefix("m=") {
+                let numbers = value.split_ascii_whitespace().skip(3);
+                let numbers = numbers.filter_map(|word| word.parse::<u8>().ok());
                 self.numbers.extend(numbers);
             }
         }
