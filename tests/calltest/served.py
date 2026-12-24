@@ -31,9 +31,8 @@ LATEST = 0.005  # and 999 of 1,000. Measured: 0.0009 at most, but this one swing
 ALL_AT_ONCE = 1  # seconds for 200 phones to sign in, and for 100 calls to begin. Measured: 0.2
 MEMORY_KB = 5120  # of its own, with all calls. Measured: 2,570
 KEPT_KB = 2048  # more than before, once all calls are over. Measured: 1,190
-# More after a second round of 100 calls than after the first. Measured: 72. The journal keeps its
-# entries until a server has them, and ours never says so. A leak of 2 KB in each call gives 220.
-LEAK_KB = 150
+TIMES = 3  # that all calls are placed in a round. With fewer, a small leak does not show
+LEAK_KB = 100  # more after a second round than after the first: a third of 1 KB for each call
 FORGOTTEN = 35  # seconds after a call until nothing of it is kept. SIP itself asks for 32
 TALK = 10  # seconds
 WORK_MS = 5_000  # of the processor in that time. Measured: 725 to 2,161, 21 times
@@ -321,11 +320,18 @@ def crowd(site):
                 return list(pool.map(call, phones[::2], CROWD[1::2], phones[1::2]))
 
             def all_hang_up():
-                """How much memory the engine has then. Both rounds are measured at the same age,
-                because it keeps an ended call for a while."""
+                """How much memory the engine has then."""
                 list(pool.map(lambda phone: [c.hangup() for c in phone.calls.values()], phones))
                 wait_until(lambda: server.status()["legs"] == 0, 5, "all legs to be gone")
                 return server.status()["memory_kb"]
+
+            def end_of_round():
+                """The same, after the rest of the calls. Both rounds are measured at the same age,
+                because the engine keeps an ended call for a while."""
+                for _ in range(TIMES - 1):
+                    all_call()
+                    used = all_hang_up()
+                return used
             started = time.monotonic()
             pairs = all_call()
             connected = time.monotonic() - started
@@ -339,11 +345,13 @@ def crowd(site):
             after = all_hang_up()
             got = late.invite("102")
             check(got.answered, f"after all of them have hung up, 101 could not call 102: {got}")
+            first = end_of_round()
             time.sleep(FORGOTTEN)
             for got in pool.map(SipPhone.register, phones):
                 check(got.answered, f"before the second round, a phone could not sign in: {got}")
             sent += sound.talk(late.server, all_call(), 2)
-            again, lost_here = all_hang_up(), sound.lost_here()
+            all_hang_up()
+            second, lost_here = end_of_round(), sound.lost_here()
         finally:
             list(pool.map(SipPhone.close, phones))
             sound.close()
@@ -357,7 +365,8 @@ def crowd(site):
               f"{most * 1000:.2f} ms, the last one {worst * 1000:.2f} ms\n"
               f"{work} ms of the processor in {TALK} s of sound\n"
               f"memory: {before} KB before, {status['memory_kb']} KB with all calls, {after} KB "
-              f"afterwards, and {again} KB after a second round")
+              f"afterwards, {first} KB after {TIMES} times as many, and {second} KB after a second "
+              "round of that")
     check(not sound.strays, f"{sound.strays} packets went to someone else\n{detail}")
     check(len(times) + lost_here > 0.999 * sent, f"too many packets were lost\n{detail}")
     # One in a thousand may be later. The machine of the tests is not alone on its computer.
@@ -367,5 +376,5 @@ def crowd(site):
     check(work < WORK_MS, f"more than {WORK_MS} ms of the processor\n{detail}")
     check(status["memory_kb"] <= MEMORY_KB, f"more than {MEMORY_KB} KB\n{detail}")
     check(after <= before + KEPT_KB, f"it keeps more than {KEPT_KB} KB\n{detail}")
-    check(again <= after + LEAK_KB, f"a second round costs more than {LEAK_KB} KB\n{detail}")
+    check(second <= first + LEAK_KB, f"a second round costs more than {LEAK_KB} KB\n{detail}")
     return detail

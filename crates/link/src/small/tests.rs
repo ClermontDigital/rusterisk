@@ -59,26 +59,38 @@ fn what_is_kept_for_emergency_calls_follows_the_rules() {
 }
 
 /// Of the site that the lists here belong to.
-const SUM: &str = "0b5e";
+fn sum() -> FileSum {
+    FileSum::of(b"this one")
+}
+
+/// The one from a server.
+fn list_of(site: &Site) -> DeskPhones {
+    DeskPhones::of(site, sum()).unwrap()
+}
 
 /// With these phones in place of its own.
 fn list(phones: impl IntoIterator<Item = DeskPhone>) -> DeskPhones {
     DeskPhones {
         phones: phones.into_iter().collect(),
-        ..DeskPhones::of(&small(), SUM)
+        ..list_of(&small())
     }
 }
 
 /// The only desk phone of `small`.
 fn reception() -> DeskPhone {
-    let phones = DeskPhones::of(&small(), SUM).phones;
+    let phones = list_of(&small()).phones;
     let [phone] = <[DeskPhone; 1]>::try_from(phones).unwrap();
     phone
 }
 
-/// In the order of their IDs.
+/// In the order of their IDs. Of any site, as if it came from the server.
 fn desk_phones(site: &Site) -> Vec<DeskPhone> {
-    let mut phones = DeskPhones::of(site, SUM).phones;
+    let revision = 1;
+    let site = Site {
+        revision,
+        ..site.clone()
+    };
+    let mut phones = list_of(&site).phones;
     phones.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
     phones
 }
@@ -107,12 +119,12 @@ fn the_list_has_all_that_a_phone_needs() {
         office: Some(OfficeId(1)),
     };
     let expected = DeskPhones {
-        site: SUM.into(),
+        site: sum(),
         database: site.database,
         revision: 7,
         phones: vec![phone],
     };
-    let list = DeskPhones::of(&site, SUM);
+    let list = list_of(&site);
     assert_eq!(list, expected);
     let json = serde_json::to_string(&list).unwrap();
     assert_eq!(serde_json::from_str::<DeskPhones>(&json).unwrap(), list);
@@ -122,16 +134,36 @@ fn the_list_has_all_that_a_phone_needs() {
         let why = serde_json::from_str::<DeskPhones>(&newer).unwrap_err();
         assert!(why.to_string().starts_with("unknown field"), "{why}");
     }
+    // One without a sum cannot be read, so it is not the list of any site.
+    let nothing = json.replacen(&sum().to_string(), "", 1);
+    assert!(serde_json::from_str::<DeskPhones>(&nothing).is_err());
+}
+
+/// What was left of a site can still have phones that were removed.
+#[test]
+fn only_a_whole_site_makes_a_list() {
+    for site in (1..=100).map(random).chain([small(), all_on_a_desk()]) {
+        let newest = list_of(&site);
+        let (small, _) = site.with_desk_phones(&newest);
+        for left in [site.for_emergency(), small, cut(&site, Some(&newest)).0] {
+            assert_eq!(DeskPhones::of(&left, sum()), None);
+        }
+    }
 }
 
 /// They can call emergency services and be rung, and nothing else to the outside.
 #[test]
 fn the_small_site_with_its_desk_phones() {
-    let sites = (0..500).map(random).chain([small(), all_on_a_desk()]);
+    let sites = (1..=500).map(random).chain([small(), all_on_a_desk()]);
     for site in sites {
         let small = site.for_emergency();
-        let newest = DeskPhones::of(&site, SUM);
-        let (kept, renumbered) = small.clone().with_desk_phones(&newest);
+        let newest = list_of(&site);
+        let (kept, renumbered) = small.with_desk_phones(&newest);
+        // The same comes of the whole site. Nothing else of it is left.
+        assert_eq!(
+            site.with_desk_phones(&newest),
+            (kept.clone(), renumbered.clone())
+        );
         assert_eq!(check(&kept), Ok(()), "{site:?}");
         assert_eq!(desk_phones(&kept), desk_phones(&site));
         assert!(renumbered.is_empty(), "{renumbered:?}");
@@ -161,7 +193,7 @@ fn phones_of_a_newer_site() {
         office: Some(OfficeId(2)),
         ..reception()
     };
-    let (site, renumbered) = old.clone().with_desk_phones(&list([newer]));
+    let (site, renumbered) = old.with_desk_phones(&list([newer]));
     assert_eq!(check(&site), Ok(()));
     assert!(renumbered.is_empty(), "{renumbered:?}");
     let [extension] = &site.extensions[..] else {
@@ -228,7 +260,7 @@ fn a_list_that_makes_no_sense() {
         (too_many_phones, limits::DEVICES, 0),
         (the_highest, 20, 10),
     ] {
-        let (site, changed) = small().for_emergency().with_desk_phones(&list(phones));
+        let (site, changed) = small().with_desk_phones(&list(phones));
         assert_eq!(check(&site), Ok(()));
         assert_eq!(desk_phones(&site).len(), kept);
         assert_eq!(changed.len(), renumbered, "{changed:?}");
@@ -237,7 +269,8 @@ fn a_list_that_makes_no_sense() {
 
 /// What is left of a whole site that is not the one of the list.
 fn cut(site: &Site, newest: Option<&DeskPhones>) -> (Site, Vec<Renumbered>) {
-    match site.clone().without_removed_phones("another", newest) {
+    let another = Some(FileSum::of(b"another"));
+    match site.clone().without_removed_phones(another, newest) {
         KeptSite::Cut { site, renumbered } => {
             // The server hears that its own site is not in use.
             assert_eq!(site.revision, 0);
@@ -250,9 +283,9 @@ fn cut(site: &Site, newest: Option<&DeskPhones>) -> (Site, Vec<Renumbered>) {
 /// This is every ordinary start.
 #[test]
 fn the_newest_site_is_used_whole() {
-    for site in (0..100).map(random).chain([small(), largest()]) {
-        let newest = DeskPhones::of(&site, SUM);
-        let kept = site.clone().without_removed_phones(SUM, Some(&newest));
+    for site in (1..=100).map(random).chain([small(), largest()]) {
+        let newest = list_of(&site);
+        let kept = site.clone().without_removed_phones(Some(sum()), Some(&newest));
         assert_eq!(kept, KeptSite::Newest(site));
     }
 }
@@ -261,7 +294,7 @@ fn the_newest_site_is_used_whole() {
 #[test]
 fn only_the_sum_says_which_site_is_the_newest() {
     let site = small();
-    let same = DeskPhones::of(&site, SUM);
+    let same = list_of(&site);
     let (site_after, _) = cut(&site, Some(&same));
     assert_eq!(desk_phones(&site_after), desk_phones(&site));
     assert!(site_after.extensions[1].devices.is_empty());
@@ -271,8 +304,22 @@ fn only_the_sum_says_which_site_is_the_newest() {
         revision: 1_000,
         ..same
     };
-    let kept = site.clone().without_removed_phones(SUM, Some(&other));
+    let kept = site
+        .clone()
+        .without_removed_phones(Some(sum()), Some(&other));
     assert_eq!(kept, KeptSite::Newest(site));
+}
+
+/// The one before the current site, and one that was set aside, are never the newest.
+#[test]
+fn without_a_sum_a_site_is_never_the_newest() {
+    let site = small();
+    let list = list_of(&site);
+    for newest in [None, Some(&list)] {
+        let kept = site.clone().without_removed_phones(None, newest);
+        let (site, renumbered) = cut(&site, newest);
+        assert_eq!(kept, KeptSite::Cut { site, renumbered });
+    }
 }
 
 /// Two sites that differ in all that can happen to a phone.
@@ -297,7 +344,7 @@ fn before_and_after() -> [Site; 2] {
 }
 
 fn only_phones_in_both(site: &Site, newest: &Site) {
-    let (kept, renumbered) = cut(site, Some(&DeskPhones::of(newest, SUM)));
+    let (kept, renumbered) = cut(site, Some(&list_of(newest)));
     assert_eq!(check(&kept), Ok(()));
     assert!(renumbered.is_empty(), "{renumbered:?}");
     // Not the app and the browser, although both sites have them: they are not in the list.
@@ -334,6 +381,29 @@ fn without_a_list_no_phone_counts() {
         extension.devices.clear();
     }
     assert_eq!(kept, expected);
+}
+
+/// The phone has moved to another office. Whoever answers a call to 000 must not see the old one.
+#[test]
+fn a_desk_phone_is_where_the_list_says() {
+    let mut site = small();
+    site.offices.push(Office {
+        id: OfficeId(2),
+        networks: Vec::new(),
+        ..site.offices[0].clone()
+    });
+    assert_eq!(site.extensions[0].devices[0].office, Some(OfficeId(1)));
+    // There is no third one here. The first one would be wrong, so the phone names none.
+    for (now, expected) in [(1, Some(1)), (2, Some(2)), (3, None)] {
+        let phone = DeskPhone {
+            office: Some(OfficeId(now)),
+            ..reception()
+        };
+        let (kept, _) = cut(&site, Some(&list([phone])));
+        assert_eq!(check(&kept), Ok(()));
+        let office = kept.extensions[0].devices[0].office;
+        assert_eq!(office, expected.map(OfficeId), "{now}");
+    }
 }
 
 /// Not even if somebody writes the app into the list.
@@ -417,7 +487,7 @@ fn a_desk_phone_that_has_moved() {
 
     // There is no room for one more extension.
     let full = all_on_a_desk();
-    let mut phones = DeskPhones::of(&full, SUM);
+    let mut phones = list_of(&full);
     phones.phones[0].extension = extension_id(limits::EXTENSIONS);
     let (kept, _) = cut(&full, Some(&phones));
     assert_eq!(check(&kept), Ok(()));
@@ -439,7 +509,7 @@ fn a_cut_site_follows_the_rules() {
         // The one of the first extension, or of the first group.
         let number = 900_000 + seed % 2 * 100;
         extension.number = ExtensionNumber::parse(&number.to_string()).unwrap();
-        let newest = DeskPhones::of(&other, SUM);
+        let newest = list_of(&other);
         let (kept, _) = cut(&site, Some(&newest));
         assert_eq!(check(&kept), Ok(()), "{site:?} {newest:?}");
         for extension in &kept.extensions {
@@ -448,10 +518,12 @@ fn a_cut_site_follows_the_rules() {
                 let phone = phones.find(|phone| phone.id == device.id).unwrap();
                 assert_eq!(phone.extension, extension.id);
                 assert_eq!(device.digest.as_ref(), Some(&phone.digest));
+                assert_eq!(device.office, phone.office_in(&site.offices));
                 with_phones += 1;
                 let mut before = site.extensions.iter();
                 let before = before.find(|it| it.id == extension.id);
-                if !before.is_some_and(|it| it.devices.contains(device)) {
+                let mut before = before.iter().flat_map(|it| &it.devices);
+                if !before.any(|it| it.id == device.id) {
                     assert_eq!(extension.minutes_a_day, Some(0));
                     has_moved += 1;
                 }
