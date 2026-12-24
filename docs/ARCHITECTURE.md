@@ -675,7 +675,7 @@ A call with anything else is never cut. Then the new caller hears the sentence, 
 | Left out | `more` counts these calls, and `more_tried` those of them that had reached a line |
 | Always whole. This stands above every other line of this table | The first attempt on each line in 24 hours, at once: of a device where it is signed in, of its other addresses together, and of all without a sign-in together. The last one is written when its minute, or its 10 minutes, are over |
 | In the store `Lines` | `LineBegan` and `LineEnded` of a use for 000 are written when its entry is, and not otherwise |
-| Tables | Two places for each device of the site. Addresses have a table of their own, and if that is full, a new one counts only in the common number. No counter makes room for another |
+| Tables | Two places for each device of the site. Addresses have a table of their own, with 1,000 places, as many as a site can have phones, and if that is full, a new one counts only in the common number. No counter makes room for another |
 
 **Planned: the wait of 2 seconds.** If a caller has ended six calls of their own within a minute, after they had reached a line and before anybody answered, the next one waits for 2 seconds before it goes out.
 
