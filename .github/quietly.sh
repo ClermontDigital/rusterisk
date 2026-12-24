@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# quietly.sh <command>: for tests that can find a hole. Everyone can read the log of a job, so when
+# one fails, the log does not say what went wrong. What it has said is in found.cms, for the owner of
+# the key. See encrypt.sh.
+set -euo pipefail
+
+mkdir -p "$RUNNER_TEMP/found"
+log=$(mktemp "$RUNNER_TEMP/found/XXXXXX")
+if "$@" >"$log" 2>&1; then
+  cat "$log"
+  rm "$log"
+  exit
+fi
+echo "::error::It has failed. Do not write about it in public before it is repaired."
+"$(dirname "$0")/encrypt.sh"
+exit 1
