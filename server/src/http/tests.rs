@@ -1,0 +1,300 @@
+//! With a clock that only moves when nobody has anything to do.
+
+use std::{
+    os::unix::fs::MetadataExt,
+    path::PathBuf,
+    sync::atomic::{AtomicU32, Ordering},
+};
+
+use axum::routing::get;
+use rustix::net::sockopt::socket_send_buffer_size;
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UnixStream,
+    time::Instant,
+};
+
+use super::{
+    listener::{Socket, WebUsers},
+    *,
+};
+use crate::test_log::capture;
+
+const REQUEST: &str = "1 192.0.2.1 50000 1.3\nGET / HTTP/1.1\r\nHost: test\r\n\r\n";
+
+struct Place {
+    _dir: TempDir,
+    path: PathBuf,
+}
+
+/// The front is whoever runs these tests.
+fn open() -> (Place, Socket) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("web.sock");
+    let front = std::fs::metadata(dir.path()).unwrap().uid();
+    let users = WebUsers { front, own: 65_533 };
+    let socket = Socket::open(&path, users).unwrap();
+    (Place { _dir: dir, path }, socket)
+}
+
+impl Place {
+    /// A server whose only answer has this many bytes.
+    fn with(length: usize) -> Self {
+        let (place, socket) = open();
+        let app = Router::new().route("/", get(async move || vec![0_u8; length]));
+        let forever = std::future::pending();
+        tokio::spawn(serve(socket, app, HttpLimits::default(), forever));
+        place
+    }
+
+    async fn ask(&self) -> UnixStream {
+        let mut stream = UnixStream::connect(&self.path).await.unwrap();
+        stream.write_all(REQUEST.as_bytes()).await.unwrap();
+        stream
+    }
+}
+
+/// Much more than the kernel keeps for one client.
+const MUCH: usize = 1024 * 1024;
+
+/// Reads 4 KB every 2 seconds until the end, and says how much it was.
+async fn read_slowly(stream: &mut UnixStream) -> usize {
+    let mut length = 0;
+    loop {
+        sleep(Duration::from_secs(2)).await;
+        match stream.read(&mut [0; 4096]).await {
+            Ok(0) | Err(_) => return length,
+            Ok(more) => length += more,
+        }
+    }
+}
+
+#[tokio::test]
+async fn it_replaces_an_old_socket_and_nothing_else() {
+    let (place, old) = open();
+    drop(old);
+    let users = WebUsers::default();
+    let _new = Socket::open(&place.path, users).unwrap();
+    // The users of the front and of the server. Whoever may knock is another question.
+    assert_eq!((users.front, users.own), (10_003, 10_001));
+    let mode = std::fs::metadata(&place.path).unwrap().mode();
+    assert_eq!(mode & 0o777, 0o666);
+
+    std::fs::remove_file(&place.path).unwrap();
+    std::fs::write(&place.path, "a file").unwrap();
+    assert!(Socket::open(&place.path, users).is_err());
+    assert_eq!(std::fs::read(&place.path).unwrap(), b"a file");
+}
+
+/// Goes wrong a few times first.
+struct Unwell {
+    socket: Socket,
+    fails: AtomicU32,
+}
+
+impl Listener for Unwell {
+    type Stream = UnixStream;
+
+    async fn accept(&self) -> io::Result<(UnixStream, Peer)> {
+        if self.fails.load(Ordering::Relaxed) > 0 {
+            self.fails.fetch_sub(1, Ordering::Relaxed);
+            return Err(io::Error::other("no more file handles"));
+        }
+        self.socket.accept().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn it_soon_tries_again_when_it_cannot_accept() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let (place, socket) = open();
+    let listener = Unwell {
+        socket,
+        fails: AtomicU32::new(10),
+    };
+    let app = Router::new().route("/", get(async || "here"));
+    let forever = std::future::pending();
+    tokio::spawn(serve(listener, app, HttpLimits::default(), forever));
+    let start = Instant::now();
+    let mut stream = place.ask().await;
+    let mut answer = [0; 15];
+    stream.read_exact(&mut answer).await.unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 200 OK");
+    let took = start.elapsed();
+    assert!(took >= Duration::from_secs(1), "{took:?}");
+    assert!(took < Duration::from_millis(1100), "{took:?}");
+    // It can go on like this for hours.
+    assert_eq!(logged.text().lines().count(), 1, "{}", logged.text());
+}
+
+/// Otherwise the kernel keeps more for each client that does not read.
+#[tokio::test]
+async fn the_kernel_keeps_little_for_a_slow_client() {
+    let (place, socket) = open();
+    let _client = place.ask().await;
+    let (stream, peer) = socket.accept().await.unwrap();
+    assert_eq!(peer, Peer::Front);
+    let size = socket_send_buffer_size(&stream).unwrap();
+    // Linux says twice as much, because it counts what it needs itself.
+    let wanted = if cfg!(target_os = "linux") { 2 } else { 1 } * 64 * 1024;
+    assert_eq!(size, wanted);
+}
+
+/// The log says that places have run out, and does not fill up with it.
+#[tokio::test(start_paused = true)]
+async fn the_log_says_when_every_place_is_taken() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let (place, socket) = open();
+    let app = Router::new().route("/", get(async || "here"));
+    let limits = HttpLimits {
+        connections: 2,
+        ..HttpLimits::default()
+    };
+    tokio::spawn(serve(socket, app, limits, std::future::pending()));
+    let mut first = place.ask().await;
+    first.read_exact(&mut [0; 15]).await.unwrap();
+    assert_eq!(logged.text(), "");
+    for _ in 0..3 {
+        let mut second = place.ask().await;
+        second.read_exact(&mut [0; 15]).await.unwrap();
+    }
+    let log = logged.text();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.contains("every place for a connection is taken"));
+}
+
+/// Nobody else has any business here, so whoever looks after the machine should know.
+#[tokio::test(start_paused = true)]
+async fn the_log_says_when_another_user_knocks() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let (place, _) = open();
+    let socket = Socket::open(&place.path, WebUsers::default()).unwrap();
+    let limits = HttpLimits::default();
+    tokio::spawn(serve(socket, Router::new(), limits, std::future::pending()));
+    for _ in 0..3 {
+        let mut stream = UnixStream::connect(&place.path).await.unwrap();
+        assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+    }
+    let log = logged.text();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.contains("neither the front nor this server"), "{log}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_place_is_only_for_those_who_say_what_they_want() {
+    let place = Place::with(1);
+    for (said, seconds) in [
+        ("", 1),
+        ("1 192.0.2.1 50", 1),
+        ("1 192.0.2.1 50000 1.3\n", 10),
+        ("1 192.0.2.1 50000 1.3\nGET / HT", 10),
+        // It can ask again, but not whenever it likes.
+        (REQUEST, 10),
+    ] {
+        let start = Instant::now();
+        let mut stream = UnixStream::connect(&place.path).await.unwrap();
+        stream.write_all(said.as_bytes()).await.unwrap();
+        let minute = Duration::from_secs(60);
+        let _ = timeout(minute, stream.read_to_end(&mut Vec::new())).await;
+        let took = start.elapsed();
+        let wanted = Duration::from_secs(seconds);
+        assert!(took >= wanted, "{said:?}: {took:?}");
+        assert!(
+            took < wanted + Duration::from_millis(100),
+            "{said:?}: {took:?}"
+        );
+    }
+}
+
+/// It gives up its place, whatever it still wants.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_does_not_read_is_closed() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let place = Place::with(MUCH);
+    let mut stream = place.ask().await;
+    sleep(Duration::from_secs(29)).await;
+    assert_eq!(logged.text(), "");
+    sleep(Duration::from_secs(2)).await;
+    let log = logged.text();
+    assert!(log.contains("address=192.0.2.1 limit=\"answer\""), "{log}");
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    assert!(answer.len() < MUCH, "{}", answer.len());
+}
+
+/// Slower than any line that people still use, but it always goes on.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_reads_slowly_gets_everything() {
+    let place = Place::with(MUCH);
+    let start = Instant::now();
+    let length = read_slowly(&mut place.ask().await).await;
+    assert!(length > MUCH, "{length} after {:?}", start.elapsed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_answer_takes_longer_than_ten_minutes() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let place = Place::with(4 * MUCH);
+    let start = Instant::now();
+    let length = read_slowly(&mut place.ask().await).await;
+    assert!(length < 4 * MUCH, "{length}");
+    let log = logged.text();
+    assert!(log.contains("limit=\"answer\""), "{log}");
+    // What the kernel still had can be read after that.
+    let took = start.elapsed().as_secs();
+    assert!((600..800).contains(&took), "{took}");
+}
+
+/// The ten minutes are for each answer, and not for the connection.
+#[tokio::test(start_paused = true)]
+async fn a_page_can_stay_open_and_ask_again_and_again() {
+    let place = Place::with(MUCH);
+    let mut stream = place.ask().await;
+    let (_, again) = REQUEST.split_once('\n').unwrap();
+    for _ in 0..130 {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        stream.read_exact(&mut vec![0; MUCH]).await.unwrap();
+        sleep(Duration::from_secs(5)).await;
+        stream.write_all(again.as_bytes()).await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_log_says_whose_head_was_too_large() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let place = Place::with(1);
+    let mut stream = UnixStream::connect(&place.path).await.unwrap();
+    let request = format!("1 192.0.2.7 50000 1.3\nGET /{}", "x".repeat(17_000));
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer).await;
+    assert!(answer.starts_with(b"HTTP/1.1 431"), "{answer:?}");
+    let log = logged.text();
+    assert!(log.contains("address=192.0.2.7 limit=\"head\""), "{log}");
+}
+
+/// Anyone can do this without end, and the log is on the same disk as the database.
+#[tokio::test(start_paused = true)]
+async fn closed_connections_cannot_fill_the_log() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let place = Place::with(1);
+    let request = format!("1 192.0.2.7 50000 1.3\nGET /{}", "x".repeat(17_000));
+    let ask = async || {
+        let mut stream = UnixStream::connect(&place.path).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let _ = stream.read_to_end(&mut Vec::new()).await;
+    };
+    for _ in 0..100 {
+        ask().await;
+    }
+    assert_eq!(logged.text().lines().count(), 60);
+    sleep(Duration::from_secs(61)).await;
+    ask().await;
+    let log = logged.text();
+    assert_eq!(log.lines().count(), 61);
+    assert!(log.ends_with("left_out=40\n"), "{log}");
+}

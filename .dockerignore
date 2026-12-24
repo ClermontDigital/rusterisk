@@ -5,6 +5,7 @@
 !Cargo.lock
 !crates/*/Cargo.toml
 !crates/link/src
+!crates/preface/src
 !crates/types/src
 !server/Cargo.toml
 !server/build.rs
