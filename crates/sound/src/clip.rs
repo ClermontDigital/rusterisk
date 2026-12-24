@@ -25,6 +25,15 @@ const LOUDNESS: f64 = 900.0;
 /// another one, so that a test can hear where it is.
 const NOTES: [f64; 8] = [500.0, 600.0, 700.0, 800.0, 900.0, 1000.0, 1100.0, 1200.0];
 
+/// Whether a person has read it. In a call for help, notes would tell nobody what to do.
+const IS_READ: bool = false;
+
+// Set by whoever builds a release, so that no office gets a program without the sentence.
+const _: () = assert!(
+    IS_READ || option_env!("RUSTERISK_RELEASE").is_none(),
+    "a release needs the sentence for 000, read by a person"
+);
+
 /// What a caller in Australia hears while a phone rings: these two in Hz at once, and for how many
 /// milliseconds there is sound or none.
 const RINGING_TONE: [f64; 2] = [400.0, 450.0];
