@@ -531,6 +531,213 @@ fn a_phone_that_says_nothing_during_a_call() {
     assert_eq!(world.event(), asked(leg, Presence::Replied));
 }
 
+/// Calls Ben's phone, and it answers.
+#[track_caller]
+fn ben_answers(world: &mut World, leg: LegId, contact: ContactId) {
+    call(world, leg, contact);
+    let invite = world.got_one(BEN_AT, "INVITE");
+    world.send(BEN_AT, &invite.reply("200 OK", "ben", ANSWER));
+    world.got_one(BEN_AT, "ACK");
+    assert!(matches!(world.event(), SignalEvent::Answered { .. }));
+}
+
+/// The exchange asks, and the phone says nothing in the call. Gives what the exchange hears, and
+/// after how many seconds.
+#[track_caller]
+fn without_a_reply(world: &mut World, leg: LegId) -> (Presence, f64) {
+    let start = world.now;
+    world.order(SignalOrder::Ask { leg });
+    loop {
+        // Not about this: whether it is there outside of the call.
+        let presence = |event| match event {
+            SignalEvent::Asked { leg: about, phone } => Some((about, phone)),
+            _ => None,
+        };
+        if let Some((about, phone)) = world.events.drain(..).find_map(presence) {
+            assert_eq!(about, leg);
+            world.packets.clear();
+            return (phone, (world.now - start).as_secs_f64());
+        }
+        world.now = world.sip.next_due().expect("nobody asks any more");
+        world.act(|sip, now, out| sip.due(now, out));
+    }
+}
+
+/// Somebody can be at such a phone and not speak, so this must not look like a phone without power.
+#[test]
+fn a_phone_that_replies_only_outside_a_call_is_mute() {
+    let (mut world, mut ben, leg) = (World::new(), Phone::ben(), leg(1));
+    let contact = ben.register(&mut world);
+    ben_answers(&mut world, leg, contact);
+    // For 3 hours.
+    for n in 0..180 {
+        assert_eq!(without_a_reply(&mut world, leg), (Presence::Mute, 32.0));
+        world.wait(28.0);
+        world.packets.clear();
+        world.no_event();
+        if n % 4 == 3 {
+            assert_eq!(renews(&mut world, &mut ben), contact);
+        }
+    }
+    // Now it has lost its power, and after a while it is signed out as well.
+    world.phones_say_yes = false;
+    world.wait(1.0);
+    for _ in 0..15 {
+        assert_eq!(without_a_reply(&mut world, leg), (Presence::Gone, 32.0));
+        world.wait(28.0);
+    }
+    assert_eq!(world.phones(), []);
+    // What it means is not for us to say.
+    assert_eq!(world.sip.open(), [leg]);
+}
+
+#[test]
+fn a_phone_that_has_never_replied_is_mute() {
+    let mut world = new_world();
+    let contact = Phone::ben().register(&mut world);
+    ben_answers(&mut world, leg(1), contact);
+    // Also when it is signed out by then.
+    for _ in 0..15 {
+        let silence = without_a_reply(&mut world, leg(1));
+        assert_eq!(silence, (Presence::Mute, 32.0));
+        world.wait(28.0);
+    }
+    assert_eq!(world.phones(), []);
+}
+
+#[test]
+fn a_phone_that_has_replied_only_in_the_call_can_be_gone() {
+    let mut world = new_world();
+    let contact = Phone::ben().register(&mut world);
+    let leg = leg(1);
+    ben_answers(&mut world, leg, contact);
+    assert_eq!(without_a_reply(&mut world, leg).0, Presence::Mute);
+    world.order(SignalOrder::Ask { leg });
+    let questions = world.got(BEN_AT);
+    world.send(BEN_AT, &questions[0].reply("200 OK", "", ""));
+    assert_eq!(world.event(), asked(leg, Presence::Replied));
+    assert_eq!(without_a_reply(&mut world, leg).0, Presence::Gone);
+}
+
+/// In a call for help the exchange cannot wait for long, because somebody else may need its place.
+/// So the question outside of the call goes out at the same moment.
+#[test]
+fn how_soon_a_missing_reply_counts() {
+    for (lane, seconds) in [(Lane::Emergency, 4.0), (Lane::Ordinary, 32.0)] {
+        let mut world = new_world();
+        let contact = Phone::ben().register(&mut world);
+        let leg = LegId { lane, ..leg(1) };
+        ben_answers(&mut world, leg, contact);
+        // The next usual question is 29 seconds away.
+        replies(&mut world);
+        world.wait(1.0);
+        world.phones_say_yes = true;
+        assert_eq!(without_a_reply(&mut world, leg), (Presence::Mute, seconds));
+        world.phones_say_yes = false;
+        assert_eq!(without_a_reply(&mut world, leg), (Presence::Gone, seconds));
+
+        world.order(SignalOrder::Ask { leg });
+        let questions = world.got(BEN_AT);
+        assert!(questions.iter().all(|got| got.what() == "OPTIONS"));
+        world.wait(seconds - 0.1);
+        world.events.clear();
+        world.send(BEN_AT, &questions[0].reply("200 OK", "", ""));
+        assert_eq!(world.event(), asked(leg, Presence::Replied));
+    }
+}
+
+/// Or a phone would seem to be there for longer, because somebody asks for it.
+#[test]
+fn a_question_that_has_no_reply_yet_goes_out_again_and_keeps_its_time() {
+    let mut world = new_world();
+    let contact = Phone::ben().register(&mut world);
+    let leg = leg(1);
+    ben_answers(&mut world, leg, contact);
+    replies(&mut world);
+    let (_, question) = next_question(&mut world);
+    world.wait(4.0);
+    assert_eq!(world.got(BEN_AT).len(), 3);
+    world.order(SignalOrder::Ask { leg });
+    let got = world.got_all(BEN_AT, &["OPTIONS", "OPTIONS"]);
+    assert!(!got[0].is_question());
+    assert_eq!(got[1], question);
+    world.wait(25.9);
+    world.no_event();
+    world.wait(0.1);
+    assert_eq!(world.event(), state(contact, ContactState::Failed));
+}
+
+/// Another phone with the same password. Whether that one replies says nothing about this one.
+#[test]
+fn only_the_phone_at_the_address_of_the_call_counts() {
+    let elsewhere = "192.168.1.99:5060";
+    for (has_replied, phone) in [(false, Presence::Mute), (true, Presence::Gone)] {
+        for other_replies in [true, false] {
+            let mut world = World::new();
+            Phone::new(ANNA, "anna's", elsewhere).register(&mut world);
+            // It has replied before, whatever it does now.
+            world.wait(65.0);
+            let leg = Caller::talks(&mut world).0.leg;
+            world.phones_say_yes = other_replies;
+            world.order(SignalOrder::Ask { leg });
+            let question = world.got_one(ANNA_AT, "OPTIONS");
+            if has_replied {
+                world.send(ANNA_AT, &question.reply("200 OK", "", ""));
+                assert_eq!(world.event(), asked(leg, Presence::Replied));
+            }
+            assert_eq!(without_a_reply(&mut world, leg).0, phone);
+        }
+    }
+}
+
+#[test]
+fn a_silent_phone_stays_silent_when_another_one_signs_in() {
+    let mut world = new_world();
+    let contact = Phone::ben().register(&mut world);
+    let leg = leg(1);
+    ben_answers(&mut world, leg, contact);
+    becomes_silent(&mut world, contact);
+    let mut other = Phone::new(BEN, "ben's", "192.168.1.99:5060");
+    other.starts = 2;
+    other.register(&mut world);
+    world.phones_say_yes = true;
+    assert_eq!(without_a_reply(&mut world, leg).0, Presence::Gone);
+}
+
+/// Whoever signs something is there, also if that is to sign out.
+#[test]
+fn a_phone_that_signs_something_is_not_gone() {
+    for was_silent in [false, true] {
+        for leaves in [false, true] {
+            let mut world = new_world();
+            let mut ben = Phone::ben();
+            let contact = ben.register(&mut world);
+            let leg = leg(1);
+            ben_answers(&mut world, leg, contact);
+            match was_silent {
+                true => becomes_silent(&mut world, contact),
+                false => replies(&mut world),
+            }
+            world.wait(1.0);
+            world.order(SignalOrder::Ask { leg });
+            world.wait(10.0);
+            world.packets.clear();
+            let (to, here) = (
+                format!("<sip:{BEN}@a>"),
+                format!("Contact: <sip:{BEN}@{BEN_AT}>\r\n"),
+            );
+            let more = match leaves {
+                true => "Contact: *\r\nExpires: 0\r\n",
+                false => here.as_str(),
+            };
+            ben.nonce.clear();
+            ben.signed(&mut world, "REGISTER", "sip:192.168.1.2", &to, more);
+            world.got_one(BEN_AT, "200");
+            assert_eq!(without_a_reply(&mut world, leg), (Presence::Mute, 22.0));
+        }
+    }
+}
+
 /// Signs Ben's phone in after it was switched off and on again.
 fn starts_again(world: &mut World) {
     let mut ben = Phone::ben();

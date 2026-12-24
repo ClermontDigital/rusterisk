@@ -34,6 +34,7 @@ use types::{
 };
 
 use crate::{
+    asking::Outside,
     auth::{Auth, NotSignedIn, Wish},
     complaints::{Complaints, Strangers, clean},
     dialog::tag_of_branch,
@@ -330,7 +331,11 @@ impl Sip {
                 // If it breaks, that says nothing about the phone.
                 let phone = Presence::Replied;
                 let instead = only(SignalEvent::Asked { leg, phone });
-                self.step_or(Some(instead), now, leg, out, |leg, _| leg.ask());
+                let mut is_new = false;
+                self.step_or(Some(instead), now, leg, out, |leg, _| is_new = leg.ask(now));
+                if is_new {
+                    self.ask_outside(now, leg, out);
+                }
             }
             // No call comes from a trunk yet.
             SignalOrder::LetThrough { .. } => {}
@@ -432,7 +437,8 @@ impl Sip {
         self.begin(out);
         let now = now.since_start;
         for leg in self.legs.due(now) {
-            self.step(now, leg, out, |leg, cx| leg.due(cx));
+            let outside = self.outside(leg);
+            self.step(now, leg, out, |leg, cx| leg.due(outside, cx));
         }
         self.expire(now, out);
         self.begin(out);
@@ -441,6 +447,26 @@ impl Sip {
         self.expire(now, out);
         self.replies.forget(now);
         self.forget_removed();
+    }
+
+    // Some phones reply to a question in a call, and some only to one outside of it. So a phone in
+    // a call gets both.
+
+    fn ask_outside(&mut self, now: Duration, leg: LegId, out: &mut Out) {
+        let leg = self.legs.get(leg);
+        if let Some((device, path)) = leg.and_then(|leg| Some((leg.device()?, leg.path))) {
+            let office = self.settings.office;
+            self.registrar.ask_now(now, device, path, office, out);
+        }
+    }
+
+    fn outside(&self, leg: LegId) -> Outside {
+        let outside = |leg: &Leg| {
+            let (device, since) = (leg.device()?, leg.asked_at);
+            Some(self.registrar.outside(device, leg.path, since))
+        };
+        let leg = self.legs.get(leg);
+        leg.and_then(outside).unwrap_or(Outside::Unknown)
     }
 
     fn expire(&mut self, now: Duration, out: &mut Out) {
@@ -661,7 +687,7 @@ impl Sip {
             }
             None => match self.auth.check(now, remote.ip(), request, is_emergency) {
                 Ok(device) => {
-                    self.registrar.heard(&device, path, out);
+                    self.registrar.heard(now, &device, path, out);
                     return Some((device, remote));
                 }
                 Err(NotSignedIn::TooOften) => return None,
@@ -832,7 +858,7 @@ impl Sip {
         let leg = leg.filter(|leg| self.is_from_phone(leg, path));
         if let Some(id) = leg.map(|leg| leg.id) {
             self.step(now, id, out, |leg, cx| leg.response(response, cx));
-        } else if !self.registrar.replied(path, response, out) {
+        } else if !self.registrar.replied(now, path, response, out) {
             debug!(?path, "dropped a response that nobody waits for");
         }
     }

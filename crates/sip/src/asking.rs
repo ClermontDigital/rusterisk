@@ -3,6 +3,9 @@
 //!
 //! Some phones never reply to such a question, or stop doing so, and would ring all the same. So
 //! only a phone that has replied to the question before can be taken as gone.
+//!
+//! In a call the exchange asks for itself. The same phone is then asked here at the same moment,
+//! because some reply only outside a call.
 
 use std::{mem, net::SocketAddr, time::Duration};
 
@@ -44,6 +47,17 @@ pub enum News {
     Mute,
 }
 
+/// What is known of a phone that has not replied in a call, by what it says outside of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outside {
+    /// It has been heard since.
+    There,
+    /// It has replied before, and has not been heard since.
+    Silent,
+    /// It is not signed in where the call is, or is not known to reply. So this says nothing.
+    Unknown,
+}
+
 /// What a phone has been asked, and whether it still replies.
 #[derive(Debug)]
 pub struct Asking {
@@ -54,6 +68,8 @@ pub struct Asking {
     /// The last question, as long as it has no reply.
     open: Option<RequestSent>,
     habit: Habit,
+    /// When the phone has replied or signed something the last time.
+    heard_at: Option<Duration>,
 }
 
 impl Asking {
@@ -70,12 +86,15 @@ impl Asking {
             next: from.saturating_add(wait),
             open: None,
             habit: Habit::Unknown,
+            heard_at: None,
         }
     }
 
     /// The same for a phone that has just signed in, and so has just been there.
     pub fn later(device: &DeviceId, now: Duration, random: &mut dyn Random) -> Self {
-        Self::new(device, now.saturating_add(EVERY), random)
+        let new = Self::new(device, now.saturating_add(EVERY), random);
+        let heard_at = Some(now);
+        Self { heard_at, ..new }
     }
 
     pub fn is_silent(&self) -> bool {
@@ -96,21 +115,34 @@ impl Asking {
         }
     }
 
+    /// `since`: when it was asked in a call, and here as well.
+    pub fn outside(&self, since: Duration) -> Outside {
+        if self.heard_at.is_some_and(|at| at >= since) {
+            return Outside::There;
+        }
+        match self.habit {
+            Habit::Unknown => Outside::Unknown,
+            Habit::Replies | Habit::Silent => Outside::Silent,
+        }
+    }
+
     pub fn is_reply(&self, response: &Response) -> bool {
         let open = self.open.as_ref();
         open.is_some_and(|open| open.branch == response.branch && open.method == response.method)
     }
 
     /// Gives whether the phone was silent before.
-    pub fn replied(&mut self) -> bool {
+    pub fn replied(&mut self, now: Duration) -> bool {
         self.open = None;
+        self.heard_at = Some(now);
         mem::replace(&mut self.habit, Habit::Replies) == Habit::Silent
     }
 
     /// The phone has said something else, so it is there. That does not show whether it replies to
     /// questions. If it was silent before, then it may be one that works and does not reply any
     /// more, and silence says nothing about it until it replies again. Gives whether it was.
-    pub fn heard(&mut self) -> bool {
+    pub fn heard(&mut self, now: Duration) -> bool {
+        self.heard_at = Some(now);
         let was_silent = self.is_silent();
         if self.habit != Habit::Unknown {
             self.open = None;
@@ -153,13 +185,29 @@ impl Asking {
             }
             (Some(_), Habit::Silent) | (None, _) => News::Nothing,
         };
-        self.next = now.saturating_add(EVERY);
-        self.count = self.count.saturating_add(1);
         self.ask(now, uri, path, office, out);
         news
     }
 
+    /// Asks out of turn. If there is no reply yet to the last question, that one goes out again and
+    /// keeps its time.
+    pub fn at_once(
+        &mut self,
+        now: Duration,
+        uri: &str,
+        path: Path,
+        office: SocketAddr,
+        out: &mut Out,
+    ) {
+        match &self.open {
+            Some(open) => open.again(path, out),
+            None => self.ask(now, uri, path, office, out),
+        }
+    }
+
     fn ask(&mut self, now: Duration, uri: &str, path: Path, office: SocketAddr, out: &mut Out) {
+        self.next = now.saturating_add(EVERY);
+        self.count = self.count.saturating_add(1);
         let (tag, host) = (&self.tag, host(office));
         let dialog = Dialog {
             call_id: format!("{tag}@{host}").into(),
@@ -182,14 +230,16 @@ impl Asking {
     }
 }
 
-/// What the log has said about a phone. It is kept when the phone signs out, or one with a bad
-/// cable would fill the log.
+/// What the log has said about a phone, and where it was silent. It is kept when the phone signs
+/// out, or one with a bad cable would fill the log.
 #[derive(Debug)]
 pub struct Said {
     outages: Complaints,
     /// Its last line about an outage was not that the phone is back.
     is_gone: bool,
     is_mute: bool,
+    /// Where it has stopped replying, whatever has become of its sign-in since.
+    silent_at: Option<Path>,
 }
 
 impl Default for Said {
@@ -198,12 +248,14 @@ impl Default for Said {
             outages: Complaints::every(SAY_EVERY),
             is_gone: false,
             is_mute: false,
+            silent_at: None,
         }
     }
 }
 
 impl Said {
     pub fn gone(&mut self, now: Duration, device: &DeviceId, path: Path) {
+        self.silent_at = Some(path.sender());
         if let Some(unsaid) = self.outages.add(now) {
             let address = path.remote().map(display);
             info!(unsaid, %device, address, "a phone does not reply any more, and is not rung");
@@ -212,10 +264,17 @@ impl Said {
     }
 
     pub fn back(&mut self, device: &DeviceId, path: Path) {
+        if self.is_silent_at(path) {
+            self.silent_at = None;
+        }
         if mem::take(&mut self.is_gone) {
             let address = path.remote().map(display);
             info!(%device, address, "a phone is there again");
         }
+    }
+
+    pub fn is_silent_at(&self, path: Path) -> bool {
+        self.silent_at == Some(path.sender())
     }
 
     pub fn mute(&mut self, device: &DeviceId, path: Path) {
