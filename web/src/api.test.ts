@@ -7,6 +7,7 @@ import {
   BUSY,
   knowsAllEndings,
   linkApi,
+  NOT_BEGUN,
   onSignedOut,
   readError,
   UNEXPECTED,
@@ -117,10 +118,11 @@ test("a server that is busy for a moment is asked again, also to change somethin
     signedOut += 1;
   });
   const busy = `{"error":{"code":"${BUSY}","message":"Try again in a moment."}}`;
-  for (const [times, ask] of [
-    [2, () => api.accounts(true)],
-    [2, () => api.deleteExtension("101")],
-    [3, () => api.deleteExtension("101")],
+  for (const [times, ask, refusal] of [
+    [2, () => api.accounts(true), null],
+    [2, () => api.deleteExtension("101"), null],
+    [3, () => api.accounts(true), BUSY],
+    [3, () => api.deleteExtension("101"), NOT_BEGUN],
   ] as const) {
     let asked = 0;
     waits.length = 0;
@@ -128,8 +130,8 @@ test("a server that is busy for a moment is asked again, also to change somethin
       asked += 1;
       return asked <= times ? new Response(busy, { status: 429 }) : new Response("{}");
     };
-    if (times === 2) await ask();
-    else await assert.rejects(ask, (error: ApiError) => error.code === BUSY);
+    if (refusal === null) await ask();
+    else await assert.rejects(ask, (error: ApiError) => error.code === refusal);
     assert.equal(asked, 3);
     assert.deepEqual(waits, [1000, 1000]);
     assert.ok(knowsAllEndings(), "the server has not begun with it");

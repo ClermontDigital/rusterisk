@@ -403,11 +403,17 @@ test("someone whose recovery codes were lost on the way learns how to get new on
 });
 
 test("a lost answer says what to do about the password that nobody saw", async () => {
-  const page = open("/", server({ "POST extensions": () => NO_ANSWER }));
-  await addExtension(page);
-  await page.sees("remove that phone and add a desk phone");
-  await page.click("Cancel");
-  await until("the dialog is closed", () => !page.dialog());
+  // The server says the second one when it gives up in the middle of something.
+  for (const lost of [NO_ANSWER, new Refused(503, "too_slow")]) {
+    const list = open("/", server({ "POST extensions": () => lost }));
+    await addExtension(list);
+    await list.sees("remove that phone and add a desk phone");
+    await list.click("Cancel");
+    await until("the dialog is closed", () => !list.dialog());
+    const page = open("/extensions/101", server({ "POST extensions/101/devices": () => lost }));
+    await page.click("Add a desk phone");
+    await page.sees("this page cannot tell whether a phone was added");
+  }
 });
 
 test("the end of a session is not taken for a lost answer", async () => {

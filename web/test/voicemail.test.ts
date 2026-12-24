@@ -282,7 +282,7 @@ test("a test mail that did not go out says why and what to do", async (t) => {
   why = new Refused(429, "too_many_requests", 1);
   const other = openPage(mailbox(MAILED, refusal).answers);
   await other.click("Send test email");
-  await other.sees("Too many requests came from your network");
+  await other.sees("This was not done, because too many requests came from your network");
 });
 
 test("where the server cannot send mail, the page says who can change that", async () => {
