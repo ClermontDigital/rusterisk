@@ -944,9 +944,8 @@ fn emergency_numbers_come_first() {
         lane: Lane::Emergency,
         ..A
     };
-    let forms = types::EMERGENCY_NUMBERS.map(|number| {
-        ["", "#"].map(|key| ["", "+61"].map(|code| format!("{code}{number}{key}")))
-    });
+    let forms = types::EMERGENCY_NUMBERS
+        .map(|number| ["", "#"].map(|key| ["", "+61"].map(|code| format!("{code}{number}{key}"))));
     let is_for_help = |it: &Output| matches!(it, Output::Journal(Store::Emergency, _));
     for mut bench in [Bench::empty(), Bench::new()] {
         for form in forms.as_flattened().as_flattened() {
