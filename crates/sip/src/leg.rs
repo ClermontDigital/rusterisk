@@ -10,8 +10,8 @@ mod rounds;
 use std::{net::SocketAddr, time::Duration};
 
 use types::{
-    Caller, Cause, DeviceId, Gone, Lane, LegId, Presence, Random, RecordId, Refusal, Rejection, Sdp,
-    SignalEvent, limits,
+    Caller, Cause, DeviceId, Gone, Lane, LegId, Presence, Random, RecordId, Refusal, Rejection,
+    Sdp, SignalEvent, limits,
 };
 
 use crate::{
