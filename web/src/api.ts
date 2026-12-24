@@ -231,7 +231,7 @@ export function knowsAllEndings(): boolean {
 /** Whether the server itself said no. After any other error, a change may have been made. */
 export function isRefusal(error: unknown): error is ApiError {
   if (!(error instanceof ApiError) || error.code === UNEXPECTED) return false;
-  const isClear = ["sign_in_off", "mail_failed"].includes(error.code);
+  const isClear = ["sign_in_off", "mail_failed", "database_held"].includes(error.code);
   return (error.status >= 400 && error.status < 500) || isClear;
 }
 
