@@ -15,6 +15,8 @@ use crate::{Output, Settings};
 pub struct Place {
     pub contact: ContactId,
     pub address: IpAddr,
+    /// It has not replied to our last question, and it did before that.
+    pub seems_gone: bool,
 }
 
 pub struct Office<'a> {
