@@ -979,7 +979,7 @@ impl Phone {
         if is_first {
             got.until = now + GIVE_UP;
         }
-        let is_later = got.is_later;
+        let (is_later, is_yes) = (got.is_later, got.code < 300);
         // 13.2.1: it has a description if our reply has made an offer, and only then.
         let done = match (got.offer.clone(), message.body.as_str()) {
             (None, "") => Ok(()),
@@ -990,7 +990,8 @@ impl Phone {
         };
         let it = self.calls.get_mut(call).ok_or("no call")?;
         let (state, must_end) = (it.state, it.must_end);
-        if is_first && it.their_number == number {
+        // After a no, everything is as before, also what an open offer of ours says.
+        if is_first && is_yes && it.their_number == number {
             self.settle(now, call);
         }
         if state == State::Answered && !is_later {
