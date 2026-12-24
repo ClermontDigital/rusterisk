@@ -19,17 +19,17 @@ import { NotEncrypted } from "../ui/not-encrypted.tsx";
 import type { Farewell } from "../visitor.tsx";
 
 const ENDED =
-  "You were signed out. That happens when you sign out in another tab, after 30 minutes without " +
-  "use, after 12 hours, after five wrong confirmations, when your account was changed somewhere " +
-  "else, when the server could not save anything for 30 minutes, and after the server's data was " +
-  "put back from a copy.";
+  "You were signed out. That happens after 30 minutes without use, after 12 hours, and when you " +
+  "sign out in another tab. More rarely, it is because of five wrong confirmations, a change to " +
+  "your account, or work on the server.";
+const NO_WAY_IN = "If signing in does not work, open “I cannot sign in” below.";
 
 const FAREWELLS: Record<Farewell, string> = {
-  ended: `${ENDED} If you were changing something, it was not done. Sign in to go on.`,
+  ended: `${ENDED} If you were changing something, it was not done. ${NO_WAY_IN}`,
   "ended-unsure":
     `${ENDED} This page cannot tell whether your last change was done. Sign in, and look before ` +
     "you do it again. If it was your password or your authenticator, try the new one first, then " +
-    "the old one.",
+    `the old one. ${NO_WAY_IN}`,
   "signed-out": "You are signed out.",
   removed: "Your account was removed, and you are signed out.",
   "codes-lost":

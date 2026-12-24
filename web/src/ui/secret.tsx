@@ -32,7 +32,9 @@ export function CopyButton({ text, children }: { text: string; children: string 
         {state === "ready" ? "" : words[state]}
       </span>
       {isHeld && (
-        <p className="hint copied">It is in the clipboard until something else is copied.</p>
+        <p className="hint copied">
+          It is in the clipboard at least until something else is copied.
+        </p>
       )}
     </>
   );

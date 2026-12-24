@@ -327,7 +327,7 @@ async function run() {
       await press("Add a desk phone");
       await sees("The call engine is ready for this phone.");
       await press("Copy password");
-      await sees("It is in the clipboard until something else is copied.");
+      await sees("It is in the clipboard at least until something else is copied.");
       await fits(`password-${colorScheme}`);
       await press("I have entered or saved them");
       await open("/activity", "added extension", `activity-${colorScheme}`);
