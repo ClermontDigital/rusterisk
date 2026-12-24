@@ -559,6 +559,18 @@ fn if_it_fails_while_it_reads_it_reads_nothing() {
         kept.due(at(60));
         assert_eq!(kept.next_due(), Some(at(600)));
     }
+
+    // It gets no list from the server either, which waits because the disk has not taken it yet.
+    let files = fails_while_it_reads();
+    let (mut kept, _) = start_on("this", &files);
+    files.fail(0..usize::MAX);
+    kept.announce(new_site(3));
+    kept.take_back(at(1));
+    kept.due(at(60));
+    files.fail(0..0);
+    let small = kept.try_again(at(60)).unwrap();
+    assert_eq!(told_of(Some(&small)), only_small(2));
+    assert!(small.has_no_list);
 }
 
 /// Without it, nobody can call for help.
@@ -1564,7 +1576,10 @@ fn the_list_is_the_one_of_the_last_site_from_the_server() {
         } else {
             kept.take_back(at(311));
         }
-        assert_eq!((kept.saved().is_some(), kept.is_behind()), (is_taken, false));
+        assert_eq!(
+            (kept.saved().is_some(), kept.is_behind()),
+            (is_taken, false)
+        );
         let site = start(&files).1.unwrap();
         assert!(!has_removed(&site));
         assert_eq!(told(Some(site)), if is_taken { whole(4) } else { cut(3) });
