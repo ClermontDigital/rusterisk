@@ -359,7 +359,7 @@ The GUI is one page that shows what belongs to its address. Anyone may load it, 
 | `GET /icon.svg` | anyone | The icon |
 | `GET /assets/{file}` | anyone | Scripts and styles. Their names change with their contents, so browsers may keep them |
 
-`applied` is false when the change is saved but the engine does not use it. Mostly it does not have it yet, and the server keeps trying. Until then a removed phone still works, so whoever removed it must be told. Once it is applied, the phone cannot sign in, and its calls end within 5 seconds, except an emergency call. If `applied` is false and nothing is `pending` in the status, the engine has refused something new, and `problems` says why.
+`applied` is false when the change is saved but the engine does not use it. Mostly it does not have it yet, and the server keeps trying. Until then a removed phone still works, so whoever removed it must be told. Once it is applied, the phone cannot sign in, and its calls end within 5 seconds, except an emergency call. If `applied` is false and nothing is `pending` in the status, look at `problems`. If it names the extension or the phone, the engine has refused what was new, and `problems` says why. Otherwise the change took longer than the answer waited, and is in use by now.
 
 `expires_at` is UTC, such as `2026-01-31T09:30:00Z`. A value that breaks a rule gets `400`, a number that is taken gets `409`, and a pairing code that is unknown, used or expired gets `403` with the code `invalid_code`. An extension has at most 10 devices, and pairing one more gets `409`.
 
