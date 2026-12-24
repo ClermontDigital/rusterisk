@@ -71,11 +71,13 @@ impl Contact {
         asking.map_or(self.ends(), |next| next.min(self.ends()))
     }
 
-    /// Whether a phone that signs in again now keeps to the time that we gave it. If such a phone
-    /// does not come back one day, it is gone, whoever replies at its address.
+    /// Whether a phone that signs in again now keeps to the time that we gave it. Some come back
+    /// only at the very end of it, and so a moment later. If such a phone does not come back one
+    /// day, it is gone, whoever replies at its address.
     fn is_in_time(&self, now: Duration, call_id: &str) -> bool {
         let is_soon = now < self.since.saturating_add(SOON);
-        *self.call_id == *call_id && !is_soon && now < self.until
+        let is_late = now >= self.until.saturating_add(GIVE_UP);
+        *self.call_id == *call_id && !is_soon && !is_late
     }
 
     /// For how many more seconds a phone hears that it may stay.
