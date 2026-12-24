@@ -8,7 +8,7 @@ use std::{
 use types::{DeviceId, Secret, SipDigest};
 
 use super::{
-    HERE, Site,
+    HERE, LONG, Site,
     phone::{Dialog, Phone, id_of, password_of},
 };
 
@@ -80,6 +80,26 @@ pub fn connect(caller: &mut Phone, other: &mut Phone) -> Call {
     }
 }
 
+/// What a caller says until somebody hears it.
+const HELLO: u16 = u16::MAX;
+
+/// The engine may join the two a moment after both have answered. What is said before is lost.
+fn begin(from: (&UdpSocket, SocketAddr), to: (&UdpSocket, SocketAddr)) {
+    let start = Instant::now();
+    to.0.set_read_timeout(Some(LONG / 200)).unwrap();
+    // Each time as another speaker, or it would count as the same packet again.
+    for speaker in 100_u32.. {
+        let mut packet = rtp(HELLO);
+        packet[8..12].copy_from_slice(&speaker.to_be_bytes());
+        from.0.send_to(&packet, from.1).unwrap();
+        if to.0.recv_from(&mut [0; 2000]).is_ok() {
+            break;
+        }
+        assert!(start.elapsed() < LONG, "nobody hears the caller");
+    }
+    to.0.set_read_timeout(Some(LONG)).unwrap();
+}
+
 /// 20 ms of G.711 A, with its number as the sound, so that nobody can confuse two packets.
 pub fn rtp(n: u16) -> Vec<u8> {
     let mut packet = vec![0x80, 8];
@@ -96,7 +116,12 @@ fn say(n: u16, from: (&UdpSocket, SocketAddr), to: (&UdpSocket, SocketAddr)) -> 
     let sent = Instant::now();
     from.0.send_to(&packet, from.1).unwrap();
     let mut heard = [0; 2000];
-    let (length, by) = to.0.recv_from(&mut heard).unwrap();
+    let (length, by) = loop {
+        let (length, by) = to.0.recv_from(&mut heard).unwrap();
+        if heard[12..14] != HELLO.to_be_bytes() {
+            break (length, by);
+        }
+    };
     let time = sent.elapsed();
     // The header is the engine's own, and the sound is what was said.
     assert_eq!((heard[0], heard[1] & 0x7f, length), (0x80, 8, packet.len()));
@@ -111,6 +136,7 @@ pub fn talk(call: &Call, caller: &Phone, other: &Phone) -> Vec<Duration> {
         (&caller.sound, call.to_caller),
         (&other.sound, call.to_other),
     );
+    begin(caller, other);
     let times = (0..50).flat_map(|n| [say(n, caller, other), say(n, other, caller)]);
     times.collect()
 }
