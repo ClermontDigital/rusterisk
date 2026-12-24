@@ -44,7 +44,7 @@ BOTH = {
     "b3": "A phone that is removed in the server is out of its calls, and rings no more",
     "b4": "The server is killed or stopped, also during a change. Calls go on, and both agree again",
     "b5": "The engine is killed. Phones can call again, without the server too, and both agree again",
-    "b6": "An older copy of the database: both agree on it, and the server says that it is one",
+    "b6": "An older copy of the database: nobody changes anything before restored, and phones call",
     "b7": "Another database is refused, and calls go on with the phones that the engine has",
     "b8": "With RUSTERISK_START_EMPTY=yes, the engine takes the other database",
     "b9": "Another program holds the database for over a minute. The server says so and goes on",
@@ -99,6 +99,7 @@ STAND_INS = {
 }
 SUITES = {"calls": CALLS, "server": SERVER, "both": BOTH, "disks": DISKS, "faults": FAULTS,
           "hostile": HOSTILE, "stand-ins": STAND_INS}
+assert not KNOWN_FAULTS & HOSTILE.keys(), "everyone could read about a known fault of these"
 TESTS = CALLS | SERVER | BOTH | DISKS | FAULTS | HOSTILE | STAND_INS
 
 # These need something that the engine cannot do yet. They are not run, and the summary says so.

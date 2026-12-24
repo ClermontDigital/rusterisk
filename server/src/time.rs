@@ -20,6 +20,11 @@ pub fn local_minute(time: SystemTime, zone: &TimeZone) -> String {
     local(time, zone, "%-d %b %Y, %H:%M")
 }
 
+/// The same without the time of day.
+pub fn local_date(time: SystemTime, zone: &TimeZone) -> String {
+    local(time, zone, "%-d %b %Y")
+}
+
 /// The day at the site, such as `2026-01-31`.
 pub fn local_day(time: SystemTime, zone: &TimeZone) -> String {
     local(time, zone, "%Y-%m-%d")

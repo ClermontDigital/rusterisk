@@ -163,8 +163,27 @@ enum Outcome {
     NotTried,
 }
 
+/// Who gets mail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Receivers {
+    Everyone,
+    /// Whoever looks after the site, if anybody. The other addresses are in the data, and that is
+    /// not right yet.
+    Caretaker(Option<MailAddress>),
+}
+
+impl Receivers {
+    fn has(&self, address: &MailAddress) -> bool {
+        match self {
+            Self::Everyone => true,
+            Self::Caretaker(caretaker) => caretaker.as_ref() == Some(address),
+        }
+    }
+}
+
 /// The mails that are going out now.
 struct Line {
+    receivers: Receivers,
     sending: JoinSet<Outcome>,
     busy: HashMap<task::Id, Vec<Key>>,
     backoff: Backoff,
@@ -275,14 +294,15 @@ impl Mailer {
         self.due.notify_one();
     }
 
-    /// Runs until it is stopped from outside.
-    pub async fn run(self: Arc<Self>) {
+    /// Runs until it is stopped from outside. The mails to all others wait.
+    pub async fn run(self: Arc<Self>, receivers: Receivers) {
         if !matches!(self.provider, Provider::Configured(_)) {
             // What is to be mailed waits in the database until it is too old.
             return std::future::pending().await;
         }
         let first = self.timing.try_again;
         let mut line = Line {
+            receivers,
             sending: JoinSet::new(),
             busy: HashMap::new(),
             backoff: Backoff::new(first, first * LONGEST_WAIT),
@@ -331,9 +351,13 @@ impl Mailer {
         let (now, patience) = (SystemTime::now(), self.patience());
         let notices = self.db.due_notices(now, patience).await?;
         let mut notices = notices.into_iter();
-        let notice = notices.find(|notice| !line.is_busy(Key::Notice(notice.id)));
+        let notice = notices.find(|notice| {
+            line.receivers.has(&notice.address) && !line.is_busy(Key::Notice(notice.id))
+        });
         let mut due = self.db.due_mails(now, patience).await?;
-        due.retain(|mail| !line.is_busy(Key::Message(mail.message.id)));
+        due.retain(|mail| {
+            line.receivers == Receivers::Everyone && !line.is_busy(Key::Message(mail.message.id))
+        });
         if let Some(notice) = notice {
             // One that fails every time must not keep the others waiting.
             if due.first().is_none_or(|mail| notice.tries <= mail.tries) {
