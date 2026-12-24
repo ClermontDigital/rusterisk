@@ -608,6 +608,23 @@ fn the_status_warns_of_a_lack_of_memory() {
 }
 
 #[test]
+fn the_status_says_that_the_disk_is_full() {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let files = MadeUp::default();
+    files.limit(1024 * 1024);
+    let kept = Kept::open(files.clone(), None);
+    let clock = Clock::start();
+    let site = Some(Arc::new(site()));
+    let bench = bench_on(folder, path, own_user(), site, (files, kept), clock);
+    let mut server = bench.server();
+    let start = Instant::now();
+    while *bench.status(&mut server).warnings != [DISK_IS_FULL.into()] {
+        assert!(start.elapsed() < LONG, "it does not say so");
+    }
+}
+
+#[test]
 fn what_it_does_not_know_is_passed_over() {
     let bench = bench(own_user(), None);
     let mut server = bench.server();

@@ -177,6 +177,10 @@ impl<F: Files> Kept<F> {
         kept
     }
 
+    pub fn files(&self) -> &F {
+        &self.files
+    }
+
     /// The best site that is there, to begin with.
     pub fn choose(&mut self) -> Option<Arc<Site>> {
         self.in_use = self.find();
@@ -389,9 +393,13 @@ impl<F: Files> Kept<F> {
     }
 
     /// The last site of the server that the engine has failed with. It ends when that one or a
-    /// later one is good.
+    /// later one is good. The server knows only its number, so it also ends when another one with
+    /// that number is in use.
     pub fn failed_with(&self) -> Option<u64> {
-        self.record.set_aside.as_ref().map(|site| site.revision)
+        let failed = self.record.set_aside.as_ref()?;
+        let in_use = self.in_use.as_ref().map(InUse::named);
+        let is_another = |it: Named| it.revision == failed.revision && it.sum != failed.sum;
+        (!in_use.is_some_and(is_another)).then_some(failed.revision)
     }
 
     /// Whether it is time for `try_again`, once there is no call.

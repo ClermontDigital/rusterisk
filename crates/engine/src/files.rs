@@ -7,6 +7,7 @@ use std::{
     io::{self, Read, Write as _},
     os::fd::{AsFd, OwnedFd},
     path::Path,
+    sync::Arc,
 };
 
 use rustix::{
@@ -17,15 +18,20 @@ use serde::{Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
+use self::reserve::with_reserve;
+
 #[cfg(test)]
 pub mod made_up;
+pub mod reserve;
 
 /// The single steps that every change is made of. Tests can let the power fail between any two of
 /// them.
 ///
 /// Each path is one in the folder of the engine, such as `sites/1/current.json`. The folder itself
 /// is the empty one.
-pub trait Files: Send + 'static {
+///
+/// Copies are the same disk.
+pub trait Files: Clone + Send + 'static {
     /// `None`: there is no such file. One with more than `most` bytes takes no memory.
     fn read(&self, path: &str, most: usize) -> io::Result<Option<Vec<u8>>>;
 
@@ -54,12 +60,12 @@ pub trait Files: Send + 'static {
 }
 
 /// The folder on the disk. No other engine can use it at the same time.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Folder {
     /// If there is none, everything that is done with it fails for this reason.
-    root: Result<OwnedFd, Errno>,
+    root: Result<Arc<OwnedFd>, Errno>,
     /// Locked for as long as it is open. `None`: the system cannot do that here.
-    _lock: Option<File>,
+    _lock: Option<Arc<File>>,
 }
 
 /// Another engine has the folder.
@@ -79,7 +85,7 @@ impl Folder {
     /// The engine also has to work without it, so only another engine makes this fail.
     pub fn open(path: &Path) -> Result<Self, InUse> {
         let folder = path.display();
-        let root = openat(CWD, path, A_FOLDER, Mode::empty());
+        let root = openat(CWD, path, A_FOLDER, Mode::empty()).map(Arc::new);
         let Ok(opened) = &root else {
             return Ok(Self { root, _lock: None });
         };
@@ -87,7 +93,7 @@ impl Folder {
             warn!(%folder, %error, "others may be able to read what the engine keeps");
         }
         let lock = match lock(opened) {
-            Ok(lock) => Some(lock),
+            Ok(lock) => Some(Arc::new(lock)),
             Err(TryLockError::WouldBlock) => return Err(InUse),
             Err(TryLockError::Error(error)) => {
                 warn!(%folder, %error, "cannot keep other engines out");
@@ -222,9 +228,11 @@ pub fn replace(files: &impl Files, path: &str, content: &[u8]) -> io::Result<()>
         files.rename(&new, path)?;
         save_name(files, path)
     };
-    write().inspect_err(|_| {
-        // It would only take space, which may be what was missing.
-        let _ = files.remove(&new);
+    with_reserve(files, || {
+        write().inspect_err(|_| {
+            // It would only take space, which may be what was missing.
+            let _ = files.remove(&new);
+        })
     })
 }
 

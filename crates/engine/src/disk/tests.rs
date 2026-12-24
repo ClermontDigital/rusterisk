@@ -16,14 +16,22 @@ struct Bench {
 }
 
 fn bench() -> Bench {
-    let files = MadeUp::default();
-    let (disk, thread) = disk(Kept::open(files.clone(), None), Clock::start());
+    let files = with_reserve();
+    let kept = Kept::open(files.clone(), None);
+    let (disk, thread) = disk(kept, Clock::start());
     Bench {
         files,
         disk,
         thread: thread::spawn(|| thread.run()),
         runtime: crate::new_runtime().unwrap(),
     }
+}
+
+/// Then the thread does nothing by itself.
+fn with_reserve() -> MadeUp {
+    let files = MadeUp::default();
+    Reserve::default().due(&files, Duration::ZERO);
+    files
 }
 
 fn numbered(revision: u64) -> Arc<Site> {
@@ -108,7 +116,7 @@ fn a_panic_does_not_end_the_thread() {
 /// It does not wait for the next question, and does what is due by itself.
 #[test]
 fn what_is_due_happens_without_a_question() {
-    let files = MadeUp::default();
+    let files = with_reserve();
     let almost_a_minute = Duration::from_millis(59_500);
     let kept = Kept::open(files.clone(), None);
     let steps = files.steps();

@@ -15,7 +15,11 @@ use link::Site;
 use tokio::{sync::oneshot, time};
 use types::{Now, Registration};
 
-use crate::{files::Files, kept::Kept, world::Clock};
+use crate::{
+    files::{Files, reserve::Reserve},
+    kept::Kept,
+    world::Clock,
+};
 
 /// How long the server's thread waits for the disk. In that time, the server still hears that the
 /// engine is alive.
@@ -56,6 +60,8 @@ pub struct Report {
     pub failed_with: Option<u64>,
     /// Whether it is time to ask for `try_again`.
     pub can_try: bool,
+    /// It has no room for the reserve.
+    pub is_full: bool,
 }
 
 #[derive(Default)]
@@ -156,7 +162,9 @@ impl Disk {
 }
 
 pub struct DiskThread<F> {
+    files: F,
     kept: Kept<F>,
+    reserve: Reserve,
     clock: Clock,
     shared: Arc<Shared>,
 }
@@ -168,7 +176,9 @@ pub fn disk<F: Files>(kept: Kept<F>, clock: Clock) -> (Disk, DiskThread<F>) {
         _open: Arc::new(Open(Arc::clone(&shared))),
     };
     let thread = DiskThread {
+        files: kept.files().clone(),
         kept,
+        reserve: Reserve::default(),
         clock,
         shared,
     };
@@ -191,10 +201,11 @@ impl<F: Files> DiskThread<F> {
 
     /// Waits until something is wanted or due. `None`: it is over.
     fn next(&self) -> Option<Wanted> {
-        let due = self.kept.next_due().map(|due| self.clock.until(due));
+        let due = self.reserve.next_due();
+        let due = self.kept.next_due().map_or(due, |other| other.min(due));
         let is_idle = |state: &mut State| state.wanted.is_empty() && !state.is_over;
         let (state, changed) = (self.shared.state(), &self.shared.changed);
-        let waited = changed.wait_timeout_while(state, due.unwrap_or(Duration::MAX), is_idle);
+        let waited = changed.wait_timeout_while(state, self.clock.until(due), is_idle);
         let (mut state, waited) = waited.unwrap_or_else(PoisonError::into_inner);
         if state.wanted.is_empty() && !waited.timed_out() {
             return None;
@@ -232,7 +243,9 @@ impl<F: Files> DiskThread<F> {
         if let Some((now, phones)) = wanted.phones {
             self.kept.set_phones(now, phones);
         }
-        self.kept.due(self.clock.now().since_start);
+        let now = self.clock.now().since_start;
+        self.kept.due(now);
+        self.reserve.due(&self.files, now);
     }
 
     fn publish(&self) {
@@ -240,6 +253,7 @@ impl<F: Files> DiskThread<F> {
             saved: self.kept.saved().cloned(),
             failed_with: self.kept.failed_with(),
             can_try: self.kept.can_try(),
+            is_full: self.reserve.is_missing(),
         };
         self.shared.state().report = report;
     }
