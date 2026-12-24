@@ -32,12 +32,19 @@ pub enum Step {
     BreakSound,
 }
 
-/// Emergency numbers come before everything else, also before an extension with that number and
-/// before the question of who is calling. The site is not asked, so nothing that is wrong there can
-/// matter to whoever calls for help.
-pub fn emergency(dialled: &Dialled) -> Option<EmergencyPlan> {
-    let number = dialled.emergency()?;
-    Some(EmergencyPlan { number })
+/// For every phone, emergency numbers come before everything else, also before an extension with
+/// that number and before the question of whose phone it is. The site is not asked, so nothing that
+/// is wrong there can matter to whoever calls for help.
+///
+/// Only phones call for help. A call on a line comes in, whatever number it is for.
+pub fn emergency(from: &Caller, dialled: &Dialled) -> Option<EmergencyPlan> {
+    match from {
+        Caller::Device(_) | Caller::Stranger => {
+            let number = dialled.emergency()?;
+            Some(EmergencyPlan { number })
+        }
+        Caller::Trunk(_) => None,
+    }
 }
 
 /// For every call that is not for help. The error is why nobody rings.
