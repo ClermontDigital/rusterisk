@@ -30,6 +30,9 @@ pub enum Problem {
 #[derive(Debug)]
 struct Round {
     id: OfferId,
+    /// The other side answers. A phone can also begin a round without an offer, and then it is up
+    /// to us, so this is not always the side that began.
+    offer_by: Side,
     ours: Option<Ours>,
     theirs: Option<Theirs>,
 }
@@ -48,7 +51,7 @@ impl Round {
     /// What the answer says, which is what both can do.
     fn answer(&self) -> Option<&Formats> {
         let (ours, theirs) = self.formats();
-        match self.id.by {
+        match self.offer_by {
             Side::Us => theirs,
             Side::Them => ours,
         }
@@ -91,6 +94,8 @@ pub struct Leg {
     version: u32,
     /// The last thing that we said.
     said: Option<Sdp>,
+    /// The lowest numbers that the next round of ours and the next one of theirs can have.
+    next: (u32, u32),
     /// The newest one.
     round: Option<Round>,
     /// The one that was agreed before it. It counts until the newest one is agreed too, and again
@@ -129,6 +134,7 @@ impl Leg {
             session: u32::from_be_bytes(some(random)),
             version: 1,
             said: None,
+            next: (0, 0),
             round: None,
             before: None,
             named: None,
@@ -228,14 +234,22 @@ impl Leg {
         has_turned.then_some(direction)
     }
 
-    fn begin(&mut self, id: OfferId, by: Side) -> Result<&mut Round, Problem> {
-        let last = self.round.as_ref();
-        if id.by != by || last.is_some_and(|last| !last.is_agreed() || last.id == id) {
+    fn begin(&mut self, id: OfferId, offer_by: Side) -> Result<&mut Round, Problem> {
+        let next = match id.by {
+            Side::Us => &mut self.next.0,
+            Side::Them => &mut self.next.1,
+        };
+        let is_open = self.round.as_ref().is_some_and(|last| !last.is_agreed());
+        // We never begin a round without an offer.
+        let is_odd = id.by == Side::Us && offer_by == Side::Them;
+        if is_open || is_odd || id.n < *next {
             return Err(Problem::OutOfOrder);
         }
+        *next = id.n.saturating_add(1);
         self.before = self.round.take();
         Ok(self.round.insert(Round {
             id,
+            offer_by,
             ours: None,
             theirs: None,
         }))
@@ -270,7 +284,8 @@ impl Leg {
         let length = length.map_or(sdp::USUAL_LENGTH, |theirs| theirs.length);
         let ours = Ours { formats, length };
         let round = self.round.as_mut().ok_or(Problem::OutOfOrder)?;
-        let offer = round.theirs.as_ref().filter(|_| round.id.by == Side::Them);
+        let is_answer = round.offer_by == Side::Them;
+        let offer = round.theirs.as_ref().filter(|_| is_answer);
         let mut origin = Origin {
             address: self.office,
             port: self.port,
@@ -384,10 +399,11 @@ impl Leg {
     }
 }
 
-/// The newest round, if it is this one.
-fn go_on(round: &mut Option<Round>, id: OfferId, by: Side) -> Result<&mut Round, Problem> {
-    let round = round.as_mut().filter(|round| round.id == id);
-    round.filter(|_| id.by == by).ok_or(Problem::OutOfOrder)
+/// The newest round, if it is this one and the offer in it came from this side.
+fn go_on(round: &mut Option<Round>, id: OfferId, offer_by: Side) -> Result<&mut Round, Problem> {
+    let round = round.as_mut();
+    let round = round.filter(|round| (round.id, round.offer_by) == (id, offer_by));
+    round.ok_or(Problem::OutOfOrder)
 }
 
 fn some<const N: usize>(random: &mut dyn Random) -> [u8; N] {
