@@ -23,8 +23,8 @@ export function noPhoneLine(_status: Status | null): boolean {
 }
 
 /**
- * What the server says when Asterisk runs but does not let it in. Nothing but a restart helps then,
- * and to look whether Asterisk runs would be the wrong advice.
+ * What the server says when Asterisk runs but does not let it in. To look whether Asterisk runs would
+ * be the wrong advice then, and a restart does not help.
  */
 export const REFUSED =
   "The call engine does not let this server in. The server's log has the details.";
@@ -98,14 +98,14 @@ export function notices(
   if (status?.asterisk === "unreachable" && reason === REFUSED) {
     list.push({
       id: "asterisk",
-      title: "Asterisk has to be restarted once",
+      title: "Changes do not reach the phones",
       text: answers
-        ? `${what}, runs but refuses this server. Calls go on until then, but changes do not ` +
-          "count, and a mobile phone may not ring while its app is closed. Ask whoever runs the " +
-          'server to restart it with "docker compose restart asterisk", in the folder of ' +
-          "Rusterisk. That ends the calls of that moment, so choose a quiet one."
+        ? `${what}, runs but refuses this server. Calls go on, but changes do not count, and a ` +
+          "mobile phone may not ring while its app is closed. Ask whoever runs the server to " +
+          "check that no second Rusterisk server is running, and to look at the server's log. " +
+          "Do not restart anything for this, because that ends calls and does not help."
         : `When the server last answered, ${what}, refused it. Ask whoever runs the server to ` +
-          "check that both are running, and to restart Asterisk once.",
+          "check that both are running, and that there is no second server.",
     });
   } else if (status?.asterisk === "unreachable") {
     list.push({

@@ -44,12 +44,13 @@ test("each problem has its own notice", () => {
   ]);
 });
 
-test("an Asterisk that refuses the server has to be restarted, and calls go on until then", () => {
+test("an Asterisk that refuses the server is not restarted, and calls go on", () => {
   const refused = { ...DOWN, pending: { since: "2026-01-31T09:30:00Z", reason: REFUSED } };
   const [asterisk, pending] = notices(refused, true, [], NONE);
-  assert.equal(asterisk?.title, "Asterisk has to be restarted once");
-  assert.match(asterisk?.text ?? "", /Calls go on until then/);
-  assert.match(asterisk?.text ?? "", /docker compose restart asterisk/);
+  assert.equal(asterisk?.title, "Changes do not reach the phones");
+  assert.match(asterisk?.text ?? "", /Calls go on, but/);
+  assert.match(asterisk?.text ?? "", /no second Rusterisk server/);
+  assert.match(asterisk?.text ?? "", /Do not restart/);
   assert.doesNotMatch(asterisk?.text ?? "", /check that Asterisk is running/);
   assert.doesNotMatch(pending?.text ?? "", /let this server in/, "said once is enough");
   // With a removed phone there is no notice about waiting changes that could say it.
