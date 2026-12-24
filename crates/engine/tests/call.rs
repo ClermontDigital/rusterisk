@@ -18,6 +18,7 @@ fn two_phones_call_each_other_talk_and_hang_up() {
     let site = small_site();
     let running = Running::start(&site);
     let [mut first, mut second] = phones(&site);
+    let start = Instant::now();
     // There are ports for two legs only, so each call has to give back what it took.
     for round in 0..8 {
         let (caller, other) = if round % 2 == 0 {
@@ -35,6 +36,9 @@ fn two_phones_call_each_other_talk_and_hang_up() {
             caller.is_hung_up();
         }
     }
+    // It takes far less, unless one thread waits for another until it looks by itself.
+    let time = start.elapsed();
+    assert!(time < Duration::from_secs(2), "{time:?}");
     first.hears_nothing();
     second.hears_nothing();
     let (is_well, said) = running.stop(Signal::TERM);
@@ -102,18 +106,25 @@ fn phones_hear_that_their_call_ends_when_the_engine_stops() {
 #[test]
 #[ignore = "measures"]
 fn how_long_it_takes() {
-    let site = small_site();
+    // One phone alone would soon have to wait, because it may begin only so much in a second.
+    let numbers: Vec<_> = (101..=120).map(|n| n.to_string()).collect();
+    let site = site(&numbers);
     let running = Running::start(&site);
     let before = running.memory();
-    let [mut caller, mut other] = phones(&site);
+    let mut phones: Vec<_> = numbers.iter().map(|n| phone(&site, n)).collect();
     let (mut invites, mut ringings, mut packets) = (Vec::new(), Vec::new(), Vec::new());
-    for _ in 0..50 {
-        let mut call = connect(&mut caller, &mut other);
-        invites.push(call.invite);
-        ringings.push(call.ringing);
-        packets.append(&mut talk(&call, &caller, &other));
-        caller.hang_up(&mut call.caller);
-        other.is_hung_up();
+    for _ in 0..5 {
+        for pair in phones.chunks_mut(2) {
+            let [caller, other] = pair else {
+                unreachable!()
+            };
+            let mut call = connect(caller, other);
+            invites.push(call.invite);
+            ringings.push(call.ringing);
+            packets.append(&mut talk(&call, caller, other));
+            caller.hang_up(&mut call.caller);
+            other.is_hung_up();
+        }
     }
     for (what, mut times) in [
         ("signed INVITE to INVITE at the other phone", invites),
@@ -140,7 +151,7 @@ fn how_much_100_calls_need() {
     const PACKETS: u16 = 500;
     let numbers: Vec<_> = (1000..1000 + 2 * CALLS).map(|n| n.to_string()).collect();
     let mut site = site(&numbers);
-    site.sound_ports = "30000-30519".into();
+    site.sound_ports = "11000-11519".into();
     let running = Running::start(&site);
     let mut phones: Vec<_> = numbers.iter().map(|n| phone(&site, n)).collect();
     let signed_in = running.memory();

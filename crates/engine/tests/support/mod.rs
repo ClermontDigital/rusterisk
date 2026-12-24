@@ -8,7 +8,7 @@ pub mod phone;
 use std::{
     fs,
     io::{BufRead, BufReader, Read},
-    net::{Ipv4Addr, UdpSocket},
+    net::Ipv4Addr,
     path::PathBuf,
     process::{Child, ChildStdout, Command, Stdio},
     sync::atomic::{AtomicU16, Ordering},
@@ -34,15 +34,14 @@ impl Site {
         static NEXT: AtomicU16 = AtomicU16::new(0);
         let folder = TempDir::new().unwrap();
         fs::write(folder.path().join("site.json"), json).unwrap();
-        // Of each test and of each run its own.
-        let process = u16::try_from(std::process::id() % 1000).unwrap();
-        let first = 20_000 + process * 40 + NEXT.fetch_add(4, Ordering::SeqCst);
+        // Of each test and of each run its own, below those that the system gives to others. This
+        // does not try whether they are free: a program that starts at that moment would get a copy
+        // of the open port, and keep it for longer than this.
+        let process = u16::try_from(std::process::id() % 250).unwrap();
+        let first = 12_000 + process * 80 + NEXT.fetch_add(8, Ordering::SeqCst);
         Self {
             folder,
-            phone_port: UdpSocket::bind((HERE, 0))
-                .and_then(|socket| socket.local_addr())
-                .unwrap()
-                .port(),
+            phone_port: first + 4,
             sound_ports: format!("{first}-{}", first + 3),
         }
     }
@@ -90,8 +89,11 @@ impl Running {
         let mut log = BufReader::new(child.stdout.take().unwrap());
         let mut said = String::new();
         while !said.contains("ready for calls") {
-            let length = log.read_line(&mut said).unwrap();
-            assert!(length > 0, "it ended before it was ready:\n{said}");
+            if log.read_line(&mut said).unwrap() == 0 {
+                let mut errors = child.stderr.take().unwrap();
+                errors.read_to_string(&mut said).unwrap();
+                panic!("it ended before it was ready:\n{said}");
+            }
         }
         Self { child, log, said }
     }
