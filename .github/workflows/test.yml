@@ -56,18 +56,17 @@ jobs:
               exit 1
             fi
           done
-      # The engine is Rust from end to end, and a release has no switch that is only for tests.
-      - name: What is built into the engine
+      # Nothing in the engine builds C, and no feature that is only for tests is on. So every crate
+      # that goes into it is listed, for every system, and ours with their features. A new name is
+      # a decision: say in the commit what it is for, and look at how it is built.
+      - name: What the engine is built from
         run: |
-          cargo tree --locked --package engine --edges normal,build --prefix none \
-            --format '{p} [{f}]' > "$RUNNER_TEMP/tree"
-          grep '^engine ' "$RUNNER_TEMP/tree"
-          if grep -E '^(cc|cmake|bindgen) ' "$RUNNER_TEMP/tree"; then
-            echo "::error::This builds or binds C"
-            exit 1
-          fi
-          if grep -E '\[(.*,)?(testing|faults)(,.*)?\]' "$RUNNER_TEMP/tree"; then
-            echo "::error::This is only for tests"
+          cargo tree --locked --package engine --edges normal,build --target all --no-dedupe \
+            --prefix none --format '{p} [{f}]' |
+            awk '{ if ($3 ~ /^\(\//) print $1, $NF; else print $1 }' | LC_ALL=C sort -u \
+            > "$RUNNER_TEMP/crates"
+          if ! diff crates/engine/crates.txt "$RUNNER_TEMP/crates"; then
+            echo "::error::crates/engine/crates.txt does not say what the engine is built from"
             exit 1
           fi
 
@@ -301,10 +300,17 @@ jobs:
       # server/ and web/ are left out until they have moved to the new engine.
       - name: Nothing of Asterisk
         run: |
-          if git grep -inI asterisk -- . ':!README.md' ':!docs/ARCHITECTURE.md' \
+          # git grep ends with 1 when it has found nothing. Anything else is a find or a failure.
+          found=0
+          git grep -inI asterisk -- . ':!README.md' ':!docs/ARCHITECTURE.md' \
             ':!docs/architecture/decisions.md' ':!.github/workflows/test.yml' \
-            ':!server' ':!web'; then
+            ':!server' ':!web' || found=$?
+          if [ "$found" -ne 1 ]; then
             echo "::error::Only the pages in this list may name it"
+            exit 1
+          fi
+          if git ls-files | grep -i asterisk; then
+            echo "::error::No file may have it in its name"
             exit 1
           fi
       - name: No em dashes and no co-authors in commits

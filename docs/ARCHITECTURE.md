@@ -26,6 +26,7 @@ It is made of two programs. The **engine** makes the calls. The **server** has t
 | Apps and browsers | Cannot connect yet. Nothing can be signed in the name of a browser, and `Ticket` is answered with a `Done` that says so |
 | The journal | The engine writes `Began`, `Answered`, `Ended` and `Emergency` into its log. There is no journal on a disk, and the server gets nothing of it yet |
 | The server | Was written for an earlier design, and is being moved to this one. The routes under "API" exist, and those under "Planned routes" do not. With that move come `POST /api/v1/engine/try-again`, `engine_status`, `emergency`, `set_aside` and `problems` in the status, and the mail about a change that does not work |
+| The proxy with its certificate and its settings, the containers of the server and the proxy, installation, updates and backups | Not there. What this page says about them is not final, see "The proxy" and "Installation, updates and backups" |
 
 ## Principles
 
@@ -69,7 +70,7 @@ The mobile app lives in a separate repository.
 
 The engine uses the host's network, because publishing hundreds of ports for sound through a bridge is slow and hides the addresses of callers.
 
-All containers run without root, with a read-only file system, without capabilities, with `no-new-privileges` and with a memory limit. The Docker socket is never mounted.
+All containers run without root, with a read-only file system, without capabilities, with `no-new-privileges`, with a memory limit and without core dumps, which would hold passwords, keys and the sound of calls. The Docker socket is never mounted.
 
 | Volume | `engine` | `server` | `proxy` |
 |---|---|---|---|
@@ -390,7 +391,7 @@ People sign in to the web GUI with a named account, a password and a code from a
 
 - **First account.** While there is no account, the GUI shows the setup page. It asks for the code in `/data/setup-code`, which only someone with access to the machine can read. The file is deleted when it has been used. Nothing is saved until the person has shown that their authenticator works. The `enrolment` from the first step is a 256-bit secret that lasts 10 minutes and allows five wrong codes. Deleting or resetting an account also cancels the setup codes it made, and so does changing its password or authenticator, because someone else may have made them.
 - **Every account is an administrator** in the first release. An audit entry names the account. A refused sign-in is recorded with the name only if that account exists, because people type passwords into the name field by mistake.
-- **Stored secrets.** Authenticator secrets are encrypted with the key in `/data/totp-key` (mode 0600), so that a copy of the database alone does not reveal them. Each is tied to its account. `rusterisk backup` saves it with the database, encrypted to a key that is not on the machine. Any other copy should keep the two apart. A snapshot of the whole disk has both, so whoever can read snapshots can read the secrets. Without it the authenticators stop working, but recovery codes still do.
+- **Stored secrets.** Authenticator secrets are encrypted with the key in `/data/totp-key` (mode 0600), so that a copy of the database alone does not reveal them. Each is tied to its account. **Planned:** a backup has it as well, locked with a key that is not on the machine. Any other copy should keep the two apart. A snapshot of the whole disk has both, so whoever can read snapshots can read the secrets. Without it the authenticators stop working, but recovery codes still do.
 - **Lost authenticator or password.** A recovery code replaces the authenticator code once. To replace the authenticator for good, a signed-in person uses the account page. Someone with access to the machine can also run `rusterisk-server reset-account <name>`. It keeps the name, cancels the password, authenticator, recovery codes and sessions, and prints a setup code that works for that name only. It can be repeated, it is audited, and it works while the server runs.
 - **Damaged accounts.** If the stored name or ID of an account makes no sense, nobody can sign in to it or reset it. The others still work, and such an account does not count when someone wants to delete the last one that can sign in. If all accounts are damaged, the way back in is `reset-account`, with any name. It shows their names, asks for a `yes`, and then removes them, which is audited. When the server starts the next time, it offers a setup code as it did the first time. Extensions and phones stay. This never happens by itself or over the network, because otherwise someone who can damage an account could make a new one.
 - **Cookie.** `__Host-rusterisk`, with `Secure`, `HttpOnly`, `SameSite=Strict` and `Path=/`. A session ends after 30 minutes without use, and after 12 hours in any case. One that was last used in the future ends too, because the clock was wrong. Requests that a page sends by itself carry `X-Rusterisk-Background: 1` and do not count as use, and neither does `GET /api/v1/session`. The session ID changes at every sign-in.
@@ -648,7 +649,7 @@ These are for tests only, and an engine in an office has none of them:
 
 | Setting | Meaning |
 |---|---|
-| `RUSTERISK_NAME` | The one name of the site, such as `pbx.example`. The next two are made from it |
+| `RUSTERISK_NAME` | **Planned.** The one name of the site, such as `pbx.example`. The next two are made from it |
 | `RUSTERISK_URL` | The address people use for the web pages, such as `https://pbx.example`. Without it nobody can sign in |
 | `RUSTERISK_WS_URL` | The address that the app connects to, such as `wss://pbx.example/ws`. Without it no mobile phone can be paired |
 | `RUSTERISK_TRUSTED_PROXIES` | Addresses of the proxy in front of the API, so that limits apply to each client and not to the proxy. Name the proxy only, never its whole network |
@@ -657,9 +658,9 @@ These are for tests only, and an engine in an office has none of them:
 | `RUSTERISK_WARNING_MAIL` | Where warnings go: a change that does not work. **Planned:** limits that are nearly reached, confirmed changes, what connections do, a restored machine. Without it, no warnings are sent. It is a setting of the machine, so that nobody can turn the warnings off on a page |
 | `RUSTERISK_MOST_MINUTES_A_DAY`, `RUSTERISK_MOST_OVERSEAS_MINUTES_A_DAY` | **Planned.** The highest limits that can be set on a page. Without the first, no line can be added. Without the second, it is 0 |
 | `RUSTERISK_CALLS_DAYS` | **Planned.** How long the history is kept, from 30 to 1,100. Default 400 |
-| `RUSTERISK_CERTIFICATE` | `automatic` (Let's Encrypt, over port 443 only) or `own` (`fullchain.pem` and `key.pem` in `/etc/rusterisk/certificate`) |
-| `RUSTERISK_PHONES_PER_ADDRESS` | Connections of apps from one address, for the proxy. Raise it if the router makes a whole office look like one address |
-| `RUSTERISK_BRIDGE` | First three numbers of the Docker network that the proxy and the server are on. Default `172.30.77` |
+| `RUSTERISK_CERTIFICATE` | **Planned.** `automatic` (Let's Encrypt, over port 443 only) or `own` (`fullchain.pem` and `key.pem` in `/etc/rusterisk/certificate`) |
+| `RUSTERISK_PHONES_PER_ADDRESS` | **Planned.** Connections of apps from one address, for the proxy. Raise it if the router makes a whole office look like one address |
+| `RUSTERISK_BRIDGE` | **Planned.** First three numbers of the Docker network that the proxy and the server are on. Default `172.30.77` |
 
 The server does not stop when one of its settings is not valid. It logs the reason, carries on as if the setting were not there, and names it in `ignored_settings` of the status and on the web pages.
 
@@ -827,7 +828,7 @@ Apple and Google tie the keys to the app, and a key can reach every phone that h
 | `RUSTERISK_APNS_APP_ID` | The app's identifier. Pushes go to `<identifier>.voip` |
 | `RUSTERISK_FCM_KEY_FILE` | Google's service account file, limited to sending messages |
 
-The two files are paths inside the container. A key itself never goes into a variable, because anyone who can look at the container can read those. Mount each file as a secret, which is read-only, with a `compose.override.yaml` beside `compose.yaml`:
+The two files are paths inside the container. A key itself never goes into a variable, because anyone who can look at the container can read those. Mount each file as a secret of the server's container, which is read-only. With Docker Compose, for a service `server`:
 
 ```yaml
 services:
@@ -849,8 +850,6 @@ The settings are then `RUSTERISK_APNS_KEY_FILE=/run/secrets/apns-key` and `RUSTE
 - A phone gets at most 10 pushes a minute, so that repeated calls cannot flood it. Desk phones still ring.
 - **Planned:** a phone also says with `app` which app it is. If the server has no keys for that one, it gets `409 other_app`, and the pages say that nothing can wake this phone.
 - For pushes, the server connects only to Apple's and Google's fixed addresses, over TLS. It never follows a redirect. The only other address that it connects to is the mail server in its settings.
-
-In production, put the key files in `/etc/rusterisk/push`, owned by 10001 with mode 0400, and set `RUSTERISK_APNS_KEY_FILE=/push/apns-key.p8` and `RUSTERISK_FCM_KEY_FILE=/push/fcm-key.json` in `site.env`. `compose.override.yaml` is not read there.
 
 **Pairing QR code:** `<server URL>/pair#code=<code>`. The code is after the `#`, so it is never sent in a web request or written to a proxy log. `ws_url` must be a `wss://` address that phones can reach.
 

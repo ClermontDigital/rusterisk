@@ -96,7 +96,7 @@ suite prepare </dev/null
 # they show that it finds its own.
 docker run --detach --name "$run-engine" --network "$run" --network-alias engine \
   --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --memory-swap 512m \
-  --pids-limit 64 --restart on-failure \
+  --pids-limit 64 --ulimit core=0 --restart on-failure \
   --volume "$run-run:/run/engine" \
   --volume "$run-work:/work:ro" ${site_file:+--env RUSTERISK_SITE_FILE="$site_file"} \
   --env RUSTERISK_TEST_RING_SECONDS="$ring_seconds" \
