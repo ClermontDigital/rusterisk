@@ -71,10 +71,11 @@ DISKS = {
 }
 FAULTS = {
     "0f": "The log says what broke and nothing else, and Docker had to start the engine once",
-    "f1": "A fault in the exchange, SIP or the sound ends one call, and nothing is left of it",
+    "f1": "A fault in the exchange, SIP, the sound or the plan ends one call, and leaves nothing",
     "f2": "The container is paused for 8 seconds, and nothing is lost",
     "f3": "A part stalls. The engine is back within 10 seconds, and phones can call",
     "f4": "The pause does not cost the server its connection",
+    "f5": "Nobody finds the office of a call for help, and the call goes on. The record says so",
 }
 # Faults of the engine or the server that are known and not repaired yet. These tests fail because of
 # them. Once one passes, the run fails until its line is gone from here.
