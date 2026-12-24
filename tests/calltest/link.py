@@ -21,6 +21,11 @@ class Closed(Exception):
     """The engine has closed the connection, or is not there."""
 
 
+def phones_of(status):
+    """The devices that have signed in."""
+    return {phone["device"] for phone in status["phones"]}
+
+
 class Server:
     """One connection. It says that it is alive until it is told to be silent."""
 
