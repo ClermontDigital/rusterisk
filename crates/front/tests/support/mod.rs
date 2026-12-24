@@ -508,6 +508,22 @@ impl Behind {
         Passed::new(stream.expect("the front passes a connection on"))
     }
 
+    /// The same, for a test that measures how long the front takes. It looks again and again
+    /// without a pause, so that no time passes between the arrival of the connection and the
+    /// look.
+    pub fn next_at_once(&self) -> Passed {
+        let start = Instant::now();
+        loop {
+            match self.listener.accept() {
+                Ok((stream, _)) => return Passed::new(stream),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("nothing can be accepted behind the front: {error}"),
+            }
+            assert!(start.elapsed() < LONG, "the front passes no connection on");
+            std::hint::spin_loop();
+        }
+    }
+
     /// Whether the front passes nothing on for this long.
     pub fn gets_nothing(&self, within: Duration) -> bool {
         self.accept(within).is_none()
