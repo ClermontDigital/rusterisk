@@ -5,16 +5,17 @@ run        place calls, while the engine runs
 summary    look at how the engine ended, print every result, and fail if any test
            failed or did not run. Its log comes in on standard input
 
-The suite "calls" has the engine alone, "server" has it with a server, "hostile"
-sends it messages that nobody should send, "faults" has an engine that breaks when
-someone dials *990 to *993, and "stand-ins" has phones that others have written.
+The suite "calls" has the engine alone, "server" has it with one that the
+tests play, "both" and "disks" have the real server, "hostile" sends messages that
+nobody should send, "faults" has an engine that breaks when someone dials *990 to *993, and
+"stand-ins" has phones that others have written.
 """
 
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from . import calls, faults, hostile, served, stand_ins, tests
+from . import both, calls, disks, faults, hostile, served, stand_ins, tests
 from .audio import TONE_A, TONE_B
 from .results import Ended, check, run, small_and_quick, summary, wait_until
 from .site import Site, sip_answers
@@ -52,10 +53,10 @@ def place_calls():
         group(("5", calls.needs_a_password, site))
 
 
-def ran_without_fault(log):
-    faults = [line for line in log.splitlines() if re.search(r"panicked|thread failed", line)]
+def ran_without_fault(log, restarts_of_server=0):
+    faults = re.findall(r"^.*(?:panicked(?!=false)|thread failed).*$", log, re.M)
     check(not faults, "its log has faults:\n" + "\n".join(faults[:5]))
-    Ended().check()
+    Ended().check(of_server=restarts_of_server)
     return "it stopped when it was told to, and its log has no faults"
 
 
@@ -63,6 +64,9 @@ def ran_without_fault(log):
 SUITES = {
     "calls": (lambda: prepare(calls.NUMBERS), place_calls, "0", ran_without_fault),
     "server": (lambda: None, served.everything, "0s", ran_without_fault),
+    # In b10, Docker has to start the server again.
+    "both": (lambda: None, both.everything, "0b", lambda log: ran_without_fault(log, 1)),
+    "disks": (lambda: None, disks.everything, "0d", ran_without_fault),
     "hostile": (lambda: prepare(hostile.NUMBERS), hostile.everything, "0h", ran_without_fault),
     "faults": (lambda: prepare(faults.NUMBERS), faults.everything, "0f", faults.log_is_right),
     "stand-ins": (lambda: prepare(stand_ins.NUMBERS), stand_ins.everything, "0t",
@@ -80,10 +84,11 @@ def main():
     elif phase == "run":
         during()
     elif phase == "summary":
-        run(test, judge, sys.stdin.read())
+        log = sys.stdin.read()
+        run(test, judge, log)
         if suite in SMALL_AND_QUICK:
             run(SMALL_AND_QUICK[suite], small_and_quick)
-        return summary(suite)
+        return summary(suite, log)
     else:
         sys.exit(f"unknown phase {phase}")
     return 0

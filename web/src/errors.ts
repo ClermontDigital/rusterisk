@@ -43,6 +43,9 @@ const TEXTS: Record<string, string> = {
     "An extension number has 2 to 6 digits and does not start with 0. Change it and try again.",
   emergency_number:
     "This number is kept for emergency calls. Choose a different one for the extension.",
+  outside_number:
+    "Numbers with six digits that start with 13 belong to businesses in Australia, and nobody here " +
+    "could call that business any more. Choose a different one for the extension.",
   invalid_name:
     "A name has 1 to 40 letters, digits, spaces, dots, apostrophes or hyphens. Remove anything " +
     "else and try again.",
@@ -56,16 +59,16 @@ const TEXTS: Record<string, string> = {
   invalid_password: "The password needs 12 to 128 characters. A few words in a row work well.",
   common_password: "This password is one of the first that someone would guess. Choose another.",
   not_found: "This is no longer there. Someone else may have removed it. Load the page again.",
-  no_mail_address: "There is no mail address yet. Enter one first, then send a test mail.",
+  no_mail_address: "There is no email address yet. Enter one first, then send a test email.",
   mail_not_configured:
-    "This server cannot send mail yet. Ask whoever runs the server to set up the settings that " +
+    "This server cannot send email yet. Ask whoever runs the server to set up the settings that " +
     "begin with RUSTERISK_SMTP_ and RUSTERISK_MAIL_FROM.",
   mail_failed:
-    "The mail was NOT sent, because the mail server refused it or did not answer. Try again in a " +
-    "few minutes. If that does not help, ask whoever runs the server to look at its log.",
+    "The email was NOT sent, because the email server refused it or did not answer. Try again in " +
+    "a few minutes. If that does not help, ask whoever runs the server to look at its log.",
   not_allowed:
-    "This site does not let people who sign in here play messages. They can be heard on the " +
-    "phones of the extension, with *97.",
+    "This site does not let people who sign in here play messages. They can be heard in the app, " +
+    "on the mobile phones of the extension.",
   message_not_found:
     "This message is not there any more. Someone may have deleted it, or its time was over.",
   recording_unavailable:
@@ -81,9 +84,9 @@ const TEXTS: Record<string, string> = {
     "Something went wrong on the server. Try again. If it keeps happening, ask whoever runs the " +
     "server to look at its log.",
   database_held:
-    "Nothing was changed, because another program holds the server's database, for example to copy " +
-    "it. Try again in a minute. If that does not help, ask whoever runs the server to look at its " +
-    "log. Phones and calls carry on.",
+    "The server could not do this, because another program holds its database, for example to " +
+    "copy it. Nothing was changed, and this does not affect calls. Try again in a minute. If " +
+    "that does not help, ask whoever runs the server to look at its log.",
   sign_in_off:
     "Nothing was changed. The server has a problem with a setting or a file that it needs to " +
     "check who you are. Ask whoever runs the server to look at its log and put that right.",
@@ -92,6 +95,10 @@ const TEXTS: Record<string, string> = {
     "see whether it was done before you try again.",
 
   // The rest is from these pages, for when what to do next depends on what was asked.
+  not_taken:
+    "The call engine has not said yet that it uses the last change. That can take a moment. " +
+    "Close this and look at the top of the page. If the engine does not use it, a notice there " +
+    "says why.",
   sign_in_failed_recovery:
     "The name, the password or the recovery code is wrong. Check the recovery code, or use " +
     "another one. Each works once.",
@@ -112,8 +119,8 @@ const TEXTS: Record<string, string> = {
     "The server did not answer, so this page cannot tell whether that worked. Check your network " +
     "connection, then enter the next code.",
   no_new_link:
-    "No new link can be sent now. If you have a phone of this extension, dial *97 on it to hear " +
-    "the message. Otherwise ask whoever looks after the phone system.",
+    "No new link can be sent now. If you have the Rusterisk app for this extension, you can hear " +
+    "the message there. Otherwise ask whoever looks after the phone system.",
   not_the_number:
     "This is not the number of the extension, so nothing was changed. Type the number to show " +
     "that you mean it.",
@@ -121,11 +128,11 @@ const TEXTS: Record<string, string> = {
     "The server did not answer, so this page cannot tell whether your password was changed. When " +
     "you sign in the next time, try the new one first, then the old one.",
   test_mail_unanswered:
-    "The server did not answer, so this page cannot tell whether a test mail was sent. Look in " +
-    "the mail account before you send another.",
+    "The server did not answer, so this page cannot tell whether a test email was sent. Look in " +
+    "the email account before you send another.",
   new_link_unanswered:
     "The server did not answer, so this page cannot tell whether a new link was sent. Look in " +
-    "your mail in a few minutes, before you ask for another.",
+    "your email in a few minutes, before you ask for another.",
   authenticator_unsure:
     "An answer from the server was lost. The new authenticator may count already, but nobody has " +
     "seen the new recovery codes, so do this once more. Use a code from the new authenticator " +
@@ -138,7 +145,7 @@ export function isUnanswered(error: unknown): boolean {
 
 /** Whether what was to be removed is still there for certain. */
 export function isStillThere(error: unknown): boolean {
-  return isRefusal(error) && error.code !== "not_found";
+  return isRefusal(error) && !["not_found", "message_not_found"].includes(error.code);
 }
 
 /** Gives a lost answer a code of its own, when what to do next depends on what was asked. */
@@ -168,7 +175,7 @@ export function explain(error: unknown): string {
     return `There were too many wrong tries. Wait ${duration((error.retryAfter ?? 60) * 1000)}, then try again.`;
   }
   if (error.code === "too_many_mails") {
-    return `Too many mails were asked for. Wait ${duration((error.retryAfter ?? 60) * 1000)}, then try again.`;
+    return `Too many emails were asked for. Wait ${duration((error.retryAfter ?? 60) * 1000)}, then try again.`;
   }
   if (error.code === "wrong_origin") {
     return (
@@ -192,7 +199,11 @@ export function clockHint(ahead: number): string {
   );
 }
 
-/** Whether the person has to wait before another try, and how long, in milliseconds. */
+/**
+ * Whether the person has to wait before another try, and how long, in milliseconds. Not while
+ * another program holds the database: that can end at any moment, and a stolen phone cannot wait.
+ */
 export function waitAfter(error: unknown): number {
-  return error instanceof ApiError && error.retryAfter !== null ? error.retryAfter * 1000 : 0;
+  if (!(error instanceof ApiError) || error.code === "database_held") return 0;
+  return (error.retryAfter ?? 0) * 1000;
 }

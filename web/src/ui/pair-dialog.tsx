@@ -1,16 +1,12 @@
 import { type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
 
-import {
-  ApiError,
-  api,
-  type Device,
-  type Extension,
-  type Pairing,
-  type ServiceState,
-} from "../api.ts";
+import { ApiError, api, type Device, type Extension, type Pairing } from "../api.ts";
+import { APPS, takesPhone } from "../engine.ts";
 import { wakes } from "../notices.ts";
 import { pairingAddress } from "../route.ts";
+import { keepLooking } from "../seen.ts";
 import { useSite } from "../site.ts";
+import { LOOK_AGAIN, useStatusNow } from "../status.ts";
 import { clockTime, timeLeft } from "../time.ts";
 import { CloseButton, Dialog } from "./dialog.tsx";
 import { Button, FormError } from "./form.tsx";
@@ -25,20 +21,9 @@ interface Props {
   onClose: () => void;
 }
 
-/** Someone is holding the phone and looking at this. */
-const LOOK_AGAIN = 2_500;
-
 interface Offer extends Pairing {
   /** The phones that were there before the code was shown. */
   known: ReadonlySet<string>;
-}
-
-interface Paired {
-  device: Device;
-  /** Whether Asterisk knows about the phone. Without that, calls do not reach it. */
-  rings: boolean;
-  /** Whether it also rings when the app is closed. */
-  wakes: ServiceState;
 }
 
 async function phonesOf(number: string, background: boolean, signal?: AbortSignal) {
@@ -47,9 +32,9 @@ async function phonesOf(number: string, background: boolean, signal?: AbortSigna
 }
 
 /** Nobody is there any more to hear how it went. The code ends by itself after 10 minutes. */
-function abandon(number: string, unused: RefObject<string | null>): void {
-  const code = unused.current;
-  unused.current = null;
+function abandon(number: string, shown: RefObject<string | null>): void {
+  const code = shown.current;
+  shown.current = null;
   if (code !== null) api.cancelPairing(number, code, true).catch(() => {});
 }
 
@@ -57,14 +42,15 @@ function abandon(number: string, unused: RefObject<string | null>): void {
 export function PairDialog({ extension: { number }, onPaired, onClose }: Props) {
   const site = useSite();
   const [offer, setOffer] = useState<Offer | null>(null);
-  const [paired, setPaired] = useState<Paired | null>(null);
-  const unused = useRef<string | null>(null);
+  const [paired, setPaired] = useState<Device | null>(null);
+  /** The code of this dialog, until the server says that it does not work any more. */
+  const shown = useRef<string | null>(null);
   const isOpen = useRef(false);
 
   // For everything that takes the dialog away without closing it, such as Back.
   useEffect(() => {
     isOpen.current = true;
-    const leave = () => abandon(number, unused);
+    const leave = () => abandon(number, shown);
     addEventListener("pagehide", leave);
     return () => {
       isOpen.current = false;
@@ -78,37 +64,52 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
 
   const show = useAction(async () => {
     const pairing = await api.offerPairing(number);
-    unused.current = pairing.code;
+    shown.current = pairing.code;
     if (!isOpen.current) {
-      abandon(number, unused);
+      abandon(number, shown);
       return;
     }
-    // After the code was made and before anyone sees it, so a new phone can only be from this one.
+    // After the code was made and before anyone sees it, so that only a new phone counts.
     const devices = await phonesOf(number, false);
     setOffer({ ...pairing, known: new Set(devices.map(({ username }) => username)) });
   });
   const close = useAction(async () => {
-    const code = unused.current;
+    const code = shown.current;
     // The second time it closes anyway, because the first time said what that means.
     if (code !== null && close.error === null) {
       try {
         await api.cancelPairing(number, code);
       } catch (error) {
-        // A phone was faster, or the code is too old. The list says which.
+        // A phone has used it, or it is too old. The list says which.
         if (!(error instanceof ApiError && error.code === "not_found")) throw error;
         onPaired();
       }
-      unused.current = null;
+      shown.current = null;
     }
     onClose();
   });
 
+  const notCancelled = (
+    <div role="alert">
+      {offer !== null && close.error !== null && (
+        <p className="error">
+          <span>
+            The code could not be cancelled, so it may work until {clockTime(offer.expires_at)}.
+            Until then, look at the list of phones, and remove any that should not be there.
+          </span>
+        </p>
+      )}
+    </div>
+  );
   if (paired !== null) {
     return (
-      <Dialog key="paired" title="The phone is paired" onClose={onClose}>
-        <WhenItRings number={number} paired={paired} />
+      <Dialog key="paired" title="The phone is paired" onClose={close.submit} busy={close.busy}>
+        <div role="status">
+          <Paired number={number} device={paired} />
+        </div>
+        {notCancelled}
         <div className="buttons">
-          <Button look="main" onClick={onClose}>
+          <Button look="main" onClick={() => close.submit()} aria-disabled={close.busy}>
             Close
           </Button>
         </div>
@@ -126,8 +127,8 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
         <>
           <p>
             Have the phone ready with the Rusterisk app on it. The code you get works once, for 10
-            minutes. Whoever scans it can make and take calls as {number}, so show it only to the
-            person who will use that phone.
+            minutes. Whoever scans it gets a phone of {number}, so show it only to the person who
+            will use that phone.
           </p>
           <FormError error={show.error} />
           <div className="buttons">
@@ -143,25 +144,15 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
             key={offer.code}
             number={number}
             offer={offer}
-            onPaired={(paired) => {
-              unused.current = null;
-              setPaired(paired);
+            onPaired={(device) => {
+              setPaired(device);
               onPaired();
               site.refreshStatus();
             }}
             onAgain={() => show.submit()}
           />
           <FormError error={show.error} />
-          <div role="alert">
-            {close.error !== null && (
-              <p className="error">
-                <span>
-                  The code could not be cancelled, so it works until {clockTime(offer.expires_at)}.
-                  Until then, look at the list of phones, and remove any that should not be there.
-                </span>
-              </p>
-            )}
-          </div>
+          {notCancelled}
           <div className="buttons">
             <CloseButton>
               {close.error === null ? "Cancel the code and close" : "Close"}
@@ -173,18 +164,43 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
   );
 }
 
-function WhenItRings({ number, paired }: { number: string; paired: Paired }) {
-  const name = <strong dir="auto">{paired.device.name}</strong>;
-  if (!paired.rings) {
+interface PairedProps {
+  number: string;
+  device: Device;
+}
+
+function Paired({ number, device }: PairedProps) {
+  if (APPS.canConnect) return <WhenItRings number={number} device={device} />;
+  return (
+    <p>
+      <strong dir="auto">{device.name}</strong> belongs to {number} now. Mobile phones cannot take
+      calls yet.
+    </p>
+  );
+}
+
+/** The call engine can take the phone a moment after it was paired, so this goes on looking. */
+function WhenItRings({ number, device }: PairedProps) {
+  const status = useStatusNow();
+  const name = <strong dir="auto">{device.name}</strong>;
+  const isTaken = status && takesPhone(status, number, device.username);
+  if (status === null || isTaken === null) {
     return (
       <p>
-        {name} belongs to {number} now, but <strong>it does not ring yet</strong>. Asterisk, the
-        part that handles the calls, could not be told about it. It will ring when the notice about
-        waiting changes has gone.
+        {name} belongs to {number} now. This page does not know yet whether it rings.
       </p>
     );
   }
-  if (paired.wakes === "ready") {
+  if (!isTaken) {
+    return (
+      <p>
+        {name} belongs to {number} now, but <strong>it does not ring yet</strong>, because the call
+        engine does not use it. The notices at the top of the page say why.
+      </p>
+    );
+  }
+  const state = wakes(device.platform, status);
+  if (state === "ready") {
     return (
       <p>
         {name} now rings when someone calls {number}.
@@ -196,7 +212,7 @@ function WhenItRings({ number, paired }: { number: string; paired: Paired }) {
       <p>
         When someone calls {number}, {name} rings while the app is open.{" "}
         <strong>
-          It {paired.wakes === "failing" ? "may not" : "does not"} ring when the app is closed.
+          It {state === "failing" ? "may not" : "does not"} ring when the app is closed.
         </strong>
       </p>
       <p>The notice at the top of the page says what to do about that.</p>
@@ -207,7 +223,7 @@ function WhenItRings({ number, paired }: { number: string; paired: Paired }) {
 interface CodeProps {
   number: string;
   offer: Offer;
-  onPaired: (paired: Paired) => void;
+  onPaired: (device: Device) => void;
   onAgain: () => void;
 }
 
@@ -219,32 +235,22 @@ function Code({ number, offer, onPaired, onAgain }: CodeProps) {
   const found = useEffectEvent(onPaired);
 
   useEffect(() => {
-    const abort = new AbortController();
-    const { signal } = abort;
-    let timer: ReturnType<typeof setTimeout>;
-    const look = async () => {
+    const looking = keepLooking(async (signal) => {
       try {
         const devices = await phonesOf(number, true, signal);
         const device = devices.find(
           ({ kind, username }) => kind === "mobile" && !offer.known.has(username),
         );
         if (device) {
-          const status = await api.status(true, signal);
-          const rings = status.asterisk === "connected" && !status.pending_changes;
-          const paired = { device, rings, wakes: wakes(device.platform, status) };
-          if (!signal.aborted) found(paired);
-          return;
+          if (!signal.aborted) found(device);
+          return null;
         }
       } catch {
         // The next look may work. The page itself says when the server does not answer.
       }
-      if (!signal.aborted) timer = setTimeout(look, LOOK_AGAIN);
-    };
-    timer = setTimeout(look, LOOK_AGAIN);
-    return () => {
-      clearTimeout(timer);
-      abort.abort();
-    };
+      return LOOK_AGAIN;
+    });
+    return looking.stop;
   }, [number, offer]);
 
   if (left === null) return <TooOld onAgain={onAgain} />;

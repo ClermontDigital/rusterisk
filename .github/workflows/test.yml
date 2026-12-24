@@ -167,6 +167,30 @@ jobs:
           docker run --detach --name server --env RUSTERISK_NAME=pbx.example rusterisk-server
           timeout 60 sh -c 'until docker exec server rusterisk-server healthcheck; do sleep 1; done' ||
             { docker logs server; exit 1; }
+      # One file of a kind that the server does not know is enough for it to send no page at all.
+      # The server has no port of its own any more. So a second one runs for this step alone, with
+      # the setting for development, which listens on this machine only.
+      - name: The server sends the web pages, with their script and style sheet
+        run: |
+          docker run --detach --name pages --network host --env RUSTERISK_NAME=localhost \
+            --env RUSTERISK_DEV_LISTEN=127.0.0.1:8080 rusterisk-server
+          get() {
+            curl --silent --show-error --fail --retry 10 --retry-delay 1 --retry-connrefused \
+              "http://localhost:8080$1" "${@:2}"
+          }
+          get / --dump-header "$RUNNER_TEMP/headers" --output "$RUNNER_TEMP/page" ||
+            { docker logs pages; exit 1; }
+          cat "$RUNNER_TEMP/headers" "$RUNNER_TEMP/page"
+          grep --ignore-case "^content-type: text/html; charset=utf-8" "$RUNNER_TEMP/headers"
+          grep --ignore-case "^content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; " \
+            "$RUNNER_TEMP/headers"
+          for kind in js=text/javascript css=text/css; do
+            name=$(grep --only-matching "/assets/[^\"]*\.${kind%=*}" "$RUNNER_TEMP/page")
+            type=$(get "$name" --output /dev/null --write-out '%{content_type}')
+            echo "$name is $type"
+            [ "$type" = "${kind#*=}; charset=utf-8" ]
+          done
+          docker rm --force pages
       # The limits are a few times what it is now, here and in the test: 15 MB, 24 MB, 1 MB of
       # memory at rest, 9 MB with every connection that there can be, and 50 ms for a start.
       - name: The size of the program and of the image
@@ -297,6 +321,7 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run build
+      - run: node test/built.ts
       - run: npm audit
 
   scripts:
@@ -308,6 +333,71 @@ jobs:
         with:
           persist-credentials: false
       - run: shellcheck -x tests/run.sh tests/try.sh .github/encrypt.sh
+
+  # The scripts that replace a container on a machine that is in use. See deploy/README.md.
+  host:
+    name: Scripts for the host
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: >-
+          shellcheck deploy/update-server deploy/back-server deploy/replace deploy/try.sh
+          deploy/real/run.sh deploy/real/rusterisk-server deploy/real/stop-after
+          deploy/real/failing/docker
+      # They were written with bash 3.2, and a machine that runs them has bash 5.
+      - run: '[ "${BASH_VERSINFO[0]}" -ge 5 ]'
+      # A number that falls means that somebody has taken a check out, so it fails too.
+      - name: Every way through them, with stand-ins for docker
+        run: |
+          deploy/try.sh > "$RUNNER_TEMP/checks" || { cat "$RUNNER_TEMP/checks"; exit 1; }
+          tail -n 1 "$RUNNER_TEMP/checks"
+          right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, bash 5\..*/\1/p' "$RUNNER_TEMP/checks")
+          if [ "${right:-0}" -lt 502 ]; then
+            echo "::error::There were 502 checks, and all of them were right"
+            exit 1
+          fi
+      - name: Each rule is taken out once, and a check notices
+        if: ${{ !cancelled() }}
+        run: |
+          deploy/try.sh breaks > "$RUNNER_TEMP/breaks" || { cat "$RUNNER_TEMP/breaks"; exit 1; }
+          cat "$RUNNER_TEMP/breaks"
+          breaks=$(sed -n '$s/^\([0-9]*\) breaks, bash 5\..*/\1/p' "$RUNNER_TEMP/breaks")
+          noticed=$(grep -c '^noticed ' "$RUNNER_TEMP/breaks")
+          if [ "${breaks:-0}" -lt 71 ] || [ "$noticed" != "$breaks" ]; then
+            echo "::error::There were 71 breaks, and each of them was noticed"
+            exit 1
+          fi
+
+  # The same scripts with the real docker, on a machine of GitHub that is thrown away afterwards.
+  # The images are stand-ins that the job builds. Four jobs, so that none of them takes long.
+  real:
+    name: Scripts for the host with the real docker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      # What one part finds says nothing about the others.
+      fail-fast: false
+      matrix:
+        part: [update-server, back-server, replace, docker]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A number that falls means that somebody has taken a check out, so it fails too.
+      - shell: bash
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT deploy/real/run.sh "$PART" 2>&1 | tee "$RUNNER_TEMP/real"
+          right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, .*/\1/p' "$RUNNER_TEMP/real")
+          if [ "${right:-0}" -lt "$LEAST" ]; then
+            echo "::error::There were $LEAST checks, and all of them were right"
+            exit 1
+          fi
+        env:
+          PART: ${{ matrix.part }}
+          LEAST: ${{ fromJSON('{"update-server":176,"back-server":188,"replace":128,"docker":34}')[matrix.part] }}
 
   calls:
     name: Calls between softphones
@@ -343,6 +433,23 @@ jobs:
         with:
           persist-credentials: false
       - run: tests/run.sh --server
+
+  both:
+    name: The engine and the real server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Both wait most of the time. Together they build the two images only once.
+      - run: |
+          tests/run.sh --disks > "$RUNNER_TEMP/disks" 2>&1 &
+          disks=$! bad=0
+          tests/run.sh --both || bad=1
+          wait "$disks" || bad=1
+          cat "$RUNNER_TEMP/disks"
+          exit "$bad"
 
   hostile:
     name: Hostile messages
@@ -413,14 +520,13 @@ jobs:
           fi
       # The design stands on its own. A few pages may name Asterisk, to say that this is none, and a
       # list of common passwords has the word as well.
-      # web/ is left out until it has moved to the new engine.
       - name: Nothing of Asterisk
         run: |
           # git grep ends with 1 when it has found nothing. Anything else is a find or a failure.
           found=0
           git grep -inI asterisk -- . ':!README.md' ':!docs/ARCHITECTURE.md' \
             ':!docs/architecture/decisions.md' ':!.github/workflows/test.yml' \
-            ':!server/src/types/common_passwords.txt' ':!web' || found=$?
+            ':!server/src/types/common_passwords.txt' || found=$?
           if [ "$found" -ne 1 ]; then
             echo "::error::Only the pages in this list may name it"
             exit 1

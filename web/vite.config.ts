@@ -1,6 +1,6 @@
 import { defineConfig } from "vite";
 
-/** A server to work against, for example a development copy started with Docker. */
+/** A running server to work against. Its `RUSTERISK_URL` has to be this address. */
 const server = process.env.RUSTERISK_DEV_SERVER ?? "http://localhost:8080";
 
 export default defineConfig({

@@ -6,6 +6,8 @@ sound that arrives at each end, and pass only if both hear the right tone.
 
     tests/run.sh             calls with the engine alone
     tests/run.sh --server    the engine with a server that comes, goes and makes mistakes
+    tests/run.sh --both      the engine with the real server, and each of them stops and comes back
+    tests/run.sh --disks     the same, with disks that are full, slow, broken or older copies
     tests/run.sh --hostile   messages that nobody should send, while two phones talk
     tests/run.sh --faults    an engine that is broken on purpose
     tests/run.sh --stand-ins phones that other people have written
@@ -73,7 +75,33 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | R6 | After 1,000 times hold and resume, now and then with another codec, there is as much of everything as before | races: `r6_hold_and_resume_a_thousand_times` |
 | R7 | Both may hang up at once. Every `BYE` gets a reply (`r7_both_hang_up_a_moment_apart`), and ours waits for the `ACK` (`hanging_up_right_after_the_answer`) | races: these two |
 | Hostile | Every case of RFC 4475 gets the right reply or none, nonsense as fast as it goes disturbs no call, and no bytes stop a parser | `h1`, `h2`. office: `every_case_of_rfc_4475_while_two_phones_talk`. The jobs "Five minutes" |
+| Together | The engine and the server find each other again by themselves, whichever of them was stopped, killed or away. Calls go on meanwhile, unless the engine is killed | `b1`, `b4`, `b5`, `b11`, `b12` |
+| Together | What the server says about a change is true: whether it is in use, whether it is on the disk of the engine, and what is wrong | `b2`, `b3`, `b5`, `b7`, `d7`, `d8` |
+| Together | The phones of another database do not take the place of those that the engine has, unless somebody has said so. An older copy does, and the server says so | `b6`, `b7`, `b8` |
+| Together | When the engine goes back to an older site, a removed phone stays out (`d3`). If its disk took nothing of the change, the phone works again, and the server names it (`d8`, `b13`). It does not send the same site for ever | `d3`, `d8`, `b13` |
+| Together | If the engine is killed in the moment after its disk has a new site, while the note about it is still there, it sets that site aside. If no site has worked for a minute before, it then begins without one, and no phone can sign in. Today, the engine tries that site by itself only after 10 minutes, and the next change ends it sooner. The server says that the last change does not work | `d11`. engine: `the_small_site_gets_another_try_after_a_minute` |
+| Together | A database that another program holds does not end the server. One that is stuck does, and Docker starts it again | `b9`, `b10` |
+| Journal | Each call gets into the database once, wherever the server is killed. If the engine is killed, only calls can be missing that ended in the moment before or that waited in memory | `d1`, `d2`, `d4` to `d6`, `d8`, `d9` |
+| Journal | What is damaged or gone on the engine's disk costs only what was in it. The engine begins with the rest, and the server brings the site | `d10`. engine: `a_fault_costs_only_the_line_that_it_is_in`, `without_its_names_the_journal_begins_anew_and_removes_nothing` |
 | Others | Phones by other people can call, hold, change the codec and hang up, and nothing is left. They understand it when we ask them for a change | `t1` to `t9`. The last part: `t1`, `t2`, `t9` |
+
+When a test fails, its message and the logs of both programs are printed, and everyone
+can read them. The usernames of phones are left out. Addresses are not, but they are
+those of containers, which are gone after the run.
+
+**The front does not exist yet,** and the server lets in nobody else. So
+`calltest/front.py` stands in for it, as a user of its own, beside each server. It takes
+connections over TCP, writes the first line, and passes on every byte. In that line is
+the address that the connection came from, so the server counts, limits and records
+the tests by their real address (`b2`). All tests of a run are one container and so one
+client. A test that needs a second client needs a second container. The stand-in ends no
+TLS, although its line says so, shares out no places, and closes nobody who is slow or
+silent. So nothing here says anything about how the real front does that.
+
+The tests of the server itself have an engine that is made up. What only those show,
+because the real one takes hours for it or cannot do it yet: the longer waits for a
+site that the engine goes on failing with, a site that the engine tries again by
+itself, and pushes that wake a phone.
 
 [`races.rs`](../crates/office/tests/races.rs) says more about messages that cross
 or get lost, and where each race is tested that the library rsipstack once lost.
@@ -96,7 +124,8 @@ someone starts them on GitHub:
 
 ## Adding a test
 
-1. Write it in `calltest/calls.py`, or in `served.py` if it needs the server.
+1. Write it in `calltest/calls.py`, in `served.py` if it needs a server that does what
+   the test says, or in `both.py` or `disks.py` if it needs the real one.
    Use `softphone.py` when the sound matters, and `sip.py` when the exact
    messages do. If the message could get lost or cross another one, write one in
    `crates/office` as well.

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { ApiError } from "./api.ts";
-import { clockHint, explain, waitAfter } from "./errors.ts";
+import { clockHint, explain, isStillThere, waitAfter } from "./errors.ts";
 
 const explained = (code: string, retryAfter: number | null = null) =>
   explain(new ApiError(code, "The server's own words.", 400, retryAfter));
@@ -20,7 +20,17 @@ const NOT_FOR_PEOPLE = [
   "bad_request",
   "invalid_device_name",
   "invalid_username",
+  "invalid_id",
+  "invalid_call_id",
+  "invalid_secret",
+  "invalid_key_hash",
+  "invalid_origin",
+  "invalid_full_number",
+  "invalid_country",
+  "invalid_network",
   "invalid_digest",
+  "invalid_sum",
+  "invalid_model",
   "invalid_platform",
   "invalid_provider",
   "invalid_push_token",
@@ -33,8 +43,13 @@ const NOT_FOR_PEOPLE = [
 ];
 
 test("every error that the server can give to these pages has words of its own", () => {
-  const source = ["api/error.rs", "types.rs", "types/accounts.rs"]
-    .map((file) => readFileSync(new URL(`../../server/src/${file}`, import.meta.url), "utf8"))
+  const folders = ["server/src/api", "server/src/types", "crates/types/src"];
+  const source = folders
+    .map((folder) => new URL(`../../${folder}/`, import.meta.url))
+    .flatMap((folder) => readdirSync(folder).map((file) => new URL(file, folder)))
+    .concat(new URL("../../server/src/types.rs", import.meta.url))
+    .filter((file) => file.pathname.endsWith(".rs"))
+    .map((file) => readFileSync(file, "utf8"))
     .join("\n");
   const codes = [
     ...source.matchAll(/StatusCode::[A-Z_]+,\s*"([a-z_]+)"/g),
@@ -52,6 +67,14 @@ test("an error that is newer than this page still says something", () => {
   assert.match(explained("brand_new"), /^The server's own words\. Load the page again/);
 });
 
+test("what is gone already is not said to be still there", () => {
+  const refused = (code: string, status: number) => isStillThere(new ApiError(code, "", status));
+  assert.ok(refused("sign_in_off", 503));
+  assert.ok(refused("database_held", 503));
+  assert.ok(!refused("not_found", 404));
+  assert.ok(!refused("message_not_found", 404));
+});
+
 test("a fault in the page is not blamed on the person", () => {
   assert.match(explain(new TypeError("x is undefined")), /^This page has a fault/);
 });
@@ -61,6 +84,14 @@ test("too many tries say how long to wait", () => {
   assert.match(explained("too_many_attempts"), /Wait 60 seconds/);
   assert.equal(waitAfter(new ApiError("too_many_attempts", "", 429, 14)), 14_000);
   assert.equal(waitAfter(new ApiError("wrong_code", "")), 0);
+});
+
+test("a held database stops nobody from trying again at once", () => {
+  assert.equal(waitAfter(new ApiError("database_held", "", 503, 60)), 0);
+  assert.match(
+    explained("database_held", 60),
+    /Nothing was changed, and this does not affect calls\. Try again in a minute\./,
+  );
 });
 
 test("a wrong clock is mentioned only when it is wrong enough to matter", () => {
