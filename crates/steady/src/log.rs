@@ -234,4 +234,24 @@ mod tests {
         let all = text(all);
         assert!(all.contains(MISSING) && all.ends_with("the end\n"));
     }
+
+    /// The queue is empty then, but nobody has read it yet.
+    #[test]
+    fn the_end_waits_for_what_is_being_written() {
+        let (begin, begins) = mpsc::channel();
+        let (written, writes) = mpsc::channel();
+        let log = Log::default();
+        log.say("the last words");
+        log.write_to(Stuck { begins, written }).unwrap();
+        while !log.state().waiting.is_empty() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let start = Instant::now();
+        log.finish(Duration::from_millis(50));
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        drop(begin);
+        log.finish(LONG);
+        let all: Vec<_> = writes.try_iter().flatten().collect();
+        assert_eq!(text(all), "the last words\n");
+    }
 }
