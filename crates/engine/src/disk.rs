@@ -436,6 +436,9 @@ impl<F: Files> DiskThread<F> {
         let now = self.clock.now().since_start;
         self.kept.due(now);
         self.reserve.due(&self.files, now);
+        if let Some(shelf) = self.shelf.as_mut().filter(|_| self.reserve.is_missing()) {
+            shelf.reserve_is_gone();
+        }
     }
 
     fn publish(&self) {

@@ -1,4 +1,8 @@
-use std::{thread, time::Instant};
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    thread,
+    time::Instant,
+};
 
 use link::{Entry, Store};
 use tokio::runtime::Runtime;
@@ -56,6 +60,14 @@ impl Bench {
 fn journal(past: Option<Past>, disk: &Disk) -> Journal {
     let random = Box::new(SystemRandom::new().unwrap());
     Journal::new(Book::new(past, random, Timestamp::UNIX_EPOCH), disk.clone())
+}
+
+/// The thread has not begun yet.
+fn with_journal(files: &MadeUp) -> (Journal, Disk, DiskThread<MadeUp>) {
+    let (shelf, past) = Shelf::open(files.clone(), &mut SystemRandom::new().unwrap());
+    let kept = Kept::open_somewhere(files.clone());
+    let (disk, thread) = disk_with(kept, Some(shelf), Clock::start());
+    (journal(Some(past), &disk), disk, thread)
 }
 
 fn wait_until(is_so: impl Fn() -> bool) {
@@ -212,17 +224,34 @@ fn a_site_that_nobody_took_gets_another_try() {
     thread.join().unwrap();
 }
 
+/// Somebody calls all the time, and a phone that was removed must stay out all the same.
+#[test]
+fn a_site_is_saved_although_there_is_always_another_entry() {
+    let files = with_reserve();
+    let (journal, disk, thread) = with_journal(&files);
+    let count = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&count);
+    files.meanwhile(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        journal.add(Store::Calls, Entry::Started, Timestamp::UNIX_EPOCH);
+    });
+    let thread = thread::spawn(|| thread.run());
+    wait_until(|| count.load(Ordering::SeqCst) > 10);
+    let runtime = crate::new_runtime().unwrap();
+    let is_saved = runtime.block_on(disk.uses(numbered(1)));
+    // Otherwise it never ends.
+    files.meanwhile(|| {});
+    drop(disk);
+    thread.join().unwrap();
+    assert!(is_saved);
+    assert_eq!(found(&files), Some(1));
+}
+
 /// It can have room again by then.
 #[test]
 fn what_the_disk_did_not_take_gets_another_try_at_the_end() {
     let files = with_reserve();
-    let begin = || {
-        let (shelf, past) = Shelf::open(files.clone(), &mut SystemRandom::new().unwrap());
-        let kept = Kept::open_somewhere(files.clone());
-        let (disk, thread) = disk_with(kept, Some(shelf), Clock::start());
-        (journal(Some(past), &disk), disk, thread)
-    };
-    let (journal, disk, thread) = begin();
+    let (journal, disk, thread) = with_journal(&files);
     let thread = thread::spawn(|| thread.run());
     files.fail(0..usize::MAX);
     journal.add(Store::Emergency, Entry::Started, Timestamp::UNIX_EPOCH);
@@ -231,7 +260,7 @@ fn what_the_disk_did_not_take_gets_another_try_at_the_end() {
     drop((journal, disk));
     thread.join().unwrap();
 
-    let (journal, ..) = begin();
+    let (journal, ..) = with_journal(&files);
     journal.hello(journal.id(), None, &Each::default());
     // Two for each start, and that one.
     assert_eq!(std::iter::from_fn(|| journal.next()).count(), 5);
