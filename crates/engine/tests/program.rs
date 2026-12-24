@@ -164,7 +164,7 @@ fn with_a_full_log(site: &Site) -> (Running, [Phone; 2]) {
     let mut command = site.command();
     let running = Running::unread(command.env("RUSTERISK_LOG", "debug"));
     wait_for_socket(site);
-    let mut phones = phones(site);
+    let phones = phones(site);
     let stranger = UdpSocket::bind((HERE, 0)).unwrap();
     for _ in 0..100 {
         for _ in 0..100 {
@@ -172,8 +172,8 @@ fn with_a_full_log(site: &Site) -> (Running, [Phone; 2]) {
             let nonsense = b"nonsense";
             stranger.send_to(nonsense, (HERE, site.phone_port)).unwrap();
         }
-        // It has read all of that before it answers.
-        phones[0].sign_in();
+        // Its socket has no room for all of them at once.
+        std::thread::sleep(Duration::from_millis(10));
     }
     (running, phones)
 }
