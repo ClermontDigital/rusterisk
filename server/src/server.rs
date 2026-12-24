@@ -231,6 +231,7 @@ impl Server {
 
         let service = Service {
             gate: gate.clone(),
+            data_dir: data_dir.clone(),
             calls,
             pusher,
             voicemail,

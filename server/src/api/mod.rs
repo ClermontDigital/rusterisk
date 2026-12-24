@@ -19,6 +19,7 @@ pub mod web;
 use std::{
     future::{Future, ready},
     net::IpAddr,
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -68,6 +69,8 @@ pub const ONE_PLAY: Duration = Duration::from_secs(10 * 60);
 
 pub struct Service {
     pub gate: Gate,
+    /// Where everything is that has to be kept.
+    pub data_dir: PathBuf,
     pub db: Db,
     pub engine: Engine,
     pub calls: Arc<Calls>,
@@ -611,6 +614,7 @@ mod tests {
         fs::create_dir_all(data_dir.join("trial")).unwrap();
         Arc::new(Service {
             gate: Gate::for_tests(data_dir, None),
+            data_dir: data_dir.into(),
             db,
             engine,
             calls: Arc::default(),

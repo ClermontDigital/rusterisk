@@ -17,6 +17,7 @@ use crate::{
         DeviceId, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
         SecretHash, kind_name,
     },
+    warnings::free_percent,
 };
 
 #[derive(Serialize)]
@@ -42,6 +43,7 @@ pub struct StatusView {
     push: PushView,
     mail: &'static str,
     voicemail: VoicemailView,
+    disk: DiskView,
     ignored_settings: Vec<&'static str>,
     /// What the engine was not told, because it is not right.
     problems: Vec<ProblemView>,
@@ -119,6 +121,13 @@ struct VoicemailView {
     state: &'static str,
     bytes: u64,
     limit: u64,
+}
+
+/// The one with the data of the server.
+#[derive(Serialize)]
+struct DiskView {
+    /// Null if nobody can say.
+    free_percent: Option<u8>,
 }
 
 #[derive(Serialize)]
@@ -240,6 +249,9 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
             state: voicemail.state.as_str(),
             bytes: voicemail.bytes,
             limit: state.voicemail.rules().space,
+        },
+        disk: DiskView {
+            free_percent: free_percent(&state.data_dir).await,
         },
         ignored_settings: state.ignored_settings.clone(),
         problems: problems.collect(),
