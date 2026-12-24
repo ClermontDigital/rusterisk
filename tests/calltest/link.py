@@ -10,6 +10,7 @@ import threading
 import time
 
 from .results import check
+from .site import check_lines
 
 SOCKET = "/run/engine/engine.sock"
 PROTOCOL = 1
@@ -97,6 +98,7 @@ class Server:
 
     def apply(self, site, **allow):
         """The engine's answer, and how many seconds it took."""
+        check_lines(site)
         usual = {"remove_all_phones": False, "other_database": False, "remove_emergency": False}
         since = self.mark()
         started = time.monotonic()

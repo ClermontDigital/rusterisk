@@ -184,6 +184,7 @@ Set up the other phone in a second program, such as Telephone from the App Store
 programs cannot call themselves. Then dial 102 on the first, or 101 on the second.
 
 000 and all other emergency numbers do NOT work here, because there is no line to the outside.
+Do not dial them to see that: a mobile can call them by itself.
 END
 if [ "$address" = 127.0.0.1 ]; then
   say "Only this computer can reach it. For a mobile phone in the same Wi-Fi: tests/try.sh --network"
