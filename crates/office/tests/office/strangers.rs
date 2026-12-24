@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 
 use link::{Entry, Store};
-use office::{End, Office, Phone, Setup, State, Weather};
+use office::{End, Office, Phone, Setup, State, Weather, phone::Change};
 use types::{Caller, Random, Repeatable};
 
 use crate::common::{SECOND, both_talk, close, connect, has_ended, in_all_weathers, is, open};
@@ -244,7 +244,7 @@ fn an_offer_during_a_call_is_refused_and_the_call_goes_on() {
             let patience = office.patience();
             let mut is_good = connect(&mut office, 0, "102", 1);
             if is_good {
-                office.do_with(who, |phone, now| phone.offer_again(now, 0));
+                office.do_with(who, |phone, now| phone.offer_again(now, 0, Change::Move));
                 office.wait("the reply", patience, |o| {
                     !o.call(who).unwrap().later_offers.is_empty()
                 });
