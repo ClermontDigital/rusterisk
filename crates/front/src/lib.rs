@@ -8,6 +8,7 @@
 mod certificates;
 mod connection;
 mod der;
+mod health;
 pub mod limits;
 mod log;
 #[cfg(test)]
@@ -21,6 +22,7 @@ mod time;
 mod tls;
 
 use std::{
+    env,
     fmt::{self, Display, Formatter},
     future::poll_fn,
     io,
@@ -69,6 +71,8 @@ struct Front {
     /// What a handshake needs, as it is since the last look at the certificates.
     tls: Mutex<Arc<Tls>>,
     leaves: AtomicBool,
+    /// Since when it runs.
+    began: Instant,
 }
 
 impl Front {
@@ -84,6 +88,7 @@ impl Front {
             problem: Problem::default(),
             tls: Mutex::new(Arc::new(tls)),
             leaves: AtomicBool::new(false),
+            began: Instant::now(),
         }
     }
 
@@ -103,6 +108,11 @@ impl Front {
     fn leaves(&self) -> bool {
         self.leaves.load(Ordering::Relaxed)
     }
+
+    /// Whether it has run for long enough to count as well.
+    fn settled(&self) -> bool {
+        self.began.elapsed() >= limits::SETTLED
+    }
 }
 
 /// Why the front has ended, when nobody asked it to.
@@ -110,6 +120,10 @@ impl Front {
 enum Failed {
     Start(StartError),
     Accepting,
+    /// It was started with words that it does not know.
+    Asked,
+    /// The answer to the question whether the front is well.
+    NotWell(String),
 }
 
 impl Display for Failed {
@@ -117,6 +131,8 @@ impl Display for Failed {
         match self {
             Self::Start(error) => write!(f, "cannot start: {error}"),
             Self::Accepting => write!(f, "the part that takes new connections has failed"),
+            Self::Asked => write!(f, "it knows no word after its name but {}", health::WORD),
+            Self::NotWell(why) => write!(f, "not well: {why}"),
         }
     }
 }
@@ -213,6 +229,12 @@ async fn accept(front: Arc<Front>, listener: TcpListener) {
             continue;
         };
         let began = Instant::now();
+        // The question whether the front is well comes from its own address.
+        let own = health::own(peer);
+        if own && !front.settled() {
+            // Not yet. It is closed without an answer, and whoever asks takes that as a no.
+            continue;
+        }
         match front.places.enter(*peer.ip(), began) {
             Ok((place, mark)) => {
                 // From here on the place is given back whatever happens, also if the connection
@@ -221,6 +243,8 @@ async fn accept(front: Arc<Front>, listener: TcpListener) {
                 let task = tokio::spawn(serve(visit, tcp));
                 front.places.attach(place, task.abort_handle());
             }
+            // The question has no line in the log, however it ends.
+            Err(_) if own => {}
             Err(_) => {
                 // Its address has used up its handshakes. It is closed before any TLS.
                 let word = End::TooMany.word(front.role);
@@ -321,9 +345,24 @@ pub fn fuzz_certificate_file(bytes: &[u8]) {
 }
 
 /// The whole program: reads the environment, runs until it is asked to end, and says why if it
-/// ends for another reason.
+/// ends for another reason. With the word `healthcheck` it asks the front that runs already
+/// whether it is well, and ends with the answer.
 pub fn main() -> ExitCode {
-    let ended = Settings::from_env().map_err(Failed::Start).and_then(run);
+    let mut words = env::args_os().skip(1);
+    let asks = match (words.next(), words.next()) {
+        (None, _) => Ok(false),
+        (Some(word), None) if word == health::WORD => Ok(true),
+        _ => Err(Failed::Asked),
+    };
+    let ended = asks.and_then(|asks| {
+        let settings = Settings::from_env()?;
+        if asks {
+            // The front that runs beside this program has the same environment.
+            health::check(&settings).map_err(Failed::NotWell)
+        } else {
+            run(settings)
+        }
+    });
     match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

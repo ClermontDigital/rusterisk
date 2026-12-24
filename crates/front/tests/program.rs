@@ -8,14 +8,16 @@ mod support;
 use std::{
     fs::File,
     io::{self, Read, Write},
-    net::TcpStream,
+    net::{Ipv4Addr, TcpStream},
     process::Command,
     sync::Arc,
     thread,
     time::{Duration, Instant, SystemTime},
 };
 
-use front::limits::{HANDSHAKE_BYTES, LOG_LINES, PHONES, STORE, STORE_BACK, UNFINISHED, WEB};
+use front::limits::{
+    HANDSHAKE_BYTES, LOG_LINES, PHONES, SETTLED, STORE, STORE_BACK, UNFINISHED, WEB,
+};
 use preface::{Preface, Tls};
 use rustix::net::sockopt;
 use rustls::{
@@ -26,7 +28,7 @@ use rustls::{
 
 use crate::support::{
     Behind, Client, LONG, NAME, PAGES, PHONES_NAME, PROOF, Running, Site, Tried, address,
-    is_closed, local, long_hello,
+    ended_by_itself, is_closed, local, long_hello,
     made::{self, Authority},
     many_files, much, now, tcp, until,
 };
@@ -992,15 +994,117 @@ fn it_ends_when_it_is_asked_to() {
     assert_eq!(rest, b"");
 }
 
+/// What Docker asks a front in its container, and what it goes by when a new version takes the
+/// place of an old one.
+#[test]
+fn it_is_well_when_it_has_run_for_a_while_and_finishes_a_handshake() {
+    let now = now();
+    // A front whose only certificate has expired shows that one, and is well: going back to
+    // an older version has to work with it.
+    let phones = Site::empty("phones");
+    phones.put("roots.pem", &phones.authority.root());
+    let old = phones.authority.issue(PHONES_NAME, now - 7200, now - 3600);
+    phones.put("current.pem", &old.file());
+    // One with nobody behind it is well too, because that is not its business.
+    let pages = Site::new("web");
+    // And one that has nothing to show is not.
+    let bare = Site::empty("phones");
+    let sites = [&phones, &pages, &bare];
+
+    let behind = Behind::new(&phones);
+    let before = Instant::now();
+    let fronts = sites.map(Running::start);
+    let started = Instant::now();
+    let answers = || -> Vec<(bool, String)> {
+        let both = sites.iter().zip(&fronts);
+        both.map(|(site, front)| site.asked(front.at)).collect()
+    };
+    // The question comes from the first address of the machine, and so does this client.
+    let mut own = Client::of(&phones);
+    own.from = Ipv4Addr::LOCALHOST;
+    own.believes_anything = true;
+
+    // A front that has just started is not well yet, whatever it shows. So one that fails
+    // soon after each start never is.
+    loop {
+        let early = own.try_connect(fronts[0].at);
+        let answers = answers();
+        if before.elapsed() >= SETTLED {
+            // These came too late to say anything about the time before.
+            break;
+        }
+        assert!(early.failed.is_some());
+        for (well, said) in answers {
+            assert!(!well, "{said}");
+            assert!(said.contains("rusterisk-front: not well: "), "{said}");
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+
+    thread::sleep(SETTLED.saturating_sub(started.elapsed()));
+    let answers = answers();
+    let wells: Vec<bool> = answers.iter().map(|(well, _)| *well).collect();
+    assert_eq!(wells, [true, true, false], "{answers:?}");
+    assert_eq!(answers[0].1, "");
+    assert!(
+        answers[2].1.contains("rusterisk-front: not well: "),
+        "{answers:?}"
+    );
+
+    // Whoever comes from that address gets as far as the question does: its handshake ends,
+    // and then the front ends the connection. Nothing of it gets behind the front.
+    let mut asking = own.connect(fronts[0].at);
+    assert_eq!(asking.rest(), (Vec::new(), true));
+    assert!(behind.gets_nothing(Duration::from_millis(300)));
+    // And none of all that has a line in the log.
+    for front in &fronts {
+        assert!(front.all_ended().is_empty(), "{}", front.said());
+    }
+
+    // Everybody else is passed on as ever, and has a line.
+    let mut client = Client::of(&phones);
+    client.believes_anything = true;
+    let mut phone = client.connect(fronts[0].at);
+    phone.send(ASKED);
+    let mut engine = behind.next();
+    assert_eq!(engine.first.client, phone.local);
+    assert_eq!(engine.receive(ASKED.len()), ASKED);
+    phone.end();
+    assert_eq!(engine.rest(), b"");
+    drop(engine);
+    assert_eq!(line(&fronts[0].end_of(phone.local)), ("1.3", "closed"));
+    for front in fronts {
+        let (well, said) = front.stop();
+        assert!(well, "{said}");
+        assert!(
+            said.contains("ends, and so do the connections that were open: 0"),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn it_knows_one_word_after_its_name_and_no_other() {
+    let site = Site::new("phones");
+    for words in [&["run"][..], &["healthcheck", "now"], &["--help"]] {
+        let (well, said) = ended_by_itself(site.command().args(words));
+        assert!(!well, "{said}");
+        assert!(
+            said.contains("rusterisk-front: it knows no word after its name but healthcheck"),
+            "{said}"
+        );
+        assert!(!said.contains("ready as"), "{said}");
+    }
+}
+
 #[test]
 fn it_says_why_it_cannot_start() {
     let site = Site::new("phones");
     let cannot = |change: &dyn Fn(&mut Command)| {
         let mut command = site.command();
         change(&mut command);
-        let output = command.output().unwrap();
-        let said = String::from_utf8(output.stderr).unwrap();
-        assert!(!output.status.success(), "{said}");
+        let (well, said) = ended_by_itself(&mut command);
+        assert!(!well, "{said}");
         assert!(said.contains("rusterisk-front: cannot start: "), "{said}");
         assert!(!said.contains("ready as"), "{said}");
         said

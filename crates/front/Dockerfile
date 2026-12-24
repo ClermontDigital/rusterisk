@@ -43,11 +43,17 @@ RUN install -d -o 10004 -g 10004 -m 0755 /empty/phones \
 # The program has everything it needs in it. So there is nothing else here: no shell, no other
 # program and no library. The one folder is for the one file that a front writes. Its certificates
 # and the socket behind it are mounted, and belong to others.
+#
+# Docker asks the front whether it is well: once a second while it starts, and every half minute
+# after that. The program asks itself, because there is no other program here. The answer is yes
+# when the front has run for ten seconds and finishes a TLS handshake.
 FROM scratch AS phones
 COPY --from=build /src/target/release/rusterisk-front /
 COPY --from=build --chown=10004:10004 /empty/phones /problem
 ENV RUSTERISK_FRONT=phones
 USER 10004:10004
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=1s \
+  CMD ["/rusterisk-front", "healthcheck"]
 ENTRYPOINT ["/rusterisk-front"]
 
 
@@ -56,4 +62,6 @@ COPY --from=build /src/target/release/rusterisk-front /
 COPY --from=build --chown=10003:10003 /empty/web /problem
 ENV RUSTERISK_FRONT=web
 USER 10003:10003
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=1s \
+  CMD ["/rusterisk-front", "healthcheck"]
 ENTRYPOINT ["/rusterisk-front"]
