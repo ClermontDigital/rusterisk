@@ -3,13 +3,17 @@
 use std::{
     io::{self, IoSlice},
     pin::Pin,
-    task::{Context, Poll},
+    task::{Context, Poll, ready},
 };
 
 use preface::{LONGEST, Preface};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
+    sync::watch,
+    time::{Instant, Sleep, sleep_until},
+};
 
-use super::listener::Stream;
+use super::{HttpLimits, listener::Stream};
 
 /// Reads the line that says whose connection it is. Also gives what has come along with it.
 pub async fn first_line(stream: &mut impl Stream) -> io::Result<(Preface, Vec<u8>)> {
@@ -23,10 +27,33 @@ pub async fn first_line(stream: &mut impl Stream) -> io::Result<(Preface, Vec<u8
     Err(io::ErrorKind::UnexpectedEof.into())
 }
 
+/// Whoever asks for something has to read the answer.
 pub struct Connection<S> {
-    pub stream: S,
+    stream: S,
     /// Has come already, and is read before anything else.
-    pub first: Vec<u8>,
+    first: Vec<u8>,
+    limits: HttpLimits,
+    /// When the answer that is on its way now began.
+    began: watch::Receiver<Instant>,
+    /// Runs while the kernel takes nothing more, because the client does not read.
+    waits: Option<Pin<Box<Sleep>>>,
+}
+
+impl<S: Stream> Connection<S> {
+    pub fn new(
+        stream: S,
+        first: Vec<u8>,
+        limits: HttpLimits,
+        began: watch::Receiver<Instant>,
+    ) -> Self {
+        Self {
+            stream,
+            first,
+            limits,
+            began,
+            waits: None,
+        }
+    }
 }
 
 impl<S: Stream> AsyncRead for Connection<S> {
@@ -46,19 +73,38 @@ impl<S: Stream> AsyncRead for Connection<S> {
 
 impl<S: Stream> AsyncWrite for Connection<S> {
     fn poll_write(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(cx, bytes)
+        self.poll_write_vectored(cx, &[IoSlice::new(bytes)])
     }
 
     fn poll_write_vectored(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         bytes: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write_vectored(cx, bytes)
+        let this = self.get_mut();
+        if let Poll::Ready(written) = Pin::new(&mut this.stream).poll_write_vectored(cx, bytes) {
+            this.waits = None;
+            return Poll::Ready(written);
+        }
+        let end = *this.began.borrow() + this.limits.answer;
+        let waits = this.waits.get_or_insert_with(|| {
+            let progress = Instant::now() + this.limits.progress;
+            Box::pin(sleep_until(progress.min(end)))
+        });
+        ready!(waits.as_mut().poll(cx));
+        this.waits = None;
+        // The kernel only wakes us when the client has read most of what it holds. A slow one may
+        // have read some of it, and then there is room if we ask.
+        if Instant::now() < end
+            && let Ok(written) = rustix::io::writev(&this.stream, bytes)
+        {
+            return Poll::Ready(Ok(written));
+        }
+        Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
     }
 
     fn is_write_vectored(&self) -> bool {

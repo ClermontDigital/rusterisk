@@ -39,10 +39,34 @@ fn open() -> (Place, Socket) {
 }
 
 impl Place {
+    /// A server whose only answer has this many bytes.
+    fn with(length: usize) -> Self {
+        let (place, socket) = open();
+        let app = Router::new().route("/", get(async move || vec![0_u8; length]));
+        let forever = std::future::pending();
+        tokio::spawn(serve(socket, app, HttpLimits::default(), forever));
+        place
+    }
+
     async fn ask(&self) -> UnixStream {
         let mut stream = UnixStream::connect(&self.path).await.unwrap();
         stream.write_all(REQUEST.as_bytes()).await.unwrap();
         stream
+    }
+}
+
+/// Much more than the kernel keeps for one client.
+const MUCH: usize = 1024 * 1024;
+
+/// Reads 4 KB every 2 seconds until the end, and says how much it was.
+async fn read_slowly(stream: &mut UnixStream) -> usize {
+    let mut length = 0;
+    loop {
+        sleep(Duration::from_secs(2)).await;
+        match stream.read(&mut [0; 4096]).await {
+            Ok(0) | Err(_) => return length,
+            Ok(more) => length += more,
+        }
     }
 }
 
@@ -121,4 +145,74 @@ async fn the_log_says_when_every_place_is_taken() {
     let log = logged.text();
     assert_eq!(log.lines().count(), 1, "{log}");
     assert!(log.contains("every place for a connection is taken"));
+}
+
+/// It gives up its place, whatever it still wants.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_does_not_read_is_closed() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let place = Place::with(MUCH);
+    let mut stream = place.ask().await;
+    sleep(Duration::from_secs(29)).await;
+    assert_eq!(logged.text(), "");
+    sleep(Duration::from_secs(2)).await;
+    let log = logged.text();
+    assert!(log.contains("address=192.0.2.1 limit=\"answer\""), "{log}");
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    assert!(answer.len() < MUCH, "{}", answer.len());
+}
+
+/// Slower than any line that people still use, but it always goes on.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_reads_slowly_gets_everything() {
+    let place = Place::with(MUCH);
+    let start = Instant::now();
+    let length = read_slowly(&mut place.ask().await).await;
+    assert!(length > MUCH, "{length} after {:?}", start.elapsed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_answer_takes_longer_than_ten_minutes() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let place = Place::with(4 * MUCH);
+    let start = Instant::now();
+    let length = read_slowly(&mut place.ask().await).await;
+    assert!(length < 4 * MUCH, "{length}");
+    let log = logged.text();
+    assert!(log.contains("limit=\"answer\""), "{log}");
+    // What the kernel still had can be read after that.
+    let took = start.elapsed().as_secs();
+    assert!((600..800).contains(&took), "{took}");
+}
+
+/// The ten minutes are for each answer, and not for the connection.
+#[tokio::test(start_paused = true)]
+async fn a_page_can_stay_open_and_ask_again_and_again() {
+    let place = Place::with(MUCH);
+    let mut stream = place.ask().await;
+    let (_, again) = REQUEST.split_once('\n').unwrap();
+    for _ in 0..130 {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        stream.read_exact(&mut vec![0; MUCH]).await.unwrap();
+        sleep(Duration::from_secs(5)).await;
+        stream.write_all(again.as_bytes()).await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_log_says_whose_head_was_too_large() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let place = Place::with(1);
+    let mut stream = UnixStream::connect(&place.path).await.unwrap();
+    let request = format!("1 192.0.2.7 50000 1.3\nGET /{}", "x".repeat(17_000));
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer).await;
+    assert!(answer.starts_with(b"HTTP/1.1 431"), "{answer:?}");
+    let log = logged.text();
+    assert!(log.contains("address=192.0.2.7 limit=\"head\""), "{log}");
 }

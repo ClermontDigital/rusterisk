@@ -178,16 +178,31 @@ impl fmt::Display for SiteName {
 
 #[cfg(test)]
 mod tests {
-    use axum::body::Body;
+    use std::{convert::Infallible, net::Ipv4Addr, time::Duration};
+
+    use axum::{
+        body::{Body, Bytes},
+        http::{
+            header::{CONTENT_LENGTH, CONTENT_TYPE},
+            request::Builder,
+        },
+    };
+    use http_body_util::channel::Channel;
+    use tower::ServiceExt;
+    use tracing::Level;
 
     use super::*;
+    use crate::{
+        api::{router, tests::state},
+        test_log::capture,
+    };
 
     const FRONT: Client = Client {
-        address: IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        address: IpAddr::V4(Ipv4Addr::LOCALHOST),
         is_own: false,
     };
 
-    fn status(host: &OwnHost, request: axum::http::request::Builder) -> u16 {
+    fn status(host: &OwnHost, request: Builder) -> u16 {
         let request = request.body(Body::empty()).unwrap();
         let refusal = refusal(host, FRONT, &request);
         refusal.map_or(200, |refusal| refusal.into_response().status().as_u16())
@@ -270,6 +285,66 @@ mod tests {
             let request = ask("GET", "/").version(version);
             assert_eq!(status(&site, request), 400, "{version:?}");
         }
+    }
+
+    /// Whoever looks after the server has to find out which limit stopped whom.
+    #[tokio::test]
+    async fn the_log_says_who_came_and_which_limit_stopped_them() {
+        let (logged, _guard) = capture(Level::INFO);
+        let (_dir, state) = state().await;
+        let router = router(state, Duration::from_millis(500));
+        let ask = async |from: u8, request: Builder, body: Body| {
+            let address = Ipv4Addr::new(192, 0, 2, from).into();
+            let is_own = false;
+            let request = request.extension(Client { address, is_own });
+            let answer = router.clone().oneshot(request.body(body).unwrap());
+            answer.await.unwrap().status().as_u16()
+        };
+        let request = |method: &str, path: &str| {
+            let request = Request::builder().method(method).uri(path);
+            request.header(HOST, "test")
+        };
+        let to_pair = || request("POST", "/api/v1/pair");
+
+        let other = Request::builder().header(HOST, "other");
+        assert_eq!(ask(1, other, Body::empty()).await, 421);
+        let guess = r#"{"code":"x","device_name":"Phone","platform":"ios"}"#;
+        for status in [403; 10].into_iter().chain([429]) {
+            let request = to_pair().header(CONTENT_TYPE, "application/json");
+            assert_eq!(ask(2, request, guess.into()).await, status);
+        }
+        let large = to_pair().header(CONTENT_LENGTH, 20_000);
+        assert_eq!(ask(3, large, Body::empty()).await, 413);
+        let (_waits, never) = Channel::<Bytes, Infallible>::new(1);
+        assert_eq!(ask(4, to_pair(), Body::new(never)).await, 503);
+        let odd = request(&"M".repeat(500), "/api/v1/pair");
+        assert_eq!(ask(5, odd, Body::empty()).await, 405);
+        assert_eq!(
+            ask(6, request("GET", "/api/v1/session"), Body::empty()).await,
+            200
+        );
+
+        let line = |from: u8| {
+            let address = format!(" address=192.0.2.{from}");
+            let text = logged.text();
+            let line = text.lines().rfind(|line| line.contains(&address));
+            line.unwrap().to_owned()
+        };
+        for (from, wanted) in [
+            (1, r#"method=GET route="" status=421 "#),
+            (1, r#"code="bad_request""#),
+            (2, r#"method=POST route="/api/v1/pair" status=429 "#),
+            (2, r#"code="too_many_attempts""#),
+            (3, r#"status=413 "#),
+            (3, r#"code="too_large""#),
+            (4, r#"route="/api/v1/pair" status=503 "#),
+            (4, r#"code="too_slow""#),
+            (5, r#"method=MMMMMMM route="#),
+            (6, r#"route="/api/v1/session" status=200 "#),
+        ] {
+            assert!(line(from).contains(wanted), "{wanted}: {}", line(from));
+        }
+        assert!(!line(6).contains("code="), "{}", line(6));
     }
 
     #[test]

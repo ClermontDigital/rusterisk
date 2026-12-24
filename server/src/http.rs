@@ -9,13 +9,7 @@ pub mod listener;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    future::Future,
-    io,
-    pin::pin,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{error::Error, future::Future, io, pin::pin, sync::Arc, time::Duration};
 
 use axum::Router;
 use hyper::{
@@ -29,10 +23,10 @@ use hyper_util::{
     service::TowerToHyperService,
 };
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore},
-    time::{sleep, timeout},
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    time::{Instant, sleep, timeout},
 };
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use self::{
     connection::{Connection, first_line},
@@ -61,6 +55,9 @@ pub struct HttpLimits {
     pub first_line: Duration,
     /// For the head of a request to arrive. Also how long a connection may stay open unused.
     pub head: Duration,
+    /// For a client to read some more of its answer, and for it to have all of it.
+    pub progress: Duration,
+    pub answer: Duration,
     /// Requests worked on at once for the admin.
     pub requests: usize,
     /// The same for phones. A stolen one must not be able to delay its own removal.
@@ -76,6 +73,8 @@ impl Default for HttpLimits {
             arriving_per_address: 32,
             first_line: Duration::from_secs(1),
             head: Duration::from_secs(10),
+            progress: Duration::from_secs(30),
+            answer: Duration::from_secs(600),
             requests: 64,
             phones: 64,
             pairings: 16,
@@ -176,21 +175,45 @@ impl Talk {
             is_own: peer == Peer::Own,
         };
         let app = TowerToHyperService::new(self.app.clone());
+        let (begin, began) = watch::channel(Instant::now());
         let service = service_fn(move |mut request: hyper::Request<Incoming>| {
             request.extensions_mut().insert(client);
-            app.call(request)
+            let answer = app.call(request);
+            let begin = begin.clone();
+            async move {
+                let answer = answer.await;
+                begin.send_replace(Instant::now());
+                answer
+            }
         });
-        let stream = Connection { stream, first };
+        let stream = Connection::new(stream, first, self.limits.clone(), began);
         let connection = self.http.serve_connection(TokioIo::new(stream), service);
-        if let Err(error) = watcher.watch(connection).await {
+        let Err(error) = watcher.watch(connection).await else {
+            return;
+        };
+        let Some(limit) = limit(&error) else {
             debug!(%error, "a connection ended early");
+            return;
+        };
+        if let Some(left_out) = self.lines.line(Instant::now().into_std()) {
+            info!(%address, limit, left_out, "closed a connection");
         }
     }
 
     /// Nobody knows whose connection it was.
     fn says_nothing(&self, error: &io::Error) {
-        if let Some(left_out) = self.lines.line(Instant::now()) {
+        if let Some(left_out) = self.lines.line(Instant::now().into_std()) {
             warn!(%error, left_out, "closed a connection that did not say whose it is");
         }
     }
+}
+
+/// Which of the limits here ended a connection, if it was one of them. A connection that is not
+/// used any more ends as well, and nobody has to know.
+fn limit(error: &hyper::Error) -> Option<&'static str> {
+    if error.is_parse_too_large() {
+        return Some("head");
+    }
+    let cause = error.source()?.downcast_ref::<io::Error>()?;
+    (cause.kind() == io::ErrorKind::TimedOut).then_some("answer")
 }
