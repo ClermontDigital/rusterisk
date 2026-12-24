@@ -274,7 +274,8 @@ impl Town {
                         Caller::Device(device(extension, n))
                     }
                 };
-                self.dial(from, *number.get(&NUMBERS), is_urgent, can);
+                let number = number.get(&NUMBERS);
+                self.dial(from, number, is_urgent, can);
             }
             Action::Talk {
                 who,
@@ -284,7 +285,8 @@ impl Town {
             } => {
                 let (extension, n) = *who.get(&PHONES[..5]);
                 let from = Caller::Device(device(extension, n));
-                self.dial(from, *number.get(&NUMBERS[..3]), is_urgent, can);
+                let number = number.get(&NUMBERS[..3]);
+                self.dial(from, number, is_urgent, can);
                 self.settle();
                 let mut legs = self.sip.legs.iter();
                 let called = legs.find(|(_, leg)| leg.state == State::IsCalled);
@@ -556,7 +558,12 @@ impl Town {
         self.compare();
         for output in out.clone() {
             match output {
-                Output::Signal(order) => self.to_sip[lane_of_signal(&order)].push_back(order),
+                Output::Signal(order) => {
+                    if let SignalOrder::Check { lane, .. } = order {
+                        self.sip.is_checked(lane);
+                    }
+                    self.to_sip[lane_of_signal(&order)].push_back(order);
+                }
                 Output::Sound(order) => self.to_sound[lane_of_sound(&order)].push_back(order),
                 Output::Journal(..) => {}
                 Output::Tell(event) => panic!("nothing to tell yet: {event:?}"),
