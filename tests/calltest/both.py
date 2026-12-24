@@ -23,6 +23,9 @@ from .site import engine, sip_answers
 
 DATABASE = "/data/rusterisk.db"
 KEPT = f"{DATABASE}.kept"
+# What the engine says in every one of these tests, because run.sh sets them.
+FOR_TESTS = ("Settings are used that are only for tests, and an office must not have them: "
+             "RUSTERISK_TEST_SOUND_PORTS, RUSTERISK_TEST_RING_SECONDS")
 # Seconds for the two to agree again. After each attempt that fails, the server waits twice as long,
 # and it was alone for a few seconds at most.
 AGAIN = 10
@@ -67,8 +70,9 @@ def first_contact(office):
     took = office.agree()
     status = office.until(lambda says: says["emergency"], 2, "it to say how the engine is")
     check(status["emergency"] == [{"office": 1, "state": "no_route"}], f"{status['emergency']}")
-    office.until(lambda says: says["engine_status"] and not office.warnings(says), 12,
-                 "the engine to have nothing to say that somebody should look at")
+    # Every other warning would be one that somebody has to look at.
+    office.until(lambda says: office.warnings(says) == [FOR_TESTS], 12,
+                 "the engine to warn of its settings for tests, and of nothing else")
     for _ in range(3):
         with Server() as second:  # of the same user, but not the server
             second.wait_closed(1)

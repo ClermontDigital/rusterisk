@@ -8,9 +8,12 @@ import time
 
 from .results import Failed, check
 from .sip import SipPhone
-from .site import Site, engine
+from .site import RING_FOR, Site, engine
 
 TOKEN = "/data/admin-token"  # the disk of the server belongs to the same user as the tests
+# The longest that a call can go on when nobody takes it: `RINGS_WITHIN` of limits.rs, and then what
+# the site says.
+NOBODY_AFTER = 15 + RING_FOR
 
 
 class Office(Site):
@@ -167,11 +170,13 @@ class Changes(threading.Thread):
         for username, login in list(self.logins.items())[-10:]:
             with SipPhone(engine(), username, login["password"]) as phone:
                 got = phone.register()
+                if got.answered:  # or whoever calls it would wait for it to ring
+                    check(phone.register(expires=0).answered, "a phone cannot sign out")
             check(got.answered == (username in there), "the engine and the server do not agree "
                   f"about a phone. For the server it is {username in there}, and it hears {got}")
         for number in self.numbers:
             # Nobody has heard the password of the last one, so only calls show whether it is there.
-            got = anna.invite(number)
+            got = anna.invite(number, timeout=NOBODY_AFTER + 2)
             check(got.status == (480 if number in listed else 404), f"the server has {number}: "
                   f"{number in listed}. Whoever calls it hears {got}")
             if number in listed:
