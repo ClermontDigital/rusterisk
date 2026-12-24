@@ -74,6 +74,7 @@ suite() {
     --env RUSTERISK_TEST_RING_SECONDS="$ring_seconds" \
     --env RUSTERISK_TEST_SOUND_PORTS="$sound_ports" \
     --env RUSTERISK_TEST_ENGINE="${engine_state:-}" \
+    --env RUSTERISK_TEST_PROGRAM="${program:-}" \
     "$phones_image" python3 -m calltest.suite "$name" "$1"
 }
 
@@ -110,6 +111,13 @@ if ! is_ready; then
   docker logs "$run-engine" >&2
   exit 1
 fi
+
+# How large the program is, when its container started, and when it was ready. It is all that the
+# image has in it.
+program="$(docker cp "$run-engine:/rusterisk-engine" - | wc -c | tr -d ' ')"
+program="$program $(docker inspect --format '{{.State.StartedAt}}' "$run-engine")"
+program="$program $(awk '/ready for calls/ { print $1; exit }' \
+  <<<"$(docker logs --timestamps "$run-engine" 2>&1)")"
 
 # The phones cannot pause the engine themselves, so they ask for it with "host: pause 8".
 obey() {
