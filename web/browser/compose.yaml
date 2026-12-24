@@ -1,0 +1,16 @@
+# For the job "Pages in a real browser", together with the compose.yaml of the whole repository.
+services:
+  engine:
+    environment:
+      # The server gives it the site, as in an office. The file is there, and nobody reads it.
+      RUSTERISK_SITE_FILE: !reset null
+
+  server:
+    # A browser reaches it here without a certificate. Chrome takes http://localhost for safe.
+    network_mode: host
+    networks: !reset []
+    environment:
+      RUSTERISK_DEV_LISTEN: 127.0.0.1:8080
+      RUSTERISK_NAME: localhost
+      RUSTERISK_URL: http://localhost:8080
+      RUSTERISK_WS_URL: ws://localhost:8088/ws

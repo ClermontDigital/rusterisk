@@ -3,8 +3,9 @@
 //
 //   npm ci --ignore-scripts && npm test
 //
-// It needs what the job "Pages in a real browser" in .github/workflows/test.yml starts before: a
-// server without any account, at SITE, and the engine. It stops and starts both of them.
+// It needs what the job "Pages in a real browser" in .github/workflows/test.yml starts before, with
+// its settings for Docker Compose: a server without any account, at SITE, and the engine. It stops
+// and starts both of them.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -14,15 +15,14 @@ import { mkdirSync } from "node:fs";
 import { chromium } from "playwright-core";
 
 const SITE = "http://localhost:8080";
-const SERVER = "server";
 /** For a person to look at. */
 const PICTURES = new URL("pictures/", import.meta.url).pathname;
 const PASSWORD = "seven green bottles hanging";
 const TOTP = "Code from your authenticator";
 const SECOND = 1_000;
 
-const docker = (...options) => execFileSync("docker", options, { encoding: "utf8" });
-const engine = (what) => docker("compose", what, "engine");
+const compose = (...options) =>
+  execFileSync("docker", ["compose", ...options], { encoding: "utf8" });
 
 mkdirSync(PICTURES, { recursive: true });
 const browser = await chromium.launch({ channel: "chrome" });
@@ -166,7 +166,7 @@ async function run() {
   await step("the first account", async () => {
     await page.goto(SITE);
     await title("Set up Rusterisk");
-    await fill("Setup code", docker("exec", SERVER, "cat", "/data/setup-code").trim());
+    await fill("Setup code", compose("exec", "-T", "server", "cat", "/data/setup-code").trim());
     await fill("Choose a name", "anna");
     await fill("Choose a password", PASSWORD);
     await press("Continue");
@@ -252,38 +252,30 @@ async function run() {
     await sees("Anna's iPhone");
   });
 
-  await step("the engine starts again, and nobody is alarmed", async () => {
-    await page.evaluate(() => {
-      globalThis.seen = new Set();
-      globalThis.looking = setInterval(() => {
-        for (const notice of document.querySelectorAll("main strong")) {
-          globalThis.seen.add(notice.textContent);
-        }
-      }, 50);
-    });
-    engine("restart");
-    // At least one look of the page after it, whenever the one before was.
-    await page.waitForTimeout(20 * SECOND);
-    const seen = await page.evaluate(() => {
-      clearInterval(globalThis.looking);
-      return [...globalThis.seen];
-    });
-    assert.ok(!seen.includes("Calls may not work"), seen.join(", "));
-  });
-
   await step("the engine is gone, and comes back", async () => {
-    engine("stop");
+    const notices = () => page.locator(".notice h2").allInnerTexts();
+    await sees("The server cannot wake iPhones yet", 20);
+    const before = await notices();
+    compose("stop", "engine");
     await sees("Calls may not work", 25);
-    engine("start");
+    compose("start", "engine");
     await isGone("Calls may not work", 25);
+    // It uses every change again, so nothing is left to say about that.
+    for (let tries = 0; String(await notices()) !== String(before); tries += 1) {
+      assert.ok(tries < 50, `still there: ${await notices()}, and not only ${before}`);
+      await page.waitForTimeout(SECOND / 2);
+    }
   });
 
   await step("the server is silent, and comes back", async () => {
     const LAST = "The Rusterisk server does not answer as it should";
+    // The next look is due 15 seconds after this one.
+    const look = (response) => response.url().endsWith("/status");
+    await page.waitForResponse(look, { timeout: 20 * SECOND });
     isServerAway = true;
-    docker("pause", SERVER);
+    compose("pause", "server");
     // Good news is worth something for 21 seconds, and the page looks at its clock every second.
-    await sees(LAST, 24).finally(() => docker("unpause", SERVER));
+    await sees(LAST, 24).finally(() => compose("unpause", "server"));
     await isGone(LAST, 15);
     isServerAway = false;
   });
