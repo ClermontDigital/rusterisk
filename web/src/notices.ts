@@ -346,10 +346,11 @@ function warnings({ engine_status: said }: Status): Notice[] {
 export function whoIsCalling(status: Status | null): string {
   const said = status !== null && isUnderstood(status) ? status.engine_status : null;
   if (said === null) return "This page does not know whether anybody is on the phone.";
-  const { legs, emergency_legs: urgent } = said;
-  if (legs === 0) return "Nobody is on the phone now.";
-  const isOne = legs === 1;
-  const calls = isOne ? "1 phone is in a call now" : `${legs} phones are in calls now`;
+  const { legs: ordinary, emergency_legs: urgent } = said;
+  const all = ordinary + urgent;
+  if (all === 0) return "Nobody is on the phone now.";
+  const isOne = all === 1;
+  const calls = isOne ? "1 phone is in a call now" : `${all} phones are in calls now`;
   if (urgent === 0) return `${calls}.`;
   return `${calls}, ${isOne ? "" : `${urgent} of them `}to emergency services.`;
 }

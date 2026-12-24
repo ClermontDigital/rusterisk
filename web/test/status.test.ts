@@ -246,14 +246,18 @@ test("nobody can end the calls of others without knowing of them, or a call for 
   assert.ok(page.has("Try it now"));
   // Someone was about to press it.
   [...document.querySelectorAll("button")].find((one) => words(one) === "Try it now")?.focus();
-  answer = calls(2, 1);
+  answer = calls(0, 2);
   await page.later();
-  await says("2 phones are in calls now, 1 of them to emergency services.");
+  await says("2 phones are in calls now, 2 of them to emergency services.");
+  assert.ok(!page.says("Nobody is on the phone now."));
   assert.ok(!page.has("Try it now"));
   assert.ok(page.has("Not now"));
   await until("the focus is where the button was", () =>
     words(document.activeElement).startsWith("Somebody needs help."),
   );
+  answer = calls(2, 1);
+  await page.later();
+  await says("3 phones are in calls now, 1 of them to emergency services.");
 
   answer = new Refused(502, "bad_gateway");
   await page.later();
