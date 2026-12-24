@@ -874,6 +874,8 @@ These are for tests only, and an engine in an office has none of them. If one is
 | `RUSTERISK_TEST_SOCKET` | Another place for `engine.sock` |
 | `RUSTERISK_TEST_DATA` | Another folder than `/var/lib/engine` |
 
+The engine's program knows one word. `rusterisk-engine healthcheck` says whether the engine of this container has started well. In the first minute after a start, Docker asks it once a second until it says yes, and otherwise every 30 seconds. It ends with 0 once everything is open and all threads have been running for 10 seconds. Otherwise it says why, and ends with 1. It does not look at the server or at the disk, because calls go on without them. A thread that stands still later is not its work: the watchdog ends the program for that. It looks at process 1, so the engine cannot run with `init: true` or `pid: host`. Any other word ends with 2, and starts nothing.
+
 ### Settings of the site
 
 | Setting | Meaning |
