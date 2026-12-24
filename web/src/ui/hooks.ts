@@ -74,7 +74,7 @@ export function useLoad<T>(
         if (signal.aborted) return TRY_AGAIN;
         // What was there stays, because old data with an error is more use than none.
         setState((before) => ({ data: before.data, error }));
-        if (isUnanswered(error) || isBusy(error)) return TRY_AGAIN;
+        if (isUnanswered(error) || isBusy(error)) return Math.max(TRY_AGAIN, waitAfter(error));
       }
       return null;
     });

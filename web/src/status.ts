@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, api, type Platform, type Status } from "./api.ts";
 import { goneForAMoment, isUnderstood, usesAllChanges } from "./engine.ts";
-import { isBusy } from "./errors.ts";
+import { isBusy, waitAfter } from "./errors.ts";
 import { mobilePlatforms } from "./notices.ts";
 import { type Removal, stillWaiting } from "./removals.ts";
 import { keepLooking, whileSeen } from "./seen.ts";
@@ -81,6 +81,7 @@ export function useStatus(): Watch {
         }
       } catch (error) {
         if (signal.aborted) return next;
+        next = Math.max(next, waitAfter(error));
         if (!isBusy(error)) failures += 1;
         if (failures >= NO_ANSWER || isOld()) setAnswers(false);
       }
