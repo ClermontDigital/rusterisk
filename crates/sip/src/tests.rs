@@ -4,6 +4,7 @@
 mod calls;
 mod hostile;
 mod odd;
+mod ports;
 mod registering;
 mod rounds;
 mod upkeep;
@@ -306,7 +307,10 @@ struct Phone {
     password: &'static str,
     /// Used in place of what follows from the password.
     digest: Option<&'static str>,
+    /// Where it listens.
     at: String,
+    /// Where it sends from, if that is another port. Then it does not ask for `rport`.
+    sends_from: Option<String>,
     /// Counts what it has sent, so that nothing looks the same twice.
     n: u32,
     /// The challenge that it answers, and how often it has.
@@ -321,6 +325,7 @@ impl Phone {
             password,
             digest: None,
             at: at.into(),
+            sends_from: None,
             n: 0,
             nonce: String::new(),
             count: 0,
@@ -363,6 +368,7 @@ impl Phone {
         self.n += 1;
         let (id, at, n) = (self.id, self.at.clone(), self.n);
         let authorization = self.authorization(method, uri);
+        let rport = if self.sends_from.is_none() { ";rport" } else { "" };
         // Phones use one name for all their registrations.
         let call_id = match method {
             "REGISTER" => format!("registrations-of-{id}"),
@@ -374,7 +380,7 @@ impl Phone {
         };
         format!(
             "{method} {uri} SIP/2.0\r\n\
-             Via: SIP/2.0/UDP {at};rport;branch=z9hG4bK{id}.{n}\r\n\
+             Via: SIP/2.0/UDP {at}{rport};branch=z9hG4bK{id}.{n}\r\n\
              Max-Forwards: 70\r\n\
              From: \"A phone\" <sip:{id}@192.168.1.2>;tag=from{n}\r\n\
              To: {to}\r\n\
@@ -394,14 +400,15 @@ impl Phone {
         more: &str,
     ) -> String {
         let at = self.at.clone();
+        let from = self.sends_from.as_ref().unwrap_or(&at).clone();
         if self.nonce.is_empty() {
             let request = self.request(method, uri, to, more);
-            world.send(&at, &request);
+            world.send(&from, &request);
             let challenge = world.got_one(&at, "401");
             self.take_challenge(&challenge);
         }
         let request = self.request(method, uri, to, more);
-        world.send(&at, &request);
+        world.send(&from, &request);
         request
     }
 

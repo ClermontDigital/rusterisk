@@ -108,7 +108,9 @@ impl Office {
         }
         for (to, got) in std::mem::take(&mut self.world.packets) {
             got.body();
-            let at = [ANNA_AT, BEN_AT].into_iter().find(|at| path(at) == to);
+            // Damage to `Via` can make it another port of the same phone.
+            let mut phones = [ANNA_AT, BEN_AT].into_iter();
+            let at = phones.find(|at| path(at).sender() == to.sender());
             let at = at.unwrap_or_else(|| panic!("sent to a stranger: {}", got.text));
             assert!(got.all("Evil").is_empty());
             match got.what() {

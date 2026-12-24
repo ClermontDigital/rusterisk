@@ -15,6 +15,9 @@ use types::Sdp;
 /// office there is hardly ever one.
 const MOST_ON_THE_WAY: usize = 10;
 
+/// Where someone listens who names no port.
+const SIP_PORT: u16 = 5060;
+
 /// How many seconds a phone should wait before it asks again for what we cannot do just now.
 const RETRY_AFTER: u32 = 2;
 
@@ -431,6 +434,8 @@ pub fn seconds(text: &str) -> Option<u32> {
 /// What every reply repeats from its request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Echo {
+    /// To which port of the sender the replies go. `None`: the one that the request came from.
+    pub port: Option<u16>,
     /// `Via`, `From`, `Call-ID`, `CSeq` and `Timestamp`, ready to be sent.
     head: Box<str>,
     /// `Record-Route`, only for replies that begin a call.
@@ -472,6 +477,7 @@ impl Echo {
         }
         let to: Box<str> = headers.all(Name::To).next()?.into();
         let echo = Self {
+            port: via.port_for_replies(),
             head: head.0.into(),
             routes: routes.0.into(),
             has_tag: tag(&to).is_ok_and(|tag| tag.is_some()),
@@ -670,7 +676,7 @@ impl Uri {
         self.scheme == other.scheme
             && self.user == other.user
             && self.host == other.host
-            && self.port.unwrap_or(5060) == other.port.unwrap_or(5060)
+            && self.port.unwrap_or(SIP_PORT) == other.port.unwrap_or(SIP_PORT)
     }
 }
 
@@ -756,6 +762,7 @@ fn param<'a>(params: &[(&'a str, Option<&'a str>)], name: &str) -> Option<&'a st
 struct Via {
     transport: Box<str>,
     sent_by: Box<str>,
+    port: Option<u16>,
     /// Empty for phones that follow the older RFC 2543.
     branch: Box<str>,
     params: Vec<(Box<str>, Option<Box<str>>)>,
@@ -772,7 +779,7 @@ impl Via {
             return None;
         }
         let (host, port) = host_and_port(sent_by.trim_matches(is_space))?;
-        let port = port.map(|port| format!(":{port}")).unwrap_or_default();
+        let its_port = port.map(|port| format!(":{port}")).unwrap_or_default();
         let params = read_params(params)?;
         let branch = param(&params, "branch").unwrap_or_default();
         if !branch.is_empty() && !is_plain(branch) {
@@ -781,20 +788,30 @@ impl Via {
         let owned = |(name, value): &(&str, Option<&str>)| ((*name).into(), value.map(Into::into));
         Some(Self {
             transport: transport.into(),
-            sent_by: format!("{host}{port}").into(),
+            sent_by: format!("{host}{its_port}").into(),
+            port,
             branch: branch.into(),
             params: params.iter().map(owned).collect(),
         })
     }
 
-    /// Says where the request really came from, as in RFC 3581.
+    /// Whether the sender wants replies at the port that it sends from, as in RFC 3581.
+    fn asks_for_port(&self) -> bool {
+        let mut names = self.params.iter().map(|(name, _)| name);
+        names.any(|name| name.eq_ignore_ascii_case("rport"))
+    }
+
+    /// As in section 18.2.2 of RFC 3261. Some phones send from one port and listen on another.
+    fn port_for_replies(&self) -> Option<u16> {
+        (!self.asks_for_port()).then(|| self.port.unwrap_or(SIP_PORT))
+    }
+
+    /// Says where the request really came from.
     fn with_source(&self, source: Option<SocketAddr>) -> String {
         let mut text = format!("SIP/2.0/{} {}", self.transport, self.sent_by);
-        let mut asks_for_port = false;
         for (name, value) in &self.params {
-            if name.eq_ignore_ascii_case("rport") {
-                asks_for_port = true;
-            } else if !name.eq_ignore_ascii_case("received") {
+            let is = |known: &str| name.eq_ignore_ascii_case(known);
+            if !is("rport") && !is("received") {
                 text.push(';');
                 text.push_str(name);
                 if let Some(value) = value {
@@ -805,7 +822,7 @@ impl Via {
         }
         if let Some(source) = source {
             text.push_str(&format!(";received={}", source.ip()));
-            if asks_for_port {
+            if self.asks_for_port() {
                 text.push_str(&format!(";rport={}", source.port()));
             }
         }

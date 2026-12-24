@@ -56,6 +56,14 @@ fn at(address: &str) -> Path {
     Path::Udp { socket: 0, remote }
 }
 
+/// Whether both are the same machine. A message can say on which port of it the reply is wanted.
+fn is_same_machine(a: Path, b: Path) -> bool {
+    match (a, b) {
+        (Path::Udp { remote: a, .. }, Path::Udp { remote: b, .. }) => a.ip() == b.ip(),
+        _ => a == b,
+    }
+}
+
 fn local() -> Net {
     "192.168.0.0/16".parse().unwrap()
 }
@@ -180,7 +188,7 @@ impl World {
         assert!(next.is_none_or(|next| next > self.now), "it would spin");
         for (path, packet) in &out.packets {
             assert!(is_in_office(*path), "a packet for {path:?}");
-            if *path != at(STRANGER) {
+            if !is_same_machine(*path, at(STRANGER)) {
                 self.remember(*path, packet);
             }
         }
@@ -252,7 +260,8 @@ impl World {
         }
         if path == at(STRANGER) {
             assert!(out.events.is_empty(), "a stranger did something");
-            assert!(out.packets.iter().all(|(to, _)| *to == path));
+            let is_back = |(to, _): &(Path, Vec<u8>)| is_same_machine(*to, path);
+            assert!(out.packets.iter().all(is_back));
             let length: usize = out.packets.iter().map(|(_, packet)| packet.len()).sum();
             assert!(length <= 2 * bytes.len(), "a long reply to a stranger");
         }
