@@ -255,9 +255,8 @@ pub fn read(files: &impl Files, path: &str, most: usize) -> io::Result<Option<Ve
         return Ok(None);
     };
     let parts = bytes.split_at_checked(FIRST_LINE);
-    let is_other = |(line, content): (&[u8], &[u8])| {
-        line.strip_suffix(b"\n") != Some(sum(content).as_bytes())
-    };
+    let is_other =
+        |(line, content): (&[u8], &[u8])| line.strip_suffix(b"\n") != Some(sum(content).as_bytes());
     if parts.is_none_or(is_other) {
         return Err(io::Error::other("it is damaged"));
     }

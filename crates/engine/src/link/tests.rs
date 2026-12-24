@@ -301,10 +301,7 @@ fn a_site_that_cannot_be_saved_is_used_all_the_same() {
     let mut server = bench.server();
     assert!(!bench.status(&mut server).saved);
     let mut apply_next = |revision, saved| {
-        server.say(&apply(Site {
-            revision,
-            ..site()
-        }));
+        server.say(&apply(Site { revision, ..site() }));
         assert_eq!(bench.use_site().revision, revision);
         let mut heard = Vec::new();
         while !matches!(heard.last(), Some(Event::Applied { .. })) {
