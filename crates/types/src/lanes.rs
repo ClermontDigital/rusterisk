@@ -2,7 +2,9 @@
 //!
 //! The lane for calls to emergency services is emptied first, and each lane keeps its order. A leg
 //! stays in the lane it began in, so what is said about it arrives in the order in which it was
-//! said. The one exception is an end that makes room for a call to emergency services.
+//! said. There are two exceptions. An end that makes room for a call to emergency services goes in
+//! the lane for those. And a message about two legs in different lanes waits in the ordinary one,
+//! so what is said later about the urgent leg can overtake it. No call has two such legs yet.
 
 use crate::{Cause, Lane, LegId, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
 

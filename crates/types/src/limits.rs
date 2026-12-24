@@ -127,10 +127,10 @@ pub const DIALS_PER_SECOND_OF_STRANGER: usize = 2;
 /// How many strangers are counted one by one, on local networks and over TLS each. The exchange and
 /// signalling both have such a table. If it is full, whoever has a place keeps it, a new one counts
 /// only together with all others, and nobody loses a call. Estimated, not measured: about 0.7 KB
-/// for each in the exchange, and 0.3 in signalling.
+/// for each in the exchange, and 0.3 in signalling. That is 2 MB when all these tables are full.
 pub const STRANGERS_COUNTED: usize = DEVICES;
-/// How often the exchange hears of calls that could not be taken: for a device, twice, and once for
-/// all strangers.
+/// How often the exchange hears of calls that could not be taken: for a device, twice, for each
+/// stranger with a place in the table, and once for all strangers together.
 pub const IN_VAIN_EVERY: Duration = Duration::from_secs(1);
 /// How often the log has a line about calls that could not be taken or read.
 pub const EMERGENCY_LOG_EVERY: Duration = MINUTE;
@@ -201,6 +201,13 @@ pub const SENTENCE_PAUSE: Duration = Duration::from_secs(2);
 pub const SENTENCE_HEARD_AFTER: Duration = SILENCE_BEFORE_SENTENCE
     .saturating_add(SENTENCE_LENGTH)
     .saturating_add(SENTENCE_PAUSE);
+/// For this long within `SENTENCE_PROTECTED_WITHIN`, all calls of a stranger together keep their
+/// places at a limit for all while they hear it, and one that begins before that is over is heard
+/// whole. The same for a device, twice. Two at once use it up twice as fast. Estimated, not
+/// measured.
+pub const SENTENCE_PROTECTED: Duration = SENTENCE_HEARD_AFTER.saturating_mul(2);
+/// From the first such call on, and then again from the next one after it. Estimated, not measured.
+pub const SENTENCE_PROTECTED_WITHIN: Duration = Duration::from_secs(10 * 60);
 /// While it is heard, all lines are tried again: how often, and how far apart.
 pub const MORE_ROUNDS: usize = 6;
 pub const MORE_ROUNDS_EVERY: Duration = Duration::from_secs(10);
@@ -245,6 +252,10 @@ pub const CALL_BACK_WITHIN: Duration = DAY;
 /// newest one on each line. A line that leaves the site gives its place back. Estimated, not
 /// measured.
 pub const STRANGER_LINES_KEPT: usize = TRUNKS;
+/// The same of devices that are signed in, for each line: the last ones that dialled there, each
+/// of them once. A line or a device that leaves the site gives its place back. Estimated, not
+/// measured.
+pub const DEVICES_KEPT_PER_LINE: usize = PHONES_PER_CALL;
 
 // Calls to the outside.
 
@@ -550,6 +561,8 @@ mod tests {
     fn is_rank(before: &str) -> bool {
         let is_reason = |name: &str| name.chars().all(char::is_alphanumeric);
         before.strip_suffix("=>").is_some_and(|arm| {
+            // An arm that takes several lines ends with one that begins with a bar.
+            let arm = arm.strip_prefix('|').unwrap_or(arm);
             arm.split('|')
                 .all(|one| one.trim().strip_prefix("Cause::").is_some_and(is_reason))
         })
@@ -572,6 +585,10 @@ mod tests {
         }
         if part == "calls" {
             return !(is_rank(before) && after == ",");
+        }
+        // Behind an arm there is either a code, or it can be the limit of a kind of caller.
+        if part == "sip" && before.ends_with("=>") {
+            return !(100..700).contains(&number);
         }
         let limits = [
             "<",
@@ -697,6 +714,7 @@ mod tests {
             ("calls", "Caller::Stranger => 4,"),
             ("calls", "Cause::Busy if is_stranger => 4,"),
             ("calls", "Cause::Busy | Caller::Stranger => 4,"),
+            ("calls", "| Caller::Stranger => 4,"),
             ("calls", "_ => 4,"),
             ("calls", "Cause::Busy => 4 * limits::LEGS,"),
             ("sip", "if now > began + Duration::from_secs(5 * 60) {"),
@@ -709,6 +727,9 @@ mod tests {
             ("sip", "let wait = Duration::new(2, 0);"),
             ("sip", "static MOST: usize = 40;"),
             ("sip", "pub(super) const MOST: usize = 40;"),
+            ("sip", "Caller::Stranger => 2,"),
+            ("sip", "Caller::Stranger => 2 * limits::LEGS,"),
+            ("sip", "_ => 1000,"),
             ("sound", "count.min(3)"),
         ] {
             assert_eq!(typed(part, code).len(), 1, "{part}: {code}");
@@ -721,8 +742,10 @@ mod tests {
             ),
             ("calls", "Cause::Busy => 4,"),
             ("calls", "Cause::Broken | Cause::HungUp => 2,"),
+            ("calls", "| Cause::TooLong => 2,"),
             ("calls", "if legs.len() > 1 { // more than 40"),
             ("sip", "if response.code < 200 {"),
+            ("sip", "| Cause::TooLong => 480,"),
             ("sip", "Duration::from_millis(10 * hundredths)"),
             ("sip", "let mut key = [0; 64];"),
             ("sip", "debug!(\"more than 40\");"),
