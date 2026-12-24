@@ -533,6 +533,26 @@ async fn an_engine_that_has_no_time_is_asked_again() {
     );
 }
 
+/// Nobody has to change anything for that, and the engine does not say when it is ready.
+#[tokio::test]
+async fn an_office_without_phones_waits_for_a_slow_disk() {
+    let setup = Setup::with(QUICK, false).await;
+    setup.fake.goes_wrong(Fault::HasNotRead);
+    setup.fake.start_again();
+    setup.until_reason("which site is on its disk").await;
+    assert_eq!(setup.fake.site(), None);
+    setup.fake.goes_wrong(Fault::None);
+    until(|| async { setup.fake.site() }).await;
+    setup.until_nothing_waits().await;
+    assert_eq!(setup.fake.hellos(), 1);
+
+    // One that may begin with nothing does not have to wait.
+    let setup = Setup::with(QUICK, true).await;
+    setup.fake.goes_wrong(Fault::HasNotRead);
+    setup.fake.start_again();
+    until(|| async { setup.fake.site() }).await;
+}
+
 /// It has answered each time, so nothing has ended because of the site.
 #[tokio::test]
 async fn a_site_that_the_engine_refuses_never_has_to_wait() {

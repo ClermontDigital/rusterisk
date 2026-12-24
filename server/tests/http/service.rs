@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpStream;
 
 use crate::{
-    fake_engine::{self, Fault},
+    fake_engine::{self, DISK_IS_BEHIND, Fault},
     support::{TestServer, exchange, make_pipe, mode, until},
 };
 
@@ -250,7 +250,8 @@ async fn the_status_has_what_the_engine_says() {
             .await
             .json()
     };
-    until(async || status().await["engine_status"].is_object()).await;
+    // Before it had a site, it said that it has none.
+    until(async || status().await["engine_status"]["warnings"] == json!([])).await;
     let known = status().await;
     let expected = json!({
         "version": "0.1.0",
@@ -258,7 +259,7 @@ async fn the_status_has_what_the_engine_says() {
         "emergency_legs": 0,
         "memory_kb": 40_000,
         "processor_ms": 1_500,
-        "warnings": ["Nothing is kept on the disk yet."],
+        "warnings": [],
         "dropped": [{"address": "198.51.100.7", "times": 12}],
     });
     assert_eq!(known["engine_status"], expected);
@@ -266,6 +267,13 @@ async fn the_status_has_what_the_engine_says() {
     assert_eq!(known["emergency"], no_route);
     assert_eq!(known["set_aside"], Value::Null);
     assert_eq!(known["journal"], "ready");
+
+    // What somebody should look at comes in its own words.
+    test.engine.goes_wrong(Fault::CannotSave);
+    test.create("102").await;
+    let expected = json!([DISK_IS_BEHIND]);
+    until(async || status().await["engine_status"]["warnings"] == expected).await;
+
     // Nobody can say then what a call to emergency services would find.
     test.engine.stop();
     until(async || status().await["engine"] == "unreachable").await;
