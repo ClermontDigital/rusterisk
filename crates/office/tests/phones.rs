@@ -369,6 +369,27 @@ fn a_phone_that_does_not_take_the_call() {
     }
 }
 
+/// Longer than other phones ring that stop by themselves, and no longer than it was told.
+#[test]
+fn a_phone_that_keeps_to_the_time_in_an_invite() {
+    let mut line = line(Weather::Fine, 1);
+    line.phones[1].habits.keeps_to_expires = true;
+    line.change = Box::new(|_, text| {
+        let is_invite = text.starts_with("INVITE");
+        let expires = "\r\nExpires: 90\r\nCSeq: ";
+        Some(match is_invite {
+            true => text.replacen("\r\nCSeq: ", expires, 1),
+            false => text,
+        })
+    });
+    line.dial();
+    line.run(89 * SECOND);
+    assert_eq!(line.states(), [Some(State::Ringing); 2]);
+    line.run(2 * SECOND);
+    assert_eq!(ended(&line, 1), [End::Refused(487); 2]);
+    line.close(1);
+}
+
 /// What the RFC forbids, each time in one message. A phone has to notice.
 #[test]
 fn they_complain_about_what_is_wrong() {
