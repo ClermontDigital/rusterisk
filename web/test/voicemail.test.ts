@@ -171,14 +171,12 @@ test("voicemail is switched off only after a question, and on again at once", as
   assert.deepEqual(box.sent, [{ on: false }, { on: true }]);
 });
 
-test("a change that Asterisk does not know yet is not called done", async () => {
+test("a change that the call engine does not know yet is not called done", async () => {
   const { box, answers } = mailbox({});
   box.applied = false;
   const page = openPage(answers);
   await page.click("Switch off listening on desk phones");
-  await page.sees(
-    "This is saved, but Asterisk, the part that handles the calls, does not know yet.",
-  );
+  await page.sees("This is saved, but the call engine does not know yet.");
   assert.ok(!page.says("Desk phones cannot play messages any more."));
 });
 
@@ -266,6 +264,13 @@ test("where the server cannot send mail, the page says who can change that", asy
   await page.sees("This server cannot send mail yet. Ask whoever runs the server");
 });
 
+test("where the call engine takes no messages yet, the page says so", async () => {
+  const off = { ...FINE.voicemail, state: "off" };
+  const status = { "GET status": () => ({ ...FINE, voicemail: off }) };
+  const page = openPage(mailbox({}, status).answers);
+  await page.sees("The call engine does not take messages yet, so callers cannot leave any.");
+});
+
 test("a mailbox that is nearly full is seen before callers are turned away", async () => {
   const list = { "GET extensions": () => [{ ...RECEPTION, nearly_full: true }] };
   const page = open("/", mailbox({ nearly_full: true }, list).answers);
@@ -348,7 +353,7 @@ test("a number that did not change hands is not said to have", async () => {
   await page.click("Delete all this and change the name");
   await page.sees("see whether it was done before you try again");
   assert.ok(!page.says("is still for"));
-  // Asterisk does not know yet, so the phone of the person before may still work.
+  // The call engine does not know yet, so the phone of the person before may still work.
   answer = { applied: false };
   status = { ...FINE, pending_changes: true };
   await page.click("Delete all this and change the name");

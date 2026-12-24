@@ -81,15 +81,39 @@ export interface Pairing {
 }
 
 export interface Status {
-  asterisk: "connected" | "unreachable";
+  engine: "connected" | "unreachable";
+  /** What a call to emergency services would find, for each office. Null while nobody knows. */
+  emergency: OfficeEmergency[] | null;
   pending_changes: boolean;
   pending: { since: string; reason: string } | null;
+  /** The engine has failed with the last change, and uses something older. */
+  set_aside: SetAside | null;
+  /** Phones that are signed in although they were removed. Null while nobody knows. */
+  removed_phones: { username: string; extension: string | null }[] | null;
+  /** Whether the server can save what the engine writes down about calls. */
+  journal: "ready" | "failing";
   /** What wakes iPhones, and what wakes Android phones. */
   push: { apns: ServiceState; fcm: ServiceState };
   mail: ServiceState;
-  voicemail: { state: "ready" | "full" | "unreadable"; bytes: number; limit: number };
+  voicemail: { state: "ready" | "full" | "unreadable" | "off"; bytes: number; limit: number };
   /** Settings of the server that are not valid, so that it works as if they were not there. */
   ignored_settings: string[];
+  /** What the engine was not told, because it is not right. A row is such as "extension 101". */
+  problems: { row: string; rule: string }[];
+}
+
+export interface OfficeEmergency {
+  office: number;
+  /** One of its own lines answers, only one of another office does, none does, or none is set. */
+  state: "line_answers" | "other_office" | "no_line_answers" | "no_route";
+}
+
+export interface SetAside {
+  since: string;
+  /** What was set before, or only what a call to emergency services needs. */
+  in_use: "previous" | "emergency_only";
+  /** When the server tries again. Null when that is left to the engine. */
+  again_at: string | null;
 }
 
 export type ServiceState = "ready" | "not_configured" | "failing";
@@ -370,6 +394,8 @@ export const api = {
 
   status: (background: boolean, signal?: AbortSignal) =>
     request<Status>("GET", "status", { background, signal }),
+  /** Gives the engine the change again that it has set aside. */
+  tryAgain: () => request<Applied>("POST", "engine/try-again", { shownBy: "status" }),
 
   extensions: (background: boolean, signal?: AbortSignal) =>
     request<Extension[]>("GET", LIST, { background, signal }),

@@ -8,6 +8,7 @@ import {
   type Pairing,
   type ServiceState,
 } from "../api.ts";
+import { usesAllChanges } from "../engine.ts";
 import { wakes } from "../notices.ts";
 import { pairingAddress } from "../route.ts";
 import { useSite } from "../site.ts";
@@ -35,7 +36,7 @@ interface Offer extends Pairing {
 
 interface Paired {
   device: Device;
-  /** Whether Asterisk knows about the phone. Without that, calls do not reach it. */
+  /** Whether the call engine knows about the phone. Without that, calls do not reach it. */
   rings: boolean;
   /** Whether it also rings when the app is closed. */
   wakes: ServiceState;
@@ -178,9 +179,9 @@ function WhenItRings({ number, paired }: { number: string; paired: Paired }) {
   if (!paired.rings) {
     return (
       <p>
-        {name} belongs to {number} now, but <strong>it does not ring yet</strong>. Asterisk, the
-        part that handles the calls, could not be told about it. It will ring when the notice about
-        waiting changes has gone.
+        {name} belongs to {number} now, but <strong>it does not ring yet</strong>, because the call
+        engine does not know about it. The notices at the top of the page say why, and the phone
+        rings once that is over.
       </p>
     );
   }
@@ -230,7 +231,9 @@ function Code({ number, offer, onPaired, onAgain }: CodeProps) {
         );
         if (device) {
           const status = await api.status(true, signal);
-          const rings = status.asterisk === "connected" && !status.pending_changes;
+          const rows = [`device ${device.username}`, `extension ${number}`];
+          const isLeftOut = status.problems.some(({ row }) => rows.includes(row));
+          const rings = usesAllChanges(status) && !isLeftOut;
           const paired = { device, rings, wakes: wakes(device.platform, status) };
           if (!signal.aborted) found(paired);
           return;

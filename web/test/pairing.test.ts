@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
 import type { Device, Platform, ServiceState, Status } from "../src/api.ts";
+import { NOT_SAVED } from "../src/engine.ts";
 import {
   FINE,
   held,
@@ -71,10 +72,16 @@ test("a phone that was paired since the page was opened is not taken for the new
   await page.sees("Anna's iPhone now rings when someone calls 101");
 });
 
-test("a phone that Asterisk does not know about does not ring yet", async (t) => {
+test("a phone that the call engine does not know about does not ring yet", async (t) => {
   t.after(() => mock.restoreAll());
   await nextLook();
-  for (const status of [{ pending_changes: true }, { asterisk: "unreachable" as const }]) {
+  const cases: Partial<Status>[] = [
+    { pending_changes: true },
+    { engine: "unreachable" },
+    { problems: [{ row: "device d-new", rule: "An app needs a connection key." }] },
+    { problems: [{ row: "extension 101", rule: "This engine does not like it." }] },
+  ];
+  for (const status of cases) {
     const { answers, devices } = site({ status });
     const page = open("/extensions/101", answers);
     await showCode(page);
@@ -82,6 +89,17 @@ test("a phone that Asterisk does not know about does not ring yet", async (t) =>
     await page.sees("it does not ring yet");
     assert.ok(!page.says("now rings"));
   }
+});
+
+test("a phone rings when only the disk of the engine does not have it", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  const pending = { since: "2026-01-31T09:30:00Z", reason: NOT_SAVED };
+  const { answers, devices } = site({ status: { pending_changes: true, pending } });
+  const page = open("/extensions/101", answers);
+  await showCode(page);
+  devices.push(phone("d-new"));
+  await page.sees("Anna's iPhone now rings when someone calls 101");
 });
 
 test("a phone that cannot be woken is not said to ring when its app is closed", async (t) => {

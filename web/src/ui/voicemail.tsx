@@ -38,8 +38,8 @@ interface Said {
 }
 
 const NOT_YET =
-  "This is saved, but Asterisk, the part that handles the calls, does not know yet. It counts when " +
-  "the notice about waiting changes at the top of the page has gone.";
+  "This is saved, but the call engine does not know yet. The notices at the top of the page say " +
+  "why, and it counts once that is over.";
 
 interface Props {
   extension: Extension;
@@ -106,6 +106,15 @@ export function VoicemailOf({ extension, loaded }: Props) {
     <>
       <h2>Voicemail</h2>
       <LoadState loaded={loaded} />
+      {site.status?.voicemail.state === "off" && (
+        <p className="once">
+          <WarningIcon />
+          <span>
+            The call engine does not take messages yet, so callers cannot leave any. What you set
+            here counts once it does.
+          </span>
+        </p>
+      )}
       <ul className="rows">
         <Setting
           title="Taking messages"

@@ -85,8 +85,8 @@ export function LoadState({ loaded: { data, error, reload } }: { loaded: Loaded<
   );
 }
 
-/** It goes when it is pressed, and also when the page has tried again by itself. */
-function TryAgain({ onAgain }: { onAgain: () => void }) {
+/** It goes when it is pressed, and also when there is nothing to try again any more. */
+export function TryAgain({ onAgain, busy = false }: { onAgain: () => void; busy?: boolean }) {
   const buttons = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = buttons.current;
@@ -96,7 +96,9 @@ function TryAgain({ onAgain }: { onAgain: () => void }) {
   }, []);
   return (
     <div className="buttons" ref={buttons}>
-      <Button onClick={onAgain}>Try again</Button>
+      <Button onClick={onAgain} aria-disabled={busy}>
+        {busy ? "Trying" : "Try again"}
+      </Button>
     </div>
   );
 }

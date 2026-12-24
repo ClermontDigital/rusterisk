@@ -22,11 +22,12 @@ npm run dev      # http://localhost:5173, with the server at http://localhost:80
 - **Requests that nobody asked for** carry `background: true` in `src/api.ts`. Otherwise a page that is left open would keep its session going for ever.
 - **What is shown once is never lost.** The password of a phone, a setup code and recovery codes go through `useShowOnce` in `src/ui/once.tsx`. They stay on the screen until someone says that they are safe.
 - **Playing is not hearing.** A message counts as heard for someone with a link once there is sound. An administrator who plays one leaves it new, unless they say otherwise, because the person that it is for would miss it.
-- **The first words of every page** say that these phones cannot call emergency services. That includes pages that are loading or have a fault, and `test/notice.test.ts` checks them all.
-- **Never say that calls work** when the page does not know. It knows only what the server said last.
+- **The first words of every page** say that these phones cannot call emergency services, until the server says that a phone line answers for every office. That includes pages that are loading or have a fault, and `test/notice.test.ts` checks them all.
+- **Never say that calls work** when the page does not know. It knows only what the server said last. When there is something in the status that it cannot read, it says so.
 - **Never say that something was done, or was not,** when the answer is not known. `knowsAllEndings` in `src/api.ts` tells the page that people see after a sign-out. A change names in `shownBy` what has to be loaded to see how it ended. Without that, a lost answer stays unknown.
 - **The focus goes somewhere** when a button disappears that had it, because the keyboard and a screen reader would start again at the top. `src/ui/navigation.tsx` has the helpers for that.
 - **Every error says what happened and what to do next**, in `src/errors.ts`. A test fails when the server has an error that is missing there.
+- **The tests know what the server really answers.** A test of the server writes its answers into `server/tests/answers.json` and fails when they were different, so nobody edits that file by hand. `test/answers.ts` compares them with the types in `src/api.ts`, and `npm run check` fails when a name differs.
 
 ## Where things are
 

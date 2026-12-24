@@ -3,29 +3,43 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import type { Platform, ServiceState, Status } from "./api.ts";
-import { mobilePlatforms, NOT_REACHED, noPhoneLine, notices, REFUSED } from "./notices.ts";
+import { isUnderstood, NOT_REACHED, NOT_SAVED, REFUSED } from "./engine.ts";
+import { emergencyWarning, mobilePlatforms, notices } from "./notices.ts";
 import { stillWaiting } from "./removals.ts";
 
 const NO_PUSH: Status["push"] = { apns: "not_configured", fcm: "not_configured" };
+/** Better than any version is yet: it has a phone line. */
 const FINE: Status = {
-  asterisk: "connected",
+  engine: "connected",
+  emergency: [{ office: 1, state: "line_answers" }],
   pending_changes: false,
   pending: null,
+  set_aside: null,
+  removed_phones: [],
+  journal: "ready",
   push: { apns: "ready", fcm: "ready" },
   mail: "ready",
   voicemail: { state: "ready", bytes: 12_000_000, limit: 2_000_000_000 },
   ignored_settings: [],
+  problems: [],
 };
+const SINCE = "2026-01-31T09:30:00Z";
 const WAITING: Status = {
   ...FINE,
   pending_changes: true,
-  pending: { since: "2026-01-31T09:30:00Z", reason: "The call engine is being told now." },
+  pending: { since: SINCE, reason: "The call engine is being told now." },
 };
 const DOWN: Status = {
   ...FINE,
-  asterisk: "unreachable",
+  engine: "unreachable",
   pending_changes: true,
-  pending: { since: "2026-01-31T09:30:00Z", reason: "The call engine cannot be reached." },
+  pending: { since: SINCE, reason: NOT_REACHED },
+};
+/** The engine has the changes, and only its disk has not. */
+const UNSAVED: Status = { ...WAITING, pending: { since: SINCE, reason: NOT_SAVED } };
+const ASIDE: Status = {
+  ...WAITING,
+  set_aside: { since: SINCE, in_use: "previous", again_at: null },
 };
 const NONE: ReadonlySet<Platform> = new Set();
 const ids = (...args: Parameters<typeof notices>) => notices(...args).map(({ id }) => id);
@@ -36,42 +50,86 @@ test("nothing is said when all is well, or when nothing is known yet", () => {
 });
 
 test("each problem has its own notice", () => {
-  assert.deepEqual(ids({ ...FINE, asterisk: "unreachable" }, true, [], NONE), ["asterisk"]);
+  assert.deepEqual(ids({ ...FINE, engine: "unreachable" }, true, [], NONE), ["engine"]);
   assert.deepEqual(ids(WAITING, true, [], NONE), ["pending"]);
   assert.deepEqual(ids(DOWN, true, [{ what: "the desk phone d1", at: 1 }], NONE), [
-    "asterisk",
+    "engine",
     "removals",
   ]);
+  assert.deepEqual(ids({ ...FINE, journal: "failing" }, true, [], NONE), ["journal"]);
 });
 
-test("an Asterisk that refuses the server is not restarted, and calls go on", () => {
-  const refused = { ...DOWN, pending: { since: "2026-01-31T09:30:00Z", reason: REFUSED } };
-  const [asterisk, pending] = notices(refused, true, [], NONE);
-  assert.equal(asterisk?.title, "Changes do not reach the phones");
-  assert.match(asterisk?.text ?? "", /Calls go on, but/);
-  assert.match(asterisk?.text ?? "", /no second Rusterisk server/);
-  assert.match(asterisk?.text ?? "", /Do not restart/);
-  assert.doesNotMatch(asterisk?.text ?? "", /check that Asterisk is running/);
+test("what the server does not say, or says in new words, is never taken for good news", () => {
+  const rightWhenNull = ["pending", "set_aside"];
+  for (const field of Object.keys(FINE)) {
+    for (const value of [undefined, null, "new"]) {
+      if (value === null && rightWhenNull.includes(field)) continue;
+      const status = { ...FINE, [field]: value } as Status;
+      const isSaid = ids(status, true, [], NONE).length > 0 || emergencyWarning(status) !== null;
+      assert.ok(isSaid, `${field}: ${value}`);
+    }
+  }
+  const [unreadable] = notices({ ...FINE, engine: "new" } as unknown as Status, true, [], NONE);
+  assert.equal(unreadable?.id, "unreadable");
+  assert.match(unreadable?.text ?? "", /^This page cannot tell whether calls work\. .*load the/);
+});
+
+test("every state that the server can name is known here", () => {
+  const states: [string, string, (state: string) => object][] = [
+    ["api/admin.rs", "fn emergency(", (state) => ({ emergency: [{ office: 1, state }] })],
+    ["engine/aside.rs", "impl InUse", (in_use) => ({ set_aside: { since: SINCE, in_use } })],
+    ["voicemail/keeper.rs", "impl VoicemailState", (state) => ({ voicemail: { state } })],
+    ["push/mod.rs", "impl PushState", (state) => ({ push: { apns: state, fcm: state } })],
+  ];
+  for (const [file, start, change] of states) {
+    const source = readFileSync(new URL(`../../server/src/${file}`, import.meta.url), "utf8");
+    const from = source.indexOf(start);
+    const part = source.slice(from, source.indexOf("\n}\n", from));
+    const names = [...part.matchAll(/=> "([a-z_]+)"/g)].map((match) => match[1] ?? "");
+    assert.ok(from >= 0 && names.length >= 2, file);
+    for (const name of names) {
+      assert.ok(isUnderstood({ ...FINE, ...change(name) } as Status), `${file}: ${name}`);
+    }
+  }
+});
+
+test("an engine that refuses the server is not restarted, and calls go on", () => {
+  const refused = { ...DOWN, pending: { since: SINCE, reason: REFUSED } };
+  const [engine, pending] = notices(refused, true, [], NONE);
+  assert.equal(engine?.title, "Changes do not reach the phones");
+  assert.match(engine?.text ?? "", /Calls go on, but/);
+  assert.match(engine?.text ?? "", /no second Rusterisk server/);
+  assert.match(engine?.text ?? "", /Do not restart/);
+  assert.doesNotMatch(engine?.text ?? "", /check that the engine is running/);
   assert.doesNotMatch(pending?.text ?? "", /let this server in/, "said once is enough");
   // With a removed phone there is no notice about waiting changes that could say it.
   const removals = [{ what: "the desk phone d1", at: 1 }];
-  assert.deepEqual(notices(refused, true, removals, NONE)[0], asterisk);
-  // Nobody knows if calls go on when the server does not answer.
-  assert.doesNotMatch(notices(refused, false, [], NONE)[1]?.text ?? "", /Calls go on/);
+  assert.deepEqual(notices(refused, true, removals, NONE)[0], engine);
 });
 
-test("the reason for waiting is said whether Asterisk is there or not", () => {
-  const reason = "The files for Asterisk could not be written.";
+test("nobody is told that calls go on when the engine may have stopped", () => {
+  const [engine] = notices(DOWN, true, [], NONE);
+  assert.equal(engine?.title, "Calls may not work");
+  assert.match(engine?.text ?? "", /If the engine still runs, calls go on, .*Try a call/);
+  assert.match(engine?.text ?? "", /Changes are saved, and wait/);
+});
+
+test("the reason for waiting is said whether the engine is there or not", () => {
+  const reason = "The database could not be read.";
   for (const status of [WAITING, DOWN]) {
-    const pending = { since: "2026-01-31T09:30:00Z", reason };
-    assert.match(notices({ ...status, pending }, true, [], NONE).at(-1)?.text ?? "", /written\./);
+    const pending = { since: SINCE, reason };
+    assert.match(notices({ ...status, pending }, true, [], NONE).at(-1)?.text ?? "", /be read\./);
   }
   assert.doesNotMatch(notices(DOWN, true, [], NONE).at(-1)?.text ?? "", /cannot be reached/);
 });
 
 test("the reasons that these pages know are those of the server", () => {
   const source = readFileSync(new URL("../../server/src/engine.rs", import.meta.url), "utf8");
-  for (const reason of [REFUSED, NOT_REACHED]) assert.ok(source.includes(`"${reason}"`), reason);
+  // A long text goes on in the next line there.
+  const joined = source.replace(/\\\n\s*/g, "");
+  for (const reason of [REFUSED, NOT_REACHED, NOT_SAVED]) {
+    assert.ok(joined.includes(`"${reason}"`), reason);
+  }
 });
 
 test("nobody is told that calls work when the server does not answer", () => {
@@ -79,10 +137,14 @@ test("nobody is told that calls work when the server does not answer", () => {
   assert.deepEqual(others, []);
   assert.match(server?.text ?? "", /^This page cannot tell whether calls work\. Try a call\. /);
   // What is known to have been wrong before is still said, because it may still be so.
-  const [again, asterisk] = notices({ ...FINE, asterisk: "unreachable" }, false, [], NONE);
+  const [again, ...before] = notices(ASIDE, false, [], NONE);
   assert.deepEqual(again, server);
-  assert.equal(asterisk?.title, "Calls may not work");
-  assert.match(asterisk?.text ?? "", /^When the server last answered, it could not reach Asterisk/);
+  assert.deepEqual(
+    before.map(({ id }) => id),
+    ["set-aside"],
+  );
+  assert.match(before[0]?.text ?? "", /^This was so when the server last answered, and may have/);
+  assert.equal(before[0]?.canTryAgain, false, "nobody would hear it");
 });
 
 test("a waiting change says since when, and warns about removed phones", () => {
@@ -117,6 +179,8 @@ test("a removed phone is watched until a later status says that it is done", () 
   assert.deepEqual(stillWaiting(removals, FINE, 200), []);
   const later = { what: "the desk phone d2", at: 300 };
   assert.deepEqual(stillWaiting([...removals, later], FINE, 200), [later]);
+  assert.deepEqual(stillWaiting(removals, UNSAVED, 200), [], "only the disk does not have it");
+  assert.equal(stillWaiting(removals, { ...UNSAVED, engine: "unreachable" }, 200), removals);
 });
 
 test("a setting that the server cannot use is named, with what does not work without it", () => {
@@ -198,9 +262,114 @@ test("the kinds of mobile phone are found among all phones", () => {
   );
 });
 
-test("there is no phone line yet, whatever the status", () => {
-  assert.equal(noPhoneLine(null), true);
-  assert.equal(noPhoneLine(FINE), true);
+type Offices = NonNullable<Status["emergency"]>;
+
+test("a call to emergency services that would go wrong is said before everything else", () => {
+  const said = (...states: Offices[number]["state"][]) =>
+    emergencyWarning({ ...FINE, emergency: states.map((state, i) => ({ office: i + 1, state })) });
+  const NONE_AT_ALL = "These phones cannot call emergency services.";
+  assert.equal(said("no_route"), NONE_AT_ALL);
+  assert.equal(
+    said("no_line_answers"),
+    "These phones may not reach emergency services, because no phone line answers.",
+  );
+  assert.equal(
+    said("line_answers", "no_route", "other_office"),
+    "The phones of office 2 cannot call emergency services.",
+  );
+  assert.equal(
+    said("line_answers", "no_line_answers", "no_line_answers"),
+    "The phones of offices 2 and 3 may not reach emergency services, because no phone line answers.",
+  );
+  // The worse of the two, because it is not better for the others.
+  assert.match(said("no_route", "no_line_answers") ?? "", /^These phones cannot/);
+  assert.equal(said("line_answers", "other_office"), null);
+  // Nobody is signed in, the engine has not said, or it has no phones at all.
+  assert.equal(emergencyWarning(null), NONE_AT_ALL);
+  assert.equal(emergencyWarning({ ...FINE, emergency: null }), NONE_AT_ALL);
+  assert.equal(said(), NONE_AT_ALL);
+});
+
+test("an office whose emergency calls show the address of another one is named", () => {
+  const emergency: Offices = [
+    { office: 1, state: "line_answers" },
+    { office: 2, state: "other_office" },
+  ];
+  const [address, ...others] = notices({ ...FINE, emergency }, true, [], NONE);
+  assert.deepEqual(others, []);
+  assert.equal(address?.title, "Emergency services may send help to the wrong address");
+  assert.match(address?.text ?? "", /^No phone line of office 2 answers\. .*say where they are\.$/);
+});
+
+test("removed phones that are signed in come first, each with its extension", () => {
+  const removed_phones = [
+    { username: "d1", extension: "102" },
+    { username: "d2", extension: null },
+  ];
+  const [phones, ...others] = notices({ ...ASIDE, removed_phones }, true, [], NONE);
+  assert.deepEqual(
+    others.map(({ id }) => id),
+    ["set-aside"],
+  );
+  assert.equal(phones?.title, "2 phones that were removed can still make calls");
+  assert.deepEqual(phones?.items, [
+    "Extension 102: the phone d1",
+    "The phone d2. It is not known any more whose it was",
+  ]);
+  const one = { ...WAITING, removed_phones: removed_phones.slice(0, 1) };
+  assert.equal(
+    notices(one, true, [], NONE)[0]?.title,
+    "A phone that was removed can still make calls",
+  );
+  // The engine has let it go. It only has not said so yet.
+  assert.deepEqual(ids({ ...UNSAVED, removed_phones }, true, [], NONE), ["not-saved"]);
+});
+
+test("a change that was set aside says what works, and what happens next", () => {
+  const [previous, ...others] = notices(ASIDE, true, [], NONE, "UTC");
+  assert.deepEqual(others, [], "the reason for waiting would say it again");
+  assert.equal(previous?.title, "The last change does not work");
+  assert.match(previous?.text ?? "", /^Since .*9:30.* phones and calls work as before it/);
+  assert.match(previous?.text ?? "", /one that was removed last may work again/);
+  assert.match(previous?.text ?? "", /until someone changes something here, or tries again/);
+  assert.match(previous?.text ?? "", /calls that are going on end\.$/);
+  assert.equal(previous?.canTryAgain, true);
+
+  const again_at = "2026-01-31T10:40:00Z";
+  const back: Status = { ...ASIDE, set_aside: { since: SINCE, in_use: "previous", again_at } };
+  const [relapse] = notices(back, true, [], NONE, "UTC");
+  assert.match(relapse?.text ?? "", /disk may be full or broken/);
+  assert.match(relapse?.text ?? "", /The server tries again at .*10:40/);
+
+  const in_use = "emergency_only";
+  const down: Status = { ...ASIDE, set_aside: { since: SINCE, in_use, again_at: null } };
+  const [nothing] = notices(down, true, [], NONE, "UTC");
+  assert.equal(nothing?.title, "No phone works");
+  assert.match(nothing?.text ?? "", /In an emergency, call from a mobile phone\./);
+  assert.match(nothing?.text ?? "", /The engine tries again by itself/);
+  assert.doesNotMatch(nothing?.text ?? "", /calls that are going on|calls work/);
+  assert.equal(nothing?.canTryAgain, true);
+});
+
+test("changes that only the disk does not have are not said to be waiting", () => {
+  const [notice, ...others] = notices(UNSAVED, true, [], NONE);
+  assert.deepEqual(others, []);
+  assert.equal(notice?.title, "The call engine cannot save changes");
+  assert.match(notice?.text ?? "", /^It has the last changes, .*removed may work again/);
+  assert.doesNotMatch(notice?.text ?? "", /do not work yet/);
+});
+
+test("what is not right in the database is named in plain words", () => {
+  const problem = { row: "extension 101", rule: "Its number is not valid." };
+  const [one] = notices({ ...FINE, problems: [problem] }, true, [], NONE);
+  assert.equal(one?.title, "Extension 101 does not work as it should");
+  assert.deepEqual(one?.items, ["Extension 101: Its number is not valid."]);
+  const phone = { row: "device d1", rule: "An app needs a connection key." };
+  const many = [problem, ...Array.from({ length: 12 }, () => phone)];
+  const [all] = notices({ ...FINE, problems: many }, true, [], NONE);
+  assert.equal(all?.title, "Some extensions or phones do not work as they should");
+  assert.equal(all?.items?.[1], "The phone d1: An app needs a connection key.");
+  assert.equal(all?.items?.at(-1), "3 more, which are in the server's log");
 });
 
 test("voicemail that takes no messages says why and what to do", () => {

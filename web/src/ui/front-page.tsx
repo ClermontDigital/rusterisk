@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { NoPhoneLine } from "./notices.tsx";
+import { EmergencyWarning } from "./notices.tsx";
 
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
 
@@ -8,7 +8,7 @@ const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
 export function FrontPage({ children }: { children: ReactNode }) {
   return (
     <div className="front">
-      <NoPhoneLine status={null} />
+      <EmergencyWarning status={null} />
       <header className="front-panel">
         <p className="name">Rusterisk</p>
         <div className="keys" aria-hidden="true">
