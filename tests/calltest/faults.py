@@ -14,7 +14,8 @@ from .softphone import PhoneError, connect, end_call, talk
 from .tests import confirm
 
 NUMBERS = {"101": 1, "102": 1, "103": 1, "104": 1}
-BREAKS_A_CALL = ["*990", "*991", "*992"]
+# What the caller gets. None: nothing, which is not right yet, so this will change to 500.
+BREAKS_A_CALL = {"*990": 500, "*991": None, "*992": 500}
 STALLS = "*993"
 TIMES = 3
 PAUSE = 8  # seconds. After 5 without a word, the engine and the server give each other up.
@@ -45,9 +46,9 @@ def one_call_ends(site, server, first, second):
         connect(first, second, "102")
         started = time.monotonic()
         check(legs(server) == 2, f"{legs(server)} legs, although there is one call")
-        for number in BREAKS_A_CALL * TIMES:
+        for number, wanted in list(BREAKS_A_CALL.items()) * TIMES:
             got = third.invite(number, timeout=2)
-            check(not got.answered, f"{number} was answered: {got}")
+            check(got.status == wanted, f"{number} should have got {wanted}: {got}")
             wait_until(lambda: legs(server) == 2, 5, f"the leg of {number} to be gone")
             got = third.invite("104")
             check(got.answered, f"after {number}, 103 could not call 104: {got}")
