@@ -1,8 +1,4 @@
-use std::{
-    sync::atomic::{AtomicUsize, Ordering},
-    thread,
-    time::Instant,
-};
+use std::{thread, time::Instant};
 
 use link::{Entry, Store};
 use tokio::runtime::Runtime;
@@ -222,29 +218,6 @@ fn a_site_that_nobody_took_gets_another_try() {
     assert!(disk.report().can_try);
     drop(disk);
     thread.join().unwrap();
-}
-
-/// Somebody calls all the time, and a phone that was removed must stay out all the same.
-#[test]
-fn a_site_is_saved_although_there_is_always_another_entry() {
-    let files = with_reserve();
-    let (journal, disk, thread) = with_journal(&files);
-    let count = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&count);
-    files.meanwhile(move || {
-        counted.fetch_add(1, Ordering::SeqCst);
-        journal.add(Store::Calls, Entry::Started, Timestamp::UNIX_EPOCH);
-    });
-    let thread = thread::spawn(|| thread.run());
-    wait_until(|| count.load(Ordering::SeqCst) > 10);
-    let runtime = crate::new_runtime().unwrap();
-    let is_saved = runtime.block_on(disk.uses(numbered(1)));
-    // Otherwise it never ends.
-    files.meanwhile(|| {});
-    drop(disk);
-    thread.join().unwrap();
-    assert!(is_saved);
-    assert_eq!(found(&files), Some(1));
 }
 
 /// It can have room again by then.

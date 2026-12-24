@@ -1037,7 +1037,7 @@ fn without_phones_it_tries_the_last_site_again_when_nobody_calls() {
     // was silent.
     let start = Instant::now();
     assert_eq!(server.hear(), None);
-    assert!(start.elapsed() < SILENT_AFTER);
+    assert!(start.elapsed() < 2 * ALIVE_EVERY);
     let mut server = Server::connect(&bench.path);
     assert_eq!(hello(&mut server), (7, Some(7)));
 }
@@ -1045,61 +1045,57 @@ fn without_phones_it_tries_the_last_site_again_when_nobody_calls() {
 /// A server that has lost its phones could otherwise take away those that the disk still has.
 #[test]
 fn a_site_without_phones_waits_for_one_that_was_read_too_late() {
-    let files = MadeUp::default();
-    let mut kept = Kept::open_somewhere(files.clone());
-    kept.uses(Duration::ZERO, Arc::new(site()));
-    kept.came_too_late(Duration::ZERO);
-    let folder = TempDir::new().unwrap();
-    let path = folder.path().join("engine.sock");
-    let bench = bench_on(
-        folder,
-        path,
-        own_user(),
-        None,
-        (files, kept),
-        Clock::start(),
-    );
-    let mut server = bench.server();
     let mut empty = site();
     empty.database = types::DatabaseId::generate(&mut types::Repeatable::new(6));
     empty.extensions.iter_mut().for_each(|e| e.devices.clear());
-    let mut apply = |allow| {
-        let site = Box::new(empty.clone());
-        server.say(&Order::Apply { site, allow });
-        thread::scope(|scope| {
-            let answer = scope.spawn(|| server.hear());
-            while !answer.is_finished() {
-                match bench.tasks.next() {
-                    Some(Task::Site(_, use_it)) => {
-                        for _ in 0..USERS_OF_A_SITE {
-                            use_it.try_send(()).unwrap();
-                        }
-                    }
-                    // Somebody calls, so it does not use the other one by itself.
-                    Some(Task::Look(say)) => {
-                        let legs = 1;
-                        let seen = Seen::default();
-                        say.send(Seen { legs, ..seen }).unwrap();
-                    }
-                    _ => thread::sleep(Duration::from_millis(1)),
-                }
-            }
-            answer.join().unwrap()
-        })
-    };
-    let allow = Allow {
+    let has_lost_them = Allow {
         remove_all_phones: true,
         ..Allow::default()
     };
-    let start = "The engine does not know yet which site is on its disk";
-    rejected(empty.revision, "site", start, apply(allow));
-    // Unless somebody has said that this is meant.
-    let allow = Allow {
+    let is_meant = Allow {
         other_database: true,
-        ..allow
+        ..has_lost_them
     };
-    let answer = apply(allow);
-    assert!(matches!(answer, Some(Event::Applied { .. })), "{answer:?}");
+    for (good, allow) in [(&empty, is_meant), (&site(), Allow::default())] {
+        let files = MadeUp::default();
+        let mut kept = Kept::open_somewhere(files.clone());
+        kept.uses(Duration::ZERO, Arc::new(site()));
+        kept.came_too_late(Duration::ZERO);
+        let folder = TempDir::new().unwrap();
+        let path = folder.path().join("engine.sock");
+        let disk = (files, kept);
+        let bench = bench_on(folder, path, own_user(), None, disk, Clock::start());
+        let mut server = bench.server();
+        let mut apply = |site: &Site, allow| {
+            let site = Box::new(site.clone());
+            server.say(&Order::Apply { site, allow });
+            thread::scope(|scope| {
+                let answer = scope.spawn(|| server.hear());
+                while !answer.is_finished() {
+                    match bench.tasks.next() {
+                        Some(Task::Site(_, use_it)) => {
+                            for _ in 0..USERS_OF_A_SITE {
+                                use_it.try_send(()).unwrap();
+                            }
+                        }
+                        // Somebody calls, so it does not use the other one by itself.
+                        Some(Task::Look(say)) => {
+                            let legs = 1;
+                            let seen = Seen::default();
+                            say.send(Seen { legs, ..seen }).unwrap();
+                        }
+                        _ => thread::sleep(Duration::from_millis(1)),
+                    }
+                }
+                answer.join().unwrap()
+            })
+        };
+        let start = "The engine does not know yet which site is on its disk";
+        let answer = apply(&empty, has_lost_them);
+        rejected(empty.revision, "site", start, answer);
+        let answer = apply(good, allow);
+        assert!(matches!(answer, Some(Event::Applied { .. })), "{answer:?}");
+    }
 }
 
 /// It is in use then, whether anyone hears of it or not.
