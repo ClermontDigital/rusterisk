@@ -579,6 +579,11 @@ impl Mailer {
         }
     }
 
+    /// Sends this one at once and past the database, which may be what the mail is about.
+    pub async fn send_letter(&self, to: &MailAddress, letter: Letter) -> Result<(), MailTrouble> {
+        self.send_now(self.sender()?, to, letter).await
+    }
+
     fn sender(&self) -> Result<&Sender, MailTrouble> {
         match &self.provider {
             Provider::Configured(sender) => Ok(sender),

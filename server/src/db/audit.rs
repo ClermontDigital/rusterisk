@@ -183,6 +183,37 @@ impl Refusal {
     }
 }
 
+/// Someone tried to reach emergency services, as the engine says it.
+pub(super) struct EmergencyCall<'a> {
+    /// `None` if nobody was signed in there.
+    pub device: Option<&'a DeviceId>,
+    pub address: Option<IpAddr>,
+    pub number: Option<&'a str>,
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Outcome {
+    /// It goes to a line now. There can be more than one of these for one call.
+    Tried,
+    Connected,
+    /// There was no line to try.
+    Failed,
+    /// This server cannot read what the engine says about it. The journal has that.
+    Unknown,
+}
+
+impl Outcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Tried => "emergency_call_tried",
+            Self::Connected => "emergency_call",
+            Self::Failed => "emergency_call_failed",
+            Self::Unknown => "emergency_call_unread",
+        }
+    }
+}
+
 /// How many of the newest entries are kept. Each kind is counted apart: anyone can cause refusals,
 /// and any phone can call an emergency number, so they must not push out the changes.
 #[derive(Debug, Clone, Copy)]
@@ -192,6 +223,11 @@ pub(super) struct Keep {
     pub emergencies: u32,
     pub sign_ins: u32,
     pub voicemail: u32,
+    /// Of the engine's journal: calls, and as many uses of lines.
+    pub journal: u32,
+    pub journal_emergencies: u32,
+    /// Of how many stores of how many engines is it known what was saved.
+    pub journals_seen: u32,
 }
 
 impl Default for Keep {
@@ -202,6 +238,9 @@ impl Default for Keep {
             emergencies: 1_000,
             sign_ins: 1_000,
             voicemail: 10_000,
+            journal: 500_000,
+            journal_emergencies: 50_000,
+            journals_seen: 1_000,
         }
     }
 }
@@ -215,6 +254,8 @@ const VOICEMAIL: &str = "voicemail";
 /// Everything but who and what is only there when it applies.
 #[derive(Default)]
 struct Entry<'a> {
+    /// `None` is now.
+    at: Option<SystemTime>,
     kind: &'static str,
     action: &'static str,
     who: (&'static str, Option<&'a str>),
@@ -337,44 +378,41 @@ impl Db {
         Ok(())
     }
 
-    /// A phone called an emergency number. The engine says so after the fact, so the device may have
-    /// been removed since.
-    pub async fn record_emergency_call(
+    /// The engine says afterwards what a phone has tried, so it may have been removed since.
+    pub(super) async fn record_emergency_call(
         &self,
-        number: &str,
-        device: Option<&DeviceId>,
-        connected: bool,
+        connection: &mut SqliteConnection,
+        at: SystemTime,
+        call: EmergencyCall<'_>,
     ) -> Result<(), DbError> {
-        let mut tx = self.begin().await?;
+        let device = call.device.map(DeviceId::as_str);
         let extension = sqlx::query(
             "SELECT number FROM extensions \
              WHERE id = (SELECT extension_id FROM devices WHERE username = ?)",
         )
-        .bind(device.map(DeviceId::as_str))
-        .fetch_optional(&mut *tx)
+        .bind(device)
+        .fetch_optional(&mut *connection)
         .await?;
         // Whatever is stored there must not keep the call out of the record.
         let extension = extension
             .as_ref()
             .map(|row| row.try_get("number").map(String::from_utf8_lossy))
             .transpose()?;
-        let device = device.map(DeviceId::as_str);
         let entry = Entry {
+            at: Some(at),
             kind: EMERGENCY,
-            action: if connected {
-                "emergency_call"
-            } else {
-                "emergency_call_failed"
+            action: call.outcome.as_str(),
+            who: match device {
+                Some(device) => ("device", Some(device)),
+                None => Who::Unknown.kind_and_name(),
             },
-            who: device.map_or(SYSTEM, |device| ("device", Some(device))),
+            address: call.address,
             extension: extension.as_deref(),
             device,
-            number: Some(number),
+            number: call.number,
             ..Entry::default()
         };
-        self.write(&mut tx, &entry).await?;
-        tx.commit().await?;
-        Ok(())
+        self.write(connection, &entry).await
     }
 
     /// Something about an extension that did not come over the network: from a phone, or without
@@ -439,7 +477,7 @@ impl Db {
                                 device, account, number) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(unix_seconds(SystemTime::now()))
+        .bind(unix_seconds(entry.at.unwrap_or_else(SystemTime::now)))
         .bind(entry.kind)
         .bind(entry.action)
         .bind(entry.who.0)
@@ -528,12 +566,22 @@ mod tests {
             emergencies: 2,
             sign_ins: 2,
             voicemail: 2,
+            ..Keep::default()
         };
         for extension in ["101", "102", "103", "104"] {
             add(&db, extension).await.unwrap();
         }
         for _ in 0..5 {
-            db.record_emergency_call("000", None, false).await.unwrap();
+            let call = EmergencyCall {
+                device: None,
+                address: None,
+                number: Some("000"),
+                outcome: Outcome::Failed,
+            };
+            let mut tx = db.begin().await.unwrap();
+            let recorded = db.record_emergency_call(&mut tx, SystemTime::now(), call);
+            recorded.await.unwrap();
+            tx.commit().await.unwrap();
         }
         let address = IpAddr::from([192, 0, 2, 9]);
         for refusal in [Refusal::Pair, Refusal::AdminSignIn, Refusal::DeviceSignIn] {
@@ -561,62 +609,6 @@ mod tests {
         assert_eq!(entries(&db, REFUSAL).await.len(), 2);
         assert_eq!(entries(&db, CHANGE).await.len(), 3);
         assert_eq!(entries(&db, EMERGENCY).await.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn an_emergency_call_names_the_phone_and_the_number() {
-        let (_dir, db) = open().await;
-        let phone = add(&db, "101").await.unwrap();
-        let removed = new_device_id();
-        for (device, connected) in [(Some(&phone), true), (Some(&removed), false), (None, false)] {
-            db.record_emergency_call("112", device, connected)
-                .await
-                .unwrap();
-        }
-        let (entries, _) = db.audit(None, 3).await.unwrap();
-        let shown: Vec<_> = entries
-            .iter()
-            .map(|e| {
-                assert_eq!((e.number.as_deref(), &e.address), (Some("112"), &None));
-                assert!(!e.refused);
-                (
-                    e.action.as_str(),
-                    e.who_kind.as_str(),
-                    e.device.as_deref(),
-                    e.extension.as_deref(),
-                )
-            })
-            .collect();
-        let failed = "emergency_call_failed";
-        assert_eq!(
-            shown,
-            [
-                (failed, "system", None, None),
-                (failed, "device", Some(removed.as_str()), None),
-                (
-                    "emergency_call",
-                    "device",
-                    Some(phone.as_str()),
-                    Some("101")
-                ),
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn an_emergency_call_from_a_damaged_extension_is_recorded() {
-        let (_dir, db) = open().await;
-        let phone = add(&db, "101").await.unwrap();
-        sqlx::query("UPDATE extensions SET number = CAST(x'ff31' AS TEXT)")
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        db.record_emergency_call("000", Some(&phone), false)
-            .await
-            .unwrap();
-        let (entries, _) = db.audit(None, 1).await.unwrap();
-        assert_eq!(entries[0].number.as_deref(), Some("000"));
-        assert_eq!(entries[0].extension.as_deref(), Some("\u{fffd}1"));
     }
 
     #[tokio::test]

@@ -179,6 +179,24 @@ impl Caretaker {
             recording: None,
         }
     }
+
+    pub fn journal_fails(&self) -> Letter {
+        let mut text = String::from(
+            "Phones and calls work, but the server cannot save what the call engine writes down \
+             about them. So nothing new is recorded, not even calls to emergency services. The \
+             most likely reason is a full disk. The server's log has the details.\n\n\
+             Until this is repaired, the call engine keeps the newest calls, and nothing of those \
+             is lost. This mail comes once a day.\n",
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nHow it is now: {url}\n");
+        }
+        Letter {
+            subject: "Calls are not being recorded".into(),
+            text,
+            recording: None,
+        }
+    }
 }
 
 /// The name is that of one of our own extensions. A number is only digits and a plus.

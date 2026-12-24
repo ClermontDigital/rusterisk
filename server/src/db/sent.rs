@@ -2,6 +2,7 @@
 
 use std::time::SystemTime;
 
+use ::types::limits::LAST_REVISION;
 use sqlx::Row;
 
 use super::{
@@ -55,6 +56,9 @@ impl Db {
         }
         let now = u64::try_from(unix_seconds(SystemTime::now())).unwrap_or_default();
         let next = last.max(highest).saturating_add(1).max(now);
+        if next > LAST_REVISION {
+            return Err(DbError::LastRevision);
+        }
         sqlx::query("UPDATE site SET revision = ?, content = ?")
             .bind(stored(next)?)
             .bind(content)
@@ -160,7 +164,7 @@ impl Db {
 
 /// The engine can say any number.
 fn stored(revision: u64) -> Result<i64, DbError> {
-    i64::try_from(revision).map_err(|_| DbError::Corrupt("revision"))
+    i64::try_from(revision).map_err(|_| DbError::LastRevision)
 }
 
 #[cfg(test)]
@@ -228,7 +232,10 @@ mod tests {
             let revision = db.revision_of("a", in_use, set_aside).await.unwrap();
             assert_eq!(revision, expected, "{in_use} {set_aside:?}");
         }
-        assert!(db.revision_of("a", u64::MAX, None).await.is_err());
+        for highest in [LAST_REVISION, u64::MAX] {
+            let refused = db.revision_of("a", highest, None).await;
+            assert!(matches!(refused, Err(DbError::LastRevision)));
+        }
         assert_eq!(db.revision_of("a", 0, None).await.unwrap(), far + 8);
     }
 

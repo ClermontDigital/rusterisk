@@ -102,6 +102,7 @@ impl Server {
             start_empty: config.start_empty,
             caretaker: config.mail.warnings.clone().map(caretaker),
         };
+        let caretaker = settings.caretaker.clone();
         let (engine, wakes, engine_task) =
             Engine::start(db.clone(), settings, config.timing.engine.clone());
 
@@ -140,6 +141,23 @@ impl Server {
             move || mailer.clone().run()
         };
         let mut side_parts = vec![tokio::spawn(keep_running("mail", START_AGAIN_AFTER, send))];
+        if let Some(caretaker) = caretaker {
+            let (engine, mailer) = (engine.clone(), mailer.clone());
+            let timing = config.timing.engine.clone();
+            let warn = move || {
+                let (mailer, caretaker) = (mailer.clone(), caretaker.clone());
+                engine.clone().warn_of_journal(timing.clone(), move || {
+                    let (mailer, caretaker) = (mailer.clone(), caretaker.clone());
+                    async move {
+                        let letter = caretaker.journal_fails();
+                        let sent = mailer.send_letter(&caretaker.address, letter).await;
+                        sent.is_ok()
+                    }
+                })
+            };
+            let warn = keep_running("warnings", START_AGAIN_AFTER, warn);
+            side_parts.push(tokio::spawn(warn));
+        }
         if config.voicemail.is_available {
             let (voicemail, db) = (voicemail.clone(), db.clone());
             let timing = config.timing.voicemail.clone();
@@ -262,11 +280,22 @@ async fn wait_for_stop(mut stopped: watch::Receiver<bool>) {
 mod tests {
     use std::{path::Path, time::Duration};
 
-    use super::*;
-    use crate::voicemail::VoicemailRules;
+    use link::{Entry, Store};
+    use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
+    use tokio::time::{Instant, sleep};
 
-    async fn start(dir: &Path) -> Server {
-        let config = Config {
+    use super::*;
+    use crate::{
+        config::Timing,
+        engine::EngineTiming,
+        fake_engine::FakeEngine,
+        mail::{MailSettings, fake::FakeServer},
+        types::MailAddress,
+        voicemail::{VoicemailRules, office::until},
+    };
+
+    fn config(dir: &Path) -> Config {
+        Config {
             data_dir: dir.join("data"),
             engine_socket: dir.join("engine.sock"),
             voicemail: VoicemailRules {
@@ -276,8 +305,71 @@ mod tests {
             },
             listen: SocketAddr::from(([127, 0, 0, 1], 0)),
             ..Config::default()
+        }
+    }
+
+    async fn start(dir: &Path) -> Server {
+        Server::start(config(dir)).await.unwrap()
+    }
+
+    /// The disk with the database can be full, so nothing about this mail may need it.
+    #[tokio::test]
+    async fn a_mail_says_that_calls_are_not_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let sql = async |statement: &str| {
+            let file = dir.path().join("data/rusterisk.db");
+            let options = SqliteConnectOptions::new().filename(file);
+            let mut database = options.connect().await.unwrap();
+            let done = sqlx::raw_sql(statement).execute(&mut database);
+            done.await.unwrap();
         };
-        Server::start(config).await.unwrap()
+        let every = Duration::from_millis(500);
+        let mails = FakeServer::start().await;
+        let config = Config {
+            url: Some("https://pbx.example".parse().unwrap()),
+            mail: MailSettings {
+                warnings: MailAddress::parse("sam@office.example").ok(),
+                ..mails.settings()
+            },
+            timing: Timing {
+                engine: EngineTiming {
+                    retry_first: Duration::from_millis(10),
+                    journal_again: Duration::from_millis(10),
+                    warn_after: Duration::from_millis(100),
+                    warn_every: every,
+                    ..EngineTiming::default()
+                },
+                ..Timing::default()
+            },
+            ..config(dir.path())
+        };
+        let fake = FakeEngine::start(dir.path());
+        let server = Server::start(config).await.unwrap();
+        for table in ["journal", "mail_notices"] {
+            sql(&format!(
+                "CREATE TRIGGER no_room_in_{table} BEFORE INSERT ON {table} \
+                 BEGIN SELECT RAISE(ABORT, 'no room'); END"
+            ))
+            .await;
+        }
+        fake.writes(Store::Calls, Entry::Started);
+        let received = async |count| {
+            until(|| async { (mails.received().len() >= count).then_some(()) }).await;
+            mails.received()
+        };
+        let first = received(1).await.remove(0);
+        assert_eq!(first.header("Subject"), "Calls are not being recorded");
+        assert_eq!(first.to, ["sam@office.example"]);
+        let since = Instant::now();
+        received(2).await;
+        // It was on its way for a moment before it was seen here.
+        assert!(since.elapsed() >= every / 2);
+
+        sql("DROP TRIGGER no_room_in_journal").await;
+        until(|| async { (fake.unconfirmed() == 0).then_some(()) }).await;
+        sleep(every * 2).await;
+        assert_eq!(mails.received().len(), 2, "all is well again");
+        server.shutdown().await;
     }
 
     /// Calls need neither of them, so the service carries on.

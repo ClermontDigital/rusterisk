@@ -50,7 +50,7 @@ Rusterisk is not ready for production. An office also needs these:
 ## Server
 
 - Build the commands that `rusterisk` needs: `snapshot`, `check-database` and `check`, and watch the end of the certificate. [ARCHITECTURE.md](ARCHITECTURE.md) says what each must do.
-- Save attempts to call emergency services in the audit record again. Since the server uses the call engine, only the log of the engine has them, until the server saves the engine's journal.
+- Delete the kept entries of the engine's journal by age before the first release, because they say who called whom. Today only their number is limited. `RUSTERISK_CALLS_DAYS` has to hold for them as well, and not only for the history that is made from them. Calls to emergency services may stay longer, in the audit record.
 - Never edit a migration once a site has run it. Add a new one.
 - Start with a database in which a single row belongs to nothing any more, such as a recovery code without its account. Today the server stops and says to restore a backup, and `reset-account` stops as well. Calls go on meanwhile.
 - Let the API list and delete an extension whose stored number is not valid.

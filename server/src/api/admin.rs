@@ -33,6 +33,8 @@ pub struct StatusView {
     /// Those that are signed in all the same, because the engine does not have the newest site.
     /// Null while nobody knows.
     removed_phones: Option<Vec<RemovedView>>,
+    /// Whether what the engine writes down about calls gets into the database.
+    journal: &'static str,
     push: PushView,
     mail: &'static str,
     voicemail: VoicemailView,
@@ -184,6 +186,11 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
         pending,
         set_aside,
         removed_phones,
+        journal: if state.engine.saves_journal() {
+            "ready"
+        } else {
+            "failing"
+        },
         push: PushView {
             apns: state.pusher.apple().as_str(),
             fcm: state.pusher.google().as_str(),

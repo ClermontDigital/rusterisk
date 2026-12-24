@@ -30,6 +30,7 @@ use crate::{
 mod accounts;
 mod audit;
 mod files;
+mod journal;
 mod mail;
 mod push;
 mod sent;
@@ -43,6 +44,7 @@ pub use self::{
     },
     audit::{AuditEntry, Caller, Refusal, Who},
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
+    journal::{JournalEntry, Seen},
     mail::{Claim, DueMail, DueNotice, Patience},
     push::Sleeper,
     sent::Removed,
@@ -89,6 +91,8 @@ pub enum DbError {
     /// Someone changed the database by hand, or an update changed a rule.
     #[error("the database holds an invalid {0}")]
     Corrupt(&'static str),
+    #[error("the engine names a site with a number that no later one can follow")]
+    LastRevision,
 }
 
 pub struct NewDevice<'a> {

@@ -27,6 +27,33 @@ CREATE TABLE set_aside (
     told     INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
+-- What the call engine has written down: calls, uses of lines, and calls to emergency services.
+CREATE TABLE journal (
+    store   TEXT    NOT NULL CHECK (store IN ('calls', 'emergency', 'lines')),
+    -- Counts what was saved in this store, whatever engine it came from.
+    place   INTEGER NOT NULL,
+    -- The engine that wrote it, and its number there.
+    journal TEXT    NOT NULL,
+    seq     INTEGER NOT NULL,
+    -- By the clock of the engine, in milliseconds.
+    at      INTEGER NOT NULL,
+    -- As the engine says it. This server may not be able to read what a newer one says.
+    entry   TEXT    NOT NULL,
+    PRIMARY KEY (store, place),
+    UNIQUE (journal, store, seq)
+) STRICT;
+
+-- Up to which number everything was saved. An engine that cannot write to its disk has a journal of
+-- its own for that run, and comes back with the old one later.
+CREATE TABLE journal_seen (
+    journal TEXT    NOT NULL,
+    store   TEXT    NOT NULL,
+    seen    INTEGER NOT NULL,
+    -- Higher for one that was used later.
+    used    INTEGER NOT NULL,
+    PRIMARY KEY (journal, store)
+) STRICT;
+
 -- Every mailbox there has ever been. No number is used again, because the files of the one before
 -- could still be there. They are random, so that this also holds after a database was lost.
 CREATE TABLE mailboxes (
