@@ -37,42 +37,54 @@ const ASKED: &[u8] = b"ASKED as a client would";
 /// What the engine or the server says to that.
 const ANSWERED: &[u8] = b"ANSWERED as the other side would";
 
-/// The program, and an image with nothing in it but the program.
+/// Where a limit is one and a half times what was measured, that is the largest of four runs
+/// on the machines on which GitHub runs these tests, in December 2026.
+///
+/// The program, and an image with nothing in it but the program. Measured were 4,764,672 and
+/// 4,772,864 bytes. One and a half times that would be more than was planned, so these two stay
+/// as they were planned.
 const PROGRAM_BYTES: u64 = 5_000_000;
 const IMAGE_BYTES: usize = 6_000_000;
 /// Memory of its own in kilobytes: with nobody there, with 100 clients, and with every place
-/// taken.
-const PHONES_MEMORY: [usize; 3] = [4 * 1024, 8 * 1024, 16 * 1024];
-const WEB_MEMORY: [usize; 3] = [4 * 1024, 8 * 1024, 14 * 1024];
+/// taken. One and a half times 428, 1,864 and 9,960 for desk phones, and 408, 1,840 and 7,272
+/// for pages.
+const PHONES_MEMORY: [usize; 3] = [642, 2_796, 14_940];
+const WEB_MEMORY: [usize; 3] = [612, 2_760, 10_908];
 /// Every place taken, as much waiting on each connection as fits, and nobody reads: its own
 /// memory and what the kernel holds for its connections, in kilobytes. For desk phones, and for
 /// pages.
 ///
 /// It has four parts: the front's own memory, what the kernel holds for the clients, what is on
-/// the way behind the front, and what is on the way back. The front asks the kernel for half of
-/// what it is to hold, because Linux keeps about twice what it is asked for. Of its own, a full
+/// the way behind the front, and what is on the way back. Measured were 22,308 and 16,212 and
+/// twice 8,550 for desk phones, which is 55,620, and 14,392 and 18,788 and 4,864 and 17,024
+/// for pages, which is 55,068. The limit is a fifth more, in whole megabytes.
+///
+/// The front asks the kernel for half of what it is to hold, because Linux keeps about twice
+/// what it is asked for, and then somewhat more for its own bookkeeping. Of its own, a full
 /// connection takes about 48 KB and not 32: `rustls` keeps the bytes that it has read beside
 /// the piece that it has made of them.
-///
-/// Not measured yet with what the kernel is asked for now. These are what the count gives, and
-/// a fifth more.
-const NOBODY_READS: (usize, usize) = (60 * 1024, 63 * 1024);
-/// What 100,000 connections may leave behind, in kilobytes.
-const LEFT_BEHIND: usize = 2 * 1024;
-/// From the start of the program until its first client is passed on.
-const READY: Duration = Duration::from_millis(300);
-/// From a kill until the next client is passed on, by a front that is started at once.
-const BACK: Duration = Duration::from_secs(1);
-/// Until 64 clients that come at once from one address are all passed on.
-const CROWD: Duration = Duration::from_secs(3);
-/// What the front adds to a message: for half of them, and for 999 of 1,000.
-const ADDED: (Duration, Duration) = (Duration::from_micros(100), Duration::from_millis(2));
-/// A handshake as a client sees it, for half of them. The plan names no number, so this is what
-/// was measured on GitHub's machines, with room.
-const HANDSHAKE: Duration = Duration::from_millis(20);
+const NOBODY_READS: (usize, usize) = (66 * 1024, 65 * 1024);
+/// What 100,000 connections may leave behind, in kilobytes. One and a half times 116.
+const LEFT_BEHIND: usize = 174;
+/// From the start of the program until its first client is passed on. One and a half times
+/// 48 ms, most of which the source of random numbers takes to be made ready.
+const READY: Duration = Duration::from_millis(72);
+/// From a kill until the next client is passed on, by a front that is started at once. One and
+/// a half times 50 ms.
+const BACK: Duration = Duration::from_millis(75);
+/// Until 64 clients that come at once from one address are all passed on. One and a half times
+/// 51 ms.
+const CROWD: Duration = Duration::from_millis(77);
+/// What the front adds to a message: for half of them, and for 999 of 1,000. One and a half
+/// times 30 microseconds and 1.11 ms. The second one was between 0.03 and 1.11 ms, because
+/// these machines are shared with others.
+const ADDED: (Duration, Duration) = (Duration::from_micros(45), Duration::from_micros(1_670));
+/// A handshake as a client sees it, for half of them. No number was planned for it, so this is
+/// one and a half times what was measured, 1.47 ms.
+const HANDSHAKE: Duration = Duration::from_micros(2_200);
 
 /// From the end of a handshake until the first words of the client are behind the front, for
-/// half of them. The plan names no number for this either. Without the front's care a client
+/// half of them. No number was planned for this either. Without the front's care a client
 /// that sends one piece at a time waits 40 ms here.
 const FIRST_WORDS: Duration = Duration::from_millis(20);
 
