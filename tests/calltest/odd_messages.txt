@@ -292,7 +292,8 @@ Content-Type: application/sdp
 Content-Length: {length}
 
 {sdp}
-=== 3.1.2.1 in Contact | 400
+=== 3.1.2.1 in Contact | 401
+# Some phones write a semicolon too many. That cannot be misunderstood.
 INVITE sip:102@{office} SIP/2.0
 Via: SIP/2.0/UDP {me};branch=z9hG4bK{n}
 Max-Forwards: 70
