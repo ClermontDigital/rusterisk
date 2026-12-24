@@ -979,6 +979,54 @@ fn a_device_can_ask_twenty_times_a_second() {
 }
 
 #[test]
+fn ordinary_requests_take_no_room_from_a_call_for_help() {
+    let mut world = World::new();
+    let mut anna = Phone::anna();
+    let mut calls = Vec::new();
+    for number in ["102", "000"] {
+        anna.invite(&mut world, number);
+        world.got_one(ANNA_AT, "100");
+        let SignalEvent::Called { leg, .. } = world.event() else {
+            panic!("no call");
+        };
+        answer(&mut world, leg);
+        let ok = world.got_one(ANNA_AT, "200");
+        let talker = Talker::who_called(leg, &ok);
+        world.send(ANNA_AT, &talker.ack(""));
+        assert_eq!(world.event(), SignalEvent::Confirmed { leg });
+        calls.push(talker);
+    }
+    let mut help = calls.remove(1);
+    let mut ordinary = calls.remove(0);
+    assert_eq!(help.leg.lane, Lane::Emergency);
+    world.wait(1.0);
+    let ask = |world: &mut World, talker: &mut Talker, code: &str| {
+        talker.n += 1;
+        let branch = format!("{:?}{}", talker.leg.lane, talker.n);
+        world.send(ANNA_AT, &talker.says("OPTIONS", &branch, ""));
+        world.got_one(ANNA_AT, code);
+    };
+    for _ in 0..limits::REQUESTS_PER_SECOND {
+        ask(&mut world, &mut ordinary, "200");
+    }
+    ask(&mut world, &mut ordinary, "500");
+    // It holds the call for help, and that gets its answer.
+    let id = help.offers(&mut world, HOLD);
+    accept(&mut world, help.leg, id, HELD);
+    assert_eq!(world.got_one(ANNA_AT, "200").body(), HELD);
+    world.send(ANNA_AT, &help.ack(""));
+    world.no_event();
+    // That has a limit, too, and its own.
+    for _ in 1..limits::REQUESTS_PER_SECOND {
+        ask(&mut world, &mut help, "200");
+    }
+    ask(&mut world, &mut help, "500");
+    world.wait(1.0);
+    ask(&mut world, &mut help, "200");
+    ask(&mut world, &mut ordinary, "200");
+}
+
+#[test]
 fn a_leg_with_everything_that_can_wait_keeps_to_its_budget() {
     let mut world = World::new();
     let (leg, invite) = ring_ben(&mut world, 1);

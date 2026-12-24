@@ -16,7 +16,7 @@ use md5::{Digest, Md5};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use tracing::info;
-use types::{DeviceId, REALM, Random, limits};
+use types::{DeviceId, Lane, REALM, Random, limits};
 
 use crate::message::{Echo, Name, Request, Uri, split};
 
@@ -33,8 +33,9 @@ pub struct Auth {
 struct Device {
     digest: Box<str>,
     used: Used,
-    /// When it began something within the last second.
-    asked: VecDeque<Duration>,
+    asked: Asked,
+    /// The same in its calls for help. Nothing else can use up the room of those.
+    asked_for_help: Asked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +80,8 @@ impl Auth {
             let known = known.unwrap_or_else(|| Device {
                 digest: digest.into(),
                 used: Used::default(),
-                asked: VecDeque::new(),
+                asked: Asked::default(),
+                asked_for_help: Asked::default(),
             });
             self.devices.insert(device.id.clone(), known);
         }
@@ -142,21 +144,15 @@ impl Auth {
     }
 
     /// Whether this device may begin something now, or has to wait because it has begun too much.
-    pub fn may_ask(&mut self, now: Duration, device: &DeviceId) -> bool {
-        const WITHIN: Duration = Duration::from_secs(1);
+    pub fn may_ask(&mut self, now: Duration, device: &DeviceId, lane: Lane) -> bool {
         let Some(device) = self.devices.get_mut(device) else {
             // It was removed, and the last of its calls are about to end.
             return true;
         };
-        let is_over = |time: &Duration| time.saturating_add(WITHIN) <= now;
-        while device.asked.front().is_some_and(is_over) {
-            device.asked.pop_front();
+        match lane {
+            Lane::Ordinary => device.asked.take(now),
+            Lane::Emergency => device.asked_for_help.take(now),
         }
-        let may_ask = device.asked.len() < limits::REQUESTS_PER_SECOND;
-        if may_ask {
-            device.asked.push_back(now);
-        }
-        may_ask
     }
 
     fn nonce(&self, made_at: u32, serial: u64, address: IpAddr) -> String {
@@ -211,6 +207,25 @@ fn whole_seconds(now: Duration) -> u32 {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// When a device has begun something within the last second.
+#[derive(Debug, Default)]
+struct Asked(VecDeque<Duration>);
+
+impl Asked {
+    fn take(&mut self, now: Duration) -> bool {
+        const WITHIN: Duration = Duration::from_secs(1);
+        let is_over = |time: &Duration| time.saturating_add(WITHIN) <= now;
+        while self.0.front().is_some_and(is_over) {
+            self.0.pop_front();
+        }
+        let has_room = self.0.len() < limits::REQUESTS_PER_SECOND;
+        if has_room {
+            self.0.push_back(now);
+        }
+        has_room
+    }
 }
 
 /// A device, and an address that has answered a challenge in its name.
