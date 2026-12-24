@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use link::{DeskPhones, Entry, Group, Party, Site, Store, Target};
 use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Way, Weather, phone::Change};
-use types::{Cause, DisplayName, FileSum, GroupId};
+use types::{Cause, DisplayName, FileSum, GroupId, limits::RING_SECONDS};
 
 use crate::common::{
     SECOND, both_talk, check_sound, close, connect, has_ended, in_all_weathers, is, open, open_with,
@@ -342,6 +342,31 @@ fn a2g_the_answer_comes_as_the_time_runs_out() {
 #[test]
 fn a2g_a_phone_that_says_nothing() {
     refused(TakesCalls::Silent, "102", 480, 15 * SECOND);
+}
+
+/// An extension can ring for two minutes. Some phones stop by themselves when the time is over that
+/// is in the `INVITE`, so that one has to be longer.
+#[test]
+#[ignore = "waits for an INVITE that holds for as long as a phone can ring"]
+fn a2g_a_phone_that_keeps_to_the_time_in_an_invite() {
+    fn with_the_longest_time(mut site: Site) -> Site {
+        site.extensions[1].seconds = *RING_SECONDS.end();
+        site
+    }
+    let mut office = open(Setup {
+        change: with_the_longest_time,
+        ..Setup::default()
+    });
+    office.phones[1].habits.keeps_to_expires = true;
+    office.dial(0, "102");
+    office.wait("the phone to ring", SECOND, |o| is(o, 1, State::Ringing));
+    office.run(119 * SECOND);
+    assert_eq!(office.state(1), Some(State::Ringing));
+    office.wait("the call to end", 2 * SECOND, |o| has_ended(o, 0));
+    assert!(is(&office, 0, State::Ended(End::Refused(480))));
+    office.wait("the phone to stop", SECOND, |o| has_ended(o, 1));
+    assert!(is(&office, 1, State::Ended(End::Cancelled)));
+    close(office);
 }
 
 /// After a while nobody waits for it any more. When it is back, it is found without signing in.
