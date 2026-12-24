@@ -139,9 +139,10 @@ test("a refusal is an alarm as soon as the last good news is old", async (t) => 
 test("one lost answer is no alarm when the next look is about to begin", async (t) => {
   const half = halfSeconds(t);
   let looks = 0;
+  // It takes a moment until it is lost, so the news is old before the next look begins.
   const lost = () => {
     looks += 1;
-    return looks === 2 ? NO_ANSWER : WELL;
+    return looks === 2 ? new Promise((resolve) => setTimeout(resolve, 400, NO_ANSWER)) : WELL;
   };
   const page = open("/", server({ "GET status": lost }));
   for (let steps = 0; steps < 4; steps += 1) await half();
@@ -150,6 +151,22 @@ test("one lost answer is no alarm when the next look is about to begin", async (
     assert.ok(!page.says(ALARM) && !page.says(NONE), `after ${steps / 2} seconds`);
   }
   assert.ok(looks > 2);
+});
+
+test("a good answer counts after a refusal, also when the laptop sleeps after it", async (t) => {
+  checkOften(t);
+  const { page, says } = await openWell();
+  says.now = () => new Refused(503, "update_on_trial", 60);
+  page.comeBack();
+  await until("the server has refused", () => says.looks === 2);
+  says.now = () => WELL;
+  page.comeBack();
+  await until("the server has answered", () => says.looks === 3);
+  says.now = never;
+  sleep(30_000);
+  await until("the page asks when it runs again", () => says.looks === 4);
+  await aLittle();
+  assert.ok(!page.says(ALARM), "the answer is due, and not late");
 });
 
 test("one lost answer is an alarm only when the page knows nothing else", async (t) => {
