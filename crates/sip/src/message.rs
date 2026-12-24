@@ -15,6 +15,12 @@ use types::{Dialled, Sdp};
 /// office there is hardly ever one.
 const MOST_ON_THE_WAY: usize = 10;
 
+/// How many bytes the address in a `Contact` can have. We keep it, and it stands in every request
+/// to that phone.
+const LONGEST_CONTACT: usize = 512;
+
+pub const WRONG_CONTACT: &str = "a mistake in its Contact";
+
 /// Where someone listens who names no port.
 const SIP_PORT: u16 = 5060;
 
@@ -102,8 +108,16 @@ impl Name {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Headers(Vec<(Name, Box<str>)>);
+
+/// Only the names. `Authorization` must not get into a log, and nor must who calls whom.
+impl fmt::Debug for Headers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self.0.iter().map(|(name, _)| name);
+        f.debug_list().entries(names).finish()
+    }
+}
 
 impl Headers {
     /// A line that begins with a space goes on with the one before it.
@@ -237,7 +251,7 @@ impl Content {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     pub method: Method,
     pub uri: Uri,
@@ -254,11 +268,21 @@ pub struct Request {
     pub echo: Echo,
 }
 
+/// As for `Headers`.
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut text = f.debug_struct("Request");
+        text.field("method", &self.method);
+        text.field("headers", &self.headers).finish_non_exhaustive()
+    }
+}
+
 impl Request {
-    /// Where the phone wants the later requests of the call to be addressed to.
-    pub fn contact(&self) -> Option<&str> {
-        let [contact] = *self.headers.list(Name::Contact).ok()? else {
-            return None;
+    /// Where the phone wants the later requests of the call to be addressed to. The error says why
+    /// that cannot be done.
+    pub fn contact(&self) -> Result<&str, &'static str> {
+        let [contact] = *self.headers.list(Name::Contact).unwrap_or_default() else {
+            return Err(WRONG_CONTACT);
         };
         read_contact(contact)
     }
@@ -267,7 +291,7 @@ impl Request {
     pub fn any_contact(&self) -> Option<&str> {
         let lines = self.headers.all(Name::Contact);
         let mut contacts = lines.filter_map(|line| split(line, ',')).flatten();
-        contacts.find_map(read_contact)
+        contacts.find_map(|contact| read_contact(contact).ok())
     }
 
     /// The same without what is of no use for a call. Of a body with several parts, only the SDP is
@@ -284,10 +308,18 @@ impl Request {
     }
 }
 
-fn read_contact(value: &str) -> Option<&str> {
-    let address = Address::read(value)?;
-    let uri = Uri::read(address.uri)?;
-    (uri.is_sip() && !uri.has_headers).then_some(address.uri)
+fn read_contact(value: &str) -> Result<&str, &'static str> {
+    let address = Address::read(value).ok_or(WRONG_CONTACT)?;
+    read_place(address.uri).map(|_| address.uri)
+}
+
+/// The address in a `Contact`, if requests can be sent to it. The error says why not.
+pub fn read_place(text: &str) -> Result<Uri, &'static str> {
+    if text.len() > LONGEST_CONTACT {
+        return Err("the address in its Contact is longer than 512 bytes");
+    }
+    let uri = Uri::read(text).filter(|uri| uri.is_sip() && !uri.has_headers);
+    uri.ok_or(WRONG_CONTACT)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,7 +452,8 @@ fn read_response(rest: &str, headers: &Headers, body: &[u8]) -> Result<Response,
     let (cseq, method) = cseq(headers)?;
     // It is used only if it makes sense, because the call exists all the same.
     let contacts = headers.list(Name::Contact).unwrap_or_default();
-    let contact = contacts.first().and_then(|contact| read_contact(contact));
+    let contact = contacts.first();
+    let contact = contact.and_then(|contact| read_contact(contact).ok());
     Ok(Response {
         code: code.filter(|_| is_code).ok_or(Bad)?,
         branch: Via::read(via).ok_or(Bad)?.branch,

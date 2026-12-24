@@ -14,6 +14,11 @@ fn body_of(kind: &str, text: &str) -> String {
     format!("Content-Type: {kind}\r\nContent-Length: {length}\r\n\r\n{text}")
 }
 
+/// Longer than any that we keep.
+fn long_contact() -> String {
+    format!("Contact: <sip:a@b;x={}>\r\n", "y".repeat(512))
+}
+
 /// The sound, and where the caller is.
 fn with_place(sdp: &str) -> String {
     let text = format!(
@@ -135,6 +140,7 @@ fn what_else_is_in_the_message_does_not_matter() {
         (format!("{CONTACT}Require: 100rel\r\n{sound}"), true, "420"),
         (format!("{CONTACT}Require: ,\r\n{sound}"), true, "400"),
         (format!("{CONTACT}{CONTACT}{sound}"), true, "400"),
+        (format!("{}{sound}", long_contact()), true, "400"),
         (sound.clone(), true, "400"),
         (format!("{CONTACT}{parts}"), true, "415"),
         (format!("{CONTACT}{place_first}"), true, "415"),
@@ -177,6 +183,7 @@ fn there_is_always_a_place_for_what_comes_later() {
         ("Contact: <tel:1>, <sip:a@b;x>, <sip:c@d>\r\n", "sip:a@b;x"),
         ("Contact: \"a\r\nm: <sip:e@f>\r\n", "sip:e@f"),
         ("Contact: *\r\n", "sip:192.168.1.11:5060"),
+        (&*long_contact(), "sip:192.168.1.11:5060"),
         ("", "sip:192.168.1.11:5060"),
     ] {
         let more = format!("{contact}{}", with_body(OFFER));

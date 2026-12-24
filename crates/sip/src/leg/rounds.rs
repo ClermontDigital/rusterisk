@@ -159,7 +159,7 @@ impl Leg {
         }
         let id = self.rounds.they_begin(request);
         self.rounds.now = Some(id);
-        self.dialog.move_to(request.contact());
+        self.dialog.move_to(request.contact().ok());
         self.key = Some(key);
         self.invite = Invite::Received(InviteReceived::new(request));
         self.trying(cx);

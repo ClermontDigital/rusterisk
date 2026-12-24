@@ -68,6 +68,23 @@ fn nobody_can_add_a_line() {
     );
 }
 
+/// Somebody may write one into a log some day. A signature has no place there.
+#[test]
+fn to_print_a_request_shows_only_names() {
+    let text = "REGISTER sip:secret-a SIP/2.0\r\nVia: SIP/2.0/UDP secret-b\r\n\
+                From: <sip:secret-c@a>\r\nTo: <sip:secret-d@a>\r\nCall-ID: secret-e\r\n\
+                CSeq: 1 REGISTER\r\nContact: <sip:secret-f@a>\r\n\
+                Authorization: Digest username=\"secret-g\"\r\n\r\nsecret-h";
+    let Ok(Parsed::Request(request)) = parse(text.as_bytes(), None) else {
+        panic!("not a request");
+    };
+    let shown = format!("{request:?} {:?}", request.headers);
+    assert!(!shown.contains("secret"), "{shown}");
+    for name in ["Register", "Authorization", "Contact"] {
+        assert!(shown.contains(name), "no {name} in {shown}");
+    }
+}
+
 /// Pieces that messages are made of, so that chance gets further than the first line.
 fn piece() -> impl Strategy<Value = String> {
     prop_oneof![

@@ -195,6 +195,7 @@ fn what_was_kept_has_to_make_sense() {
         place("tel:102"),
         place("sip:ben@192.168.1.12?Subject=x"),
         place("sip:ben@192.168.1.12\r\nEvil: yes"),
+        place(&format!("sip:ben@192.168.1.12;x={}", "y".repeat(512))),
     ] {
         let mut world = World::new();
         restore(&mut world, std::slice::from_ref(&bad));
