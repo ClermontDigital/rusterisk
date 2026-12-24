@@ -307,6 +307,11 @@ fn the_container_can_do_no_more_than_it_has_to() {
     alone.wait_until("RUSTERISK_ADDRESS");
     well(&["network", "disconnect", "none", &alone.0]);
     well(&["network", "connect", "bridge", &alone.0]);
+    // With another address, phones could sign in and would hear nothing. In all other tests of
+    // whole calls, somebody tells the engine its address.
+    let address = "{{.NetworkSettings.Networks.bridge.IPAddress}}";
+    let address = well(&["inspect", "--format", address, &alone.0]);
+    alone.wait_until(&format!("address={address}:5060"));
     alone.wait_until("ready for calls");
     drop(alone);
 
