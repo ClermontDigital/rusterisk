@@ -168,8 +168,8 @@ impl Caretaker {
         let (subject, now) = match aside.in_use {
             InUse::Previous => (
                 "The last change to the phones does not work",
-                "it uses what was set before. Phones and calls work, but a phone that was added \
-                 last does not, and one that was removed last may work again.",
+                "it uses what was set before. This does not stop phones or calls, but a phone \
+                 that was added last does not work, and one that was removed last may work again.",
             ),
             // Which of the desk phones work, the engine does not say.
             InUse::EmergencyOnly => (
@@ -340,10 +340,11 @@ impl Caretaker {
 
     pub fn journal_fails(&self) -> Letter {
         let mut text = String::from(
-            "Phones and calls work, but the server cannot save what the call engine writes down \
-             about them. So nothing new is recorded, not even calls to emergency services. The \
-             most likely reasons are a full disk, and another program that has the database open, \
-             such as a copy that is being made of it. The server's log says which it is.\n\n\
+            "The server cannot save what the call engine writes down about calls. This does not \
+             stop phones or calls, but nothing new is recorded, not even calls to emergency \
+             services. The most likely reasons are a full disk, and another program that has the \
+             database open, such as a copy that is being made of it. The server's log says which \
+             it is.\n\n\
              Until this is repaired, the call engine keeps the newest calls, and nothing of those \
              is lost. This mail comes once a day.\n",
         );
