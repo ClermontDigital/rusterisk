@@ -100,7 +100,10 @@ impl Problem {
     pub fn text(&self) -> String {
         let counts = self.counts();
         form::write(&Problems {
-            // These two are there only while they are true.
+            // These two are there only while they are true. The second is said for every
+            // `current.pem` that is there and is not what is shown, whatever is wrong with it:
+            // its chain, its key, its name or the file itself. Its count goes up when the file
+            // or the reason changes, and not at each look.
             no_certificate: counts.nothing.entry().filter(|_| counts.nothing_now),
             chain_refused: counts.refused.entry().filter(|_| counts.refused_now),
             phone_unknown_root: counts.unknown_root.entry(),
