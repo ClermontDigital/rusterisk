@@ -197,7 +197,7 @@ fn the_first_words_of_a_client_do_not_wait() {
                 // send every piece at once.
                 let start = Instant::now();
                 tried.send(ASKED);
-                let mut passed = behind.next();
+                let mut passed = behind.next_at_once();
                 assert_eq!(passed.receive(ASKED.len()), ASKED);
                 start.elapsed()
             })
