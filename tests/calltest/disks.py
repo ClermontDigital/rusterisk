@@ -442,11 +442,8 @@ def damaged_files(office, ledger):
 
 def killed_with_its_first_site(office):
     """The engine is killed when its disk has a new site, and still the note that the engine begins
-    to use it. ARCHITECTURE.md, "What the engine keeps on its disk": "If the engine fails while it
-    begins to use a new site, that one is set aside at once." And "A site that was set aside": "it
-    goes on with the one before, or with what is left for 000." No site has worked for a minute, and
-    there is no line, so it has neither. Then no phone can sign in until the next change, and all
-    have to do it again.
+    to use it. No site has worked for a minute, and there is no line. So there is neither a site
+    before that one, nor anything left for 000.
     """
     for each in ("server", "engine"):
         stop(each)
@@ -460,22 +457,40 @@ def killed_with_its_first_site(office):
         host("hold", "engine", "disk", CURRENT)
         try:
             check(office.add("148"), "the engine does not use 148")
+            killed = time.monotonic()
             kill("engine")
         finally:
             host("release")
         start("engine")
-        says = office.until(lambda says: says["set_aside"], AGAIN,
-                            "the server to say that the site was set aside")
-        check(says["set_aside"]["in_use"] == "emergency_only" and
-              not says["set_aside"]["again_at"], f"{says['set_aside']}")
-        check(is_pending("not_applied")(says), f"{says['pending']}")
-        time.sleep(3)  # nobody sends it again
-        check(office.status()["set_aside"], "the engine has the site that was set aside")
-        refuses(anna, "101")
-        check(office.add("149"), "the engine does not use the next change")
-        office.agree(AGAIN)
-        got = anna.invite("105")
-        check(got.status == 480, f"the engine knows where 105 is, although it had no site: {got}")
-        check(other.register().answered, "105 cannot sign in again")
-        calls_work(anna, "once 105 has signed in again")
-    return "without a site, the engine lets no phone in until the next change"
+        return comes_back_without_a_site(office, anna, other, killed)
+
+
+def comes_back_without_a_site(office, anna, other, killed):
+    """This is what the engine does today, and only this function expects it. It will change, and
+    the engine's builder has that.
+
+    ARCHITECTURE.md says: "If the engine fails while it begins to use a new site, that one is set
+    aside at once", and "it goes on with the one before, or with what is left for 000". It does not
+    say yet what happens if there is neither. Today the engine lets no phone in then, and the server
+    does not send the site again. The next change ends that, and all phones have to sign in again.
+    """
+    says = office.until(lambda says: says["set_aside"], AGAIN,
+                        "the server to say that the site was set aside")
+    check(says["set_aside"]["in_use"] == "emergency_only" and
+          not says["set_aside"]["again_at"], f"{says['set_aside']}")
+    check(is_pending("not_applied")(says), f"{says['pending']}")
+    wait = 3
+    time.sleep(wait)
+    check(office.status()["set_aside"], "the engine has the site that was set aside")
+    refuses(anna, "101")
+    changed = time.monotonic()
+    check(office.add("149"), "the engine does not use the next change")
+    office.agree(AGAIN)
+    got = anna.invite("105")
+    check(got.status == 480, f"the engine knows where 105 is, although it had no site: {got}")
+    check(other.register().answered, "105 cannot sign in again")
+    calls_work(anna, "once 105 has signed in again")
+    now = time.monotonic()
+    return (f"nobody could call for {now - killed:.1f} s. For {wait} of them, the test has waited "
+            f"for nothing to happen\nafter the next change, 101 could call 105 within "
+            f"{now - changed:.1f} s, because 105 signed in at once")
