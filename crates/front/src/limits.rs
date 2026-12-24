@@ -10,6 +10,9 @@ pub const HANDSHAKE_BYTES: usize = 16 * 1024;
 
 /// Our own memory for what waits, each way. Beyond it, the other side waits.
 pub const WAITING: usize = 16 * 1024;
+/// One piece on its way to a client. It is a little less than may wait: when a client has asked
+/// for new keys, `rustls` puts a message of its own before the next piece, and both have to fit.
+pub const PIECE: usize = WAITING - 256;
 /// For this long, what waits is still sent after one side has closed.
 pub const ENDING: Duration = Duration::from_secs(10);
 
