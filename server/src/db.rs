@@ -229,8 +229,14 @@ impl Db {
 
     /// Starts a change. It takes its place in the queue of writers at once: SQLite does not wait
     /// when something that has already been reading wants to write, but fails.
+    ///
+    /// On a task of its own, which comes to its end even if nobody waits for it any more. A change
+    /// that has begun is always either finished or taken back, so that the next one can begin.
     async fn begin(&self) -> Result<Transaction<'static, Sqlite>, DbError> {
-        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+        let pool = self.pool.clone();
+        let begun = tokio::spawn(async move { pool.begin_with("BEGIN IMMEDIATE").await });
+        // The task ends without a result only if sqlx panics.
+        Ok(begun.await.map_err(|_| sqlx::Error::WorkerCrashed)??)
     }
 
     /// Starts a change that someone asked for. What let them in was checked before their request
@@ -747,7 +753,10 @@ fn from_unix_seconds(seconds: i64) -> SystemTime {
 
 #[cfg(test)]
 mod tests {
+    use std::{future::poll_fn, pin::pin, task::Poll};
+
     use tempfile::TempDir;
+    use tokio::time::timeout;
 
     use super::*;
     use crate::types::{ConnectionKey, DeviceToken, PairingCode, new_device_id, new_password};
@@ -776,6 +785,36 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(&dir.path().join("test.db")).await.unwrap();
         (dir, db)
+    }
+
+    /// Whoever asked for it goes away in the middle, such as someone who closes the browser.
+    async fn cut_off(work: impl Future, after_polls: u32) {
+        let mut work = pin!(work);
+        let mut polls = 0;
+        poll_fn(|context| {
+            polls += 1;
+            if polls > after_polls {
+                return Poll::Ready(());
+            }
+            work.as_mut().poll(context).map(|_| ())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn what_was_cut_off_holds_up_no_later_change() {
+        let (_dir, db) = open().await;
+        for polls in 0..20 {
+            cut_off(db.begin(), polls).await;
+            let next = timeout(Duration::from_secs(10), db.begin()).await;
+            next.expect("in time").unwrap().commit().await.unwrap();
+
+            let number = (200 + polls).to_string();
+            cut_off(add(&db, &number), polls).await;
+            let next = (300 + polls).to_string();
+            let next = timeout(Duration::from_secs(10), add(&db, &next)).await;
+            next.expect("in time").unwrap();
+        }
     }
 
     pub(super) async fn add(db: &Db, number: &str) -> Result<DeviceId, DbError> {
