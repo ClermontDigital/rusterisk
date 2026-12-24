@@ -404,13 +404,10 @@ test("a setting that the server cannot use is named, with what does not work wit
     one?.text ?? "",
     /^Ask whoever runs the server to correct RUSTERISK_WS_URL and .* no mobile phone can be paired\.$/,
   );
-  const [two] = shown("RUSTERISK_WS_URL", "RUSTERISK_TRUSTED_PROXIES");
+  const [two] = shown("RUSTERISK_WS_URL", "RUSTERISK_VOICEMAIL_DAYS");
   assert.equal(two?.title, "Some settings of the server are not valid");
-  assert.match(two?.text ?? "", /RUSTERISK_WS_URL and RUSTERISK_TRUSTED_PROXIES and start/);
-  assert.match(
-    two?.text ?? "",
-    /paired\. Until then, one person's wrong password can make others wait\.$/,
-  );
+  assert.match(two?.text ?? "", /RUSTERISK_WS_URL and RUSTERISK_VOICEMAIL_DAYS and start/);
+  assert.match(two?.text ?? "", /paired\. Until then, messages are deleted after 90 days\.$/);
   // This one stops people who are signed in already, and they may be in a hurry.
   for (const names of [["RUSTERISK_URL"], ["RUSTERISK_WS_URL", "RUSTERISK_URL"]]) {
     const [url] = shown(...names);

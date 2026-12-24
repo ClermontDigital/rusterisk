@@ -62,7 +62,6 @@ Rusterisk is not ready for production. An office also needs these:
 - Never edit a migration once a site has run it. Add a new one.
 - Start with a database in which a single row belongs to nothing any more, such as a recovery code without its account. Today the server stops and says to restore a backup, and `reset-account` stops as well. Calls go on meanwhile.
 - Let the API list and delete an extension whose stored number is not valid.
-- Warn when requests come through a proxy that is not in `RUSTERISK_TRUSTED_PROXIES`, because all phones then share one limit. The log says so today only when the proxy has all the connections that one address can have.
 - Document that pairing codes expire by the wall clock.
 - Copy the audit record to a second place. Record changes of push target.
 - Move to an SQLite library without RUSTSEC-2026-0459 before the first release, and remove it from `deny.toml`. This needs Rust 1.94 or newer.
