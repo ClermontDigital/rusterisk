@@ -207,6 +207,14 @@ if ! is_ready; then
   docker logs "$run-engine" >&2
   exit 1
 fi
+# It knows by the sum of its own program which release it is, so it has to be able to read that in this
+# image. With a site from a file, it does not look.
+if [ -z "$site_file" ] &&
+  ! grep -qE "release=[^ ]+ [0-9a-f]{12}$" <<<"$(docker logs "$run-engine" 2>&1)"; then
+  echo "The engine does not say which program it is. It says:" >&2
+  docker logs "$run-engine" >&2
+  exit 1
+fi
 
 # How large everything in the image is, when the container started, and when it was ready.
 program="$(docker export "$run-engine" | wc -c | tr -d ' ')"
