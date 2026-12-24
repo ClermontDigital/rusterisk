@@ -55,9 +55,7 @@ The first release has none of these: phones that ring in turn, calls to satellit
 | `server/` | The program `rusterisk-server`: API, sign-in, database, pushes and mail |
 | `web/` | The web pages, in TypeScript. Built into static files that the server image contains |
 | `browser/` | **Planned.** `rusterisk-phone`, with which the pages of another system make calls |
-| `proxy/` | Image for the TLS proxy, which is nginx |
-| `tests/` | Call tests with real softphones, and tests of the installation |
-| `compose.production.yaml`, `rusterisk`, `host/` | The production setup, and the command that installs, updates and backs it up |
+| `tests/` | Call tests with real softphones |
 
 The mobile app lives in a separate repository.
 
@@ -679,7 +677,7 @@ These are for tests only, and an engine in an office has none of them:
 
 | Setting | Meaning |
 |---|---|
-| `RUSTERISK_NAME` | The one name of the site, such as `pbx.example`. `compose.production.yaml` makes the next two from it |
+| `RUSTERISK_NAME` | The one name of the site, such as `pbx.example`. The next two are made from it |
 | `RUSTERISK_URL` | The address people use for the web pages, such as `https://pbx.example`. Without it nobody can sign in |
 | `RUSTERISK_WS_URL` | The address that the app connects to, such as `wss://pbx.example/ws`. Without it no mobile phone can be paired |
 | `RUSTERISK_TRUSTED_PROXIES` | Addresses of the proxy in front of the API, so that limits apply to each client and not to the proxy. Name the proxy only, never its whole network |
@@ -696,11 +694,7 @@ The server does not stop when one of its settings is not valid. It logs the reas
 
 ### The proxy
 
-nginx passes `/ws` to the engine only with `Upgrade: websocket` and the subprotocol `sip`, and everything else to the server. **Planned:** `sip` together with one ticket is let through as well, and no other form. It overwrites the header with the address of the client. The engine believes that address only because `ws.sock` accepts nobody but the proxy. The log has the time, address, kind of request, status, duration and limit, and never the address of a page, a call ID or a header.
-
-It answers only for the name of the site. A connection that asks for another name in TLS, or for none, is refused before a certificate is shown.
-
-With `automatic`, nginx's own module gets the certificate from Let's Encrypt and renews it. A renewed certificate does not touch open connections. A restart of the proxy closes them all, and calls in progress keep their sound, because that never passes the proxy.
+**Planned, and being designed anew.** A small program of our own in Rust takes the place of nginx. It ends TLS and passes bytes on, to the engine for phones and to the server for pages. Until its rules are written down here, what this page says about a proxy, its settings and its volume is not final. What was built with nginx has been removed.
 
 ## The app and the engine
 
@@ -978,29 +972,18 @@ The link works for 7 days for anyone who has it.
 
 Mail also needs `RUSTERISK_URL`, for its links. `mail` in the status is `failing` when a setting for it is missing or wrong, or when the mail server refused the last mail or could not be reached.
 
-## The command `rusterisk`
+## Installation, updates and backups
 
-It runs as root on the only phone system of an office, so a stop at any moment must leave what was there before, or what was going to be there. `tests/command/test.py` stops each command after every single step.
+**Planned, and being designed anew.** The command `rusterisk`, which was written for an earlier design, has been removed. What takes its place keeps these rules:
 
-- **One set of volumes holds all the data.** Its name is in `RUSTERISK_DATA`. `/etc/rusterisk/state` says which release runs with which set, and which pair was there before. `update`, `restore` and `back` get another pair ready, stop all containers, and replace that file with one rename. `rusterisk start`, which the machine runs at every boot, starts what the file says. If a new pair does not start, the command goes back by itself.
-- **A set that the file does not name is a leftover.** The next `backup`, `update` or `restore` deletes it. Nothing else deletes data.
-- **Planned:** a machine with restored data waits for a person before it lets apps and people in again, and `rusterisk restored` says that data was restored in a way that nobody could notice. See "After a restore".
-- **What it needs from the server's image:**
-
-| Command | Runs in | Must |
-|---|---|---|
-| `rusterisk-server snapshot` | `server`, or `database` while the server is down | Write a whole copy of the database to `/data/snapshot/rusterisk.db` with mode 0600, in the place of one that is there, and save it to disk |
-| `rusterisk-server check-database` | `database`, on a set that is not in use | Fail if `/data/rusterisk.db` is damaged, or was changed by a newer release. A database of an older release is good |
-| `rusterisk-server check` | `server` | Print each problem as `PROBLEM: what`, and in the next line `  To do: what`. Fail if there is one |
-| `age`, `age-keygen` | `backup`, `restore` | Lock and open backups |
-
-`backup`, `restore` and `database` in `compose.production.yaml` have no network, and Docker keeps nothing of what they print. A new volume with data has to be in the first two. Then backups and updates include it.
-
-**Updates and calls.** An update of the server or the proxy touches no call. One of the engine ends the calls that are up. So the command gets the new engine ready, waits until no call is up while new calls still work, and then swaps the two. Then two test phones call each other. If they do not hear each other within 60 seconds, the old engine comes back, but never during an emergency call.
+- **A stop at any moment leaves what was there before, or what was going to be there.** It may run on the only phone system of an office.
+- **An update can be taken back,** together with the data as it was. If the new release does not start, or two test phones do not hear each other, the old one comes back, but never during an emergency call.
+- **An update of the engine ends the calls that are up.** So it waits until there is none, while new calls still work. An update of the server touches no call.
+- **A backup counts once it has been restored.** Backups are locked, and the key is kept somewhere else.
 
 ## After a restore
 
-**Planned.** An older copy of the data brings back what was removed after it was made: phones, accounts, mail addresses, secrets of connections. So a machine with restored data waits for a person, and desk phones, lines and 000 work at once.
+**Planned.** The commands that this section names will change with the new installation, and what they have to do stays. An older copy of the data brings back what was removed after it was made: phones, accounts, mail addresses, secrets of connections. So a machine with restored data waits for a person, and desk phones, lines and 000 work at once.
 
 **How it is noticed.** Before Docker starts, a small unit writes the ID that the machine has in its firmware to `/run/rusterisk/machine`, or `none`. Docker does not depend on it, and starts after 10 seconds in any case. The volume of the server and that of the engine each have a file `machine` with the ID that their data is right for. If the two are not the same, there is a mark. A copy on another machine has another ID, `rusterisk restore` and `rusterisk back` leave the files out, and a unit that has failed leaves nothing, which is not the same either. `rusterisk update` keeps them.
 
