@@ -262,9 +262,11 @@ fn it_says_what_is_only_in_memory() {
         said.contains("the engine cannot write its journal"),
         "{said}"
     );
+    // Once, however often it fails.
+    assert_eq!(catch_up(TRY_AGAIN), "");
     files.fail(0..0);
     files.limit(files.used());
-    for n in 1..4 {
+    for n in 2..5 {
         assert_eq!(catch_up(n * TRY_AGAIN), "");
     }
     files.limit(usize::MAX);
@@ -303,6 +305,14 @@ fn a_call_for_help_is_written_at_once_again_although_another_store_still_fails()
     call_for_help();
     shelf.catch_up(&book, TRY_AGAIN);
     assert!(!waits());
+    // Until one of them fails itself. The next ones wait like all others.
+    files.fail(0..usize::MAX);
+    call_for_help();
+    shelf.catch_up(&book, TRY_AGAIN);
+    let steps = files.steps();
+    call_for_help();
+    shelf.catch_up(&book, TRY_AGAIN);
+    assert!(waits() && files.steps() == steps);
 }
 
 /// With so many of them, each new one pushes out the one that the next file would begin with.
