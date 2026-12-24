@@ -113,6 +113,16 @@ fn can() -> impl Strategy<Value = &'static str> {
     prop::sample::select(vec!["80", "80", "80", "08", "8", "0", "809", "9", "?"])
 }
 
+fn reply() -> impl Strategy<Value = Does> {
+    let reply = prop_oneof![
+        8 => (can(), any::<bool>()).prop_map(|(can, all)| Reply::Yes { can, all }),
+        1 => Just(Reply::No),
+        1 => Just(Reply::Cross),
+        1 => Just(Reply::Silent),
+    ];
+    reply.prop_map(Does::Reply)
+}
+
 fn does() -> impl Strategy<Value = Does> {
     let refusal = prop::sample::select(vec![
         Refusal::Busy,
@@ -127,12 +137,6 @@ fn does() -> impl Strategy<Value = Does> {
         Gone::Lost,
         Gone::Broken,
     ]);
-    let reply = prop_oneof![
-        8 => (can(), any::<bool>()).prop_map(|(can, all)| Reply::Yes { can, all }),
-        1 => Just(Reply::No),
-        1 => Just(Reply::Cross),
-        1 => Just(Reply::Silent),
-    ];
     let some = || prop::option::weighted(0.8, can());
     prop_oneof![
         3 => prop::option::of(can()).prop_map(|early| Does::Ring { early }),
@@ -141,7 +145,7 @@ fn does() -> impl Strategy<Value = Does> {
         2 => gone.prop_map(Does::End),
         6 => (some(), prop::bool::weighted(0.2))
             .prop_map(|(can, again)| Does::Offer { can, again }),
-        12 => reply.prop_map(Does::Reply),
+        12 => reply(),
         1 => Just(Does::TakeBack),
         1 => Just(Does::Transfer),
     ]
@@ -173,6 +177,37 @@ fn action() -> impl Strategy<Value = Action> {
         3 => (0..20_000_u64).prop_map(|milliseconds| Action::Wait { milliseconds }),
         1 => Just(Action::Due),
         2 => (0..60_u32).prop_map(|after| Action::Break { after }),
+    ]
+}
+
+/// Two phones begin to talk.
+fn talk() -> impl Strategy<Value = Action> {
+    let index = any::<Index>;
+    let call = (index(), index(), any::<bool>());
+    call.prop_map(|(who, number, is_urgent)| Action::Talk {
+        who,
+        number,
+        is_urgent,
+        can: Some("80"),
+    })
+}
+
+/// Phones that talk want something and take it back, and hardly anything else happens. So the news
+/// of that often crosses with what we have begun since.
+fn undecided() -> impl Strategy<Value = Action> {
+    let index = any::<Index>;
+    let does = prop_oneof![
+        4 => (prop::option::weighted(0.8, can()), any::<bool>())
+            .prop_map(|(can, again)| Does::Offer { can, again }),
+        3 => Just(Does::TakeBack),
+        4 => reply(),
+    ];
+    prop_oneof![
+        20 => (index(), does).prop_map(|(leg, does)| Action::Touch { leg, does }),
+        60 => index().prop_map(|queue| Action::Arrives { queue }),
+        1 => Just(Action::Settle),
+        1 => Just(Action::Rest),
+        1 => (0..20_000_u64).prop_map(|milliseconds| Action::Wait { milliseconds }),
     ]
 }
 
@@ -802,6 +837,7 @@ impl Town {
             }
             SignalOrder::Answer { leg, sdp } => {
                 let known = self.in_signalling(*leg);
+                assert!(known.is_joined, "{leg:?} could speak to nobody");
                 assert!(!known.is_told && !known.is_asked);
                 assert_eq!(known.made.get(&T0), Some(sdp));
                 known.is_told = true;
@@ -894,7 +930,7 @@ impl Town {
             SoundOrder::Withdraw { leg, .. } => assert!(self.is_alive(*leg)),
             SoundOrder::Join { a, b } => {
                 assert_eq!(self.ledger[b].caller, Some(*a));
-                assert!(self.ledger[a].is_told && self.ledger[b].is_tried);
+                assert!(!self.ledger[a].is_told && self.ledger[b].is_tried);
                 self.ledger.get_mut(a).unwrap().ends = self.bench.now + limits::LONGEST_CALL;
                 for leg in [a, b] {
                     let leg = self.in_signalling(*leg);
@@ -1260,45 +1296,68 @@ fn evening() -> impl Strategy<Value = Evening> {
     ]
 }
 
+/// Everything happens in this order, and nothing is left in the end.
+fn day(actions: Vec<Action>, evening: &Evening) {
+    let mut town = Town::new();
+    let stop = match evening {
+        Evening::Stop { after } => Some(after.index(actions.len())),
+        _ => None,
+    };
+    for (n, action) in actions.into_iter().enumerate() {
+        if stop == Some(n) {
+            town.stop();
+        }
+        town.act(action);
+    }
+    town.settle();
+    if let Evening::TimePasses = evening {
+        for longest in [Settings::default().ring, PATIENCE, limits::LONGEST_CALL] {
+            town.wait(longest);
+            town.settle();
+        }
+        // Only phones without a call can still talk.
+        assert!(town.bench.exchange.calls.is_empty());
+    }
+    if stop.is_none() {
+        // Also those who hear only now that they have been called.
+        while !town.sip.legs.is_empty() {
+            let legs: Vec<_> = town.sip.legs.keys().copied().collect();
+            for leg in legs {
+                town.touch(leg, Does::End(Gone::HungUp));
+            }
+            town.settle();
+        }
+    }
+    town.check_empty();
+}
+
+/// `PROPTEST_CASES` can ask for more.
+fn at_least(cases: u32) -> ProptestConfig {
+    ProptestConfig::with_cases(ProptestConfig::default().cases.max(cases))
+}
+
 proptest! {
-    // `PROPTEST_CASES` can ask for more.
-    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases.max(4000)))]
+    #![proptest_config(at_least(4000))]
 
     #[test]
     fn any_order_of_events(
         actions in prop::collection::vec(action(), 1..150),
         evening in evening(),
     ) {
-        let mut town = Town::new();
-        let stop = match &evening {
-            Evening::Stop { after } => Some(after.index(actions.len())),
-            _ => None,
-        };
-        for (n, action) in actions.into_iter().enumerate() {
-            if stop == Some(n) {
-                town.stop();
-            }
-            town.act(action);
-        }
-        town.settle();
-        if let Evening::TimePasses = evening {
-            for longest in [Settings::default().ring, PATIENCE, limits::LONGEST_CALL] {
-                town.wait(longest);
-                town.settle();
-            }
-            // Only phones without a call can still talk.
-            assert!(town.bench.exchange.calls.is_empty());
-        }
-        if stop.is_none() {
-            // Also those who hear only now that they have been called.
-            while !town.sip.legs.is_empty() {
-                let legs: Vec<_> = town.sip.legs.keys().copied().collect();
-                for leg in legs {
-                    town.touch(leg, Does::End(Gone::HungUp));
-                }
-                town.settle();
-            }
-        }
-        town.check_empty();
+        day(actions, &evening);
+    }
+}
+
+proptest! {
+    #![proptest_config(at_least(2000))]
+
+    #[test]
+    fn phones_that_do_not_know_what_they_want(
+        calls in prop::collection::vec(talk(), 1..3),
+        actions in prop::collection::vec(undecided(), 1..150),
+        evening in evening(),
+    ) {
+        let rest = [Action::Rest];
+        day(calls.into_iter().chain(actions).chain(rest).collect(), &evening);
     }
 }
