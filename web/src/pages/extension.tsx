@@ -6,7 +6,12 @@ import { exactPhoneName, phoneName, platformName } from "../extensions.ts";
 import { useSite } from "../site.ts";
 import { date, dateAndTime } from "../time.ts";
 import { CloseButton, Dialog } from "../ui/dialog.tsx";
-import { DeleteExtension, NewPhoneDialog, RenameExtension } from "../ui/extension-dialogs.tsx";
+import {
+  CALLS_END,
+  DeleteExtension,
+  NewPhoneDialog,
+  RenameExtension,
+} from "../ui/extension-dialogs.tsx";
 import { Button, FormError, LoadState, Submit } from "../ui/form.tsx";
 import { useAction, useLoad } from "../ui/hooks.ts";
 import { WarningIcon } from "../ui/icons.tsx";
@@ -190,7 +195,7 @@ function RemovePhone({ device, extension, onRemoved, onClose }: RemoveProps) {
       <form onSubmit={action.submit}>
         <p>
           <strong>{What}</strong> cannot sign in any more, and does not ring when someone calls{" "}
-          {extension.number}. A call it is in now goes on until someone hangs up.
+          {extension.number}. {CALLS_END}
         </p>
         <dl className="which">
           <dt>Added</dt>

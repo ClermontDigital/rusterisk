@@ -19,7 +19,7 @@ interface Props {
   onClose: () => void;
 }
 
-const NUMBER_ERRORS = ["invalid_number", "emergency_number", "extension_exists"];
+const NUMBER_ERRORS = ["invalid_number", "emergency_number", "outside_number", "extension_exists"];
 
 export function AddExtension({ all, onChanged, onClose }: Props & { all: Extension[] }) {
   const site = useSite();
@@ -97,8 +97,8 @@ export function NewPhoneDialog({ title, phone, onClose }: NewPhoneProps) {
         <p className="error">
           <WarningIcon />
           <span>
-            This phone cannot sign in for now, because Asterisk could not be told about it yet. It
-            will work when the notice about waiting changes has gone.
+            This phone cannot sign in for now, because the call engine could not be told about it
+            yet. The notices at the top of the page say why, and the phone works once that is over.
           </span>
         </p>
       )}
@@ -167,6 +167,10 @@ export function RenameExtension({
   );
 }
 
+/** Said wherever a phone is removed. */
+export const CALLS_END =
+  "Calls that are going on there end within a few seconds, except to emergency services.";
+
 export function DeleteExtension({
   extension,
   onChanged,
@@ -190,9 +194,9 @@ export function DeleteExtension({
           {devices.length === 0
             ? "."
             : devices.length === 1
-              ? ", and its phone stops working. A call it is in now goes on until someone hangs up."
-              : `, and its ${devices.length} phones stop working. Calls they are in now go on until someone hangs up.`}{" "}
-          This cannot be undone.
+              ? ", and its phone stops working."
+              : `, and its ${devices.length} phones stop working.`}{" "}
+          {devices.length > 0 && CALLS_END} This cannot be undone.
         </p>
         <p>
           Its voicemail messages are gone for good as well. Recordings that were sent by mail stay
