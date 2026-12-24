@@ -32,9 +32,9 @@ async function phonesOf(number: string, background: boolean, signal?: AbortSigna
 }
 
 /** Nobody is there any more to hear how it went. The code ends by itself after 10 minutes. */
-function abandon(number: string, unused: RefObject<string | null>): void {
-  const code = unused.current;
-  unused.current = null;
+function abandon(number: string, shown: RefObject<string | null>): void {
+  const code = shown.current;
+  shown.current = null;
   if (code !== null) api.cancelPairing(number, code, true).catch(() => {});
 }
 
@@ -43,13 +43,14 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
   const site = useSite();
   const [offer, setOffer] = useState<Offer | null>(null);
   const [paired, setPaired] = useState<Device | null>(null);
-  const unused = useRef<string | null>(null);
+  /** The code of this dialog, until the server says that it does not work any more. */
+  const shown = useRef<string | null>(null);
   const isOpen = useRef(false);
 
   // For everything that takes the dialog away without closing it, such as Back.
   useEffect(() => {
     isOpen.current = true;
-    const leave = () => abandon(number, unused);
+    const leave = () => abandon(number, shown);
     addEventListener("pagehide", leave);
     return () => {
       isOpen.current = false;
@@ -63,39 +64,52 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
 
   const show = useAction(async () => {
     const pairing = await api.offerPairing(number);
-    unused.current = pairing.code;
+    shown.current = pairing.code;
     if (!isOpen.current) {
-      abandon(number, unused);
+      abandon(number, shown);
       return;
     }
-    // After the code was made and before anyone sees it, so a new phone can only be from this one.
+    // After the code was made and before anyone sees it, so that only a new phone counts.
     const devices = await phonesOf(number, false);
     setOffer({ ...pairing, known: new Set(devices.map(({ username }) => username)) });
   });
   const close = useAction(async () => {
-    const code = unused.current;
+    const code = shown.current;
     // The second time it closes anyway, because the first time said what that means.
     if (code !== null && close.error === null) {
       try {
         await api.cancelPairing(number, code);
       } catch (error) {
-        // A phone was faster, or the code is too old. The list says which.
+        // A phone has used it, or it is too old. The list says which.
         if (!(error instanceof ApiError && error.code === "not_found")) throw error;
         onPaired();
       }
-      unused.current = null;
+      shown.current = null;
     }
     onClose();
   });
 
+  const notCancelled = (
+    <div role="alert">
+      {offer !== null && close.error !== null && (
+        <p className="error">
+          <span>
+            The code could not be cancelled, so it may work until {clockTime(offer.expires_at)}.
+            Until then, look at the list of phones, and remove any that should not be there.
+          </span>
+        </p>
+      )}
+    </div>
+  );
   if (paired !== null) {
     return (
-      <Dialog key="paired" title="The phone is paired" onClose={onClose}>
+      <Dialog key="paired" title="The phone is paired" onClose={close.submit} busy={close.busy}>
         <div role="status">
           <WhenItRings number={number} device={paired} />
         </div>
+        {notCancelled}
         <div className="buttons">
-          <Button look="main" onClick={onClose}>
+          <Button look="main" onClick={() => close.submit()} aria-disabled={close.busy}>
             Close
           </Button>
         </div>
@@ -131,7 +145,6 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
             number={number}
             offer={offer}
             onPaired={(device) => {
-              unused.current = null;
               setPaired(device);
               onPaired();
               site.refreshStatus();
@@ -139,16 +152,7 @@ export function PairDialog({ extension: { number }, onPaired, onClose }: Props) 
             onAgain={() => show.submit()}
           />
           <FormError error={show.error} />
-          <div role="alert">
-            {close.error !== null && (
-              <p className="error">
-                <span>
-                  The code could not be cancelled, so it works until {clockTime(offer.expires_at)}.
-                  Until then, look at the list of phones, and remove any that should not be there.
-                </span>
-              </p>
-            )}
-          </div>
+          {notCancelled}
           <div className="buttons">
             <CloseButton>
               {close.error === null ? "Cancel the code and close" : "Close"}

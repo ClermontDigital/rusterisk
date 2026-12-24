@@ -26,8 +26,13 @@ const phone = (username: string): Device => ({
   created_at: "2026-01-31T09:30:00Z",
 });
 
+interface Change {
+  status?: Partial<Status>;
+  cancel?: (() => unknown) | undefined;
+}
+
 /** A server on which phones can be paired while the page is open. */
-function site(change: { status?: Partial<Status>; cancel?: () => unknown } = {}) {
+function site(change: Change = {}) {
   const devices: Device[] = [...RECEPTION.devices];
   const cancelled: unknown[] = [];
   const answers = server({
@@ -239,7 +244,38 @@ test("a code that could not be cancelled is not said to have ended", async () =>
   const page = open("/extensions/101", answers);
   await showCode(page);
   page.escape();
-  await page.sees("The code could not be cancelled, so it works until");
+  await page.sees("The code could not be cancelled, so it may work until");
+  await page.click("Close");
+  await until("it is closed", () => !page.dialog());
+});
+
+test("the code is cancelled as well when a phone was paired", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  const pair = async (cancel?: () => unknown) => {
+    const { answers, devices, cancelled } = site({ cancel });
+    open("/", answers);
+    const page = open("/extensions/101", answers);
+    await showCode(page);
+    devices.push(phone("d-new"));
+    await page.sees("The phone is paired");
+    assert.deepEqual(cancelled, []);
+    return { page, cancelled };
+  };
+  // The answer when a phone has used it.
+  for (const answer of [undefined, new Refused(404, "not_found")]) {
+    const { page, cancelled } = await pair(() => answer);
+    await page.click("Close");
+    await until("it is closed", () => !page.dialog());
+    assert.deepEqual(cancelled, ["the-code"]);
+  }
+  const left = await pair();
+  history.back();
+  await until("it is cancelled", () => left.cancelled.length === 1);
+
+  const { page } = await pair(() => NO_ANSWER);
+  await page.click("Close");
+  await page.sees("The code could not be cancelled, so it may work until");
   await page.click("Close");
   await until("it is closed", () => !page.dialog());
 });
