@@ -314,6 +314,23 @@ jobs:
           persist-credentials: false
       - run: tests/run.sh --server
 
+  both:
+    name: The engine and the real server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Both wait most of the time. Together they build the two images only once.
+      - run: |
+          tests/run.sh --disks > "$RUNNER_TEMP/disks" 2>&1 &
+          disks=$! bad=0
+          tests/run.sh --both || bad=1
+          wait "$disks" || bad=1
+          cat "$RUNNER_TEMP/disks"
+          exit "$bad"
+
   hostile:
     name: Hostile messages
     runs-on: ubuntu-24.04
