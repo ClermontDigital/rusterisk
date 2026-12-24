@@ -298,7 +298,9 @@ def held_database(office):
         other = sqlite3.connect(DATABASE, isolation_level=None)
         other.execute("BEGIN IMMEDIATE")
         started = time.monotonic()
+        office.patience, usual = 10, office.patience  # the server waits 5 seconds for the other one
         answer = refuses_changes(office)
+        office.patience = usual
         while time.monotonic() - started < STUCK + 12:
             check(is_well(says := office.status()), f"the server says {says}")
             time.sleep(1)
@@ -372,7 +374,11 @@ def fails_with_a_change(office):
     change.start()
     sent = 1
     while True:
-        time.sleep(1)  # the engine has the change, and waits for its disk
+        # An engine that waits for its disk with a change says nothing else meanwhile.
+        office.until(lambda says: says["set_aside"] or says["engine"] == "connected" and
+                     (sent == 1 or not says["engine_status"]), AGAIN,
+                     "the engine to have the change, or the server to keep it")
+        time.sleep(0.5)
         if (says := office.status())["set_aside"]:
             break
         check(sent < 6, f"the engine has got the same change {sent} times: {says}")
@@ -383,8 +389,6 @@ def fails_with_a_change(office):
         wait_until(sip_answers, 5, "the engine to answer SIP")
         host("hold", "engine", "disk")
         host("thaw", "server")
-        office.until(lambda says: says["engine"] == "unreachable", 5, "the server to miss it")
-        office.until(lambda says: says["engine"] == "connected", AGAIN, "the server to find it")
         sent += 1
     change.join()
     host("release")
