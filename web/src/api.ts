@@ -93,7 +93,7 @@ export interface Status {
   pending: Pending | null;
   /** The engine has failed with the last change, and uses something older. */
   set_aside: SetAside | null;
-  /** The database is older than what the engine knows, and nobody has dealt with that yet. */
+  /** The database is older than what the engine knows. No page can end this. */
   older_copy: { since: string } | null;
   /** Phones that are signed in although they were removed. Null while nobody knows. */
   removed_phones: { username: string; extension: string | null }[] | null;
