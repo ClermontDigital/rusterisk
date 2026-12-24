@@ -52,6 +52,17 @@ fn well(args: &[&str]) -> String {
     said
 }
 
+/// Runs a program in a container without a network, and gives what it says. What Docker says itself,
+/// such as that it fetches the image, is left out.
+fn run(how: &[&str]) -> String {
+    let mut command = Command::new("docker");
+    command.args(["run", "--rm", "--network", "none"]).args(how);
+    let output = command.output().unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
 /// Has a name of its own, so that it touches nothing that was there before, and leaves nothing
 /// behind.
 struct Container {
@@ -98,13 +109,8 @@ impl Container {
     fn visit(&self, user: u32) -> String {
         let user = format!("{user}:{user}");
         let folder = format!("{}_run:/run/engine:ro", self.project);
-        let mut args = vec!["run", "--rm", "--network", "none", "--user", &user];
-        args.extend(["--volume", &folder, NODE, "node", "--eval", VISIT]);
-        let output = Command::new("docker").args(&args).output().unwrap();
-        let said = String::from_utf8(output.stdout).unwrap();
-        let errors = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{errors}");
-        said.trim().into()
+        let who = ["--user", &user, "--volume", &folder];
+        run(&[&who[..], &[NODE, "node", "--eval", VISIT]].concat())
     }
 }
 
@@ -206,8 +212,7 @@ fn the_container_can_do_no_more_than_it_has_to() {
     // Only the engine can read what it keeps, and no other engine can use it.
     let stat = |path| {
         let volume = format!("{}_engine:/data:ro", container.project);
-        let how = ["run", "--rm", "--network", "none", "--volume", &volume, NODE];
-        well(&[&how[..], &["stat", "-c", "%u %a", path]].concat())
+        run(&["--volume", &volume, NODE, "stat", "-c", "%u %a", path])
     };
     assert_eq!(stat("/data"), format!("{ENGINE_USER} 700"));
     assert_eq!(stat("/data/lock"), format!("{ENGINE_USER} 600"));

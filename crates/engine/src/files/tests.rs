@@ -117,7 +117,10 @@ fn what_has_changed_since_is_not_read() {
     let files = MadeUp::default();
     replace_json(&files, FILE, &"secret").unwrap();
     let error = read_json::<u8>(&files, FILE, MOST).unwrap_err().to_string();
-    assert!(error.contains("line 1") && !error.contains("secret"), "{error}");
+    assert!(
+        error.contains("line 1") && !error.contains("secret"),
+        "{error}"
+    );
 }
 
 #[test]
