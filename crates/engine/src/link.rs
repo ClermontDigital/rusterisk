@@ -23,7 +23,7 @@ use tokio::{
     net::{UnixListener, UnixStream},
     runtime::Runtime,
     sync::{mpsc, oneshot},
-    task::{self, JoinHandle},
+    task::JoinHandle,
     time::{self, Instant, MissedTickBehavior},
 };
 use tracing::{error, info, warn};
@@ -41,6 +41,8 @@ use crate::{
 };
 
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// How long the next connection waits for the last one to end.
+const LAST_ENDS: Duration = Duration::from_millis(200);
 const READ_BYTES: usize = 16 * 1024;
 /// The exchange and the network each say when they use a new site.
 const USERS_OF_A_SITE: usize = 2;
@@ -168,16 +170,14 @@ impl Door {
                 Ok((stream, _)) => stream,
                 Err(error) => return error,
             };
-            // A connection that has just ended may not have noticed it yet.
-            task::yield_now().await;
             let why = match stream.peer_cred() {
                 Ok(peer) if peer.uid() != self.user => "this user is not the server",
-                Ok(_) if current.as_ref().is_some_and(|it| !it.is_finished()) => {
-                    "the server has a connection already"
-                }
                 Ok(_) => {
-                    *current = Some(tokio::spawn(Arc::clone(&self.desk).talk(stream)));
-                    continue;
+                    if !goes_on(current).await {
+                        *current = Some(tokio::spawn(Arc::clone(&self.desk).talk(stream)));
+                        continue;
+                    }
+                    "the server has a connection already"
                 }
                 Err(_) => "the system does not say who it is",
             };
@@ -186,6 +186,18 @@ impl Door {
             }
         }
     }
+}
+
+/// The server may have gone, and the engine is still busy with what it wanted last.
+async fn goes_on(connection: &mut Option<JoinHandle<()>>) -> bool {
+    let Some(last) = connection else {
+        return false;
+    };
+    let goes_on = time::timeout(LAST_ENDS, last).await.is_err();
+    if !goes_on {
+        *connection = None;
+    }
+    goes_on
 }
 
 fn open(path: &Path) -> io::Result<UnixListener> {
