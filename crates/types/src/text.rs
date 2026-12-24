@@ -293,6 +293,43 @@ impl Serialize for KeyHash {
 
 read_with_parse!(KeyHash);
 
+/// The SHA-256 of a whole file, which says whether it is the one that is meant.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileSum([u8; 32]);
+
+impl FileSum {
+    pub fn of(file: &[u8]) -> Self {
+        Self(Sha256::digest(file).into())
+    }
+
+    pub fn parse(value: &str) -> Result<Self, Invalid> {
+        from_hex(value).map(Self).ok_or(Invalid {
+            code: "invalid_sum",
+            message: "This is not the sum of a file.",
+        })
+    }
+}
+
+impl fmt::Display for FileSum {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_hex(&self.0, f)
+    }
+}
+
+impl fmt::Debug for FileSum {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FileSum({self})")
+    }
+}
+
+impl Serialize for FileSum {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+read_with_parse!(FileSum);
+
 text_type! {
     /// Where a page is from, as a browser writes it in `Origin`: `https://`, a name, and a port if it
     /// is not 443.
@@ -603,6 +640,21 @@ mod tests {
         assert_eq!(KeyHash::parse(hex), Ok(hash));
         assert_ne!(hash, KeyHash::of("abd"));
         assert!(KeyHash::parse(&hex[1..]).is_err());
+    }
+
+    #[test]
+    fn files_have_a_known_sum() {
+        let sum = FileSum::of(b"abc");
+        let hex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(FileSum::parse(hex), Ok(sum));
+        assert_ne!(sum, FileSum::of(b"abd"));
+        let json = serde_json::to_string(&sum).unwrap();
+        assert_eq!(json, format!("\"{hex}\""));
+        assert_eq!(serde_json::from_str::<FileSum>(&json).unwrap(), sum);
+        // Nobody can write one that says nothing.
+        for bad in ["", &hex[1..], &hex.to_uppercase()] {
+            assert!(FileSum::parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

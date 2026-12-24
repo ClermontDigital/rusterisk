@@ -318,6 +318,14 @@ fn a_group_rings_all_members_who_are_here() {
     assert_eq!(bench.exchange.legs.len(), 2);
 }
 
+/// `check` refuses such a site, but the engine uses an older one of its own all the same.
+#[test]
+fn an_extension_comes_before_a_group_with_its_number() {
+    let mut bench = with(|site| site.groups = vec![group("102", &["103"], None)]);
+    bench.call("102");
+    assert_eq!(who_rings(&mut bench), [device("102", 1)]);
+}
+
 #[test]
 fn where_a_group_leads_to() {
     for (does, why) in [(0, Cause::NoAnswer), (1, Cause::Busy)] {

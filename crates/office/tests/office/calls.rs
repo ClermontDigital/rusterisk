@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use link::{DeskPhones, Entry, Group, Party, Site, Store, Target};
 use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Way, Weather, phone::Change};
-use types::{Cause, DisplayName, GroupId};
+use types::{Cause, DisplayName, FileSum, GroupId};
 
 use crate::common::{
     SECOND, both_talk, check_sound, close, connect, has_ended, in_all_weathers, is, open, open_with,
@@ -413,8 +413,8 @@ fn a2g_emergency_calls_of_odd_phones() {
 #[test]
 fn a2g_with_the_list_of_desk_phones_nobody_outside_can_be_called_but_help() {
     fn small(site: Site) -> Site {
-        let phones = DeskPhones::of(&site, "");
-        let (site, renumbered) = site.for_emergency().with_desk_phones(&phones);
+        let phones = DeskPhones::of(&site, FileSum::of(b"a site")).unwrap();
+        let (site, renumbered) = site.with_desk_phones(&phones);
         assert_eq!(renumbered, []);
         site
     }
