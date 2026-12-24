@@ -190,6 +190,9 @@ fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
     let socket = runtime.block_on(UdpSocket::bind((HERE, 0))).unwrap();
     let address = socket.local_addr().unwrap();
     let folder = tempfile::TempDir::new().unwrap();
+    let mut threads = Threads::default();
+    let (disk, at_start) = threads.start_disk(folder.path().into()).unwrap();
+    assert!(runtime.block_on(at_start.read(clock, true)).is_some());
     let engine = Engine {
         clock,
         rules: stand_in.clone(),
@@ -204,18 +207,18 @@ fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
             site: None,
         },
         phones: Vec::new(),
-        kept: Kept::open(Folder::open(folder.path()).unwrap(), None),
+        disk,
         used,
     };
     let (ask, asked) = mpsc::channel(2);
     let engine = thread::spawn(move || {
         let _folder = folder;
-        let threads = engine.start(runtime, LONG)?;
+        let work = engine.start(threads, runtime, LONG)?;
         let patience = Patience {
             look_every: LOOK,
             longest_end: LONGEST,
         };
-        new_runtime()?.block_on(threads.watch(asked, patience))
+        new_runtime()?.block_on(work.watch(asked, patience))
     });
     Running {
         address,
@@ -357,22 +360,25 @@ fn a_thread_that_moves_on_too_late_is_no_good_end() {
         clock: Clock::start(),
         used: || None,
     };
-    let kept = Kept::open(Folder::open("/nowhere".as_ref()).unwrap(), None);
-    let (disk, _) = disk(kept, Clock::start());
-    let mut threads = Threads::new(stop, meter, disk);
+    let mut threads = Threads::default();
+    let (disk, ..) = disk::begin(LONG);
     let work = move |_: &Pulse| {
         let _ = stopped.blocking_recv();
         Ok(())
     };
     threads.start("slow", work).unwrap();
     let (_ask, asked) = mpsc::channel(1);
+    let work = Work {
+        threads,
+        stop,
+        meter,
+        disk,
+    };
     let patience = Patience {
         look_every: Duration::from_millis(10),
         longest_end: LONG,
     };
-    let end = new_runtime()
-        .unwrap()
-        .block_on(threads.watch(asked, patience));
+    let end = new_runtime().unwrap().block_on(work.watch(asked, patience));
     assert!(matches!(end, Err(EngineError::Hung("slow"))), "{end:?}");
 }
 

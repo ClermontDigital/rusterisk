@@ -588,6 +588,45 @@ fn the_small_site_gets_another_try_after_a_minute() {
     }
 }
 
+/// The engine has begun without a site.
+#[test]
+fn a_site_that_was_read_too_late_is_used_if_there_is_no_other() {
+    let begin = || {
+        let files = two_sites();
+        let (mut kept, _) = start_on("this", &files);
+        kept.came_too_late(at(100));
+        assert!(kept.can_try() && kept.saved().is_none());
+        (files, kept)
+    };
+    let (files, mut kept) = begin();
+    let late = kept.try_again(at(101)).unwrap();
+    assert_eq!(told(Some(Arc::clone(&late))), whole(2));
+    assert!(!kept.can_try());
+    // The other threads had too much to do.
+    kept.take_back(at(102));
+    assert!(kept.can_try());
+    assert_eq!(kept.try_again(at(103)), Some(Arc::clone(&late)));
+    kept.uses(at(104), Arc::clone(&late));
+    assert_eq!((kept.saved(), kept.can_try()), (Some(&late), false));
+    assert_eq!(kept.next_due(), Some(at(164)));
+    // From now on it has the same rights as any other, and no more.
+    for expected in [2, 2, 2, 1] {
+        assert_eq!(told(start_on("this", &files).1), whole(expected));
+    }
+
+    // The server was faster.
+    let (files, mut kept) = begin();
+    kept.announce(numbered(3));
+    kept.uses(at(101), numbered(3));
+    assert!(!kept.can_try() && kept.try_again(at(102)).is_none());
+    assert_eq!(found(&files), whole(3));
+
+    // There was none.
+    let (mut kept, _) = start(&MadeUp::default());
+    kept.came_too_late(at(100));
+    assert!(!kept.can_try());
+}
+
 /// The new one may have repaired it, or the old one may never have had the fault.
 #[test]
 fn another_release_begins_anew() {
