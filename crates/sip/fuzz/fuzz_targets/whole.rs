@@ -241,7 +241,10 @@ impl World {
             assert!(is_in_office(*path), "a packet for {path:?}");
             let to = ip(*path);
             let is_known = to.is_some_and(|to| self.known.contains(&to));
-            assert!(is_known || to == from, "nobody at {path:?} has said anything");
+            assert!(
+                is_known || to == from,
+                "nobody at {path:?} has said anything"
+            );
             // Only the replies to a request with a signature name the call.
             let is_signed = String::from_utf8_lossy(packet).contains("\r\nX-Rusterisk-Call: ");
             self.known.extend(to.filter(|_| is_signed));
