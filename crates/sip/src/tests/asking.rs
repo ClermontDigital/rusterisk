@@ -69,6 +69,18 @@ fn renews(world: &mut World, ben: &mut Phone) -> ContactId {
     ben.register(world)
 }
 
+/// Signs in again after it was silent, and so is heard again.
+#[track_caller]
+fn is_heard(world: &mut World, ben: &mut Phone, contact: ContactId) {
+    let to = format!("<sip:{BEN}@a>");
+    let here = format!("Contact: <sip:{BEN}@{BEN_AT}>\r\n");
+    ben.signed(world, "REGISTER", "sip:192.168.1.2", &to, &here);
+    world.got_one(BEN_AT, "200");
+    let alive = state(contact, ContactState::Alive);
+    assert_eq!(world.events.pop_front(), Some(alive));
+    assert!(matches!(world.event(), SignalEvent::Registered { .. }));
+}
+
 /// As after a restart of the engine. The phone does not notice that.
 fn restore_ben(world: &mut World) -> ContactId {
     let ben = Registration {
@@ -198,7 +210,7 @@ fn a_phone_that_never_replies_is_rung_all_the_same() {
         let lines = lines.lock().unwrap();
         let about: Vec<&String> = lines.iter().filter(|line| line.contains(BEN)).collect();
         assert_eq!(about.len(), 1, "{about:?}");
-        assert!(about[0].contains("never replied to OPTIONS"), "{about:?}");
+        assert!(about[0].contains("does not reply to OPTIONS"), "{about:?}");
     }
 }
 
@@ -258,7 +270,7 @@ fn whatever_a_phone_signs_says_that_it_is_there() {
     ben.invite(&mut world, "101");
     world.got_one(BEN_AT, "100");
     let alive = state(contact, ContactState::Alive);
-    assert_eq!(world.events.pop_front(), Some(alive.clone()));
+    assert_eq!(world.events.pop_front(), Some(alive));
     assert!(matches!(world.event(), SignalEvent::Called { .. }));
     call(&mut world, leg(1), contact);
     world.got_one(BEN_AT, "INVITE");
@@ -266,20 +278,34 @@ fn whatever_a_phone_signs_says_that_it_is_there() {
 
     let mut world = new_world();
     let (mut ben, contact) = silent_ben(&mut world);
-    let (to, here) = (
-        format!("<sip:{BEN}@a>"),
-        format!("Contact: <sip:{BEN}@{BEN_AT}>\r\n"),
-    );
-    ben.signed(&mut world, "REGISTER", "sip:192.168.1.2", &to, &here);
-    world.got_one(BEN_AT, "200");
-    assert_eq!(world.events.pop_front(), Some(alive));
-    assert!(matches!(world.event(), SignalEvent::Registered { .. }));
+    is_heard(&mut world, &mut ben, contact);
     call(&mut world, leg(1), contact);
-    world.got_one(BEN_AT, "INVITE");
+    let invite = world.got_one(BEN_AT, "INVITE");
+    world.send(BEN_AT, &invite.reply("486 Busy Here", "ben", ""));
+    world.got_one(BEN_AT, "ACK");
+    assert!(matches!(world.event(), SignalEvent::Refused { .. }));
     // It is still asked, and it can become silent again.
-    world.end(leg(1), Cause::HungUp);
-    world.wait(65.0);
-    assert_eq!(world.event(), state(contact, ContactState::Failed));
+    becomes_silent(&mut world, contact);
+    is_not_rung(&mut world, 2, contact);
+}
+
+/// Nobody may miss a call because a phone that works has stopped replying to `OPTIONS`.
+#[test]
+fn a_phone_that_does_not_reply_any_more_and_still_works_is_rung() {
+    let mut world = new_world();
+    let (mut ben, contact) = silent_ben(&mut world);
+    is_heard(&mut world, &mut ben, contact);
+    for n in 0..60 {
+        call(&mut world, leg(n), contact);
+        world.got_one(BEN_AT, "INVITE");
+        world.end(leg(n), Cause::HungUp);
+        world.wait(60.0);
+        world.packets.clear();
+        world.no_event();
+        if n % 2 == 1 {
+            assert_eq!(renews(&mut world, &mut ben), contact);
+        }
+    }
 }
 
 #[test]
