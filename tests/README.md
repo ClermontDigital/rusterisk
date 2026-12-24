@@ -89,7 +89,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | Journal | Each call gets into the database once, wherever the server is killed. If the engine is killed, only calls can be missing that ended in the moment before or that waited in memory | `d1`, `d2`, `d4` to `d6`, `d8`, `d9` |
 | Journal | What is damaged or gone on the engine's disk costs only what was in it. The engine begins with the rest, and the server brings the site | `d10`. engine: `a_fault_costs_only_the_line_that_it_is_in`, `without_its_names_the_journal_begins_anew_and_removes_nothing` |
 | Others | Phones by other people can call, hold, change the codec and hang up, and nothing is left. They understand it when we ask them for a change | `t1` to `t9`. The last part: `t1`, `t2`, `t9` |
-| Front | The program in front ends TLS, says in one line who is calling, and copies bytes. A wrong name sees no certificate. Nobody holds more than a place and 16 KB each way, a new certificate is used without a restart, and nothing that a stranger does makes its log or its other clients wait | front: all of `tests/program.rs`, and the tests beside its code. Its image and its limits: `tests/container.rs` and `tests/limits.rs`, in the job "Front image and limits" |
+| Front | The program in front ends TLS, says in one line who is calling, and copies bytes. A wrong name sees no certificate. Nobody holds more than a place, and no more memory than a test has counted. A new certificate is used without a restart. One connection passes on only so much in a round, and the log never waits for whoever reads it | front: all of `tests/program.rs`, and the tests beside its code. Its image and its limits: `tests/container.rs` and `tests/limits.rs`, in the job "Front image and limits" |
 
 When a test fails, its message and the logs of both programs are printed, and everyone
 can read them. The usernames of phones are left out. Addresses are not, but they are
@@ -101,7 +101,8 @@ stand-in for the provider that belongs to the same run (`check_lines` in
 [`site.py`](calltest/site.py)). No suite has one yet, and the real server knows no lines. The
 self-test shows that this check catches all others.
 
-**The front does not exist yet,** and the server lets in nobody else. So
+**Nothing starts the front yet.** It is built, and tested by itself (the row "Front"
+above), but no test here has it before a server, and the server lets in nobody else. So
 `calltest/front.py` stands in for it, as a user of its own, beside each server. It takes
 connections over TCP, writes the first line, and passes on every byte. In that line is
 the address that the connection came from, so the server counts, limits and records
@@ -109,7 +110,7 @@ the tests by their real address (`b2`). All tests of a run are one container and
 client. A test that needs a second client needs a second container. The stand-in ends no
 TLS, although its line says so, shares out no places, and closes nobody who is slow or
 silent. When one side ends, it closes both. So nothing here says anything about how the
-real front does that. Once there is one, it takes the place of the stand-in.
+real front does that. Once the real one is started here, it takes the place of the stand-in.
 
 The tests of the server itself have an engine that is made up. What only those show,
 because the real one takes hours for it or cannot do it yet: the longer waits for a
