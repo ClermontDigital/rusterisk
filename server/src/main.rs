@@ -1,13 +1,14 @@
 use std::{
     env,
     error::Error,
-    io,
+    io::{self, Write},
     process::ExitCode,
     time::{Duration, SystemTime},
 };
 
 use rusterisk_server::{
-    calls, check::check_database, config::Config, own, server::Server, signin::reset,
+    calls, check::check_database, config::Config, own, restored::restored, server::Server,
+    signin::reset,
 };
 use tokio::{
     runtime::{Builder, Runtime},
@@ -35,10 +36,11 @@ fn main() -> ExitCode {
         }),
         ["check-database", copy] => finish(check(&config, copy)),
         ["reset-account", name] => finish(reset_account(&config, name)),
+        ["restored", name] => finish(end_the_wait(&config, name)),
         _ => {
             eprintln!(
                 "usage: rusterisk-server [healthcheck | calls | check-database <copy> | \
-                 reset-account <name>]"
+                 reset-account <name> | restored <name>]"
             );
             ExitCode::FAILURE
         }
@@ -63,16 +65,27 @@ fn check(config: &Config, copy: &str) -> Result<(), Box<dyn Error>> {
 
 fn reset_account(config: &Config, name: &str) -> Result<(), Box<dyn Error>> {
     let runtime = Runtime::new()?;
-    let reset = reset::reset_account(config, name, ask);
+    let is_sure = |question: &str| ask(question).is_some_and(|answer| answer.trim() == "yes");
+    let reset = reset::reset_account(config, name, is_sure);
     println!("{}", runtime.block_on(reset)?);
     Ok(())
 }
 
-/// Not on the standard output, which has only the result.
-fn ask(question: &str) -> bool {
+fn end_the_wait(config: &Config, name: &str) -> Result<(), Box<dyn Error>> {
+    let runtime = Runtime::new()?;
+    // Whoever has closed the window cannot read the code, and can get another one.
+    let say = |text: &str| {
+        let _ = writeln!(io::stdout(), "{text}");
+    };
+    Ok(runtime.block_on(restored(config, name, ask, say))?)
+}
+
+/// Not on the standard output, which has only the result. `None` if nobody is there to answer.
+fn ask(question: &str) -> Option<String> {
     eprint!("{question}");
     let mut answer = String::new();
-    io::stdin().read_line(&mut answer).is_ok() && answer.trim() == "yes"
+    let read = io::stdin().read_line(&mut answer).ok()?;
+    (read > 0).then_some(answer)
 }
 
 fn serve(config: Config) -> ExitCode {

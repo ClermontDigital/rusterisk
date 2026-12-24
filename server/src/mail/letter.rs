@@ -1,10 +1,14 @@
 //! What is in a mail. Plain text only, and nothing in it that a caller could have chosen.
 
-use std::{fmt, time::Duration};
+use std::{
+    fmt,
+    time::{Duration, SystemTime},
+};
 
 use jiff::tz::TimeZone;
 
 use crate::{
+    config::Config,
     db::{Message, Removed},
     engine::{InUse, SetAside},
     shut::{NO_FOLDER, Waits},
@@ -149,6 +153,15 @@ pub struct Caretaker {
 }
 
 impl Caretaker {
+    /// `None` if nobody is to hear about anything.
+    pub fn of(config: &Config) -> Option<Self> {
+        Some(Self {
+            address: config.mail.warnings.clone()?,
+            url: config.url.as_ref().map(ToString::to_string),
+            zone: config.voicemail.zone.clone(),
+        })
+    }
+
     /// The call engine does not use the newest site. These phones were removed and are signed in.
     pub fn site_set_aside(&self, aside: SetAside, removed: &[Removed]) -> Letter {
         let since = local_minute(aside.since, &self.zone);
@@ -276,6 +289,27 @@ impl Caretaker {
         text += "This mail comes once a day until then.\n";
         Letter {
             subject: subject.into(),
+            text,
+            recording: None,
+        }
+    }
+
+    /// For whoever would not have expected that.
+    pub fn restored(&self) -> Letter {
+        let now = local_minute(SystemTime::now(), &self.zone);
+        let mut text = format!(
+            "Somebody on the machine has run the command \"rusterisk-server restored\" on {now}. \
+             That is right after an older copy of the data was put back, or on a new machine.\n\n\
+             All apps and sessions have ended, and no account has a password any more. Whoever ran \
+             it has a code that sets up one account. Then the apps have to be paired again. Desk \
+             phones carry on.\n\n\
+             If you did not expect this, find out who it was.\n"
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nThe pages: {url}\n");
+        }
+        Letter {
+            subject: "The data was made ready for this machine".into(),
             text,
             recording: None,
         }

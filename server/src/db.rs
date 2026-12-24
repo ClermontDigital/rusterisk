@@ -36,6 +36,7 @@ mod files;
 mod journal;
 mod mail;
 mod push;
+mod restored;
 mod sent;
 mod voicemail;
 
@@ -50,6 +51,7 @@ pub use self::{
     journal::{JournalEntry, Seen},
     mail::{Claim, DueMail, DueNotice, Patience},
     push::Sleeper,
+    restored::{Recipient, Restored},
     sent::Removed,
     voicemail::{
         ConfirmTarget, LinkedMessage, MailOptions, Message, MessagePlace, NewLink, Owner,
