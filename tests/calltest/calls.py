@@ -169,7 +169,10 @@ def answered_twice(caller, desks, quiet):
         if desk is not winner:
             heard = measure(desk.wav).seconds[TONE_A]
             check(heard < 0.5, f"{desk.name} lost, but heard the caller for {heard:.1f} s")
-    return f"{winner.name} was first, and the others stopped\n{detail}"
+    # Two mean that the answers did cross. With one, the engine was faster than the second phone.
+    thought = sum(bool(d.seen("CALL_ESTABLISHED", since=d.since)) for d in desks)
+    return (f"{winner.name} was first, and the others stopped. {thought} of the {len(fast)} that "
+            f"answered thought that they had the call\n{detail}")
 
 
 def nothing_left(site):
