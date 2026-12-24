@@ -286,7 +286,7 @@ async fn place_behind(front: &Front, place: u64) -> bool {
 
 /// How much waits in the kernel between the front and the engine or the server. Of a Unix
 /// socket, the size for sending says how much waits for the other side, so the way back is for
-/// the engine and the server to set.
+/// the engine and the server to set: they ask for as much as the front asks for a client.
 fn size(backend: &UnixStream, numbers: &Numbers) {
     let _ = sockopt::set_socket_send_buffer_size(backend, numbers.kernel_in);
     let _ = sockopt::set_socket_recv_buffer_size(backend, numbers.kernel_out);

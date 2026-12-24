@@ -452,9 +452,12 @@ fn whoever_is_slow_makes_the_other_side_wait() {
     // How much waits at most for the other side behind the front, and for a client: one and a
     // half times what was measured, with what the client of this test and the kernel hold.
     // Measured were 90,112 and 102,400 bytes for desk phones, 86,016 and 167,936 for pages.
-    let roles = [("phones", 135_168, 153_600), ("web", 129_024, 251_904)];
+    let roles = [
+        ("phones", PHONES, 135_168, 153_600),
+        ("web", WEB, 129_024, 251_904),
+    ];
     let moment = Some(Duration::from_millis(500));
-    for (role, most_behind, most_for_client) in roles {
+    for (role, numbers, most_behind, most_for_client) in roles {
         let site = Site::new(role);
         let behind = Behind::new(&site);
         let front = Running::start(&site);
@@ -490,7 +493,8 @@ fn whoever_is_slow_makes_the_other_side_wait() {
         let mut receiver = client.connect(front.at);
         receiver.send(ASKED);
         let mut writer = behind.next();
-        sockopt::set_socket_send_buffer_size(&writer.stream, 16 * 1024).unwrap();
+        // The engine and the server ask for as much on their end as the front asks for a client.
+        sockopt::set_socket_send_buffer_size(&writer.stream, numbers.kernel_out).unwrap();
         writer.stream.set_write_timeout(moment).unwrap();
         let sent = pour(&mut writer.stream);
         assert!(

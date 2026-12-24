@@ -88,9 +88,10 @@ pub const OPEN_FILES: u64 = 2048;
 pub struct Numbers {
     /// Places for connections whose handshake has ended.
     pub places: usize,
-    /// What the kernel keeps of what a client has sent.
+    /// What the kernel is asked to keep of what a client has sent. Linux keeps about twice
+    /// what it is asked for, so this is half of what it then holds for the connection.
     pub kernel_in: usize,
-    /// What the kernel keeps of what goes to a client.
+    /// The same for what goes to a client.
     pub kernel_out: usize,
     /// A connection on which nothing passes for this long, either way, is closed.
     pub silence: Duration,
@@ -99,19 +100,21 @@ pub struct Numbers {
 }
 
 /// Desk phones. The engine decides who stays, so the places are a wall that it never reaches.
+/// The kernel holds 16 KB each way, which is far more than a message of a phone.
 pub const PHONES: Numbers = Numbers {
     places: 450,
-    kernel_in: 16 * 1024,
-    kernel_out: 16 * 1024,
+    kernel_in: 8 * 1024,
+    kernel_out: 8 * 1024,
     silence: Duration::from_secs(120),
     user_timeout: Duration::from_secs(30),
 };
 
-/// Pages. A page is larger than a message of a phone.
+/// Pages. A page is larger than a message of a phone, so the kernel holds 64 KB on the way to
+/// a browser, and 16 KB of what a browser has sent.
 pub const WEB: Numbers = Numbers {
     places: 256,
-    kernel_in: 16 * 1024,
-    kernel_out: 64 * 1024,
+    kernel_in: 8 * 1024,
+    kernel_out: 32 * 1024,
     silence: Duration::from_secs(60),
     user_timeout: Duration::from_secs(100),
 };
