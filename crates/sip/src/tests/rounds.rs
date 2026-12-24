@@ -840,10 +840,7 @@ fn the_time_of_an_offer_begins_with_the_order() {
         phone.replies(&mut world, &second, "200 OK", HELD);
         // The time of the third one is over before its turn, and the fourth has 19 seconds left.
         let why = Rejection::NoReply;
-        world.events(&[
-            accepted(leg, ours(2), HELD),
-            rejected(leg, ours(3), why),
-        ]);
+        world.events(&[accepted(leg, ours(2), HELD), rejected(leg, ours(3), why)]);
         let fourth = world.got_all(at, &["ACK", "INVITE"]).remove(1);
         assert_eq!(fourth.body(), OFFER);
         assert_eq!(world.repeats(18.9, at), each(&SELDOM[..5], "INVITE"));
