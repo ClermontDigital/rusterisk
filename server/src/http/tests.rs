@@ -276,3 +276,25 @@ async fn the_log_says_whose_head_was_too_large() {
     let log = logged.text();
     assert!(log.contains("address=192.0.2.7 limit=\"head\""), "{log}");
 }
+
+/// Anyone can do this without end, and the log is on the same disk as the database.
+#[tokio::test(start_paused = true)]
+async fn closed_connections_cannot_fill_the_log() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let place = Place::with(1);
+    let request = format!("1 192.0.2.7 50000 1.3\nGET /{}", "x".repeat(17_000));
+    let ask = async || {
+        let mut stream = UnixStream::connect(&place.path).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let _ = stream.read_to_end(&mut Vec::new()).await;
+    };
+    for _ in 0..100 {
+        ask().await;
+    }
+    assert_eq!(logged.text().lines().count(), 60);
+    sleep(Duration::from_secs(61)).await;
+    ask().await;
+    let log = logged.text();
+    assert_eq!(log.lines().count(), 61);
+    assert!(log.ends_with("left_out=40\n"), "{log}");
+}
