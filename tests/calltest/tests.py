@@ -1,5 +1,6 @@
 """Tests with softphones that more than one suite can use. Each takes the site under test."""
 
+import os
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 
@@ -10,6 +11,9 @@ from .site import engine
 from .softphone import place_call
 
 TALK_SECONDS = 3.0
+# Set once for the engine and the tests together.
+RING_SECONDS = float(os.environ["RUSTERISK_TEST_RING_SECONDS"])
+AT_ONCE = 1.0  # seconds
 
 
 def confirm(sides):
