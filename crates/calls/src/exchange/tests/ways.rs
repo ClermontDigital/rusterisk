@@ -570,7 +570,8 @@ fn other_calls_find_room_beside_a_large_group() {
     assert_eq!(called(&out), [place("102", 1).address]);
 }
 
-/// A phone that is switched off must not take the place of one that could be answered.
+/// A phone that is switched off must not take the place of one that could be answered, also not of
+/// the second one of somebody else.
 #[test]
 fn phones_that_reply_ring_before_those_that_do_not() {
     let gone = ContactState::Failed;
@@ -583,7 +584,7 @@ fn phones_that_reply_ring_before_those_that_do_not() {
         bench.replies("103", 1, gone);
         bench
     };
-    let all = [("103", 2), ("911", 1), ("102", 1), ("103", 3), ("103", 1)];
+    let all = [("103", 2), ("911", 1), ("103", 3), ("102", 1), ("103", 1)];
     for free in 1..=all.len() {
         let mut bench = begin();
         leave(&mut bench, free);

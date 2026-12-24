@@ -302,15 +302,15 @@ fn owner(phone: &DeviceId) -> ExtensionId {
     id_of(whose.unwrap().0)
 }
 
-/// Those that have to ring if so many can: each time one of whoever has the fewest so far, and
-/// rather one that replies. `phones` says of each whose it is and whether it is silent.
+/// Those that have to ring if so many can: each time one that replies, as long as there is any, and
+/// of whoever has the fewest so far. `phones` says of each whose it is and whether it is silent.
 fn choose(mut phones: Vec<(usize, bool, DeviceId)>, most: usize) -> BTreeSet<DeviceId> {
     let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
     let mut chosen = BTreeSet::new();
     while chosen.len() < most {
         let rank = |n: &usize| {
             let (who, is_silent, _) = &phones[*n];
-            (counts.get(who).copied().unwrap_or(0), *is_silent)
+            (*is_silent, counts.get(who).copied().unwrap_or(0))
         };
         let Some(next) = (0..phones.len()).min_by_key(rank) else {
             break;

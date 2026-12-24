@@ -255,8 +255,9 @@ impl Call {
         if phones.is_empty() {
             return Err(Cause::Offline);
         }
-        // Each person has one phone that rings before anybody has two.
-        phones.sort_by_key(|(n, place, ..)| (*n, place.seems_gone));
+        // Phones that reply come before all others. Among those, each person has one that rings
+        // before anybody has two, and the same among the others.
+        phones.sort_by_key(|(n, place, ..)| (place.seems_gone, *n));
         phones.truncate(most_phones(office.room));
         if phones.is_empty() {
             return Err(Cause::Full);
