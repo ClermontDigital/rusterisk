@@ -260,9 +260,14 @@ impl Book {
         self.lost = Some(Lost { count, last: now });
     }
 
+    /// The numbers that were given last.
+    fn last(&self) -> Each<u64> {
+        Each::new(|store| self.stores.get(store).last)
+    }
+
     /// From here on, entries have another name.
     fn add_name(&mut self) {
-        let last = Each::new(|store| self.stores.get(store).last);
+        let last = self.last();
         let name = InUse::new(&mut *self.random, &last);
         self.next_names.push_back(name);
         self.drop_finished();
@@ -446,13 +451,14 @@ impl Book {
         }
     }
 
-    /// The next entries for the disk. Never one whose number is not reserved there.
-    fn unsaved(&self, store: Store, most: usize) -> Vec<Page> {
+    /// The next entries for the disk, up to this number. Never one whose number is not reserved
+    /// there.
+    fn unsaved(&self, store: Store, last: u64, most: usize) -> Vec<Page> {
         let last_name = self.next_names.back().unwrap_or(&self.name);
         let waits = |page: &Page| page.seq >= *last_name.name.from.get(store);
         let waits = |page: &Page| !last_name.is_saved && waits(page);
         let unsaved = self.stores.get(store).unsaved.iter();
-        let unsaved = unsaved.take_while(|page| !waits(page));
+        let unsaved = unsaved.take_while(|page| page.seq <= last && !waits(page));
         unsaved.take(most).cloned().collect()
     }
 

@@ -168,6 +168,11 @@ impl World {
     fn files_of(&self, folder: &str) -> usize {
         self.files.names(folder).unwrap().len()
     }
+
+    /// Of the calls, the lines and the calls for help.
+    fn all_files(&self) -> [usize; 3] {
+        ["journal", "lines", "emergency"].map(|folder| self.files_of(folder))
+    }
 }
 
 #[test]
@@ -416,7 +421,8 @@ fn a_slow_disk_gets_no_number_that_is_not_reserved() {
             book.add(CALLS, entry(n), at(0));
         }
         book.have_saved_names(&saved);
-        let last = book.unsaved(CALLS, usize::MAX).last().unwrap().seq;
+        let pages = book.unsaved(CALLS, u64::MAX, usize::MAX);
+        let last = pages.last().unwrap().seq;
         assert!(last <= saved.reserved.calls, "{last}");
         // The first thousand have the name of the start.
         let all = book.stores.calls.last;
@@ -468,21 +474,20 @@ fn what_the_server_has_goes_from_the_disk_except_calls_for_help_of_a_day() {
         world.add(store, 10);
     }
     world.catch_up();
-    let count = |world: &World| ["journal", "lines", "emergency"].map(|it| world.files_of(it));
-    assert_eq!(count(&world), [1, 1, 1]);
+    assert_eq!(world.all_files(), [1, 1, 1]);
     // They stay until the server has them, also over a start.
     world.restart();
     world.catch_up();
-    assert_eq!(count(&world), [2, 2, 1]);
+    assert_eq!(world.all_files(), [2, 2, 1]);
     world.talk_to_the_end();
     world.catch_up();
     // The last file of each is still in use.
-    assert_eq!(count(&world), [1, 1, 1]);
+    assert_eq!(world.all_files(), [1, 1, 1]);
     world.now = DAY - Duration::from_secs(11);
     world.catch_up();
-    assert_eq!(count(&world), [1, 1, 1]);
+    assert_eq!(world.all_files(), [1, 1, 1]);
     world.catch_up();
-    assert_eq!(count(&world), [1, 1, 0]);
+    assert_eq!(world.all_files(), [1, 1, 0]);
 
     // With ten thousand of them, a day is too long.
     for _ in 0..25 {
@@ -492,6 +497,27 @@ fn what_the_server_has_goes_from_the_disk_except_calls_for_help_of_a_day() {
     }
     world.catch_up();
     assert!(world.files_of("emergency") <= 11);
+}
+
+/// Otherwise the others would grow until the disk is full.
+#[test]
+fn a_file_that_cannot_be_removed_keeps_no_other() {
+    let mut world = World::new();
+    for store in STORES {
+        world.add(store, 10);
+    }
+    world.catch_up();
+    world.restart();
+    world.catch_up();
+    assert_eq!(world.all_files(), [2, 2, 1]);
+    world.talk_to_the_end();
+    world.now = 2 * DAY;
+    // The next step is to remove the first of them.
+    world.files.fail(0..1);
+    world.catch_up();
+    assert_eq!(world.all_files(), [1, 1, 1]);
+    world.catch_up();
+    assert_eq!(world.all_files(), [1, 1, 0]);
 }
 
 /// The server had it before the disk. After a power cut, the engine still has to know whom to ring

@@ -11,7 +11,10 @@ use tracing::{error, info, warn};
 use types::{JournalId, Random, Timestamp, limits::JOURNAL_ENTRIES};
 
 use super::{Book, Each, Name, Page, Past, RESERVED, STORES, Saved, open};
-use crate::files::{self, Files, reserve::with_reserve};
+use crate::files::{
+    self, Files,
+    reserve::{self, with_reserve},
+};
 
 const NAMES: &str = "journal-id";
 const NAMES_BYTES: usize = 64 * 1024;
@@ -64,6 +67,9 @@ pub struct Shelf<F> {
     parts: Each<Vec<Part>>,
     /// When to do again what has failed.
     again: Option<Duration>,
+    /// There was a reserve. When it is gone, the disk is full, and what is left belongs to a new
+    /// site and to whoever calls for help.
+    has_reserve: bool,
 }
 
 fn folder(store: Store) -> &'static str {
@@ -240,6 +246,7 @@ impl<F: Files> Shelf<F> {
             files,
             parts,
             again,
+            has_reserve: false,
         };
         (shelf, past)
     }
@@ -249,9 +256,18 @@ impl<F: Files> Shelf<F> {
         self.again
     }
 
+    /// The disk has no room for one.
+    pub fn reserve_is_gone(&mut self) {
+        self.has_reserve = true;
+    }
+
     /// Writes everything that is not on the disk yet, and removes what nobody needs any more.
     pub fn catch_up(&mut self, book: &Mutex<Book>, now: Duration) {
         if self.again.is_some_and(|again| now < again) {
+            // Whoever calls for help does not wait because something else has failed. What goes
+            // wrong here is in the log already.
+            let last = open(book).last().emergency;
+            let _ = self.write_entries(book, Store::Emergency, last, now);
             return;
         }
         let result = self.write(book, now, false);
@@ -272,12 +288,20 @@ impl<F: Files> Shelf<F> {
         }
     }
 
+    /// Whatever goes wrong with one store, the others get their turn. Gives the first fault.
     fn write(&mut self, book: &Mutex<Book>, now: Duration, is_last: bool) -> io::Result<()> {
-        let names = self.write_names(book, is_last);
-        // Also if that has failed, because there can be numbers left that were reserved before.
-        let mut stores = STORES.into_iter();
-        let entries = stores.try_for_each(|store| self.write_entries(book, store, now));
-        names.and(entries).and(self.remove_done(book, now))
+        // Whoever makes another entry asks for the next pass. If they counted here, calls that never
+        // stop would keep a new site from the disk.
+        let last = open(book).last();
+        // Also if this fails, there can be numbers left that were reserved before.
+        let mut results = vec![self.write_names(book, is_last)];
+        for store in STORES {
+            results.push(self.write_entries(book, store, *last.get(store), now));
+        }
+        for store in STORES {
+            results.push(self.remove_done(book, store, now));
+        }
+        results.into_iter().collect()
     }
 
     fn write_names(&self, book: &Mutex<Book>, is_last: bool) -> io::Result<()> {
@@ -289,15 +313,31 @@ impl<F: Files> Shelf<F> {
         Ok(())
     }
 
-    fn write_entries(&mut self, book: &Mutex<Book>, store: Store, now: Duration) -> io::Result<()> {
+    /// Up to the number `last`.
+    fn write_entries(
+        &mut self,
+        book: &Mutex<Book>,
+        store: Store,
+        last: u64,
+        now: Duration,
+    ) -> io::Result<()> {
         loop {
-            let pages = open(book).unsaved(store, FILE_ENTRIES);
+            let pages = open(book).unsaved(store, last, FILE_ENTRIES);
             let Some(first) = pages.first().map(|page| page.seq) else {
                 return Ok(());
             };
             let files = self.files.clone();
-            let last = with_reserve(&files, || self.append(store, first, &pages, now))?;
-            open(book).have_saved(store, last);
+            let has_one = reserve::is_there(&files);
+            self.has_reserve |= has_one;
+            let is_full = self.has_reserve && !has_one;
+            let mut append = || self.append(store, first, &pages, now);
+            let saved = match store {
+                Store::Emergency => with_reserve(&files, append)?,
+                // They wait in memory. The status says that the disk is full.
+                Store::Calls | Store::Lines if is_full => return Ok(()),
+                Store::Calls | Store::Lines => append()?,
+            };
+            open(book).have_saved(store, saved);
         }
     }
 
@@ -354,30 +394,27 @@ impl<F: Files> Shelf<F> {
 
     /// The server has them, or there are too many newer ones. What an old copy has left is only
     /// removed for the second reason.
-    fn remove_done(&mut self, book: &Mutex<Book>, now: Duration) -> io::Result<()> {
-        for store in STORES {
-            let (from, unseen) = open(book).done(store);
-            let (files, parts) = (&self.files, self.parts.get_mut(store));
-            let mut entries: usize = parts.iter().map(|part| part.entries).sum();
-            let mut result = Ok(());
-            parts.retain(|part| {
-                let newer = entries.saturating_sub(part.entries);
-                let is_done = (from..unseen).contains(&part.last) && part.goes_at <= now;
-                if part.is_open || !(is_done || newer >= JOURNAL_ENTRIES) {
+    fn remove_done(&mut self, book: &Mutex<Book>, store: Store, now: Duration) -> io::Result<()> {
+        let (from, unseen) = open(book).done(store);
+        let (files, parts) = (&self.files, self.parts.get_mut(store));
+        let mut entries: usize = parts.iter().map(|part| part.entries).sum();
+        let mut result = Ok(());
+        parts.retain(|part| {
+            let newer = entries.saturating_sub(part.entries);
+            let is_done = (from..unseen).contains(&part.last) && part.goes_at <= now;
+            if part.is_open || !(is_done || newer >= JOURNAL_ENTRIES) {
+                return true;
+            }
+            match files.remove(&path(store, part.first)) {
+                Ok(()) => entries = newer,
+                Err(error) => {
+                    result = Err(error);
                     return true;
                 }
-                match files.remove(&path(store, part.first)) {
-                    Ok(()) => entries = newer,
-                    Err(error) => {
-                        result = Err(error);
-                        return true;
-                    }
-                }
-                false
-            });
-            result?;
-        }
-        Ok(())
+            }
+            false
+        });
+        result
     }
 }
 
