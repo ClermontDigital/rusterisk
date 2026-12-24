@@ -13,8 +13,8 @@ use crate::{
     types::{AccountName, DeviceId, MailAddress, SecretHash},
 };
 
-/// In a day. One address is recorded once a minute, so somebody who mistypes a code never gets here.
-/// Whoever stays below needs about a hundred years to guess one.
+/// In a day. Nobody mistypes a code that often, and whoever stays below needs about a hundred years
+/// to guess one.
 const GUESSES_WITH_THE_PASSWORD: u32 = 10;
 const DAY_SECONDS: i64 = 24 * 60 * 60;
 
@@ -406,13 +406,12 @@ impl Db {
         Ok(())
     }
 
-    /// Puts this mail in line if somebody has had the right password for this account and a wrong
-    /// second factor many times today, and there was no such mail for a day. Says whether it did.
+    /// Whether somebody has had the right password for this account and a wrong second factor many
+    /// times today, and nobody was told for a day. If so, this mail is in line afterwards.
     pub async fn warn_of_guesses(
         &self,
         account: &AccountName,
-        to: &MailAddress,
-        letter: &Letter,
+        mail: Option<(&MailAddress, Letter)>,
     ) -> Result<bool, DbError> {
         let now = unix_seconds(SystemTime::now());
         let mut tx = self.begin().await?;
@@ -433,7 +432,9 @@ impl Db {
         .rows_affected()
             > 0;
         if is_due {
-            insert_notice(&mut tx, to, letter).await?;
+            if let Some((to, letter)) = mail {
+                insert_notice(&mut tx, to, &letter).await?;
+            }
             tx.commit().await?;
         }
         Ok(is_due)
@@ -693,7 +694,7 @@ mod tests {
                 .unwrap();
         }
         let [alice, bob] = &names;
-        let letter = Letter {
+        let letter = || Letter {
             subject: "Guesses".into(),
             text: "Text".into(),
             recording: None,
@@ -703,7 +704,8 @@ mod tests {
         let guess = async |refusal, account| {
             let recorded = db.record_refusal(refusal, address, Some(account));
             recorded.await.unwrap();
-            db.warn_of_guesses(account, &to, &letter).await.unwrap()
+            let mail = Some((&to, letter()));
+            db.warn_of_guesses(account, mail).await.unwrap()
         };
         for _ in 0..20 {
             assert!(!guess(Refusal::SignIn, alice).await, "no right password");
