@@ -147,6 +147,13 @@ impl Leg {
         self.trying(cx);
         let (leg, sdp) = (self.id, request.content.sdp());
         cx.out.events.push(SignalEvent::Offered { leg, id, sdp });
+        // As in `offer`. If one went out after this round, it would undo what this round changes.
+        if !self.rounds.waiting.is_empty() {
+            let wait = self.wait_after_crossing(cx.random);
+            for (id, _) in std::mem::take(&mut self.rounds.waiting) {
+                self.rejected(id, Rejection::Crossed { wait }, cx);
+            }
+        }
     }
 
     /// The code for an `INVITE` that the exchange does not hear of. A copy of it gets the same one,

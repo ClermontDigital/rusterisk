@@ -810,6 +810,57 @@ fn our_offer_meets_one_that_the_exchange_has_not_seen() {
 }
 
 #[test]
+fn offers_that_wait_for_a_lost_ack_meet_one_of_the_phone() {
+    for (mut world, mut phone) in both() {
+        let (leg, at) = (phone.leg, phone.at);
+        let id = phone.offers(&mut world, HOLD);
+        accept(&mut world, leg, id, HELD);
+        world.got_one(at, "200");
+        offer(&mut world, leg, 1, OFFER);
+        offer(&mut world, leg, 2, OFFER);
+        world.nothing_went_out();
+        world.no_event();
+        // The phone has its answer, but its ACK is lost, and now it wants something else.
+        phone.n += 1;
+        world.send(at, &phone.invite(ANSWER));
+        world.got_one(at, "100");
+        let (offered, id) = phone.offered(ANSWER);
+        assert_eq!(world.events.pop_front(), Some(offered));
+        let first = world.events.pop_front().unwrap();
+        let wait = crossed(first, leg, ours(1));
+        let why = Rejection::Crossed { wait };
+        assert_eq!(world.event(), rejected(leg, ours(2), why));
+        accept(&mut world, leg, id, HELD);
+        assert_eq!(world.got_one(at, "200").body(), HELD);
+        world.send(at, &phone.ack(""));
+        world.wait(60.0);
+        world.nothing_went_out();
+        world.no_event();
+        let invite = phone.is_offered(&mut world, 3, OFFER);
+        phone.replies(&mut world, &invite, "200 OK", HELD);
+        world.got_one(at, "ACK");
+        assert_eq!(world.event(), accepted(leg, ours(3), HELD));
+        phone.still_talks(&mut world);
+        phone.leaves(&mut world);
+    }
+    // The same with the answer that began the call.
+    let mut world = World::new();
+    let caller = Caller::calls(&mut world, "102");
+    let leg = caller.leg;
+    answer(&mut world, leg);
+    let ok = world.got_one(ANNA_AT, "200");
+    offer(&mut world, leg, 1, OFFER);
+    let mut phone = Talker::who_called(leg, &ok);
+    phone.n += 1;
+    world.send(ANNA_AT, &phone.invite(HOLD));
+    world.got_one(ANNA_AT, "100");
+    let last = world.events.pop_back().unwrap();
+    crossed(last, leg, ours(1));
+    let (offered, _) = phone.offered(HOLD);
+    world.events(&[SignalEvent::Confirmed { leg }, offered]);
+}
+
+#[test]
 fn a_call_that_nobody_has_answered_cannot_change() {
     let mut world = World::new();
     let (leg, invite) = ring_ben(&mut world, 1);
