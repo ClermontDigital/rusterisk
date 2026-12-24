@@ -155,7 +155,7 @@ test("someone with an expired link can have a new one", async () => {
   await page.sees("No new link can be sent now. If you have the Rusterisk app for this extension");
   why = new Refused(502, "mail_failed");
   await page.click("Send a new link");
-  await page.sees("The mail was NOT sent");
+  await page.sees("The email was NOT sent");
   why = undefined;
   await page.click("Send a new link");
   await page.sees("A new link was sent");
@@ -170,7 +170,7 @@ test("too many mails are not called wrong tries", async () => {
   };
   const page = open(`/voicemail#key=${KEY}`, server(answers));
   await page.click("Send a new link");
-  await page.sees("Too many mails were asked for");
+  await page.sees("Too many emails were asked for");
 });
 
 test("a link that ends while the page is open says so when someone presses play", async () => {
@@ -207,10 +207,10 @@ test("without the server, the page says so and tries again", async () => {
 test("an address is confirmed by a button and not by opening the link", async () => {
   const { list, answers } = asked({ "POST voicemail-link/confirm": () => undefined });
   const page = open(`/voicemail#confirm=${KEY}`, answers);
-  await page.sees("Get voicemail by mail?");
+  await page.sees("Get voicemail by email?");
   assert.deepEqual(list, []);
   await page.click("Confirm this address");
-  await page.sees("The mail address is confirmed");
+  await page.sees("The email address is confirmed");
   assert.deepEqual(list, [`POST voicemail-link/confirm Bearer ${KEY}`]);
   await focusOn("H1");
 });
@@ -223,7 +223,7 @@ test("an address that cannot be confirmed says what to do", async () => {
     return page;
   };
   let page = await confirm("link_expired");
-  await page.sees("The mail address was not confirmed");
+  await page.sees("The email address was not confirmed");
   page.close();
   page = await confirm("invalid_link");
   await page.sees("If you have confirmed the address before, there is nothing left to do");

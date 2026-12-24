@@ -29,6 +29,8 @@ import { closeAndFocus, useLostFocus } from "./navigation.tsx";
 import { Recording } from "./recording.tsx";
 import { DeleteMessage, MailSettings, SwitchOff } from "./voicemail-dialogs.tsx";
 
+const NOT_KNOWN = "This page does not know yet whether callers can leave a message.";
+
 type Open = { dialog: "switch-off" } | { dialog: "mail" } | { dialog: "delete"; message: Message };
 
 /** Said beside what it is about, because the top of the page is out of sight from here. */
@@ -63,14 +65,20 @@ export function VoicemailOf({ extension, loaded }: Props) {
     reload();
   };
   // The call engine may not be able to take any. Until it can, a switch is only a wish.
-  const isTaking = site.status?.voicemail?.state !== "off";
+  const state = site.status?.voicemail?.state;
+  const isOff = state === "off";
+  const canLeave = isOff
+    ? "Callers can leave a message when nobody answers, once the call engine takes messages."
+    : "Callers can leave a message when nobody answers.";
   const switchOn = useAction(() =>
     change(
       "taking",
       { on: true },
-      isTaking
-        ? "Callers can leave a message from now on."
-        : "Callers can leave a message once the call engine takes messages.",
+      isOff
+        ? "Callers can leave a message once the call engine takes messages."
+        : state === undefined
+          ? `Taking messages is switched on. ${NOT_KNOWN}`
+          : "Callers can leave a message from now on.",
     ),
   );
   const testMail = useAction(async () => {
@@ -81,8 +89,9 @@ export function VoicemailOf({ extension, loaded }: Props) {
     setSaid({
       at: "mail",
       text:
-        `A test mail was sent to ${voicemail?.mail_to}. If it does not come within a few minutes, ` +
-        `look among the unwanted mail.${isConfirmed ? "" : " Press the link in it to confirm the address."}`,
+        `A test email was sent to ${voicemail?.mail_to}. If it does not come within a few ` +
+        "minutes, look under junk or spam." +
+        (isConfirmed ? "" : " Open the link in it to confirm the address."),
     });
     reload();
   });
@@ -100,7 +109,7 @@ export function VoicemailOf({ extension, loaded }: Props) {
     <>
       <h2>Voicemail</h2>
       <LoadState loaded={loaded} />
-      {!isTaking && (
+      {isOff && (
         <p className="once">
           <WarningIcon />
           <span>
@@ -126,8 +135,7 @@ export function VoicemailOf({ extension, loaded }: Props) {
         >
           {on ? (
             <>
-              <strong>On.</strong> Callers can leave a message when nobody answers
-              {isTaking ? "." : ", once the call engine takes messages."}
+              <strong>On.</strong> {state === undefined ? NOT_KNOWN : canLeave}
             </>
           ) : (
             <>
@@ -137,7 +145,7 @@ export function VoicemailOf({ extension, loaded }: Props) {
           )}
         </Setting>
         <Setting
-          title="Mail about new messages"
+          title="Email about new messages"
           said={saidAt("mail")}
           error={testMail.error}
           buttons={
@@ -148,11 +156,11 @@ export function VoicemailOf({ extension, loaded }: Props) {
                   onClick={() => testMail.submit()}
                   aria-disabled={testMail.busy || testMail.wait > 0}
                 >
-                  {testMail.busy ? "Sending" : "Send test mail"}
+                  {testMail.busy ? "Sending" : "Send test email"}
                 </Button>
               )}
               <Button onClick={() => setOpen({ dialog: "mail" })}>
-                {voicemail.mail_to === null ? "Set a mail address" : "Change mail"}
+                {voicemail.mail_to === null ? "Set an email address" : "Change email"}
               </Button>
             </>
           }
@@ -161,8 +169,8 @@ export function VoicemailOf({ extension, loaded }: Props) {
           {site.status?.mail === "not_configured" && (
             <>
               {" "}
-              This server cannot send mail yet. Ask whoever runs the server to set that up, with the
-              settings that begin with RUSTERISK_SMTP_ and RUSTERISK_MAIL_FROM.
+              This server cannot send email yet. Ask whoever runs the server to set that up, with
+              the settings that begin with RUSTERISK_SMTP_ and RUSTERISK_MAIL_FROM.
             </>
           )}
         </Setting>
@@ -231,7 +239,7 @@ function MailState({ voicemail }: { voicemail: Voicemail }) {
   if (mail_to === null) {
     return (
       <>
-        <strong>Off.</strong> Nobody gets a mail about a new message.
+        <strong>Off.</strong> Nobody gets an email about a new message.
       </>
     );
   }
@@ -239,7 +247,7 @@ function MailState({ voicemail }: { voicemail: Voicemail }) {
     return (
       <>
         To <strong>{mail_to}</strong>, which is <strong>not confirmed yet</strong>. No message is
-        mailed there until someone has pressed the link in the test mail.
+        sent there until someone has opened the link in the test email and confirmed the address.
       </>
     );
   }
@@ -249,8 +257,8 @@ function MailState({ voicemail }: { voicemail: Voicemail }) {
   ].filter((what) => what !== false);
   return (
     <>
-      To <strong>{mail_to}</strong>, which is <strong>confirmed</strong>. Each mail says who called,
-      and {contents.join(" and ") || "has neither the recording nor a link to it"}.
+      To <strong>{mail_to}</strong>, which is <strong>confirmed</strong>. Each email says who
+      called, and {contents.join(" and ") || "has neither the recording nor a link to it"}.
     </>
   );
 }

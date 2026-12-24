@@ -226,8 +226,8 @@ export function DeleteExtension({
           {devices.length > 0 && CALLS_END} This cannot be undone.
         </p>
         <p>
-          Its voicemail messages are gone for good as well. Recordings that were sent by mail stay
-          in the mail account.
+          Its voicemail messages are gone for good as well. Recordings that were sent by email stay
+          in the email account.
         </p>
         <FormError
           error={action.error}

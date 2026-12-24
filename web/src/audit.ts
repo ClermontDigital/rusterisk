@@ -20,7 +20,7 @@ function who({ who }: AuditEntry): string {
     case "pairing-code":
       return "Someone with a pairing code";
     case "mail-link":
-      return "Someone with a link from a mail";
+      return "Someone with a link from an email";
     case "command":
       return "Someone at the server";
     case "system":
@@ -89,7 +89,7 @@ function change(entry: AuditEntry): string {
     case "change_voicemail":
       return `${by} changed the voicemail settings of ${extension}`;
     case "confirm_mail":
-      return `${by} confirmed the mail address for the voicemail of ${extension}`;
+      return `${by} confirmed the email address for the voicemail of ${extension}`;
     case "use_recovery_code":
       return `${by} used a recovery code instead of the authenticator`;
     case "try_site_again":
