@@ -21,7 +21,7 @@ use link::Site;
 use tracing::{debug, error, info};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
-    Random, Refusal, Registration, Sdp, Shown, SignalEvent, SignalOrder, limits,
+    Random, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent, SignalOrder, limits,
 };
 
 use crate::{
@@ -95,13 +95,23 @@ pub struct Out {
 }
 
 /// Something that has begun, and how much was in `Out` before it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Begun {
     /// If the exchange knows of it.
     leg: Option<LegId>,
+    spare: Option<Spare>,
     packets: usize,
     events: usize,
     close: usize,
+}
+
+/// What a call goes on with after a step that broke.
+#[derive(Debug)]
+struct Spare {
+    leg: Leg,
+    now: Duration,
+    /// Comes out in place of what the step wanted.
+    instead: Out,
 }
 
 pub struct Sip {
@@ -134,8 +144,11 @@ impl Sip {
         }
     }
 
-    /// Has to be called after a panic in any of the functions that take `out`, with the same `out`.
-    /// Then what broke has never been, only that its leg is gone. All else goes on.
+    /// Has to be called after a panic in any of the functions that take `out`, and only then: with
+    /// the same `out`, before anything is taken from it, and before any other function.
+    ///
+    /// Then what broke has never been, only that its leg is gone. All else goes on, and so does a
+    /// call for help that is connected, unless the step was there to end it.
     pub fn recover(&mut self, out: &mut Out) {
         let Some(begun) = self.begun.take() else {
             return;
@@ -143,7 +156,12 @@ impl Sip {
         out.packets.truncate(begun.packets);
         out.events.truncate(begun.events);
         out.close.truncate(begun.close);
-        if let Some(leg) = begun.leg {
+        if let Some(Spare { leg, now, instead }) = begun.spare {
+            error!(leg = ?leg.id, "a step broke in a call for help, which goes on");
+            out.packets.extend(instead.packets);
+            out.events.extend(instead.events);
+            self.legs.put(now, leg);
+        } else if let Some(leg) = begun.leg {
             let why = Gone::Broken;
             out.events.push(SignalEvent::Gone { leg, why });
         }
@@ -153,6 +171,7 @@ impl Sip {
     fn begin(&mut self, leg: Option<LegId>, out: &Out) {
         self.begun = Some(Begun {
             leg,
+            spare: None,
             packets: out.packets.len(),
             events: out.events.len(),
             close: out.close.len(),
@@ -210,10 +229,17 @@ impl Sip {
                 self.step(now, leg, out, |leg, cx| leg.answer(&sdp, cx));
             }
             SignalOrder::End { leg, why } => {
-                self.step(now, leg, out, |leg, cx| leg.end(why, cx));
+                self.step_or(None, now, leg, out, |leg, cx| leg.end(why, cx));
             }
             SignalOrder::Offer { leg, id, sdp } => {
-                self.step(now, leg, out, |leg, cx| leg.offer(id, sdp, cx));
+                let why = Rejection::NotAcceptable;
+                let instead = Out {
+                    events: vec![SignalEvent::Rejected { leg, id, why }],
+                    ..Out::default()
+                };
+                self.step_or(Some(instead), now, leg, out, |leg, cx| {
+                    leg.offer(id, sdp, cx);
+                });
             }
             SignalOrder::Accept { leg, id, sdp } => {
                 self.step(now, leg, out, |leg, cx| leg.accept(id, &sdp, cx));
@@ -223,7 +249,7 @@ impl Sip {
             }
             SignalOrder::TransferResult { leg, .. } => {
                 error!(?leg, "an order that cannot be carried out yet");
-                self.step(now, leg, out, |leg, cx| leg.fail(cx));
+                self.step_or(None, now, leg, out, |leg, cx| leg.fail(cx));
             }
             SignalOrder::Check { lane, legs } => self.compare(now, lane, &legs, out),
         }
@@ -295,21 +321,43 @@ impl Sip {
         out: &mut Out,
         step: impl FnOnce(&mut Leg, &mut Context<'_>),
     ) {
-        if let Some(mut leg) = self.legs.take(id) {
-            self.begin(leg.is_open().then_some(id), out);
-            let cx = &mut Context {
-                now,
-                office: self.settings.office,
-                random: &mut *self.random,
-                out,
-            };
-            step(&mut leg, cx);
-            leg.go_on(cx);
-            #[cfg(any(test, feature = "faults"))]
-            assert!(!leg.is_faulty, "the fault that someone has dialled");
-            self.legs.put(now, leg);
-            self.begin(None, out);
+        self.step_or(Some(Out::default()), now, id, out, step);
+    }
+
+    /// If the step breaks, a connected call for help goes on as it was, and `instead` comes out.
+    /// `None`: the step is there to end the call, so it ends all the same.
+    fn step_or(
+        &mut self,
+        instead: Option<Out>,
+        now: Duration,
+        id: LegId,
+        out: &mut Out,
+        step: impl FnOnce(&mut Leg, &mut Context<'_>),
+    ) {
+        let Some(mut leg) = self.legs.take(id) else {
+            return;
+        };
+        self.begin(leg.is_open().then_some(id), out);
+        if let Some(instead) = instead
+            && let Some(begun) = &mut self.begun
+            && id.lane == Lane::Emergency
+            && leg.is_connected()
+        {
+            let leg = leg.spare(now);
+            begun.spare = Some(Spare { leg, now, instead });
         }
+        let cx = &mut Context {
+            now,
+            office: self.settings.office,
+            random: &mut *self.random,
+            out,
+        };
+        step(&mut leg, cx);
+        leg.go_on(cx);
+        #[cfg(any(test, feature = "faults"))]
+        assert!(!leg.is_faulty, "the fault that someone has dialled");
+        self.legs.put(now, leg);
+        self.begin(None, out);
     }
 
     /// In case a message about a leg got lost between the exchange and us. `theirs` are the legs
@@ -325,7 +373,7 @@ impl Sip {
         }
         for leg in unknown {
             error!(?leg, "the exchange does not know this leg");
-            self.step(now, leg, out, |leg, cx| leg.end(Cause::Broken, cx));
+            self.step_or(None, now, leg, out, |leg, cx| leg.end(Cause::Broken, cx));
         }
         // One that is still finishing its messages has been reported already.
         for leg in theirs.into_iter().filter(|leg| !self.legs.has(*leg)) {
@@ -396,7 +444,15 @@ impl Sip {
             self.reply(500, path, request, out);
             return;
         }
-        self.step(now, id, out, |leg, cx| leg.request(path, request, cx));
+        // With this answer, a phone goes on as before.
+        let instead = (request.method != Method::Bye).then(|| {
+            let mut instead = Out::default();
+            self.reply(500, path, request, &mut instead);
+            instead
+        });
+        self.step_or(instead, now, id, out, |leg, cx| {
+            leg.request(path, request, cx);
+        });
     }
 
     fn ack(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {

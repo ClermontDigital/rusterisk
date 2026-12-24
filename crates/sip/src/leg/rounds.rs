@@ -14,7 +14,7 @@ use crate::{
     transaction::{InviteReceived, InviteSent, Key},
 };
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Rounds {
     /// The last one that began. `None`: only the `INVITE` that began the call.
     pub now: Option<OfferId>,
@@ -40,11 +40,11 @@ impl Rounds {
         OfferId { by, n }
     }
 
-    /// The round whose answer the `ACK` has to bring. Gives it once.
-    pub fn wants_answer(&mut self) -> Option<OfferId> {
+    /// The round whose answer the `ACK` has to bring.
+    pub fn wants_answer(&self) -> Option<OfferId> {
         let (by, n) = (Side::Them, 0);
         let first = OfferId { by, n };
-        std::mem::take(&mut self.is_late).then(|| self.now.unwrap_or(first))
+        self.is_late.then(|| self.now.unwrap_or(first))
     }
 
     pub fn forget_waiting(&mut self) {
@@ -117,7 +117,6 @@ impl Leg {
         let invite = InviteSent::new(cx.now, branch, cseq, self.path, request, cx.out);
         self.invite = Invite::Sent(invite);
         self.rounds.now = Some(id);
-        self.rounds.is_late = false;
         self.cancel = Cancel::No;
         // The phone may still repeat its last yes, but none from before that.
         let last = self.acks.last().map(|ack| ack.cseq);

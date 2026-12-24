@@ -270,6 +270,31 @@ fn every_no_to_an_offer_has_a_code() {
 }
 
 #[test]
+fn only_a_reply_to_this_round_counts() {
+    for (mut world, mut phone) in both() {
+        let (leg, at) = (phone.leg, phone.at);
+        let id = phone.offers(&mut world, HOLD);
+        let next = OfferId { n: id.n + 1, ..id };
+        for other in [ours(id.n), next] {
+            accept(&mut world, leg, other, HELD);
+            reject(&mut world, leg, other);
+        }
+        // These belong to the beginning of a call.
+        for early in [None, Some(sdp(ANSWER))] {
+            world.order(SignalOrder::Progress { leg, early });
+        }
+        answer(&mut world, leg);
+        world.nothing_went_out();
+        world.no_event();
+
+        accept(&mut world, leg, id, HELD);
+        assert_eq!(world.got_one(at, "200").body(), HELD);
+        world.send(at, &phone.ack(""));
+        phone.still_talks(&mut world);
+    }
+}
+
+#[test]
 fn an_offer_that_is_no_sdp() {
     for (mut world, mut phone) in both() {
         phone.n += 1;
@@ -680,10 +705,13 @@ fn our_offer_waits_until_the_call_has_begun() {
     let mut world = World::new();
     let caller = Caller::calls(&mut world, "102");
     let leg = caller.leg;
-    answer(&mut world, leg);
-    let ok = world.got_one(ANNA_AT, "200");
     offer(&mut world, leg, 1, HOLD);
     world.nothing_went_out();
+    answer(&mut world, leg);
+    let ok = world.got_one(ANNA_AT, "200");
+    offer(&mut world, leg, 2, OFFER);
+    world.nothing_went_out();
+    world.no_event();
     world.send(ANNA_AT, &caller.within("ACK", &ok, ""));
     assert_eq!(world.event(), SignalEvent::Confirmed { leg });
     assert_eq!(world.got_one(ANNA_AT, "INVITE").body(), HOLD);
@@ -712,6 +740,22 @@ fn offers_wait_in_order_and_not_too_many() {
         }
         phone.replies(&mut world, &invite, "200 OK", HELD);
         world.got_one(at, "ACK");
+    }
+}
+
+#[test]
+fn a_hundred_rounds_of_ours_leave_nothing() {
+    for (mut world, phone) in both() {
+        let mut sizes = Vec::new();
+        for n in 0..100 {
+            let invite = phone.is_offered(&mut world, n, HOLD);
+            phone.replies(&mut world, &invite, "200 OK", HELD);
+            world.got_one(phone.at, "ACK");
+            assert_eq!(world.event(), accepted(phone.leg, ours(n), HELD));
+            sizes.push(size(&world));
+        }
+        // Some numbers have a digit more by now.
+        assert!(sizes[99] < sizes[1] + 100, "{sizes:?}");
     }
 }
 
@@ -862,7 +906,7 @@ fn the_end_while_the_offer_of_the_phone_waits() {
 #[test]
 fn the_end_before_the_phone_confirms_a_round() {
     // Also when the ACK would bring an answer.
-    for body in [HOLD, ""] {
+    for (body, answer) in [(HOLD, ""), ("", HELD), ("", "")] {
         for (mut world, mut phone) in both() {
             let (leg, at) = (phone.leg, phone.at);
             let id = phone.offers(&mut world, body);
@@ -871,7 +915,7 @@ fn the_end_before_the_phone_confirms_a_round() {
             offer(&mut world, leg, 1, HOLD);
             world.end(leg, Cause::HungUp);
             world.nothing_went_out();
-            world.send(at, &phone.ack(HELD));
+            world.send(at, &phone.ack(answer));
             let bye = world.got_one(at, "BYE");
             phone.replies(&mut world, &bye, "200 OK", "");
             world.wait(60.0);
@@ -944,8 +988,10 @@ fn a_device_can_ask_twenty_times_a_second() {
     // The same phone, some requests later.
     let mut ben = Phone::ben();
     ben.n = 100;
+    world.wait(1.0);
     for _ in 0..3 {
-        world.wait(1.0);
+        // Only what we have let in counts, and for one second.
+        world.wait(0.2);
         for n in 0..30 {
             talker.n += 1;
             let request = talker.says("OPTIONS", &format!("o{}", talker.n), "");
