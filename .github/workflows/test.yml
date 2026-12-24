@@ -125,9 +125,10 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      # The program in front has a job of its own, where it is built without the others.
       - run: >-
           cargo test --locked --workspace --exclude rusterisk-server --exclude office
-          --no-fail-fast -- --skip "$AT_RANDOM"
+          --exclude front --no-fail-fast -- --skip "$AT_RANDOM"
       # These try things at random, and print everything that happened when they fail.
       - if: ${{ !cancelled() }}
         run: |
@@ -168,7 +169,8 @@ jobs:
   front:
     name: Front image and limits
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Usually 10.
+    timeout-minutes: 45
     env:
       # The oldest version that Cargo.toml allows.
       RUSTUP_TOOLCHAIN: "1.91"
@@ -177,8 +179,25 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      # The tests beside the code, and the program with stand-ins for the engine and the server
+      # behind it. The front is built by itself here, without what the other crates turn on in
+      # the crates that they share.
+      - run: cargo test --locked --package front --no-fail-fast
       # The two images: what is in them, and that the program runs in them without rights.
       - run: cargo test --locked --package front --test container -- --ignored
+        if: ${{ !cancelled() }}
+      # The program in the image is built for another C library than the one above, and with other
+      # settings. So the tests of the program run once more, with that one.
+      - name: The tests of the program, with the program as the image has it
+        if: ${{ !cancelled() }}
+        run: |
+          # Or else the tests would not know the name, and would start the other one again.
+          grep -q '"RUSTERISK_FRONT_UNDER_TEST"' crates/front/tests/support/mod.rs
+          docker create --name front-as-built rusterisk-front-test-phones
+          docker cp front-as-built:/rusterisk-front "$RUNNER_TEMP/rusterisk-front"
+          docker rm front-as-built
+          RUSTERISK_FRONT_UNDER_TEST="$RUNNER_TEMP/rusterisk-front" \
+            cargo test --locked --package front --test program
       # Size, memory and times of the program as it is in the image. One test at a time, so that
       # none slows another one down, and with what was measured in the log.
       - run: >-
