@@ -3,12 +3,13 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::Arc,
     time::Duration,
 };
 
 use types::{
-    Lane, LegId, Net, Now, OfferId, Random, Sdp, SoundEvent, SoundKind, SoundOrder,
+    Lane, LegId, Net, Now, OfferId, Random, Sdp, SoundEvent, SoundKind, SoundOrder, Unusable,
     limits::{EMERGENCY_LEGS, LEGS},
 };
 
@@ -132,6 +133,12 @@ impl Sound {
             SoundOrder::Join { a, b } => self.join(a, b),
             SoundOrder::Close { leg } => self.close(now, leg, out),
             SoundOrder::Open { leg, .. } => self.fail(leg, "only desk phones work yet", out),
+            // So that a test can see what a panic does. A release does not have it.
+            #[cfg(any(test, feature = "faults"))]
+            SoundOrder::Play { leg, clips, .. } if clips.is_empty() => {
+                let other = self.legs.get(&leg).and_then(|leg| leg.joined);
+                self.step::<()>(leg, other, out, |_, _, _| panic!("a fault was ordered"));
+            }
             SoundOrder::Play { leg, .. }
             | SoundOrder::Silence { leg }
             | SoundOrder::Apart { leg }
@@ -153,11 +160,11 @@ impl Sound {
             let mut random = [0; 2];
             self.random.fill(&mut random);
             let next = now.since_start + rtcp::wait(u16::from_be_bytes(random));
-            let done = self.step(leg, None, out, |leg, _, out| {
-                out.packets.extend(leg.report(now, false));
+            self.step(leg, None, out, |leg, _, out| {
                 leg.report_at = next;
+                out.packets.extend(leg.report(now, false));
             });
-            if done.is_some() {
+            if self.legs.contains_key(&leg) {
                 self.reports.insert((next, leg));
             }
         }
@@ -235,6 +242,15 @@ impl Sound {
             (done, leg.turned())
         });
         let Some((done, turned)) = done else {
+            // After a panic, only a leg of an emergency call is still here. It stays as it was.
+            let stays = self.step(leg, None, out, |leg, _, _| {
+                leg.withdraw(id);
+                leg.follow();
+            });
+            if stays.is_some() {
+                let why = Unusable::Malformed;
+                out.events.push(SoundEvent::Unusable { leg, id, why });
+            }
             return;
         };
         match done {
@@ -271,14 +287,14 @@ impl Sound {
         }
     }
 
-    /// From here on it hears nothing and says nothing.
+    /// From here on it hears nothing and says nothing. After a panic it is out of the table
+    /// already, and nobody can know what was in it.
     fn remove(&mut self, id: LegId) {
-        let Some(leg) = self.legs.remove(&id) else {
-            return;
-        };
-        self.reports.remove(&(leg.report_at, id));
-        if let Some(other) = leg.joined {
-            self.leave(other);
+        self.legs.remove(&id);
+        self.reports.retain(|(_, leg)| *leg != id);
+        let mut legs = self.legs.values_mut();
+        if let Some(other) = legs.find(|leg| leg.joined == Some(id)) {
+            other.joined = None;
         }
     }
 
@@ -288,8 +304,11 @@ impl Sound {
         out.events.push(SoundEvent::Failed { leg });
     }
 
-    /// Takes the legs that this is about out of the table, works on them and puts them back. If the
-    /// work breaks half-way, they stay out, and no other call is touched. `None` if `id` is gone.
+    /// Takes the legs that this is about out of the table, works on them and puts them back. `None`
+    /// if `id` is gone or the work has panicked. After a panic nothing is sent or said of what the
+    /// work had to send or say, its legs have failed, and no other call is touched.
+    ///
+    /// Legs of emergency calls go back even then: disturbed sound is better than none.
     fn step<T>(
         &mut self,
         id: LegId,
@@ -299,11 +318,24 @@ impl Sound {
     ) -> Option<T> {
         let mut leg = self.legs.remove(&id)?;
         let mut other = other.and_then(|other| self.legs.remove(&other));
-        let result = work(&mut leg, other.as_deref_mut(), out);
-        for leg in [Some(leg), other].into_iter().flatten() {
-            self.legs.insert(leg.id, leg);
+        let ids = [Some(id), other.as_ref().map(|other| other.id)];
+        let (packets, events) = (out.packets.len(), out.events.len());
+        let work = || work(&mut leg, other.as_deref_mut(), out);
+        let result = catch_unwind(AssertUnwindSafe(work)).ok();
+        if result.is_none() {
+            out.packets.truncate(packets);
+            out.events.truncate(events);
         }
-        Some(result)
+        if result.is_some() || id.lane == Lane::Emergency {
+            for leg in [Some(leg), other].into_iter().flatten() {
+                self.legs.insert(leg.id, leg);
+            }
+        } else {
+            for id in ids.into_iter().flatten() {
+                self.fail(id, "one of its steps has panicked", out);
+            }
+        }
+        result
     }
 }
 
