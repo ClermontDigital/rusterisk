@@ -84,7 +84,11 @@ class Server:
         return hello
 
     def send(self, order):
+        if "Apply" in order:
+            check_lines(order["Apply"]["site"])
         self.send_bytes(json.dumps(order).encode())
+
+    # Nobody checks what these two send. So never a site.
 
     def send_bytes(self, body):
         self.send_raw(len(body).to_bytes(4) + body)
@@ -98,7 +102,6 @@ class Server:
 
     def apply(self, site, **allow):
         """The engine's answer, and how many seconds it took."""
-        check_lines(site)
         usual = {"remove_all_phones": False, "other_database": False, "remove_emergency": False}
         since = self.mark()
         started = time.monotonic()

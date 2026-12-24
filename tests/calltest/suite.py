@@ -12,14 +12,13 @@ nobody should send, "faults" has an engine that breaks when someone dials *990 t
 """
 
 import re
-import socket
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
 from . import both, calls, disks, faults, hostile, served, stand_ins, tests
 from .audio import TONE_A, TONE_B
 from .results import Ended, check, run, small_and_quick, summary, wait_until
-from .site import Site, sip_answers
+from .site import Site, has_a_way_out, sip_answers
 
 
 def prepare(numbers):
@@ -27,16 +26,6 @@ def prepare(numbers):
     for number, phones in numbers.items():
         site.add(number, phones)
     site.write()
-
-
-def has_a_way_out():
-    """Whether this network has a way to any other. Nothing is sent to find out."""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        try:
-            s.connect(("192.0.2.1", 9))  # an address that belongs to nobody
-        except OSError:
-            return False
-    return True
 
 
 def place_calls():
