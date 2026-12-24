@@ -285,7 +285,9 @@ fn cut(site: &Site, newest: Option<&DeskPhones>) -> (Site, Vec<Renumbered>) {
 fn the_newest_site_is_used_whole() {
     for site in (1..=100).map(random).chain([small(), largest()]) {
         let newest = list_of(&site);
-        let kept = site.clone().without_removed_phones(Some(sum()), Some(&newest));
+        let kept = site
+            .clone()
+            .without_removed_phones(Some(sum()), Some(&newest));
         assert_eq!(kept, KeptSite::Newest(site));
     }
 }
