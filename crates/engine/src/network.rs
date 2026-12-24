@@ -209,7 +209,10 @@ impl<S: Signalling> NetworkThread<S> {
             if has_broken {
                 // The exchange hears of it, and its phone has to hear of it as well.
                 let broken = |event: &SignalEvent| match *event {
-                    SignalEvent::Gone { leg, why } if why == Gone::Broken => Some(leg),
+                    SignalEvent::Gone {
+                        leg,
+                        why: Gone::Broken,
+                    } => Some(leg),
                     _ => None,
                 };
                 to_end.extend(self.state.out.events.iter().filter_map(broken));
