@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use super::*;
 
 const SERVER: &str = "sip:192.168.1.2";
@@ -488,33 +486,6 @@ fn whoever_guesses_gets_one_answer_in_five_seconds() {
         assert_eq!(answers(&mut world, &mut guesser, 30), 10);
         world.no_event();
     }
-}
-
-/// Counts the lines of the log that the owner sees.
-struct Log(Arc<AtomicUsize>);
-
-impl tracing::Subscriber for Log {
-    fn enabled(&self, line: &tracing::Metadata<'_>) -> bool {
-        *line.level() <= tracing::Level::INFO
-    }
-
-    fn event(&self, _: &tracing::Event<'_>) {
-        self.0.fetch_add(1, Ordering::Relaxed);
-    }
-
-    // Nobody here uses spans.
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn enter(&self, _: &tracing::span::Id) {}
-
-    fn exit(&self, _: &tracing::span::Id) {}
 }
 
 #[test]

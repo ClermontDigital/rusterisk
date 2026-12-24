@@ -123,6 +123,7 @@ pub struct Sip {
     legs: Legs,
     begun: Option<Begun>,
     cannot_register: Complaints,
+    breaks: Complaints,
     refuses_ordinary: bool,
     /// How many legs and names there have been. So none is used twice.
     made: u64,
@@ -138,6 +139,7 @@ impl Sip {
             legs: Legs::default(),
             begun: None,
             cannot_register: Complaints::default(),
+            breaks: Complaints::default(),
             refuses_ordinary: false,
             made: 0,
             settings,
@@ -164,7 +166,9 @@ impl Sip {
         out.packets.extend(begun.instead.packets);
         out.events.extend(begun.instead.events);
         if let Some((now, leg)) = begun.spare {
-            error!(leg = ?leg.id, "a step broke, and the leg is as it was before");
+            if let Some(unsaid) = self.breaks.add(now) {
+                error!(unsaid, leg = ?leg.id, "a step broke, and the leg is as it was before");
+            }
             self.legs.put(now, leg);
         }
     }

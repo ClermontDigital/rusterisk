@@ -8,7 +8,14 @@ mod registering;
 mod rounds;
 mod upkeep;
 
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
 use link::{Device, Extension, FORMAT, Site};
 use md5::{Digest, Md5};
@@ -579,4 +586,31 @@ fn talk_to_ben(world: &mut World, n: u64) -> (LegId, Got) {
     let sdp = Some(sdp(ANSWER));
     assert_eq!(world.event(), SignalEvent::Answered { leg, sdp });
     (leg, ack)
+}
+
+/// Counts the lines of the log that the owner sees.
+struct Log(Arc<AtomicUsize>);
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, line: &tracing::Metadata<'_>) -> bool {
+        *line.level() <= tracing::Level::INFO
+    }
+
+    fn event(&self, _: &tracing::Event<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // Nobody here uses spans.
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
 }
