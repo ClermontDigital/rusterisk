@@ -352,7 +352,7 @@ impl Engine<Exchange, Sip, Sound> {
         if let Some(warning) = about_networks {
             warn!("{warning}");
         }
-        let is_shut = settings.local.is_empty();
+        let is_shut = settings.is_shut();
         if let Some(warning) = no_way_in(is_shut, Some(site.as_ref())) {
             warn!("{warning}");
         }
