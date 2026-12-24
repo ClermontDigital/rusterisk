@@ -37,6 +37,7 @@ jobs:
           for part in link sip sound; do
             cargo fmt --manifest-path "crates/$part/fuzz/Cargo.toml" --check || bad=1
           done
+          cargo fmt --manifest-path tests/stand_ins/rsip/Cargo.toml --check || bad=1
           exit $bad
       # These three have no sockets, no clock, no threads and no async, so that a whole office can
       # be tested in fake time. Whoever adds a name here has to know that it keeps to that.
@@ -75,6 +76,7 @@ jobs:
           for part in link sip sound; do
             cargo clippy --locked --manifest-path "crates/$part/fuzz/Cargo.toml" -- -D warnings || bad=1
           done
+          cargo clippy --locked --manifest-path tests/stand_ins/rsip/Cargo.toml -- -D warnings || bad=1
           exit $bad
 
   engine:
@@ -142,6 +144,10 @@ jobs:
             "$RUNNER_TEMP/cargo-deny" --manifest-path "crates/$part/fuzz/Cargo.toml" \
               --config "$RUNNER_TEMP/deny.toml" --locked check
           done
+      # A phone for the tests, made of a library by other people.
+      - run: >-
+          "$RUNNER_TEMP/cargo-deny" --manifest-path tests/stand_ins/rsip/Cargo.toml
+          --config "$PWD/deny.toml" --locked check
 
   web:
     name: Web pages
@@ -231,6 +237,16 @@ jobs:
         with:
           persist-credentials: false
       - run: tests/run.sh --faults
+
+  stand_ins:
+    name: Phones that others have written
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tests/run.sh --stand-ins
 
   fuzz:
     name: Five minutes

@@ -6,6 +6,7 @@
 #   tests/run.sh --server    the engine with a server that comes, goes and makes mistakes
 #   tests/run.sh --hostile   messages that nobody should send, while two phones talk
 #   tests/run.sh --faults    an engine that breaks when someone dials *990 to *993
+#   tests/run.sh --stand-ins phones that other people have written
 #
 # Everything has the number of this run in its name, and nothing is published on this computer. So
 # it can run beside a phone system that is in use, and beside other runs.
@@ -20,6 +21,7 @@ phones_image="rusterisk-test-calltest:$$"
 sound_ports=10000-10079
 ring_seconds=5
 site_file=/work/site/site.json
+phones=phones # which part of tests/Dockerfile
 
 case "${1:-}" in
   "" | --selftest) name=calls ;;
@@ -30,8 +32,10 @@ case "${1:-}" in
     ;;
   --hostile) name=hostile ;;
   --faults) name=faults ;;
+  --stand-ins) name=stand-ins phones=stand-ins ;;
   *)
-    echo "Unknown option $1. There are --selftest, --server, --hostile and --faults." >&2
+    echo "Unknown option $1. There are --selftest, --server, --hostile, --faults and" \
+      "--stand-ins." >&2
     exit 1
     ;;
 esac
@@ -53,7 +57,7 @@ clean_up() {
 scratch=$(mktemp -d)
 trap clean_up EXIT
 
-docker build --quiet --tag "$phones_image" "$root/tests" >/dev/null
+docker build --quiet --tag "$phones_image" --target "$phones" "$root/tests" >/dev/null
 
 if [ "${1:-}" = --selftest ]; then
   docker run --rm --name "$run-phones" --init --read-only --cap-drop ALL \

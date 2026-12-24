@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!-- Every scenario begins with this one, in a run of its own. The number in a branch such as
+     [branch-3] says how many steps back the message is that has the same one. -->
+<scenario name="Sign in">
+  <send retrans="500"><![CDATA[
+
+    REGISTER sip:[remote_ip] SIP/2.0
+    Via: SIP/2.0/UDP [local_ip]:[local_port];rport;branch=[branch]
+    Max-Forwards: 70
+    From: <sip:[me]@[remote_ip]>;tag=[pid]r[call_number]
+    To: <sip:[me]@[remote_ip]>
+    Call-ID: [call_id]
+    CSeq: 1 REGISTER
+    Contact: <sip:[me]@[local_ip]:[local_port]>
+    Expires: 300
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="401" auth="true"/>
+  <send retrans="500"><![CDATA[
+
+    REGISTER sip:[remote_ip] SIP/2.0
+    Via: SIP/2.0/UDP [local_ip]:[local_port];rport;branch=[branch]
+    Max-Forwards: 70
+    From: <sip:[me]@[remote_ip]>;tag=[pid]r[call_number]
+    To: <sip:[me]@[remote_ip]>
+    Call-ID: [call_id]
+    CSeq: 2 REGISTER
+    [authentication]
+    Contact: <sip:[me]@[local_ip]:[local_port]>
+    Expires: 300
+    Content-Length: 0
+
+  ]]></send>
+  <recv response="200"/>
+</scenario>
