@@ -739,7 +739,10 @@ fn a_server_that_has_too_much_gets_no_entries_and_everything_else() {
     while !matches!(bench.task(), Task::ServerHere(true)) {}
     bench.use_site();
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
-    assert_eq!(*bench.status(&mut server).warnings, [SERVER_IS_WRONG.into()]);
+    assert_eq!(
+        *bench.status(&mut server).warnings,
+        [SERVER_IS_WRONG.into()]
+    );
     drop(server);
     let mut server = bench.first_server();
     while !matches!(bench.task(), Task::ServerHere(true)) {}

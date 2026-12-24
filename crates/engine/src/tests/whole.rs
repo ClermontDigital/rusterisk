@@ -299,7 +299,8 @@ fn the_server_gets_every_entry_once_also_after_a_restart() {
     let entries = server.entries();
     let of = |store| {
         let ours = entries.iter().filter(move |(its, ..)| *its == store);
-        ours.map(|(_, seq, entry)| (*seq, entry)).collect::<Vec<_>>()
+        ours.map(|(_, seq, entry)| (*seq, entry))
+            .collect::<Vec<_>>()
     };
     let (calls, lines) = (of(Store::Calls), of(Store::Lines));
     assert!(

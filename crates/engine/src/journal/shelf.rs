@@ -127,13 +127,15 @@ fn read_line(store: Store, line: &[u8]) -> Option<Page> {
 /// Everything in a file that can be read, and whether that is all of it.
 fn read_lines(store: Store, bytes: &[u8]) -> (Vec<Page>, bool) {
     let mut is_whole = true;
-    let pages = bytes.split_inclusive(|byte| *byte == b'\n').filter_map(|line| {
-        // A line without an end was written when the power failed.
-        let line = line.strip_suffix(b"\n");
-        let page = line.and_then(|line| read_line(store, line));
-        is_whole &= page.is_some();
-        page
-    });
+    let pages = bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter_map(|line| {
+            // A line without an end was written when the power failed.
+            let line = line.strip_suffix(b"\n");
+            let page = line.and_then(|line| read_line(store, line));
+            is_whole &= page.is_some();
+            page
+        });
     let pages = pages.collect();
     (pages, is_whole)
 }
