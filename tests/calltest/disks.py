@@ -301,9 +301,11 @@ def two_names(office, ledger):
         before = {journal for _, journal, _ in entries()}
         stop("server")
         callers.call(20)
+        # Not killed: d5 and d8 have done that three times, and after once more within a minute the
+        # engine would set its site aside.
+        stop("engine")
         host("disk", "closed")
         try:
-            kill("engine")
             start("engine")
             answers_again()
             callers.call(20)
