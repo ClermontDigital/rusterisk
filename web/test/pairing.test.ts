@@ -133,6 +133,19 @@ test("a phone is not said to ring when the page cannot read what the server says
   }
 });
 
+test("a phone may belong to an extension that was left out and has no number", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  const row = 'extension "4f1d7c0a92be4e35a8d6b3097c21e5f8"';
+  const problems = [{ row, rule: "Left out: its number is not valid." }];
+  const { answers, devices } = site({ status: { problems } });
+  const page = open("/extensions/101", answers);
+  await showCode(page);
+  devices.push(phone("d-new"));
+  await page.sees("This page does not know yet whether it rings.");
+  assert.ok(!page.says("now rings") && !page.says("it does not ring yet"));
+});
+
 test("a phone rings when only the disk of the engine does not have it", async (t) => {
   t.after(() => mock.restoreAll());
   await nextLook();
