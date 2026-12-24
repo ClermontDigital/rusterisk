@@ -73,6 +73,7 @@ fn bench_on(
             path: path.clone(),
             user,
             site,
+            settings: None,
         },
         clock,
         to_exchange,

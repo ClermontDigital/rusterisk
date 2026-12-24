@@ -666,7 +666,7 @@ If the office address does not exist yet when the engine starts, it tries again 
 | `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out, and not for a machine with a server. Without it, a new engine has no phones until the server sends a site. If the file is missing or wrong, the engine does not start |
 | `RUSTERISK_LOG` | How much is logged, such as `info` or `debug`. With `debug`, the engine also writes down whom people call |
 
-These are for tests only, and an engine in an office has none of them:
+These are for tests only, and an engine in an office has none of them. If one is set, the log and the status name it:
 
 | Setting | Meaning |
 |---|---|
@@ -675,6 +675,7 @@ These are for tests only, and an engine in an office has none of them:
 | `RUSTERISK_TEST_SOUND_PORTS` | Other ports for sound |
 | `RUSTERISK_TEST_PHONE_PORT` | Another port for desk phones |
 | `RUSTERISK_TEST_SOCKET` | Another place for `engine.sock` |
+| `RUSTERISK_TEST_DATA` | Another folder than `/var/lib/engine` |
 
 ### Settings of the site
 

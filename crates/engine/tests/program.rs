@@ -87,11 +87,13 @@ fn without_a_file_it_waits_for_the_server() {
     let running = Running::start_with(command.env_remove("RUSTERISK_SITE_FILE"));
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
-    assert!(said.contains("WARN"), "{said}");
-    assert!(
-        said.contains("no site yet, so there are no phones"),
-        "{said}"
-    );
+    let warns = |text| {
+        let mut lines = said.lines();
+        lines.any(|line| line.contains(" WARN ") && line.contains(text))
+    };
+    assert!(warns("no site yet, so there are no phones"), "{said}");
+    // This test has some settings that an office must not have.
+    assert!(warns(", RUSTERISK_TEST_SOUND_PORTS, "), "{said}");
 }
 
 /// The server may be down for days. This is the largest one that the rules allow.

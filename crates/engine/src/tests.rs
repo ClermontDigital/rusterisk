@@ -206,6 +206,7 @@ fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
             path: folder.path().join("engine.sock"),
             user: own_user(),
             site: None,
+            settings: None,
         },
         phones: Vec::new(),
         journal: test_support::journal(&disk),
