@@ -111,6 +111,8 @@ struct State {
     /// How many of those it names at once.
     names: usize,
     site: Option<Site>,
+    /// Whether that is on its disk.
+    is_saved: bool,
     /// A site that it does not want again.
     set_aside: Option<u64>,
     legs: u16,
@@ -154,6 +156,7 @@ impl FakeEngine {
                     dislikes: HashSet::new(),
                     names: BROKEN_ROWS_TOLD,
                     site: None,
+                    is_saved: true,
                     set_aside: None,
                     legs: 0,
                     signed_in: Vec::new(),
@@ -220,7 +223,7 @@ impl FakeEngine {
 
     /// As if its disk had been replaced. If it runs, it has changed to this one by itself.
     pub fn has(&self, site: Option<Site>) {
-        lock(&self.shared.state).site = site;
+        lock(&self.shared.state).uses(site);
     }
 
     /// As if it had failed with its site at every start. It is gone, and goes on with this one when
@@ -547,12 +550,15 @@ impl Shared {
         if fault == Fault::DiesBeforeSaving {
             return None;
         }
-        lock(&self.state).site = Some(site);
+        let saved = {
+            let mut state = lock(&self.state);
+            state.uses(Some(site));
+            state.is_saved
+        };
         match fault {
             Fault::DiesAfterSaving => None,
             Fault::NoAnswer => Some(None),
             fault => {
-                let saved = fault != Fault::CannotSave;
                 let answer = Event::Applied { revision, saved };
                 if fault == Fault::IsSlow {
                     return Some(Some(answer));
@@ -565,6 +571,11 @@ impl Shared {
 }
 
 impl State {
+    fn uses(&mut self, site: Option<Site>) {
+        self.site = site;
+        self.is_saved = self.fault != Fault::CannotSave;
+    }
+
     /// Up to where this server has saved each store. `None`: the engine closes the connection.
     fn greeted(&mut self, hello: &Order) -> Option<[u64; 3]> {
         let Order::Hello {
@@ -608,13 +619,15 @@ impl State {
         Some(())
     }
 
-    fn status(&self) -> EngineStatus {
+    fn status(&mut self) -> EngineStatus {
+        // It tries again whenever somebody asks.
+        self.is_saved |= self.fault != Fault::CannotSave;
         let site = self.site.as_ref();
         let offices = site.into_iter().flat_map(|site| &site.offices);
         EngineStatus {
             version: "0.1.0".into(),
             revision: site.map_or(0, |site| site.revision),
-            saved: true,
+            saved: self.is_saved,
             legs: self.legs,
             emergency_legs: 0,
             memory_mb: 40,

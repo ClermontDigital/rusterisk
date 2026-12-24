@@ -76,8 +76,6 @@ pub struct EngineTiming {
     pub silent_after: Duration,
     /// For the answer to a new site.
     pub answer_within: Duration,
-    /// When to send a site again that the engine uses, but could not save.
-    pub save_again: Duration,
     /// How often the engine is asked how it is.
     pub ask_every: Duration,
     /// After running for so long with a site, the engine has not failed with it.
@@ -103,7 +101,6 @@ impl Default for EngineTiming {
             alive_every: limits::ALIVE_EVERY,
             silent_after: limits::SILENT_AFTER,
             answer_within: Duration::from_secs(10),
-            save_again: Duration::from_secs(5 * 60),
             ask_every: Duration::from_secs(10),
             settled_after: Duration::from_secs(60),
             relapse_first: Duration::from_secs(10 * 60),
@@ -625,7 +622,7 @@ impl Worker {
                         let until = Instant::now() + self.timing.answer_within;
                         connection.asked = Some(Asked { target, id, until });
                     }
-                    Ok(Step::Nothing(id)) => again = self.applied(target, id, true),
+                    Ok(Step::Nothing(id)) => self.applied(target, id, true),
                     // The connection is still good for waking phones.
                     Err(trouble) => {
                         let wait = self.failed(target, &trouble);
@@ -677,11 +674,11 @@ impl Worker {
                 continue;
             };
             let uses = match &message {
-                Ok(Event::Status(status)) => Some(status.revision),
+                Ok(Event::Status(status)) => Some((status.revision, status.saved)),
                 _ => None,
             };
             let answer = self.take(message, &connection.asked);
-            if let Some(revision) = uses {
+            if let Some((revision, is_saved)) = uses {
                 if is_free && greeting.revision != revision {
                     greeting.revision = revision;
                     // The engine has tried by itself whether one works after all.
@@ -689,15 +686,18 @@ impl Worker {
                         again = Some(Instant::now());
                     }
                 }
+                if self.has_everything(revision) {
+                    self.is_saved(is_saved);
+                }
                 connection.during(self.look_at_status()).await;
             }
             if let Some(answer) = answer
                 && let Some(asked) = connection.asked.take()
             {
-                again = match answer {
+                match answer {
                     Ok(is_saved) => self.applied(asked.target, asked.id, is_saved),
-                    Err(why) => self.refused(asked.target, why),
-                };
+                    Err(why) => again = self.refused(asked.target, why),
+                }
             }
         }
     }
@@ -801,8 +801,7 @@ impl Worker {
         }
     }
 
-    /// Says when to send it again, which is only needed if the engine could not save it.
-    fn applied(&mut self, target: u64, id: SiteId, is_saved: bool) -> Option<Instant> {
+    fn applied(&mut self, target: u64, id: SiteId, is_saved: bool) {
         self.in_use = Some(id);
         self.relapses.takes(id.revision);
         self.untold = None;
@@ -815,20 +814,32 @@ impl Worker {
             progress.set_aside = None;
             // Anything still waiting came in since this was sent.
             progress.since = SystemTime::now();
-            progress.unsaved_since = match progress.unsaved_since {
-                _ if is_saved => None,
-                None => Some(SystemTime::now()),
-                since => since,
-            };
         });
-        if is_saved {
-            if self.last_warning.take().is_some() {
-                info!("the call engine has all changes again");
+        self.is_saved(is_saved);
+    }
+
+    /// Whether this is the site with all changes.
+    fn has_everything(&self, revision: u64) -> bool {
+        let progress = self.progress.borrow();
+        progress.applied == progress.wanted
+            && self.in_use.is_some_and(|site| site.revision == revision)
+    }
+
+    /// Whether the site with all changes is on the disk of the engine, which goes on trying by
+    /// itself if it is not.
+    fn is_saved(&mut self, is_saved: bool) {
+        self.progress.send_if_modified(|progress| {
+            let is_new = progress.unsaved_since.is_none() != is_saved;
+            if is_new {
+                progress.unsaved_since = (!is_saved).then(SystemTime::now);
             }
-            return None;
+            is_new
+        });
+        if !is_saved {
+            self.warn("the call engine uses the changes, but cannot save them to its disk");
+        } else if self.last_warning.take().is_some() {
+            info!("the call engine has all changes again");
         }
-        self.warn("the call engine uses the changes, but cannot save them to its disk");
-        Some(Instant::now() + self.timing.save_again)
     }
 
     /// Says when to try again. An older engine can know a stricter rule. It gets the site once more
