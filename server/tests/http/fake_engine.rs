@@ -41,6 +41,8 @@ pub enum Fault {
     Freezes,
     DiesBeforeSaving,
     DiesAfterSaving,
+    /// Ends the connection when a site comes, and only once.
+    DropsOneSite,
     /// Is alive, but never answers a site.
     NoAnswer,
     /// Has no time to use a new site.
@@ -587,6 +589,10 @@ impl Shared {
             let why = problems;
             say(stream, &Event::Rejected { revision, why }).await?;
             return Some(None);
+        }
+        if fault == Fault::DropsOneSite {
+            lock(&self.state).fault = Fault::None;
+            return None;
         }
         if fault == Fault::DiesBeforeSaving {
             return None;

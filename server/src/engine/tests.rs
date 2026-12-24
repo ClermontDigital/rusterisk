@@ -828,8 +828,8 @@ async fn a_site_that_the_engine_never_answers_has_to_wait() {
     setup.engine.update();
     let aside = until(|| async { setup.engine.set_aside() }).await;
     assert_eq!(aside.in_use, InUse::Previous);
-    // Each time it had to wait longer.
-    assert!(start.elapsed() >= timing.retry_first * 5);
+    // It was tried once more at once. Then it had to wait, and after that for longer.
+    assert!(start.elapsed() >= timing.retry_first * 3);
     setup.until_reason("keeps going back to an older").await;
     setup.wait_in_vain().await;
     assert_eq!(setup.fake.asked().len(), asked + 3);
@@ -1139,6 +1139,55 @@ async fn after_a_restore_a_new_site_has_a_new_number() {
     setup.mailed(&news).await;
     let warned = logged.text().matches("an older copy of the data").count();
     assert_eq!(warned, 1);
+}
+
+/// Whoever has made it still waits for the answer.
+#[tokio::test]
+async fn a_change_is_sent_again_at_once_when_the_connection_ends() {
+    let hour = Duration::from_secs(60 * 60);
+    let timing = EngineTiming {
+        retry_first: hour,
+        retry_longest: hour,
+        ..QUICK
+    };
+    let setup = Setup::with(timing, false).await;
+    setup.fake.start_again();
+    assert!(setup.add("101").await);
+    setup.fake.goes_wrong(Fault::DropsOneSite);
+    assert!(setup.add("102").await);
+    assert_eq!(setup.fake.hellos(), 2);
+}
+
+/// Each of them is tried at once as well. One can be that a stolen phone was removed, which works
+/// until the engine knows.
+#[tokio::test]
+async fn changes_do_not_put_off_the_next_try() {
+    let timing = EngineTiming {
+        retry_longest: Duration::from_secs(60 * 60),
+        ..QUICK
+    };
+    let setup = Setup::with(timing, false).await;
+    setup.fake.start_again();
+    assert!(setup.add("101").await);
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    for number in 200..220 {
+        assert!(!setup.add(&number.to_string()).await, "{number}");
+    }
+    setup.fake.start_again();
+    setup.until_nothing_waits().await;
+
+    // The same when the engine is there and takes none of them.
+    setup.fake.goes_wrong(Fault::IsBusy);
+    let before = setup.fake.asked().len();
+    for number in 300..320 {
+        assert!(!setup.add(&number.to_string()).await, "{number}");
+    }
+    setup.wait_in_vain().await;
+    let asked = setup.fake.asked().len() - before;
+    assert!(asked < 40, "each once, and a few more: {asked}");
+    setup.fake.goes_wrong(Fault::None);
+    setup.until_nothing_waits().await;
 }
 
 /// The pages say what a call to emergency services would find, so they cannot wait for the second
