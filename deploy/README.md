@@ -48,10 +48,11 @@ a small program that keeps a text file where the server has its database, and th
 and `check-database` as the run tells it. They come from a registry of the run's own, because the
 scripts take only a name with its digest.
 
-Each script is ended after every line as by a power cut, each of its `docker` commands fails once,
-and Ctrl-C comes while it waits for Docker. Then the run goes the way that the script or the guide
-names. The part `docker` looks at what Docker itself does at the places where the scripts count on
-it, and prints one line for each.
+Each script is ended with KILL after every line, between that line and the next. Each of its
+`docker` commands fails once, and Ctrl-C comes while it waits for Docker. Then the run goes the way
+that the script or the guide names. The part `docker` looks at what Docker itself does at the
+places where the scripts count on it, and prints one line for each.
 
 This does not show that the real server and the real engine do what the stand-ins do, or that the
-compose file of an installation does what this one does.
+compose file of an installation does what this one does. A real power cut is not shown either: in
+the run Docker goes on, and what was written stays.
