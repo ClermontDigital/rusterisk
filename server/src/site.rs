@@ -4,17 +4,22 @@
 //! left out here, and the pages say which. Otherwise a mistake in one row would also block the
 //! removal of a stolen phone.
 
-use ::types::OfficeId;
-use link::{Broken, FORMAT, Office, Site, check};
+use std::collections::HashMap;
+
+use ::types::{GroupId, OfficeId};
+use link::{Broken, FORMAT, Office, Site, Target, check};
 
 use crate::{
     db::{Device, Extension, Stored},
     push::Reach,
-    types::{DatabaseId, DeviceKind, DisplayName, MailboxId, SecretHash},
+    types::{DatabaseId, DisplayName, ExtensionId, ExtensionNumber, SecretHash},
 };
 
 /// The formats of a site that this server can write, the newest first.
 const FORMATS: [u16; 1] = [FORMAT];
+
+/// How long a phone rings before the caller hears that nobody answers. Nobody can choose it yet.
+const RING_SECONDS: u8 = 30;
 
 /// What the engine has to know that is not in the database.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +28,7 @@ pub struct Facts {
     pub zone: Box<str>,
     /// Whose phones a push can wake.
     pub reach: Reach,
-    /// Whether mailboxes take messages.
+    /// Whether the engine takes messages.
     pub has_voicemail: bool,
 }
 
@@ -31,7 +36,33 @@ pub struct Facts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Described {
     pub site: Site,
+    /// As people know the rows.
     pub left_out: Vec<Broken>,
+    pub numbers: Numbers,
+}
+
+/// The number of each extension. In a site and in what breaks its rules, extensions have IDs that
+/// nobody has ever seen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Numbers(HashMap<ExtensionId, ExtensionNumber>);
+
+impl Numbers {
+    fn of(site: &Site) -> Self {
+        let extensions = site.extensions.iter();
+        Self(extensions.map(|it| (it.id, it.number.clone())).collect())
+    }
+
+    /// Such as `extension 101` for `extension 4f1d7c0a92be4e35a8d6b3097c21e5f8`.
+    pub fn name(&self, broken: Broken) -> Broken {
+        let named = broken.row.rsplit_once(' ').and_then(|(what, id)| {
+            let number = self.0.get(&ExtensionId::parse(id).ok()?)?;
+            Some(format!("{what} {number}").into())
+        });
+        match named {
+            Some(row) => Broken { row, ..broken },
+            None => broken,
+        }
+    }
 }
 
 /// The newest format that both sides know, or `None` if there is none.
@@ -45,7 +76,12 @@ pub fn describe(database: DatabaseId, stored: Stored, facts: &Facts) -> Describe
     let mut left_out = stored.problems;
     let mut site = whole_site(database, stored.extensions, facts);
     shorten(&mut site, &mut left_out);
-    let mut described = Described { site, left_out };
+    let numbers = Numbers::of(&site);
+    let mut described = Described {
+        site,
+        left_out,
+        numbers,
+    };
     described.leave_out_broken();
     described
 }
@@ -71,7 +107,7 @@ impl Described {
 
     fn leave_out_row(&mut self, row: Broken) {
         if remove(&mut self.site, &row.row) {
-            self.left_out.push(row);
+            self.left_out.push(self.numbers.name(row));
         }
     }
 
@@ -90,7 +126,8 @@ impl Described {
     }
 }
 
-/// Every rule that these extensions would break. Nothing is left out.
+/// Every rule that these extensions would break, with the rows as people know them. Nothing is left
+/// out.
 pub fn broken(stored: Stored) -> Vec<Broken> {
     let database = DatabaseId::parse(&"0".repeat(32)).expect("an ID is 32 digits");
     let facts = Facts {
@@ -98,9 +135,10 @@ pub fn broken(stored: Stored) -> Vec<Broken> {
         reach: Reach::default(),
         has_voicemail: true,
     };
-    check(&whole_site(database, stored.extensions, &facts))
-        .err()
-        .unwrap_or_default()
+    let site = whole_site(database, stored.extensions, &facts);
+    let numbers = Numbers::of(&site);
+    let broken = check(&site).err().unwrap_or_default().into_iter();
+    broken.map(|row| numbers.name(row)).collect()
 }
 
 fn whole_site(database: DatabaseId, extensions: Vec<Extension>, facts: &Facts) -> Site {
@@ -127,8 +165,6 @@ fn only_office() -> Office {
 }
 
 fn for_engine(extension: Extension, facts: &Facts) -> link::Extension {
-    let mailbox = extension.mailbox.as_ref().filter(|_| facts.has_voicemail);
-    let desk_listens = mailbox.is_some_and(|mailbox| mailbox.desk_listening);
     let device = |device: &Device| link::Device {
         id: device.username.clone(),
         kind: device.kind,
@@ -137,19 +173,19 @@ fn for_engine(extension: Extension, facts: &Facts) -> link::Extension {
         can_wake: device
             .woken_by
             .is_some_and(|provider| facts.reach.covers(provider)),
-        may_listen: match device.kind {
-            DeviceKind::Desk => desk_listens,
-            DeviceKind::App | DeviceKind::Browser => mailbox.is_some(),
-        },
+        office: None,
     };
-    let mailbox: Option<MailboxId> = mailbox.filter(|mailbox| mailbox.on).map(|m| m.id);
     link::Extension {
+        id: extension.id,
         devices: extension.devices.iter().map(device).collect(),
         number: extension.number,
         name: extension.name,
-        mailbox,
+        takes_messages: extension.takes_messages && facts.has_voicemail,
         shows: None,
         minutes_a_day: None,
+        seconds: RING_SECONDS,
+        then: None,
+        away: false,
     }
 }
 
@@ -182,12 +218,17 @@ fn shorten(site: &mut Site, left_out: &mut Vec<Broken>) {
 /// Takes out the last row with this name, because the last one of two that clash is the broken
 /// one. Says if there was one.
 fn remove(site: &mut Site, row: &str) -> bool {
+    if let Some(row) = row.strip_prefix("then of ") {
+        // Whoever has it stays, with all phones.
+        return then_of(site, row).is_some_and(|then| then.take().is_some());
+    }
     let Some((kind, name)) = row.split_once(' ') else {
         return false;
     };
     match kind {
         "extension" => {
-            let is_it = |extension: &link::Extension| extension.number.as_str() == name;
+            let id = ExtensionId::parse(name).ok();
+            let is_it = |extension: &link::Extension| Some(extension.id) == id;
             let place = site.extensions.iter().rposition(is_it);
             place.map(|place| site.extensions.remove(place)).is_some()
         }
@@ -198,6 +239,23 @@ fn remove(site: &mut Site, row: &str) -> bool {
         }),
         // There is nothing else yet, and a route to emergency services is never left out silently.
         _ => false,
+    }
+}
+
+/// Where calls go that nobody takes in this row, which is `extension <id>` or `group <id>`.
+fn then_of<'a>(site: &'a mut Site, row: &str) -> Option<&'a mut Option<Target>> {
+    match row.split_once(' ')? {
+        ("extension", id) => {
+            let id = ExtensionId::parse(id).ok()?;
+            let mut extensions = site.extensions.iter_mut();
+            Some(&mut extensions.rfind(|it| it.id == id)?.then)
+        }
+        ("group", id) => {
+            let id = GroupId(id.parse().ok()?);
+            let mut groups = site.groups.iter_mut();
+            Some(&mut groups.rfind(|it| it.id == id)?.then)
+        }
+        _ => None,
     }
 }
 

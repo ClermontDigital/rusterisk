@@ -1,11 +1,11 @@
-use std::{fs, time::Duration};
+use std::{fs, slice, time::Duration};
 
 use ::types::DeviceId;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 
 use crate::{
-    fake_engine::Fault,
+    fake_engine::{self, DISK_IS_BEHIND, Fault},
     support::{TestServer, exchange, make_pipe, mode, until},
 };
 
@@ -215,7 +215,7 @@ async fn an_older_copy_of_the_data_is_noticed() {
     assert!(gone.await.applied());
     test.stop().await;
     fs::copy(&copy, &database).unwrap();
-    // It is known until somebody has looked at it.
+    // Also after another start.
     for _ in 0..2 {
         test.start_again().await;
         test.until_status("connected", false).await;
@@ -224,13 +224,6 @@ async fn an_older_copy_of_the_data_is_noticed() {
         assert!(since.as_str().unwrap().ends_with('Z'));
         test.stop().await;
     }
-    test.start_again().await;
-    let checked = test.admin("POST", "/api/v1/older-copy/checked", Value::Null);
-    assert_eq!(checked.await.status, 204);
-    assert_eq!(older_copy(&test).await, Value::Null);
-    let audit = test.admin("GET", "/api/v1/audit?limit=1", Value::Null);
-    let newest = &audit.await.json()["entries"][0];
-    assert_eq!(newest["action"], "check_older_copy");
 }
 
 #[tokio::test]
@@ -257,14 +250,16 @@ async fn the_status_has_what_the_engine_says() {
             .await
             .json()
     };
-    until(async || status().await["engine_status"].is_object()).await;
+    // Before it had a site, it said that it has none.
+    until(async || status().await["engine_status"]["warnings"] == json!([])).await;
     let known = status().await;
     let expected = json!({
         "version": "0.1.0",
         "legs": 0,
         "emergency_legs": 0,
-        "memory_mb": 40,
-        "warnings": ["Nothing is kept on the disk yet."],
+        "memory_kb": 40_000,
+        "processor_ms": 1_500,
+        "warnings": [],
         "dropped": [{"address": "198.51.100.7", "times": 12}],
     });
     assert_eq!(known["engine_status"], expected);
@@ -272,6 +267,13 @@ async fn the_status_has_what_the_engine_says() {
     assert_eq!(known["emergency"], no_route);
     assert_eq!(known["set_aside"], Value::Null);
     assert_eq!(known["journal"], "ready");
+
+    // What somebody should look at comes in its own words.
+    test.engine.goes_wrong(Fault::CannotSave);
+    test.create("102").await;
+    let expected = json!([DISK_IS_BEHIND]);
+    until(async || status().await["engine_status"]["warnings"] == expected).await;
+
     // Nobody can say then what a call to emergency services would find.
     test.engine.stop();
     until(async || status().await["engine"] == "unreachable").await;
@@ -293,7 +295,7 @@ async fn the_status_names_removed_phones_that_work_again() {
     };
     assert_eq!(removed().await, json!([]));
     let before = test.engine.site().unwrap();
-    test.engine.has_signed_in(&[phone]);
+    test.engine.has_signed_in(slice::from_ref(&phone));
     let gone = test.admin("DELETE", "/api/v1/extensions/102", Value::Null);
     assert!(gone.await.applied());
     assert_eq!(removed().await, json!([]));
@@ -302,6 +304,12 @@ async fn the_status_names_removed_phones_that_work_again() {
     test.engine.start_again();
     let named = json!([{"username": stolen, "extension": "102"}]);
     until(async || removed().await == named).await;
+    // Where a phone is signed in from can be where somebody lives.
+    let address = &fake_engine::phone(&phone).address.to_string();
+    let status = test.admin("GET", "/api/v1/status", Value::Null).await;
+    assert!(!status.body.contains(address), "{}", status.body);
+    let stored = fs::read(test.path("data/rusterisk.db")).unwrap();
+    assert!(!String::from_utf8_lossy(&stored).contains(address));
     test.engine.stop();
     until(async || removed().await == Value::Null).await;
 }

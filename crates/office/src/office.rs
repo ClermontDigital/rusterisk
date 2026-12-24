@@ -11,9 +11,9 @@ use link::{Device, Entry, Extension, Site, Store};
 use sip::{Path, Sip};
 use sound::Sound;
 use types::{
-    DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionNumber, Lane, LegId, Maker, Net, Now,
-    OfficeId, Random, Repeatable, Secret, SignalEvent, SignalOrder, SipDigest, SoundEvent,
-    SoundKind, SoundOrder, Timestamp,
+    DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, Lane, LegId,
+    Maker, Net, Now, OfficeId, Random, Repeatable, Secret, SignalOrder, SipDigest, SoundKind,
+    SoundOrder, Timestamp,
 };
 
 use crate::{
@@ -65,6 +65,8 @@ pub struct Setup {
     pub ring: Duration,
     /// How many legs can have sound at the same time.
     pub sound_legs: u16,
+    /// Whatever a test wants otherwise in the site.
+    pub change: fn(Site) -> Site,
 }
 
 impl Default for Setup {
@@ -75,6 +77,7 @@ impl Default for Setup {
             seed: 1,
             ring: Duration::from_secs(30),
             sound_legs: 20,
+            change: |site| site,
         }
     }
 }
@@ -138,6 +141,7 @@ impl Setup {
         let mut phones = Vec::new();
         let mut ids = Repeatable::new(seed());
         let extensions = self.extensions.iter().map(|(number, count)| {
+            let extension = ExtensionId::generate(&mut ids);
             let devices = (0..*count).map(|_| {
                 let id = DeviceId::generate(&mut ids);
                 let password = format!("password-of-{id}");
@@ -157,16 +161,20 @@ impl Setup {
                     kind: DeviceKind::Desk,
                     connection_key: None,
                     can_wake: false,
-                    may_listen: false,
+                    office: None,
                 }
             });
             Extension {
+                id: extension,
                 number: ExtensionNumber::parse(number).expect("an extension"),
                 name: DisplayName::parse(&format!("Phone {number}")).expect("a name"),
                 devices: devices.collect(),
-                mailbox: None,
+                takes_messages: false,
                 shows: None,
                 minutes_a_day: None,
+                seconds: 30,
+                then: None,
+                away: false,
             }
         });
         let database = DatabaseId::parse(&"5a".repeat(16)).expect("an ID");
@@ -183,6 +191,7 @@ impl Setup {
             offices: vec![place],
             ..Site::empty(database)
         };
+        let site = (self.change)(site);
         link::check(&site).expect("a site that follows the rules");
         let site = Arc::new(site);
         let local: Vec<Net> = vec!["192.168.0.0/16".parse().expect("a network")];
@@ -193,7 +202,7 @@ impl Setup {
             emergency_without_sign_in: true,
         };
         let calls = calls::Settings {
-            ring: self.ring,
+            ring: Some(self.ring),
             ..calls::Settings::default()
         };
         let sound_ports: Vec<u16> = (0..self.sound_legs)
@@ -608,7 +617,7 @@ impl Office {
         for event in out.events {
             self.say(format_args!("sip   > calls  {event:?}"));
             self.referee.sip_says(&event);
-            let lane = lane_of_event(&event);
+            let lane = event.lane();
             self.pass_on(
                 Queue::SipToCalls,
                 lane,
@@ -629,13 +638,13 @@ impl Office {
                 Output::Signal(order) => {
                     self.say(format_args!("calls > sip    {order:?}"));
                     self.referee.calls_order(&order);
-                    let lane = lane_of_order(&order);
+                    let lane = order.lane();
                     self.pass_on(Queue::ToSip, lane, Event::ToSip(order));
                 }
                 Output::Sound(order) => {
                     self.say(format_args!("calls > sound  {order:?}"));
                     self.referee.calls_order_sound(&order);
-                    let lane = lane_of_sound(&order);
+                    let lane = order.lane();
                     self.pass_on(Queue::ToSound, lane, Event::ToSound(order));
                 }
                 Output::Journal(store, entry) => {
@@ -660,7 +669,7 @@ impl Office {
         for event in out.events {
             self.say(format_args!("sound > calls  {event:?}"));
             self.referee.sound_says(&event);
-            let lane = lane_of_sound_event(&event);
+            let lane = event.lane();
             self.pass_on(
                 Queue::SoundToCalls,
                 lane,
@@ -778,78 +787,4 @@ fn place(address: SocketAddr) -> String {
     let text = address.ip().to_string();
     let last = text.rsplit('.').next().unwrap_or_default();
     format!(".{last}")
-}
-
-fn lane_of(leg: &LegId) -> Lane {
-    leg.lane
-}
-
-fn lane_of_event(event: &SignalEvent) -> Lane {
-    match event {
-        SignalEvent::Called { leg, .. }
-        | SignalEvent::Trying { leg }
-        | SignalEvent::Rings { leg, .. }
-        | SignalEvent::Answered { leg, .. }
-        | SignalEvent::Refused { leg, .. }
-        | SignalEvent::Confirmed { leg }
-        | SignalEvent::Gone { leg, .. }
-        | SignalEvent::Asked { leg, .. }
-        | SignalEvent::Offered { leg, .. }
-        | SignalEvent::Accepted { leg, .. }
-        | SignalEvent::Rejected { leg, .. }
-        | SignalEvent::Transfer { leg, .. } => lane_of(leg),
-        SignalEvent::Registered { .. }
-        | SignalEvent::Unregistered { .. }
-        | SignalEvent::Contact { .. }
-        | SignalEvent::Trunk { .. } => Lane::Ordinary,
-    }
-}
-
-fn lane_of_order(order: &SignalOrder) -> Lane {
-    match order {
-        SignalOrder::Call { leg, .. }
-        | SignalOrder::Progress { leg, .. }
-        | SignalOrder::Answer { leg, .. }
-        | SignalOrder::End { leg, .. }
-        | SignalOrder::Offer { leg, .. }
-        | SignalOrder::Accept { leg, .. }
-        | SignalOrder::Reject { leg, .. }
-        | SignalOrder::Ask { leg }
-        | SignalOrder::TransferResult { leg, .. } => lane_of(leg),
-        SignalOrder::LetThrough { .. } => Lane::Emergency,
-        SignalOrder::Check { lane, .. } => *lane,
-    }
-}
-
-fn lane_of_sound(order: &SoundOrder) -> Lane {
-    match order {
-        SoundOrder::Open { leg, .. }
-        | SoundOrder::MakeOffer { leg, .. }
-        | SoundOrder::MakeAnswer { leg, .. }
-        | SoundOrder::TakeOffer { leg, .. }
-        | SoundOrder::TakeAnswer { leg, .. }
-        | SoundOrder::Join { a: leg, .. }
-        | SoundOrder::Close { leg }
-        | SoundOrder::Withdraw { leg, .. }
-        | SoundOrder::Play { leg, .. }
-        | SoundOrder::Silence { leg }
-        | SoundOrder::Apart { leg }
-        | SoundOrder::Start { leg } => lane_of(leg),
-        SoundOrder::Check { lane, .. } => *lane,
-    }
-}
-
-fn lane_of_sound_event(event: &SoundEvent) -> Lane {
-    match event {
-        SoundEvent::Ours { leg, .. }
-        | SoundEvent::NoNews { leg, .. }
-        | SoundEvent::Unusable { leg, .. }
-        | SoundEvent::Failed { leg }
-        | SoundEvent::Direction { leg, .. }
-        | SoundEvent::FirstSound { leg }
-        | SoundEvent::Quiet { leg, .. }
-        | SoundEvent::Ready { leg }
-        | SoundEvent::Played { leg }
-        | SoundEvent::Digit { leg, .. } => lane_of(leg),
-    }
 }

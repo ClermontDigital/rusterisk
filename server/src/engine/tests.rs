@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::{
     db::{Caller, DueNotice, NewDevice, NewMobile, Patience},
-    fake_engine::{FakeEngine, Fault},
+    fake_engine::{FakeEngine, Fault, phone},
     test_log::capture,
     types::{
         ConnectionKey, DeviceId, DeviceName, DisplayName, MailAddress, Platform, SecretHash,
@@ -533,6 +533,26 @@ async fn an_engine_that_has_no_time_is_asked_again() {
     );
 }
 
+/// Nobody has to change anything for that, and the engine does not say when it is ready.
+#[tokio::test]
+async fn an_office_without_phones_waits_for_a_slow_disk() {
+    let setup = Setup::with(QUICK, false).await;
+    setup.fake.goes_wrong(Fault::HasNotRead);
+    setup.fake.start_again();
+    setup.until_reason("which site is on its disk").await;
+    assert_eq!(setup.fake.site(), None);
+    setup.fake.goes_wrong(Fault::None);
+    until(|| async { setup.fake.site() }).await;
+    setup.until_nothing_waits().await;
+    assert_eq!(setup.fake.hellos(), 1);
+
+    // One that may begin with nothing does not have to wait.
+    let setup = Setup::with(QUICK, true).await;
+    setup.fake.goes_wrong(Fault::HasNotRead);
+    setup.fake.start_again();
+    until(|| async { setup.fake.site() }).await;
+}
+
 /// It has answered each time, so nothing has ended because of the site.
 #[tokio::test]
 async fn a_site_that_the_engine_refuses_never_has_to_wait() {
@@ -808,8 +828,8 @@ async fn a_site_that_the_engine_never_answers_has_to_wait() {
     setup.engine.update();
     let aside = until(|| async { setup.engine.set_aside() }).await;
     assert_eq!(aside.in_use, InUse::Previous);
-    // Each time it had to wait longer.
-    assert!(start.elapsed() >= timing.retry_first * 5);
+    // It was tried once more at once. Then it had to wait, and after that for longer.
+    assert!(start.elapsed() >= timing.retry_first * 3);
     setup.until_reason("keeps going back to an older").await;
     setup.wait_in_vain().await;
     assert_eq!(setup.fake.asked().len(), asked + 3);
@@ -996,6 +1016,40 @@ async fn a_mail_says_that_a_change_does_not_work() {
     setup.mailed(&[CHANGE_FAILS; 2]).await;
 }
 
+/// There are only a few such mails a day. The one that had to wait still comes.
+#[tokio::test]
+async fn a_mail_that_finds_no_room_today_comes_later() {
+    let setup = Setup::new().await;
+    let site = setup.fake.site().unwrap();
+    assert!(setup.add("102").await);
+    setup
+        .sql(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6) \
+             INSERT INTO engine_mails (at) SELECT unixepoch() FROM n",
+        )
+        .await;
+    setup.sets_aside(site).await;
+    setup.wait_in_vain().await;
+    setup.mailed(&[]).await;
+    let a_day_goes_by = "UPDATE engine_mails SET at = at - 86401";
+    setup.sql(a_day_goes_by).await;
+    setup.mailed(&[CHANGE_FAILS]).await;
+}
+
+/// Whoever reads that can end it.
+#[tokio::test]
+async fn the_reason_names_a_program_that_holds_the_database() {
+    let setup = Setup::new().await;
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    assert!(!setup.add("102").await);
+    let other = setup.hold_database().await;
+    setup.fake.start_again();
+    setup.until_reason("Another program holds").await;
+    drop(other);
+    setup.until_nothing_waits().await;
+}
+
 /// The engine has the site from before a phone was stolen.
 #[tokio::test]
 async fn a_mail_names_the_removed_phones_that_work_again() {
@@ -1072,9 +1126,68 @@ async fn after_a_restore_a_new_site_has_a_new_number() {
     setup.until_connected(false).await;
     setup.fake.start_again();
     setup.until_connected(true).await;
-    setup.mailed(&["An older copy of the data is in use"]).await;
+    let news = ["An older copy of the data is in use"];
+    setup.mailed(&news).await;
+    // Until somebody has looked at it, nothing more that the engine knows is news.
+    for _ in 0..3 {
+        let newer = setup.fake.site().unwrap().revision + 1_000;
+        setup.fake.stop();
+        setup.fake.has(Some(with(newer)));
+        setup.fake.start_again();
+        setup.fake.until(|site| site.revision > newer).await;
+    }
+    setup.mailed(&news).await;
     let warned = logged.text().matches("an older copy of the data").count();
     assert_eq!(warned, 1);
+}
+
+/// Whoever has made it still waits for the answer.
+#[tokio::test]
+async fn a_change_is_sent_again_at_once_when_the_connection_ends() {
+    let hour = Duration::from_secs(60 * 60);
+    let timing = EngineTiming {
+        retry_first: hour,
+        retry_longest: hour,
+        ..QUICK
+    };
+    let setup = Setup::with(timing, false).await;
+    setup.fake.start_again();
+    assert!(setup.add("101").await);
+    setup.fake.goes_wrong(Fault::DropsOneSite);
+    assert!(setup.add("102").await);
+    assert_eq!(setup.fake.hellos(), 2);
+}
+
+/// Each of them is tried at once as well. One can be that a stolen phone was removed, which works
+/// until the engine knows.
+#[tokio::test]
+async fn changes_do_not_put_off_the_next_try() {
+    let timing = EngineTiming {
+        retry_longest: Duration::from_secs(60 * 60),
+        ..QUICK
+    };
+    let setup = Setup::with(timing, false).await;
+    setup.fake.start_again();
+    assert!(setup.add("101").await);
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    for number in 200..220 {
+        assert!(!setup.add(&number.to_string()).await, "{number}");
+    }
+    setup.fake.start_again();
+    setup.until_nothing_waits().await;
+
+    // The same when the engine is there and takes none of them.
+    setup.fake.goes_wrong(Fault::IsBusy);
+    let before = setup.fake.asked().len();
+    for number in 300..320 {
+        assert!(!setup.add(&number.to_string()).await, "{number}");
+    }
+    setup.wait_in_vain().await;
+    let asked = setup.fake.asked().len() - before;
+    assert!(asked < 40, "each once, and a few more: {asked}");
+    setup.fake.goes_wrong(Fault::None);
+    setup.until_nothing_waits().await;
 }
 
 /// The pages say what a call to emergency services would find, so they cannot wait for the second
@@ -1168,12 +1281,12 @@ async fn what_the_engine_says_has_a_limit() {
     let setup = Setup::with(timing, false).await;
     setup.fake.start_again();
     let mut status = until(|| async { setup.engine.status() }).await;
-    status.registered = vec![new_device_id(); limits::DEVICES + 1];
+    status.phones = vec![phone(&new_device_id()); limits::DEVICES + 1];
     status.version = "1\n".repeat(500).into();
     setup.fake.says(&Event::Status(status));
     let said = || async { setup.engine.status().filter(|now| &*now.version != "0.1.0") };
     let status = until(said).await;
-    assert_eq!(status.registered.len(), limits::DEVICES);
+    assert_eq!(status.phones.len(), limits::DEVICES);
     assert_eq!(*status.version, "1 ".repeat(100));
 }
 
@@ -1181,11 +1294,8 @@ async fn what_the_engine_says_has_a_limit() {
 async fn the_engine_says_when_phones_have_to_be_woken() {
     let mut setup = Setup::new().await;
     let call = ::types::CallId::parse("00000000-0000-4000-8000-000000000001").unwrap();
-    let (extension, answered) = (number("101"), true);
-    setup.fake.says(&Event::Ring {
-        call,
-        extension: extension.clone(),
-    });
+    let (extension, answered) = (setup.fake.id_of("101"), true);
+    setup.fake.says(&Event::Ring { call, extension });
     setup.fake.says(&Event::RingOver { call, answered });
     let started = WakeEvent::Started { call, extension };
     assert_eq!(setup.wakes.recv().await, Some(started));

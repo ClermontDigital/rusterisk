@@ -34,6 +34,14 @@ const SOCKET: &str = "RUSTERISK_TEST_SOCKET";
 const DATA: &str = "RUSTERISK_TEST_DATA";
 const RING_SECONDS: &str = "RUSTERISK_TEST_RING_SECONDS";
 const MAX_CALL_SECONDS: &str = "RUSTERISK_TEST_MAX_CALL_SECONDS";
+const FOR_TESTS: [&str; 6] = [
+    PHONE_PORT,
+    SOUND_PORTS,
+    SOCKET,
+    DATA,
+    RING_SECONDS,
+    MAX_CALL_SECONDS,
+];
 
 /// Where the server connects. The folder belongs to the engine, and the server can only read it.
 const SERVER_SOCKET: &str = "/run/engine/engine.sock";
@@ -120,6 +128,8 @@ pub struct Settings {
     pub socket: PathBuf,
     pub data: PathBuf,
     pub calls: calls::Settings,
+    /// Which of the settings are set that only tests need.
+    pub for_tests: Vec<&'static str>,
 }
 
 impl Settings {
@@ -154,6 +164,7 @@ impl Settings {
             socket: SERVER_SOCKET.into(),
             data: DATA_FOLDER.into(),
             calls: calls::Settings::default(),
+            for_tests: Vec::new(),
         };
         if let Some(value) = get(ADDRESS)? {
             settings.address = Some(phone_address(&value)?);
@@ -188,12 +199,23 @@ impl Settings {
             settings.data = value.into();
         }
         if let Some(value) = get(RING_SECONDS)? {
-            settings.calls.ring = seconds(RING_SECONDS, &value)?;
+            settings.calls.ring = Some(seconds(RING_SECONDS, &value)?);
         }
         if let Some(value) = get(MAX_CALL_SECONDS)? {
             settings.calls.longest_call = seconds(MAX_CALL_SECONDS, &value)?;
         }
+        for name in FOR_TESTS {
+            settings.for_tests.extend(get(name)?.map(|_| name));
+        }
         Ok(settings)
+    }
+
+    /// For the log and for the status. A call that ends after a minute is hard to explain
+    /// otherwise.
+    pub fn warning(&self) -> Option<Box<str>> {
+        let names = self.for_tests.join(", ");
+        let text = "Settings are used that are only for tests, and an office must not have them:";
+        (!names.is_empty()).then(|| format!("{text} {names}").into())
     }
 }
 
@@ -423,11 +445,21 @@ mod tests {
             socket: "/tmp/engine.sock".into(),
             data: "/tmp/data".into(),
             calls: calls::Settings {
-                ring: Duration::from_secs(3),
+                ring: Some(Duration::from_secs(3)),
                 longest_call: Duration::from_secs(15),
             },
+            for_tests: FOR_TESTS.into(),
         };
         assert_eq!(changed, Ok(expected));
+    }
+
+    #[test]
+    fn a_setting_for_tests_is_named_in_a_warning() {
+        let warning = |set| settings(set).unwrap().warning();
+        assert_eq!(warning(&[(LOG, "debug"), (DATA, "")]), None);
+        let said = warning(&[(LOG, "debug"), (DATA, "/tmp"), (RING_SECONDS, "3")]).unwrap();
+        let end = "them: RUSTERISK_TEST_DATA, RUSTERISK_TEST_RING_SECONDS";
+        assert!(said.ends_with(end), "{said}");
     }
 
     #[test]
@@ -500,7 +532,7 @@ mod tests {
         let spaces = " ".repeat(limits::APPLY_BYTES - EXAMPLE.len());
         assert_eq!(read(&format!("{EXAMPLE}{spaces}")), Ok(site));
         let error = read(&format!("{EXAMPLE}{spaces} ")).unwrap_err();
-        assert!(error.contains("longer than 2097152 bytes"), "{error}");
+        assert!(error.contains("longer than 3145728 bytes"), "{error}");
     }
 
     #[test]
@@ -510,7 +542,11 @@ mod tests {
             ("\"revision\"", "\"version\"", "unknown field `version`"),
             ("\"port\": null", "\"port\": \"hunter2\"", "a value is not"),
             ("\"format\":", "\"format\"", "expected `:` at line 2"),
-            ("\"102\"", "\"101\"", "\n  extension 101: Each extension"),
+            (
+                "\"102\"",
+                "\"101\"",
+                "\n  extension b60e3a5d18c7429f9e02d47f6a1c8b35: Each extension",
+            ),
             ("\"format\": 1,", "\"format\": 2,", "\n  site: The format"),
         ] {
             let json = EXAMPLE.replacen(from, to, 1);

@@ -109,9 +109,9 @@ async fn a_message_is_heard_and_deleted_on_a_phone() {
     assert_eq!(record(&test).await, expected);
 }
 
-/// Someone listens with `*97`, and deletes one of two.
+/// The engine is the one that has the files, whatever this service has asked for.
 #[tokio::test]
-async fn what_happens_at_a_phone_is_seen() {
+async fn what_has_happened_to_the_files_is_seen() {
     let test = TestServer::start().await;
     let token = with_phone(&test).await;
     let mut heard = Message::new(1, 5);
@@ -130,28 +130,21 @@ async fn what_happens_at_a_phone_is_seen() {
         shown.len() == 1 && shown[0]["heard"] == true
     })
     .await;
-    let record = record(&test).await;
-    assert!(
-        record
-            .iter()
-            .all(|entry| entry == "listen_voicemail system")
-    );
-    assert!(!record.is_empty());
+    // Nobody has done that here.
+    assert!(record(&test).await.is_empty());
 }
 
 /// As it is until the engine can take messages.
 #[tokio::test]
-async fn an_engine_that_takes_no_messages_has_no_mailboxes() {
+async fn an_engine_that_takes_no_messages_is_not_told_to() {
     let test = TestServer::with(|config| config.voicemail.is_available = false).await;
     let token = with_phone(&test).await;
     assert_eq!(state(&test).await, "off");
-    let extension = test.extension("101").unwrap();
-    assert_eq!(extension.mailbox, None);
-    assert!(extension.devices.iter().all(|device| !device.may_listen));
+    assert!(!test.extension("101").unwrap().takes_messages);
     assert!(messages(&test, &token).await.is_empty());
     // Settings can be made even so.
     let path = "/api/v1/extensions/101/voicemail";
-    let change = json!({"desk_listening": true});
+    let change = json!({"mail_to": "sam@office.example"});
     assert!(test.admin("PATCH", path, change).await.applied());
 }
 
@@ -254,22 +247,13 @@ async fn the_engine_learns_of_every_setting() {
     test.leave("101", &message).await;
     let (folder, before) = (test.folder("101"), test.extension("101").unwrap());
     let path = "/api/v1/extensions/101/voicemail";
-    for (change, mailbox, desk, app) in [
-        (json!({"on": false}), None, true, true),
-        (json!({"on": true}), before.mailbox, true, true),
-        (
-            json!({"desk_listening": false}),
-            before.mailbox,
-            false,
-            true,
-        ),
-    ] {
-        let changed = test.admin("PATCH", path, change).await;
+    assert!(before.takes_messages);
+    for is_on in [false, true] {
+        let changed = test.admin("PATCH", path, json!({"on": is_on})).await;
         assert!(changed.applied());
         let extension = test.extension("101").unwrap();
-        assert_eq!(extension.mailbox, mailbox);
-        let may_listen = extension.devices.iter().map(|device| device.may_listen);
-        assert_eq!(may_listen.collect::<Vec<_>>(), [desk, app]);
+        assert_eq!(extension.takes_messages, is_on);
+        assert_eq!(extension.id, before.id);
         // Older messages can be heard even so.
         assert_eq!(messages(&test, &token).await.len(), 1);
     }
@@ -280,8 +264,13 @@ async fn the_engine_learns_of_every_setting() {
         .await;
     assert!(changed.applied());
     let after = test.extension("101").unwrap();
-    assert!(after.mailbox.is_some() && after.mailbox != before.mailbox);
+    // Nothing that is kept for the ID of the one before is found for the new one.
+    assert_ne!(after.id, before.id);
+    assert!(after.takes_messages);
     assert_eq!(after.name.as_str(), "Alex");
+    // The desk phone stays, and whoever has left takes the app along.
+    assert_eq!(after.devices, before.devices[..1]);
+    assert_eq!(after.devices[0].kind, ::types::DeviceKind::Desk);
     // The files stay until the engine deletes them, but nobody finds the message any more.
     assert!(folder.join(format!("{}.wav", message.id)).exists());
     let shown = test.admin("GET", path, Value::Null).await.json();

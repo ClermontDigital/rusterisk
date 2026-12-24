@@ -128,12 +128,6 @@ fn routes() -> Routes {
             "/api/v1/engine/try-again",
             admin::try_site_again,
         )
-        .add(
-            Admin,
-            Method::POST,
-            "/api/v1/older-copy/checked",
-            admin::check_older_copy,
-        )
         .add(Admin, Method::GET, "/api/v1/extensions", admin::list)
         .add(Admin, Method::POST, "/api/v1/extensions", admin::create)
         .add(
@@ -387,18 +381,15 @@ impl Service {
     }
 
     async fn warn_of_guesses(&self, account: &AccountName) {
-        let Some(caretaker) = &self.caretaker else {
-            return;
-        };
-        let letter = caretaker.password_known(account);
-        let to = &caretaker.address;
-        match self.db.warn_of_guesses(account, to, &letter).await {
+        let caretaker = self.caretaker.as_ref();
+        let mail = caretaker.map(|to| (&to.address, to.password_known(account)));
+        match self.db.warn_of_guesses(account, mail).await {
             Ok(true) => {
                 warn!(%account, "somebody else may know the password of an account");
                 self.mailer.look_soon();
             }
             Ok(false) => {}
-            Err(error) => error!(%error, "a warning about a password is not mailed"),
+            Err(error) => error!(%error, "a warning about a password is missing"),
         }
     }
 }
@@ -487,6 +478,7 @@ mod tests {
     use tempfile::TempDir;
     use tokio::time::timeout;
     use tower::ServiceExt;
+    use tracing::Level;
 
     use super::*;
     use crate::{
@@ -497,6 +489,7 @@ mod tests {
         mail::MailTiming,
         push::{Network, PushSettings, PushTiming, Reach},
         site::Facts,
+        test_log::capture,
         types::{
             ConnectionKey, DeviceName, DisplayName, MailAddress, PairingCode, Platform, SecretHash,
         },
@@ -629,20 +622,35 @@ mod tests {
         })
     }
 
-    #[tokio::test]
-    async fn the_caretaker_hears_that_somebody_guesses_with_the_right_password() {
-        let (dir, state) = state().await;
-        let options = SqliteConnectOptions::new().filename(dir.path().join("test.db"));
+    /// Somebody has the right password of an account, and enters wrong codes from one address.
+    async fn guess(dir: &Path, state: &Arc<Service>) {
+        let options = SqliteConnectOptions::new().filename(dir.join("test.db"));
         let mut database = options.connect().await.unwrap();
         sqlx::query("INSERT INTO accounts (id, name, created_at) VALUES ('a', 'alice', 0)")
             .execute(&mut database)
             .await
             .unwrap();
         let alice = AccountName::parse("alice").unwrap();
-        for n in 0..12 {
-            let address = IpAddr::from([192, 0, 2, n]);
+        let address = IpAddr::from([192, 0, 2, 1]);
+        for _ in 0..12 {
             state.record_refusal_for(Refusal::SecondFactor, address, Some(alice.clone()));
         }
+    }
+
+    #[tokio::test]
+    async fn without_a_caretaker_the_log_says_that_somebody_guesses() {
+        let (dir, mut state) = state().await;
+        Arc::get_mut(&mut state).unwrap().caretaker = None;
+        let (logged, _guard) = capture(Level::WARN);
+        guess(dir.path(), &state).await;
+        let says = "somebody else may know the password";
+        until(|| async { logged.text().contains(says).then_some(()) }).await;
+    }
+
+    #[tokio::test]
+    async fn the_caretaker_hears_that_somebody_guesses_with_the_right_password() {
+        let (dir, state) = state().await;
+        guess(dir.path(), &state).await;
         let mail = until(|| async {
             let patience = Patience {
                 tries: 1,

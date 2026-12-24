@@ -17,6 +17,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 link = { path = ".." }
+types = { path = "../../types" }
 
 [[bin]]
 name = "messages"

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use types::{ContactState, OfferId, Refusal, Registration, Side};
+use types::{ContactState, OfferId, Presence, Refusal, Registration, Side};
 
 use super::*;
 use crate::asking::Asking;
@@ -289,6 +289,22 @@ fn whatever_a_phone_signs_says_that_it_is_there() {
     is_not_rung(&mut world, 2, contact);
 }
 
+#[test]
+fn the_status_says_whether_a_phone_still_replies() {
+    let mut world = new_world();
+    let replies_now = |world: &World| world.phones()[0].replies;
+    let mut ben = Phone::ben();
+    let contact = ben.register(&mut world);
+    assert_eq!(replies_now(&world), None);
+    becomes_silent(&mut world, contact);
+    assert_eq!(replies_now(&world), Some(false));
+    // It works. Nobody knows what its silence means.
+    is_heard(&mut world, &mut ben, contact);
+    assert_eq!(replies_now(&world), None);
+    replies(&mut world);
+    assert_eq!(replies_now(&world), Some(true));
+}
+
 /// Nobody may miss a call because a phone that works has stopped replying to `OPTIONS`.
 #[test]
 fn a_phone_that_does_not_reply_any_more_and_still_works_is_rung() {
@@ -462,8 +478,8 @@ fn the_log_remembers_a_phone_that_was_signed_out() {
 
 // During a call.
 
-fn asked(leg: LegId, replied: bool) -> SignalEvent {
-    SignalEvent::Asked { leg, replied }
+fn asked(leg: LegId, phone: Presence) -> SignalEvent {
+    SignalEvent::Asked { leg, phone }
 }
 
 /// Everything that a phone says to it is an answer.
@@ -486,7 +502,7 @@ fn a_phone_is_asked_during_a_call() {
             assert_eq!(world.repeats(1.0, BEN_AT), each(&OFTEN[..1], "OPTIONS"));
             let reply = question.reply(status, "", "");
             world.send(BEN_AT, &reply);
-            assert_eq!(world.event(), asked(leg, true), "{status}");
+            assert_eq!(world.event(), asked(leg, Presence::Replied), "{status}");
             world.send(BEN_AT, &reply);
             assert_eq!(world.repeats(40.0, BEN_AT), []);
             world.no_event();
@@ -506,13 +522,13 @@ fn a_phone_that_says_nothing_during_a_call() {
     assert_eq!(world.repeats(31.9, BEN_AT), each(&OFTEN, "OPTIONS"));
     world.no_event();
     world.wait(0.1);
-    assert_eq!(world.event(), asked(leg, false));
+    assert_eq!(world.event(), asked(leg, Presence::Mute));
     // Whether that ends the call is not for us to say.
     assert_eq!(world.sip.open(), [leg]);
     world.order(SignalOrder::Ask { leg });
     let question = world.got_one(BEN_AT, "OPTIONS");
     world.send(BEN_AT, &question.reply("200 OK", "", ""));
-    assert_eq!(world.event(), asked(leg, true));
+    assert_eq!(world.event(), asked(leg, Presence::Replied));
 }
 
 /// Signs Ben's phone in after it was switched off and on again.
@@ -524,11 +540,11 @@ fn starts_again(world: &mut World) {
 
 #[test]
 fn a_phone_that_was_switched_off_has_forgotten_its_call() {
-    for (starts_before, starts_during, replied) in [
-        (false, false, true),
-        (false, true, false),
+    for (starts_before, starts_during, phone) in [
+        (false, false, Presence::Replied),
+        (false, true, Presence::Gone),
         // It knows this call. It says 481 for a reason of its own.
-        (true, false, true),
+        (true, false, Presence::Replied),
     ] {
         let mut world = World::new();
         let contact = Phone::ben().register(&mut world);
@@ -544,11 +560,11 @@ fn a_phone_that_was_switched_off_has_forgotten_its_call() {
         if starts_during {
             starts_again(&mut world);
         }
-        for (status, replied) in [("200 OK", true), ("481 Unknown", replied)] {
+        for (status, phone) in [("200 OK", Presence::Replied), ("481 Unknown", phone)] {
             world.order(SignalOrder::Ask { leg });
             let question = world.got_one(BEN_AT, "OPTIONS");
             world.send(BEN_AT, &question.reply(status, "", ""));
-            assert_eq!(world.event(), asked(leg, replied), "{status}");
+            assert_eq!(world.event(), asked(leg, phone), "{status}");
         }
         assert_eq!(world.sip.open(), [leg]);
     }
@@ -565,16 +581,16 @@ fn a_phone_that_signs_in_after_our_restart_still_knows_its_call() {
     world.send(BEN_AT, &invite.reply("200 OK", "ben", ANSWER));
     world.got_one(BEN_AT, "ACK");
     world.event();
-    let says = |world: &mut World, replied| {
+    let says = |world: &mut World, phone| {
         world.order(SignalOrder::Ask { leg });
         let question = world.got_one(BEN_AT, "OPTIONS");
         world.send(BEN_AT, &question.reply("481 Unknown", "", ""));
-        assert_eq!(world.event(), asked(leg, replied));
+        assert_eq!(world.event(), asked(leg, phone));
     };
     assert_eq!(Phone::ben().register(&mut world), contact);
-    says(&mut world, true);
+    says(&mut world, Presence::Replied);
     starts_again(&mut world);
-    says(&mut world, false);
+    says(&mut world, Presence::Gone);
 }
 
 /// Or it would overtake what has got lost, and the phone would refuse that.
@@ -591,7 +607,7 @@ fn a_question_waits_for_its_turn() {
     let got = world.got_all(BEN_AT, &["ACK", "OPTIONS"]);
     assert!(matches!(world.event(), SignalEvent::Accepted { .. }));
     world.send(BEN_AT, &got[1].reply("200 OK", "", ""));
-    assert_eq!(world.event(), asked(leg, true));
+    assert_eq!(world.event(), asked(leg, Presence::Replied));
 }
 
 #[test]

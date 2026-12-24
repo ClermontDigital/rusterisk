@@ -79,7 +79,9 @@ fn main() -> ExitCode {
     }
     let ended = run(&log);
     if let Err(error) = &ended {
-        log.say(format_args!("rusterisk-engine: {error}"));
+        // If a site breaks several rules, each of them has its own line.
+        let text = format!("rusterisk-engine: {error}");
+        text.lines().for_each(|line| log.say(line));
     }
     log.finish(LAST_LINES);
     match ended {
@@ -136,6 +138,9 @@ fn run(log: &Log) -> Result<(), EngineError> {
         .with(lines.with_writer(log.clone()))
         .with(settings.log.clone())
         .init();
+    if let Some(warning) = settings.warning() {
+        warn!("{warning}");
+    }
     // Before anything else, so that a signal that comes during the start is not lost. This thread
     // only listens to them, so that it still hears one when another thread hangs.
     let listener = new_runtime()?;
@@ -348,6 +353,7 @@ impl Engine<Exchange, Sip, Sound> {
                 path: settings.socket.clone(),
                 user: server,
                 site: found.site,
+                settings: settings.warning(),
             },
             phones: found.phones,
             journal: Journal::new(book, disk.clone()),

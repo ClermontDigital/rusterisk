@@ -84,6 +84,7 @@ pub enum Name {
     Require,
     Timestamp,
     To,
+    UserAgent,
     Via,
 }
 
@@ -102,6 +103,7 @@ impl Name {
             "require" => Self::Require,
             "timestamp" => Self::Timestamp,
             "to" | "t" => Self::To,
+            "user-agent" => Self::UserAgent,
             "via" | "v" => Self::Via,
             _ => return None,
         })

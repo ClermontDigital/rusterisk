@@ -119,7 +119,7 @@ async fn about_an_extension() -> Answers {
         ("GET voicemail-link", linked),
         ("error", unknown.json()),
     ];
-    let settings = json!({"desk_listening": false});
+    let settings = json!({"mail_link": false});
     let person = json!({"name": "Kim"});
     for (name, path, body) in [
         ("PATCH extensions/101", None, json!({"name": "Office"})),
@@ -195,6 +195,8 @@ async fn about_calls_for_help() -> Value {
             office: Some(OfficeId(1)),
             tried,
             connected,
+            more: 0,
+            more_tried: 0,
         };
         test.engine.writes(Store::Emergency, call);
     }
@@ -279,8 +281,9 @@ fn short_of_memory(revision: u64) -> Event {
         saved: true,
         legs: 2,
         emergency_legs: 0,
-        memory_mb: 300,
-        registered: Vec::new(),
+        memory_kb: 300_000,
+        processor_ms: 5_000,
+        phones: Vec::new(),
         lines: Vec::new(),
         offices: offices
             .map(|(emergency, office)| OfficeStatus {

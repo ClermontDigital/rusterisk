@@ -184,7 +184,8 @@ impl Worker {
             return;
         };
         let status = self.progress.borrow().status.clone();
-        let signed_in = status.map(|status| status.registered).unwrap_or_default();
+        let phones = status.map(|status| status.phones).unwrap_or_default();
+        let signed_in: Vec<_> = phones.into_iter().map(|phone| phone.device).collect();
         let told = async {
             let removed = self.db.removed_among(&signed_in).await?;
             let (told, letter) = match (untold.told, removed.is_empty()) {
@@ -199,8 +200,9 @@ impl Worker {
                 (told, _) => return Ok(told),
             };
             let (revision, to) = (untold.revision, &caretaker.address);
-            self.db.tell_set_aside(revision, told, to, &letter).await?;
-            Ok::<_, DbError>(told)
+            let is_told = self.db.tell_set_aside(revision, told, to, &letter).await?;
+            // If not, it is tried again the next time.
+            Ok::<_, DbError>(if is_told { told } else { untold.told })
         };
         let told = told.await.unwrap_or_else(|error| {
             self.complaints

@@ -24,18 +24,18 @@ const CHECK_EVERY: Duration = Duration::from_secs(10);
 /// How often the log can say that an emergency call was not connected. The journal has each one.
 const COMPLAIN_EVERY: Duration = Duration::from_secs(10);
 
-/// What is the same for every site. Tests make both shorter.
+/// What is the same for every site. Only tests change it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    /// How long an extension rings.
-    pub ring: Duration,
+    /// How long phones ring, in place of what the site says.
+    pub ring: Option<Duration>,
     pub longest_call: Duration,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            ring: Duration::from_secs(30),
+            ring: None,
             longest_call: limits::LONGEST_CALL,
         }
     }
@@ -297,7 +297,8 @@ impl Exchange {
             | SignalEvent::Asked { .. }
             | SignalEvent::Contact { .. }
             | SignalEvent::Trunk { .. }
-            | SignalEvent::Transfer { .. } => {}
+            | SignalEvent::Transfer { .. }
+            | SignalEvent::InVain { .. } => {}
         }
     }
 
@@ -381,6 +382,9 @@ impl Exchange {
             office,
             tried: None,
             connected: false,
+            // Each one is written.
+            more: 0,
+            more_tried: 0,
         };
         out.push(Output::Journal(Store::Emergency, entry));
     }
@@ -402,6 +406,7 @@ impl Exchange {
             // It may have been removed since it has signed in.
             Caller::Device(id) => match owner(&self.site, id) {
                 Some((extension, _)) => link::Party::Extension {
+                    id: extension.id,
                     number: extension.number.clone(),
                     device: id.clone(),
                 },
@@ -452,9 +457,8 @@ impl Exchange {
     }
 
     fn registered(&mut self, device: DeviceId, place: Place) {
-        // The site that this phone belongs to may still be on its way, so do not look it up. Twice
-        // the limit is enough for all the phones of the old and of the new site.
-        if self.places.len() < 2 * limits::DEVICES || self.places.contains_key(&device) {
+        // The site that this phone belongs to may still be on its way, so do not look it up.
+        if self.places.len() < limits::PHONES_SIGNED_IN || self.places.contains_key(&device) {
             self.places.insert(device, place);
         } else {
             tracing::error!("more phones have signed in than there can be");
@@ -563,11 +567,15 @@ impl Exchange {
             // Of the call, only its record is still good: a step hardly touches it.
             return self.broken(now, call.record, was_joined, out);
         };
+        #[cfg(test)]
+        let left = office.room;
         self.legs.retain(|_, known| known.call != n);
         out.append(&mut done);
         match outcome {
             Ok(()) => {
                 self.know(&call);
+                #[cfg(test)]
+                assert_eq!(left, self.room(call.lane()), "a leg was not counted");
                 self.timers.insert((call.until(), n));
                 self.calls.insert(n, call);
             }

@@ -55,10 +55,11 @@ The order is fixed in code, and the site only fills it in. The first that fits d
 flowchart TD
     dialled["Someone dials"] --> emergency{"An emergency<br/>number?"}
     emergency -->|yes| e["Emergency call"]
-    emergency -->|no| feature{"A feature code,<br/>such as *97?"}
-    feature -->|yes| f["Voicemail"]
-    feature -->|no| extension{"An extension?"}
+    emergency -->|no| feature{"A feature code,<br/>such as *99?"}
+    feature -->|yes| f["What the code does,<br/>such as a sound check"]
+    feature -->|no| extension{"An extension<br/>or a group?"}
     extension -->|yes| x["Rings all its phones"]
+    x -->|"nobody takes it"| then["Goes where the site says next,<br/>at most five steps"]
     extension -->|no| outside{"An outside number<br/>that the site allows?"}
     outside -->|yes| t["Goes out through a trunk"]
     outside -->|no| n["Refused"]
@@ -122,6 +123,8 @@ sequenceDiagram
 The push says nothing about who is calling, because it passes through other companies. If the server is down, no phone can be woken, but desk phones and apps that are open still ring.
 
 ## Nobody answers
+
+An extension or a group says where such a call goes next: to a colleague, to a group, to a number outside or to somebody's messages. With messages, this happens:
 
 1. The engine plays the greeting and records. The file grows under a temporary name, so half a message is never taken for a whole one.
 2. When the caller hangs up or presses `#`, the file is saved, and only then does the message exist.
