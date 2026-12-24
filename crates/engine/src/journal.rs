@@ -86,6 +86,16 @@ struct Lost {
     last: Timestamp,
 }
 
+/// There may be entries on the disk that the server does not have and that nobody sends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Left {
+    /// This run knows of some.
+    has_some: bool,
+    /// When a run has begun after one that knew of some. It may not find them itself, because by
+    /// then they count as seen.
+    before: Option<Timestamp>,
+}
+
 /// What the last run has left on the disk.
 #[derive(Default)]
 pub struct Past {
@@ -100,6 +110,8 @@ pub struct Past {
     lost: Option<Lost>,
     /// There may be more on the disk that the server does not have.
     leaves_some: bool,
+    /// What the last run knew of that.
+    left: Left,
 }
 
 /// What the disk has to know before a number is given.
@@ -110,6 +122,8 @@ struct Saved {
     /// The server has these, or they are not for it any more.
     seen: Each<u64>,
     lost: Option<Lost>,
+    #[serde(default)]
+    left: Left,
 }
 
 struct InUse {
@@ -168,8 +182,9 @@ pub struct Book {
     talk: Option<Talk>,
     is_server_wrong: bool,
     lost: Option<Lost>,
-    /// There may be entries on the disk that the server does not have and that nobody sends.
-    leaves_some: bool,
+    left: Left,
+    /// As the disk knows it.
+    saved_left: Left,
     /// Whether anyone writes the entries down.
     has_disk: bool,
 }
@@ -186,6 +201,7 @@ impl Book {
             mut unseen,
             lost,
             leaves_some,
+            left,
         } = past.unwrap_or_default();
         // The numbers of each one end where the next one begins.
         let before = |next: &Name| Each::new(|store| next.from.get(store).saturating_sub(1));
@@ -213,7 +229,15 @@ impl Book {
             talk: None,
             is_server_wrong: false,
             lost,
-            leaves_some,
+            left: Left {
+                has_some: leaves_some,
+                before: if left.has_some {
+                    Some(now)
+                } else {
+                    left.before
+                },
+            },
+            saved_left: left,
             has_disk,
         };
         for store in [Store::Calls, Store::Lines] {
@@ -347,7 +371,7 @@ impl Book {
         for store in STORES {
             let unseen = &mut self.stores.get_mut(store).unseen;
             let before = *before.get(store);
-            self.leaves_some |= unseen.front().is_some_and(|page| page.seq <= before);
+            self.left.has_some |= unseen.front().is_some_and(|page| page.seq <= before);
             remove_up_to(unseen, before);
         }
         self.next_names.retain(|name| !name.is_old);
@@ -427,7 +451,9 @@ impl Book {
             pages.reserved.saturating_sub(pages.last) < RESERVED / 2
         };
         let names = || iter::once(&self.name).chain(&self.next_names);
-        let is_known = names().all(|name| name.is_saved) && !STORES.into_iter().any(is_short);
+        let is_known = names().all(|name| name.is_saved)
+            && !STORES.into_iter().any(is_short)
+            && self.saved_left == self.left;
         if is_known && !is_last {
             return None;
         }
@@ -439,10 +465,12 @@ impl Book {
             }),
             seen: Each::new(|store| self.done(store).1.saturating_sub(1)),
             lost: self.lost,
+            left: self.left,
         })
     }
 
     fn have_saved_names(&mut self, saved: &Saved) {
+        self.saved_left = saved.left;
         for store in STORES {
             self.stores.get_mut(store).reserved = *saved.reserved.get(store);
         }
@@ -479,10 +507,11 @@ impl Book {
     }
 
     fn report(&self, now: Timestamp) -> Report {
+        let is_recent = |at| is_within_a_day(at, now);
         Report {
             lost: self.recently_lost(now).map_or(0, |lost| lost.count),
             is_server_wrong: self.is_server_wrong,
-            leaves_some: self.leaves_some,
+            leaves_some: self.left.has_some || self.left.before.is_some_and(is_recent),
             is_in_memory: !self.has_disk,
         }
     }
@@ -585,6 +614,17 @@ impl Journal {
     pub fn report(&self, now: Timestamp) -> Report {
         open(&self.book).report(now)
     }
+}
+
+/// How much memory the entries take when each store is full of the largest there are.
+#[cfg(test)]
+pub fn most_bytes() -> usize {
+    use types::limits::JOURNAL_ENTRY_BYTES;
+
+    // An entry has its place in two lists, and each of them can be half empty.
+    let places = 4 * size_of::<Page>();
+    let counters = 2 * size_of::<usize>();
+    STORES.len() * JOURNAL_ENTRIES * (JOURNAL_ENTRY_BYTES + counters + places)
 }
 
 #[cfg(test)]

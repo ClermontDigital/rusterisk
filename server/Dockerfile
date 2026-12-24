@@ -29,6 +29,7 @@ COPY crates/office/Cargo.toml crates/office/
 COPY crates/preface/Cargo.toml crates/preface/
 COPY crates/sip/Cargo.toml crates/sip/
 COPY crates/sound/Cargo.toml crates/sound/
+COPY crates/steady/Cargo.toml crates/steady/
 COPY crates/types/Cargo.toml crates/types/
 COPY server/Cargo.toml server/
 RUN for crate in crates/* server; do mkdir "$crate/src" && touch "$crate/src/lib.rs"; done \

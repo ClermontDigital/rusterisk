@@ -48,6 +48,12 @@ const fn ours(n: u64) -> LegId {
     }
 }
 
+/// Twelve more people for a large group. Each of them has four phones.
+const CROWD: [&str; 12] = [
+    "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131", "132",
+];
+const PHONES_OF_EACH: u8 = 4;
+
 /// 101 and 102 have one phone each, 103 has three and 104 has none. 911 has one, as an extension
 /// that was made before emergency numbers were refused.
 fn site() -> Site {
@@ -129,6 +135,7 @@ fn place(extension: &str, n: u8) -> Place {
     Place {
         contact: ContactId(number * 10 + u64::from(n)),
         address: IpAddr::from([192, 168, n, last]),
+        seems_gone: false,
     }
 }
 
@@ -186,12 +193,23 @@ impl Bench {
         bench
     }
 
+    /// The same, with the phones of the crowd. They are not in the site yet.
+    fn with_a_crowd() -> Self {
+        let mut bench = Self::new();
+        for extension in CROWD {
+            for n in 1..=PHONES_OF_EACH {
+                bench.register(extension, n);
+            }
+        }
+        bench
+    }
+
     fn register(&mut self, extension: &str, n: u8) {
-        let Place { contact, address } = place(extension, n);
+        let place = place(extension, n);
         let event = SignalEvent::Registered {
             device: device(extension, n),
-            contact,
-            address,
+            contact: place.contact,
+            address: place.address,
         };
         assert_eq!(self.signal(event), []);
     }
@@ -243,6 +261,13 @@ impl Bench {
 
     fn sound(&mut self, event: SoundEvent) -> Vec<Output> {
         self.handle(Input::Sound(event))
+    }
+
+    /// Whether this phone has replied to the last question.
+    fn replies(&mut self, extension: &str, n: u8, state: ContactState) {
+        let contact = place(extension, n).contact;
+        let event = SignalEvent::Contact { contact, state };
+        assert_eq!(self.signal(event), []);
     }
 
     /// 101 dials.
@@ -1118,11 +1143,8 @@ fn there_is_a_largest_number_of_legs() {
         bench.call_from(theirs(n), caller(), "102");
     }
     assert_eq!(bench.exchange.legs.len(), limits::LEGS - 2);
-    // Four would be too many, and two are not.
-    let out = bench.call_from(theirs(100), caller(), "103");
-    assert!(out.contains(&end(theirs(100), Cause::Full)));
-    assert_eq!(bench.exchange.legs.len(), limits::LEGS - 2);
-    bench.call_from(theirs(101), caller(), "102");
+    // Three phones could ring, and there is room for one.
+    bench.call_from(theirs(100), caller(), "103");
     assert_eq!(bench.exchange.legs.len(), limits::LEGS);
     let out = orders(bench.call_from(theirs(102), caller(), "102"));
     assert_eq!(out, [end(theirs(102), Cause::Full)]);

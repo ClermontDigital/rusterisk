@@ -23,6 +23,7 @@ calls = { path = "crates/calls" }
 link = { path = "crates/link" }
 sip = { path = "crates/sip" }
 sound = { path = "crates/sound" }
+steady = { path = "crates/steady" }
 types = { path = "crates/types" }
 
 getrandom = "0.4"

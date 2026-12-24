@@ -2,7 +2,6 @@
 //! as it is after it.
 
 use std::{
-    fmt::Write as _,
     fs::{File, TryLockError},
     io::{self, Read, Write as _},
     os::fd::{AsFd, OwnedFd},
@@ -15,8 +14,8 @@ use rustix::{
     io::Errno,
 };
 use serde::{Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
 use tracing::warn;
+use types::FileSum;
 
 use self::reserve::with_reserve;
 
@@ -209,7 +208,8 @@ impl Files for Folder {
 /// the last step fails, either of them can be there after a power cut.
 pub fn replace(files: &impl Files, path: &str, content: &[u8]) -> io::Result<()> {
     let new = format!("{path}.new");
-    let bytes = [sum(content).as_bytes(), b"\n", content].concat();
+    let sum = FileSum::of(content).to_string();
+    let bytes = [sum.as_bytes(), b"\n", content].concat();
     let write = || {
         make_folders(files, path)?;
         // An earlier attempt can have left one behind.
@@ -265,8 +265,10 @@ pub fn read(files: &impl Files, path: &str, most: usize) -> io::Result<Option<Ve
         return Ok(None);
     };
     let parts = bytes.split_at_checked(FIRST_LINE);
-    let is_other =
-        |(line, content): (&[u8], &[u8])| line.strip_suffix(b"\n") != Some(sum(content).as_bytes());
+    let is_other = |(line, content): (&[u8], &[u8])| {
+        let sum = FileSum::of(content).to_string();
+        line.strip_suffix(b"\n") != Some(sum.as_bytes())
+    };
     if parts.is_none_or(is_other) {
         return Err(io::Error::other("it is damaged"));
     }
@@ -292,15 +294,6 @@ pub fn read_json<T: DeserializeOwned>(
 
 /// In front of each content is its sum, with 64 digits.
 const FIRST_LINE: usize = 65;
-
-pub fn sum(content: &[u8]) -> String {
-    let mut sum = String::new();
-    for byte in Sha256::digest(content) {
-        // A string takes everything.
-        let _ = write!(sum, "{byte:02x}");
-    }
-    sum
-}
 
 #[cfg(test)]
 mod tests;

@@ -2,9 +2,12 @@ use link::Entry;
 use types::Repeatable;
 
 use super::*;
-use crate::files::{
-    made_up::{MadeUp, any},
-    reserve::Reserve,
+use crate::{
+    files::{
+        made_up::{MadeUp, any},
+        reserve::Reserve,
+    },
+    test_support::log_of,
 };
 
 const CALLS: Store = Store::Calls;
@@ -237,4 +240,113 @@ fn a_store_that_cannot_be_written_holds_up_no_other() {
         let is_well = broken != Store::Emergency;
         assert_eq!(STORES.map(waits), [!is_well, true, true]);
     }
+}
+
+/// What waits for room is not on the disk, and whoever stops the engine then has to hear of it.
+#[test]
+fn it_says_what_is_only_in_memory() {
+    let (files, _) = full();
+    let mut reserve = Reserve::default();
+    reserve.due(&files, Duration::ZERO);
+    let (mut shelf, book) = start(&files, 2);
+    let mut catch_up = |now| {
+        let said = log_of(|| shelf.catch_up(&book, now));
+        // What it says about the reserve is another matter.
+        let is_ours = |line: &&str| line.contains(" its journal ") || line.contains(" journal is ");
+        said.lines().filter(is_ours).collect::<String>()
+    };
+    files.fail(0..usize::MAX);
+    add(&book, 1);
+    let said = catch_up(Duration::ZERO);
+    assert!(
+        said.contains("the engine cannot write its journal"),
+        "{said}"
+    );
+    // Once, however often it fails.
+    assert_eq!(catch_up(TRY_AGAIN), "");
+    files.fail(0..0);
+    files.limit(files.used());
+    for n in 2..5 {
+        assert_eq!(catch_up(n * TRY_AGAIN), "");
+    }
+    files.limit(usize::MAX);
+    reserve.due(&files, Duration::from_secs(60));
+    let said = catch_up(Duration::from_secs(60));
+    assert!(said.contains("the journal is on the disk again"), "{said}");
+
+    files.limit(files.used());
+    add(&book, 3);
+    assert_eq!(catch_up(Duration::from_secs(61)), "");
+    let said = log_of(|| shelf.end(&book, Duration::from_secs(62)));
+    let missing = "calls=3 emergency=0 lines=3";
+    assert!(said.contains(missing), "{said}");
+    files.limit(usize::MAX);
+    reserve.due(&files, Duration::from_secs(120));
+    let said = log_of(|| shelf.end(&book, Duration::from_secs(120)));
+    assert_eq!(said, "");
+}
+
+#[test]
+fn a_call_for_help_is_written_at_once_again_although_another_store_still_fails() {
+    let files = MadeUp::default();
+    let (mut shelf, book) = start(&files, 1);
+    let call_for_help = || open(&book).add(Store::Emergency, Entry::Started, NOW);
+    let waits = || !open(&book).stores.emergency.unsaved.is_empty();
+    files.fail(0..usize::MAX);
+    call_for_help();
+    shelf.catch_up(&book, Duration::ZERO);
+    assert!(waits());
+    // There is room for some entries, but not for a thousand.
+    files.fail(0..0);
+    files.limit(files.used() + 4_096);
+    (0..FILE_ENTRIES).for_each(|_| open(&book).add(CALLS, Entry::Started, NOW));
+    shelf.catch_up(&book, TRY_AGAIN);
+    assert!(!waits() && shelf.next_due().is_some());
+    call_for_help();
+    shelf.catch_up(&book, TRY_AGAIN);
+    assert!(!waits());
+    // Until one of them fails itself. The next ones wait like all others.
+    files.fail(0..usize::MAX);
+    call_for_help();
+    shelf.catch_up(&book, TRY_AGAIN);
+    let steps = files.steps();
+    call_for_help();
+    shelf.catch_up(&book, TRY_AGAIN);
+    assert!(waits() && files.steps() == steps);
+}
+
+/// With so many of them, each new one pushes out the one that the next file would begin with.
+#[test]
+fn an_attempt_that_fails_leaves_no_file_behind() {
+    let files = MadeUp::default();
+    let (mut shelf, book) = start(&files, 1);
+    shelf.catch_up(&book, Duration::ZERO);
+    let call_for_help = || open(&book).add(Store::Emergency, Entry::Started, NOW);
+    // There is room to reserve numbers, but not for a thousand entries.
+    files.limit(files.used() + 4_096);
+    (0..JOURNAL_ENTRIES).for_each(|_| call_for_help());
+    shelf.catch_up(&book, Duration::ZERO);
+    let there = files.all();
+    let mut now = Duration::ZERO;
+    for _ in 0..50 {
+        call_for_help();
+        now += TRY_AGAIN;
+        shelf.catch_up(&book, now);
+        assert_eq!(files.all(), there);
+    }
+    // What fails itself waits like the others.
+    let steps = files.steps();
+    for _ in 0..50 {
+        call_for_help();
+        shelf.catch_up(&book, now + TRY_AGAIN / 2);
+    }
+    assert_eq!(files.steps(), steps);
+    files.limit(usize::MAX);
+    shelf.catch_up(&book, now + TRY_AGAIN);
+    assert_eq!(shelf.next_due(), None);
+    assert!(open(&book).stores.emergency.unsaved.is_empty());
+    // And from then on it does not wait any more.
+    call_for_help();
+    shelf.catch_up(&book, now + TRY_AGAIN);
+    assert!(open(&book).stores.emergency.unsaved.is_empty());
 }

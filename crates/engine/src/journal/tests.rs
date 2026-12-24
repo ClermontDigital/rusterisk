@@ -367,7 +367,8 @@ fn an_old_copy_of_the_disk_costs_a_name_and_no_entry() {
     world.talk_to_the_end();
     world.is_complete();
     assert_eq!(world.database.seen.len(), 2);
-    assert!(!world.report().leaves_some);
+    let a_day_later = open(&world.book).report(at(24 * 60 * 60));
+    assert!(!a_day_later.leaves_some);
 }
 
 /// The disk is full or broken for a while. The server is there all the time, or never.
@@ -729,4 +730,31 @@ fn a_file_that_cannot_be_read_stays_until_there_is_enough_that_is_newer() {
         world.catch_up();
     }
     assert!(!is_there(&world));
+}
+
+/// By then its entries count as seen, and they go. Somebody should look at them before.
+#[test]
+fn a_file_that_can_be_read_again_is_still_told_for_a_day() {
+    let mut world = World::new();
+    world.add(CALLS, 10);
+    world.catch_up();
+    let file = format!("journal/{:020}.jsonl", 1);
+    let mut good = Vec::new();
+    world.files.damage(&file, |bytes| {
+        good = bytes.clone();
+        bytes.resize(3 << 20, b' ');
+    });
+    let a_day = at(24 * 60 * 60);
+    let is_told = |world: &World, now| open(&world.book).report(now).leaves_some;
+    world.restart();
+    world.catch_up();
+    // As long as this run lasts.
+    assert!(is_told(&world, at(0)) && is_told(&world, a_day));
+    world.files.damage(&file, |bytes| *bytes = good);
+    for _ in 0..3 {
+        // However each run ends.
+        world.power_cut(&mut Repeatable::new(1));
+        assert!(is_told(&world, at(0)) && !is_told(&world, a_day));
+        world.catch_up();
+    }
 }
