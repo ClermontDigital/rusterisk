@@ -211,6 +211,7 @@ fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
             user: own_user(),
             site: None,
             settings: Vec::new(),
+            is_shut: false,
         },
         phones: Vec::new(),
         journal: test_support::journal(&disk),

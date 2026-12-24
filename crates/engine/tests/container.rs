@@ -281,9 +281,15 @@ fn in_a_data_centre_it_answers_only_networks_in_the_list(container: &Container) 
     let network = Network::new(container);
     // What a visitor in the same network has an answer to, and what the engine says meanwhile.
     let visit = |settings: &[&str]| {
-        let always = ["RUSTERISK_ADDRESS=127.0.0.1", "RUSTERISK_LISTEN=0.0.0.0"];
+        let site = format!("{}:/site.json:ro", container.site.file().display());
+        let mut how = vec!["--volume", &site];
+        let always = [
+            "RUSTERISK_SITE_FILE=/site.json",
+            "RUSTERISK_ADDRESS=127.0.0.1",
+            "RUSTERISK_LISTEN=0.0.0.0",
+        ];
         let settings = always.iter().chain(settings);
-        let mut how: Vec<&str> = settings.flat_map(|it| ["--env", it]).collect();
+        how.extend(settings.flat_map(|it| ["--env", it]));
         how.push("rusterisk-engine");
         let name = format!("{}-visited", container.project);
         let engine = Alone::run(name, &network.0, &how);
@@ -294,11 +300,14 @@ fn in_a_data_centre_it_answers_only_networks_in_the_list(container: &Container) 
         (heard, well(&["logs", &engine.0]))
     };
     let everything = "INVITE OPTIONS REGISTER";
+    let no_way_in = "No desk phone can connect";
     let (heard, said) = visit(&[]);
     assert_eq!(heard, everything, "{said}");
+    assert!(!said.contains(no_way_in), "{said}");
 
     let (heard, said) = visit(&["RUSTERISK_PLACE=cloud"]);
     assert_eq!(heard, "nothing", "{said}");
+    assert!(said.contains(no_way_in), "{said}");
     // It has heard the visitor all the same.
     let expected = "packets from a network where no phone may be";
     assert!(said.contains(expected), "{said}");
@@ -308,6 +317,7 @@ fn in_a_data_centre_it_answers_only_networks_in_the_list(container: &Container) 
     let (heard, said) = visit(&["RUSTERISK_PLACE=cloud", &list]);
     assert_eq!(heard, everything, "{said}");
     assert!(said.contains("RUSTERISK_LOCAL_NETS holds"), "{said}");
+    assert!(!said.contains(no_way_in), "{said}");
 }
 
 /// The next start still has to know that nobody is to blame for the end of this one.
