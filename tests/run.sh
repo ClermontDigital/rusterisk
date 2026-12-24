@@ -234,10 +234,13 @@ carry_out() {
     state)
       docker inspect --format '{{.State.Running}} {{.State.ExitCode}} {{.RestartCount}}' "$run-$2"
       ;;
-    # No desk phone is gone, and yes. There are no accounts here, so any name will do.
+    # No desk phone is gone, and yes. There are no accounts here, so any name will do. The server
+    # ends for this, sometimes before the command does, and then Docker calls that a failure. So
+    # whoever asks for it has to look at what has come of it.
     restored)
       printf 'none\nyes\n' |
-        docker exec --interactive "$run-server" rusterisk-server restored nobody
+        docker exec --interactive "$run-server" rusterisk-server restored nobody ||
+        echo "It ended with $?."
       ;;
     # Another container for the server, with other settings.
     server)
