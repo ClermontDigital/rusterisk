@@ -640,6 +640,7 @@ const PUT_OFF: [Refused, string[]][] = [
   [new Refused(429, "too_many_requests", 1), [CODE, RECOVERY]],
   [new Refused(429, "too_many_attempts", 40), [RECOVERY]],
   [new Refused(503, "database_held", 60), [RECOVERY]],
+  [new Refused(503, "update_on_trial", 60), [RECOVERY]],
   // It may have been done, and the code is used up then.
   [new Refused(503, "too_slow"), []],
 ];
