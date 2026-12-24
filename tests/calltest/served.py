@@ -30,7 +30,7 @@ ALL_AT_ONCE = 1  # seconds for 200 phones to sign in, and for 100 calls to begin
 MEMORY_KB = 5120  # of its own, with all calls. Measured: 2,340
 KEPT_KB = 2048  # more than before, once all calls are over. Measured: 1,040
 TALK = 10  # seconds
-WORK_MS = 5_000  # of the processor in that time. Measured: 1,250
+WORK_MS = 5_000  # of the processor in that time. Measured: 1,250 at most
 CROWD = [str(1000 + n) for n in range(LEGS)]
 
 

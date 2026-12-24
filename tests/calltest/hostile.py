@@ -20,7 +20,7 @@ NUMBERS = {"101": 1, "102": 1, "103": 1, "104": 1}
 CASES = os.path.join(os.path.dirname(__file__), "odd_messages.txt")
 FLOOD_SECONDS = 10
 REQUESTS = 20_000
-MOST_KB = 2048  # more than that, and the engine has kept something of every message
+MOST_KB = 512  # more than that, and the engine has kept something of each message. Measured: 70
 NASTY = [b"99999999999999999999", b"-1", b"\0", b"%", b"\r\n", b'"', b"<", b";", b",", b"\xff",
          b"Content-Length: 4294967296\r\n", b"\r\n\r\n", b"a" * 9000,
          b"\r\nVia: SIP/2.0/UDP a" * 200]
