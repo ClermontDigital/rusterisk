@@ -64,7 +64,7 @@ fn ben_was_here() -> Registration {
         device: DeviceId::parse(BEN).unwrap(),
         contact: format!("sip:{BEN}@{BEN_AT};x=y").into(),
         address: BEN_AT.parse().unwrap(),
-        seconds_left: 3000,
+        seconds_left: 3500,
     }
 }
 
@@ -90,7 +90,7 @@ fn a_phone_can_be_called_after_a_restart() {
     let mut world = World::new();
     Phone::anna().register(&mut world);
     Phone::ben().register(&mut world);
-    world.wait(600.0);
+    world.wait(100.0);
     let all = kept(&mut world);
     assert_eq!(all.len(), 2);
     assert_eq!(all[1], ben_was_here());
@@ -111,24 +111,54 @@ fn a_phone_can_be_called_after_a_restart() {
     world.end(leg(1), Cause::HungUp);
 
     // It comes back before its time is over, and is still the same phone.
-    world.wait(2000.0);
+    world.wait(150.0);
     world.got(BEN_AT);
     assert_eq!(Phone::ben().register(&mut world), contact);
-    world.wait(1000.0);
+    world.wait(3382.0);
     let device = DeviceId::parse(ANNA).unwrap();
     assert_eq!(world.event(), SignalEvent::Unregistered { device });
 }
 
 #[test]
 fn a_phone_that_does_not_come_back_after_a_restart() {
+    // As without one: it has a little longer than it knows, and one that replies when it is asked
+    // may have its own idea of the time.
+    for (seconds_left, replies, stays) in [
+        (200, true, 232.0),
+        (200, false, 232.0),
+        (3500, true, 3532.0),
+        (3500, false, 332.0),
+    ] {
+        let mut world = World::new();
+        world.phones_say_yes = replies;
+        let ben = Registration {
+            seconds_left,
+            ..ben_was_here()
+        };
+        restore(&mut world, &[ben]);
+        ben_is_here(world.event());
+        world.wait(stays - 1.0);
+        world.no_event();
+        world.wait(1.0);
+        let device = DeviceId::parse(BEN).unwrap();
+        assert_eq!(world.event(), SignalEvent::Unregistered { device });
+    }
+}
+
+/// Even if its time is over for us, a phone that comes back late must not miss a call.
+#[test]
+fn a_phone_that_is_late_is_not_lost_in_a_restart() {
     let mut world = World::new();
-    restore(&mut world, &[ben_was_here()]);
+    world.phones_say_yes = false;
+    let to = format!("<sip:{BEN}@a>");
+    let here = format!("Contact: <sip:{BEN}@{BEN_AT}>;expires=60\r\n");
+    let mut ben = Phone::ben();
+    ben.signed(&mut world, "REGISTER", "sip:192.168.1.2", &to, &here);
+    world.wait(80.0);
+    let late = kept(&mut world);
+    let mut world = World::new();
+    restore(&mut world, &late);
     ben_is_here(world.event());
-    world.wait(2999.0);
-    world.no_event();
-    world.wait(1.0);
-    let device = DeviceId::parse(BEN).unwrap();
-    assert_eq!(world.event(), SignalEvent::Unregistered { device });
 }
 
 #[test]
@@ -165,6 +195,7 @@ fn what_was_kept_has_to_make_sense() {
         place("tel:102"),
         place("sip:ben@192.168.1.12?Subject=x"),
         place("sip:ben@192.168.1.12\r\nEvil: yes"),
+        place(&format!("sip:ben@192.168.1.12;x={}", "y".repeat(512))),
     ] {
         let mut world = World::new();
         restore(&mut world, std::slice::from_ref(&bad));
@@ -608,6 +639,20 @@ fn a_connected_call_for_help_survives_a_fault() {
 }
 
 #[test]
+fn a_fault_says_nothing_about_a_phone() {
+    let mut world = World::new();
+    let (caller, _) = Caller::talks_to(&mut world, "000");
+    let leg = caller.leg;
+    next_steps_break(&mut world, leg, 1);
+    let out = breaks(&mut world, Out::default(), |sip, now, out| {
+        sip.order(now, SignalOrder::Ask { leg }, out);
+    });
+    let replied = true;
+    assert_eq!(out, only(SignalEvent::Asked { leg, replied }));
+    assert_eq!(world.sip.open(), [leg]);
+}
+
+#[test]
 fn a_timer_that_breaks_a_call_for_help_rests() {
     let mut world = World::new();
     let leg = Caller::calls(&mut world, "000").leg;
@@ -626,7 +671,7 @@ fn a_timer_that_breaks_a_call_for_help_rests() {
 
 #[test]
 fn a_call_for_help_that_breaks_again_and_again_does_not_fill_the_log() {
-    let lines = Arc::new(AtomicUsize::new(0));
+    let lines = Lines::default();
     with_log(&lines, || {
         let mut world = World::new();
         let leg = Caller::calls(&mut world, "000").leg;
@@ -637,7 +682,7 @@ fn a_call_for_help_that_breaks_again_and_again_does_not_fill_the_log() {
             a_timer_breaks(&mut world);
         }
     });
-    assert_eq!(lines.load(Ordering::Relaxed), 2);
+    assert_eq!(lines.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -723,6 +768,36 @@ fn a_fault_before_there_is_a_leg() {
     anna.invite(&mut world, "102");
     world.got_one(ANNA_AT, "100");
     world.event();
+}
+
+#[test]
+fn a_call_for_help_that_breaks_at_once_is_told_all_the_same() {
+    struct BreaksLater(bool);
+    impl Random for BreaksLater {
+        fn fill(&mut self, bytes: &mut [u8]) {
+            assert!(!self.0, "it is broken");
+            self.0 = true;
+            bytes.fill(7);
+        }
+    }
+    let mut world = World::new();
+    let mut anna = Phone::anna();
+    anna.register(&mut world);
+    world.sip.random = Box::new(BreaksLater(false));
+    let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
+    let invite = anna.request("INVITE", "sip:000@192.168.1.2", "<sip:000@a>", &more);
+    let out = breaks(&mut world, Out::default(), |sip, now, out| {
+        sip.received(now, path(ANNA_AT), invite.as_bytes(), out);
+    });
+    let [SignalEvent::Called { leg, .. }, end] = &out.events[..] else {
+        panic!("{out:?}");
+    };
+    assert_eq!(*end, gone(*leg, Gone::Broken));
+    let [(_, reply)] = &out.packets[..] else {
+        panic!("{out:?}");
+    };
+    assert!(reply.starts_with(b"SIP/2.0 500 "));
+    world.no_leg_is_left();
 }
 
 #[test]

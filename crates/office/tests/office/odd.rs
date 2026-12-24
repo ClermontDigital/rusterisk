@@ -120,7 +120,11 @@ impl Sender {
         let mut last = (0, String::new());
         for reply in &office.came_back(self.at)[before..] {
             let reply = String::from_utf8(reply.clone()).map_err(|e| e.to_string())?;
-            // The phone has moved here, and gets again what it has not confirmed at its last place.
+            // The phone has moved here, so it is asked here whether it is there.
+            if reply.starts_with("OPTIONS ") {
+                continue;
+            }
+            // It also gets again what it has not confirmed at its last place.
             if !reply.contains(&format!("\r\nCall-ID: odd-{}", self.n))
                 && reply.contains("\r\nCall-ID: odd-")
             {

@@ -1,19 +1,21 @@
 //! Whole calls in fake time. The phones here write and read messages with code of their own, so a
 //! mistake in `message` cannot hide itself.
 
+mod asking;
 mod calls;
+mod help;
 mod hostile;
+mod log;
 mod odd;
+mod ports;
 mod registering;
 mod rounds;
 mod upkeep;
 
 use std::{
     collections::VecDeque,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    fmt::Debug,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -115,6 +117,11 @@ impl Got {
         tag.split(';').next().unwrap()
     }
 
+    /// Whether this is what each phone is asked every 30 seconds. It belongs to no call.
+    fn is_question(&self) -> bool {
+        self.what() == "OPTIONS" && !self.header("To").contains(";tag=")
+    }
+
     /// What this phone says to a request, with its own tag.
     fn reply(&self, status: &str, tag: &str, body: &str) -> String {
         let mut text = format!("SIP/2.0 {status}\r\n");
@@ -146,6 +153,12 @@ struct World {
     now: Duration,
     packets: VecDeque<(Path, Got)>,
     events: VecDeque<SignalEvent>,
+    /// The legs from which something has come back. Each call to a phone says so, and only `hears`
+    /// looks at that.
+    tried: Vec<LegId>,
+    /// When a phone is asked whether it is there, it says yes, and no test sees anything of that.
+    /// Only those that are about it turn this off.
+    phones_say_yes: bool,
 }
 
 impl World {
@@ -165,6 +178,8 @@ impl World {
             now: Duration::from_secs(1000),
             packets: VecDeque::new(),
             events: VecDeque::new(),
+            tried: Vec::new(),
+            phones_say_yes: true,
         }
     }
 
@@ -176,25 +191,63 @@ impl World {
         let mut out = Out::default();
         act(&mut self.sip, now, &mut out);
         assert!(out.close.is_empty());
+        let mut questions = Vec::new();
         for (path, bytes) in out.packets {
             let text = String::from_utf8(bytes).unwrap();
             let head = text.split("\r\n\r\n").next().unwrap();
             let is_whole = !head.replace("\r\n", "").contains(['\r', '\n']);
             assert!(is_whole, "half an end of a line in {text:?}");
-            self.packets.push_back((path, Got { text }));
+            let got = Got { text };
+            match self.phones_say_yes && got.is_question() {
+                true => questions.push((path, got)),
+                false => self.packets.push_back((path, got)),
+            }
         }
-        self.events.extend(out.events);
+        for event in out.events {
+            self.hears(event);
+        }
         let begun = self.sip.begun.as_ref();
         assert!(begun.is_none_or(|begun| begun.spare.is_none()));
         let next = self.sip.next_due();
         assert!(next.is_none_or(|next| next > self.now), "it would spin");
+        for (path, question) in questions {
+            self.receive(path, &question.reply("200 OK", "here", ""));
+        }
+    }
+
+    /// `Trying` comes once, and before what the first reply means.
+    fn hears(&mut self, event: SignalEvent) {
+        match event {
+            SignalEvent::Trying { leg } => {
+                assert!(!self.tried.contains(&leg), "{leg:?} was heard before");
+                self.tried.push(leg);
+                return;
+            }
+            SignalEvent::Rings { leg, .. }
+            | SignalEvent::Answered { leg, .. }
+            | SignalEvent::Refused { leg, code: 1.., .. } => {
+                assert!(
+                    self.tried.contains(&leg),
+                    "a reply before {leg:?} was heard"
+                );
+            }
+            _ => {}
+        }
+        self.events.push_back(event);
+    }
+
+    fn receive(&mut self, from: Path, message: &str) {
+        self.act(|sip, now, out| sip.received(now, from, message.as_bytes(), out));
     }
 
     fn send(&mut self, from: &str, message: &str) {
-        self.act(|sip, now, out| sip.received(now, path(from), message.as_bytes(), out));
+        self.receive(path(from), message);
     }
 
     fn order(&mut self, order: SignalOrder) {
+        if let SignalOrder::Call { leg, .. } = order {
+            self.tried.retain(|tried| *tried != leg);
+        }
         self.act(|sip, now, out| sip.order(now, order, out));
     }
 
@@ -306,7 +359,12 @@ struct Phone {
     password: &'static str,
     /// Used in place of what follows from the password.
     digest: Option<&'static str>,
+    /// Where it listens.
     at: String,
+    /// Where it sends from, if that is another port. Then it does not ask for `rport`.
+    sends_from: Option<String>,
+    /// How often it was switched on.
+    starts: u32,
     /// Counts what it has sent, so that nothing looks the same twice.
     n: u32,
     /// The challenge that it answers, and how often it has.
@@ -321,6 +379,8 @@ impl Phone {
             password,
             digest: None,
             at: at.into(),
+            sends_from: None,
+            starts: 1,
             n: 0,
             nonce: String::new(),
             count: 0,
@@ -363,9 +423,14 @@ impl Phone {
         self.n += 1;
         let (id, at, n) = (self.id, self.at.clone(), self.n);
         let authorization = self.authorization(method, uri);
-        // Phones use one name for all their registrations.
+        let rport = if self.sends_from.is_none() {
+            ";rport"
+        } else {
+            ""
+        };
+        // Phones use one name for all their registrations, until they are switched off.
         let call_id = match method {
-            "REGISTER" => format!("registrations-of-{id}"),
+            "REGISTER" => format!("registrations-of-{id}-{}", self.starts),
             _ => format!("{n}@{at}"),
         };
         let more = match more.contains("\r\n\r\n") {
@@ -374,7 +439,7 @@ impl Phone {
         };
         format!(
             "{method} {uri} SIP/2.0\r\n\
-             Via: SIP/2.0/UDP {at};rport;branch=z9hG4bK{id}.{n}\r\n\
+             Via: SIP/2.0/UDP {at}{rport};branch=z9hG4bK{id}.{n}\r\n\
              Max-Forwards: 70\r\n\
              From: \"A phone\" <sip:{id}@192.168.1.2>;tag=from{n}\r\n\
              To: {to}\r\n\
@@ -394,14 +459,15 @@ impl Phone {
         more: &str,
     ) -> String {
         let at = self.at.clone();
+        let from = self.sends_from.as_ref().unwrap_or(&at).clone();
         if self.nonce.is_empty() {
             let request = self.request(method, uri, to, more);
-            world.send(&at, &request);
+            world.send(&from, &request);
             let challenge = world.got_one(&at, "401");
             self.take_challenge(&challenge);
         }
         let request = self.request(method, uri, to, more);
-        world.send(&at, &request);
+        world.send(&from, &request);
         request
     }
 
@@ -598,16 +664,31 @@ fn talk_to_ben(world: &mut World, n: u64) -> (LegId, Got) {
     (leg, ack)
 }
 
-/// Counts the lines of the log that the owner sees.
-struct Log(Arc<AtomicUsize>);
+/// The lines of the log that the owner sees.
+type Lines = Arc<Mutex<Vec<String>>>;
+
+/// `None`: nobody reads it.
+struct Log(Option<Lines>);
+
+struct Line(String);
+
+impl tracing::field::Visit for Line {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn Debug) {
+        self.0 += &format!("{field}={value:?} ");
+    }
+}
 
 impl tracing::Subscriber for Log {
     fn enabled(&self, line: &tracing::Metadata<'_>) -> bool {
         *line.level() <= tracing::Level::INFO
     }
 
-    fn event(&self, _: &tracing::Event<'_>) {
-        self.0.fetch_add(1, Ordering::Relaxed);
+    fn event(&self, event: &tracing::Event<'_>) {
+        if let Some(lines) = &self.0 {
+            let mut line = Line(String::new());
+            event.record(&mut line);
+            lines.lock().unwrap().push(line.0);
+        }
     }
 
     // Nobody here uses spans.
@@ -625,10 +706,10 @@ impl tracing::Subscriber for Log {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// Runs this with a log that counts its lines.
-fn with_log<T>(lines: &Arc<AtomicUsize>, run: impl FnOnce() -> T) -> T {
+/// Runs this with a log that keeps its lines.
+fn with_log<T>(lines: &Lines, run: impl FnOnce() -> T) -> T {
     // While there is only one log, `tracing` asks the thread that comes to a line first whether
     // anybody reads it. In a test without a log that is a no, and it counts for good and for all.
-    let _ = tracing::subscriber::set_global_default(Log(Arc::default()));
-    tracing::subscriber::with_default(Log(Arc::clone(lines)), run)
+    let _ = tracing::subscriber::set_global_default(Log(None));
+    tracing::subscriber::with_default(Log(Some(Arc::clone(lines))), run)
 }
