@@ -421,6 +421,11 @@ pub fn protect(mut response: Response, only_https: bool) -> Response {
         (REFERRER_POLICY, "no-referrer"),
         // For search engines. A phone system is of no use to anybody who finds it there.
         (HeaderName::from_static("x-robots-tag"), "noindex"),
+        // A page that opened this one in a window of its own cannot reach into it.
+        (
+            HeaderName::from_static("cross-origin-opener-policy"),
+            "same-origin",
+        ),
         (
             CONTENT_SECURITY_POLICY,
             "default-src 'none'; frame-ancestors 'none'",
