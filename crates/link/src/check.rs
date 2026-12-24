@@ -174,6 +174,11 @@ impl Check<'_> {
             "site",
             format_args!("The format has to be {FORMAT}."),
         );
+        self.need(
+            site.revision <= limits::LAST_REVISION,
+            "site",
+            "The revision is too high, so no later one could follow.",
+        );
         self.zone(&site.zone, "site");
         self.need(
             !site.offices.is_empty(),

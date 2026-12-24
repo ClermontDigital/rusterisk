@@ -137,6 +137,10 @@ fn whole_sites() {
             (|site| site.format = 2) as fn(&mut Site),
         ),
         ("The format has to be 1.", |site| site.format = 0),
+        (
+            "The revision is too high, so no later one could follow.",
+            |site| site.revision = limits::LAST_REVISION + 1,
+        ),
         ("There can be at most 500 extensions.", |site| {
             grow(site, 499, 0)
         }),
@@ -190,6 +194,7 @@ fn whole_sites() {
     ] {
         one("site", text, change);
     }
+    good(|site| site.revision = limits::LAST_REVISION);
     // One fewer of each is allowed. The largest site has the most of everything else.
     good(|site| grow(site, 498, 0));
     good(|site| {
@@ -427,7 +432,9 @@ fn devices() {
 #[test]
 fn trunks() {
     let row = "trunk 1";
-    one("site", "There can be at most 20 trunks.", |site| grow_trunks(site, 21));
+    one("site", "There can be at most 20 trunks.", |site| {
+        grow_trunks(site, 21)
+    });
     good(|site| grow_trunks(site, 20));
     one(row, "Each trunk needs an ID of its own.", |site| {
         site.trunks.push(Trunk {
@@ -728,14 +735,17 @@ fn emergency_routes() {
     });
 }
 
-/// The engine runs `check` too, and must not stand still for a server that went wrong. This is about
-/// as much as fits into a message.
+/// The engine runs `check` too, and must not stand still for a server that went wrong. This is
+/// about as much as fits into a message.
 #[test]
 fn far_too_many_networks_are_refused_at_once() {
     let started = Instant::now();
     let found = broken(|site| {
         grow_offices(site, 2);
-        for (first, office) in [0x0b00_0000_u32, 0x0c00_0000].into_iter().zip(&mut site.offices) {
+        for (first, office) in [0x0b00_0000_u32, 0x0c00_0000]
+            .into_iter()
+            .zip(&mut site.offices)
+        {
             let network = |n| Net {
                 address: Ipv4Addr::from(first + n).into(),
                 bits: 32,

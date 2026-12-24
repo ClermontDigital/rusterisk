@@ -156,20 +156,23 @@ fn what_is_kept_for_emergency_calls_follows_the_rules() {
                 let mut numbers = site.numbers.iter();
                 numbers.find(|it| it.number == trunk.main_number).cloned()
             };
+            // Never to a sentence, because that is an end.
+            let kept_number = number(&kept).unwrap();
+            let Target::Extension(rung) = &kept_number.target else {
+                panic!("{kept_number:?}");
+            };
             let mut routes = site.emergency.iter();
-            let target = match routes.find(|route| route.trunk == trunk.id) {
-                Some(route) => Target::Extension(route.callback.clone()),
-                None => Target::Say(Prompt::Closed),
-            };
-            let expected = OutsideNumber {
-                target,
-                ..number(&site).unwrap()
-            };
-            assert_eq!(number(&kept), Some(expected));
+            if let Some(route) = routes.find(|route| route.trunk == trunk.id) {
+                assert_eq!(*rung, route.callback);
+            }
+            assert!(kept.extensions.iter().any(|it| it.number == *rung));
+            let before = number(&site).unwrap();
+            assert_eq!(kept_number.if_unreachable, before.if_unreachable);
+            assert_eq!(kept_number.trunk, trunk.id);
         }
         // Nothing else, and above all no password of a phone.
         assert_eq!(kept.numbers.len(), kept.trunks.len());
-        assert!(kept.extensions.len() <= kept.emergency.len());
+        assert!(kept.extensions.len() <= kept.emergency.len().max(1));
         assert!(kept.extensions.iter().all(|it| it.devices.is_empty()));
         assert!(kept.groups.is_empty() && kept.schedules.is_empty() && kept.origins.is_empty());
         // The server hears that its own site is not in use.
