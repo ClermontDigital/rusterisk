@@ -33,16 +33,20 @@ npm run dev      # http://localhost:5173, with the server at http://localhost:80
 - **One word for one thing.** It is "email", and "try a call to another extension". `test/words.test.ts` has the words that no page may use.
 - **The tests know what the server really answers.** A test of the server writes its answers into `server/tests/answers.json` and fails when they were different, so nobody edits that file by hand. `test/answers.ts` compares them with the types in `src/api.ts`, and `npm run check` fails when a name differs. It also fails for a name that the types do not know. What the pages leave out on purpose is listed there with the reason. A new route is not noticed by itself: it has to be added to `server/tests/http/answers.rs`. The call engine behind these answers is a stand-in.
 
-## Not seen yet
+## In a real browser
 
-Since the pages moved to the new call engine, nobody has opened any of them in a real browser. Somebody has to, before they are given to an office. These first:
+The job "Pages in a real browser" in `.github/workflows/test.yml` opens the built pages in Chrome, with the real server and the real call engine. `browser/pages.mjs` sets up an account, signs out and in, adds phones, pairs one, stops the engine and the server, and looks at every page 360 wide, in light and in dark. It also fails when the browser complains about anything, such as something that the policy blocks. Pictures of the pages are kept with each run, for somebody to look at.
 
-- **The dialog with the password of a new phone, on a small screen and with a screen reader.** Is what it says about the call engine seen, and is it read out when it changes? It points to the notices at the top of the page. They are behind the dialog, and a screen reader does not reach them while it is open.
-- **The real call engine, stopped and started again,** with a page open and with one that was just loaded. What is seen in the first 3 seconds, and does a short restart stay quiet?
+Playwright drives the browser. It is in `browser/` with a lock of its own, so that the pages do not depend on it, and it downloads no browser.
+
+Some things need a person, and nobody has looked at them yet. Somebody has to, before the pages are given to an office:
+
+- **The dialog with the password of a new phone, with a screen reader.** Is what it says about the call engine read out when it changes? It points to the notices at the top of the page. They are behind the dialog, and a screen reader does not reach them while it is open.
 - **A notice that comes and goes, with VoiceOver and with NVDA.** Only the new one should be read out, once, and with its button.
 - **A laptop that wakes from sleep.** What was so before has to be gone about 4 seconds after the page runs again, unless the server answers by then. How long does "The Rusterisk server does not answer" stay until the network is back?
 - **The band about emergency services with four notices below it, on a narrow phone.** How much of the page is left? Does the band stand out from the notices, in light and in dark?
-- **Playing a recording, also in Safari,** from the server itself and not from `npm run dev`, which does not send the policy.
+- **Playing a recording,** once the call engine takes messages, from the server itself and not from `npm run dev`, which does not send the policy.
+- **All of it in Safari and in Firefox.**
 
 ## Where things are
 
@@ -52,6 +56,7 @@ Since the pages moved to the new call engine, nobody has opened any of them in a
 | `src/app.tsx`, `src/visitor.tsx`, `src/shell.tsx` | What every address begins with, who sees what, and what is around every page |
 | `src/pages/` | One file for each page |
 | `src/ui/` | What the pages share |
+| `browser/` | What opens the built pages in Chrome |
 | `test/` | Tests that draw the pages in a stand-in for a browser, with a server that says what the test wants. They cannot see sizes, colours or how a real browser treats dialogs |
 | `src/styles.css` | All of the design, with the colours at the top |
 | `fonts/` | [Atkinson Hyperlegible](https://www.brailleinstitute.org/freefont/) Next and Mono, made for telling letters apart, under the [SIL Open Font License](public/licences/atkinson-hyperlegible-next.txt) |
