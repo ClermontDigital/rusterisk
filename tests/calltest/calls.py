@@ -6,13 +6,15 @@ a second. The numbers of the two agree.
 """
 
 import os
+import socket
+import struct
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .audio import TONE_A, TONE_B, measure
 from .results import check, wait_until
-from .sip import reject, ring
+from .sip import EchoPhone, SipPhone, reject, ring
 from .softphone import connect, end_call, talk
 from .tests import AT_ONCE, RING_SECONDS, TALK_SECONDS, confirm
 
@@ -23,6 +25,7 @@ NUMBERS = {
     "131": 1, "132": 1, "133": 1, "134": 1, "135": 1, "136": 1,
     "141": 1, "142": 3,
     "151": 1, "152": 1, "153": 1,
+    "161": 1, "162": 1,
 }
 UNKNOWN = "199"
 
@@ -194,3 +197,55 @@ def nothing_left(site):
             check(unknown.status == 404, f"round {n + 1}: {UNKNOWN} got {unknown}")
             time.sleep(0.2)  # A phone can begin 20 things a second, and a round has three calls.
     return f"{3 * rounds} calls, with ports for {legs_with_sound()} legs"
+
+
+class Speaker(SipPhone):
+    """Has a port for its sound, and leaves it to the test what goes in and out there."""
+
+    def __init__(self, *args, **options):
+        super().__init__(*args, **options)
+        self.sound = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sound.bind((self.ip, 0))
+
+    def close(self):
+        super().close()
+        self.sound.close()
+
+    def _sdp(self):
+        return super()._sdp().replace(" 29998 ", f" {self.sound.getsockname()[1]} ")
+
+    def say(self, port, number, words):
+        head = struct.pack(">BBHII", 0x80, 0, number, number * 160, 7)
+        self.sound.sendto(head + words.ljust(160, b"\xff"), (self.server, port))
+
+    def hears(self, words, timeout):
+        deadline = time.monotonic() + timeout
+        while (left := deadline - time.monotonic()) > 0:
+            self.sound.settimeout(left)
+            try:
+                if self.sound.recv(2048)[12:].startswith(words):
+                    return True
+            except TimeoutError:
+                break
+        return False
+
+
+def first_words(site):
+    """2j. The caller speaks as soon as it has the answer, sooner than anybody could."""
+    calls, lost = 50, []
+    with site.sip("161", register=True, kind=Speaker) as caller, \
+         site.sip("162", register=True, kind=EchoPhone):
+        for n in range(calls):
+            got = caller.invite("162", keep=True)
+            check(got.answered, f"161 could not call 162: {got}")
+            port = int(got.responses[-1].body.split("m=audio ")[1].split()[0])
+            words = f"hello {n}.".encode()
+            caller.say(port, 1, words)
+            if not caller.hears(words, 0.2):
+                lost.append(n)
+                caller.say(port, 2, words)
+                check(caller.hears(words, 1), f"call {n} has no sound at all")
+            got.call.hangup()
+            time.sleep(0.15)  # a phone can ask 20 times a second, and a call has three requests
+    check(not lost, f"nobody heard the first words of {len(lost)} in {calls} calls: {lost}")
+    return f"the first packet arrived in all {calls} calls"

@@ -20,6 +20,7 @@ CALLS = {
     "2g": "Declined, busy, unknown, not there and no answer each get the right reply",
     "2h": "Two of three phones answer at once, and exactly one has the call",
     "2i": "Nothing is left of a call: more calls than ports, hung up, given up and refused",
+    "2j": "The first words of a caller are heard, however soon they come",
 }
 SERVER = {
     "0s": "The engine starts, runs through all of this without a fault, and stops when told",
