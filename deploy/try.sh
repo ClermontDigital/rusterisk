@@ -92,11 +92,11 @@ if [ "${1:-}" = breaks ]; then
   broken 'needs the registry for going back' replace 's/^docker image inspect.*|| //'
   broken 'a call to 000 before the question' replace 's/^\(next=.*000 is up\..;\) ! held || false;/\1/'
   broken 'a call to 000 during the question' replace 's/^\(ask; next=.*\); ! held || false$/\1/'
-  broken 'a number of Docker counts as an answer' replace 's/ case \$code in 0|9|10|11) ;; \*) code=1 ;; esac;//'
-  broken 'an engine that says that it does not have the site counts as one that nobody knows of' replace 's/ case \$code in 0|9|10|11) ;;/ case $code in 0|9|10) ;;/'
+  broken 'a number of Docker counts as an answer' replace 's/ \*) code=1; site=1 ;;/ *) site=$code ;;/'
+  broken 'an engine that says that it does not have the site counts as one that nobody knows of' replace 's/ 10|11) site=11 ;;/ 10) site=11 ;;/'
   broken 'an engine that does not have the site gets the words for one that nobody knows of' replace 's/ 11) echo .The engine does not have the site of this server\.. ;;//'
-  broken 'nobody knows any more after the question' replace '/^test "\$code" = "\$known"$/d'
-  broken 'somebody knows again after the question' replace 's/^test "\$code" = "\$known"$/test "$code" = 0 || test "$known" != 0/'
+  broken 'nobody knows any more after the question' replace '/^test "\$site" = "\$known"$/d'
+  broken 'somebody knows again after the question' replace 's/^test "\$site" = "\$known"$/test "$site" = 0 || test "$known" != 0/'
   broken 'the same, and the engine has another site' replace 's/case \$code in 9|10) runs/case $code in 9) runs/'
   broken 'the old one comes back during a call to 000' replace 's/^\(  next="A call to 000 is up, so the new [^;]*\); ! held || false$/\1/'
   broken 'a new engine that is not healthy is not asked about' replace 's/ || { test "\$ok" = no && runs; }; }/; }/'
@@ -122,7 +122,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'an old one that runs is started anew' replace 's/up -d --no-deps/up --force-recreate -d --no-deps/'
   broken 'the old one comes back when Docker does not answer after the 12 s' replace 's/ ! now=\$(is) || test / now=$(is) \&\& test /'
   broken 'what Docker does not say counts as good' replace 's/ && id=\$(docker compose ps --quiet "\$service") && / \&\& { id=$(docker compose ps --quiet "$service") || id=engine; } \&\& /'
-  broken 'every service gets the words of the engine' replace 's/^case \$service in engine) echo .This ends.*/echo "This ends every call that is up."/'
+  broken 'every service gets the words of the engine' replace 's/^  case \$service in engine) echo .This ends.*/  echo "This ends every call that is up."/'
   broken 'every service gets the test of the engine' replace 's/^case \$service in engine) echo "Let two phones call.*/echo "Let two phones call each other. If they do not hear each other: $back"/'
   broken 'the image that .env names is taken for a new one' replace 's/^  if test "\$new" != "\$old"; then /  if true; then /'
   broken 'the way back ends with a line that says STOPPED' replace 's/ echo .The old one runs again\..; exit 1; fi$/ next="The old one runs again."; false; fi/'
@@ -158,6 +158,7 @@ case "$*" in
     if [[ $(named SERVER_IMAGE) == r/s* ]] && grep -q changed "$d/before.new"; then exit 1; fi
     [ -s "$d/before.new" ] && ! grep -q BAD "$d/before.new" && echo spoiled >> "$d/before.new" ;;
   *"rusterisk-server calls") cat > /dev/null; echo x >> "$W/asked"   # like the real one, it reads what is typed
+    if [ -n "${RISES:-}" ] && [ "$(wc -l < "$W/asked")" -ge 2 ]; then echo yes > "$W/$RISES.up"; fi   # that service has come up by itself while the question waited
     if [ "$(wc -l < "$W/asked")" -ge "${FROM_ASK:-1}" ]; then exit "${CALLS:-0}"; else exit "${AT_FIRST:-0}"; fi ;;
   "compose up"*server) [ -e "$db" ] || exit 1
     image=$(named SERVER_IMAGE); was=$(cat "$W/image"); runs=$(cat "$W/running")
@@ -212,7 +213,7 @@ chmod +x "$top/bin/docker" "$top/bin/sync" "$top/bin/ln"
 again() { unset FAIL STOP_AT CALLS; }
 fresh() {   # an old server that runs, and what an update of last month left behind
   local s; W=$(mktemp -d "$top/w.XXXXXX") || exit 1; export W; mkdir -p "$W/etc" "$W/top/server" "$W/top/copies" "$W/top/trial"
-  again; unset FULL_AT SPOILS SICK AWAY FROM_ASK AT_FIRST TWO_DISKS ENGINE_IMAGE SERVER_IMAGE SLOW NOT_MADE DIES MUTE_LATER FIXED; d=$W/top/server; c=$W/top/copies; t=$W/top/trial/trial
+  again; unset FULL_AT SPOILS SICK AWAY FROM_ASK AT_FIRST TWO_DISKS ENGINE_IMAGE SERVER_IMAGE SLOW NOT_MADE DIES MUTE_LATER FIXED RISES; d=$W/top/server; c=$W/top/copies; t=$W/top/trial/trial
   printf 'RUSTERISK_NAME=x\nSERVER_IMAGE=%s\nENGINE_IMAGE=%s\nPHONES_IMAGE=%s\nWEB_IMAGE=%s\nCERTIFICATES_IMAGE=%s\n' "$O" "$E" "$H" "$P" "$C" > "$W/etc/.env"
   echo old-data > "$d/rusterisk.db"; : > "$d/rusterisk.db-journal"; echo id > "$d/machine"
   echo last-month > "$c/before.db"; echo older > "$c/after.db"; echo "SERVER_IMAGE=$L" > "$c/image"; touch "$c/trial"
@@ -338,7 +339,7 @@ fi
 if only replace; then
 for s in nobody server Server SERVER '.*' ''; do fresh; swap yes "$s" "$F"; want "replace $s" $? 1; want 'and nothing happened' "$(engine) $(grep -c compose "$W/log")" 'r/e r/e 0'; want 'and the line of the stop names no command' "$(grep -c '^STOPPED at line [0-9]*\.$' "$W/out")" 1; has 'and it says what there is' "$W/out" ./update-server; done
 for i in r/f:latest r/f 'r/f@sha256:12' ''; do fresh; swap yes engine "$i"; want "replace engine '$i'" $? 1; want 'and nothing happened' "$(engine)" 'r/e r/e'; done
-fresh; swap no engine "$F"; want 'without yes' "$? $(engine)" '1 r/e r/e'; has 'the way back is named before' "$W/out" "For going back: ./replace engine $E"; has 'and the hour in the question' "$from/replace" "read -rp 'Not within an hour after a call to 000."
+fresh; swap no engine "$F"; want 'without yes' "$? $(engine)" '1 r/e r/e'; has 'the way back is named before' "$W/out" "For going back: ./replace engine $E"; has 'and the hour in the question' "$from/replace" "if runs; then cuts=yes; hour='Not within an hour after a call to 000. '"; want 'which asks for a yes' "$(grep -c '^read -rp "${hour}Type yes: " answer; test "$answer" = yes$' "$from/replace")" 1
 fresh; swap yes engine "$F"; want 'with yes' "$? $(engine)" '0 r/f r/f'; has 'the way back is named after' "$W/out" "Let two phones call each other. If they do not hear each other: ./replace engine $E"
 has 'and it says what that ends' "$W/out" 'This ends every call that is up.'; want 'and nothing about desk phones or pages' "$(grep -c 'desk phone\|page' "$W/out")" 0
 export AWAY=1; swap yes engine "$E"; want 'going back without the registry' "$? $(engine)" '0 r/e r/e'
@@ -383,6 +384,15 @@ fresh; export FIXED=1; swap yes phones "$I"; want 'the same for phones' "$? $(ph
 fresh; export MUTE_LATER=1; swap yes engine "$F"; want 'Docker does not answer after the 12 s: nothing is put back for that' "$? $(engine)" '0 r/f r/f'
 fresh; export FAIL='compose ps --quiet'; swap yes engine "$F"; want 'Docker does not say what it has started: that does not count as good' $? 1; has 'and the way back is named' "$W/out" "Type now: ./replace engine $E"
 fresh; export DIES=1; swap yes engine "$F"; want 'a new engine that ends within 12 s: the old one is back' "$? $(engine) $(cat "$W/engine.up")" '1 r/e r/e yes'; has 'and it says so' "$W/out" 'The old one runs again.'
+fresh; echo no > "$W/phones.up"; export CALLS=9; swap yes phones "$I"; want 'phones that do not run are replaced during a call to 000' "$? $(phones)" '0 r/i r/i'; has 'and one sentence says why' "$W/out" 'A call to 000 is up. Nothing of phones runs, so starting it cuts no call and does not have to wait for that call.'; want 'and nothing else about calls, connections or the engine' "$(grep -c 'This closes\|Nobody knows\|does not have the site' "$W/out")" 0
+fresh; echo no > "$W/phones.up"; export CALLS=9 FAIL='ps --status running'; swap yes phones "$I"; want 'but not when Docker does not say whether they run' "$? $(phones)" '1 r/h r/h'; has 'and it says so' "$W/out" 'while a call to 000 is up'
+for x in 0 1 11; do fresh; echo no > "$W/phones.up"; export CALLS=$x; swap yes phones "$I"; want "nothing of phones runs, and calls says $x: they are replaced" "$? $(phones)" '0 r/i r/i'; has 'and one sentence says what that cuts' "$W/out" 'Nothing of phones runs, so starting it cuts no call.'; want 'and nothing else about calls, connections or the engine' "$(grep -c 'This closes\|Nobody knows\|does not have the site\|A call to 000' "$W/out")" 0; done
+fresh; echo no > "$W/engine.up"; export CALLS=1; swap yes engine "$F"; want 'nothing of the engine runs, and nobody knows about calls: it is replaced' "$? $(engine)" '0 r/f r/f'; has 'and one sentence says what that cuts' "$W/out" 'Nothing of engine runs, so starting it cuts no call.'; want 'and nothing else about calls' "$(grep -c 'This ends every call\|Nobody knows' "$W/out")" 0
+want 'the question is bare for one that does not run' "$(grep -c '^else cuts=no; hour= ' "$from/replace")" 1
+for x in '9 0' '0 9' '10 11' '11 10'; do fresh; echo no > "$W/phones.up"; export AT_FIRST=${x% *} CALLS=${x#* } FROM_ASK=2; swap yes phones "$I"; want "nothing of phones runs, calls says ${x% *} and after the question ${x#* }: the new phones run" "$? $(phones)" '0 r/i r/i'; done
+for x in '9 11' '10 0' '9 1' '1 10'; do fresh; echo no > "$W/phones.up"; export AT_FIRST=${x% *} CALLS=${x#* } FROM_ASK=2; swap yes phones "$I"; want "nothing of phones runs, calls says ${x% *} and after the question ${x#* }: nothing is replaced" "$? $(phones) $(grep -c 'compose up' "$W/log")" '1 r/h r/h 0'; has 'and it says so' "$W/out" 'Begin again'; done
+fresh; echo no > "$W/phones.up"; export RISES=phones; swap yes phones "$I"; want 'something of phones runs after the question, which said that nothing does: nothing is replaced' "$? $(phones) $(grep -c 'compose up' "$W/log")" '1 r/h r/h 0'; has 'and it says so' "$W/out" 'Something of phones runs now, and the question said that nothing does. Begin again, so that the question says what is so now.'
+fresh; echo no > "$W/phones.up"; export RISES=phones CALLS=9; swap yes phones "$I"; want 'the same during a call to 000' "$? $(phones) $(grep -c 'compose up' "$W/log")" '1 r/h r/h 0'; has 'and it says so' "$W/out" 'while a call to 000 is up'
 fresh; export NOT_MADE=1; swap yes engine "$F"; want 'a new engine that cannot be made: the old one runs' "$? $(engine) $(cat "$W/engine.up")" '1 r/e r/e yes'; want 'and was never started anew' "$(wc -l < "$W/engine.starts" | tr -d ' ')" 0; has 'and it says so' "$W/out" 'The old one runs again.'
 fresh; export SLOW=1 CALLS=1; swap yes engine "$F"; want 'replace engine, stopped by hand while Docker stops the old one' $? 1; has 'the way back is named' "$W/out" "Type now: ./replace engine $E"; unset SLOW
 swap yes engine "$E"; want 'then what it says, at once, while nobody knows about calls: it ends as it does when it is typed late' "$? $(tail -1 "$W/out")" "0 Let two phones call each other. If they do not hear each other: ./replace engine $E"; has 'and it says what it did' "$W/out" 'It does not run yet. It is started once more.'; want 'and calls was not asked about an engine of which nothing runs' "$(asks)" 4
