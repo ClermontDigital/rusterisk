@@ -237,7 +237,7 @@
       "mail": "not_configured",
       "older_copy": null,
       "pending": {
-        "reason": "The call engine has failed with this site at every start, so no phone is signed in. It tries again by itself. Change something, or have it tried again now.",
+        "reason": "The call engine has failed with this site at every start, so it works with only a part of what was set before. Nobody can make or take calls in the app or in a browser, and desk phones may not work. It may not try again by itself. Change something, or have it tried again now.",
         "since": "2026-01-31T09:30:00Z",
         "state": "not_applied"
       },

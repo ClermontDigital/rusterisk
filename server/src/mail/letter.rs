@@ -153,9 +153,12 @@ impl Caretaker {
                 "it uses what was set before. Phones and calls work, but a phone that was added \
                  last does not, and one that was removed last may work again.",
             ),
+            // Which of the desk phones work, the engine does not say.
             InUse::EmergencyOnly => (
-                "No phone works",
-                "no phone is signed in, and nobody can call. For emergencies, use a mobile phone.",
+                "Phones may not work",
+                "it works with only a part of what was set before. Nobody can make or take calls \
+                 in the app or in a browser. Desk phones may work, but one that was added or \
+                 changed last does not. In an emergency, call from a mobile phone.",
             ),
         };
         let (why, next) = match (aside.again_at, aside.in_use) {
@@ -169,9 +172,10 @@ impl Caretaker {
                 "Rusterisk has failed with the last change at every start.",
                 "It stays like this until someone changes something or tries it again.",
             ),
+            // The engine tries again by itself only if it has kept a site.
             (None, InUse::EmergencyOnly) => (
                 "Rusterisk has failed with the phones and settings of this site at every start.",
-                "Rusterisk tries again by itself from time to time.",
+                "It can stay like this until someone changes something or tries again.",
             ),
         };
         let mut text = format!("{why} Since {since} {now}\n\n{next}\n");
@@ -352,8 +356,8 @@ mod tests {
         for (in_use, again_at, subject) in [
             (InUse::Previous, None, change_fails),
             (InUse::Previous, Some(since), change_fails),
-            (InUse::EmergencyOnly, None, "No phone works"),
-            (InUse::EmergencyOnly, Some(since), "No phone works"),
+            (InUse::EmergencyOnly, None, "Phones may not work"),
+            (InUse::EmergencyOnly, Some(since), "Phones may not work"),
         ] {
             let aside = SetAside {
                 since,
@@ -367,6 +371,8 @@ mod tests {
             assert!(!letter.text.contains("signed in again"));
             let goes_back = letter.text.contains("keeps going back to an older");
             assert_eq!(goes_back, again_at.is_some());
+            let by_itself = letter.text.contains("tries again by itself");
+            assert_eq!(by_itself, again_at.is_some());
         }
         let without_pages = Caretaker {
             url: None,
