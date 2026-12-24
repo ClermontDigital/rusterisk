@@ -247,6 +247,8 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
     site.has_kept("sites/1/current.json", SITE.as_bytes());
     site.has_kept("sites/1/previous.json", older.as_bytes());
     site.has_kept("emergency.json", small.as_bytes());
+    let phones = r#"{"written_at":"2026-01-01T00:00:00Z","phones":[]}"#;
+    site.has_kept("registrations.json", phones.as_bytes());
     let mut command = site.command();
     let command = command.env_remove("RUSTERISK_SITE_FILE");
     for revision in [7, 7, 7, 7, 6, 0] {
@@ -259,6 +261,15 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
     // Then there is nothing left, and it still starts.
     let (is_well, said) = Running::start_with(command).stop(Signal::TERM);
     assert!(is_well && said.contains("no site yet"), "{said}");
+    // Nothing of it is gone, so that a person can look at it.
+    for file in [
+        "sites/1/current.aside.json",
+        "sites/1/previous.aside.json",
+        "emergency.aside.json",
+        "registrations.aside.json",
+    ] {
+        assert!(site.data().join(file).exists(), "{file}");
+    }
 }
 
 #[test]

@@ -13,6 +13,7 @@ use std::{
 
 use link::Site;
 use tokio::{sync::oneshot, time};
+use types::{Now, Registration};
 
 use crate::{files::Files, kept::Kept, world::Clock};
 
@@ -30,6 +31,7 @@ struct Wanted {
     uses: Option<(Arc<Site>, oneshot::Sender<bool>)>,
     takes_back: bool,
     next: Option<Next>,
+    phones: Option<(Now, Vec<Registration>)>,
 }
 
 /// What the other threads are about to use.
@@ -40,7 +42,8 @@ enum Next {
 
 impl Wanted {
     fn is_empty(&self) -> bool {
-        !self.ends && self.uses.is_none() && !self.takes_back && self.next.is_none()
+        let has_sites = self.uses.is_some() || self.takes_back || self.next.is_some();
+        !self.ends && !has_sites && self.phones.is_none()
     }
 }
 
@@ -123,6 +126,11 @@ impl Disk {
             wanted.uses = Some((site, say));
         };
         self.ask(uses).await.unwrap_or_default()
+    }
+
+    /// Where the phones are now.
+    pub fn phones(&self, now: Now, phones: Vec<Registration>) {
+        self.want(|wanted| wanted.phones = Some((now, phones)));
     }
 
     /// Somebody has asked the engine to end.
@@ -220,6 +228,9 @@ impl<F: Files> DiskThread<F> {
                 }
             }
             None => {}
+        }
+        if let Some((now, phones)) = wanted.phones {
+            self.kept.set_phones(now, phones);
         }
         self.kept.due(self.clock.now().since_start);
     }

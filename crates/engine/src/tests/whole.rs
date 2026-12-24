@@ -124,6 +124,7 @@ impl Office {
                 socket: engine.socket,
                 ports: engine.ports,
                 link: engine.link,
+                phones: engine.phones,
                 kept: engine.kept,
                 used: engine.used,
             };
@@ -221,29 +222,29 @@ fn an_office_without_a_file_works_as_soon_as_the_server_has_sent_a_site() {
     office.close();
 }
 
-/// The server may be down for days.
+/// The server may be down for days, and a phone may sign in again only after an hour.
 #[test]
 fn after_a_restart_the_phones_work_without_the_server() {
     let numbers = ["101", "102"];
-    let office = Office::open(None);
+    let settings = settings();
+    let office = Office::open_with(settings.clone(), None, |exchange| exchange);
     let (mut server, _) = office.server();
     let new = site(3, &numbers);
     assert_eq!(apply(&mut server, new, Allow::default()), applied(3));
     assert!(ask(&mut server).saved);
-    let folder = office.close();
-
-    let office = Office::open_in(folder, settings(), None, |exchange| exchange);
-    // Its phones can sign in when the server can connect.
-    let (mut server, hello) = office.server();
-    let is_the_same = matches!(hello, Some(Event::Hello { revision: 3, .. }));
-    assert!(is_the_same, "{hello:?}");
-    assert!(ask(&mut server).saved);
-    drop(server);
     let [mut first, second] = numbers.map(|number| {
         let mut phone = Phone::new(number, office.phones);
         phone.sign_in();
         phone
     });
+    let folder = office.close();
+
+    let office = Office::open_in(folder, settings, None, |exchange| exchange);
+    let (mut server, hello) = office.server();
+    let is_the_same = matches!(hello, Some(Event::Hello { revision: 3, .. }));
+    assert!(is_the_same, "{hello:?}");
+    assert!(ask(&mut server).saved);
+    drop(server);
     first.call("102");
     second.expect("INVITE ");
     office.close();
