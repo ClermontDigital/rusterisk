@@ -218,9 +218,8 @@ fn an_emergency_call_that_breaks_stays_connected_until_someone_hangs_up() {
 /// As long as there are any, nobody may start the engine again.
 #[test]
 fn the_legs_of_an_emergency_call_that_breaks_are_still_counted() {
-    let count = |bench: &Bench| {
-        [Lane::Emergency, Lane::Ordinary].map(|lane| bench.exchange.legs(lane))
-    };
+    let count =
+        |bench: &Bench| [Lane::Emergency, Lane::Ordinary].map(|lane| bench.exchange.legs(lane));
     for mut bench in [emergency(), pair()] {
         assert_eq!(count(&bench), [2, 0]);
         bench.call_from(A2, caller(), "103");

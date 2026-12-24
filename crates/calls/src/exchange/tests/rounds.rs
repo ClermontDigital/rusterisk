@@ -153,7 +153,7 @@ fn a_phone_that_says_the_same_again_does_not_disturb_the_other_one() {
 
 #[test]
 fn the_other_phone_does_not_want_that() {
-    for why in [REFUSED, Rejection::NoReply, Rejection::TooOften] {
+    for why in [REFUSED, Rejection::TooOften] {
         let mut bench = Bench::told("hold");
         // The first phone gets an answer all the same, from what was agreed before.
         let out = bench.rejects(B, u(1), why);
@@ -698,6 +698,26 @@ fn a_no_does_not_end_a_call_for_help_that_is_connected() {
         assert_eq!(orders(bench.gone(a, Gone::HungUp)).len(), 3);
         assert!(bench.is_empty());
     }
+}
+
+/// RFC 3261, 14.1: the call of that phone is over. But a call for help stays, and the phone that
+/// wanted something gets an answer, as after any other no.
+#[test]
+fn a_phone_that_does_not_reply_any_more() {
+    let why = Rejection::NoReply;
+    let mut bench = Bench::told("hold");
+    let all = |why| [end(A, why), close(A), end(B, why), close(B)];
+    assert_eq!(orders(bench.rejects(B, u(1), why)), all(Cause::Broken));
+    assert!(bench.is_empty());
+
+    let (a, b) = (urgent(A), urgent(B));
+    let mut bench = emergency();
+    bench.offers(a, t(1), Some("hold"));
+    bench.ours(b, u(1));
+    let out = bench.rejects(b, u(1), why);
+    assert_eq!(out, [withdraw(b, u(1)), make_answer(a, t(1), b)]);
+    assert_eq!(bench.ours(a, t(1)), [accept(a, t(1))]);
+    assert!(bench.is_settled());
 }
 
 #[test]

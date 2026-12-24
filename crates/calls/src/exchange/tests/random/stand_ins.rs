@@ -86,6 +86,8 @@ pub enum Reply {
     No,
     /// It has just made an offer itself.
     Cross,
+    /// Nothing comes from there any more.
+    Silent,
 }
 
 #[derive(Default)]
@@ -218,6 +220,7 @@ impl Sip {
                 let wait = Duration::from_millis(1500);
                 Rejection::Crossed { wait }
             }
+            Reply::Silent if id.by == Side::Us => Rejection::NoReply,
             _ => Rejection::NotAcceptable,
         };
         it.round = None;
