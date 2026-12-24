@@ -1,8 +1,10 @@
-//! Keeps a flood of problems from becoming a flood of log lines.
+//! Keeps a flood of problems from becoming a flood of log lines, or a line that nobody can read.
 
-use std::time::Duration;
+use std::{fmt::Display, time::Duration};
 
 const COMPLAIN_EVERY: Duration = Duration::from_secs(10);
+/// So many names are in one line at most.
+const NAMES: usize = 10;
 
 /// For one kind of problem.
 #[derive(Debug, Default)]
@@ -24,9 +26,32 @@ impl Complaints {
     }
 }
 
+/// The first ones of these, and how many more there are.
+pub fn first_names(names: impl IntoIterator<Item = impl Display>) -> String {
+    let mut names = names.into_iter();
+    let first = names.by_ref().take(NAMES).map(|name| name.to_string());
+    let mut text = first.collect::<Vec<_>>().join(", ");
+    let more = names.count();
+    if more > 0 {
+        text.push_str(&format!(" and {more} more"));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_has_room_for_ten_names() {
+        assert_eq!(first_names([0; 0]), "");
+        assert_eq!(first_names([201]), "201");
+        assert_eq!(first_names(1..=10), "1, 2, 3, 4, 5, 6, 7, 8, 9, 10");
+        assert_eq!(
+            first_names(1..=500),
+            "1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 490 more"
+        );
+    }
 
     #[test]
     fn says_the_first_and_then_one_in_ten_seconds_with_a_count() {

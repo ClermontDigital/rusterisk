@@ -231,7 +231,11 @@ impl Book {
             lost,
             left: Left {
                 has_some: leaves_some,
-                before: if left.has_some { Some(now) } else { left.before },
+                before: if left.has_some {
+                    Some(now)
+                } else {
+                    left.before
+                },
             },
             saved_left: left,
             has_disk,

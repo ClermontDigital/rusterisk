@@ -258,7 +258,10 @@ fn it_says_what_is_only_in_memory() {
     files.fail(0..usize::MAX);
     add(&book, 1);
     let said = catch_up(Duration::ZERO);
-    assert!(said.contains("the engine cannot write its journal"), "{said}");
+    assert!(
+        said.contains("the engine cannot write its journal"),
+        "{said}"
+    );
     files.fail(0..0);
     files.limit(files.used());
     for n in 1..4 {

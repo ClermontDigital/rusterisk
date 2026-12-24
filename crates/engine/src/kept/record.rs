@@ -50,6 +50,8 @@ pub enum Trying {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Record {
+    /// The sum of the last site that the server has sent. No other site on the disk is whole.
+    pub newest: Option<FileSum>,
     /// The sum of the last site that was good.
     pub good: Option<FileSum>,
     /// Which start of the machine this was. `None`: nobody knows.
@@ -74,6 +76,8 @@ pub struct Record {
     pub trying: Option<Trying>,
     /// The last site from the server that the engine has failed with.
     pub set_aside: Option<Named>,
+    /// Another release has failed with it, and this one has not.
+    pub is_by_another: bool,
     /// The sum of the last site that the server has sent after that one.
     pub came_after: Option<FileSum>,
     /// The sums of the sites that no start begins with.
@@ -117,12 +121,12 @@ impl Record {
             Some(Trying::New(site)) => {
                 if has_failed {
                     self.leave_out(site.sum);
-                    self.set_aside = Some(site);
-                    self.came_after = None;
+                    self.name(site);
                 }
                 LeavesOut::Nothing
             }
             Some(Trying::Again(place)) => {
+                self.is_by_another &= !has_failed;
                 // Now the next one, at once.
                 let place = if has_failed {
                     place.next()
@@ -155,6 +159,7 @@ impl Record {
         self.failures = 0;
         self.has_tried = false;
         self.has_tried_small = false;
+        self.is_by_another = self.set_aside.is_some();
         let is_last = self.came_after.is_none();
         self.trying = is_last.then_some(Trying::Again(Place::Current));
     }
@@ -164,6 +169,8 @@ impl Record {
     }
 
     fn leave_out(&mut self, sum: FileSum) {
+        // If the server sends it again, it has to show once more what it is worth.
+        self.good = self.good.filter(|it| *it != sum);
         if !self.is_left_out(sum) {
             self.left_out.push(sum);
             let too_many = self.left_out.len().saturating_sub(LEFT_OUT);
@@ -176,38 +183,77 @@ impl Record {
         self.leave_out(site.sum);
         // The server knows only the last one that it has sent, and not what came before it.
         if self.set_aside.is_none() || self.came_after == Some(site.sum) {
-            self.set_aside = Some(site);
-            self.came_after = None;
+            self.name(site);
         }
+    }
+
+    /// The server hears that the engine has failed with this one.
+    fn name(&mut self, site: Named) {
+        self.set_aside = Some(site);
+        self.is_by_another = false;
+        self.came_after = None;
+    }
+
+    /// Then the server sends that one again, if it is still its last one.
+    fn name_none(&mut self) {
+        self.set_aside = None;
+        self.is_by_another = false;
+        self.came_after = None;
+    }
+
+    /// The other threads are about to use this one.
+    pub fn announce(&mut self, trying: Trying, is_ending: bool) {
+        if let Trying::New(site) = trying {
+            self.newest = Some(site.sum);
+            // Whatever happens now is no fault of a site that was good.
+            if self.good == Some(site.sum) {
+                return;
+            }
+        }
+        self.trying = Some(trying);
+        self.at_risk = !is_ending;
     }
 
     /// This one gets another try. If it is not the last one that was set aside, there is no file of
     /// that one, for example because the engine had failed before it was saved. Then only the server
-    /// can bring it, and it does so once nobody names it any more.
+    /// can bring it. That is worth it if this release has not failed with it.
     pub fn tries(&mut self, sum: Option<FileSum>) {
-        if self.set_aside.map(|it| it.sum) != sum {
-            self.set_aside = None;
-            self.came_after = None;
+        if self.is_by_another && self.set_aside.map(|it| it.sum) != sum {
+            self.name_none();
         }
     }
 
     /// The server has sent this one. It begins anew, also if the engine has failed with it before.
     pub fn take(&mut self, sum: FileSum) {
+        self.newest = Some(sum);
         self.left_out.retain(|it| *it != sum);
         self.came_after = self.set_aside.map(|_| sum);
     }
 
-    /// The engine has run for a minute with this one, which has phones.
+    /// The engine has run for a minute with all of this one.
     pub fn trust(&mut self, sum: FileSum) {
-        self.reads_nothing = false;
-        self.has_tried = false;
-        self.has_tried_small = false;
+        self.has_worked();
         self.left_out.retain(|it| *it != sum);
         let is_last = self.set_aside.is_none_or(|it| it.sum == sum);
         if is_last || self.came_after == Some(sum) {
-            self.set_aside = None;
-            self.came_after = None;
+            self.name_none();
             self.left_out.clear();
         }
+    }
+
+    /// The same with what is left of this one. The fault can be in the rest, such as its apps. So
+    /// it stays left out, and the server hears its name for as long as this release has failed with
+    /// it. Another release may work with all of it.
+    pub fn trust_rest(&mut self, sum: FileSum) {
+        self.has_worked();
+        if self.is_by_another && self.set_aside.is_some_and(|it| it.sum == sum) {
+            self.name_none();
+        }
+    }
+
+    fn has_worked(&mut self) {
+        self.reads_nothing = false;
+        self.has_tried = false;
+        self.has_tried_small = false;
     }
 }
