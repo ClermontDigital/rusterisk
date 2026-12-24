@@ -132,6 +132,18 @@ impl Alone {
         alone
     }
 
+    fn wait_until(&self, it_says: &str) {
+        let start = Instant::now();
+        loop {
+            let said = well(&["logs", &self.0]);
+            if said.contains(it_says) {
+                return;
+            }
+            assert!(start.elapsed() < LONG, "it does not say {it_says}: {said}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// With which code it ended, and all it said.
     fn end(&self) -> (String, String) {
         let state = "{{.State.Status}} {{.State.ExitCode}}";
@@ -205,17 +217,27 @@ fn the_container_can_do_no_more_than_it_has_to() {
     let mode = "{{index .HostConfig.LogConfig.Config \"mode\"}}";
     assert_eq!(well(&["inspect", "--format", mode, &name]), "non-blocking");
 
-    // Without a network, there is no address that phones could be told.
-    let (code, said) = Alone::start(&container, &[]).end();
-    assert!(code == "1" && said.contains("RUSTERISK_ADDRESS"), "{said}");
+    // Without a network, there is no address that phones could be told. It waits for one.
+    let alone = Alone::start(&container, &[]);
+    alone.wait_until("RUSTERISK_ADDRESS");
+    well(&["network", "disconnect", "none", &alone.0]);
+    well(&["network", "connect", "bridge", &alone.0]);
+    alone.wait_until("ready for calls");
+    drop(alone);
 
     // Only the engine can read what it keeps, and no other engine can use it.
-    let stat = |path| {
+    let in_volume = |command: &[&str]| {
         let volume = format!("{}_engine:/data:ro", container.project);
-        run(&["--volume", &volume, NODE, "stat", "-c", "%u %a", path])
+        run(&[&["--volume", &volume, NODE][..], command].concat())
     };
+    let stat = |path| in_volume(&["stat", "-c", "%u %a", path]);
     assert_eq!(stat("/data"), format!("{ENGINE_USER} 700"));
     assert_eq!(stat("/data/lock"), format!("{ENGINE_USER} 600"));
+    // It knows which start of the machine this is, also in a container. Otherwise it would take a
+    // power cut for a fault of its own.
+    let machine = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let record = in_volume(&["cat", "/data/starts.json"]);
+    assert!(record.contains(machine.trim()), "{record}");
     let volume = format!("{}_engine:/var/lib/engine", container.project);
     let (code, said) = Alone::start(&container, &["--volume", &volume]).end();
     let expected = "another engine uses /var/lib/engine already";

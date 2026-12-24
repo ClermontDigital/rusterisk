@@ -23,8 +23,8 @@ mod watchdog;
 mod world;
 
 use std::{
-    io,
-    net::{Ipv4Addr, SocketAddr},
+    io, mem,
+    net::{self, SocketAddr},
     process::ExitCode,
     sync::Arc,
     thread,
@@ -32,7 +32,7 @@ use std::{
 };
 
 use crate::{
-    disk::disk,
+    disk::{Disk, disk},
     exchange::{ExchangeThread, Rules, bell},
     files::{Folder, InUse},
     kept::Kept,
@@ -90,6 +90,8 @@ const PATIENCE: Patience = Patience {
     look_every: LOOK_EVERY,
     longest_end: Duration::from_secs(5),
 };
+/// Between two attempts to get the address of the office.
+const TRY_AGAIN: Duration = Duration::from_secs(1);
 /// When a thread hangs, the others get only this long to tell the phones. The engine has to be back
 /// soon.
 const END_AFTER_HANG: Duration = Duration::from_secs(2);
@@ -122,9 +124,20 @@ fn run() -> Result<(), EngineError> {
     // only listens to them, so that it still hears one when another thread hangs.
     let listener = new_runtime()?;
     let asked = listener.block_on(async { signals() });
-    let asked = asked.map_err(StartError::System)?;
+    let mut asked = asked.map_err(StartError::System)?;
+    let folder = open_folder(&settings)?;
+    let opened = listener.block_on(async {
+        tokio::select! {
+            opened = once_it_can(|| Opened::new(&settings)) => Some(opened),
+            _ = asked.recv() => None,
+        }
+    });
+    let Some(opened) = opened.transpose()? else {
+        info!("stopping");
+        return Ok(());
+    };
     let runtime = new_runtime()?;
-    let engine = Engine::open(&settings, &runtime, SERVER_USER)?;
+    let engine = Engine::open(&settings, folder, opened, &runtime, SERVER_USER)?;
     info!("ready for calls");
     let threads = engine.start(runtime, GOODBYE)?;
     listener.block_on(threads.watch(asked, PATIENCE))
@@ -153,6 +166,55 @@ fn signals() -> io::Result<mpsc::Receiver<()>> {
     Ok(asked)
 }
 
+fn open_folder(settings: &Settings) -> Result<Folder, StartError> {
+    let folder = Folder::open(&settings.data);
+    folder.map_err(|InUse| StartError::InUse(settings.data.clone()))
+}
+
+/// What only the machine can give. If something of it is missing, no site is to blame.
+struct Opened {
+    /// What phones are told.
+    office: SocketAddr,
+    socket: net::UdpSocket,
+    ports: Ports,
+}
+
+impl Opened {
+    fn new(settings: &Settings) -> Result<Self, StartError> {
+        let address = settings
+            .address
+            .map_or_else(settings::default_address, Ok)?;
+        let office = SocketAddr::from((address, settings.phone_port));
+        let listen = settings.listen.unwrap_or(address);
+        settings::allow_open_files(settings.sound_ports.len())?;
+        let socket = settings::open_port(listen, settings.phone_port)?;
+        mark([&socket], Mark::Signalling);
+        let ports = Ports::open(listen, settings.sound_ports.clone())?;
+        info!(address = %office, %listen, sound_ports = ?settings.sound_ports, "everything is open");
+        Ok(Self {
+            office,
+            socket,
+            ports,
+        })
+    }
+}
+
+/// Tries again as long as this machine does not have its address yet.
+async fn once_it_can<T>(mut open: impl FnMut() -> Result<T, StartError>) -> Result<T, StartError> {
+    let mut is_told = false;
+    loop {
+        match open() {
+            Err(error) if error.may_pass() => {
+                if !mem::replace(&mut is_told, true) {
+                    warn!("waiting for the network: {error}");
+                }
+            }
+            opened => return opened,
+        }
+        time::sleep(TRY_AGAIN).await;
+    }
+}
+
 /// Everything that is open and ready, before the threads begin.
 struct Engine<R, S, B> {
     clock: Clock,
@@ -168,13 +230,21 @@ struct Engine<R, S, B> {
 
 impl Engine<Exchange, Sip, Sound> {
     /// Only `server` can connect as the server.
-    fn open(settings: &Settings, runtime: &Runtime, server: u32) -> Result<Self, StartError> {
-        let folder = Folder::open(&settings.data);
-        let folder = folder.map_err(|InUse| StartError::InUse(settings.data.clone()))?;
+    fn open(
+        settings: &Settings,
+        folder: Folder,
+        opened: Opened,
+        runtime: &Runtime,
+        server: u32,
+    ) -> Result<Self, StartError> {
         let random = || SystemRandom::new().map_err(StartError::System);
-        let mut kept = Kept::open(folder);
-        let in_use = match &settings.site_file {
-            Some(file) => Some(Arc::new(settings::read_site(file)?)),
+        let from_file = settings.site_file.as_deref().map(settings::read_site);
+        let from_file = from_file.transpose()?;
+        // Only from here on, it counts as a start.
+        let clock = Clock::start();
+        let mut kept = Kept::open(folder, world::machine());
+        let in_use = match from_file {
+            Some(site) => Some(Arc::new(site)),
             None => kept.choose(),
         };
         let site = match &in_use {
@@ -185,21 +255,15 @@ impl Engine<Exchange, Sip, Sound> {
                 Arc::new(Site::empty(DatabaseId::generate(&mut random()?)))
             }
         };
-        let address = settings
-            .address
-            .map_or_else(settings::default_address, Ok)?;
-        let office = SocketAddr::from((address, settings.phone_port));
-        let listen = settings.listen.unwrap_or(address);
-        settings::allow_open_files(settings.sound_ports.len())?;
-        let (socket, ports) = open_ports(settings, listen, runtime)?;
-        info!(
-            address = %office,
-            %listen,
-            revision = site.revision,
-            extensions = site.extensions.len(),
-            sound_ports = ?settings.sound_ports,
-            "everything is open"
-        );
+        let (revision, extensions) = (site.revision, site.extensions.len());
+        info!(revision, extensions, "beginning with this site");
+        let Opened {
+            office,
+            socket,
+            ports,
+        } = opened;
+        let _inside = runtime.enter();
+        let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
         let sip_settings = sip::Settings {
             office,
             // There is no setting for it yet, and nothing that needs it.
@@ -208,13 +272,13 @@ impl Engine<Exchange, Sip, Sound> {
             emergency_without_sign_in: settings.emergency_without_sign_in,
         };
         let sound_settings = ::sound::Settings {
-            office: address.into(),
+            office: office.ip(),
             public: None,
             local: settings.local.clone(),
             ports: settings.sound_ports.clone().step_by(2).collect(),
         };
         Ok(Self {
-            clock: Clock::start(),
+            clock,
             rules: Exchange::new(
                 settings.calls.clone(),
                 Arc::clone(&site),
@@ -234,18 +298,6 @@ impl Engine<Exchange, Sip, Sound> {
             used: memory::used,
         })
     }
-}
-
-fn open_ports(
-    settings: &Settings,
-    listen: Ipv4Addr,
-    runtime: &Runtime,
-) -> Result<(UdpSocket, Ports), StartError> {
-    let socket = settings::open_port(listen, settings.phone_port)?;
-    mark([&socket], Mark::Signalling);
-    let _inside = runtime.enter();
-    let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
-    Ok((socket, Ports::open(listen, settings.sound_ports.clone())?))
 }
 
 impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
@@ -304,7 +356,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             clock: self.clock,
             to_exchange: link_to_exchange,
             memory: memory.clone(),
-            disk,
+            disk: disk.clone(),
         };
         let meter = Meter {
             memory,
@@ -313,7 +365,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             used: self.used,
         };
         let link_runtime = new_runtime()?;
-        let mut threads = Threads::new(stop, meter);
+        let mut threads = Threads::new(stop, meter, disk);
         threads.start("exchange", move |pulse| {
             let _keep_link: oneshot::Sender<()> = keep_link;
             exchange.run(pulse)
@@ -359,6 +411,7 @@ struct Threads {
     ended: mpsc::Receiver<()>,
     watchdog: Watchdog,
     meter: Meter,
+    disk: Disk,
 }
 
 struct SaysWhenItEnds(mpsc::Sender<()>);
@@ -370,7 +423,7 @@ impl Drop for SaysWhenItEnds {
 }
 
 impl Threads {
-    fn new(stop: oneshot::Sender<()>, meter: Meter) -> Self {
+    fn new(stop: oneshot::Sender<()>, meter: Meter, disk: Disk) -> Self {
         let (end, ended) = mpsc::channel(8);
         Self {
             all: Vec::new(),
@@ -379,6 +432,7 @@ impl Threads {
             ended,
             watchdog: Watchdog::default(),
             meter,
+            disk,
         }
     }
 
@@ -421,16 +475,23 @@ impl Threads {
             mut ended,
             mut watchdog,
             meter,
+            disk,
         } = self;
         drop(end);
         // Nothing is logged from here on. If nobody reads the log, whoever writes to it waits for
         // ever, and this is the thread that has to notice it.
         let hung = tokio::select! {
-            _ = asked.recv() => None,
+            _ = asked.recv() => {
+                // Now, because Docker may kill it before it has ended.
+                disk.end();
+                None
+            }
             // The others follow.
             _ = ended.recv() => None,
             thread = look_after(&mut watchdog, &meter, patience.look_every) => Some(thread),
         };
+        // Its thread goes on as long as there is a copy of this.
+        drop(disk);
         let _ = stop.send(());
         let mut longest_end = patience.longest_end;
         if hung.is_some() {

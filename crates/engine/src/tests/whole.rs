@@ -87,6 +87,17 @@ impl Office {
         site: Option<Site>,
         change: impl FnOnce(Exchange) -> R + Send + 'static,
     ) -> Self {
+        Self::open_after(Duration::ZERO, folder, settings, site, change)
+    }
+
+    /// As if it had run for so long already.
+    fn open_after<R: Rules>(
+        time: Duration,
+        folder: TempDir,
+        settings: Settings,
+        site: Option<Site>,
+        change: impl FnOnce(Exchange) -> R + Send + 'static,
+    ) -> Self {
         let site_file = site.map(|site| {
             let file = folder.path().join("site.json");
             std::fs::write(&file, serde_json::to_vec(&site).unwrap()).unwrap();
@@ -102,10 +113,12 @@ impl Office {
         let (ask, asked) = mpsc::channel(2);
         let engine = thread::spawn(move || {
             let runtime = new_runtime()?;
-            let engine = Engine::open(&settings, &runtime, own_user())?;
+            let folder = open_folder(&settings)?;
+            let opened = Opened::new(&settings)?;
+            let engine = Engine::open(&settings, folder, opened, &runtime, own_user())?;
             let engine = Engine {
                 rules: change(engine.rules),
-                clock: engine.clock,
+                clock: Clock::started(time),
                 signalling: engine.signalling,
                 bridge: engine.bridge,
                 socket: engine.socket,
@@ -236,6 +249,48 @@ fn after_a_restart_the_phones_work_without_the_server() {
     office.close();
 }
 
+/// The server is down, and the engine has failed with the site again and again. Now it works, for
+/// example because the memory of the machine was the reason.
+#[test]
+fn without_phones_it_tries_the_last_site_again_by_itself() {
+    let folder = TempDir::new().unwrap();
+    let data = folder.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let begin = || {
+        let mut kept = Kept::open(Folder::open(&data).unwrap(), world::machine());
+        let site = kept.choose();
+        (kept, site)
+    };
+    let (mut kept, _) = begin();
+    kept.uses(Duration::ZERO, Arc::new(site(3, &["101"])));
+    drop(kept);
+    while begin().1.is_some() {}
+
+    let settings = settings();
+    let ten_minutes = Duration::from_secs(10 * 60);
+    let office = Office::open_after(ten_minutes, folder, settings, None, |exchange| exchange);
+    let start = Instant::now();
+    loop {
+        let (_, hello) = office.server();
+        let Some(Event::Hello {
+            revision,
+            set_aside,
+            ..
+        }) = hello
+        else {
+            panic!("{hello:?}");
+        };
+        assert_eq!(set_aside, Some(3));
+        if revision == 3 {
+            break;
+        }
+        assert!(start.elapsed() < LONG, "it stays without phones");
+        thread::sleep(Duration::from_millis(100));
+    }
+    Phone::new("101", office.phones).sign_in();
+    office.close();
+}
+
 #[test]
 fn a_site_of_the_server_takes_the_place_of_the_one_from_the_file() {
     let office = Office::open(Some(site(5, &["101", "102"])));
@@ -304,9 +359,8 @@ fn the_status_says_who_tries_from_where_no_phone_can_be() {
 
 #[test]
 fn what_it_says_to_phones_is_marked_as_signalling() {
-    let runtime = new_runtime().unwrap();
-    let (socket, _) = open_ports(&settings(), HERE, &runtime).unwrap();
-    let mark = socket2::SockRef::from(&socket).tos_v4().unwrap();
+    let opened = Opened::new(&settings()).unwrap();
+    let mark = socket2::SockRef::from(&opened.socket).tos_v4().unwrap();
     assert_eq!(mark, Mark::Signalling as u32);
 }
 

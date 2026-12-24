@@ -38,19 +38,32 @@ fn bench(user: u32, site: Option<Site>) -> Bench {
 }
 
 fn bench_at(folder: TempDir, path: PathBuf, user: u32, site: Option<Site>) -> Bench {
+    let files = MadeUp::default();
+    let kept = Kept::open(files.clone(), None);
+    let site = site.map(Arc::new);
+    bench_on(folder, path, user, site, (files, kept), Clock::start())
+}
+
+fn bench_on(
+    folder: TempDir,
+    path: PathBuf,
+    user: u32,
+    site: Option<Arc<Site>>,
+    (files, kept): (MadeUp, Kept<MadeUp>),
+    clock: Clock,
+) -> Bench {
     let (to_exchange, tasks) = queue(&Crowd::default(), || {});
     let journal = JournalId::generate(&mut types::Repeatable::new(5));
     let memory = Memory::default();
-    let files = MadeUp::default();
-    let (disk, disk_thread) = disk(Kept::open(files.clone()), Clock::start());
+    let (disk, disk_thread) = disk(kept, clock);
     let link = LinkThread {
         link: Link {
             path: path.clone(),
             user,
             journal,
-            site: site.map(Arc::new),
+            site,
         },
-        clock: Clock::start(),
+        clock,
         to_exchange,
         memory: memory.clone(),
         disk,
@@ -719,4 +732,117 @@ fn what_the_server_wants_belongs_to_no_leg() {
     let task = Task::ServerHere(true);
     assert_eq!((task.leg(), task.lane()), (None, Lane::Ordinary));
     assert!(!task.is_ending());
+}
+
+/// If the engine fails with it, the next start has to know with which one.
+#[test]
+fn a_new_site_is_written_down_before_anyone_uses_it() {
+    let bench = bench(own_user(), Some(site()));
+    let would_blame = || {
+        let files = bench.files.power_cut(&mut types::Repeatable::new(1));
+        Kept::open(files, None).failed_with()
+    };
+    let mut server = bench.server();
+    for (revision, is_taken) in [(8, true), (9, false)] {
+        server.say(&apply(Site { revision, ..site() }));
+        let Task::Site(_, use_it) = bench.task() else {
+            panic!("not a site");
+        };
+        assert_eq!(would_blame(), Some(revision));
+        for _ in 0..USERS_OF_A_SITE {
+            let _ = is_taken.then(|| use_it.try_send(()).unwrap());
+        }
+        drop(use_it);
+        let heard = server.hear();
+        assert_eq!(matches!(heard, Some(Event::Applied { .. })), is_taken);
+        let start = Instant::now();
+        while would_blame().is_some() {
+            assert!(start.elapsed() < LONG, "the note stays");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// The server decides by what the engine uses, so it has to hear of each change.
+#[test]
+fn without_phones_it_tries_the_last_site_again_when_nobody_calls() {
+    let files = MadeUp::default();
+    let mut kept = Kept::open(files.clone(), None);
+    kept.uses(Duration::ZERO, Arc::new(site()));
+    let begin = || {
+        let mut kept = Kept::open(files.clone(), None);
+        let site = kept.choose();
+        (kept, site)
+    };
+    let (kept, small) = loop {
+        let (kept, site) = begin();
+        if site.as_ref().unwrap().revision == 0 {
+            break (kept, site);
+        }
+    };
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("engine.sock");
+    let clock = Clock::started(Duration::from_secs(10 * 60));
+    let bench = bench_on(folder, path, own_user(), small, (files, kept), clock);
+    let hello = |server: &mut Server| {
+        let Some(Event::Hello {
+            revision,
+            set_aside,
+            ..
+        }) = server.hear()
+        else {
+            panic!("no greeting");
+        };
+        (revision, set_aside)
+    };
+    let mut server = Server::connect(&bench.path);
+    assert_eq!(hello(&mut server), (0, Some(7)));
+
+    for (legs, emergency_legs) in [(1, 0), (0, 1), (0, 0)] {
+        let Task::Look(say) = bench.task() else {
+            panic!("it does not ask whether anyone calls");
+        };
+        let seen = Seen {
+            legs,
+            emergency_legs,
+            ..Seen::default()
+        };
+        say.send(seen).unwrap();
+        server.say(&Order::Alive);
+    }
+    assert_eq!(bench.use_site().revision, 7);
+    // Nothing of it has been said on this connection, so it is over, and not because the server
+    // was silent.
+    let start = Instant::now();
+    assert_eq!(server.hear(), None);
+    assert!(start.elapsed() < SILENT_AFTER);
+    let mut server = Server::connect(&bench.path);
+    assert_eq!(hello(&mut server), (7, Some(7)));
+}
+
+/// It is in use then, whether anyone hears of it or not.
+#[test]
+fn a_site_is_applied_to_the_end_although_the_server_has_gone() {
+    let bench = bench(own_user(), Some(site()));
+    let mut server = bench.server();
+    let revision = 8;
+    server.say(&apply(Site { revision, ..site() }));
+    let Task::Site(_, use_it) = bench.task() else {
+        panic!("not a site");
+    };
+    drop(server);
+    // Until the engine has noticed.
+    assert!(matches!(bench.task(), Task::ServerHere(false)));
+    for _ in 0..USERS_OF_A_SITE {
+        use_it.try_send(()).unwrap();
+    }
+    let start = Instant::now();
+    loop {
+        let mut server = Server::connect(&bench.path);
+        let Some(Event::Hello { revision: 8, .. }) = server.hear() else {
+            assert!(start.elapsed() < LONG, "it has forgotten what is in use");
+            continue;
+        };
+        break;
+    }
 }
