@@ -1,7 +1,7 @@
 //! All legs, and how to find one.
 //!
 //! Whoever works on a leg takes it out and puts it back. If something breaks in between, nothing of
-//! the leg is left.
+//! it is left here.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

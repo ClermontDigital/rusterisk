@@ -204,15 +204,25 @@ impl<S: Signalling> NetworkThread<S> {
     /// One call to `signalling`, and what comes of it. Whether it went well.
     fn step(&mut self, work: impl FnOnce(&mut S, Now, &mut Out)) -> bool {
         let is_well = self.attempt(work);
-        let mut lost = self.pass_on();
-        // Without what got lost, the two sides of a leg would not agree about it any more.
-        while let Some(leg) = lost.pop() {
+        let (mut has_broken, mut to_end) = (!is_well, Vec::new());
+        loop {
+            if has_broken {
+                // The exchange hears of it, and its phone has to hear of it as well.
+                let broken = |event: &SignalEvent| match *event {
+                    SignalEvent::Gone { leg, why } if why == Gone::Broken => Some(leg),
+                    _ => None,
+                };
+                to_end.extend(self.state.out.events.iter().filter_map(broken));
+            }
+            // Without what got lost, the two sides of a leg would not agree about it any more.
+            to_end.append(&mut self.pass_on());
+            let Some(leg) = to_end.pop() else {
+                return is_well;
+            };
             let why = Cause::Broken;
             let end = SignalOrder::End { leg, why };
-            self.attempt(|signalling, now, out| signalling.order(now, end, out));
-            lost.append(&mut self.pass_on());
+            has_broken = !self.attempt(|signalling, now, out| signalling.order(now, end, out));
         }
-        is_well
     }
 
     /// If it breaks, one call ends and no other.
@@ -447,11 +457,13 @@ mod tests {
     }
 
     const BROKEN: u8 = b'!';
+    /// What is gone after each fault.
+    const BROKEN_LEG: u64 = 99;
     /// The end of this leg says something about the next one.
     const RINGS_ANOTHER: u64 = 8;
 
     fn broken() -> SignalEvent {
-        let (leg, why) = (leg(Lane::Ordinary, 99), Gone::Broken);
+        let (leg, why) = (leg(Lane::Ordinary, BROKEN_LEG), Gone::Broken);
         SignalEvent::Gone { leg, why }
     }
 
@@ -583,16 +595,20 @@ mod tests {
         let path = Path::Udp { socket: 0, remote };
         let mut told = bench.told.take();
         let due = told.iter().position(|told| *told == Told::Due).unwrap();
-        let after_due = told.drain(due..due + 2).collect::<Vec<_>>();
-        assert_eq!(after_due, [Told::Due, Told::Recovered(0, 0)]);
+        let after_due = told.drain(due..due + 3).collect::<Vec<_>>();
+        // The phone of the leg that broke has to hear of it.
+        let end = || Told::Order(BROKEN_LEG);
+        assert_eq!(after_due, [Told::Due, Told::Recovered(0, 0), end()]);
         assert_eq!(
             told,
             [
                 Told::Order(BROKEN.into()),
                 Told::Recovered(0, 1),
+                end(),
                 Told::Order(1),
                 Told::Received(path, 1),
                 Told::Recovered(1, 1),
+                end(),
                 Told::Received(path, 2),
             ]
         );
@@ -664,6 +680,20 @@ mod tests {
             let expected = [broken(rings), hung_up, broken(first), broken(second)];
             assert_eq!(bench.heard(), expected.map(Input::Signal));
         }
+    }
+
+    #[tokio::test]
+    async fn a_leg_that_breaks_while_another_is_ended_is_ended_as_well() {
+        let (mut bench, _orders) = bench(false).await;
+        bench.fill(Lane::Ordinary);
+        let (leg, early) = (leg(Lane::Ordinary, BROKEN.into()), None);
+        bench.says(SignalEvent::Rings { leg, early });
+        let expected = [
+            Told::Order(BROKEN.into()),
+            Told::Recovered(0, 1),
+            Told::Order(BROKEN_LEG),
+        ];
+        assert_eq!(bench.told.take(), expected);
     }
 
     /// `Sip` says it once, and a phone that the exchange does not know never rings.

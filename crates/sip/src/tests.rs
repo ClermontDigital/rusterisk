@@ -178,6 +178,8 @@ impl World {
             self.packets.push_back((path, Got { text }));
         }
         self.events.extend(out.events);
+        let begun = self.sip.begun.as_ref();
+        assert!(begun.is_none_or(|begun| begun.spare.is_none()));
         let next = self.sip.next_due();
         assert!(next.is_none_or(|next| next > self.now), "it would spin");
     }
