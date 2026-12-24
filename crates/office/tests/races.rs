@@ -393,9 +393,11 @@ fn r6_hold_and_resume_a_thousand_times() {
     close(office);
 }
 
-/// A quarter of a millisecond later each time, and with each of the messages lost once.
+/// A quarter of a millisecond later each time, until the second one has always heard of it before.
+/// Each of the messages is lost once.
 #[test]
 fn r7_both_hang_up_a_moment_apart() {
+    const TIMES: u32 = 33;
     let mut losses = vec![None];
     for phone in PHONES {
         for way in [Way::From(phone), Way::To(phone)] {
@@ -403,23 +405,27 @@ fn r7_both_hang_up_a_moment_apart() {
         }
     }
     let mut lost_something = 0;
-    for n in 0..=16 {
+    for n in 0..TIMES {
         for lost in &losses {
-            let mut office = office_with(n);
+            let mut office = office_with(n.into());
             assert!(connect(&mut office, 0, "102", 1));
             office.run(SECOND);
             let count = lost.map(|lost| lose(&mut office, lost, 1));
             let first = usize::from(n % 2 == 1);
             office.hang_up(first);
-            office.run(Duration::from_micros(250 * n));
+            office.run(n * Duration::from_micros(250));
             office.hang_up(1 - first);
             both_are_free(&mut office, SECOND);
             lost_something += count.map_or(0, |count| count.get());
             close(office);
         }
     }
-    // Not every message is sent each time. Both phones send theirs and get an answer.
-    assert!(lost_something > 17 * 4, "only {lost_something} were lost");
+    // Each time, the first phone says it and gets an answer, and so does either the other phone or
+    // the office. If there are more, those two have crossed as well.
+    assert!(
+        lost_something > 4 * TIMES,
+        "only {lost_something} were lost"
+    );
 }
 
 /// The caller may be ringing still, or know of the answer while the office does not know that.
