@@ -32,6 +32,7 @@ services:
       interval: 1s
       timeout: 5s
       retries: 2
-      start_period: 0s
+      # Not 0s: Docker would take the 30 s of the image for that.
+      start_period: 100ms
     volumes:
       - { type: bind, source: /var/lib/rusterisk-told/phones, target: /told, read_only: true }

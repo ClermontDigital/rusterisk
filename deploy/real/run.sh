@@ -255,10 +255,11 @@ swap() { # ANSWER ARGUMENTS
   ./replace "$@" <<< "$answer" > "$W/out" 2>&1
 }
 # SCRIPT LINE ARGUMENTS: the script as it is, ended as by a power cut once that line is done.
-cut() {
+power_cut() {
   local script=$1 line=$2
   shift 2
-  STOP_AFTER=$line BASH_ENV=$here/stop-after "./$script" "$@" <<< yes > "$W/out" 2>&1
+  # The braces keep the note of bash about the kill out of the log.
+  { STOP_AFTER=$line BASH_ENV=$here/stop-after "./$script" "$@" <<< yes > "$W/out" 2>&1; } 2> /dev/null
 }
 # WHAT COMMAND: the command with the real docker, but the one docker command that WHAT names fails.
 failing() {
@@ -503,7 +504,7 @@ if [ "$part" = update-server ]; then
   for n in $(seq 3 "$last"); do
     fresh
     before=$(all)
-    cut update-server "$n" "$N"
+    power_cut update-server "$n" "$N"
     want "update-server is ended after line $n" $? $([ "$n" = "$last" ] && echo 0 || echo 137)
     if [ "$(all)" = "$before" ]; then
       same "$n"
@@ -633,7 +634,7 @@ if [ "$part" = back-server ]; then
       update
     fi
     before=$(all)
-    cut back-server "$n"
+    power_cut back-server "$n"
     want "back-server is ended after line $n" $? $([ "$n" = "$last" ] && echo 0 || echo 137)
     if [ "$(all)" = "$before" ]; then
       same "$n"
@@ -655,7 +656,7 @@ if [ "$part" = back-server ]; then
       sync
     fi
     before=$(all)
-    cut back-server "$n" restore
+    power_cut back-server "$n" restore
     want "back-server restore is ended after line $n" $? $([ "$n" = "$last" ] && echo 0 || echo 137)
     if [ "$(all)" = "$before" ]; then
       same "$n"
@@ -816,7 +817,7 @@ if [ "$part" = replace ]; then
   for n in $(seq 3 "$last"); do
     fresh
     before=$(all)
-    cut replace "$n" engine "$F"
+    power_cut replace "$n" engine "$F"
     want "replace is ended after line $n" $? $([ "$n" = "$last" ] && echo 0 || echo 137)
     if [ "$(all)" = "$before" ]; then
       same "$n"
@@ -833,7 +834,7 @@ if [ "$part" = replace ]; then
   for n in 29 30 31 32 33; do
     fresh
     calls 0 0 1
-    cut replace "$n" engine "$F"
+    power_cut replace "$n" engine "$F"
     forget
     swap yes engine "$E"
     want "the new one has no site, a stop after line $n, then the command for going back" \
@@ -939,7 +940,7 @@ if [ "$part" = docker ]; then
   probe down > /dev/null 2>&1
 
   fresh
-  cut update-server 21 "$N"
+  power_cut update-server 21 "$N"
   restart_docker
   sleep 3
   want 'update-server is ended after it has stopped the server, then Docker starts anew: the server stays stopped' \
@@ -947,7 +948,7 @@ if [ "$part" = docker ]; then
   by_file
   want 'then by the guide' "$(state)" "$OLD"
   fresh
-  cut update-server 37 "$N"
+  power_cut update-server 37 "$N"
   restart_docker
   sleep 3
   want 'update-server is ended after the new server has started, then Docker starts anew: it is still on trial' \
