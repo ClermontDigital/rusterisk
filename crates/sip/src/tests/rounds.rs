@@ -265,8 +265,7 @@ fn every_reply_goes_back_the_whole_way() {
             }
             let last = world.got_one(at, if is_yes { "200" } else { "488" });
             let branch = format!("z9hG4bKround{}", phone.n);
-            let first =
-                format!("SIP/2.0/UDP {at};branch={branch};received={ip};rport={port}");
+            let first = format!("SIP/2.0/UDP {at};branch={branch};received={ip};rport={port}");
             for reply in [trying, last] {
                 let vias = reply.all("Via");
                 assert_eq!((vias[0], &vias[1..]), (&*first, &others[..]));
