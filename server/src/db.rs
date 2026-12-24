@@ -282,7 +282,8 @@ impl Db {
             // One that has begun is taken back at once.
             let begun = timeout(timing.stuck_for, self.begin()).await;
             if begun.is_ok_and(|begun| begun.is_err_and(|error| error.is_busy())) {
-                complaints.add("nothing can be changed, because another program holds the database");
+                complaints
+                    .add("nothing can be changed, because another program holds the database");
             }
             let handed_out = *self
                 .handed_out
@@ -975,7 +976,7 @@ mod tests {
         );
         // Another one does wait, and hears that it was in vain.
         let error = add(&db, "101").await.unwrap_err();
-        assert!(error.is_held(), "{error}");
+        assert!(error.is_busy(), "{error}");
     }
 
     pub(super) async fn add(db: &Db, number: &str) -> Result<DeviceId, DbError> {
