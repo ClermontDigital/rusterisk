@@ -83,9 +83,9 @@ fn a_whole_call() {
     world.send(ANNA_AT, &caller.within("ACK", &ok, ""));
     assert_eq!(world.event(), SignalEvent::Confirmed { leg: a });
 
-    // They talk for an hour, and nothing is sent. That Ben's phone does not renew its sign-in
-    // changes nothing for them.
-    world.wait(3600.0);
+    // They talk for more than an hour, and nothing is sent. That Ben's phone does not renew its
+    // sign-in changes nothing for them.
+    world.wait(3700.0);
     world.nothing_went_out();
     let device = DeviceId::parse(BEN).unwrap();
     assert_eq!(world.event(), SignalEvent::Unregistered { device });

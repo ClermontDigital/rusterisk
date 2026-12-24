@@ -4,7 +4,6 @@
 use super::*;
 
 const SERVER: &str = "sip:192.168.1.2";
-const ELSEWHERE: &str = "192.168.1.66:5060";
 const NOBODY: &str = "d00000000000000ff";
 
 /// A request to sign in that answers a challenge. It has not been sent yet.
@@ -148,28 +147,6 @@ fn whether_there_is_a_line_does_not_say_whether_there_is_a_name() {
 }
 
 #[test]
-fn it_says_that_the_address_of_a_phone_changes_on_the_way() {
-    let mut world = World::new();
-    let request = signed(&mut world, &mut Phone::ben());
-    let lines = said(&mut world, ELSEWHERE, &request);
-    let why = "it answers a challenge that another address got";
-    one_line(&lines, &[why, BEN, "address=192.168.1.66"]);
-
-    world.wait(20.0);
-    let wrong = signed(&mut world, &mut Phone::new(BEN, "wrong", BEN_AT));
-    let nobody = signed(&mut world, &mut Phone::new(NOBODY, "ben's", BEN_AT));
-    for request in [wrong, nobody] {
-        assert_eq!(said(&mut world, ELSEWHERE, &request), [""; 0]);
-    }
-    // Every phone does this now and then.
-    let request = signed(&mut world, &mut Phone::ben());
-    world.wait(300.0);
-    for from in [BEN_AT, ELSEWHERE] {
-        assert_eq!(said(&mut world, from, &request), [""; 0]);
-    }
-}
-
-#[test]
 fn it_says_that_a_phone_is_in_another_network() {
     let mut world = World::new();
     let request = signed(&mut world, &mut Phone::ben());
@@ -185,6 +162,25 @@ fn it_says_that_a_phone_is_in_another_network() {
     world.wait(600.0);
     let lines = said(&mut world, "203.0.113.11:5060", &request);
     one_line(&lines, &["packets=4 ", "addresses=3 "]);
+}
+
+/// After a power cut that may be all of them.
+#[test]
+fn phones_that_do_not_come_back_have_one_line_in_ten_seconds() {
+    let lines = Lines::default();
+    with_log(&lines, || {
+        let mut world = World::new();
+        world.phones_say_yes = false;
+        for (id, password, at) in [(ANNA, "anna's", ANNA_AT), (BEN, "ben's", BEN_AT)] {
+            Phone::new(id, password, at).register(&mut world);
+        }
+        world.wait(332.0);
+        assert_eq!(world.events.len(), 2);
+    });
+    let lines = lines.lock().unwrap();
+    let is_about = |line: &&String| line.contains("did not sign in again in time");
+    let about: Vec<String> = lines.iter().filter(is_about).cloned().collect();
+    one_line(&about, &["unsaid=0 ", ANNA, "address=192.168.1.11:5060"]);
 }
 
 #[test]
@@ -214,32 +210,27 @@ fn every_reason_is_said_once_in_ten_seconds() {
         let mut world = World::new();
         let request = signed(&mut world, &mut Phone::ben());
         let send_all = |world: &mut World| {
-            for (at, from, to) in [
-                (BEN_AT, BEN, "nonsense"),
-                (BEN_AT, "qop=auth, ", ""),
-                (BEN_AT, "REGISTER sip:192", "REGISTER sip:193"),
-                (BEN_AT, "Call-ID: ", "Call-ID: a "),
-                (ELSEWHERE, "", ""),
+            for (from, to) in [
+                (BEN, "nonsense"),
+                ("qop=auth, ", ""),
+                ("REGISTER sip:192", "REGISTER sip:193"),
+                ("Call-ID: ", "Call-ID: a "),
             ] {
-                let message = match from {
-                    "" => request.clone(),
-                    from => request.replace(from, to),
-                };
-                world.send(at, &message);
+                world.send(BEN_AT, &request.replace(from, to));
             }
         };
         for _ in 0..50 {
             send_all(&mut world);
         }
-        assert_eq!(lines.lock().unwrap().len(), 5);
+        assert_eq!(lines.lock().unwrap().len(), 4);
         world.wait(9.9);
         send_all(&mut world);
-        assert_eq!(lines.lock().unwrap().len(), 5);
+        assert_eq!(lines.lock().unwrap().len(), 4);
         world.wait(0.1);
         send_all(&mut world);
     });
     let lines = lines.lock().unwrap();
-    assert_eq!(lines.len(), 10);
-    assert!(lines[..5].iter().all(|line| line.contains("unsaid=0")));
-    assert!(lines[5..].iter().all(|line| line.contains("unsaid=50")));
+    assert_eq!(lines.len(), 8);
+    assert!(lines[..4].iter().all(|line| line.contains("unsaid=0")));
+    assert!(lines[4..].iter().all(|line| line.contains("unsaid=50")));
 }

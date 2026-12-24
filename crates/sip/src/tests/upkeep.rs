@@ -64,7 +64,7 @@ fn ben_was_here() -> Registration {
         device: DeviceId::parse(BEN).unwrap(),
         contact: format!("sip:{BEN}@{BEN_AT};x=y").into(),
         address: BEN_AT.parse().unwrap(),
-        seconds_left: 200,
+        seconds_left: 3500,
     }
 }
 
@@ -114,21 +114,51 @@ fn a_phone_can_be_called_after_a_restart() {
     world.wait(150.0);
     world.got(BEN_AT);
     assert_eq!(Phone::ben().register(&mut world), contact);
-    world.wait(50.0);
+    world.wait(3382.0);
     let device = DeviceId::parse(ANNA).unwrap();
     assert_eq!(world.event(), SignalEvent::Unregistered { device });
 }
 
 #[test]
 fn a_phone_that_does_not_come_back_after_a_restart() {
+    // As without one: it has a little longer than it knows, and one that replies when it is asked
+    // may have its own idea of the time.
+    for (seconds_left, replies, stays) in [
+        (200, true, 232.0),
+        (200, false, 232.0),
+        (3500, true, 3532.0),
+        (3500, false, 332.0),
+    ] {
+        let mut world = World::new();
+        world.phones_say_yes = replies;
+        let ben = Registration {
+            seconds_left,
+            ..ben_was_here()
+        };
+        restore(&mut world, &[ben]);
+        ben_is_here(world.event());
+        world.wait(stays - 1.0);
+        world.no_event();
+        world.wait(1.0);
+        let device = DeviceId::parse(BEN).unwrap();
+        assert_eq!(world.event(), SignalEvent::Unregistered { device });
+    }
+}
+
+/// Even if its time is over for us, a phone that comes back late must not miss a call.
+#[test]
+fn a_phone_that_is_late_is_not_lost_in_a_restart() {
     let mut world = World::new();
-    restore(&mut world, &[ben_was_here()]);
+    world.phones_say_yes = false;
+    let to = format!("<sip:{BEN}@a>");
+    let here = format!("Contact: <sip:{BEN}@{BEN_AT}>;expires=60\r\n");
+    let mut ben = Phone::ben();
+    ben.signed(&mut world, "REGISTER", "sip:192.168.1.2", &to, &here);
+    world.wait(80.0);
+    let late = kept(&mut world);
+    let mut world = World::new();
+    restore(&mut world, &late);
     ben_is_here(world.event());
-    world.wait(199.0);
-    world.no_event();
-    world.wait(1.0);
-    let device = DeviceId::parse(BEN).unwrap();
-    assert_eq!(world.event(), SignalEvent::Unregistered { device });
 }
 
 #[test]
@@ -165,6 +195,7 @@ fn what_was_kept_has_to_make_sense() {
         place("tel:102"),
         place("sip:ben@192.168.1.12?Subject=x"),
         place("sip:ben@192.168.1.12\r\nEvil: yes"),
+        place(&format!("sip:ben@192.168.1.12;x={}", "y".repeat(512))),
     ] {
         let mut world = World::new();
         restore(&mut world, std::slice::from_ref(&bad));
@@ -179,7 +210,7 @@ fn what_was_kept_has_to_make_sense() {
     };
     restore(&mut world, &[long.clone(), long]);
     ben_is_here(world.event());
-    assert_eq!(kept(&mut world)[0].seconds_left, 300);
+    assert_eq!(kept(&mut world)[0].seconds_left, 3600);
 }
 
 #[test]
