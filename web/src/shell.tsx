@@ -88,10 +88,11 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
     }),
     [account, current, refresh, say, watchRemoval, onLeave],
   );
-  const signOut = useAction(async () => {
+  const leave = async () => {
     await api.signOut();
     onLeave("signed-out");
-  });
+  };
+  const signOut = useAction(leave);
 
   return (
     <SiteContext value={site}>
@@ -143,7 +144,7 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
           <footer className="hint">Call engine {status.engine_status.version}</footer>
         )}
       </main>
-      <SessionEnd expiresAt={session.expires_at} onAsk={onAsk} onSignOut={signOut.submit} />
+      <SessionEnd expiresAt={session.expires_at} onAsk={onAsk} onSignOut={leave} />
     </SiteContext>
   );
 }

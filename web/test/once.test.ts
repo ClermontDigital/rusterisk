@@ -2,12 +2,14 @@
 // happens to the page meanwhile.
 
 import assert from "node:assert/strict";
+import { resolveObjectURL } from "node:buffer";
 import { test } from "node:test";
 
 import {
   ANNA,
   FINE,
   held,
+  hurry,
   NO_ANSWER,
   open,
   type Page,
@@ -31,13 +33,6 @@ async function addExtension(page: Page): Promise<void> {
   await page.click("Add extension");
   page.type("Name", "Kitchen");
   await page.click("Add extension");
-}
-
-async function confirm(page: Page): Promise<void> {
-  await until("the form", () => page.dialog());
-  const password = page.says("Password you have now") ? "Password you have now" : "Your password";
-  page.type(password, "correct horse battery");
-  page.type("Code from your authenticator", "123456");
 }
 
 /** Everything that someone could press by mistake, or that could happen by itself. */
@@ -175,7 +170,7 @@ test("an invitation waits", async () => {
   const making = held(() => ({ setup_code: "the-setup-code", expires_at: "2026-02-01T09:30:00Z" }));
   const page = open("/account", server({ "POST accounts": making.answer }));
   await page.click("Invite another person");
-  await confirm(page);
+  await page.confirm();
   await page.click("Make a setup code");
   await until("it is on its way", () => page.changes.length > 0);
   await page.click("Cancel");
@@ -196,7 +191,7 @@ test("new recovery codes wait, and are closed only after they were saved", async
     }),
   );
   await page.click("Replace authenticator");
-  await confirm(page);
+  await page.confirm();
   await page.click("Continue");
   await page.sees("Scan this with an authenticator app");
   page.type("Code from your authenticator", "654321");
@@ -212,6 +207,123 @@ test("new recovery codes wait, and are closed only after they were saved", async
   page.field("I have saved these codes").click();
   await page.click("Finish");
   await until("they are gone", () => !page.says("first-code"));
+});
+
+/** Whether the browser would ask before the page is closed or loaded again. */
+const asksFirst = () => !dispatchEvent(new Event("beforeunload", { cancelable: true }));
+
+async function newCodes(): Promise<Page> {
+  const page = open(
+    "/account",
+    server({
+      "POST account/authenticator/start": () => SCAN,
+      "POST account/authenticator/finish": () => CODES,
+    }),
+  );
+  await page.click("Replace authenticator");
+  await page.confirm();
+  await page.click("Continue");
+  await page.sees("Scan this with an authenticator app");
+  page.type("Code from your authenticator", "654321");
+  await page.click("Continue");
+  await page.sees("first-code");
+  return page;
+}
+
+test("the browser asks before it closes a page with something that is shown once", async () => {
+  let page = await newCodes();
+  assert.ok(asksFirst(), "the codes are not saved");
+  page.field("I have saved these codes").click();
+  await until("they are saved", () => !asksFirst());
+
+  page = open("/", server({ "POST extensions": () => NEW_PHONE }));
+  await page.sees("Reception");
+  assert.ok(!asksFirst(), "there is nothing to lose");
+  await addExtension(page);
+  await page.sees("the only password");
+  assert.ok(asksFirst(), "a password is there");
+  await page.click("I have entered or saved them");
+  await until("it is saved", () => !asksFirst());
+
+  const invitation = { setup_code: "the-setup-code", expires_at: "2026-02-01T09:30:00Z" };
+  page = open("/account", server({ "POST accounts": () => invitation }));
+  await page.click("Invite another person");
+  await page.confirm();
+  await page.click("Make a setup code");
+  await page.sees("the-setup-code");
+  assert.ok(asksFirst(), "a setup code is there");
+  await page.click("I have passed it on or saved it");
+  await until("it is passed on", () => !asksFirst());
+});
+
+test("recovery codes can be saved as a file, and printed", async (t) => {
+  hurry(t);
+  let printed = 0;
+  Object.assign(globalThis, {
+    print() {
+      printed += 1;
+    },
+  });
+  t.after(() => Reflect.deleteProperty(globalThis, "print"));
+  const page = await newCodes();
+  await page.click("Print");
+  assert.equal(printed, 1);
+  // Whoever finds the paper in a year has to know what it is.
+  assert.ok(page.says("Recovery codes for anna at https://pbx.example. Each works once."));
+
+  const files: { name: string; address: string; file: ReturnType<typeof resolveObjectURL> }[] = [];
+  const create = document.createElement.bind(document);
+  t.mock.method(document, "createElement", (tag: string) => {
+    const element = create(tag);
+    if (tag === "a") {
+      element.click = () => {
+        const { download: name, href: address } = element as HTMLAnchorElement;
+        files.push({ name, address, file: resolveObjectURL(address) });
+      };
+    }
+    return element;
+  });
+  await page.click("Download");
+  const [saved] = files;
+  assert.equal(files.length, 1);
+  assert.equal(saved?.name, "rusterisk-recovery-codes.txt");
+  const lines = (await saved?.file?.text())?.split("\n") ?? [];
+  assert.equal(lines[0], "Recovery codes for anna at https://pbx.example");
+  assert.ok(lines.includes("first-code") && lines.includes("second-code"));
+  // The browser would keep it for as long as the page is open.
+  await until("it is let go", () => resolveObjectURL(saved?.address ?? "") === undefined);
+});
+
+test("copying says whether it worked", async (t) => {
+  const later: (() => void)[] = [];
+  const { setTimeout } = globalThis;
+  t.mock.method(globalThis, "setTimeout", (act: () => void, wait = 0) =>
+    wait === 4000 ? later.push(act) : setTimeout(act, wait),
+  );
+  const copied: string[] = [];
+  let isAllowed = true;
+  const writeText = async (text: string) => {
+    if (!isAllowed) throw new Error("not allowed");
+    copied.push(text);
+  };
+  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  t.after(() => Reflect.deleteProperty(navigator, "clipboard"));
+
+  const page = await newCodes();
+  await page.click("Copy");
+  await until("it says so", () => page.has("Copied"));
+  assert.match(copied[0] ?? "", /^Recovery codes for anna.*\nfirst-code\nsecond-code\n$/s);
+  // A screen reader hears it as well.
+  const said = () => [...document.querySelectorAll('dialog [role="status"]')].map(words);
+  assert.ok(said().includes("Copied"));
+  for (const act of later.splice(0)) act();
+  await until("it can be done again", () => page.has("Copy") && !said().includes("Copied"));
+
+  isAllowed = false;
+  await page.click("Copy");
+  await until("it says so", () => page.has("Select it and copy by hand"));
+  assert.equal(copied.length, 1);
+  assert.ok(page.says("first-code"));
 });
 
 async function setUp(page: Page): Promise<void> {
@@ -280,7 +392,7 @@ test("someone whose recovery codes were lost on the way learns how to get new on
     }),
   );
   await replacing.click("Replace authenticator");
-  await confirm(replacing);
+  await replacing.confirm();
   await replacing.click("Continue");
   await replacing.sees("Scan this with an authenticator app");
   replacing.type("Code from your authenticator", "654321");

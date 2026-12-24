@@ -18,7 +18,7 @@ interface Props {
   expiresAt: string;
   /** Learns when the session ends now: everything that is done puts it off. */
   onAsk: () => Promise<SessionState | null>;
-  onSignOut: () => void;
+  onSignOut: () => Promise<void>;
 }
 
 export function SessionEnd({ expiresAt, onAsk, onSignOut }: Props) {
@@ -64,7 +64,7 @@ interface WarningProps {
   onStay: () => Promise<boolean>;
   onAccept: () => void;
   onEnd: () => Promise<unknown>;
-  onSignOut: () => void;
+  onSignOut: () => Promise<void>;
 }
 
 function Warning({ expiresAt, onStay, onAccept, onEnd, onSignOut }: WarningProps) {
@@ -79,17 +79,19 @@ function Warning({ expiresAt, onStay, onAccept, onEnd, onSignOut }: WarningProps
   const stay = useAction(async () => {
     if (!(await onStay())) setIsLast(true);
   });
+  const signOut = useAction(onSignOut);
   return isLast ? (
     <Dialog title="You have to sign in again soon" onClose={onAccept}>
       <p>
         This sign-in cannot go on for longer. That is so after 12 hours, and while the server cannot
         save anything. Finish what you are doing before {clockTime(expiresAt)}, then sign in again.
       </p>
+      <FormError error={signOut.error} />
       <div className="buttons">
         <Button look="main" onClick={onAccept}>
           Go on
         </Button>
-        <Button onClick={onSignOut}>Sign out now</Button>
+        <Button onClick={() => signOut.submit()}>Sign out now</Button>
       </div>
     </Dialog>
   ) : (
@@ -99,12 +101,12 @@ function Warning({ expiresAt, onStay, onAccept, onEnd, onSignOut }: WarningProps
           You will be signed out in <span className="count">{left ?? "0:00"}</span>, because nothing
           was done here for a while.
         </p>
-        <FormError error={stay.error} />
+        <FormError error={signOut.error ?? stay.error} />
         <div className="buttons">
           <Submit action={stay} busy="Asking the server">
             Stay signed in
           </Submit>
-          <Button onClick={onSignOut}>Sign out now</Button>
+          <Button onClick={() => signOut.submit()}>Sign out now</Button>
         </div>
       </form>
     </Dialog>
