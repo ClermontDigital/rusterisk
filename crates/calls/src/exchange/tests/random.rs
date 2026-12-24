@@ -864,7 +864,8 @@ impl Town {
 
     /// Where a new call goes first, or what happens to it if it is none.
     fn expected_of(&self, lane: Lane, from: &Caller, dialled: &Dialled) -> Result<Target, Must> {
-        if EMERGENCY_NUMBERS.contains(&dialled.as_str()) {
+        let is_phone = !matches!(from, Caller::Trunk(_));
+        if is_phone && EMERGENCY_NUMBERS.contains(&dialled.as_str()) {
             return Err(Must::Emergency);
         }
         if self.has_stopped {
