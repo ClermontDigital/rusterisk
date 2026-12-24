@@ -9,7 +9,8 @@
 //!
 //! Each line is a word, a count since that front started, and the Unix second of the last time.
 //! A word that is not there has not happened, or is not true now. The words stand in the order of
-//! [`Problems`], each at most once, and there is one way to write a file.
+//! [`Problems`], each at most once, and there is one way to write a file. `chain_refused` says
+//! more than its name: the newest file is not what the front shows, whatever the reason.
 //!
 //! Whoever reads it skips a word that it does not know, so that a later front can say more. It
 //! believes nothing else that is not in this form. Any stranger can make a phone's word count, so
@@ -41,8 +42,11 @@ pub struct Problems {
     /// The front has no certificate that it could use, and refuses every client. There only while
     /// that is so.
     pub no_certificate: Option<Entry>,
-    /// The file with the newest certificate does not pass, so the front goes on with what it had.
-    /// There only while that is so.
+    /// `current.pem` is there and is not what the front shows, so the front goes on with what it
+    /// had. The word names the most likely reason, a chain that does not lead to a root that desk
+    /// phones know. It stands for every other reason as well: a key or a name that does not
+    /// fit, a file that cannot be read, and an expired certificate that a front shows at its
+    /// start because it has nothing better. There only while that is so.
     pub chain_refused: Option<Entry>,
     /// Clients that refused our certificate because they do not know its root.
     pub phone_unknown_root: Option<Entry>,
