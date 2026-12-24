@@ -338,10 +338,10 @@ fn a2g_the_answer_comes_as_the_time_runs_out() {
     assert!(results.iter().all(is_one), "{results:?}");
 }
 
-/// It has signed in and is gone since then. Nobody hears it ring, so SIP gives up first.
+/// It has signed in and is gone since then. Nobody waits in silence for longer than that.
 #[test]
 fn a2g_a_phone_that_says_nothing() {
-    refused(TakesCalls::Silent, "102", 480, 32 * SECOND);
+    refused(TakesCalls::Silent, "102", 480, 15 * SECOND);
 }
 
 /// After a while nobody waits for it any more. When it is back, it is found without signing in.
@@ -459,8 +459,8 @@ fn a2k_a_call_that_nobody_takes_goes_on() {
         let patience = office.patience();
         office.phones[1].habits.takes_calls = TakesCalls::Never(486);
         office.dial(0, "102");
-        // A phone that nobody can hear is given up after 32 seconds.
-        let limit = 32 * SECOND + 4 * patience;
+        // So long the group rings.
+        let limit = 20 * SECOND + 4 * patience;
         office.wait("the last one to ring, or the call to fail", limit, |o| {
             is(o, 3, State::Ringing) || has_ended(o, 0)
         });
@@ -479,6 +479,48 @@ fn a2k_a_call_that_nobody_takes_goes_on() {
         let is_good = both_talk(&office, 0, 3);
         if is_good {
             check_sound(&mut office, 0, 3, weather);
+        }
+        close(office);
+        is_good
+    });
+}
+
+/// The phone of the first one is gone, and nobody knows it yet. So the next one rings after 15
+/// seconds, and not after the time that the site gives the first one.
+#[test]
+fn a2k_a_call_goes_on_from_a_phone_that_says_nothing() {
+    fn with_a_colleague(mut site: Site) -> Site {
+        let next = site.extensions[2].id;
+        let first = &mut site.extensions[1];
+        (first.seconds, first.then) = (120, Some(Target::Extension(next)));
+        site
+    }
+    in_all_weathers(|setup| {
+        let weather = setup.weather;
+        let mut office = open(Setup {
+            extensions: vec![("101", 1), ("102", 1), ("103", 1)],
+            change: with_a_colleague,
+            ..setup
+        });
+        let patience = office.patience();
+        office.phones[1].habits.takes_calls = TakesCalls::Silent;
+        office.dial(0, "102");
+        office.run(14 * SECOND);
+        assert_eq!(office.state(2), None, "it rings too early");
+        let limit = SECOND + patience;
+        office.wait("the next one to ring, or the call to fail", limit, |o| {
+            is(o, 2, State::Ringing) || has_ended(o, 0)
+        });
+        let mut is_good = is(&office, 2, State::Ringing);
+        if is_good {
+            office.answer(2);
+            office.wait("both to talk, or the call to fail", patience, |o| {
+                both_talk(o, 0, 2) || has_ended(o, 0) || has_ended(o, 2)
+            });
+            is_good = both_talk(&office, 0, 2);
+        }
+        if is_good {
+            check_sound(&mut office, 0, 2, weather);
         }
         close(office);
         is_good

@@ -254,8 +254,8 @@ struct Ledger {
     rung: BTreeSet<DeviceId>,
     /// For a caller: why phones have stopped ringing.
     reasons: Vec<Cause>,
-    /// For a caller: how long the phones ring once the first one does, when they stop, and when it
-    /// is over after an answer.
+    /// For a caller: how long the phones ring once the first one says that it does, when they stop,
+    /// and when it is over after an answer.
     ring_for: Option<Duration>,
     rings_until: Duration,
     ends: Duration,
@@ -714,7 +714,7 @@ impl Town {
             let caller = self.ledger[&leg].caller.unwrap();
             let caller = self.ledger.get_mut(&caller).unwrap();
             if let Some(time) = caller.ring_for.take() {
-                caller.rings_until = caller.rings_until.min(self.bench.now + time);
+                caller.rings_until = self.bench.now + time;
             }
         }
         let known = self.ledger.get_mut(&leg).unwrap();
@@ -813,7 +813,7 @@ impl Town {
                 let time = Duration::from_secs(seconds.into());
                 known.wanted = others;
                 known.ring_for = Some(time);
-                known.rings_until = self.bench.now + limits::RINGS_WITHIN + time;
+                known.rings_until = self.bench.now + limits::RINGS_WITHIN;
                 return None;
             }
         }
@@ -1433,8 +1433,8 @@ fn day(actions: Vec<Action>, evening: &Evening) {
     }
     town.settle();
     if let Evening::TimePasses = evening {
-        // As often as phones can ring in one call.
-        let ringing = [limits::RINGS_WITHIN + Duration::from_secs(20); limits::TARGET_STEPS];
+        // As often as phones can ring in one call, and longer than any of them does.
+        let ringing = [Duration::from_secs(20); limits::TARGET_STEPS];
         for longest in ringing.into_iter().chain([PATIENCE, limits::LONGEST_CALL]) {
             town.wait(longest);
             town.settle();
