@@ -119,7 +119,10 @@ CREATE INDEX devices_by_extension ON devices (extension_id);
 CREATE TABLE pairing_codes (
     code_hash    TEXT    NOT NULL PRIMARY KEY,
     extension_id TEXT    NOT NULL REFERENCES extensions (id) ON DELETE CASCADE,
-    expires_at   INTEGER NOT NULL
+    expires_at   INTEGER NOT NULL,
+    -- The session in which it was made. It works as long as that one does. Null for a code that was
+    -- made with the admin token, which works as long as that token.
+    session      TEXT
 ) STRICT;
 
 CREATE INDEX pairing_codes_by_extension ON pairing_codes (extension_id);

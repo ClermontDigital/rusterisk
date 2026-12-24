@@ -247,7 +247,7 @@ impl Db {
     /// going, and `used` says whether this is one.
     pub async fn session(&self, id: &SecretHash, used: bool) -> Result<Option<Session>, DbError> {
         let now = SystemTime::now();
-        let Some(row) = live_session(&self.pool, id).await? else {
+        let Some(row) = live_session(&self.pool, &id.to_hex()).await? else {
             return Ok(None);
         };
         let created_at = from_unix_seconds(row.try_get("created_at")?);
@@ -717,7 +717,7 @@ pub(super) async fn any_account(executor: impl SqliteExecutor<'_>) -> Result<boo
 /// before the clock was set back, and would outlast its time.
 pub(super) async fn live_session(
     executor: impl SqliteExecutor<'_>,
-    id: &SecretHash,
+    id_hash: &str,
 ) -> Result<Option<SqliteRow>, DbError> {
     let now = SystemTime::now();
     let row = sqlx::query(
@@ -725,7 +725,7 @@ pub(super) async fn live_session(
          FROM sessions s JOIN accounts a ON a.id = s.account_id \
          WHERE s.id_hash = ? AND s.last_used_at > ? AND s.created_at > ? AND s.last_used_at <= ?",
     )
-    .bind(id.to_hex())
+    .bind(id_hash)
     .bind(unix_seconds(now - SESSION_IDLE))
     .bind(unix_seconds(now - SESSION_LIFE))
     .bind(unix_seconds(now + CLOCK_STEPS))
