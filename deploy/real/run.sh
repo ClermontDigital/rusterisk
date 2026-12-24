@@ -982,18 +982,30 @@ if [ "$part" = replace ]; then
   swap yes engine "$F"
   want 'nobody can say whether a call to 000 is up on the new engine: it stays, and .env names the old one' \
     "$? $(engine)" '1 yes f e'
-  has 'it says where to look and how to go back' "$W/out" \
-    "Nobody can say whether a call to 000 is up on the new engine, so it stays. Look: docker compose exec server rusterisk-server calls   Or ask in the office. To go back: ./replace engine $E"
-  want 'and it says nothing of the old one' "$(grep -c 'The old one' "$W/out")" 0
+  has 'it says what .env names, where to look, how to keep it and how to go back' "$W/out" \
+    "Nobody can say whether a call to 000 is up on the new engine, so it stays. .env still names the old one. Look: docker compose exec server rusterisk-server calls   Or ask in the office. To keep the new one, once that ends with 0: ./replace engine $F   It runs already, so that ends no call. To go back: ./replace engine $E"
+  want 'and it does not say that the old one comes back' "$(grep -c 'The old one' "$W/out")" 0
   swap yes engine "$E"
   want 'then the way back that it names' "$? $(engine)" '0 yes e e'
   fresh
+  calls 0 0 1
+  swap yes engine "$F"
   before=$(started engine)
-  calls 0 0 11
-  swap yes engine "$E"
-  want 'the engine that .env names is healthy and does not get the site: it is not started again' \
-    "$? $(engine) $(started engine)" "1 yes e e $before"
-  has 'it says so' "$W/out" 'This engine is the one that .env names, and it does not have the site of this server.'
+  calls 0
+  swap yes engine "$F"
+  want 'or the same command again, once calls says 0: the new one is kept, .env names it, and it was not started again' \
+    "$? $(engine) $(started engine)" "0 yes f f $before"
+  for x in 1 10 11; do
+    fresh
+    before=$(started engine)
+    calls 0 0 "$x"
+    swap yes engine "$E"
+    want "the engine that .env names is healthy, and calls says $x: it stops and starts nothing" \
+      "$? $(engine) $(started engine)" "1 yes e e $before"
+    has 'it says so' "$W/out" \
+      'The engine runs, and it is the one that .env names, so there is no other to go back to. It is not started again.'
+    want 'and its last line names no way back' "$(tail -n 1 "$W/out" | grep -c './replace')" 0
+  done
   for x in 1 10 11; do
     fresh
     calls 0 0 "$x"
