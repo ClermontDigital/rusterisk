@@ -41,9 +41,9 @@ pub fn check_lines(json: &[u8], never_dials: bool) -> Result<(), String> {
     let site: Result<link::Site, _> = serde_json::from_slice(json);
     let site = site.map_err(|error| format!("this is no site: {error}"))?;
     if !never_dials && !site.trunks.is_empty() {
-        return Err("a test that may dial has a line. Take it out of the site, or use \
-                    `Site::this_test_never_dials`"
-            .into());
+        let why = "a test that may dial has a line. Take it out of the site, or use \
+                   `Site::this_test_never_dials`";
+        return Err(why.into());
     }
     for line in &site.trunks {
         let id = line.id.0;

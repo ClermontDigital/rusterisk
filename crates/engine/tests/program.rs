@@ -346,7 +346,9 @@ fn with_a_full_log(site: &Site) -> (Running, [Phone; 2]) {
         for _ in 0..100 {
             // Worth a line of the log.
             let nonsense = b"nonsense";
-            stranger.send_to(nonsense, (HERE, site.phone_port())).unwrap();
+            stranger
+                .send_to(nonsense, (HERE, site.phone_port()))
+                .unwrap();
         }
         // Its socket has no room for all of them at once.
         std::thread::sleep(Duration::from_millis(10));
