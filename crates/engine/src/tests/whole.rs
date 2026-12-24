@@ -400,8 +400,12 @@ fn phones_hear_that_their_call_is_over_when_the_exchange_has_failed() {
     fourth.answer(&invited, "180 Ringing", &to, "");
     third.expect("SIP/2.0 180");
     fails.store(true, Ordering::SeqCst);
-    // These two have only just begun.
-    third.expect("SIP/2.0 500");
+    // These two have only just begun. "Ringing" comes again until then, because it can get lost.
+    let mut said = third.next();
+    while said.start.starts_with("SIP/2.0 180") {
+        said = third.next();
+    }
+    assert!(said.start.starts_with("SIP/2.0 500"), "{}", said.start);
     fourth.expect("CANCEL ");
     for phone in [&first, &second] {
         let bye = phone.expect("BYE ");
