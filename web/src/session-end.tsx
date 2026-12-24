@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { ApiError, api, type SessionState, UNREACHABLE } from "./api.ts";
 import { serverNow } from "./clock.ts";
+import { keepLooking } from "./seen.ts";
 import { clockTime, timeLeft } from "./time.ts";
 import { Dialog } from "./ui/dialog.tsx";
 import { Button, FormError, Submit } from "./ui/form.tsx";
@@ -25,27 +26,18 @@ export function SessionEnd({ expiresAt, onAsk, onSignOut }: Props) {
   const [accepted, setAccepted] = useState<string | null>(null);
 
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    let isOver = false;
-    const check = async () => {
+    const looking = keepLooking(async (signal) => {
       const left = Date.parse(expiresAt) - serverNow();
-      if (left > WARN_BEFORE) {
-        timer = setTimeout(check, left - WARN_BEFORE + 1000);
-        return;
-      }
+      if (left > WARN_BEFORE) return left - WARN_BEFORE + 1000;
       // What this page knows may be old, because it asks only now.
       const session = await onAsk();
-      if (isOver) return;
-      if (session === null) timer = setTimeout(check, TRY_AGAIN);
-      else if (session.state === "signed_in" && session.expires_at === expiresAt) {
+      if (signal.aborted || session === null) return TRY_AGAIN;
+      if (session.state === "signed_in" && session.expires_at === expiresAt) {
         setWarnedFor(expiresAt);
       }
-    };
-    void check();
-    return () => {
-      isOver = true;
-      clearTimeout(timer);
-    };
+      return null;
+    });
+    return looking.stop;
   }, [expiresAt, onAsk]);
 
   if (warnedFor !== expiresAt || accepted === expiresAt) return null;

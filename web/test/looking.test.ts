@@ -5,6 +5,7 @@ import { test } from "node:test";
 
 import type { Device, Status } from "../src/api.ts";
 import {
+  ANNA,
   FINE,
   held,
   hurry,
@@ -169,6 +170,17 @@ test("a page that nobody can see asks for nothing, and asks at once when it is s
   const failing = open("/", counted(server({ "GET extensions": () => NO_ANSWER })));
   await failing.sees("The server does not answer.");
   await quiet(failing);
+
+  // It asks until it knows whether the session has really only 90 seconds left.
+  const expires_at = new Date(Date.now() + 90_000).toISOString();
+  let sessions = 0;
+  const session = () => {
+    sessions += 1;
+    return sessions === 1 ? { ...ANNA, expires_at } : NO_ANSWER;
+  };
+  const ending = open("/", counted(server({ "GET session": session })));
+  await until("it asks again and again", () => sessions > 5);
+  await quiet(ending);
 
   const code = { code: "the-code", expires_at: new Date(Date.now() + 600_000).toISOString() };
   const pairing = counted(server({ "POST extensions/101/pairing": () => code }));
