@@ -5,15 +5,21 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+use rusterisk_server::http::listener::WebUsers;
 use serde_json::{Value, json};
-use tokio::task::spawn_blocking;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UnixListener,
+    task::spawn_blocking,
+    time::timeout,
+};
 
 use crate::{
     people::{
         Authenticator, Browser, PASSWORD, Person, SITE, change, let_pass, sign_in, site,
         wait_for_the_next_code,
     },
-    support::{TestServer, mode},
+    support::{PATIENCE, TestServer, mode},
 };
 
 async fn names(test: &TestServer, person: &mut Person) -> Vec<String> {
@@ -256,7 +262,8 @@ fn command(test: &TestServer, url: &str, arguments: &[&str]) -> Command {
         .args(arguments)
         .env_clear()
         .env("RUSTERISK_DATA_DIR", test.path("data"))
-        .env("RUSTERISK_LISTEN", test.config.listen.to_string())
+        .env("RUSTERISK_WEB_SOCKET", &test.config.web_socket)
+        .env("RUSTERISK_NAME", "test")
         .env("RUSTERISK_URL", url);
     command
 }
@@ -540,7 +547,6 @@ async fn the_last_account_that_works_cannot_be_deleted() {
 async fn the_commands_work_with_a_bad_site_address() {
     let mut test = site().await;
     let mut alice = Person::first(&test, "alice").await;
-    test.config.listen = test.addr();
     for bad in [
         "not an address",
         "http://pbx.example",
@@ -562,6 +568,69 @@ async fn the_commands_work_with_a_bad_site_address() {
     test.stop().await;
     let healthy = run_at(&test, SITE, &["healthcheck"]).await;
     assert!(!healthy.status.success());
+}
+
+/// It runs as the same user as the server, and that user has nothing to do with the pages.
+#[tokio::test]
+async fn the_user_of_the_health_check_gets_nothing_else() {
+    let test = TestServer::without_engine(|config| {
+        let WebUsers { front, own } = config.web_users;
+        config.web_users = WebUsers {
+            front: own,
+            own: front,
+        };
+    })
+    .await;
+    let healthy = run(&test, &["healthcheck"]).await;
+    assert!(healthy.status.success(), "{healthy:?}");
+    let token = test.admin_token();
+    for (method, path) in [
+        ("GET", "/"),
+        ("GET", "/api/v1/session"),
+        ("GET", "/api/v1/status"),
+        ("POST", "/healthz"),
+        ("GET", "/healthz/"),
+        ("GET", "/nothing"),
+    ] {
+        let answer = test.call(method, path, &token, Value::Null).await;
+        assert_eq!(
+            (answer.status, answer.error()),
+            (403, "forbidden".into()),
+            "{method} {path}"
+        );
+    }
+}
+
+/// It says that it comes for nobody, and asks for the site that this server is for.
+#[tokio::test]
+async fn the_health_check_is_a_request_for_this_site() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("web.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let check = |name: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rusterisk-server"));
+        command.arg("healthcheck").env_clear();
+        command.env("RUSTERISK_WEB_SOCKET", &socket);
+        command.env("RUSTERISK_NAME", name);
+        spawn_blocking(move || command.output().unwrap().status.success())
+    };
+    let wanted = "1 0.0.0.0 0 1.3\nGET /healthz HTTP/1.1\r\nConnection: close\r\n\
+                  Host: pbx.example\r\n\r\n";
+    for (status, is_healthy) in [("200", true), ("421", false), ("503", false)] {
+        let checked = check("pbx.example");
+        let accepted = timeout(PATIENCE, listener.accept()).await;
+        let (mut stream, _) = accepted.expect("it connects").unwrap();
+        let mut request = vec![0; wanted.len()];
+        stream.read_exact(&mut request).await.unwrap();
+        assert_eq!(String::from_utf8(request).unwrap(), wanted);
+        let answer = format!("HTTP/1.1 {status} \r\n\r\n");
+        stream.write_all(answer.as_bytes()).await.unwrap();
+        assert_eq!(checked.await.unwrap(), is_healthy, "{status}");
+    }
+    // Without a name the server answers nobody.
+    for name in ["", "https://pbx.example"] {
+        assert!(!check(name).await.unwrap(), "{name}");
+    }
 }
 
 // The record

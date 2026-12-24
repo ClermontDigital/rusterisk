@@ -5,10 +5,10 @@ mod accounts;
 mod admin;
 mod audio;
 mod audit;
-pub mod client;
 mod cookie;
 mod credentials;
 mod device;
+pub mod door;
 mod error;
 pub mod limit;
 mod session;
@@ -27,7 +27,7 @@ use axum::{
     Json, Router,
     extract::{FromRequest, Request, rejection::JsonRejection},
     http::{Method, StatusCode},
-    middleware::map_response,
+    middleware::{from_fn_with_state, map_response},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::Semaphore;
@@ -36,7 +36,7 @@ use tracing::{error, warn};
 
 use self::{
     access::{Access, Routes},
-    client::TrustedProxies,
+    door::OwnHost,
     error::ApiError,
     limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
     web::WebFiles,
@@ -76,6 +76,7 @@ pub struct Service {
     pub sign_in: SignIn,
     pub web: WebFiles,
     pub ws_url: Option<String>,
+    pub host: OwnHost,
     /// Those that are not valid. The log says what is wrong with them.
     pub ignored_settings: Vec<&'static str>,
     pub pairing_code_life: Duration,
@@ -83,7 +84,6 @@ pub struct Service {
     pub link_limit: RateLimit,
     pub refusal_limit: RefusalLimit,
     pub strangers_logged: LogLimit,
-    pub trusted_proxies: TrustedProxies,
     /// Room for requests at the same time. Phones, pairing and links have their own, so that none
     /// of them can keep the admin out.
     pub requests: Semaphore,
@@ -99,17 +99,18 @@ pub struct Service {
 
 type AppState = Arc<Service>;
 
-pub fn router(service: Service, longest_request: Duration) -> Router {
+pub fn router(service: Arc<Service>, longest_request: Duration) -> Router {
     let site = service.sign_in.site.as_ref();
     let only_https = site.is_some_and(SiteUrl::is_encrypted);
     routes()
-        .build(Arc::new(service))
+        .build(service.clone())
         .layer(RequestBodyLimitLayer::new(MAX_BODY_BYTES))
         .layer(TimeoutLayer::with_status_code(
             StatusCode::SERVICE_UNAVAILABLE,
             longest_request,
         ))
         .layer(map_response(error::shape_errors))
+        .layer(from_fn_with_state(service, door::pass))
         .layer(map_response(move |response| {
             ready(error::protect(response, only_https))
         }))
@@ -469,10 +470,9 @@ async fn to_the_end<T: Send + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use std::{net::SocketAddr, path::Path, time::SystemTime};
+    use std::{net::Ipv4Addr, path::Path, time::SystemTime};
 
     use ::types::limits::SERVER_USER;
-    use axum::extract::ConnectInfo;
     use jiff::tz::TimeZone;
     use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
     use tempfile::TempDir;
@@ -482,6 +482,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        api::door::Client,
         config::Config,
         db::{Caller, NewMobile, Patience},
         engine::{EngineSettings, EngineTiming},
@@ -494,6 +495,12 @@ mod tests {
             ConnectionKey, DeviceName, DisplayName, MailAddress, PairingCode, Platform, SecretHash,
         },
         voicemail::office::until,
+    };
+
+    /// Who sends the requests of these tests.
+    pub const HERE: Client = Client {
+        address: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        is_own: false,
     };
 
     /// Looks for the engine at `engine.sock` in this folder.
@@ -605,13 +612,16 @@ mod tests {
             sign_in,
             web: WebFiles::default(),
             ws_url: Some("wss://pbx.example/ws".into()),
+            host: OwnHost {
+                name: "test".parse().ok(),
+                any_port: false,
+            },
             ignored_settings: Vec::new(),
             pairing_code_life: Duration::from_secs(600),
             pair_limit: RateLimit::new(10),
             link_limit: RateLimit::new(10),
             refusal_limit: RefusalLimit::new(60),
             strangers_logged: LogLimit::new(LINES_FOR_STRANGERS),
-            trusted_proxies: TrustedProxies::default(),
             requests: Semaphore::new(64),
             phones: Semaphore::new(64),
             pairings: Semaphore::new(16),
@@ -724,7 +734,7 @@ mod tests {
                 .uri(path)
                 .header("Authorization", format!("Bearer {token}"))
                 .header("Content-Type", "application/json")
-                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1))))
+                .extension(HERE)
                 .body(axum::body::Body::from(body))
                 .unwrap();
             let answer = routes().build(state).oneshot(request);

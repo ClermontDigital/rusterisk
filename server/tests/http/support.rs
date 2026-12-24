@@ -1,23 +1,26 @@
 use std::{
     fs,
-    net::SocketAddr,
+    net::SocketAddrV4,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, SystemTime},
 };
 
 use ::types::Timestamp;
+use preface::{Preface, Tls};
 use rusterisk_server::{
     config::{Config, Timing},
     engine::EngineTiming,
+    http::listener::WebUsers,
     server::Server,
     voicemail::{VoicemailRules, VoicemailTiming},
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::UnixStream,
     time::{sleep, timeout},
 };
 
@@ -25,6 +28,12 @@ use crate::fake_engine::FakeEngine;
 
 /// Long enough for a busy machine. Nothing waits this long when it works.
 pub const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Where a client is, unless the test says something else.
+pub const HERE: &str = "127.0.0.1";
+
+/// A user that nobody here is.
+pub const NOBODY: u32 = 65_533;
 
 pub struct TestServer {
     server: Option<Server>,
@@ -54,7 +63,13 @@ impl TestServer {
         let mut config = Config {
             data_dir: dir.path().join("data"),
             engine_socket: engine.socket().into(),
-            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+            web_socket: dir.path().join("web.sock"),
+            // The kernel sees that the tests and the server are the same user.
+            web_users: WebUsers {
+                front: fs::metadata(dir.path()).unwrap().uid(),
+                own: NOBODY,
+            },
+            name: "test".parse().ok(),
             ws_url: Some("wss://pbx.example/ws".into()),
             pair_attempts_per_minute: 1000,
             voicemail: VoicemailRules {
@@ -101,8 +116,23 @@ impl TestServer {
         self.server = Some(Server::start(self.config.clone()).await.unwrap());
     }
 
-    pub fn addr(&self) -> SocketAddr {
-        self.server.as_ref().expect("a running server").addr()
+    /// A connection of a client on this machine, as the front passes it on.
+    pub async fn connect(&self) -> UnixStream {
+        self.connect_for(HERE).await
+    }
+
+    pub async fn connect_for(&self, client: &str) -> UnixStream {
+        let mut stream = self.knock().await;
+        stream
+            .write_all(first_line(client).as_bytes())
+            .await
+            .unwrap();
+        stream
+    }
+
+    /// Without the first line.
+    pub async fn knock(&self) -> UnixStream {
+        UnixStream::connect(&self.config.web_socket).await.unwrap()
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
@@ -146,7 +176,7 @@ impl TestServer {
              Content-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
-        exchange(self.addr(), request.as_bytes()).await
+        exchange(self.connect().await, request.as_bytes()).await
     }
 
     pub async fn admin(&self, method: &str, path: &str, body: Value) -> Response {
@@ -319,25 +349,31 @@ impl Response {
     }
 }
 
+/// What the front writes in front of a connection.
+pub fn first_line(client: &str) -> String {
+    preface::write(Preface {
+        client: SocketAddrV4::new(client.parse().unwrap(), 50_000),
+        tls: Tls::V1_3,
+    })
+}
+
 /// Sends bytes exactly as given, so that tests can send what no HTTP client would.
-pub async fn exchange(addr: SocketAddr, request: &[u8]) -> Response {
-    let mut stream = TcpStream::connect(addr).await.unwrap();
+pub async fn exchange(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: &[u8]) -> Response {
     stream.write_all(request).await.unwrap();
     read_answer(stream).await
 }
 
 /// A request that has been let in, while its body is still on the way.
 pub struct Held {
-    stream: TcpStream,
+    stream: UnixStream,
     body: String,
 }
 
 impl Held {
     /// The server says "100 Continue" when it starts to wait for the body, which is after it has
     /// checked who is asking.
-    pub async fn open(addr: SocketAddr, head: &str, body: &Value) -> Self {
+    pub async fn open(mut stream: UnixStream, head: &str, body: &Value) -> Self {
         let body = body.to_string();
-        let mut stream = TcpStream::connect(addr).await.unwrap();
         let head = format!(
             "{head}Host: test\r\nConnection: close\r\nContent-Type: application/json\r\n\
              Expect: 100-continue\r\nContent-Length: {}\r\n\r\n",
@@ -357,7 +393,7 @@ impl Held {
     }
 }
 
-async fn read_answer(mut stream: TcpStream) -> Response {
+async fn read_answer(mut stream: impl AsyncRead + Unpin) -> Response {
     let mut answer = Vec::new();
     // The server may close while there is still unread input, which is an error after the answer.
     let _ = stream.read_to_end(&mut answer).await;
