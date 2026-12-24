@@ -1,0 +1,39 @@
+# Needs a nightly compiler and cargo-fuzz:
+#   cargo +nightly fuzz run --fuzz-dir crates/sound/fuzz whole -- -len_control=0
+# Without the last part most inputs are so short that nothing happens after the first call.
+[package]
+name = "sound-fuzz"
+description = "Looks for bytes and orders that crates/sound cannot take"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a part of the workspace above it.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+sound = { path = ".." }
+types = { path = "../../types", features = ["testing"] }
+
+[[bin]]
+name = "messages"
+path = "fuzz_targets/messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "whole"
+path = "fuzz_targets/whole.rs"
+test = false
+doc = false
+bench = false
+
+[profile.release]
+debug = 1
+overflow-checks = true
