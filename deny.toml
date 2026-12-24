@@ -28,6 +28,11 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
+exceptions = [
+    # Mozilla's list of certificates, which is data.
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "quoted_printable", allow = ["0BSD"] },
+]
 unused-allowed-license = "allow"
 
 [licenses.private]
