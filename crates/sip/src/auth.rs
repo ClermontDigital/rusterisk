@@ -16,7 +16,7 @@ use md5::{Digest, Md5};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use tracing::info;
-use types::{DeviceId, Lane, REALM, Random, limits};
+use types::{DeviceId, REALM, Random, limits};
 
 use crate::message::{Echo, Name, Request, Uri, split};
 
@@ -34,8 +34,17 @@ struct Device {
     digest: Box<str>,
     used: Used,
     asked: Asked,
-    /// The same in its calls for help. Nothing else can use up the room of those.
-    asked_for_help: Asked,
+    called_for_help: Asked,
+    asked_in_calls_for_help: Asked,
+}
+
+/// What a device can ask for. Each has a count of its own, so that nothing else can use up the room
+/// of a call for help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wish {
+    Ordinary,
+    CallForHelp,
+    InCallForHelp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +90,8 @@ impl Auth {
                 digest: digest.into(),
                 used: Used::default(),
                 asked: Asked::default(),
-                asked_for_help: Asked::default(),
+                called_for_help: Asked::default(),
+                asked_in_calls_for_help: Asked::default(),
             });
             self.devices.insert(device.id.clone(), known);
         }
@@ -144,15 +154,17 @@ impl Auth {
     }
 
     /// Whether this device may begin something now, or has to wait because it has begun too much.
-    pub fn may_ask(&mut self, now: Duration, device: &DeviceId, lane: Lane) -> bool {
+    pub fn may_ask(&mut self, now: Duration, device: &DeviceId, wish: Wish) -> bool {
         let Some(device) = self.devices.get_mut(device) else {
             // It was removed, and the last of its calls are about to end.
             return true;
         };
-        match lane {
-            Lane::Ordinary => device.asked.take(now),
-            Lane::Emergency => device.asked_for_help.take(now),
-        }
+        let asked = match wish {
+            Wish::Ordinary => &mut device.asked,
+            Wish::CallForHelp => &mut device.called_for_help,
+            Wish::InCallForHelp => &mut device.asked_in_calls_for_help,
+        };
+        asked.take(now)
     }
 
     fn nonce(&self, made_at: u32, serial: u64, address: IpAddr) -> String {

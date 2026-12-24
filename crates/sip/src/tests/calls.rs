@@ -1254,3 +1254,62 @@ fn what_is_left_of_calls_has_a_limit() {
     world.send(ANNA_AT, &first.unwrap());
     world.got_one(ANNA_AT, "401");
 }
+
+#[test]
+fn a_phone_that_calls_again_and_again_takes_no_room_from_another() {
+    let mut world = World::new();
+    let (bens, _) = talk_to_ben(&mut world, 1);
+    world.end(bens, Cause::HungUp);
+    world.got_one(BEN_AT, "BYE");
+    let mut anna = Phone::anna();
+    for n in 0..=types::limits::ENDED_CALLS {
+        // Calls for help have places of their own only while they last.
+        let invite = anna.invite(&mut world, if n % 2 == 0 { "000" } else { "102" });
+        world.got_one(ANNA_AT, "100");
+        let SignalEvent::Called { leg, .. } = world.event() else {
+            panic!("no call");
+        };
+        world.end(leg, Cause::NotFound);
+        let refused = world.got_one(ANNA_AT, "404");
+        let phone = anna;
+        let caller = Caller { phone, invite, leg };
+        world.send(ANNA_AT, &caller.about_invite("ACK", refused.header("To")));
+        anna = caller.phone;
+        world.wait(0.03);
+        // Ben's phone does not answer, so our BYE goes out again.
+        world.packets.clear();
+    }
+    assert_eq!(world.sip.legs.iter().count(), types::limits::ENDED_CALLS);
+    assert!(world.sip.legs.has(bens));
+    assert!(!world.repeats(4.0, BEN_AT).is_empty());
+}
+
+#[test]
+fn whoever_dials_for_help_again_and_again_always_gets_through() {
+    let mut world = World::new();
+    let mut phone = Phone::anna();
+    // As fast as fingers can, for a minute.
+    for n in 0..300 {
+        let invite = phone.invite(&mut world, "000");
+        world.got_one(ANNA_AT, "100");
+        let SignalEvent::Called { leg, .. } = world.event() else {
+            panic!("no call");
+        };
+        assert_eq!(leg.lane, Lane::Emergency);
+        let caller = Caller { phone, invite, leg };
+        let cancel = caller.about_invite("CANCEL", "<sip:000@192.168.1.2>");
+        world.send(ANNA_AT, &cancel);
+        let ended = world.got_all(ANNA_AT, &["200", "487"]).remove(1);
+        assert_eq!(world.event(), gone(leg, Gone::Cancelled));
+        // Some get lost, and then there is more to repeat.
+        if n % 3 != 0 {
+            world.send(ANNA_AT, &caller.about_invite("ACK", ended.header("To")));
+        }
+        world.wait(0.2);
+        world.packets.clear();
+        phone = caller.phone;
+    }
+    world.wait(60.0);
+    world.packets.clear();
+    world.no_leg_is_left();
+}

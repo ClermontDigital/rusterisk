@@ -25,7 +25,7 @@ use types::{
 };
 
 use crate::{
-    auth::{Auth, NotSignedIn},
+    auth::{Auth, NotSignedIn, Wish},
     dialog::tag_of_branch,
     gate::Gate,
     leg::{Context, Leg, NewCall},
@@ -430,8 +430,12 @@ impl Sip {
             return;
         };
         let (id, device) = (leg.id, leg.device().cloned());
+        let wish = match id.lane {
+            Lane::Ordinary => Wish::Ordinary,
+            Lane::Emergency => Wish::InCallForHelp,
+        };
         let may_ask = request.method == Method::Bye
-            || device.is_none_or(|it| self.auth.may_ask(now, &it, id.lane));
+            || device.is_none_or(|it| self.auth.may_ask(now, &it, wish));
         if !may_ask {
             self.reply(500, path, request, out);
             return;
@@ -506,7 +510,7 @@ impl Sip {
         let Some((device, remote)) = self.sign_in(now, path, request, false, out) else {
             return;
         };
-        if !self.auth.may_ask(now, &device, Lane::Ordinary) {
+        if !self.auth.may_ask(now, &device, Wish::Ordinary) {
             self.reply(500, path, request, out);
             return;
         }
@@ -557,7 +561,12 @@ impl Sip {
         let Some((device, remote)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
-        if !is_emergency && !self.auth.may_ask(now, &device, Lane::Ordinary) {
+        // Far more than a person can dial.
+        let wish = match is_emergency {
+            true => Wish::CallForHelp,
+            false => Wish::Ordinary,
+        };
+        if !self.auth.may_ask(now, &device, wish) {
             self.reply(500, path, request, out);
             return;
         }
