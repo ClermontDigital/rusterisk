@@ -372,14 +372,28 @@ test("what a busy server refuses is loaded as soon as it can be, without a click
   works = true;
   await list.sees("Reception");
   assert.ok(!list.says(BUSY));
+});
 
-  works = false;
-  const visitor = open("/", later("GET session"));
-  await visitor.sees("The Rusterisk server is busy");
-  await visitor.sees(BUSY);
-  works = true;
-  await visitor.click("Try again");
-  await visitor.sees("Reception");
+test("the first page goes on by itself when the server can answer again", async (t) => {
+  hurry(t);
+  for (const [refusal, title] of [
+    [new Refused(429, "too_many_requests", 1), "The Rusterisk server is busy"],
+    [NO_ANSWER, "The Rusterisk server does not answer"],
+  ] as const) {
+    let answer = (): unknown => refusal;
+    const page = open("/", server({ "GET session": () => answer() }));
+    await page.sees(title);
+    const next = held(() => ANNA);
+    let isAsked = false;
+    answer = () => {
+      isAsked = true;
+      return next.answer({}, {});
+    };
+    await until("it asks again", () => isAsked);
+    assert.ok(page.says(title), "that is so until there is an answer");
+    next.release();
+    await page.sees("Reception");
+  }
 });
 
 test("newer activity does not leave a gap above older entries", async () => {

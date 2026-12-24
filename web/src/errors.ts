@@ -227,6 +227,15 @@ export function clockHint(ahead: number): string {
   );
 }
 
+/** How long to wait before the page tries again by itself. */
+const TRY_AGAIN = 5_000;
+
+/** When to load something again by itself, in milliseconds. Null when that would not help. */
+export function loadAgainAfter(error: unknown): number | null {
+  if (!isUnanswered(error) && !isBusy(error)) return null;
+  return Math.max(TRY_AGAIN, waitAfter(error));
+}
+
 /**
  * Whether the person has to wait before another try, and how long, in milliseconds. Not while
  * another program holds the database: that can end at any moment, and a stolen phone cannot wait.
