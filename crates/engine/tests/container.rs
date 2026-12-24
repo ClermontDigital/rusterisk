@@ -263,18 +263,34 @@ impl Network {
         well(&["network", "create", "--internal", &network.0]);
         network
     }
-
-    /// Docker takes them from the private ranges.
-    fn addresses(&self) -> String {
-        let addresses = "{{(index .IPAM.Config 0).Subnet}}";
-        well(&["network", "inspect", "--format", addresses, &self.0])
-    }
 }
 
 impl Drop for Network {
     fn drop(&mut self) {
         docker(&["network", "rm", &self.0]);
     }
+}
+
+/// Docker takes them from the private ranges.
+fn addresses(network: &str) -> String {
+    let addresses = "{{(index .IPAM.Config 0).Subnet}}";
+    well(&["network", "inspect", "--format", addresses, network])
+}
+
+/// Where the engine only knows its address there by its way to other networks.
+fn in_a_data_centre_it_warns_of_its_own_network(container: &Container) {
+    let list = format!("RUSTERISK_LOCAL_NETS={}", addresses("bridge"));
+    let settings = [
+        "RUSTERISK_ADDRESS=127.0.0.1",
+        "RUSTERISK_LISTEN=0.0.0.0",
+        "RUSTERISK_PLACE=cloud",
+        &list,
+    ];
+    let mut how: Vec<&str> = settings.iter().flat_map(|it| ["--env", it]).collect();
+    how.push("rusterisk-engine");
+    let name = format!("{}-warned", container.project);
+    let engine = Alone::run(name, "bridge", &how);
+    engine.wait_until("RUSTERISK_LOCAL_NETS holds");
 }
 
 fn in_a_data_centre_it_answers_only_networks_in_the_list(container: &Container) {
@@ -316,7 +332,7 @@ fn in_a_data_centre_it_answers_only_networks_in_the_list(container: &Container) 
     assert!(said.contains(expected), "{said}");
 
     // The second one has the office address, which it warns of.
-    let own = network.addresses();
+    let own = addresses(&network.0);
     let list = format!("RUSTERISK_LOCAL_NETS={own}, 127.0.0.0/8");
     let (heard, said) = visit(&["RUSTERISK_PLACE=cloud", &list]);
     assert_eq!(heard, everything, "{said}");
@@ -434,6 +450,7 @@ fn the_container_can_do_no_more_than_it_has_to() {
 
     a_disk_that_others_have_filled_still_takes_what_matters(&container);
     in_a_data_centre_it_answers_only_networks_in_the_list(&container);
+    in_a_data_centre_it_warns_of_its_own_network(&container);
 
     // The server gets in, and nobody else, not even root or the engine's own user. Nobody can take
     // away the socket, and it needs no disk.
