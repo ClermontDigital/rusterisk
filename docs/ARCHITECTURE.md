@@ -111,7 +111,7 @@ One thread owns all calls, because a transfer, a group, a limit and "an emergenc
 
 The engine listens on `/run/engine/engine.sock` and accepts user 10001 only. While one connection lives, a second one is closed at once. The engine speaks first. The server answers with `Hello`. If anything but `Alive` comes before that, or the `Hello` has another version, the engine closes the connection and says why in its log.
 
-**Framing.** Each message is a length of 4 bytes, big endian, and then JSON. `Apply` may have 2 MB, everything else 256 KB. A length of 0 or above the limit closes the connection. Both sides send `Alive` every 2 seconds, and after 5 seconds without anything the other side counts as gone.
+**Framing.** Each message is a length of 4 bytes, big endian, and then JSON. `Apply` may have 2 MB, everything else 256 KB. A length of 0 or above the limit closes the connection. Both sides send `Alive` every 2 seconds, and after 5 seconds without anything the other side counts as gone. The server goes on with that while it waits for its database.
 
 **The names in the JSON are those of the Rust types** in `crates/link`, such as `{"Seen":{"store":"Calls","seq":7}}` and `"Alive"`. In messages, a field that is not known is ignored. In a site, it is a mistake.
 

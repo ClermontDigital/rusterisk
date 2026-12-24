@@ -11,7 +11,10 @@ use std::{
     time::Duration,
 };
 
-use ::types::{DeviceId, JournalId, Timestamp, limits::BROKEN_ROWS_TOLD};
+use ::types::{
+    DeviceId, JournalId, Timestamp,
+    limits::{BROKEN_ROWS_TOLD, SILENT_AFTER},
+};
 use link::{
     Allow, Broken, EmergencyState, EngineStatus, Entry, Event, FORMAT, OfficeStatus, Order,
     PROTOCOL, Reader, Site, Store, check,
@@ -21,7 +24,7 @@ use tokio::{
     net::{UnixListener, UnixStream},
     sync::{Semaphore, broadcast},
     task::{JoinHandle, JoinSet},
-    time::{interval, sleep, timeout},
+    time::{Instant, interval, sleep, sleep_until, timeout},
 };
 
 /// How the engine goes wrong.
@@ -119,6 +122,9 @@ struct State {
     alives: usize,
     /// Connections that were closed because there was one already.
     turned_away: usize,
+    /// How long a server can say nothing, and how often one has said nothing for longer.
+    silent_after: Duration,
+    silences: usize,
     /// What the server should not have said.
     mistakes: Vec<String>,
 }
@@ -156,6 +162,8 @@ impl FakeEngine {
                     hellos: 0,
                     alives: 0,
                     turned_away: 0,
+                    silent_after: SILENT_AFTER,
+                    silences: 0,
                     mistakes: Vec::new(),
                 }),
                 events: broadcast::channel(64).0,
@@ -303,6 +311,15 @@ impl FakeEngine {
         lock(&self.shared.state).turned_away
     }
 
+    pub fn has_patience(&self, silent_after: Duration) {
+        lock(&self.shared.state).silent_after = silent_after;
+    }
+
+    /// How often it has closed the connection because the server was silent.
+    pub fn silences(&self) -> usize {
+        lock(&self.shared.state).silences
+    }
+
     /// Says this to the server that is connected.
     pub fn says(&self, event: &Event) {
         let bytes = link::write(event).unwrap();
@@ -414,6 +431,8 @@ impl Shared {
         let mut buffer = vec![0; 4096];
         let mut held: Option<Event> = None;
         let mut has_greeted = false;
+        let mut heard = Instant::now();
+        let silent_after = lock(&self.state).silent_after;
         // The last number in each store that was sent.
         let mut told = [0; 3];
         loop {
@@ -421,6 +440,8 @@ impl Shared {
                 self.tell_journal(&mut stream, &mut told).await?;
             }
             tokio::select! {
+                // A server is not silent if something of it is waiting here to be read.
+                biased;
                 _ = alive.tick() => say(&mut stream, &Event::Alive).await?,
                 event = events.recv() => stream.write_all(&event.ok()?).await.ok()?,
                 answer = self.answers.acquire(), if held.is_some() => {
@@ -429,6 +450,7 @@ impl Shared {
                 }
                 read = stream.read(&mut buffer) => {
                     let count = read.ok().filter(|count| *count > 0)?;
+                    heard = Instant::now();
                     reader.add(&buffer[..count]);
                     while let Some(order) = self.read(&mut reader)? {
                         // The same words can mean something else in another version.
@@ -449,6 +471,10 @@ impl Shared {
                         }
                         held = self.obey(order, &mut stream).await?.or(held);
                     }
+                }
+                () = sleep_until(heard + silent_after) => {
+                    lock(&self.state).silences += 1;
+                    return None;
                 }
             }
         }

@@ -23,9 +23,6 @@ pub(super) struct Incoming {
     entries: Vec<JournalEntry>,
     /// Saved, and the engine has not heard that yet. At most one number for each store.
     pub(super) saved: Vec<(Store, u64)>,
-    /// Some could not be saved, and the connection ends then, so that they come again. Until then
-    /// nothing else is saved: the engine would hear that it can forget everything before it.
-    pub(super) ends: Option<Instant>,
 }
 
 impl Incoming {
@@ -34,14 +31,17 @@ impl Incoming {
             journal,
             entries: Vec::new(),
             saved: Vec::new(),
-            ends: None,
         }
     }
 
     /// Gives back a message that is about something else.
+    ///
+    /// After an entry that could not be saved, no other one can be until that one has come again.
+    /// The engine would hear that it can forget everything before it.
     pub(super) fn add(
         &mut self,
         message: Result<Event, Unreadable>,
+        rests: bool,
     ) -> Option<Result<Event, Unreadable>> {
         let (store, seq, at, entry) = match message {
             Ok(Event::Journal {
@@ -61,7 +61,7 @@ impl Incoming {
             }
             other => return Some(other),
         };
-        if self.ends.is_none() {
+        if !rests {
             self.entries.push(JournalEntry {
                 store,
                 seq,
@@ -94,7 +94,7 @@ impl Worker {
                 }
             }
             Err(error) => {
-                incoming.ends = Some(Instant::now() + self.timing.journal_again);
+                self.journal_rests = Some(Instant::now() + self.timing.journal_again);
                 self.complaints.add(&format!(
                     "what the call engine has written down could not be saved: {error}"
                 ));
