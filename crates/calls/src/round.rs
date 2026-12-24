@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use types::{OfferId, Rejection, Sdp, Side, SignalOrder, SoundOrder};
 
-use crate::leg::{Leg, Office};
+use crate::leg::{End, Leg, Office};
 
 /// A round that takes longer has failed. Signalling gives up earlier, except with a phone that
 /// keeps it waiting.
@@ -19,10 +19,11 @@ pub const ROUND_TIME: Duration = Duration::from_secs(100);
 /// How often we try to tell a phone the same, if it makes an offer itself at that moment each time.
 const TRIES: u8 = 5;
 
-/// A phone in a call, and how far it has come with the other one.
+/// One end of a call, and how far it has come with the other one.
 #[derive(Debug)]
 pub struct Party {
     pub leg: Leg,
+    pub end: End,
     /// The round in which it has said what counts now. `None`: nothing counts yet.
     words: Option<OfferId>,
     /// The same before that. Counts again if the last round fails after all.
@@ -76,9 +77,10 @@ enum Stage {
 
 impl Party {
     /// `next` is the number of our next offer.
-    pub fn new(leg: Leg, next: u32) -> Self {
+    pub fn new(leg: Leg, end: End, next: u32) -> Self {
         Self {
             leg,
+            end,
             words: None,
             before: None,
             knows: None,
@@ -90,6 +92,11 @@ impl Party {
             answered: None,
             next,
         }
+    }
+
+    /// Gives it a place in sound.
+    pub fn open(&mut self, office: &mut Office) {
+        self.leg.open(self.end.sound.clone(), office);
     }
 
     // The first round, which is a part of calling and answering.
