@@ -4,6 +4,7 @@
 //! need to check it again. Reading one from JSON runs the same check.
 
 mod ids;
+mod lanes;
 pub mod limits;
 mod number;
 mod numbering;

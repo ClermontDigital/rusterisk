@@ -32,7 +32,10 @@ ALL_AT_ONCE = 1  # seconds for 200 phones to sign in, and for 100 calls to begin
 MEMORY_KB = 5120  # of its own, with all calls. Measured: 2,570
 KEPT_KB = 2048  # more than before, once all calls are over. Measured: 1,190
 TIMES = 3  # that all calls are placed in a round. With fewer, a small leak does not show
-LEAK_KB = 100  # more after a second round. Measured: 48 at most, 340 if each call leaves 1 KB
+# More after a second round. Measured nine times: from 76 less to 48 more, on average 21 less, with
+# a deviation of 45. So a limit of 100 would fail for nothing once in a few hundred runs. If each
+# call leaves 1 KB, it is about 340 more, and still 220 after a round that happens to be low.
+LEAK_KB = 150
 FORGOTTEN = 35  # seconds after a call until nothing of it is kept. SIP itself asks for 32
 TALK = 10  # seconds
 WORK_MS = 5_000  # of the processor in that time. Measured: 725 to 2,161, 21 times
