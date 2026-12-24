@@ -57,10 +57,12 @@ fn the_sentence_is_as_long_as_the_limits_say() {
 fn a_ringing_tone_has_its_rhythm() {
     let (sound, pause) = recording(Clip::Ringing).unwrap();
     assert_eq!((sound.len(), pause), (3 * SECOND, 0));
-    let is_silent = |sound: &[u8]| sound.iter().all(|byte| *byte == SILENCE);
-    let parts = [0..3200, 3200..4800, 4800..8000, 8000..24000];
-    let parts = parts.map(|part| is_silent(&sound[part]));
-    assert_eq!(parts, [false, true, false, true]);
+    // Each 20 ms of it, so that no part can be shorter or longer.
+    let sounds = |part: &[u8]| part.iter().any(|byte| *byte != SILENCE);
+    let parts: Vec<bool> = sound.chunks(160).map(sounds).collect();
+    let expected = [(true, 20), (false, 10), (true, 20), (false, 100)];
+    let expected = expected.map(|(sounds, times)| vec![sounds; times]);
+    assert_eq!(parts, expected.concat());
     // The two that are the strongest in it, of all that end with a whole wave.
     let mut tones: Vec<u32> = (300..600).step_by(50).collect();
     tones.sort_by(|a, b| strength(&sound[..3200], *b).total_cmp(&strength(&sound[..3200], *a)));

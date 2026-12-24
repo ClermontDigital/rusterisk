@@ -104,7 +104,12 @@ fn after_another_clip_the_sentence_begins_at_its_first_word() {
         (play(&[Clip::Ringing], true), SECOND * 4),
         (sentence(), SECOND * 5),
     ] {
+        let due = bench.sound.next_due();
         assert_eq!(bench.order(order), [READY]);
+        // The first packet of the new clip comes when the next one of the old clip would have come.
+        if !heard.is_empty() {
+            assert_eq!(bench.sound.next_due(), due);
+        }
         heard.extend(bench.listen(time));
     }
     let sound = in_a_row(&heard);
