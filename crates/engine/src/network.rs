@@ -83,6 +83,8 @@ pub trait Signalling: Send + 'static {
     fn dropped(&self) -> Vec<(IpAddr, u32)>;
     /// How many legs there are, also those that only finish their last messages.
     fn legs(&self) -> usize;
+    /// Those that have not ended, the ones for help first.
+    fn open(&self) -> Vec<LegId>;
     /// Whether to refuse new ordinary calls.
     fn busy(&mut self, refuse_ordinary: bool);
     /// Only after a panic in one of the functions that take `out`, and with the same `out`.
@@ -121,6 +123,10 @@ impl Signalling for Sip {
 
     fn legs(&self) -> usize {
         Sip::legs(self, Lane::Emergency) + Sip::legs(self, Lane::Ordinary)
+    }
+
+    fn open(&self) -> Vec<LegId> {
+        Sip::open(self)
     }
 
     fn busy(&mut self, refuse_ordinary: bool) {
@@ -202,13 +208,12 @@ impl<S: Signalling> NetworkThread<S> {
     async fn say_goodbye(&mut self, end: Option<Duration>, pulse: &Pulse) {
         let now = self.clock.now().since_start;
         let end = end.unwrap_or_else(|| now.saturating_add(self.goodbye));
-        if self.signalling.legs() > 0 {
-            // If the exchange has failed or hangs, it has not ended its calls itself.
-            for lane in [Lane::Emergency, Lane::Ordinary] {
-                let legs = Vec::new();
-                let none = SignalOrder::Check { lane, legs };
-                self.step(|signalling, now, out| signalling.order(now, none, out));
-            }
+        // If the exchange has failed or hangs, it has not ended its calls itself. Those that have
+        // only just begun end as well: a phone that has our 100 waits without a limit.
+        for leg in self.signalling.open() {
+            let why = Cause::Broken;
+            let end = SignalOrder::End { leg, why };
+            self.step(|signalling, now, out| signalling.order(now, end, out));
         }
         while self.signalling.legs() > 0 && !self.has_come(Some(end)) {
             pulse.beat();
@@ -422,8 +427,6 @@ mod tests {
         Busy(bool),
         /// With its revision.
         Site(u64),
-        /// Without any leg.
-        Check(Lane),
     }
 
     /// Answers each message with its length and an event, and then breaks if it began with `BROKEN`.
@@ -434,6 +437,7 @@ mod tests {
         due: Option<Duration>,
         /// Each timer ends one.
         legs: usize,
+        open: Vec<LegId>,
     }
 
     impl Signalling for StandIn {
@@ -452,12 +456,8 @@ mod tests {
         }
 
         fn order(&mut self, _: Now, order: SignalOrder, out: &mut Out) {
-            let leg = match order {
-                SignalOrder::End { leg, .. } => leg,
-                SignalOrder::Check { lane, legs } if legs.is_empty() => {
-                    return self.told.add(Told::Check(lane));
-                }
-                _ => unreachable!(),
+            let SignalOrder::End { leg, .. } = order else {
+                unreachable!();
             };
             self.told.add(Told::Order(leg.n));
             if leg.n == RINGS_ANOTHER {
@@ -488,6 +488,10 @@ mod tests {
 
         fn legs(&self) -> usize {
             self.legs
+        }
+
+        fn open(&self) -> Vec<LegId> {
+            self.open.clone()
         }
 
         fn due(&mut self, _: Now, _: &mut Out) {
@@ -563,6 +567,7 @@ mod tests {
                 order_itself: inside,
                 due: None,
                 legs: 0,
+                open: Vec::new(),
             },
             clock: Clock::start(),
             socket,
@@ -884,6 +889,13 @@ mod tests {
             drop(orders);
             bench.thread.goodbye = goodbye;
             bench.thread.signalling.legs = legs;
+            // One that breaks does not keep the others from hearing of their end.
+            let open = [
+                leg(Lane::Emergency, 1),
+                leg(Lane::Ordinary, BROKEN.into()),
+                leg(Lane::Ordinary, 2),
+            ];
+            bench.thread.signalling.open = open.into();
             bench.thread.signalling.due = Some(Duration::from_millis(10));
             // It must not begin a call that nobody can answer any more.
             let (phone, _) = phone();
@@ -894,8 +906,11 @@ mod tests {
             assert!(time < LONG, "{time:?}");
             assert!(legs == 1 || time >= goodbye, "{time:?}");
             let expected = [
-                Told::Check(Lane::Emergency),
-                Told::Check(Lane::Ordinary),
+                Told::Order(1),
+                Told::Order(BROKEN.into()),
+                Told::Recovered(0, 1),
+                Told::Order(BROKEN_LEG),
+                Told::Order(2),
                 Told::Due,
             ];
             assert_eq!(bench.told.take(), expected);

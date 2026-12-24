@@ -291,6 +291,14 @@ impl Sip {
         self.legs.iter().filter(|leg| leg.id.lane == lane).count()
     }
 
+    /// The legs that have not ended, those of emergency calls first.
+    pub fn open(&self) -> Vec<LegId> {
+        let open = self.legs.iter().filter(|leg| leg.is_open());
+        let mut open: Vec<LegId> = open.map(|leg| leg.id).collect();
+        open.sort_by_key(|leg| leg.lane);
+        open
+    }
+
     /// Who has sent the most from where no phone can be, and at least how many packets. Not more
     /// than the status has room for.
     pub fn dropped(&self) -> Vec<(IpAddr, u32)> {

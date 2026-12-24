@@ -193,6 +193,26 @@ fn a_phone_that_was_quicker_knows_better() {
     assert_eq!(kept(&mut world), before);
 }
 
+/// Without the exchange, somebody else has to end them, and nobody waits until they are older.
+#[test]
+fn every_leg_is_open_until_it_ends_and_those_for_help_come_first() {
+    let mut world = World::new();
+    let contact = Phone::ben().register(&mut world);
+    let anna = Caller::calls(&mut world, "102").leg;
+    let help = LegId {
+        lane: Lane::Emergency,
+        ..leg(1)
+    };
+    call(&mut world, help, contact);
+    world.got_one(BEN_AT, "INVITE");
+    assert_eq!(world.sip.open(), [help, anna]);
+    world.end(anna, Cause::Broken);
+    // It still waits for the ACK of the phone.
+    world.got_one(ANNA_AT, "500");
+    assert_eq!(world.sip.legs(Lane::Ordinary), 1);
+    assert_eq!(world.sip.open(), [help]);
+}
+
 // Messages that got lost between the exchange and us.
 
 fn check(world: &mut World, lane: Lane, legs: &[LegId]) {
