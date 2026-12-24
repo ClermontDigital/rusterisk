@@ -46,3 +46,4 @@ test "$code" = 0 || test "$code" = 9                          # once they have m
 rm "${trial:?}"; sync
 echo 'THE OLD SERVER RUNS, with the data from before the update.'
 if test ! -e "$data/machine"; then echo 'The pages wait. Type: docker compose exec server rusterisk-server restored ACCOUNT'; fi
+echo 'Calls to 000 since the update are not in this record. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
