@@ -19,8 +19,16 @@ pub enum Caller {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Destination {
-    Contact(ContactId),
-    Trunk { trunk: TrunkId, number: Box<str> },
+    /// `contact` is where the exchange saw this phone last. If it has moved since then, it rings
+    /// where it is now.
+    Contact {
+        device: DeviceId,
+        contact: ContactId,
+    },
+    Trunk {
+        trunk: TrunkId,
+        number: Box<str>,
+    },
 }
 
 /// Who is calling, as the other phone shows it. `None`: hidden.

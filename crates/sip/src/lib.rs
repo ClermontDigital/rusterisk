@@ -20,8 +20,8 @@ use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
 use link::Site;
 use tracing::{debug, error, info};
 use types::{
-    CallId, Caller, Cause, ContactId, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker,
-    Net, Now, Random, Refusal, Registration, Sdp, Shown, SignalEvent, SignalOrder, limits,
+    CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
+    Random, Refusal, Registration, Sdp, Shown, SignalEvent, SignalOrder, limits,
 };
 
 use crate::{
@@ -150,11 +150,11 @@ impl Sip {
                 call,
                 sdp,
             } => match to {
-                Destination::Contact(_) if self.legs.has(leg) => {
+                Destination::Contact { .. } if self.legs.has(leg) => {
                     error!(?leg, "a leg cannot be called twice");
                 }
-                Destination::Contact(contact) => {
-                    self.call(now, (leg, contact), &shown, call, &sdp, out);
+                Destination::Contact { device, .. } => {
+                    self.call(now, (leg, device), &shown, call, &sdp, out);
                 }
                 Destination::Trunk { .. } => {
                     error!(?leg, "trunks cannot be called yet");
@@ -514,18 +514,18 @@ impl Sip {
     fn call(
         &mut self,
         now: Duration,
-        (id, contact): (LegId, ContactId),
+        (id, device): (LegId, DeviceId),
         shown: &Shown,
         call: Option<CallId>,
         sdp: &Sdp,
         out: &mut Out,
     ) {
-        let Some((device, contact)) = self.registrar.find_contact(contact) else {
-            // The phone has left or moved since the exchange looked.
+        let Some(contact) = self.registrar.find(&device) else {
+            // The phone has left since the exchange looked.
             out.events.push(unavailable(id));
             return;
         };
-        let (device, target, path) = (device.clone(), contact.uri.clone(), contact.path);
+        let (target, path) = (contact.uri.clone(), contact.path);
         let office = self.settings.office;
         let host = host(office);
         let call = NewCall {

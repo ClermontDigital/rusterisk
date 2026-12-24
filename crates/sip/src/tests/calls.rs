@@ -435,7 +435,7 @@ fn what_a_called_phone_is_sent() {
     let id = types::CallId::generate(&mut Repeatable::new(3));
     world.order(SignalOrder::Call {
         leg: leg(1),
-        to: Destination::Contact(contact),
+        to: bens_phone(contact),
         shown: Shown {
             number: Some("#1 1\r\nEvil: yes".into()),
             name: Some("A \"b\" \\ c\r\nEvil: yes".into()),
@@ -503,7 +503,7 @@ fn a_hidden_caller() {
     let contact = Phone::ben().register(&mut world);
     world.order(SignalOrder::Call {
         leg: leg(1),
-        to: Destination::Contact(contact),
+        to: bens_phone(contact),
         shown: Shown {
             number: None,
             name: None,
@@ -1069,12 +1069,31 @@ fn legs_do_not_depend_on_each_other() {
 }
 
 #[test]
-fn a_contact_that_is_not_there() {
+fn a_phone_that_has_just_moved_rings_where_it_is_now() {
     let mut world = World::new();
     let old = Phone::ben().register(&mut world);
-    Phone::new(BEN, "ben's", "192.168.1.12:40001").register(&mut world);
+    let moved = "192.168.1.12:40001";
+    let new = Phone::new(BEN, "ben's", moved).register(&mut world);
+    assert_ne!(old, new);
+    call(&mut world, leg(1), old);
+    let invite = world.got_one(moved, "INVITE");
+    assert_eq!(invite.start(), format!("INVITE sip:{BEN}@{moved};x=y SIP/2.0"));
+    world.no_event();
+}
+
+#[test]
+fn a_phone_that_has_just_left() {
+    let mut world = World::new();
+    let mut ben = Phone::ben();
+    let contact = ben.register(&mut world);
+    let to = format!("<sip:{BEN}@192.168.1.2>");
+    let leaves = "Contact: *\r\nExpires: 0\r\n";
+    ben.signed(&mut world, "REGISTER", "sip:192.168.1.2", &to, leaves);
+    world.got_one(BEN_AT, "200");
+    let device = DeviceId::parse(BEN).unwrap();
+    assert_eq!(world.event(), SignalEvent::Unregistered { device });
     let leg = leg(1);
-    call(&mut world, leg, old);
+    call(&mut world, leg, contact);
     let (code, why) = (0, Refusal::Unavailable);
     assert_eq!(world.event(), SignalEvent::Refused { leg, code, why });
     world.nothing_went_out();

@@ -538,10 +538,15 @@ fn ring_ben(world: &mut World, n: u64) -> (LegId, Got) {
     (leg(n), world.got_one(BEN_AT, "INVITE"))
 }
 
+fn bens_phone(contact: ContactId) -> Destination {
+    let device = DeviceId::parse(BEN).unwrap();
+    Destination::Contact { device, contact }
+}
+
 fn call(world: &mut World, leg: LegId, contact: ContactId) {
     world.order(SignalOrder::Call {
         leg,
-        to: Destination::Contact(contact),
+        to: bens_phone(contact),
         shown: Shown {
             number: Some("101".into()),
             name: Some("Anna \"A\" O'Brien".into()),
