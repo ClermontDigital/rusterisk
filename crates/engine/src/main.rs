@@ -399,14 +399,12 @@ impl Threads {
             meter,
         } = self;
         drop(end);
+        // Nothing is logged from here on. If nobody reads the log, whoever writes to it waits for
+        // ever, and this is the thread that has to notice it.
         let hung = tokio::select! {
-            _ = asked.recv() => {
-                info!("stopping");
-                None
-            }
+            _ = asked.recv() => None,
             // The others follow.
             _ = ended.recv() => None,
-            // Not logged here: the log may be what the thread waits for. The end says it.
             thread = look_after(&mut watchdog, &meter, patience.look_every) => Some(thread),
         };
         let _ = stop.send(());
