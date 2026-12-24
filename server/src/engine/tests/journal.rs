@@ -265,7 +265,9 @@ async fn an_engine_never_thinks_that_a_slow_database_is_a_server_that_is_gone() 
     setup.until_nothing_waits().await;
     assert_eq!(setup.fake.silences(), 0);
 
-    let hellos = setup.fake.hellos();
+    // It counts them when it reads them.
+    let hellos = 2;
+    until(|| async { (setup.fake.hellos() == hellos).then_some(()) }).await;
     for is_entry in [true, false] {
         let held = setup.hold_database().await;
         if is_entry {

@@ -533,6 +533,32 @@ async fn an_engine_that_has_no_time_is_asked_again() {
     );
 }
 
+/// It has answered each time, so nothing has ended because of the site.
+#[tokio::test]
+async fn a_site_that_the_engine_refuses_never_has_to_wait() {
+    let (logged, _guard) = capture(tracing::Level::INFO);
+    let setup = Setup::new().await;
+    let settled = || logged.text().matches("has all changes again").count();
+    let before = settled();
+    setup.fake.goes_wrong(Fault::IsBusy);
+    setup.store("102").await;
+    setup.engine.update();
+    for _ in 0..4 {
+        setup.until_reason("too much to do").await;
+        setup.fake.stop();
+        setup.until_reason("cannot be reached").await;
+        setup.fake.start_again();
+    }
+    setup.until_reason("too much to do").await;
+    // The site before it is still in use and saved, and that is not what the log is about.
+    setup.wait_in_vain().await;
+    assert_eq!(settled(), before);
+    assert_eq!(setup.engine.set_aside(), None);
+    setup.fake.goes_wrong(Fault::None);
+    setup.until_nothing_waits().await;
+    assert_eq!(settled(), before + 1);
+}
+
 #[tokio::test]
 async fn the_newest_format_that_both_know_is_used() {
     let setup = Setup::with(IMPATIENT, false).await;
@@ -659,6 +685,17 @@ async fn the_engine_says_whether_the_changes_are_saved() {
     setup.fake.goes_wrong(Fault::None);
     setup.until_nothing_waits().await;
     assert_eq!(setup.fake.asked().len(), asked + 1);
+
+    // What it says about another site says nothing about this one.
+    setup.fake.goes_wrong(Fault::CannotSave);
+    setup.fake.has(Some(link::Site {
+        revision: 1,
+        ..setup.fake.site().unwrap()
+    }));
+    let status = || async { setup.engine.status().filter(|now| now.revision == 1) };
+    assert!(!until(status).await.saved);
+    setup.wait_in_vain().await;
+    assert_eq!(setup.engine.pending(), None);
 }
 
 /// That would end the calls that work with the site before it.
@@ -875,7 +912,10 @@ async fn a_site_that_has_worked_for_long_does_not_wait() {
     assert!(setup.add("102").await);
     for _ in 0..4 {
         setup.until_reason("cannot save them to its disk").await;
-        sleep(Duration::from_millis(500)).await;
+        // Someone looks whether there is anything new, and that is no new beginning.
+        sleep(Duration::from_millis(250)).await;
+        assert!(setup.engine.apply().await);
+        sleep(Duration::from_millis(250)).await;
         setup.fake.stop();
         setup.fake.has(Some(before.clone()));
         setup.fake.start_again();
