@@ -1,7 +1,6 @@
 import { useState } from "react";
 
 import { api } from "../api.ts";
-import type { Farewell } from "../app.tsx";
 import {
   Field,
   FormError,
@@ -16,6 +15,7 @@ import { useAction } from "../ui/hooks.ts";
 import { WarningIcon } from "../ui/icons.tsx";
 import { Link, PageTitle } from "../ui/navigation.tsx";
 import { NotEncrypted } from "../ui/not-encrypted.tsx";
+import type { Farewell } from "../visitor.tsx";
 
 const ENDED =
   "You were signed out. That happens when you sign out in another tab, after 30 minutes without " +

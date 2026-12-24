@@ -17,7 +17,8 @@ npm run dev      # http://localhost:5173, with the server at http://localhost:80
 ## Rules
 
 - **Only files of our own.** The server sends a policy that blocks everything else: no script or style inside the page, no other sites, no `data:` addresses. The build is set up for that in `vite.config.ts`.
-- **Few dependencies.** React shows the pages and `uqr` draws QR codes. Everything else is only for building and testing.
+- **Few dependencies.** React shows the pages and `uqr` draws QR codes. Everything else is only for building and testing. `test/built.ts` fails when there is a fourth.
+- **Small, above all for someone with a link from an email.** They wait for the first script before they can play a message, often on a phone. It has only what `src/app.tsx` imports: `/pair`, `/voicemail` and what they need. Everything for people who sign in is in a second script. `test/built.ts` has a limit for each. When the first reaches its limit, something in it has to move to the second. When the second does, the page that is opened least gets a script of its own, in the same way. A new page is no reason to raise a limit.
 - **Secrets stay on the page.** Passwords, codes and keys are never put into the browser's storage, into an address or into a log. The key of a link from an email comes in the address, and `src/pages/mail-link.tsx` takes it out before it shows anything.
 - **Recordings stay out of the cache.** `src/ui/recording.tsx` fetches them with `no-store` and plays them from memory. Only one is there at a time, and it goes with the page. That is why the policy needs `media-src blob:` and nothing more.
 - **Requests that nobody asked for** carry `background: true` in `src/api.ts`. Otherwise a page that is left open would keep its session going for ever. They are made only while the page is seen, with the helpers in `src/seen.ts`.
@@ -48,7 +49,7 @@ Since the pages moved to the new call engine, nobody has opened any of them in a
 | Place | What |
 |---|---|
 | `src/*.ts` | The logic, without React, and its tests |
-| `src/app.tsx`, `src/shell.tsx` | Who sees what, and what is around every page |
+| `src/app.tsx`, `src/visitor.tsx`, `src/shell.tsx` | What every address begins with, who sees what, and what is around every page |
 | `src/pages/` | One file for each page |
 | `src/ui/` | What the pages share |
 | `test/` | Tests that draw the pages in a stand-in for a browser, with a server that says what the test wants. They cannot see sizes, colours or how a real browser treats dialogs |
