@@ -117,6 +117,31 @@ fn a_call_that_such_a_phone_takes_back() {
     world.no_leg_is_left();
 }
 
+/// It believes to have another address than we see, and does not ask for `rport`.
+#[test]
+fn a_phone_behind_a_router_is_reached_through_it() {
+    let router = "192.168.1.12:40001";
+    let mut world = World::new();
+    let mut ben = Phone::new(BEN, "ben's", "10.11.12.7:5060");
+    ben.sends_from = Some(router.into());
+    let to = format!("<sip:{BEN}@192.168.1.2>");
+    let here = "Contact: <sip:ben@10.11.12.7:5060>\r\n";
+    for code in ["401", "200"] {
+        let request = ben.request("REGISTER", "sip:192.168.1.2", &to, here);
+        world.send(router, &request);
+        let reply = world.got_one(router, code);
+        if code == "401" {
+            ben.take_challenge(&reply);
+        }
+    }
+    let SignalEvent::Registered { contact, .. } = world.event() else {
+        panic!("not here");
+    };
+    call(&mut world, leg(1), contact);
+    let invite = world.got_one(router, "INVITE");
+    assert_eq!(invite.start(), "INVITE sip:ben@10.11.12.7:5060 SIP/2.0");
+}
+
 /// Section 18.2.2 of RFC 3261, and RFC 3581 for `rport`.
 #[test]
 fn the_port_of_a_reply() {
@@ -125,9 +150,13 @@ fn the_port_of_a_reply() {
         ("192.168.1.12:5062", 5062),
         ("192.168.1.12", 5060),
         ("phone.example : 7000 ", 7000),
-        ("[2001:db8::1]:5070", 5070),
-        // Where it says that it is changes nothing, only on which port.
-        ("203.0.113.9:5070", 5070),
+        // A router has changed the address, so nobody knows the port there. That goes beyond the
+        // RFC.
+        ("203.0.113.9:5070", 49_152),
+        ("203.0.113.9", 49_152),
+        ("[2001:db8::1]:5070", 49_152),
+        ("[::ffff:192.168.1.12]:5070", 5070),
+        ("[::ffff:192.168.1.13]:5070", 49_152),
         ("192.168.1.12:5062;maddr=203.0.113.9", 5062),
         ("192.168.1.12:5062;received=203.0.113.9", 5062),
         ("192.168.1.12:5062;rport", 49_152),

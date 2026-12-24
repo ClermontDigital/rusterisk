@@ -40,7 +40,9 @@ use crate::{
     gate::{Dropped, Gate},
     leg::{Context, Leg, NewCall, Party},
     legs::Legs,
-    message::{ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response},
+    message::{
+        ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response, WRONG_CONTACT,
+    },
     registrar::{Change, Registrar},
     transaction::{Key, Replies},
 };
@@ -141,6 +143,7 @@ pub struct Sip {
     legs: Legs,
     begun: Option<Begun>,
     cannot_register: Complaints,
+    ran_out: Complaints,
     cannot_read: Complaints,
     strangers: Strangers,
     breaks: Complaints,
@@ -159,6 +162,7 @@ impl Sip {
             legs: Legs::default(),
             begun: None,
             cannot_register: Complaints::default(),
+            ran_out: Complaints::default(),
             cannot_read: Complaints::default(),
             strangers: Strangers::default(),
             breaks: Complaints::default(),
@@ -425,13 +429,23 @@ impl Sip {
         for leg in self.legs.due(now) {
             self.step(now, leg, out, |leg, cx| leg.due(cx));
         }
-        for (device, _) in self.registrar.expire(now) {
-            out.events.push(unregistered(device));
-        }
+        self.expire(now, out);
         self.begin(out);
         self.registrar.ask(now, self.settings.office, out);
+        // Whoever has just stopped replying may have stayed only because it did.
+        self.expire(now, out);
         self.replies.forget(now);
         self.forget_removed();
+    }
+
+    fn expire(&mut self, now: Duration, out: &mut Out) {
+        for (device, path) in self.registrar.expire(now) {
+            if let Some(unsaid) = self.ran_out.add(now) {
+                let address = path.remote().map(display);
+                info!(unsaid, %device, address, "a phone did not sign in again in time");
+            }
+            out.events.push(unregistered(device));
+        }
     }
 
     /// When to call `due`, counted from the start.
@@ -673,11 +687,14 @@ impl Sip {
         }
         let random = &mut *self.random;
         let change = self.registrar.register(now, &device, path, request, random);
-        let code = change.as_ref().map_or_else(|code| *code, |_| 200);
+        let code = change.as_ref().map_or_else(|(code, _)| *code, |_| 200);
         let contact = self.registrar.find(&device);
         let mut draft = request.echo.reply(code, &self.auth.tag(&request.echo));
         if let Some(contact) = contact.filter(|_| code == 200) {
-            draft = draft.header("Contact", contact.describe(now));
+            // Some phones read only one of the two.
+            let (uri, seconds) = (&contact.uri, contact.seconds_left(now));
+            draft = draft.header("Contact", format!("<{uri}>;expires={seconds}"));
+            draft = draft.header("Expires", seconds);
         }
         let reply = draft.finish(None);
         out.packets.push((path, reply.clone()));
@@ -695,9 +712,9 @@ impl Sip {
             }
             (Ok(Change::Gone), _) => out.events.push(unregistered(device)),
             (Ok(_), _) => {}
-            (Err(code), _) => {
+            (Err((code, why)), _) => {
                 if let Some(unsaid) = self.cannot_register.add(now) {
-                    info!(unsaid, %device, code, "a phone could not register");
+                    info!(unsaid, %device, code, "a phone could not register: {why}");
                 }
             }
         }
@@ -711,16 +728,19 @@ impl Sip {
             return;
         }
         let dialled = request.uri.user.as_deref().and_then(Dialled::parse);
-        let is_emergency = dialled.as_ref().is_some_and(|it| it.emergency().is_some());
+        let is_emergency = request.uri.is_for_help();
         let (lane, most) = match is_emergency {
             true => (Lane::Emergency, limits::EMERGENCY_LEGS),
             false => (Lane::Ordinary, limits::LEGS),
         };
         let request = &*as_wanted(request, lane);
-        let Some(contact) = contact(request, path, lane) else {
-            self.unreadable(now, path, "a mistake in its Contact");
-            self.reply(400, path, request, out);
-            return;
+        let contact = match contact(request, path, lane) {
+            Ok(contact) => contact,
+            Err(why) => {
+                self.unreadable(now, path, why);
+                self.reply(400, path, request, out);
+                return;
+            }
         };
         if self.refuses_ordinary && !is_emergency {
             self.reply(503, path, request, out);
@@ -874,15 +894,14 @@ fn as_wanted(request: &Request, lane: Lane) -> Cow<'_, Request> {
 }
 
 /// Where the later requests of a call are addressed to. For a call for help there is always a
-/// place: the one that it comes from.
-fn contact(request: &Request, path: Path, lane: Lane) -> Option<String> {
-    let contact = match lane {
-        Lane::Ordinary => request.contact(),
-        Lane::Emergency => request.any_contact(),
-    };
-    let here = path.remote().filter(|_| lane == Lane::Emergency);
-    let here = here.map(|here| format!("sip:{here}"));
-    contact.map(str::to_owned).or(here)
+/// place: the one that it comes from. The error says what is wrong.
+fn contact(request: &Request, path: Path, lane: Lane) -> Result<String, &'static str> {
+    if lane == Lane::Ordinary {
+        return request.contact().map(str::to_owned);
+    }
+    let here = path.remote().map(|here| format!("sip:{here}"));
+    let contact = request.any_contact().map(str::to_owned);
+    contact.or(here).ok_or(WRONG_CONTACT)
 }
 
 /// Nothing is kept of it, and it is never repeated.

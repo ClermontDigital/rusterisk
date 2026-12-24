@@ -106,6 +106,8 @@ A round of offer and answer about sound has an ID as well, so an answer that com
 | Any limit | `crates/types/src/limits.rs`. No other file repeats a limit |
 | What is refused before it is read | `crates/sip/src/gate.rs` |
 | How phones sign in | `crates/sip/src/auth.rs`, `registrar.rs` |
+| Whether a phone is still there | `crates/sip/src/asking.rs` |
+| What a phone hears and says in a call | `crates/sip/src/leg.rs`, from its first message to its last. What changes in between, such as hold, is in `leg/rounds.rs`. How often a message is repeated, and when we give up, is in `transaction.rs` |
 | Codecs, and where sound is sent | `crates/sound/src/sdp.rs`, `relay.rs` |
 | Sockets, threads, settings | `crates/engine/src` |
 | What a site may contain | `crates/link/src/site.rs`, and its rules in `check.rs` |
