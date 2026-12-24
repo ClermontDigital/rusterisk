@@ -112,10 +112,9 @@ impl Db {
     /// Somebody has looked through phones and accounts, and removed what should not be there.
     pub async fn check_older_copy(&self, by: &Caller) -> Result<(), DbError> {
         let mut tx = self.begin_for(by).await?;
-        let done =
-            sqlx::query("UPDATE site SET older_since = NULL WHERE older_since IS NOT NULL")
-                .execute(&mut *tx)
-                .await?;
+        let done = sqlx::query("UPDATE site SET older_since = NULL WHERE older_since IS NOT NULL")
+            .execute(&mut *tx)
+            .await?;
         if done.rows_affected() > 0 {
             self.record_site(&mut tx, by, Action::CheckOlderCopy)
                 .await?;
@@ -315,10 +314,7 @@ mod tests {
         assert!(db.older_copy().await.unwrap().is_some());
         assert!(!notice(newer).await);
         // Also if it is the same as before, because the engine knows that number as something else.
-        assert_eq!(
-            db.revision_of("a", newer, None).await.unwrap(),
-            newer + 1
-        );
+        assert_eq!(db.revision_of("a", newer, None).await.unwrap(), newer + 1);
         let by = Caller::admin();
         for _ in 0..2 {
             db.check_older_copy(&by).await.unwrap();
@@ -413,7 +409,12 @@ mod tests {
         let (_dir, db) = open().await;
         let plan = format!("EXPLAIN QUERY PLAN {REMOVED_AMONG}");
         let plan = sqlx::query(&plan).bind("[]").fetch_all(&db.pool);
-        let steps: Vec<String> = plan.await.unwrap().iter().map(|r| r.get("detail")).collect();
+        let steps: Vec<String> = plan
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get("detail"))
+            .collect();
         assert!(
             steps.iter().any(|step| step.contains("audit_by_device")),
             "{steps:?}"

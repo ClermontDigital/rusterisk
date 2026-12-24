@@ -208,8 +208,9 @@ async fn what_the_engine_does_not_like_is_not_called_applied() {
     test.engine.dislikes(&[]);
     test.engine.dislikes_new_phones();
     let path = "/api/v1/extensions/101";
-    let added = test.admin("POST", &format!("{path}/devices"), Value::Null);
-    assert_eq!(added.await.json()["applied"], false);
+    let devices = format!("{path}/devices");
+    let added = test.admin("POST", &devices, Value::Null).await;
+    assert_eq!(added.json()["applied"], false);
     assert_eq!(test.pair("101").await["applied"], false);
     assert_eq!(test.create("103").await["applied"], false);
     let renamed = test.admin("PATCH", path, json!({"name": "Sam"})).await;
