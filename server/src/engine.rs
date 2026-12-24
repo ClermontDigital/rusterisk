@@ -45,7 +45,10 @@ mod aside;
 mod journal;
 
 pub use self::aside::{InUse, SetAside};
-use self::{aside::Untold, journal::Incoming};
+use self::{
+    aside::{Relapses, Untold},
+    journal::Incoming,
+};
 
 /// More than can ring at once.
 const WAITING_WAKES: usize = 1024;
@@ -76,6 +79,10 @@ pub struct EngineTiming {
     pub ask_every: Duration,
     /// After running for so long with a site, the engine has not failed with it.
     pub settled_after: Duration,
+    /// How long a site waits that the engine has come back without twice in a row, and how long
+    /// after that.
+    pub relapse_first: Duration,
+    pub relapse_later: Duration,
     /// When the engine has to send its journal again after it could not be saved.
     pub journal_again: Duration,
     /// When a mail says that the journal is not saved, and how often it says so.
@@ -96,6 +103,8 @@ impl Default for EngineTiming {
             save_again: Duration::from_secs(5 * 60),
             ask_every: Duration::from_secs(10),
             settled_after: Duration::from_secs(60),
+            relapse_first: Duration::from_secs(10 * 60),
+            relapse_later: Duration::from_secs(60 * 60),
             journal_again: Duration::from_secs(60),
             warn_after: Duration::from_secs(3 * 60),
             warn_every: Duration::from_secs(24 * 60 * 60),
@@ -133,6 +142,8 @@ enum Trouble {
     Write(FrameError),
     #[error("it has failed with this site at every start, and has set it aside")]
     SetAside(InUse),
+    #[error("it has taken this site more than once, and came back without it each time")]
+    GoesBack(InUse, Instant),
     #[error("it has to send its journal again, because that could not be saved")]
     JournalNotSaved,
 }
@@ -177,6 +188,16 @@ impl Trouble {
             Self::SetAside(InUse::EmergencyOnly) => {
                 "The call engine has failed with this site at every start, so no phone is signed \
                  in. It tries again by itself. Change something, or have it tried again now."
+            }
+            Self::GoesBack(InUse::Previous, _) => {
+                "The call engine keeps going back to an older configuration, so a phone that was \
+                 removed since then may work again. Its disk may be full or broken. After a while \
+                 it gets the newest one again. Change something, or try it again now."
+            }
+            Self::GoesBack(InUse::EmergencyOnly, _) => {
+                "The call engine keeps going back to an older configuration, so no phone is signed \
+                 in. Its disk may be full or broken. After a while it gets the newest one again. \
+                 Change something, or try it again now."
             }
             Self::Refused(Broken { row, rule }) => {
                 return format!("The call engine refused the changes, because of {row}: {rule}")
@@ -282,6 +303,7 @@ impl Engine {
             in_use: None,
             refused: Vec::new(),
             untold: None,
+            relapses: Relapses::default(),
             settles: None,
             last_warning: None,
             complaints: Complaints::default(),
@@ -386,6 +408,7 @@ struct Worker {
     /// Rows that the engine did not take, since the last change.
     refused: Vec<Broken>,
     untold: Option<Untold>,
+    relapses: Relapses,
     /// When the site that is in use has worked for long enough.
     settles: Option<Instant>,
     last_warning: Option<Instant>,
@@ -497,6 +520,7 @@ impl Worker {
         let is_same = self.in_use.is_some_and(|site| {
             greeting.database == Some(site.database) && greeting.revision == site.revision
         });
+        self.relapses.comes_back(greeting, &self.timing);
         self.settles = is_same.then(|| Instant::now() + self.timing.settled_after);
         let has_it = is_same && self.refused.is_empty();
         if has_it {
@@ -546,8 +570,11 @@ impl Worker {
                     // The connection is still good for waking phones.
                     Err(trouble) => {
                         let wait = self.failed(target, &trouble);
-                        let is_final = matches!(trouble, Trouble::SetAside(_));
-                        again = (!is_final).then(|| Instant::now() + wait);
+                        again = match trouble {
+                            Trouble::SetAside(_) => None,
+                            Trouble::GoesBack(_, until) => Some(until),
+                            _ => Some(Instant::now() + wait),
+                        };
                     }
                 }
             }
@@ -649,8 +676,14 @@ impl Worker {
                 // The engine has tried it by itself.
                 return Ok(Step::Nothing(id));
             }
-            self.is_set_aside(revision, to.uses()).await;
+            self.is_set_aside(revision, to.uses(), None).await;
             return Err(Trouble::SetAside(to.uses()));
+        }
+        if to.revision < revision
+            && let Some(until) = self.relapses.hold(revision)
+        {
+            self.is_set_aside(revision, to.uses(), Some(until)).await;
+            return Err(Trouble::GoesBack(to.uses(), until));
         }
         described.site.revision = revision;
         let site = Box::new(described.site);
@@ -713,6 +746,7 @@ impl Worker {
     /// Says when to send it again, which is only needed if the engine could not save it.
     fn applied(&mut self, target: u64, id: SiteId, is_saved: bool) -> Option<Instant> {
         self.in_use = Some(id);
+        self.relapses.takes(id.revision);
         self.untold = None;
         self.settles = Some(Instant::now() + self.timing.settled_after);
         self.backoff.reset();

@@ -72,6 +72,8 @@ struct OfficeView {
 struct SetAsideView {
     since: String,
     in_use: &'static str,
+    /// Null when the engine has set it aside itself.
+    again_at: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -162,6 +164,7 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
     let set_aside = state.engine.set_aside().map(|aside| SetAsideView {
         since: rfc3339(aside.since),
         in_use: aside.in_use.as_str(),
+        again_at: aside.again_at.map(rfc3339),
     });
     let removed_phones = match &status {
         // What the engine has said last can be from before the last change.
