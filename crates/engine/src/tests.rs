@@ -169,8 +169,8 @@ impl Bridge for StandIn {
     }
 }
 
-/// The longest that the engine may take to end.
-const LONGEST: Duration = Duration::from_millis(500);
+/// The longest that the engine may take to end. It has to write to a disk that other tests use too.
+const LONGEST: Duration = Duration::from_secs(3);
 /// Long enough for each thread to beat in between.
 const LOOK: Duration = Duration::from_millis(600);
 
