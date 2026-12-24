@@ -8,7 +8,8 @@ use types::{
 
 use super::*;
 use crate::{
-    Allow, Broken, Budget, EmergencyState, EngineStatus, Entry, PROTOCOL, Party, Tried, Way, check,
+    Allow, Broken, Budget, EmergencyState, EngineStatus, Entry, LineStatus, OfficeStatus, PROTOCOL,
+    Party, Tried, Way, check,
     sample::{SMALL, largest, small},
 };
 
@@ -271,9 +272,35 @@ fn status(registered: usize) -> EngineStatus {
         registered: (0..registered)
             .map(|_| DeviceId::generate(&mut random))
             .collect(),
-        emergency: EmergencyState::NoRoute,
+        lines: (0..limits::TRUNKS).map(line).collect(),
+        offices: [
+            EmergencyState::LineAnswers,
+            EmergencyState::OtherOffice,
+            EmergencyState::NoTrunkAnswers,
+            EmergencyState::NoRoute,
+        ]
+        .map(|emergency| OfficeStatus {
+            office: OfficeId(1),
+            emergency,
+        })
+        .to_vec(),
+        minutes: 1000,
+        overseas_minutes: 2,
         dropped: vec![("2001:db8::1".parse().unwrap(), 9)],
         warnings: vec!["There is no route for 000.".into()],
+    }
+}
+
+fn line(n: usize) -> LineStatus {
+    LineStatus {
+        trunk: TrunkId(u32::try_from(n).unwrap()),
+        state: TrunkState::NoReply,
+        since: at(0),
+        calls: 3,
+        minutes: 100,
+        seen_at: Some("203.0.113.10".parse().unwrap()),
+        unlisted: vec!["2001:db8::1".parse().unwrap(); limits::STRANGE_THINGS_TOLD],
+        unknown: vec![Dialled::parse("+61733336666").unwrap(); limits::STRANGE_THINGS_TOLD],
     }
 }
 
@@ -343,7 +370,9 @@ fn the_largest_site_fits() {
         allow: Allow::default(),
     };
     let bytes = write(&order).unwrap();
-    assert!(bytes.len() < 1_000_000, "{} bytes", bytes.len());
+    // With some room for what a later version adds.
+    let most = limits::APPLY_BYTES * 9 / 10;
+    assert!(bytes.len() < most, "{} bytes", bytes.len());
     reads_back(&order);
 }
 
@@ -523,6 +552,19 @@ fn a_site_that_cannot_be_read_says_which_one_it_was() {
     }
 }
 
+/// From a server that is older than this engine.
+#[test]
+fn a_site_of_an_earlier_version_is_refused_with_the_reason() {
+    let json = r#"{"Apply":{"site":{"format":1,"database":"5f0c6d1e2b3a49788796a5b4c3d2e1f0",
+        "revision":9,"zone":"UTC","extensions":[],"trunks":[],"emergency":[]},
+        "allow":{"remove_all_phones":false,"other_database":false,"remove_emergency":false}}}"#;
+    let Err(Unreadable::Site { revision, why }) = read_one::<Order>(&frame(json.as_bytes())) else {
+        panic!("it was read");
+    };
+    assert_eq!(revision, 9);
+    assert!(why.starts_with("missing field `offices`"), "{why}");
+}
+
 /// The reason goes into logs and back over the connection.
 #[test]
 fn no_reason_quotes_a_value() {
@@ -546,6 +588,11 @@ fn no_reason_quotes_a_value() {
         "\"Desk\"",
         "\"National\"",
         "\"203.0.113.0/24\"",
+        "\"+61733334444\"",
+        "\"08:30\"",
+        "\"2026-12-25\"",
+        "\"NZ\"",
+        "\"https://office.example.com\"",
         "null",
         "true",
     ] {

@@ -1,11 +1,11 @@
 //! What happens to a call, by who calls and what they dialled. The order of the rules is here, and
 //! the site only fills it in.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, net::IpAddr};
 
 use link::{Device, Extension, Site};
 use types::{
-    Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, ExtensionNumber, Shown,
+    Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, ExtensionNumber, OfficeId, Shown,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -90,6 +90,24 @@ fn fault(dialled: &Dialled) -> Option<Step> {
 #[cfg(not(any(test, feature = "faults")))]
 fn fault(_: &Dialled) -> Option<Step> {
     None
+}
+
+/// Where someone calls from: the office whose network it is, or else the one of the number that this
+/// person shows, or else the first one. `None`: the site has none.
+pub fn office(site: &Site, from: &Caller, address: IpAddr) -> Option<OfficeId> {
+    let mut offices = site.offices.iter();
+    let of_network = offices.find(|it| it.networks.iter().any(|net| net.contains(address)));
+    let of_number = || {
+        let Caller::Device(id) = from else {
+            return None;
+        };
+        let shows = owner(site, id)?.0.shows.as_ref()?;
+        let number = site.numbers.iter().find(|it| it.number == *shows)?;
+        let trunk = site.trunks.iter().find(|it| it.id == number.trunk)?;
+        site.offices.iter().find(|it| it.id == trunk.office)
+    };
+    let office = of_network.or_else(of_number);
+    office.or(site.offices.first()).map(|it| it.id)
 }
 
 /// Whose phone this is. `None`: it is not in the site.

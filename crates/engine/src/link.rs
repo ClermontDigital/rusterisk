@@ -4,6 +4,7 @@
 //! only when nothing is wrong with it.
 
 use std::{
+    collections::BTreeSet,
     convert::Infallible,
     fs::{self, Permissions},
     io, mem,
@@ -15,8 +16,8 @@ use std::{
 };
 
 use link::{
-    Allow, Broken, EmergencyState, EngineStatus, Event, FORMAT, FrameError, Order, PROTOCOL,
-    Reader, Site, Unreadable,
+    Allow, Broken, EmergencyState, EngineStatus, Event, FORMAT, FrameError, OfficeStatus, Order,
+    PROTOCOL, Reader, Site, Trunk, Unreadable,
 };
 use thiserror::Error;
 use tokio::{
@@ -29,7 +30,7 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    DeviceId, JournalId, LegId,
+    DeviceId, JournalId, LegId, OfficeId,
     limits::{ALIVE_EVERY, SILENT_AFTER},
 };
 
@@ -418,7 +419,7 @@ impl Desk {
         self.ask(Task::Look(say));
         let seen = seen.await.ok()?;
         let site = self.site();
-        let has_route = site.as_ref().is_some_and(|site| !site.emergency.is_empty());
+        let offices = site.as_deref().map(offices);
         let no_site = site.is_none().then_some(NO_SITE);
         let warnings = no_site.into_iter().chain(self.memory.level().warning());
         Some(Event::Status(Box::new(EngineStatus {
@@ -429,16 +430,27 @@ impl Desk {
             emergency_legs: seen.emergency_legs.try_into().unwrap_or(u16::MAX),
             memory_mb: used_mb(),
             registered: seen.registered,
-            emergency: if has_route {
-                // No trunk can be called yet.
-                EmergencyState::NoTrunkAnswers
-            } else {
-                EmergencyState::NoRoute
-            },
+            // No trunk can be called yet.
+            lines: Vec::new(),
+            offices: offices.unwrap_or_default(),
+            minutes: 0,
+            overseas_minutes: 0,
             dropped: seen.dropped,
             warnings: warnings.map(Into::into).collect(),
         })))
     }
+}
+
+/// What a call to emergency services would find. No trunk can be called yet.
+fn offices(site: &Site) -> Vec<OfficeStatus> {
+    let emergency = match site.emergency.is_empty() {
+        true => EmergencyState::NoRoute,
+        false => EmergencyState::NoTrunkAnswers,
+    };
+    let offices = site.offices.iter().map(|office| office.id);
+    offices
+        .map(|office| OfficeStatus { office, emergency })
+        .collect()
 }
 
 /// 0 if the system does not say it.
@@ -486,8 +498,7 @@ fn accidents(old: Option<&Site>, new: &Site, allow: Allow) -> Vec<Broken> {
         return Vec::new();
     };
     let has_phones = |site: &Site| site.extensions.iter().any(|it| !it.devices.is_empty());
-    let has_route = |site: &Site| !site.emergency.is_empty();
-    let found = [
+    let accidents = [
         (
             has_phones(old) && !has_phones(new) && !allow.remove_all_phones,
             "This would remove every phone.",
@@ -496,13 +507,25 @@ fn accidents(old: Option<&Site>, new: &Site, allow: Allow) -> Vec<Broken> {
             old.database != new.database && !allow.other_database,
             "This is the site of another database.",
         ),
-        (
-            has_route(old) && !has_route(new) && !allow.remove_emergency,
-            "This would remove the last route to emergency services.",
-        ),
     ];
-    let found = found.into_iter().filter(|(is_one, _)| *is_one);
-    found.map(|(_, text)| rule(text)).collect()
+    let accidents = accidents.into_iter().filter(|(is_one, _)| *is_one);
+    let mut accidents: Vec<Broken> = accidents.map(|(_, text)| rule(text)).collect();
+    if !allow.remove_emergency {
+        let (before, after) = (offices_with_routes(old), offices_with_routes(new));
+        accidents.extend(before.difference(&after).map(|office| {
+            rule(format!(
+                "This would remove the last route to emergency services of office {office}."
+            ))
+        }));
+    }
+    accidents
+}
+
+/// Without a trunk of its own, a call for help from an office shows the address of another one.
+fn offices_with_routes(site: &Site) -> BTreeSet<OfficeId> {
+    let has_route = |trunk: &&Trunk| site.emergency.iter().any(|it| it.trunk == trunk.id);
+    let trunks = site.trunks.iter().filter(has_route);
+    trunks.map(|trunk| trunk.office).collect()
 }
 
 #[cfg(test)]

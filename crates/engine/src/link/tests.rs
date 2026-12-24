@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use link::Store;
+use link::{EmergencyRoute, Office, Store};
 use tempfile::TempDir;
 use types::{Lane, TrunkId};
 
@@ -260,7 +260,7 @@ fn a_site_is_applied_once_all_threads_use_it() {
     let mut server = bench.server();
     let mut new = site();
     new.revision = 8;
-    new.extensions.truncate(1);
+    new.extensions[1].devices.clear();
     server.say(&apply(new.clone()));
     let Task::Site(found, use_it) = bench.task() else {
         panic!("not a site");
@@ -318,7 +318,7 @@ fn a_site_with_a_mistake_is_refused_by_this_thread_alone() {
     // As large as it can be, and wrong from the first row to the last.
     let mut large = site();
     let extension = large.extensions[0].clone();
-    large.extensions = vec![extension; 4_000];
+    large.extensions = vec![extension; 6_000];
     let order = apply(large);
     assert!(link::write(&order).unwrap().len() > types::limits::APPLY_BYTES / 2);
     server.say(&order);
@@ -392,18 +392,76 @@ fn what_is_usually_an_accident_needs_a_word_from_the_server() {
     assert_eq!(accidents(Some(&old), &all, none).len(), 3);
 }
 
+/// The other office would still have help, but would send it to the wrong address.
+#[test]
+fn each_office_keeps_a_route_to_emergency_services() {
+    let mut old = site();
+    old.offices.push(Office {
+        id: OfficeId(2),
+        ..old.offices[0].clone()
+    });
+    // The second and the third are in the other office.
+    for (id, office) in [(2, 2), (3, 2)] {
+        old.trunks.push(Trunk {
+            id: TrunkId(id),
+            office: OfficeId(office),
+            ..old.trunks[0].clone()
+        });
+        old.emergency.push(EmergencyRoute {
+            trunk: TrunkId(id),
+            ..old.emergency[0].clone()
+        });
+    }
+    let found = |kept: &[u32], allow| {
+        let mut new = old.clone();
+        new.emergency.retain(|route| kept.contains(&route.trunk.0));
+        let found = accidents(Some(&old), &new, allow);
+        let rules = found.into_iter().map(|Broken { row, rule }| {
+            assert_eq!(&*row, "site");
+            String::from(rule)
+        });
+        rules.collect::<Vec<_>>()
+    };
+    let last_of = |office: u32| {
+        format!("This would remove the last route to emergency services of office {office}.")
+    };
+    let none = Allow::default();
+    assert_eq!(found(&[1, 2], none), Vec::<String>::new());
+    assert_eq!(found(&[1, 3], none), Vec::<String>::new());
+    assert_eq!(found(&[1], none), [last_of(2)]);
+    assert_eq!(found(&[2, 3], none), [last_of(1)]);
+    assert_eq!(found(&[], none), [last_of(1), last_of(2)]);
+    let allowed = Allow {
+        remove_emergency: true,
+        ..none
+    };
+    assert_eq!(found(&[], allowed), Vec::<String>::new());
+    // A trunk that moves takes its route along.
+    let mut moved = old.clone();
+    moved.trunks[0].office = OfficeId(2);
+    assert_eq!(accidents(Some(&old), &moved, none).len(), 1);
+}
+
 #[test]
 fn the_status_says_how_things_are() {
-    for (site, warnings, emergency) in [
-        (None, vec![NO_SITE.into()], EmergencyState::NoRoute),
-        (Some(site()), vec![], EmergencyState::NoTrunkAnswers),
+    let offices = |emergency| {
+        let office = OfficeId(1);
+        vec![OfficeStatus { office, emergency }]
+    };
+    for (site, warnings, offices) in [
+        (None, vec![NO_SITE.into()], vec![]),
+        (
+            Some(site()),
+            vec![],
+            offices(EmergencyState::NoTrunkAnswers),
+        ),
         (
             Some(Site {
                 emergency: Vec::new(),
                 ..site()
             }),
             vec![],
-            EmergencyState::NoRoute,
+            offices(EmergencyState::NoRoute),
         ),
     ] {
         let revision = site.as_ref().map_or(0, |site| site.revision);
@@ -437,7 +495,10 @@ fn the_status_says_how_things_are() {
                 emergency_legs: 2,
                 memory_mb: status.memory_mb,
                 registered,
-                emergency,
+                lines: vec![],
+                offices,
+                minutes: 0,
+                overseas_minutes: 0,
                 dropped,
                 warnings,
             }
@@ -559,7 +620,8 @@ fn no_order_counts_before_a_greeting_in_our_version() {
 #[test]
 fn a_length_that_nobody_may_send_ends_the_connection() {
     let bench = bench(own_user(), None);
-    for length in [0, 1024 * 1024 + 1, u32::MAX] {
+    let too_long = u32::try_from(types::limits::APPLY_BYTES).unwrap() + 1;
+    for length in [0, too_long, u32::MAX] {
         let mut server = bench.server();
         server.write(&length.to_be_bytes());
         assert_eq!(server.hear(), None);

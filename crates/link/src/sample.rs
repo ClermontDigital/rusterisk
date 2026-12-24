@@ -1,29 +1,69 @@
 //! Sites for the tests.
 
+use std::iter;
+
 use types::{
-    DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionNumber, KeyHash, MailboxId, Repeatable,
+    CountryCode, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionNumber, FullNumber,
+    GroupId, KeyHash, MailboxId, Net, NumberKind, OfficeId, Origin, Random, Repeatable, ScheduleId,
     Secret, SipDigest, TrunkId, limits,
 };
 
-use crate::{Device, EmergencyRoute, Extension, FORMAT, NumberFormat, Site, Trunk, TrunkSignIn};
+use crate::{
+    Day, Device, EmergencyRoute, Extension, Group, Hours, NumberFormat, Office, Open,
+    OutsideNumber, Prompt, Schedule, ShownIn, Site, SpecialDay, Spending, Target, TimeOfDay, Trunk,
+    TrunkSignIn,
+};
 
-/// Two extensions, a trunk and a route for 000. It follows every rule. The passwords are
-/// `example-101` and `example-102`, and the connection key is `example-key`.
+/// Two extensions, a trunk and a route for 000, and at least one of everything else. It follows
+/// every rule. The passwords are `example-101` and `example-102`, and the connection key is
+/// `example-key`.
 pub const SMALL: &str = include_str!("../testdata/site.json");
 
 pub fn small() -> Site {
     serde_json::from_str(SMALL).unwrap()
 }
 
+/// Large IDs are longer when they are written.
+fn id(n: usize) -> u32 {
+    u32::MAX - u32::try_from(n).unwrap()
+}
+
+fn extension(n: usize) -> ExtensionNumber {
+    ExtensionNumber::parse(&(900_000 + n).to_string()).unwrap()
+}
+
+/// 15 digits.
+pub fn full_number(n: usize) -> FullNumber {
+    FullNumber::parse(&format!("+670000000{n:06}")).unwrap()
+}
+
+/// The longest one that takes so many steps.
+pub fn long_target(steps: usize) -> Target {
+    if steps <= 1 {
+        return Target::Extension(extension(0));
+    }
+    Target::ByHours {
+        schedule: ScheduleId(id(0)),
+        open: Box::new(long_target(steps - 1)),
+        closed: Box::new(long_target(steps - 1)),
+    }
+}
+
 /// As much of everything as the rules allow, and each text as long as it can be.
 pub fn largest() -> Site {
     let mut random = Repeatable::new(1);
     let name = DisplayName::parse(&"é".repeat(39)).unwrap();
-    let extension = |place: usize| {
+    // The last part cannot be a number.
+    let host = |n: usize| -> Box<str> {
+        let host = [&*"a".repeat(63); 4].join(".");
+        format!("{n:03}{}", &host[5..]).into()
+    };
+    let user: Box<str> = "u".repeat(128).into();
+    let extensions = (0..limits::EXTENSIONS).map(|place| {
         let devices = (0..limits::DEVICES / limits::EXTENSIONS).map(|n| {
             let id = DeviceId::generate(&mut random);
             Device {
-                digest: SipDigest::new(&id, &Secret::parse("example").unwrap()),
+                digest: Some(SipDigest::new(&id, &Secret::parse("example").unwrap())),
                 id,
                 kind: DeviceKind::App,
                 connection_key: Some(KeyHash::of(&format!("{place} {n}"))),
@@ -32,44 +72,261 @@ pub fn largest() -> Site {
             }
         });
         Extension {
-            number: ExtensionNumber::parse(&(900_000 + place).to_string()).unwrap(),
+            number: extension(place),
             name: name.clone(),
             devices: devices.collect(),
-            mailbox: Some(MailboxId(u32::MAX - u32::try_from(place).unwrap())),
+            mailbox: Some(MailboxId(id(place))),
+            shows: Some(full_number(place)),
+            minutes_a_day: Some(u32::MAX),
         }
+    });
+    let extensions = extensions.collect();
+    let networks = |place: usize, count: usize| -> Vec<Net> {
+        let (place, first) = (0xf000 + place, 0xf000);
+        let network = |n| format!("2001:db8:ffff:ffff:ffff:ffff:{place:x}:{n:x}/128");
+        let networks = (first..first + count).map(network);
+        networks.map(|net| net.parse().unwrap()).collect()
     };
-    let extensions = (0..limits::EXTENSIONS).map(extension).collect();
-    let ids = (0..limits::TRUNKS).map(|n| TrunkId(u32::MAX - u32::try_from(n).unwrap()));
-    let networks = |n: usize| format!("2001:db8:ffff:ffff:ffff:ffff:ffff:{:x}/128", 0xf000 + n);
-    let trunk = |id| Trunk {
-        id,
+    let office = |n| Office {
+        id: OfficeId(id(n)),
         name: name.clone(),
-        server: [&*"a".repeat(63); 4].join(".")[3..].into(),
+        networks: networks(n, limits::NETWORKS_PER_OFFICE),
+        area_code: "07".into(),
+    };
+    let trunk = |n: usize| Trunk {
+        id: TrunkId(id(n)),
+        name: name.clone(),
+        office: OfficeId(id(n / 2)),
+        server: host(n),
         port: Some(u16::MAX),
-        networks: (0..limits::NETWORKS_PER_TRUNK)
-            .map(|n| networks(n).parse().unwrap())
-            .collect(),
+        networks: networks(100 + n, limits::NETWORKS_PER_TRUNK),
+        our_port: limits::TRUNK_PORTS.start() + u16::try_from(n).unwrap(),
+        inside: false,
         sign_in: Some(TrunkSignIn {
-            user: "u".repeat(128).into(),
+            user: user.clone(),
             password: Secret::parse(&"\u{10ffff}".repeat(128)).unwrap(),
             register: false,
         }),
-        calls: limits::CALLS_PER_TRUNK,
-        area_code: "07".into(),
+        domain: Some(host(n)),
+        from_user: Some(user.clone()),
+        shown_in: ShownIn::AssertedIdentity,
+        main_number: full_number(n),
         sends: NumberFormat::InternationalWithPlus,
+        calls: limits::CALLS_PER_TRUNK,
+        minutes_a_day: u32::MAX,
     };
-    let route = |trunk| EmergencyRoute {
-        trunk,
-        shows: "+123456789012345".into(),
-        callback: ExtensionNumber::parse("900000").unwrap(),
+    let number = |n: usize| OutsideNumber {
+        number: full_number(n),
+        trunk: TrunkId(id(n % limits::TRUNKS)),
+        target: long_target(limits::TARGET_STEPS),
+        if_unreachable: Some(full_number(999_999)),
     };
+    let route = |n| EmergencyRoute {
+        trunk: TrunkId(id(n)),
+        callback: extension(n),
+    };
+    let group = |n: usize| Group {
+        id: GroupId(id(n)),
+        number: Some(extension(limits::EXTENSIONS + n)),
+        name: name.clone(),
+        members: (0..limits::MEMBERS_PER_GROUP).map(extension).collect(),
+        seconds: *limits::GROUP_SECONDS.end(),
+        then: Some(long_target(limits::TARGET_STEPS - 1)),
+    };
+    let time = |text| TimeOfDay::parse(text).unwrap();
+    let hours = Hours {
+        from: time("00:00"),
+        to: time("24:00"),
+    };
+    let day = Day::Wednesday;
+    let first = jiff::civil::date(2027, 1, 1);
+    let special = |date| SpecialDay {
+        date,
+        open: vec![hours; limits::OPENINGS_PER_DAY],
+    };
+    let zone: Box<str> = "America/Argentina/ComodRivadavia".into();
+    let schedule = |n| Schedule {
+        id: ScheduleId(id(n)),
+        name: name.clone(),
+        zone: zone.clone(),
+        week: vec![Open { day, hours }; limits::OPENINGS_PER_WEEK],
+        special: iter::successors(Some(first), |date| date.tomorrow().ok())
+            .take(limits::SPECIAL_DAYS)
+            .map(special)
+            .collect(),
+    };
+    let letters = b'A'..=b'Z';
+    let countries = letters.clone().flat_map(|a| letters.clone().map(move |b| [a, b]));
+    let country = |letters: [u8; 2]| CountryCode::parse(str::from_utf8(&letters).unwrap()).unwrap();
+    let spending = Spending {
+        minutes_a_day: u32::MAX,
+        extension_minutes_a_day: u32::MAX,
+        overseas_minutes_a_day: u32::MAX,
+        overseas: countries.map(country).collect(),
+    };
+    let origin = |n| Origin::parse(&format!("https://{}:65535", host(n))).unwrap();
     Site {
-        format: FORMAT,
-        database: DatabaseId::generate(&mut Repeatable::new(2)),
         revision: u64::MAX,
-        zone: "America/Argentina/ComodRivadavia".into(),
+        zone: zone.clone(),
+        offices: (0..limits::OFFICES).map(office).collect(),
         extensions,
-        trunks: ids.clone().map(trunk).collect(),
-        emergency: ids.map(route).collect(),
+        trunks: (0..limits::TRUNKS).map(trunk).collect(),
+        numbers: (0..limits::NUMBERS).map(number).collect(),
+        emergency: (0..limits::TRUNKS).map(route).collect(),
+        allowed: ALL_KINDS.to_vec(),
+        spending: Some(spending),
+        groups: (0..limits::GROUPS).map(group).collect(),
+        schedules: (0..limits::SCHEDULES).map(schedule).collect(),
+        origins: (0..limits::ORIGINS).map(origin).collect(),
+        ..Site::empty(DatabaseId::generate(&mut Repeatable::new(2)))
     }
+}
+
+const ALL_KINDS: [NumberKind; 4] = [
+    NumberKind::Landline,
+    NumberKind::Mobile,
+    NumberKind::Shared,
+    NumberKind::Free,
+];
+
+/// Decides like a dice.
+struct Dice(Repeatable);
+
+impl Dice {
+    /// Less than `most`, which is at least 1.
+    fn roll(&mut self, most: usize) -> usize {
+        let mut bytes = [0; 8];
+        self.0.fill(&mut bytes);
+        let most = u64::try_from(most).unwrap();
+        usize::try_from(u64::from_le_bytes(bytes) % most).unwrap()
+    }
+
+    fn is_heads(&mut self) -> bool {
+        self.roll(2) == 0
+    }
+
+    fn one_of<T: Clone>(&mut self, all: &[T]) -> T {
+        all[self.roll(all.len())].clone()
+    }
+
+    /// Some of these, in another order.
+    fn some_of<T: Clone>(&mut self, all: &[T]) -> Vec<T> {
+        let mut rest = all.to_vec();
+        let count = self.roll(all.len() + 1);
+        let take = |_| rest.swap_remove(self.roll(rest.len()));
+        (0..count).map(take).collect()
+    }
+
+    fn target(&mut self, steps: usize, site: &Site) -> Target {
+        let number = self.one_of(&site.extensions).number;
+        match self.roll(6) {
+            0 if site.extensions[0].mailbox.is_some() => {
+                Target::Messages(site.extensions[0].number.clone())
+            }
+            1 => Target::Say(self.one_of(&[Prompt::Closed, Prompt::NotInUse])),
+            // Those that are there already lead to no other group, so this is the last step.
+            2 if steps >= 2 && !site.groups.is_empty() => {
+                Target::Group(self.one_of(&site.groups).id)
+            }
+            3 | 4 if steps >= 3 && !site.schedules.is_empty() => Target::ByHours {
+                schedule: self.one_of(&site.schedules).id,
+                open: Box::new(self.target(steps - 1, site)),
+                closed: Box::new(self.target(steps - 1, site)),
+            },
+            _ => Target::Extension(number),
+        }
+    }
+}
+
+/// Some site that follows every rule.
+pub fn random(seed: u64) -> Site {
+    let model = small();
+    let mut dice = Dice(Repeatable::new(seed));
+    let mut site = Site {
+        revision: seed,
+        origins: dice.some_of(&model.origins),
+        allowed: dice.some_of(&ALL_KINDS),
+        spending: model.spending.clone(),
+        ..Site::empty(model.database)
+    };
+    for n in 0..=dice.roll(3) {
+        site.offices.push(Office {
+            id: OfficeId(u32::try_from(n).unwrap()),
+            networks: vec![format!("10.{n}.0.0/16").parse().unwrap()],
+            ..model.offices[0].clone()
+        });
+    }
+    if site.offices.len() == 1 && dice.is_heads() {
+        site.offices[0].networks.clear();
+    }
+    for n in 0..=dice.roll(8) {
+        site.extensions.push(Extension {
+            number: extension(n),
+            mailbox: dice.is_heads().then_some(MailboxId(id(n))),
+            shows: None,
+            devices: match n {
+                0 | 1 if dice.is_heads() => model.extensions[n].devices.clone(),
+                _ => Vec::new(),
+            },
+            ..model.extensions[0].clone()
+        });
+    }
+    for n in 0..dice.roll(3) {
+        site.schedules.push(Schedule {
+            id: ScheduleId(id(n)),
+            ..model.schedules[0].clone()
+        });
+    }
+    for n in 0..dice.roll(4) {
+        let then = dice.target(1, &site);
+        let extensions: Vec<_> = site.extensions.iter().map(|it| it.number.clone()).collect();
+        let mut members = dice.some_of(&extensions);
+        if members.is_empty() {
+            members.push(extension(0));
+        }
+        site.groups.push(Group {
+            id: GroupId(id(n)),
+            number: dice.is_heads().then(|| extension(100 + n)),
+            members,
+            then: dice.is_heads().then_some(then),
+            ..model.groups[0].clone()
+        });
+    }
+    for n in 0..dice.roll(5) {
+        let shown_in = dice.one_of(&[ShownIn::Nowhere, ShownIn::From, ShownIn::RemotePartyId]);
+        site.trunks.push(Trunk {
+            id: TrunkId(id(n)),
+            office: dice.one_of(&site.offices).id,
+            our_port: limits::TRUNK_PORTS.start() + u16::try_from(n).unwrap(),
+            main_number: full_number(n),
+            shown_in,
+            ..model.trunks[0].clone()
+        });
+    }
+    for n in 0..site.trunks.len() * 3 {
+        let target = dice.target(limits::TARGET_STEPS, &site);
+        site.numbers.push(OutsideNumber {
+            number: full_number(n),
+            trunk: site.trunks[n % site.trunks.len()].id,
+            target,
+            if_unreachable: dice.is_heads().then(|| full_number(500 + n)),
+        });
+    }
+    for trunk in dice.some_of(&site.trunks) {
+        site.emergency.push(EmergencyRoute {
+            trunk: trunk.id,
+            callback: dice.one_of(&site.extensions).number,
+        });
+    }
+    if let Some(trunk) = site.trunks.first() {
+        let shows = Some(trunk.main_number.clone());
+        for extension in &mut site.extensions {
+            if dice.is_heads() {
+                extension.shows.clone_from(&shows);
+            }
+        }
+    } else if dice.is_heads() {
+        site.spending = None;
+    }
+    site
 }

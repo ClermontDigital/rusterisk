@@ -335,11 +335,13 @@ impl Origin {
 }
 
 /// Phones on a desk speak plain SIP over UDP. The app has a connection of its own and encrypts its
-/// sound.
+/// sound. So does a page in a browser, but it has no password: each of its connections is opened
+/// with a ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DeviceKind {
     Desk,
     App,
+    Browser,
 }
 
 #[cfg(test)]

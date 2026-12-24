@@ -161,7 +161,7 @@ pub const ORIGINS: usize = 10;
 
 // The connection between the engine and the server.
 
-pub const APPLY_BYTES: usize = MB;
+pub const APPLY_BYTES: usize = 2 * MB;
 pub const MESSAGE_BYTES: usize = 256 * KB;
 pub const ALIVE_EVERY: Duration = Duration::from_secs(2);
 pub const SILENT_AFTER: Duration = Duration::from_secs(5);

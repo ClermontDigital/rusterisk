@@ -7,14 +7,14 @@ use std::{
 
 use link::{Entry, Event, Site, Store};
 use types::{
-    Caller, Cause, DeviceId, Dialled, Lane, LegId, Now, OfferId, Random, Rejection, SignalEvent,
-    SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp, limits,
+    Caller, Cause, DeviceId, DeviceKind, Dialled, Lane, LegId, Now, OfferId, Random, Rejection,
+    SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp, limits,
 };
 
 use crate::{
     call::{Arrival, Call, Outcome, cause_of},
     leg::{Leg, Office, Place},
-    plan::{EmergencyPlan, OrdinaryPlan, Plan, owner, plan},
+    plan::{EmergencyPlan, OrdinaryPlan, Plan, office, owner, plan},
     record::Record,
     round::Party,
 };
@@ -372,12 +372,13 @@ impl Exchange {
             leg: arrival.leg,
             why: Cause::NoTrunk,
         }));
+        let office = office(&self.site, &arrival.from, arrival.address);
         let entry = Entry::Emergency {
             record: arrival.record,
             by: arrival.from,
             address: arrival.address,
             dialled: arrival.dialled,
-            office: None,
+            office,
             tried: None,
             connected: false,
         };
@@ -461,14 +462,15 @@ impl Exchange {
     }
 
     /// A phone that was removed is out of its calls at once, except out of an emergency call. So is
-    /// one with a new password, because someone else may have the old one, or the phone.
+    /// one with a new password, because someone else may have the old one, or the phone, and one that
+    /// is of another kind now.
     fn change_site(&mut self, now: Duration, site: Arc<Site>, out: &mut Vec<Output>) {
         let old = std::mem::replace(&mut self.site, Arc::clone(&site));
-        let before = digests(&old);
-        let mut devices = digests(&site);
+        let before = sign_ins(&old);
+        let mut devices = sign_ins(&site);
         // Signalling says who has to sign in again, and may know of some who have done that.
         self.places.retain(|device, _| devices.contains_key(device));
-        devices.retain(|device, digest| before.get(device).is_none_or(|old| *old == *digest));
+        devices.retain(|device, now| before.get(device).is_none_or(|old| *old == *now));
         let devices: BTreeSet<_> = devices.into_keys().collect();
         let calls = self.calls.iter();
         let calls = calls.filter(|(_, call)| call.lane() == Lane::Ordinary);
@@ -634,9 +636,11 @@ impl Exchange {
     }
 }
 
-fn digests(site: &Site) -> BTreeMap<&DeviceId, &SipDigest> {
+/// How each device proves that it is this one.
+fn sign_ins(site: &Site) -> BTreeMap<&DeviceId, (DeviceKind, Option<&SipDigest>)> {
     let devices = site.extensions.iter().flat_map(|e| &e.devices);
-    devices.map(|device| (&device.id, &device.digest)).collect()
+    let sign_ins = devices.map(|device| (&device.id, (device.kind, device.digest.as_ref())));
+    sign_ins.collect()
 }
 
 #[cfg(test)]

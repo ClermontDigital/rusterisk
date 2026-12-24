@@ -7,7 +7,7 @@
 use std::{sync::Arc, time::Duration};
 
 use calls::{Exchange, Input, Output, Settings};
-use link::{Device, Extension, FORMAT, Site};
+use link::{Device, Extension, Site};
 use types::{
     Caller, Cause, DatabaseId, DeviceId, DeviceKind, Dialled, DisplayName, ExtensionNumber, Lane,
     LegId, Maker, Now, RecordId, Repeatable, Sdp, Secret, SignalEvent, SignalOrder, SipDigest,
@@ -20,24 +20,22 @@ fn numbers_that_break_something_do_not_exist() {
     let phone = Device {
         id: id.clone(),
         kind: DeviceKind::Desk,
-        digest: SipDigest::new(&id, &Secret::parse("example").unwrap()),
+        digest: Some(SipDigest::new(&id, &Secret::parse("example").unwrap())),
         connection_key: None,
         can_wake: false,
         may_listen: true,
     };
     let site = Site {
-        format: FORMAT,
-        database: DatabaseId::generate(&mut Repeatable::new(1)),
         revision: 1,
-        zone: "Australia/Brisbane".into(),
         extensions: vec![Extension {
             number: ExtensionNumber::parse("101").unwrap(),
             name: DisplayName::parse("Phone 101").unwrap(),
             devices: vec![phone],
             mailbox: None,
+            shows: None,
+            minutes_a_day: None,
         }],
-        trunks: Vec::new(),
-        emergency: Vec::new(),
+        ..Site::empty(DatabaseId::generate(&mut Repeatable::new(1)))
     };
     let random = Box::new(Repeatable::new(1));
     let mut exchange = Exchange::new(Settings::default(), Arc::new(site), random);
