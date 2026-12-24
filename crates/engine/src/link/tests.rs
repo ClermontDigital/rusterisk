@@ -122,11 +122,16 @@ impl Bench {
 
     fn status(&self, server: &mut Server) -> EngineStatus {
         server.say(&Order::Status);
-        let Task::Look(say) = self.task() else {
-            panic!("not a question");
-        };
-        say.send(Seen::default()).unwrap();
-        let Some(Event::Status(status)) = server.hear() else {
+        // It reads all the time, because a lot of the journal can come before the answer.
+        let heard = thread::scope(|scope| {
+            let heard = scope.spawn(|| server.hear());
+            let Task::Look(say) = self.task() else {
+                panic!("not a question");
+            };
+            say.send(Seen::default()).unwrap();
+            heard.join().unwrap()
+        });
+        let Some(Event::Status(status)) = heard else {
             panic!("not a status");
         };
         *status
