@@ -319,6 +319,7 @@ async fn the_status_has_what_the_engine_says() {
         "emergency_legs": 0,
         "memory_kb": 40_000,
         "processor_ms": 1_500,
+        "takes_apps": false,
         "warnings": [],
         "dropped": [{"address": "198.51.100.7", "times": 12}],
     });

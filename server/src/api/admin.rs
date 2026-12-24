@@ -59,6 +59,8 @@ struct TroubleView {
 #[derive(Serialize)]
 struct EngineView {
     version: String,
+    /// Whether apps can connect to it.
+    takes_apps: bool,
     /// Legs of ordinary calls, and legs of calls to emergency services. Each leg is in only one of
     /// the two numbers, so there are as many as both together.
     legs: u16,
@@ -142,6 +144,7 @@ impl From<&EngineStatus> for EngineView {
         let dropped = status.dropped.iter();
         Self {
             version: status.version.to_string(),
+            takes_apps: status.takes_apps,
             legs: status.legs,
             emergency_legs: status.emergency_legs,
             memory_kb: status.memory_kb,
