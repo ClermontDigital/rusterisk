@@ -64,13 +64,13 @@ Why Rusterisk is built the way it is, what each choice costs, and when to think 
 
 ## 7. Sound of desk phones by us, sound of the app with `str0m`
 
-**Decided:** RTP, G.711 and G.722 are our own. For the app we use `str0m` for ICE and encryption, behind an interface of our own, and Opus.
+**Decided:** RTP is our own. The engine passes on G.711 and G.722 as they come, and converts nothing but the two kinds of G.711 into each other. For the app we use `str0m` for ICE and encryption, behind an interface of our own.
 
-**Why:** Passing on RTP is little code, and has to be exactly right about where sound goes. Encryption is a lot of code, and nobody should write that alone.
+**Why:** Passing on RTP is little code, and has to be exactly right about where sound goes. Encryption is a lot of code, and nobody should write that alone. Every phone and browser knows G.711, so a converter would add code and work for each packet and connect nobody who cannot talk already.
 
-**Cost:** `str0m` is young and changes often. We pin its version, put a check of our own in front of it, and look at its state before each release.
+**Cost:** Calls through a line, and calls of an app on a bad network, sound like a telephone and not better. `str0m` is young and changes often. We pin its version, put a check of our own in front of it, and look at its state before each release.
 
-**Think again if:** it is no longer looked after. Nothing of it appears in our own types, so it can be replaced.
+**Think again if:** the sound of the app on mobile networks is not good enough, or `str0m` is no longer looked after. Nothing of it appears in our own types, so it can be replaced.
 
 ## 8. Packets are passed on at once
 
@@ -120,7 +120,7 @@ Why Rusterisk is built the way it is, what each choice costs, and when to think 
 
 ## 13. Small at first
 
-**Decided:** The first release has no overseas calls, queues, conferences, parking, lamps for colleagues or call pickup.
+**Decided:** The first release has no overseas calls, queues, conferences, parking, lamps, call pickup, or listening to messages on a desk phone.
 
 **Why:** Overseas calls are where fraud costs most. The others are useful, but each brings more states for a call to be in, and the first release has to prove the simple ones.
 
