@@ -179,6 +179,8 @@ impl Direction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Theirs {
     pub formats: Formats,
+    /// Anyone can write anything here.
+    pub address: Option<IpAddr>,
     pub port: u16,
     /// For RTCP. `None` if there is no port after the last one.
     pub reports_port: Option<u16>,
@@ -213,8 +215,8 @@ pub struct Origin {
 #[derive(Debug, Clone, Copy, Default)]
 struct Attributes {
     direction: Option<Direction>,
-    /// The old way to put someone on hold: the address 0.0.0.0.
-    held: Option<bool>,
+    /// The address behind `c=`. It is `Some(None)` for a name, because we do not look names up.
+    address: Option<Option<IpAddr>>,
     length: Option<u8>,
     longest: Option<u8>,
     reports_port: Option<u16>,
@@ -226,14 +228,11 @@ impl Attributes {
             return;
         };
         match letter {
-            // Such as `IN IP4 192.168.1.20`. The address itself does not matter, because sound goes
-            // to the one that the phone signed in from.
+            // Such as `IN IP4 192.168.1.20`.
             "c" => {
                 let address = value.split_ascii_whitespace().nth(2);
-                self.held = Some(address.is_some_and(|address| {
-                    let address = address.split('/').next().unwrap_or(address);
-                    address.parse().is_ok_and(|ip: IpAddr| ip.is_unspecified())
-                }));
+                let address = address.and_then(|address| address.split('/').next());
+                self.address = Some(address.and_then(|address| address.parse().ok()));
             }
             "a" => {
                 let (name, value) = value.split_once(':').unwrap_or((value, ""));
@@ -254,7 +253,7 @@ impl Attributes {
     fn or(self, session: Self) -> Self {
         Self {
             direction: self.direction.or(session.direction),
-            held: self.held.or(session.held),
+            address: self.address.or(session.address),
             length: self.length.or(session.length),
             longest: self.longest.or(session.longest),
             reports_port: self.reports_port,
@@ -331,9 +330,12 @@ impl<'a> Stream<'a> {
         let attributes = self.attributes.or(session);
         let length = attributes.length.unwrap_or(USUAL_LENGTH);
         let mut direction = attributes.direction.unwrap_or(Direction::BOTH);
-        direction.hears &= attributes.held != Some(true);
+        let address = attributes.address.flatten();
+        // The old way to put someone on hold is the address 0.0.0.0.
+        direction.hears &= !address.is_some_and(|address| address.is_unspecified());
         Some(Theirs {
             formats,
+            address: address.map(|address| address.to_canonical()),
             port: self.port,
             reports_port: attributes.reports_port.or(self.port.checked_add(1)),
             length: length.min(attributes.longest.unwrap_or(length)),
