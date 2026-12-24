@@ -640,7 +640,7 @@ fn a_phone_calls_and_wants_our_offer() {
     let out = bench.answer(B);
     let expected = [take_answer(B, U0, "their answer"), make_offer(A, T0, B)];
     assert_eq!(out, expected);
-    assert_eq!(bench.ours(A, T0), [answer(A), join(A, B)]);
+    assert_eq!(bench.ours(A, T0), [join(A, B), answer(A)]);
     assert_eq!(bench.signal(SignalEvent::Confirmed { leg: A }), []);
     // The other phone does not know yet what this one can do.
     let out = bench.accepts(A, T0, "what I can do");
@@ -699,8 +699,8 @@ fn a_phone_that_wants_our_offer_calls_several_and_one_is_of_no_use() {
     let out = bench.answer(D);
     let expected = [
         take_answer(D, U0, "their answer"),
-        answer(A),
         join(A, D),
+        answer(A),
         end(B, Cause::AnsweredElsewhere),
         close(B),
     ];
@@ -727,8 +727,8 @@ fn a_phone_wants_something_before_the_caller_knows_that_it_has_answered() {
     bench.answer(B);
     assert_eq!(bench.offers(B, t(0), Some("hold")), []);
     let expected = [
-        answer(A),
         join(A, B),
+        answer(A),
         take_offer(B, t(0), "hold"),
         make_offer(A, u(0), B),
     ];

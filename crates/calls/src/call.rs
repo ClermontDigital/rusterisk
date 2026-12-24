@@ -330,11 +330,12 @@ impl Call {
             return Ok(());
         };
         let leg = self.caller.leg.id;
-        office.signal(SignalOrder::Answer { leg, sdp });
+        // In this order, or the first words of a caller who speaks at once could get lost.
         office.sound(SoundOrder::Join {
             a: leg,
             b: phone.party.leg.id,
         });
+        office.signal(SignalOrder::Answer { leg, sdp });
         let knows = self.offer.is_some().then_some(THEIRS);
         if let Some(text) = phone.answer.take() {
             phone.party.has_agreed(OURS, text, knows);

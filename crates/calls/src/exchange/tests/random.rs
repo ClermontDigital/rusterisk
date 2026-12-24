@@ -802,6 +802,7 @@ impl Town {
             }
             SignalOrder::Answer { leg, sdp } => {
                 let known = self.in_signalling(*leg);
+                assert!(known.is_joined, "{leg:?} could speak to nobody");
                 assert!(!known.is_told && !known.is_asked);
                 assert_eq!(known.made.get(&T0), Some(sdp));
                 known.is_told = true;
@@ -894,7 +895,7 @@ impl Town {
             SoundOrder::Withdraw { leg, .. } => assert!(self.is_alive(*leg)),
             SoundOrder::Join { a, b } => {
                 assert_eq!(self.ledger[b].caller, Some(*a));
-                assert!(self.ledger[a].is_told && self.ledger[b].is_tried);
+                assert!(!self.ledger[a].is_told && self.ledger[b].is_tried);
                 self.ledger.get_mut(a).unwrap().ends = self.bench.now + limits::LONGEST_CALL;
                 for leg in [a, b] {
                     let leg = self.in_signalling(*leg);
