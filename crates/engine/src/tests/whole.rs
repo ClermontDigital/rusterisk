@@ -383,20 +383,26 @@ impl Rules for Fails {
 fn phones_hear_that_their_call_is_over_when_the_exchange_has_failed() {
     let fails = Arc::new(AtomicBool::new(false));
     let now = Arc::clone(&fails);
-    let numbers = ["101", "102"];
+    let numbers = ["101", "102", "103", "104"];
     let site = Some(site(1, &numbers));
     let office = Office::open_with(settings(), site, |exchange| Fails { exchange, now });
     // Its phones can sign in when the server can connect.
     office.server();
-    let [mut first, mut second] = numbers.map(|number| {
+    let [mut first, mut second, mut third, fourth] = numbers.map(|number| {
         let mut phone = Phone::new(number, office.phones);
         phone.sign_in();
         phone
     });
     connect(&mut first, &mut second);
-    // The exchange may not know of a younger one yet.
-    thread::sleep(Duration::from_secs(6));
+    third.call("104");
+    let invited = fourth.expect("INVITE ");
+    let (_, to) = fourth.called(&invited);
+    fourth.answer(&invited, "180 Ringing", &to, "");
+    third.expect("SIP/2.0 180");
     fails.store(true, Ordering::SeqCst);
+    // These two have only just begun.
+    third.expect("SIP/2.0 500");
+    fourth.expect("CANCEL ");
     for phone in [&first, &second] {
         let bye = phone.expect("BYE ");
         // Nobody has answered it, so it comes once more.
@@ -410,10 +416,10 @@ fn phones_hear_that_their_call_is_over_when_the_exchange_has_failed() {
 /// Then there is no time for a second goodbye, because the engine has to be back soon.
 #[test]
 fn phones_hear_that_their_call_is_over_when_the_exchange_hangs() {
-    let numbers = ["101", "102", "103"];
+    let numbers = ["101", "102", "103", "104"];
     let office = Office::open(Some(site(1, &numbers)));
     office.server();
-    let [mut first, mut second, mut third] = numbers.map(|number| {
+    let [mut first, mut second, mut third, mut fourth] = numbers.map(|number| {
         let mut phone = Phone::new(number, office.phones);
         phone.sign_in();
         phone.waits(2 * LONG);
@@ -421,6 +427,11 @@ fn phones_hear_that_their_call_is_over_when_the_exchange_hangs() {
     });
     connect(&mut first, &mut second);
     third.call(STALL);
+    // Nobody has noticed it by then, so this call is taken in, and nobody hears of it.
+    thread::sleep(Duration::from_secs(2));
+    fourth.call("000");
+    fourth.expect("SIP/2.0 500");
+    third.expect("SIP/2.0 500");
     first.is_hung_up();
     second.is_hung_up();
     let error = office.engine.join().unwrap().unwrap_err().to_string();

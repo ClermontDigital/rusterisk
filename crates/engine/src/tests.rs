@@ -11,7 +11,7 @@ use std::{
 use calls::{Input, Output};
 use sip::Path;
 use types::{
-    Caller, Cause, DeviceId, Dialled, Gone, Lane, Now, SignalEvent, SignalOrder, SoundEvent,
+    Caller, Cause, DeviceId, Dialled, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent,
     SoundOrder,
 };
 
@@ -106,6 +106,10 @@ impl Signalling for StandIn {
 
     fn legs(&self) -> usize {
         0
+    }
+
+    fn open(&self) -> Vec<LegId> {
+        Vec::new()
     }
 
     fn busy(&mut self, refuse_ordinary: bool) {
