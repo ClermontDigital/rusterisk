@@ -132,8 +132,7 @@ impl LinkThread {
     }
 }
 
-/// Also says how much memory there is. The main thread, which looks at that, must not wait for
-/// whoever reads the log.
+/// Also says when there is not much memory left, and when there is enough again.
 async fn beat(pulse: &Pulse, memory: &Memory) -> Infallible {
     let mut told = Level::default();
     loop {

@@ -1,17 +1,17 @@
 //! Keeps panics from filling the log.
 //!
-//! Most of them end one call and no more, so the same one can come again and again. Rust writes
-//! about each of them, and soon nothing else would be left in the log.
+//! Most of them end one call and no more, so the same one can come again and again. If each of them
+//! were written, soon nothing else would be left in the log.
 
 use std::{
     collections::BTreeMap,
-    io::{self, Write},
     panic,
     sync::{Mutex, PoisonError},
+    thread,
     time::Duration,
 };
 
-use crate::{complaints::Complaints, world::Clock};
+use crate::{complaints::Complaints, log::Log, world::Clock};
 
 /// How many from the same place are written in any case. The first ones say the most.
 const IN_FULL: usize = 10;
@@ -37,27 +37,21 @@ impl Panics {
 }
 
 /// From now on, in all threads.
-pub fn limit() {
+pub fn limit(log: Log) {
     let (clock, panics) = (Clock::start(), Mutex::new(Panics::default()));
-    let write = panic::take_hook();
     panic::set_hook(Box::new(move |panic| {
         let place = panic.location();
         let place = place.map(|at| (at.file().into(), at.line(), at.column()));
         let now = clock.now().since_start;
-        // Not locked while it writes. If nobody reads the log, that would hold up all others.
         let mut all = panics.lock().unwrap_or_else(PoisonError::into_inner);
-        let unsaid = all.add(place, now);
-        drop(all);
-        let Some(unsaid) = unsaid else {
+        let Some(unsaid) = all.add(place, now) else {
             return;
         };
-        write(panic);
+        let thread = thread::current();
+        let name = thread.name().unwrap_or("nameless");
+        log.say(format_args!("the {name} thread {panic}"));
         if unsaid > 0 {
-            // A panic in here would end the program.
-            let _ = writeln!(
-                io::stderr(),
-                "{unsaid} more from this place were not written"
-            );
+            log.say(format_args!("{unsaid} more from this place were not written"));
         }
     }));
 }

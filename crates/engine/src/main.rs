@@ -12,6 +12,7 @@ mod files;
 mod journal;
 mod kept;
 mod link;
+mod log;
 mod memory;
 mod network;
 mod panics;
@@ -39,6 +40,7 @@ use crate::{
     files::{Folder, InUse},
     journal::{Book, Journal},
     link::{DISK_IS_SLOW, Link, LinkThread, NO_SITE},
+    log::Log,
     memory::{Memory, Meter, Used},
     network::{GOODBYE, NetworkThread, Signalling},
     queue::{Crowd, queue},
@@ -66,15 +68,24 @@ use types::{DatabaseId, Registration, limits::SERVER_USER};
 /// How the program ends if another engine has the same volume.
 const OTHER_ENGINE: u8 = 3;
 
+/// For the last lines. If nobody reads them, the engine ends all the same.
+const LAST_LINES: Duration = Duration::from_secs(1);
+
 fn main() -> ExitCode {
-    let Err(error) = run() else {
-        return ExitCode::SUCCESS;
-    };
-    // Not through the log, which a setting can turn off.
-    eprintln!("rusterisk-engine: {error}");
-    match error {
-        EngineError::Start(StartError::InUse(_)) => OTHER_ENGINE.into(),
-        _ => ExitCode::FAILURE,
+    let log = Log::default();
+    if let Err(error) = log.write_to(io::stdout()) {
+        eprintln!("rusterisk-engine: cannot start: {error}");
+        return ExitCode::FAILURE;
+    }
+    let ended = run(&log);
+    if let Err(error) = &ended {
+        log.say(format_args!("rusterisk-engine: {error}"));
+    }
+    log.finish(LAST_LINES);
+    match ended {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(EngineError::Start(StartError::InUse(_))) => OTHER_ENGINE.into(),
+        Err(_) => ExitCode::FAILURE,
     }
 }
 
@@ -117,11 +128,12 @@ enum EngineError {
     Hung(&'static str),
 }
 
-fn run() -> Result<(), EngineError> {
-    panics::limit();
+fn run(log: &Log) -> Result<(), EngineError> {
+    panics::limit(log.clone());
     let settings = Settings::from_env()?;
+    let lines = tracing_subscriber::fmt::layer().with_ansi(false);
     tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_ansi(false))
+        .with(lines.with_writer(log.clone()))
         .with(settings.log.clone())
         .init();
     // Before anything else, so that a signal that comes during the start is not lost. This thread
@@ -562,8 +574,6 @@ impl Work {
             mut watchdog,
         } = threads;
         drop(end);
-        // Nothing is logged from here on. If nobody reads the log, whoever writes to it waits for
-        // ever, and this is the thread that has to notice it.
         let hung = tokio::select! {
             _ = asked.recv() => {
                 // Now, because Docker may kill it before it has ended.

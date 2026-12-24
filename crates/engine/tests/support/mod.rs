@@ -98,7 +98,6 @@ pub struct Running {
     child: Child,
     /// Up to now, in its log and as errors.
     said: Arc<Mutex<String>>,
-    /// They read all the time. A log that nobody reads would hold up the program.
     readers: Vec<JoinHandle<()>>,
 }
 
@@ -115,17 +114,25 @@ impl Running {
 
     /// It may never get ready.
     pub fn begin(command: &mut Command) -> Self {
-        let mut child = command.spawn().unwrap();
-        let said = Arc::default();
-        let readers = vec![
-            keep(child.stdout.take().unwrap(), &said),
-            keep(child.stderr.take().unwrap(), &said),
-        ];
+        let mut running = Self::unread(command);
+        running.read();
+        running
+    }
+
+    /// Nobody reads what it says, as while Docker is stopped.
+    pub fn unread(command: &mut Command) -> Self {
         Self {
-            child,
-            said,
-            readers,
+            child: command.spawn().unwrap(),
+            said: Arc::default(),
+            readers: Vec::new(),
         }
+    }
+
+    /// From now on, and what it has said already.
+    pub fn read(&mut self) {
+        let log = self.child.stdout.take().unwrap();
+        let errors = self.child.stderr.take().unwrap();
+        self.readers = vec![keep(log, &self.said), keep(errors, &self.said)];
     }
 
     pub fn wait_until(&mut self, it_says: &str) {
