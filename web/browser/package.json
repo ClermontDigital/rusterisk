@@ -1,0 +1,14 @@
+{
+  "name": "rusterisk-web-browser",
+  "version": "0.0.0",
+  "description": "Opens the web pages of Rusterisk in a real browser",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node pages.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}
