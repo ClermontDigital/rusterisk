@@ -264,5 +264,10 @@ fn it_runs_without_rights_and_passes_clients_on() {
             said.contains("ends, and so do the connections that were open: 1"),
             "{said}"
         );
+        // As it is installed, it has no setting that is only for tests. And Docker has not
+        // asked it more often than a front takes for the question.
+        assert!(said.contains(" reads its certificates, and"), "{said}");
+        assert!(!said.contains(" only for tests"), "{said}");
+        assert!(!said.contains(" from 127.0.0.1"), "{said}");
     }
 }

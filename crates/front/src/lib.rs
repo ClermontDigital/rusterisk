@@ -371,6 +371,10 @@ fn run(settings: Settings, queue: &steady::Log) -> Result<(), Failed> {
         .map_err(|error| StartError::System(io::Error::other(error)))?;
     let log = Log::new(queue.clone());
     let front = Arc::new(Front::new(role, settings.socket, tls, log));
+    if settings.for_tests {
+        let only = "runs with a setting that is only for tests, which no installed front has";
+        front.log.say(only);
+    }
 
     let mut watcher = Watcher {
         front: Arc::clone(&front),

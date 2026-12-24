@@ -113,6 +113,9 @@ pub struct Settings {
     pub socket: PathBuf,
     pub tls: PathBuf,
     pub problem: PathBuf,
+    /// Whether one of the settings is set that are only for tests. No installed front has
+    /// one, so a front that has says so.
+    pub for_tests: bool,
 }
 
 fn wrong(name: &'static str, reason: impl Display) -> StartError {
@@ -192,6 +195,10 @@ impl Settings {
             }
             None => SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, role.port()),
         };
+        let mut for_tests = false;
+        for name in [LISTEN, SOCKET, TLS, PROBLEM] {
+            for_tests |= get(lookup, name)?.is_some();
+        }
         Ok(Self {
             role,
             name,
@@ -200,6 +207,7 @@ impl Settings {
             socket: folder(lookup, SOCKET, role.socket())?,
             tls: folder(lookup, TLS, TLS_FOLDER)?,
             problem: folder(lookup, PROBLEM, PROBLEM_FOLDER)?,
+            for_tests,
         })
     }
 }
@@ -241,6 +249,7 @@ mod tests {
         assert_eq!(phones.socket, PathBuf::from("/run/phones/phones.sock"));
         assert_eq!(phones.tls, PathBuf::from("/tls"));
         assert_eq!(phones.problem, PathBuf::from("/problem"));
+        assert!(!phones.for_tests);
 
         let web = settings(&[(FRONT, "web"), (NAME, "pbx.example")]).unwrap();
         assert_eq!(web.role, Role::Web);
@@ -320,6 +329,12 @@ mod tests {
         assert_eq!(web.socket, PathBuf::from("/tmp/a/web.sock"));
         assert_eq!(web.tls, PathBuf::from("/tmp/a/tls"));
         assert_eq!(web.problem, PathBuf::from("/tmp/a/problem"));
+        // Each of them is known as one that no installed front has.
+        for only in [LISTEN, SOCKET, TLS, PROBLEM] {
+            let value = if only == LISTEN { "0.0.0.0:1" } else { "/a" };
+            let set = [(FRONT, "web"), (NAME, "pbx.example"), (only, value)];
+            assert!(settings(&set).unwrap().for_tests, "{only}");
+        }
         let error = settings(&[(FRONT, "web"), (NAME, "pbx.example"), (LISTEN, "here")]);
         assert!(
             error
