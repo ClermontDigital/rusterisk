@@ -28,7 +28,7 @@ flowchart TD
 
 An arrow means "uses", and all of them use `types`. `calls`, `sip` and `sound` do not know each other. They share only the messages in `crates/types`, so each can be read, tested and replaced alone. A check in CI fails if one of them starts to use something new.
 
-`crates/messages`, for voicemail files and prompts, joins them with the voicemail stage.
+`crates/messages`, for voicemail files and prompts, joins them with the voicemail stage. `crates/preface` is one line of text with an address in it, and uses nothing at all. Every connection from the proxy will begin with it.
 
 ## Told what happened, answer with what to do
 

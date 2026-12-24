@@ -50,6 +50,7 @@ The first release has none of these: phones that ring in turn, calls to satellit
 | `crates/sip` | SIP, written from the RFCs |
 | `crates/sound` | SDP, RTP, and the way of the sound from one phone to the other |
 | `crates/messages` | Voicemail files and prompts |
+| `crates/preface` | The line in front of a connection that the proxy passes on, see "The proxy". Nothing uses it yet |
 | `crates/engine` | The program `rusterisk-engine`: sockets, clock, threads and disk for the crates above |
 | `crates/office` | A whole office in one process, in fake time. Only for tests |
 | `server/` | The program `rusterisk-server`: API, sign-in, database, pushes and mail |
@@ -700,6 +701,8 @@ The server does not stop when one of its settings is not valid. It logs the reas
 ### The proxy
 
 **Planned, and being designed anew.** A small program of our own in Rust takes the place of nginx. It ends TLS and passes bytes on, to the engine for phones and to the server for pages. Until its rules are written down here, what this page says about a proxy, its settings and its volume is not final. What was built with nginx has been removed.
+
+**The first line** of each connection that it passes on says who the client is: `1 192.0.2.1 50000 1.3` and a line feed. That is the version of this form, an IPv4 address, a port and the version of TLS, `1.2` or `1.3`, in ASCII and in at most 64 bytes with the line feed. After it comes only what the client sends. `crates/preface` writes and reads it, and there is one way to write each line. The engine and the server believe it only from the user of the proxy, and only for limits, for records and to show it. An address in it is never a local one, chooses no office and proves nobody.
 
 ## The app and the engine
 
