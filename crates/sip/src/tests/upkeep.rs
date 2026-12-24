@@ -2,7 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use types::{Random, Registration};
+use types::{OfferId, Random, Registration, Rejection, Side};
 
 use super::*;
 
@@ -312,9 +312,7 @@ fn a_fault_in_a_timer_does_not_hold_up_the_others() {
         call(&mut world, leg(n), contact);
     }
     world.packets.clear();
-    let mut faulty = world.sip.legs.take(leg(2)).unwrap();
-    faulty.is_faulty = true;
-    world.sip.legs.put(world.now, faulty);
+    every_step_breaks(&mut world, leg(2), true);
 
     world.now += Duration::from_millis(500);
     let out = breaks(&mut world, Out::default(), |sip, now, out| {
@@ -329,6 +327,121 @@ fn a_fault_in_a_timer_does_not_hold_up_the_others() {
     world.got_one(BEN_AT, "INVITE");
     world.no_event();
     assert_eq!(world.sip.legs.iter().count(), 2);
+}
+
+/// Every step of this leg from now on.
+fn every_step_breaks(world: &mut World, leg: LegId, is_faulty: bool) {
+    let mut leg = world.sip.legs.take(leg).unwrap();
+    leg.is_faulty = is_faulty;
+    world.sip.legs.put(world.now, leg);
+}
+
+#[test]
+fn a_connected_call_for_help_survives_a_fault() {
+    let mut world = World::new();
+    let (caller, ok) = Caller::talks_to(&mut world, "000");
+    let leg = caller.leg;
+    every_step_breaks(&mut world, leg, true);
+
+    // Both sides hear that it did not work, and go on as before.
+    let hold = caller.within("INVITE", &ok, &with_body(OFFER));
+    let out = breaks(&mut world, Out::default(), |sip, now, out| {
+        sip.received(now, path(ANNA_AT), hold.as_bytes(), out);
+    });
+    assert_eq!(out.events, []);
+    let [(to, reply)] = &out.packets[..] else {
+        panic!("{out:?}");
+    };
+    assert_eq!(*to, path(ANNA_AT));
+    assert!(reply.starts_with(b"SIP/2.0 500 "));
+    let id = OfferId {
+        by: Side::Us,
+        n: 0,
+    };
+    let sdp = sdp(ANSWER);
+    let out = breaks(&mut world, Out::default(), |sip, now, out| {
+        sip.order(now, SignalOrder::Offer { leg, id, sdp }, out);
+    });
+    let why = Rejection::NotAcceptable;
+    assert_eq!(out, only(SignalEvent::Rejected { leg, id, why }));
+
+    every_step_breaks(&mut world, leg, false);
+    world.send(ANNA_AT, &hold);
+    world.got_one(ANNA_AT, "100");
+    assert!(matches!(world.event(), SignalEvent::Offered { .. }));
+    world.send(ANNA_AT, &caller.within("BYE", &ok, ""));
+    world.got_all(ANNA_AT, &["200", "487"]);
+    assert_eq!(world.event(), gone(leg, Gone::HungUp));
+    world.wait(60.0);
+    world.packets.clear();
+    world.no_leg_is_left();
+}
+
+#[test]
+fn a_timer_that_breaks_a_call_for_help_rests() {
+    let mut world = World::new();
+    let leg = Caller::calls(&mut world, "000").leg;
+    answer(&mut world, leg);
+    world.got_one(ANNA_AT, "200");
+    every_step_breaks(&mut world, leg, true);
+    for _ in 0..3 {
+        world.now = world.sip.next_due().unwrap();
+        let out = breaks(&mut world, Out::default(), |sip, now, out| {
+            sip.due(now, out)
+        });
+        assert_eq!(out, Out::default());
+        let next = world.now + Duration::from_secs(1);
+        assert_eq!(world.sip.next_due(), Some(next));
+    }
+    every_step_breaks(&mut world, leg, false);
+    world.wait(1.0);
+    world.got_one(ANNA_AT, "200");
+    world.no_event();
+}
+
+#[test]
+fn a_fault_ends_a_call_that_cannot_or_need_not_go_on() {
+    for (number, is_answered, what) in [
+        ("000", true, "BYE"),
+        ("000", true, "End"),
+        ("000", true, "Check"),
+        ("000", false, "Progress"),
+        ("102", true, "OPTIONS"),
+    ] {
+        let mut world = World::new();
+        let caller = Caller::calls(&mut world, number);
+        let leg = caller.leg;
+        let mut request = String::new();
+        if is_answered {
+            answer(&mut world, leg);
+            let ok = world.got_one(ANNA_AT, "200");
+            world.send(ANNA_AT, &caller.within("ACK", &ok, ""));
+            assert_eq!(world.event(), SignalEvent::Confirmed { leg });
+            request = caller.within(what, &ok, "");
+        }
+        every_step_breaks(&mut world, leg, true);
+        world.now += Duration::from_secs(10);
+        let out = breaks(&mut world, Out::default(), |sip, now, out| {
+            let order = match what {
+                "End" => SignalOrder::End {
+                    leg,
+                    why: Cause::HungUp,
+                },
+                "Check" => SignalOrder::Check {
+                    lane: Lane::Emergency,
+                    legs: Vec::new(),
+                },
+                "Progress" => SignalOrder::Progress { leg, early: None },
+                _ => {
+                    sip.received(now, path(ANNA_AT), request.as_bytes(), out);
+                    return;
+                }
+            };
+            sip.order(now, order, out);
+        });
+        assert_eq!(out, only(gone(leg, Gone::Broken)), "{number} {what}");
+        world.no_leg_is_left();
+    }
 }
 
 #[test]

@@ -23,7 +23,7 @@ pub struct Dialog {
 }
 
 /// Our `ACK` for a 200. It goes out again when the 200 does.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Ack {
     /// The number of the `INVITE`.
     pub cseq: u32,

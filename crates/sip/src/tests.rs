@@ -440,7 +440,11 @@ impl Caller {
 
     /// Calls, is answered, and says that it knows.
     fn talks(world: &mut World) -> (Self, Got) {
-        let caller = Self::calls(world, "102");
+        Self::talks_to(world, "102")
+    }
+
+    fn talks_to(world: &mut World, number: &str) -> (Self, Got) {
+        let caller = Self::calls(world, number);
         let leg = caller.leg;
         let sdp = sdp(ANSWER);
         world.order(SignalOrder::Answer { leg, sdp });
