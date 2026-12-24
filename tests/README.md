@@ -16,9 +16,8 @@ You need Docker, and nothing else. `run.sh` publishes nothing on your computer,
 and both scripts remove what they have started. The build stays in Docker's
 cache, so the next run is faster.
 
-**Not everything runs yet.** Many tests in `calltest/` were written for an older
-version that used another program for its calls. They return one by one, as the
-engine learns what they test. The summary names those that wait as "later". They
+**Not everything can be tested yet.** `LATER` in `calltest/results.py` lists what
+the engine still has to learn. The summary names those tests as "later", and they
 never count as passed.
 
 A test in `KNOWN_FAULTS` shows a fault that is not repaired yet. The summary
@@ -64,7 +63,8 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | P1 | A fault ends one call and no other, and nothing is left of it. A call for help goes on | `f1`. engine: `a_fault_ends_one_call_and_no_other`. sound: `an_emergency_call_goes_on_after_a_panic`, `a_panic_in_a_report_that_is_due`. calls: `an_emergency_call_that_breaks_stays_connected_until_someone_hangs_up` |
 | P2 | A pause ends no call, and does not cost the server its connection. If the exchange fails or stalls, phones hear that their call is over. Whatever stalls, they can call again within 10 seconds | `f2`, `f3`, `f4`. engine: `a_thread_that_stalls_ends_the_program_soon`, `phones_hear_that_their_call_is_over_when_the_exchange_has_failed`, `phones_hear_that_their_call_is_over_when_the_exchange_hangs` |
 | P3 | Room for the end of every call is kept free, and a leg that only one part knows is found and ended | engine: `the_end_of_every_possible_leg_still_fits`, `what_does_not_fit_ends_its_leg`, `a_leg_that_only_one_side_knows_does_not_stay` |
-| M1 | 100 calls at once stay in the memory that they may have, and their sound is not late | `s6` |
+| M1 | 100 calls at once need at most 10 MB. Half of their sound is through the engine within 1 ms, and 999 of 1,000 packets within 5 ms | `s6` |
+| M2 | The program has at most 10 MB, and is ready for calls a second after its start | `s7` |
 | R1 | An offer may come late, in the first `INVITE` and in every other one | `t3`. office: `a_late_offer_in_the_first_invite`, `a_late_offer_during_a_call` |
 | R2 | Both sides want something at the same moment, and both get it | office: `both_want_something_at_once`, `both_have_their_answers_soon` |
 | R3 | An answer that crosses our `CANCEL` leaves no call behind | office: `a2f_the_caller_gives_up_as_the_phone_answers`, `a2g_the_answer_comes_as_the_time_runs_out` |

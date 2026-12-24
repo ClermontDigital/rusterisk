@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import calls, faults, hostile, served, stand_ins, tests
 from .audio import TONE_A, TONE_B
-from .results import Ended, check, run, summary, wait_until
+from .results import Ended, check, run, small_and_quick, summary, wait_until
 from .site import Site, sip_answers
 
 
@@ -79,6 +79,8 @@ def main():
         during()
     elif phase == "summary":
         run(test, judge, sys.stdin.read())
+        if suite == "server":
+            run("s7", small_and_quick)
         return summary(suite)
     else:
         sys.exit(f"unknown phase {phase}")

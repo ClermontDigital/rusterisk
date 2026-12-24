@@ -1,6 +1,6 @@
 """Prove that the audio check fails when it should.
 
-Pairs of phones call each other directly, with no Asterisk between them. One
+Pairs of phones call each other directly, with no engine between them. One
 pair is healthy. Every other pair has a fault, and the check must blame exactly
 the side that cannot hear.
 """
