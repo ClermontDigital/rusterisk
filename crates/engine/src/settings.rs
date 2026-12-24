@@ -237,23 +237,12 @@ pub fn read_site(file: &Path) -> Result<Site, StartError> {
     if json.len() > limits::APPLY_BYTES {
         return Err(cannot(format!("it is longer than {most} bytes")));
     }
-    let site: Site = serde_json::from_slice(&json).map_err(|error| cannot(explain(&error)))?;
+    let site: Site = serde_json::from_slice(&json).map_err(|error| cannot(link::explain(&error)))?;
     link::check(&site).map_err(|broken| StartError::BrokenSite {
         file: file.into(),
         broken,
     })?;
     Ok(site)
-}
-
-/// Some messages of the parser quote a value, and that can be a password.
-fn explain(error: &serde_json::Error) -> String {
-    let text = error.to_string();
-    let names_a_field = ["missing field", "unknown field", "duplicate field"];
-    if error.is_syntax() || error.is_eof() || names_a_field.iter().any(|n| text.starts_with(n)) {
-        return text;
-    }
-    let (line, column) = (error.line(), error.column());
-    format!("a value is not what it has to be, just before line {line}, column {column}")
 }
 
 /// The address that this machine uses towards other networks. Nothing is sent to find out.

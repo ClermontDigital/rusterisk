@@ -187,11 +187,23 @@ impl<M: Message> Reader<M> {
         let message = match serde_json::from_slice::<M>(json) {
             Ok(message) if length > message.longest() => return Err(FrameError::Length(length)),
             Ok(message) => Ok(message),
-            Err(error) => Err(M::unreadable(json, error.to_string().into())),
+            Err(error) => Err(M::unreadable(json, explain(&error).into())),
         };
         self.done += LENGTH + length;
         Ok(Some(message))
     }
+}
+
+/// Why something could not be read, without quoting any of its values: one can be a password. Names
+/// of fields are quoted.
+pub fn explain(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    let names_a_field = ["missing field", "unknown field", "duplicate field"];
+    if error.is_syntax() || error.is_eof() || names_a_field.iter().any(|n| text.starts_with(n)) {
+        return text;
+    }
+    let (line, column) = (error.line(), error.column());
+    format!("a value is not what it has to be, just before line {line}, column {column}")
 }
 
 #[cfg(test)]
