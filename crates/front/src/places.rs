@@ -11,8 +11,8 @@
 //!
 //! A place behind the handshake counts until its holder has closed what it held, to the client
 //! and to the server. So one that gives its place up keeps it until its connection has ended,
-//! and the new one waits for that. The server never has more connections of the front than the
-//! front has places.
+//! and the new one waits for that. There are never more connections behind the front than it
+//! has places.
 
 use std::{
     collections::{BTreeMap, HashMap},
