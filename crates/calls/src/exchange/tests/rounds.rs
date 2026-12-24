@@ -479,6 +479,69 @@ fn a_phone_takes_back_its_offer() {
     assert!(bench.is_settled());
 }
 
+/// It has said nothing new, but it does not know our answer. So that round counts no more than one
+/// with something new in it.
+#[test]
+fn a_phone_takes_back_an_offer_that_was_the_same_again() {
+    let why = Rejection::NoReply;
+    let lanes: [(fn() -> Bench, LegId, LegId); 2] = [
+        (Bench::talking, A, B),
+        (emergency, urgent(A), urgent(B)),
+    ];
+    for (talking, one, other) in lanes {
+        for (leg, first, like, text) in [
+            (one, 1, other, "offer of the caller"),
+            (other, 0, one, "their answer"),
+        ] {
+            let mut bench = talking();
+            for n in first..first + 3 {
+                let out = bench.offers(leg, t(n), Some(text));
+                let expected = [take_offer(leg, t(n), text), make_answer(leg, t(n), like)];
+                assert_eq!(out, expected);
+                // Sound is faster than the news that the phone has taken it back.
+                assert_eq!(bench.ours(leg, t(n)), [accept(leg, t(n))]);
+                assert_eq!(bench.rejects(leg, t(n), why), [withdraw(leg, t(n))]);
+                assert!(bench.is_settled());
+                assert_eq!(bench.rejects(leg, t(n), why), []);
+            }
+            // What it says is still good, so it has its answer at once.
+            let out = bench.offers(leg, t(first + 3), Some(text));
+            assert_eq!(out.len(), 2);
+            assert_eq!(bench.ours(leg, t(first + 3)).len(), 1);
+            assert!(bench.is_settled());
+        }
+    }
+}
+
+/// Our answer would have said it.
+#[test]
+fn a_phone_that_did_not_get_our_answer_is_told_again() {
+    for (text, is_new) in [("offer of the caller", false), ("hold", true)] {
+        let mut bench = Bench::talking();
+        bench.offers(B, t(0), None);
+        bench.ours(B, t(0));
+        let out = bench.accepts(B, t(0), "one codec");
+        let expected = [take_answer(B, t(0), "one codec"), make_offer(A, u(0), B)];
+        assert_eq!(out, expected);
+        assert_eq!(bench.offers(A, t(1), Some(text)), []);
+        let out = bench.ours(A, u(0));
+        assert_eq!(out[..2], [withdraw(A, u(0)), take_offer(A, t(1), text)]);
+        if is_new {
+            bench.ours(B, u(1));
+            bench.accepts(B, u(1), "one codec");
+        }
+        assert_eq!(bench.ours(A, t(1)), [accept(A, t(1))]);
+        assert!(bench.is_settled());
+
+        let out = bench.rejects(A, t(1), Rejection::NoReply);
+        assert_eq!(out[..2], [withdraw(A, t(1)), make_offer(A, u(1), B)]);
+        // The other phone has heard of it only if there was something new.
+        let again = is_new.then(|| make_offer(B, u(2), A));
+        assert_eq!(out[2..], again.as_slice()[..]);
+        assert_eq!(bench.ours(A, u(1)), [offer(A, u(1))]);
+    }
+}
+
 #[test]
 fn a_phone_wants_our_offer_during_a_call() {
     for (leg, first, other, ours, same) in [

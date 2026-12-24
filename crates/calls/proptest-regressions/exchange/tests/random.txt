@@ -1,0 +1,4 @@
+# Seeds that have once made a test fail. Proptest runs them before all others.
+#
+# A phone says the same again during a call, and takes that back while our answer is on its way.
+cc e5ceb10e119fe0f5ec27765ce4028890dfc1691e42ddceff76a49aa77ead020c

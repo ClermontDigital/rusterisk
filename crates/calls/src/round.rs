@@ -41,6 +41,8 @@ pub struct Party {
     /// Its own offer, until its turn comes. Without sound, it wants our offer.
     waiting: Option<(OfferId, Option<Sdp>)>,
     round: Option<Round>,
+    /// The last offer of its own that we have answered.
+    answered: Option<Answered>,
     /// The number of our next round.
     next: u32,
 }
@@ -55,6 +57,15 @@ struct Round {
     /// The phone has offered something that it has not said before.
     is_new: bool,
     until: Duration,
+}
+
+/// Until the phone has our answer it can take its offer back, and then all is as it was before.
+#[derive(Debug)]
+struct Answered {
+    id: OfferId,
+    is_new: bool,
+    /// Which words of the other phone it knew before.
+    knew: Option<OfferId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +95,7 @@ impl Party {
             not_before: Duration::ZERO,
             waiting: None,
             round: None,
+            answered: None,
             next,
         }
     }
@@ -175,6 +187,8 @@ impl Party {
                 let (tells, is_new) = (round.tells, round.is_new);
                 self.round = None;
                 office.signal(SignalOrder::Accept { leg, id, sdp });
+                let knew = self.knows;
+                self.answered = Some(Answered { id, is_new, knew });
                 self.told(tells);
                 self.is_good = true;
                 if is_new {
@@ -228,15 +242,17 @@ impl Party {
                 }
                 _ => self.failed(&round),
             }
-        } else if id.by == Side::Them
-            && self.words == Some(id)
-            && self.round.is_none()
-            // What was agreed first has nothing before it, and a no cannot take that away.
-            && self.before.is_some()
+        } else if self.round.is_none()
+            // What was agreed when the call began is not here, and a no cannot take that away.
+            && let Some(answered) = self.answered.take_if(|answered| answered.id == id)
         {
-            // It did that while our answer was on its way.
+            // It did that while our answer was on its way. So it goes by what was agreed before,
+            // also if it had only said the same again.
             office.sound(SoundOrder::Withdraw { leg, id });
-            self.unsay();
+            self.knows = answered.knew;
+            if answered.is_new {
+                self.unsay();
+            }
         }
     }
 
