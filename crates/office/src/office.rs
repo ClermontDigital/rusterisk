@@ -7,13 +7,13 @@ use std::{
 };
 
 use calls::{Exchange, Input, Output};
-use link::{Device, Entry, Extension, FORMAT, Site, Store};
+use link::{Device, Entry, Extension, Site, Store};
 use sip::{Path, Sip};
 use sound::Sound;
 use types::{
     DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionNumber, Lane, LegId, Maker, Net, Now,
-    Random, Repeatable, Secret, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundKind,
-    SoundOrder, Timestamp,
+    OfficeId, Random, Repeatable, Secret, SignalEvent, SignalOrder, SipDigest, SoundEvent,
+    SoundKind, SoundOrder, Timestamp,
 };
 
 use crate::{
@@ -149,8 +149,10 @@ impl Setup {
                     password: password.clone(),
                 };
                 phones.push(Phone::new(who, login, address, office, seed()));
+                let password = Secret::parse(&password).expect("a password");
+                let digest = SipDigest::new(&id, &password);
                 Device {
-                    digest: SipDigest::new(&id, &Secret::parse(&password).expect("a password")),
+                    digest: Some(digest),
                     id,
                     kind: DeviceKind::Desk,
                     connection_key: None,
@@ -163,16 +165,23 @@ impl Setup {
                 name: DisplayName::parse(&format!("Phone {number}")).expect("a name"),
                 devices: devices.collect(),
                 mailbox: None,
+                shows: None,
+                minutes_a_day: None,
             }
         });
+        let database = DatabaseId::parse(&"5a".repeat(16)).expect("an ID");
+        let place = link::Office {
+            id: OfficeId(1),
+            name: DisplayName::parse("Office").expect("a name"),
+            networks: Vec::new(),
+            area_code: "07".into(),
+        };
         let site = Site {
-            format: FORMAT,
             extensions: extensions.collect(),
-            database: DatabaseId::parse(&"5a".repeat(16)).expect("an ID"),
             revision: 1,
             zone: "Australia/Brisbane".into(),
-            trunks: Vec::new(),
-            emergency: Vec::new(),
+            offices: vec![place],
+            ..Site::empty(database)
         };
         link::check(&site).expect("a site that follows the rules");
         let site = Arc::new(site);
