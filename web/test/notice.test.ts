@@ -74,7 +74,10 @@ test("every page says first that these phones cannot call emergency services", a
 test("before a script runs, and when none ever does, the page is not without words", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   const root = html.slice(html.indexOf('<div id="root">'), html.indexOf("</div>"));
-  const text = root.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  const text = root
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   assert.equal(
     text,
     `${ELSEWHERE} Loading. If this stays, load the page again. If it still stays, this browser ` +
