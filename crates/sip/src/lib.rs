@@ -51,7 +51,7 @@ const FAULT: &str = "*991";
 /// The exchange may not have heard yet of a leg that is younger than this.
 const YOUNG: Duration = Duration::from_secs(5);
 
-/// How a message came, and how one gets back.
+/// How a message came, or how one gets back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Path {
     /// Socket 0 is the one for desk phones.
@@ -69,6 +69,18 @@ impl Path {
         match self {
             Self::Udp { remote, .. } => Some(*remote),
             Self::App { .. } => None,
+        }
+    }
+
+    /// Where the replies to this request go. A message can only say to which port, never to which
+    /// address.
+    fn for_replies(self, echo: &Echo) -> Self {
+        match (self, echo.port) {
+            (Self::Udp { socket, mut remote }, Some(port)) => {
+                remote.set_port(port);
+                Self::Udp { socket, remote }
+            }
+            (path, _) => path,
         }
     }
 
@@ -208,12 +220,15 @@ impl Sip {
             }
         };
         match message::parse(message, path.remote()) {
-            Ok(Parsed::Request(request)) => self.request(now, path, &request, out),
+            Ok(Parsed::Request(request)) => {
+                let path = path.for_replies(&request.echo);
+                self.request(now, path, &request, out);
+            }
             Ok(Parsed::Response(response)) => self.response(now, path, &response, out),
             Ok(Parsed::Refused { code, echo }) => {
                 debug!(?path, code, "refused a request with a mistake");
                 let draft = echo.reply(code, &self.auth.tag(&echo));
-                reply_to_stranger(path, &echo, draft, out);
+                reply_to_stranger(path.for_replies(&echo), &echo, draft, out);
             }
             Err(why) => debug!(?path, why = why.0, "dropped a message"),
         }
