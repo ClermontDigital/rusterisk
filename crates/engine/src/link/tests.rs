@@ -976,12 +976,9 @@ fn without_phones_it_tries_the_last_site_again_when_nobody_calls() {
         let site = kept.choose();
         (kept, site)
     };
-    let (kept, small) = loop {
-        let (kept, site) = begin();
-        if site.as_ref().unwrap().revision == 0 {
-            break (kept, site);
-        }
-    };
+    let mut starts = (0..20).map(|_| begin());
+    let has_no_phones = starts.find(|(_, site)| site.as_ref().unwrap().revision == 0);
+    let (kept, small) = has_no_phones.expect("it always has phones");
     let folder = TempDir::new().unwrap();
     let path = folder.path().join("engine.sock");
     let clock = Clock::started(Duration::from_secs(10 * 60));
