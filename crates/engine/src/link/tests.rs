@@ -132,6 +132,8 @@ fn the_engine_greets_first_and_says_what_it_uses() {
     };
     let mut server = Server::connect(&bench.path);
     assert_eq!(server.hear().as_ref(), Some(&hello));
+    server.greet();
+    assert!(matches!(bench.task(), Task::ServerHere(true)));
     server.say(&apply(Site { revision: 8, ..old }));
     bench.use_site();
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
@@ -242,7 +244,10 @@ fn both_sides_have_to_say_that_they_are_alive() {
     assert!(start.elapsed() > SILENT_AFTER);
     // Then it says nothing any more.
     let start = Instant::now();
-    assert_eq!(talks.hear(), None);
+    while let Some(event) = talks.next() {
+        assert_eq!(event, Event::Alive);
+        assert!(start.elapsed() < LONG, "it waits for ever");
+    }
     let time = start.elapsed();
     let expected = SILENT_AFTER - Duration::from_millis(200)..SILENT_AFTER + ALIVE_EVERY;
     assert!(expected.contains(&time), "{time:?}");
@@ -408,10 +413,12 @@ fn the_status_says_how_things_are() {
             panic!("not a question");
         };
         let registered = vec![DeviceId::parse("d3f9c2a81b7e4d605").unwrap()];
+        let dropped = vec![("203.0.113.9".parse().unwrap(), 7)];
         say.send(Seen {
             legs: 4,
             emergency_legs: 2,
             registered: registered.clone(),
+            dropped: dropped.clone(),
         })
         .unwrap();
         let Some(Event::Status(status)) = server.hear() else {
@@ -430,7 +437,7 @@ fn the_status_says_how_things_are() {
                 memory_mb: status.memory_mb,
                 registered,
                 emergency,
-                dropped: vec![],
+                dropped,
                 warnings,
             }
         );
@@ -475,13 +482,6 @@ fn what_it_does_not_know_is_passed_over() {
     }
     let (store, seq) = (Store::Calls, 9);
     server.say(&Order::Seen { store, seq });
-    // Another version of the messages is no reason to do without a server.
-    server.say(&Order::Hello {
-        protocol: 9,
-        journal: None,
-        calls_seen: 0,
-        emergency_seen: 0,
-    });
     server.say(&Order::Status);
     // The first that anyone hears of all this is the last one.
     let Task::Look(say) = bench.task() else {
@@ -489,6 +489,53 @@ fn what_it_does_not_know_is_passed_over() {
     };
     say.send(Seen::default()).unwrap();
     assert!(matches!(server.hear(), Some(Event::Status(_))));
+}
+
+/// Not even the exchange hears of a server that this engine cannot understand.
+#[test]
+fn no_order_counts_before_a_greeting_in_our_version() {
+    let bench = bench(own_user(), Some(site()));
+    let hello = |protocol| Order::Hello {
+        protocol,
+        journal: None,
+        calls_seen: 0,
+        emergency_seen: 0,
+    };
+    let (store, seq) = (Store::Calls, 9);
+    let new = Site {
+        revision: 8,
+        ..site()
+    };
+    for first in [
+        apply(new.clone()),
+        Order::Status,
+        Order::Seen { store, seq },
+        hello(PROTOCOL + 1),
+        hello(0),
+    ] {
+        let mut server = Server::connect(&bench.path);
+        assert!(matches!(server.hear(), Some(Event::Hello { .. })));
+        // A sign of life says nothing about the version.
+        server.say(&Order::Alive);
+        server.say(&first);
+        assert_eq!(server.hear(), None, "{first:?}");
+    }
+    // Nor does one that cannot be read, or that comes later.
+    let mut server = Server::connect(&bench.path);
+    server.say_json(&serde_json::json!("Reboot"));
+    assert!(matches!(server.hear(), Some(Event::Hello { .. })));
+    assert_eq!(server.hear(), None);
+    assert!(bench.tasks.next().is_none());
+    let mut server = bench.server();
+    server.say(&hello(PROTOCOL + 1));
+    assert_eq!(server.hear(), None);
+    assert!(matches!(bench.task(), Task::ServerHere(false)));
+
+    let mut server = bench.server();
+    server.greet();
+    server.say(&apply(new));
+    bench.use_site();
+    assert!(matches!(server.hear(), Some(Event::Applied { .. })));
 }
 
 #[test]

@@ -605,6 +605,22 @@ fn a_timer_that_breaks_a_call_for_help_rests() {
 }
 
 #[test]
+fn a_call_for_help_that_breaks_again_and_again_does_not_fill_the_log() {
+    let lines = Arc::new(AtomicUsize::new(0));
+    tracing::subscriber::with_default(Log(Arc::clone(&lines)), || {
+        let mut world = World::new();
+        let leg = Caller::calls(&mut world, "000").leg;
+        answer(&mut world, leg);
+        next_steps_break(&mut world, leg, 15);
+        // One in a second.
+        for _ in 0..15 {
+            a_timer_breaks(&mut world);
+        }
+    });
+    assert_eq!(lines.load(Ordering::Relaxed), 2);
+}
+
+#[test]
 fn a_fault_while_a_call_for_help_ends_does_not_keep_it() {
     for what in ["BYE", "End", "Check"] {
         let mut world = World::new();

@@ -4,12 +4,10 @@
 //! something has to happen before.
 
 use std::{
-    fs,
+    fs, mem,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
-
-use tracing::{info, warn};
 
 use crate::{queue::Crowd, world::Clock};
 
@@ -102,6 +100,12 @@ impl Memory {
         (old, state.level)
     }
 
+    /// The level, if it is not the last one that `told` has heard of.
+    pub fn news(&self, told: &mut Level) -> Option<Level> {
+        let level = self.level();
+        (mem::replace(told, level) != level).then_some(level)
+    }
+
     /// Only the exchange can ask this, because it knows all legs.
     pub fn has_to_end(&self, now: Duration, legs: usize, emergency_legs: usize) -> bool {
         let short_since = self.state().short_since;
@@ -131,11 +135,6 @@ impl Meter {
         let (old, new) = self.memory.found(self.clock.now().since_start, used);
         if old == new {
             return;
-        }
-        let used_mb = used / MB;
-        match new.warning() {
-            Some(warning) => warn!(used_mb, "{warning}"),
-            None => info!(used_mb, "the engine uses less memory again"),
         }
         if new == Level::Short {
             self.crowd.begin();
@@ -241,6 +240,22 @@ mod tests {
         memory.found(2 * HOUR, 381 * MB);
         assert!(!memory.has_to_end(2 * HOUR + 29 * minute, 2, 0));
         assert!(memory.has_to_end(2 * HOUR, 0, 0));
+    }
+
+    #[test]
+    fn each_level_is_news_once() {
+        let (memory, mut told) = (Memory::default(), Level::default());
+        for (used, news) in [
+            (0, None),
+            (301 * MB, Some(Level::Tight)),
+            (302 * MB, None),
+            (381 * MB, Some(Level::Short)),
+            (0, Some(Level::Fine)),
+            (0, None),
+        ] {
+            memory.found(HOUR, used);
+            assert_eq!(memory.news(&mut told), news, "{used}");
+        }
     }
 
     #[test]

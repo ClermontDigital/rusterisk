@@ -319,20 +319,30 @@ fn only_a_site_can_be_as_long_as_one() {
     assert!(matches!(found, Err(FrameError::Length(_))), "{found:?}");
 }
 
+/// Exactly as long as allowed, and then one byte more.
 #[test]
 fn what_is_too_long_is_not_sent() {
-    let event = Event::Done {
+    fn has_a_border<M: Message>(longest: usize, message: impl Fn(String) -> M) {
+        let rest = write(&message(String::new())).unwrap().len() - LENGTH;
+        let fits = "x".repeat(longest - rest);
+        let sent = write(&message(fits.clone())).unwrap();
+        assert_eq!(sent.len(), LENGTH + longest);
+        let refused = write(&message(fits + "x"));
+        let Err(FrameError::Length(length)) = refused else {
+            panic!("{refused:?}");
+        };
+        assert_eq!(length, longest + 1);
+    }
+    has_a_border(limits::MESSAGE_BYTES, |text| Event::Done {
         request: RequestId(1),
-        failed: Some("x".repeat(limits::MESSAGE_BYTES).into()),
-    };
-    assert!(matches!(write(&event), Err(FrameError::Length(_))));
-    let mut site = small();
-    site.zone = "x".repeat(limits::APPLY_BYTES).into();
-    let order = Order::Apply {
-        site: Box::new(site),
-        allow: Allow::default(),
-    };
-    assert!(matches!(write(&order), Err(FrameError::Length(_))));
+        failed: Some(text.into()),
+    });
+    has_a_border(limits::APPLY_BYTES, |text| {
+        let mut site = Box::new(small());
+        site.zone = text.into();
+        let allow = Allow::default();
+        Order::Apply { site, allow }
+    });
 }
 
 #[test]

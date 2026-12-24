@@ -138,12 +138,12 @@ impl<R: Rules> ExchangeThread<R> {
         result
     }
 
-    /// Without the phones, which only the network knows.
+    /// Without what only the network knows.
     fn legs(&self) -> Seen {
         Seen {
             legs: self.rules.legs(Lane::Ordinary),
             emergency_legs: self.rules.legs(Lane::Emergency),
-            registered: Vec::new(),
+            ..Seen::default()
         }
     }
 
