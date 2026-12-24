@@ -11,6 +11,7 @@ use std::time::SystemTime;
 use tokio::time::Instant;
 
 use super::{EngineTiming, Greeting, Worker};
+use crate::db::DbError;
 
 /// What the engine uses in the place of a site that it has set aside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +39,16 @@ pub struct SetAside {
     /// When the engine gets it again. `None`: the engine has set it aside itself, and tries by
     /// itself.
     pub again_at: Option<SystemTime>,
+}
+
+/// What the caretaker has had mail about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    Nothing,
+    /// That a site was set aside. No removed phone was signed in then.
+    TheEvent,
+    /// Which removed phones are signed in as well.
+    RemovedPhones,
 }
 
 /// How often the engine has come back without a site that it was given.
@@ -108,10 +119,11 @@ impl Relapses {
     }
 }
 
-/// The caretaker has no mail yet about this site.
+/// The caretaker may still need a mail about this site.
 pub(super) struct Untold {
     revision: u64,
     shown: SetAside,
+    told: Told,
 }
 
 impl Worker {
@@ -122,11 +134,11 @@ impl Worker {
         until: Option<Instant>,
     ) {
         let known = self.db.set_aside(revision, in_use).await;
-        let (since, is_told) = known.unwrap_or_else(|error| {
+        let (since, told) = known.unwrap_or_else(|error| {
             self.complaints.add(&format!(
                 "it could not be saved that a site was set aside: {error}"
             ));
-            (SystemTime::now(), false)
+            (SystemTime::now(), Told::Nothing)
         });
         let again_at = until.map(|until| SystemTime::now() + (until - Instant::now()));
         let shown = SetAside {
@@ -134,7 +146,11 @@ impl Worker {
             in_use,
             again_at,
         };
-        self.untold = (!is_told).then_some(Untold { revision, shown });
+        self.untold = Some(Untold {
+            revision,
+            shown,
+            told,
+        });
         self.settles = None;
         self.progress
             .send_modify(|progress| progress.set_aside = Some(shown));
@@ -157,7 +173,9 @@ impl Worker {
         self.tell_caretaker().await;
     }
 
-    /// The mail names the phones that should not work any more and are signed in.
+    /// The mail names the phones that should not work any more and are signed in. Few are at once
+    /// when the engine has just started, so there is one more mail when the first of them comes
+    /// later.
     async fn tell_caretaker(&mut self) {
         let Some(caretaker) = &self.settings.caretaker else {
             return;
@@ -169,14 +187,26 @@ impl Worker {
         let signed_in = status.map(|status| status.registered).unwrap_or_default();
         let told = async {
             let removed = self.db.removed_among(&signed_in).await?;
-            let letter = caretaker.site_set_aside(untold.shown, &removed);
-            let to = &caretaker.address;
-            self.db.tell_set_aside(untold.revision, to, &letter).await
+            let (told, letter) = match (untold.told, removed.is_empty()) {
+                (Told::Nothing, true) => {
+                    (Told::TheEvent, caretaker.site_set_aside(untold.shown, &[]))
+                }
+                (Told::Nothing, false) => (
+                    Told::RemovedPhones,
+                    caretaker.site_set_aside(untold.shown, &removed),
+                ),
+                (Told::TheEvent, false) => (Told::RemovedPhones, caretaker.phones_back(&removed)),
+                (told, _) => return Ok(told),
+            };
+            let (revision, to) = (untold.revision, &caretaker.address);
+            self.db.tell_set_aside(revision, told, to, &letter).await?;
+            Ok::<_, DbError>(told)
         };
-        if let Err(error) = told.await {
+        let told = told.await.unwrap_or_else(|error| {
             self.complaints
                 .add(&format!("a warning could not be mailed: {error}"));
-            self.untold = Some(untold);
-        }
+            untold.told
+        });
+        self.untold = (told != Told::RemovedPhones).then_some(Untold { told, ..untold });
     }
 }

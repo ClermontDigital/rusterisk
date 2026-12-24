@@ -9,7 +9,7 @@ use super::{
     Action, Caller, Db, DbError, from_unix_seconds, mail::insert_notice, text, unix_seconds,
 };
 use crate::{
-    engine::InUse,
+    engine::{InUse, Told},
     mail::Letter,
     types::{DatabaseId, DeviceId, ExtensionNumber, MailAddress},
 };
@@ -136,13 +136,13 @@ impl Db {
         Ok(())
     }
 
-    /// Since when the engine uses this in the place of the site with this revision, and whether a
-    /// mail about it was written. The first time is now.
+    /// Since when the engine uses this in the place of the site with this revision, and what was
+    /// mailed about it. The first time is now.
     pub async fn set_aside(
         &self,
         revision: u64,
         in_use: InUse,
-    ) -> Result<(SystemTime, bool), DbError> {
+    ) -> Result<(SystemTime, Told), DbError> {
         let revision = stored(revision)?;
         let mut tx = self.begin().await?;
         let known =
@@ -152,10 +152,12 @@ impl Db {
                 .fetch_optional(&mut *tx)
                 .await?;
         if let Some(row) = known {
-            return Ok((
-                from_unix_seconds(row.try_get("since")?),
-                row.try_get("told")?,
-            ));
+            let told = match row.try_get("told")? {
+                0 => Told::Nothing,
+                1 => Told::TheEvent,
+                _ => Told::RemovedPhones,
+            };
+            return Ok((from_unix_seconds(row.try_get("since")?), told));
         }
         let now = unix_seconds(SystemTime::now());
         sqlx::query("REPLACE INTO set_aside (one, revision, in_use, since) VALUES (1, ?, ?, ?)")
@@ -165,7 +167,7 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok((from_unix_seconds(now), false))
+        Ok((from_unix_seconds(now), Told::Nothing))
     }
 
     /// The engine has worked for a while with the site that it should have.
@@ -180,11 +182,18 @@ impl Db {
     pub async fn tell_set_aside(
         &self,
         revision: u64,
+        told: Told,
         to: &MailAddress,
         letter: &Letter,
     ) -> Result<(), DbError> {
+        let told = match told {
+            Told::Nothing => 0,
+            Told::TheEvent => 1,
+            Told::RemovedPhones => 2,
+        };
         let mut tx = self.begin().await?;
-        sqlx::query("UPDATE set_aside SET told = 1 WHERE revision = ?")
+        sqlx::query("UPDATE set_aside SET told = ? WHERE revision = ?")
+            .bind(told)
             .bind(stored(revision)?)
             .execute(&mut *tx)
             .await?;
@@ -335,8 +344,8 @@ mod tests {
     async fn a_site_is_set_aside_since_the_first_time() {
         let (dir, db) = open().await;
         let (previous, nothing) = (InUse::Previous, InUse::EmergencyOnly);
-        let (_, is_told) = db.set_aside(5, previous).await.unwrap();
-        assert!(!is_told);
+        let (_, told) = db.set_aside(5, previous).await.unwrap();
+        assert_eq!(told, Told::Nothing);
         sqlx::query("UPDATE set_aside SET since = 1000")
             .execute(&db.pool)
             .await
@@ -347,7 +356,8 @@ mod tests {
             recording: None,
         };
         let to = MailAddress::parse("sam@office.example").unwrap();
-        db.tell_set_aside(5, &to, &letter).await.unwrap();
+        let event = Told::TheEvent;
+        db.tell_set_aside(5, event, &to, &letter).await.unwrap();
         db.close().await;
 
         let db = Db::open(&dir.path().join("test.db")).await.unwrap();
@@ -359,16 +369,20 @@ mod tests {
         let due = db.due_notices(SystemTime::now(), patience).await.unwrap();
         assert_eq!((due.len(), &*due[0].subject), (1, "News"));
         let since = from_unix_seconds(1000);
-        assert_eq!(db.set_aside(5, previous).await.unwrap(), (since, true));
+        assert_eq!(db.set_aside(5, previous).await.unwrap(), (since, event));
+        let phones = Told::RemovedPhones;
+        db.tell_set_aside(5, phones, &to, &letter).await.unwrap();
+        assert_eq!(db.set_aside(5, previous).await.unwrap(), (since, phones));
         // It has become worse, and then someone has tried it again.
         for (revision, in_use) in [(5, nothing), (6, nothing)] {
-            let (since, is_told) = db.set_aside(revision, in_use).await.unwrap();
-            assert!(since > from_unix_seconds(1000) && !is_told, "{revision}");
+            let (since, told) = db.set_aside(revision, in_use).await.unwrap();
+            assert!(since > from_unix_seconds(1000), "{revision}");
+            assert_eq!(told, Told::Nothing, "{revision}");
         }
-        db.tell_set_aside(6, &to, &letter).await.unwrap();
+        db.tell_set_aside(6, event, &to, &letter).await.unwrap();
         db.forget_set_aside().await.unwrap();
-        let (_, is_told) = db.set_aside(6, nothing).await.unwrap();
-        assert!(!is_told, "it has worked in between");
+        let (_, told) = db.set_aside(6, nothing).await.unwrap();
+        assert_eq!(told, Told::Nothing, "it has worked in between");
     }
 
     #[tokio::test]

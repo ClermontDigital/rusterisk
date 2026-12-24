@@ -900,6 +900,37 @@ async fn a_mail_names_the_removed_phones_that_work_again() {
     assert!(mail.text.ends_with(&named), "{}", mail.text);
 }
 
+/// Hardly any phone is signed in when the engine has just started.
+#[tokio::test]
+async fn one_more_mail_comes_with_the_first_removed_phone() {
+    let setup = Setup::new().await;
+    let stolen = [setup.pair("101").await, setup.pair("101").await];
+    assert!(setup.engine.apply().await);
+    let before = setup.fake.site().unwrap();
+    for phone in &stolen {
+        assert!(setup.remove(phone).await);
+    }
+    setup.sets_aside(before.clone()).await;
+    setup.mailed(&[CHANGE_FAILS]).await;
+    let known: Vec<DeviceId> = devices(&setup.fake.asked().last().unwrap().0)
+        .into_iter()
+        .cloned()
+        .collect();
+    setup.fake.has_signed_in(&known);
+    setup.mailed(&[CHANGE_FAILS]).await;
+
+    let [first, second] = &stolen;
+    setup.fake.has_signed_in(std::slice::from_ref(first));
+    let both = [CHANGE_FAILS, "A removed phone works again"];
+    setup.mailed(&both).await;
+    let mail = setup.mails().await.remove(1);
+    let named = format!("have done so:\n- {first} of extension 101\n\n");
+    assert!(mail.text.contains(&named), "{}", mail.text);
+    // The page names every one.
+    setup.fake.has_signed_in(&[first.clone(), second.clone()]);
+    setup.mailed(&both).await;
+}
+
 /// Then the engine can know numbers that this database has never given. Somebody has to look at
 /// what has come back with it.
 #[tokio::test]
