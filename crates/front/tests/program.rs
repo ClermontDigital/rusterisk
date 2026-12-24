@@ -746,6 +746,11 @@ fn desk_phones_that_refuse_the_certificate_are_counted() {
     let _behind = Behind::new(&site);
     let front = Running::start(&site);
     let began = now();
+    // Whoever says that it knows no such root before it was shown a certificate has refused
+    // nothing of ours. It is not counted, and the log calls it what it is.
+    let mut early = tcp(address(1), front.at, None);
+    early.write_all(&[0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x30]).unwrap();
+    assert_eq!(line(&front.end_of(local(&early))), ("-", "not_tls"));
     for (count, version) in [(1, &TLS13), (2, &TLS12)] {
         // Knows other roots than the one that the certificate leads to.
         let mut stranger = Client::of(&site);
