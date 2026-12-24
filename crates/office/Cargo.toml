@@ -18,6 +18,3 @@ md-5.workspace = true
 sip.workspace = true
 sound.workspace = true
 types = { workspace = true, features = ["testing"] }
-
-[dev-dependencies]
-proptest.workspace = true
