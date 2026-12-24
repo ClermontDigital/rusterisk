@@ -15,7 +15,7 @@ export const WHILE_UNUSED =
 export interface Site {
   /** Who is signed in. */
   account: string;
-  /** What the server said last about itself, or null when it has not yet. */
+  /** What the server says about itself, or null while nobody knows. */
   status: Status | null;
   /** Asks for the status now, because something has just been changed. */
   refreshStatus: () => void;

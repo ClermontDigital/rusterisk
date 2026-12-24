@@ -4,6 +4,7 @@ import { ApiError, api, type Device, type Extension, type Pairing } from "../api
 import { takesPhone } from "../engine.ts";
 import { wakes } from "../notices.ts";
 import { pairingAddress } from "../route.ts";
+import { keepLooking } from "../seen.ts";
 import { useSite } from "../site.ts";
 import { LOOK_AGAIN, useStatusNow } from "../status.ts";
 import { clockTime, timeLeft } from "../time.ts";
@@ -215,10 +216,7 @@ function Code({ number, offer, onPaired, onAgain }: CodeProps) {
   const found = useEffectEvent(onPaired);
 
   useEffect(() => {
-    const abort = new AbortController();
-    const { signal } = abort;
-    let timer: ReturnType<typeof setTimeout>;
-    const look = async () => {
+    const looking = keepLooking(async (signal) => {
       try {
         const devices = await phonesOf(number, true, signal);
         const device = devices.find(
@@ -226,18 +224,14 @@ function Code({ number, offer, onPaired, onAgain }: CodeProps) {
         );
         if (device) {
           if (!signal.aborted) found(device);
-          return;
+          return null;
         }
       } catch {
         // The next look may work. The page itself says when the server does not answer.
       }
-      if (!signal.aborted) timer = setTimeout(look, LOOK_AGAIN);
-    };
-    timer = setTimeout(look, LOOK_AGAIN);
-    return () => {
-      clearTimeout(timer);
-      abort.abort();
-    };
+      return LOOK_AGAIN;
+    });
+    return looking.stop;
   }, [number, offer]);
 
   if (left === null) return <TooOld onAgain={onAgain} />;

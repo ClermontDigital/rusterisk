@@ -2,7 +2,7 @@
 // test wants. What only a real browser can show, such as sizes and colours, is not tested here.
 
 import assert from "node:assert/strict";
-import { afterEach } from "node:test";
+import { afterEach, type TestContext } from "node:test";
 
 import { Window } from "happy-dom";
 import { createElement } from "react";
@@ -46,10 +46,39 @@ for (const name of [
   });
 }
 
-/** How long ago the pages think that they were opened, beyond the time that a test takes. */
+/** What goes by for the pages, beyond the time that a test takes. */
 let passed = 0;
+let slept = 0;
 const now = performance.now.bind(performance);
+const wall = Date.now.bind(Date);
 Object.defineProperty(performance, "now", { value: () => now() + passed, configurable: true });
+Object.defineProperty(Date, "now", {
+  value: () => wall() + passed + slept,
+  configurable: true,
+  writable: true,
+});
+
+/** Time goes by. The timers of the pages do not notice it. */
+export function pass(milliseconds: number): void {
+  passed += milliseconds;
+}
+
+/** As in some browsers while a laptop sleeps: the clock that never jumps stands still. */
+export function sleep(milliseconds: number): void {
+  slept += milliseconds;
+}
+
+/** What the pages do again and again they do at once, because a test does not wait for that. */
+export function hurry(t: TestContext): void {
+  const { setTimeout, setInterval } = globalThis;
+  const soon = (wait: number) => (wait >= 1000 ? 1 : wait);
+  t.mock.method(globalThis, "setTimeout", (act: () => void, wait = 0) =>
+    setTimeout(act, soon(wait)),
+  );
+  t.mock.method(globalThis, "setInterval", (act: () => void, wait = 0) =>
+    setInterval(act, soon(wait)),
+  );
+}
 
 // These look for a document as soon as they are loaded.
 const { createRoot } = await import("react-dom/client");
@@ -271,17 +300,28 @@ export class Page {
     if (dialog?.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
   }
 
+  /** The person goes to another tab. */
+  leave(): void {
+    show("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  }
+
   /** The person goes to another tab and comes back. */
   comeBack(): void {
+    show("visible");
     document.dispatchEvent(new Event("visibilitychange"));
   }
 
   /** The same after a while, so the page asks for the status again. */
   async later(): Promise<void> {
-    passed += 10_000;
+    pass(10_000);
     this.comeBack();
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
+}
+
+function show(value: DocumentVisibilityState): void {
+  Object.defineProperty(document, "visibilityState", { value, configurable: true });
 }
 
 let page: Page | null = null;
@@ -289,11 +329,16 @@ let page: Page | null = null;
 /** Opens one page. The one before is closed, because there is only one window. */
 export function open(path: string, answers: Server = server()): Page {
   page?.close();
+  show("visible");
   page = new Page(path, answers);
   return page;
 }
 
-afterEach(() => page?.close());
+afterEach(() => {
+  page?.close();
+  passed = 0;
+  slept = 0;
+});
 
 function refuse({ status, code, retryAfter }: Refused): Response {
   const headers: Record<string, string> = {};
