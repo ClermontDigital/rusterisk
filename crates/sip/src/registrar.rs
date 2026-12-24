@@ -24,6 +24,7 @@ pub struct Contact {
     pub path: Path,
     until: Duration,
     since: Duration,
+    /// Empty after a restart of ours, until the phone signs in again.
     call_id: Box<str>,
     cseq: u32,
     /// `None` for a connection, which says by itself when it is over.
@@ -102,7 +103,8 @@ impl Registrar {
         let same_phone = old.is_some_and(|old| {
             old.call_id == request.call_id || old.path.sender() == path.sender()
         });
-        let anew = old.is_some_and(|old| old.call_id != request.call_id);
+        let known = old.filter(|old| !old.call_id.is_empty());
+        let anew = known.is_some_and(|old| old.call_id != request.call_id);
         // An older request that was overtaken by a newer one must not undo it. Later on, a lower
         // number means that the phone was switched off and has begun to count again.
         if old.is_some_and(|old| {

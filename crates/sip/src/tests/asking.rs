@@ -544,6 +544,29 @@ fn a_phone_that_was_switched_off_has_forgotten_its_call() {
     }
 }
 
+/// After a restart of ours, nobody knows under which name the phone was signed in before.
+#[test]
+fn a_phone_that_signs_in_after_our_restart_still_knows_its_call() {
+    let mut world = World::new();
+    let contact = restore_ben(&mut world);
+    let leg = leg(1);
+    call(&mut world, leg, contact);
+    let invite = world.got_one(BEN_AT, "INVITE");
+    world.send(BEN_AT, &invite.reply("200 OK", "ben", ANSWER));
+    world.got_one(BEN_AT, "ACK");
+    world.event();
+    let says = |world: &mut World, replied| {
+        world.order(SignalOrder::Ask { leg });
+        let question = world.got_one(BEN_AT, "OPTIONS");
+        world.send(BEN_AT, &question.reply("481 Unknown", "", ""));
+        assert_eq!(world.event(), asked(leg, replied));
+    };
+    assert_eq!(Phone::ben().register(&mut world), contact);
+    says(&mut world, true);
+    starts_again(&mut world);
+    says(&mut world, false);
+}
+
 /// Or it would overtake what has got lost, and the phone would refuse that.
 #[test]
 fn a_question_waits_for_its_turn() {
