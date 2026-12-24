@@ -54,6 +54,7 @@ The first release has none of these: phones that ring in turn, calls to satellit
 | `crates/sound` | SDP, RTP, and the way of the sound from one phone to the other |
 | `crates/messages` | Voicemail files and prompts |
 | `crates/preface` | The line in front of a connection that the proxy passes on, see "The proxy". Nothing uses it yet |
+| `crates/steady` | The queue of the log and the watchdog, see "Inside the engine". It uses nothing else, so that other programs can have both |
 | `crates/engine` | The program `rusterisk-engine`: sockets, clock, threads and disk for the crates above |
 | `crates/office` | A whole office in one process, in fake time. Only for tests |
 | `server/` | The program `rusterisk-server`: API, sign-in, database, pushes and mail |
