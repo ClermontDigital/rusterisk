@@ -1,4 +1,4 @@
-use types::{ContactState, KeyHash, Refusal, Registration};
+use types::{ContactState, KeyHash, OfficeId, PhoneModel, Refusal, Registration};
 
 use super::*;
 use crate::{
@@ -234,6 +234,51 @@ fn a_renewal_keeps_the_contact_and_a_move_does_not() {
     world.no_event();
     world.wait(1.0);
     assert_eq!(world.event(), unregistered(BEN));
+}
+
+/// So that people see which phone is where.
+#[test]
+fn what_the_status_says_of_a_phone() {
+    let mut world = World::new();
+    assert_eq!(world.phones(), []);
+    let at_second = |second| Timestamp::from_second(second).unwrap();
+    let mut expected = PhoneStatus {
+        device: DeviceId::parse(BEN).unwrap(),
+        address: "192.168.1.12".parse().unwrap(),
+        since: at_second(1000),
+        encrypted: false,
+        model: PhoneModel::of("Example T1 2.0"),
+        replies: None,
+    };
+    let mut ben = Phone::ben();
+    let here = format!("Contact: <sip:{BEN}@{BEN_AT}>\r\n");
+    let says = |model| format!("{here}User-Agent: {model}\r\n");
+    register(&mut world, &mut ben, &says("Example T1 2.0"));
+    assert_eq!(world.phones(), [expected.clone()]);
+    // It has got new software, and has replied to a question.
+    world.wait(100.0);
+    register(&mut world, &mut ben, &says("Example\u{a0}T1 \"2.1\""));
+    expected.model = PhoneModel::of("ExampleT1 2.1");
+    expected.replies = Some(true);
+    assert_eq!(world.phones(), [expected.clone()]);
+
+    // In another place it may be another phone.
+    world.wait(50.0);
+    let mut ben = Phone::new(BEN, "ben's", "192.168.1.99:5060");
+    register(&mut world, &mut ben, &here);
+    expected.address = "192.168.1.99".parse().unwrap();
+    expected.since = at_second(1150);
+    (expected.model, expected.replies) = (None, None);
+    assert_eq!(world.phones(), [expected]);
+    // Only now does somebody set the clock.
+    let now = Now {
+        wall: at_second(1_800_000_000),
+        since_start: world.now + Duration::from_secs(60),
+    };
+    assert_eq!(world.sip.phones(now)[0].since, at_second(1_799_999_940));
+
+    register(&mut world, &mut ben, "Contact: *\r\nExpires: 0\r\n");
+    assert_eq!(world.phones(), []);
 }
 
 #[test]
@@ -783,7 +828,7 @@ fn with_a_page() -> Arc<Site> {
         digest: None,
         connection_key: None,
         can_wake: false,
-        may_listen: false,
+        office: None,
     });
     Arc::new(site)
 }
@@ -947,7 +992,7 @@ fn only_a_new_password_or_kind_signs_a_phone_out() {
         let device = &mut extension.devices[0];
         device.connection_key = Some(KeyHash::of("another key"));
         device.can_wake = true;
-        device.may_listen = true;
+        device.office = Some(OfficeId(2));
         world.act(|sip, now, out| sip.site(now, Arc::new(new), out));
         world.no_event();
         world.nothing_went_out();
@@ -979,6 +1024,7 @@ fn a_page_is_not_kept_for_a_restart() {
     let mut world = World::with(with_a_page());
     page_is_here(&mut world);
     world.act(|sip, now, _| assert_eq!(sip.registrations(now), []));
+    assert_eq!(world.phones(), []);
 
     let was_here = |id: &str| Registration {
         device: DeviceId::parse(id).unwrap(),
@@ -993,4 +1039,8 @@ fn a_page_is_not_kept_for_a_restart() {
         panic!("not here");
     };
     assert_eq!(device.as_str(), BEN);
+    let [ben] = &world.phones()[..] else {
+        panic!("{:?}", world.phones());
+    };
+    assert_eq!((&ben.device, &ben.model, ben.replies), (&device, &None, None));
 }

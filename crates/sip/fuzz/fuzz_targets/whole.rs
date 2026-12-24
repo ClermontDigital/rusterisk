@@ -20,9 +20,9 @@ use link::{Device, Extension, Site};
 use md5::{Digest, Md5};
 use sip::{Out, Path, Settings, Sip};
 use types::{
-    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionNumber,
-    Lane, LegId, Maker, Net, Now, OfferId, REALM, RecordId, Registration, Rejection, Repeatable,
-    Sdp, Shown, Side, SignalEvent, SignalOrder, SipDigest, Timestamp,
+    Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionId,
+    ExtensionNumber, Lane, LegId, Maker, Net, Now, OfferId, REALM, RecordId, Registration,
+    Rejection, Repeatable, Sdp, Shown, Side, SignalEvent, SignalOrder, SipDigest, Timestamp,
 };
 
 #[derive(Clone, Copy)]
@@ -146,9 +146,11 @@ fn spoil(message: &mut Vec<u8>, input: &mut Unstructured<'_>) -> arbitrary::Resu
 }
 
 fn site(bens_digest: &str) -> Arc<Site> {
-    let extension = |number: &str, id: &str, digest: &str| {
+    let mut ids = Repeatable::new(2);
+    let mut extension = |number: &str, id: &str, digest: &str| {
         let number = ExtensionNumber::parse(number).unwrap();
         Extension {
+            id: ExtensionId::generate(&mut ids),
             name: DisplayName::from(&number),
             number,
             devices: vec![Device {
@@ -157,11 +159,14 @@ fn site(bens_digest: &str) -> Arc<Site> {
                 digest: Some(SipDigest::parse(digest).unwrap()),
                 connection_key: None,
                 can_wake: false,
-                may_listen: false,
+                office: None,
             }],
-            mailbox: None,
+            takes_messages: false,
             shows: None,
             minutes_a_day: None,
+            seconds: 30,
+            then: None,
+            away: false,
         }
     };
     Arc::new(Site {
@@ -408,6 +413,7 @@ impl World {
              To: <sip:{id}@192.168.1.2>\r\n\
              Call-ID: {n}@{at}\r\n\
              CSeq: {n} {method}\r\n\
+             User-Agent: Example T{n}\r\n\
              {contacts}{signature}"
         )
     }
@@ -574,6 +580,9 @@ impl World {
                 self.known.clear();
                 self.restore(kept.clone());
                 assert_eq!(self.sip.registrations(self.moment()), kept);
+                let phones = self.sip.phones(self.moment());
+                assert_eq!(phones.len(), kept.len());
+                assert!(phones.iter().all(|it| local().contains(it.address)));
             }
             _ => {
                 self.check(Lane::Ordinary);

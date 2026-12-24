@@ -7,6 +7,7 @@ import struct
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 
 from .audio import TONE_A, TONE_B
 from .link import ALIVE_EVERY, SILENT_AFTER, Server, phones_of
@@ -90,6 +91,10 @@ def phones_from_the_server(site, server):
         status = server.status()
     both = {site.username(number) for number in ("101", "102")}
     check(phones_of(status) == both and status["revision"] == 1, f"{status}")
+    for it in status["phones"]:
+        since = time.time() - datetime.fromisoformat(it["since"]).timestamp()
+        check(it["address"] == phone.ip and it["model"] == phone.model and not it["encrypted"]
+              and 0 <= since < 5, f"{since:.1f} s: {it}")
     return f"the site was in use after {seconds * 1000:.0f} ms"
 
 

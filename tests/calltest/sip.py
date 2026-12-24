@@ -258,6 +258,7 @@ class SipPhone:
     """
 
     transport = "UDP"
+    model = "Rusterisk test phone"
 
     def __init__(self, server, username="anonymous", password=None, on_call=answer, port=5060):
         self.server, self.port = server, port
@@ -301,7 +302,8 @@ class SipPhone:
     def register(self, expires=60, timeout=5):
         """Register for a while, or for expires=0, unregister."""
         return self.request("REGISTER", f"sip:{self.server}", self._head(self.address),
-                            f"Contact: <{self.contact}>\r\nExpires: {expires}\r\n",
+                            f"Contact: <{self.contact}>\r\nExpires: {expires}\r\n"
+                            f"User-Agent: {self.model}\r\n",
                             timeout=timeout)
 
     def dialling(self, target):
