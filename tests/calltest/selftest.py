@@ -12,8 +12,9 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 from .audio import TONE_A, TONE_B
+from .link import Server
 from .results import Failed
-from .site import check_lines
+from .site import Site, check_lines
 from .softphone import Softphone, place_call
 
 CASES = [
@@ -40,12 +41,23 @@ LINES = [
 ]
 
 
-def allows(server, networks):
+def allows(check, *args):
     try:
-        check_lines({"trunks": [{"server": server, "networks": networks}]}, {STAND_IN}, NETWORK)
+        check(*args)
         return True
     except Failed:
         return False
+
+
+def line_cases():
+    for where, server, networks, is_allowed in LINES:
+        site = {"trunks": [{"server": server, "networks": networks}]}
+        yield f"a line to {where}", allows(check_lines, site, {STAND_IN}, NETWORK), is_allowed
+    # Both ways to an engine ask the check first. Without a stand-in, any line is too much.
+    bad = Site()
+    bad.for_engine = lambda: site
+    yield "a file with a line", allows(bad.write), False
+    yield "a message with a line", allows(Server.apply, None, site), False
 
 
 def run_case(index, case):
@@ -70,12 +82,11 @@ def main():
         failed += not ok
         verdict = "passes" if all(expected) else "is caught"
         print(f"{'PASS' if ok else 'FAIL'}  {name} {verdict}\n      {detail}")
-    for where, server, networks, is_allowed in LINES:
-        ok = allows(server, networks) == is_allowed
-        failed += not ok
-        verdict = "passes" if is_allowed else "is caught"
-        print(f"{'PASS' if ok else 'FAIL'}  a line to {where} {verdict}")
-    count = len(CASES) + len(LINES)
+    count = len(CASES)
+    for name, got, wanted in line_cases():
+        count, failed = count + 1, failed + (got != wanted)
+        verdict = "passes" if wanted else "is caught"
+        print(f"{'PASS' if got == wanted else 'FAIL'}  {name} {verdict}")
     print(f"\nself-test: {count - failed} of {count} cases behaved as expected")
     return 1 if failed else 0
 
