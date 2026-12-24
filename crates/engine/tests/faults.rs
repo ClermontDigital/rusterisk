@@ -17,7 +17,7 @@ use crate::support::{
 fn a_fault_ends_one_call_and_no_other() {
     let mut site = site(&["101", "102", "103"].map(String::from));
     // Of its own, because this needs more than others.
-    site.sound_ports = "29000-29007".into();
+    site.sound_ports = "11000-11007".into();
     let running = Running::start(&site);
     let [mut first, mut second] = phones(&site);
     let mut third = phone(&site, "103");
