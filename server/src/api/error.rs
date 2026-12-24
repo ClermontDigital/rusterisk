@@ -428,7 +428,8 @@ pub fn protect(mut response: Response, only_https: bool) -> Response {
         (CACHE_CONTROL, "no-store"),
         (X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (REFERRER_POLICY, "no-referrer"),
-        // For search engines. A phone system is of no use to anybody who finds it there.
+        // For search engines. They have to be let in to see it, so there must be no robots.txt that
+        // keeps them out.
         (HeaderName::from_static("x-robots-tag"), "noindex"),
         // A page that opened this one in a window of its own cannot reach into it.
         (
