@@ -640,8 +640,12 @@ impl<F: Files> Kept<F> {
         let saved = self.save_record();
         if let Err(error) = &saved {
             warn!(%error, "a new site is used without a note on the disk");
-            // Nobody writes it later, when the site is good.
-            self.record = before;
+            // The server has sent it, whatever the disk does. The rest nobody writes later, when the
+            // site is good.
+            self.record = Record {
+                newest: self.record.newest,
+                ..before
+            };
         }
         saved.is_ok()
     }
