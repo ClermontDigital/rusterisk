@@ -17,7 +17,7 @@ use types::{DatabaseId, DeviceId, Secret, SipDigest};
 use self::phone::{Dialog, Phone, id_of, password_of};
 use super::*;
 use crate::{
-    files::made_up::MadeUp,
+    files::{Files, made_up::MadeUp},
     journal::Each,
     kept::Kept,
     test_support::{Server, sent},
@@ -190,6 +190,12 @@ fn has_no_line(site: &Site) {
     assert!(site.trunks.is_empty(), "this site has a line");
 }
 
+/// An engine that begins on this disk finds this site.
+fn keep<F: Files>(kept: &mut Kept<F>, site: Site) {
+    has_no_line(&site);
+    kept.uses(Duration::ZERO, sent(Arc::new(site)));
+}
+
 fn apply(server: &mut Server, site: Site, allow: Allow) -> Option<Event> {
     has_no_line(&site);
     let site = Box::new(site);
@@ -246,6 +252,9 @@ fn no_engine_here_gets_a_line() {
     };
     let mut open = || drop(Office::open(Some(test_support::site())));
     assert_eq!(why(&mut open), "this site has a line");
+    let mut kept = Kept::open_somewhere(MadeUp::default());
+    let mut put_there = || keep(&mut kept, test_support::site());
+    assert_eq!(why(&mut put_there), "this site has a line");
     let office = Office::open(None);
     let (mut server, _) = office.server();
     let mut send = || {
@@ -393,7 +402,7 @@ fn the_server_gets_every_entry_once_also_after_a_restart() {
 fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
     let start = |files: &MadeUp, patience| {
         let mut kept = Kept::open_somewhere(files.clone());
-        kept.uses(Duration::ZERO, sent(Arc::new(site(3, &["101"]))));
+        keep(&mut kept, site(3, &["101"]));
         kept.end(Duration::ZERO);
         let (disk, opening, at_start) = disk::begin(patience);
         let (mut threads, files) = (Threads::default(), files.clone());
@@ -503,7 +512,7 @@ fn a_kept_site_that_breaks_many_rules_still_has_phones() {
     std::fs::create_dir(&data).unwrap();
     let files = Folder::open(&data).unwrap();
     let mut kept = Kept::open(files, world::machine(), RELEASE, Clock::start().now());
-    kept.uses(Duration::ZERO, sent(Arc::new(broken)));
+    keep(&mut kept, broken);
     kept.end(Duration::ZERO);
     drop(kept);
 
@@ -532,7 +541,7 @@ fn without_phones_it_tries_the_last_site_again_by_itself() {
         (kept, site)
     };
     let (mut kept, _) = begin();
-    kept.uses(Duration::ZERO, sent(Arc::new(site(3, &["101"]))));
+    keep(&mut kept, site(3, &["101"]));
     drop(kept);
     assert!((0..20).any(|_| begin().1.is_none()), "it always has a site");
 
