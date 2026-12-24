@@ -477,11 +477,12 @@ mod tests {
     }
 
     // A number that is typed twice is one day changed once. So `calls`, `sip` and `sound` take
-    // theirs from here, and a test reads what they are made of.
+    // theirs from here, and a test reads what they are made of. `steady` cannot, because it uses
+    // nothing, so it has its own.
 
     /// What a protocol says, or what matters to nobody outside the file. Everything else belongs in
     /// this one.
-    const OF_THEIR_OWN: [(&str, &[&str]); 3] = [
+    const OF_THEIR_OWN: [(&str, &[&str]); 4] = [
         (
             "calls",
             &["CHECK_EVERY", "COMPLAIN_EVERY", "ROUND_TIME", "TRIES"],
@@ -537,6 +538,7 @@ mod tests {
                 "USUAL_LENGTH",
             ],
         ),
+        ("steady", &["BYTES", "FOR_WARNINGS", "LONGEST"]),
     ];
 
     /// Each whole number, with what stands in front of it and behind it. One that is written in
@@ -686,7 +688,7 @@ mod tests {
             let folder = format!("{}/../{part}/src", env!("CARGO_MANIFEST_DIR"));
             let (mut paths, mut known) = (Vec::new(), BTreeMap::new());
             files(Path::new(&folder), &mut paths);
-            assert!(paths.len() > 3, "{part}: {paths:?}");
+            assert!(paths.len() > 2, "{part}: {paths:?}");
             for path in paths {
                 let text = std::fs::read_to_string(&path).unwrap();
                 for (name, line, code) in typed(part, &text) {
