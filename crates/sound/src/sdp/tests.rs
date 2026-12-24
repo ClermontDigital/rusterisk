@@ -293,7 +293,7 @@ fn what_we_cannot_use() {
 fn line_ends_and_unknown_lines() {
     let theirs = read(&sound("5004 RTP/AVP 0 8\na=ptime:30")).unwrap();
     let odd = "\r\nv=0  \r\no\r\n=\r\nz\r\nx=?\r\n\r\nm=audio  5004 \t rtp/avp 0  8 \r\n\
-        a=ptime:30 \r\na=\r\na\r\nb=AS:64\r\na=what:is this\r\n\r\n";
+        c=IN  IP4 \t192.168.1.20 \r\na=ptime:30 \r\na=\r\na\r\nb=AS:64\r\na=what:is this\r\n\r\n";
     assert_eq!(read(odd), Ok(theirs));
 }
 
