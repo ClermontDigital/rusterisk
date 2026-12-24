@@ -177,17 +177,21 @@ impl Server {
 
     /// The next one that is more than a sign of life, and not for the journal.
     pub fn hear(&mut self) -> Option<Event> {
+        let start = Instant::now();
         loop {
             let event = self.next();
             if !matches!(event, Some(Event::Alive | Event::Journal { .. })) {
                 return event;
             }
+            assert!(start.elapsed() < LONG, "it only says that it is alive");
         }
     }
 
     /// The next entry of the journal.
     pub fn entry(&mut self) -> Option<(Store, u64, Entry)> {
+        let start = Instant::now();
         loop {
+            assert!(start.elapsed() < LONG, "it only says that it is alive");
             match self.next()? {
                 Event::Journal {
                     store, seq, entry, ..
