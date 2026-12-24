@@ -397,7 +397,7 @@ impl Call {
         Ok(())
     }
 
-    /// These are the phones that there are now. Any other one can neither talk nor ring.
+    /// These phones can go on. Any other one can neither talk nor ring.
     pub fn keep_only(&mut self, devices: &BTreeSet<&DeviceId>, office: &mut Office) -> Outcome {
         let why = Cause::DeviceRemoved;
         if let Caller::Device(caller) = &self.record.from

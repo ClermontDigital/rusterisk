@@ -1064,6 +1064,61 @@ fn a_phone_that_is_removed_is_out_of_its_calls_at_once() {
     assert!(bench.is_empty());
 }
 
+/// The site in which this phone has another password.
+fn site_with_new_password(extension: &str, n: u8) -> Input {
+    let mut site = site();
+    let id = device(extension, n);
+    let devices = site.extensions.iter_mut().flat_map(|e| &mut e.devices);
+    for device in devices.filter(|device| device.id == id) {
+        device.digest = SipDigest::new(&id, &Secret::parse("another").unwrap());
+    }
+    Input::Site(Arc::new(site))
+}
+
+/// Someone may have lost it, and whoever has it now must not go on listening.
+#[test]
+fn a_phone_with_a_new_password_is_out_of_its_calls_at_once() {
+    let why = Cause::DeviceRemoved;
+    for phone in ["101", "102"] {
+        let mut bench = Bench::talking();
+        bench.call_from(theirs(2), Caller::Device(device("103", 1)), "103");
+        assert_eq!(bench.handle(site_with_new_password("911", 1)), []);
+        let out = bench.handle(site_with_new_password(phone, 1));
+        assert_eq!(out[..4], [end(A, why), close(A), end(B, why), close(B)]);
+        assert_eq!(record(&out).3, why);
+        let left: Vec<_> = bench.exchange.legs.keys().copied().collect();
+        assert_eq!(left, [theirs(2), ours(2), ours(3)]);
+        // Signalling has signed it out. If it has signed in again since, that counts.
+        assert!(bench.exchange.places.contains_key(&device(phone, 1)));
+        // The same password again is not a new one.
+        assert_eq!(bench.handle(site_with_new_password(phone, 1)), []);
+    }
+
+    // One of several phones that ring.
+    let mut bench = Bench::ringing("103");
+    let out = bench.handle(site_with_new_password("103", 2));
+    assert_eq!(out, [end(C, why), close(C)]);
+}
+
+#[test]
+fn nobody_loses_an_emergency_call_because_the_site_changes() {
+    let [a, b] = [A, B].map(|leg| LegId {
+        lane: Lane::Emergency,
+        ..leg
+    });
+    let mut bench = Bench::new();
+    bench.call_from(a, Caller::Device(device("101", 1)), "102");
+    bench.ours(b, U0);
+    bench.answer(b);
+    bench.ours(a, T0);
+    for phone in ["101", "102"] {
+        assert_eq!(bench.handle(site_with_new_password(phone, 1)), []);
+        assert_eq!(bench.handle(site_without(&[(phone, 1)])), []);
+    }
+    assert_eq!(orders(bench.gone(a, Gone::HungUp)).len(), 3);
+    assert!(bench.is_empty());
+}
+
 #[test]
 fn an_app_has_its_own_kind_of_sound() {
     let mut site = site();

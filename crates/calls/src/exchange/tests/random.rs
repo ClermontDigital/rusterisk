@@ -276,6 +276,9 @@ impl Town {
         let mut small = site();
         small.extensions.retain(|e| e.number.as_str() != "102");
         small.extensions[1].devices.remove(1);
+        // 911 has another password there.
+        let phone = &mut small.extensions[3].devices[0];
+        phone.digest = SipDigest::new(&phone.id, &Secret::parse("another").unwrap());
         Self {
             bench: Bench::new(),
             site: large.clone(),
@@ -718,14 +721,21 @@ impl Town {
         Must::End(due.collect())
     }
 
-    /// Everyone without a place in the new site is out of their calls, except in the lane of calls
-    /// to emergency services.
+    /// Everyone who has no place in the new site, or a new password, is out of their calls, but
+    /// not in the lane of calls to emergency services.
     fn expected_of_site(&mut self) -> Must {
-        let devices = self.site.extensions.iter().flat_map(|e| &e.devices);
-        let devices: BTreeSet<_> = devices.map(|device| device.id.clone()).collect();
+        let devices = |site: &Site| -> Vec<_> {
+            let devices = site.extensions.iter().flat_map(|e| &e.devices);
+            let devices = devices.map(|device| (device.id.clone(), device.digest.clone()));
+            devices.collect()
+        };
+        let (old, new) = (devices(&self.bench.exchange.site), devices(&self.site));
         let is_removed = |leg: &Ledger| {
-            let device = leg.device.as_ref();
-            device.is_some_and(|device| !devices.contains(device))
+            let stays = |id: &DeviceId| {
+                let mut same = new.iter().filter(|device| old.contains(device));
+                same.any(|(device, _)| device == id)
+            };
+            leg.device.as_ref().is_some_and(|device| !stays(device))
         };
         let callers = self.callers().filter(|leg| leg.lane == Lane::Ordinary);
         let callers: Vec<_> = callers.collect();
