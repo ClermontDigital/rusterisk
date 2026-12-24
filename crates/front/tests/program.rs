@@ -83,7 +83,10 @@ fn desk_phones_are_passed_on_with_either_tls() {
     // Nothing of what passed is in the log.
     let (well, said) = front.stop();
     assert!(well, "{said}");
-    assert!(!said.contains("ASKED") && !said.contains("ANSWERED"), "{said}");
+    assert!(
+        !said.contains("ASKED") && !said.contains("ANSWERED"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -437,7 +440,10 @@ fn whoever_is_slow_makes_the_other_side_wait() {
         sockopt::set_socket_send_buffer_size(&writer.stream, 16 * 1024).unwrap();
         writer.stream.set_write_timeout(moment).unwrap();
         let sent = pour(&mut writer.stream);
-        assert!(sent < most, "{role}: {sent} bytes could be sent to a client that is deaf");
+        assert!(
+            sent < most,
+            "{role}: {sent} bytes could be sent to a client that is deaf"
+        );
         assert!(receiver.receive(sent) == poured(sent), "{role}");
         eprintln!("{role}: waiting at most, when the client does not read: {sent} bytes");
     }
@@ -564,7 +570,11 @@ fn behind_the_handshake_pages_give_way_to_a_new_one() {
         .map(|number| {
             let mut client = client.clone();
             let others = u16::try_from(number.saturating_sub(60) / 49).unwrap();
-            client.from = if number < 60 { address(1) } else { address(2 + others) };
+            client.from = if number < 60 {
+                address(1)
+            } else {
+                address(2 + others)
+            };
             let browser = client.try_with(Arc::clone(&config), front.at);
             assert!(browser.failed.is_none(), "{:?}", browser.failed);
             browser
@@ -585,7 +595,10 @@ fn behind_the_handshake_pages_give_way_to_a_new_one() {
     new.send(ASKED);
     let mut newest = kept.take(new.local);
     assert_eq!(newest.receive(ASKED.len()), ASKED);
-    assert_eq!(line(&front.end_of(browsers[1].local)), ("1.3", "pushed_out"));
+    assert_eq!(
+        line(&front.end_of(browsers[1].local)),
+        ("1.3", "pushed_out")
+    );
     thread::sleep(Duration::from_millis(100));
     let closed: Vec<usize> = (0..places)
         .filter(|number| is_closed(&browsers[*number].tls.sock))
@@ -731,10 +744,15 @@ fn a_front_that_starts_shows_an_expired_certificate_rather_than_none() {
         careful.versions = vec![version];
         let tried = careful.try_connect(front.at);
         let error = tried.error();
-        assert!(matches!(error, Some(rustls::Error::InvalidCertificate(_))), "{error:?}");
+        assert!(
+            matches!(error, Some(rustls::Error::InvalidCertificate(_))),
+            "{error:?}"
+        );
         assert_eq!(front.end_of(tried.local).word, "refused_us");
         let said = site.problem_is("the phone that refused is counted", |problem| {
-            problem.phone_expired.is_some_and(|entry| entry.count == count)
+            problem
+                .phone_expired
+                .is_some_and(|entry| entry.count == count)
         });
         // The file is there and does not pass, and the front says so as well.
         assert_eq!(said.chain_refused.map(|entry| entry.count), Some(1));
@@ -863,7 +881,10 @@ fn the_log_has_a_line_for_each_connection_but_only_so_many_a_second() {
     let lines = front.all_ended();
     for ended in &lines {
         // One that came while all places were taken may have pushed another one out.
-        assert!(["not_tls", "pushed_out"].contains(&ended.word.as_str()), "{ended:?}");
+        assert!(
+            ["not_tls", "pushed_out"].contains(&ended.word.as_str()),
+            "{ended:?}"
+        );
         assert_eq!(ended.tls, "-");
     }
     let counts = said.lines().filter_map(|line| line.strip_suffix(LEFT_OUT));
@@ -872,7 +893,11 @@ fn the_log_has_a_line_for_each_connection_but_only_so_many_a_second() {
         .sum();
     assert_eq!(lines.len() + left_out, usize::from(all), "{said}");
     let most = seconds * usize::try_from(LOG_LINES).unwrap();
-    assert!(lines.len() <= most, "{} lines in {seconds} seconds", lines.len());
+    assert!(
+        lines.len() <= most,
+        "{} lines in {seconds} seconds",
+        lines.len()
+    );
     // And never what a client sent.
     assert!(!said.contains("no TLS"), "{said}");
 }
@@ -896,7 +921,10 @@ fn a_connection_on_which_nothing_passes_is_closed() {
     let ended = front.end_of(quiet.local);
     assert_eq!(line(&ended), ("1.3", "silent"));
     let lasted = Duration::from_secs_f64(ended.lasted);
-    assert!(lasted >= silence && lasted < silence + Duration::from_secs(3), "{ended:?}");
+    assert!(
+        lasted >= silence && lasted < silence + Duration::from_secs(3),
+        "{ended:?}"
+    );
     thread::sleep(Duration::from_secs(1));
     assert_eq!(front.all_ended().len(), 1);
     assert_eq!(quiet.rest().0, b"");
@@ -915,8 +943,15 @@ fn it_ends_when_it_is_asked_to() {
     let asked = Instant::now();
     let (well, said) = front.stop();
     assert!(well, "{said}");
-    assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
-    assert!(said.contains("ends, and so do the connections that were open: 1"), "{said}");
+    assert!(
+        asked.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert!(
+        said.contains("ends, and so do the connections that were open: 1"),
+        "{said}"
+    );
     // The port is shut, and both sides see that it is over.
     assert!(TcpStream::connect(at).is_err());
     assert_eq!(phone.rest(), (Vec::new(), false));
@@ -945,19 +980,27 @@ fn it_says_why_it_cannot_start() {
     let said = cannot(&|command| {
         command.env("RUSTERISK_FRONT", "both");
     });
-    assert!(said.contains("RUSTERISK_FRONT: has to be phones or web"), "{said}");
+    assert!(
+        said.contains("RUSTERISK_FRONT: has to be phones or web"),
+        "{said}"
+    );
     let said = cannot(&|command| {
         command.env_remove("RUSTERISK_PHONES_NAME");
     });
     assert!(said.contains("RUSTERISK_PHONES_NAME: is not set"), "{said}");
     let said = cannot(&|command| {
-        command.env("RUSTERISK_FRONT", "web").env_remove("RUSTERISK_NAME");
+        command
+            .env("RUSTERISK_FRONT", "web")
+            .env_remove("RUSTERISK_NAME");
     });
     assert!(said.contains("RUSTERISK_NAME: is not set"), "{said}");
     let said = cannot(&|command| {
         command.env("RUSTERISK_PHONES_NAME", "192.0.2.1");
     });
-    assert!(said.contains("RUSTERISK_PHONES_NAME: has to be a name"), "{said}");
+    assert!(
+        said.contains("RUSTERISK_PHONES_NAME: has to be a name"),
+        "{said}"
+    );
 
     // Its port belongs to another program.
     let front = Running::start(&site);

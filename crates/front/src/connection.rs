@@ -242,7 +242,11 @@ async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
         return End::Closed;
     }
 
-    if front.places.finish(visit.place, front.places.since()).is_err() {
+    if front
+        .places
+        .finish(visit.place, front.places.since())
+        .is_err()
+    {
         return End::TooMany;
     }
     let Some(mut backend) = reach(&front).await else {
@@ -276,7 +280,13 @@ mod tests {
             proof: None,
         };
         let provider = Arc::new(default_provider());
-        let tls = Tls::new(Role::Phones, "phones.pbx.example", None, &provider, &nothing);
+        let tls = Tls::new(
+            Role::Phones,
+            "phones.pbx.example",
+            None,
+            &provider,
+            &nothing,
+        );
         let nowhere = PathBuf::from("/nowhere");
         Arc::new(Front::new(Role::Phones, nowhere, tls.unwrap()))
     }

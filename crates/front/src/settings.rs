@@ -265,13 +265,19 @@ mod tests {
         let cases: [(&[(&str, &str)], &str); 9] = [
             (&[], "RUSTERISK_FRONT: is not set"),
             (&[(FRONT, "")], "RUSTERISK_FRONT: is not set"),
-            (&[(FRONT, "both")], "RUSTERISK_FRONT: has to be phones or web, not \"both\""),
+            (
+                &[(FRONT, "both")],
+                "RUSTERISK_FRONT: has to be phones or web, not \"both\"",
+            ),
             (&[(FRONT, "phones")], "RUSTERISK_PHONES_NAME: is not set"),
             (
                 &[(FRONT, "phones"), (NAME, "pbx.example")],
                 "RUSTERISK_PHONES_NAME: is not set",
             ),
-            (&[(FRONT, "web"), (PHONES_NAME, "p.example")], "RUSTERISK_NAME: is not set"),
+            (
+                &[(FRONT, "web"), (PHONES_NAME, "p.example")],
+                "RUSTERISK_NAME: is not set",
+            ),
             (
                 &[(FRONT, "web"), (NAME, "192.0.2.1")],
                 "RUSTERISK_NAME: has to be a name such as pbx.example, not \"192.0.2.1\"",
@@ -281,7 +287,11 @@ mod tests {
                 "RUSTERISK_PHONES_NAME: has to be a name",
             ),
             (
-                &[(FRONT, "web"), (NAME, "pbx.example"), (PHONES_NAME, "PBX.example")],
+                &[
+                    (FRONT, "web"),
+                    (NAME, "pbx.example"),
+                    (PHONES_NAME, "PBX.example"),
+                ],
                 "RUSTERISK_PHONES_NAME: has to be another name than RUSTERISK_NAME",
             ),
         ];
@@ -311,7 +321,11 @@ mod tests {
         assert_eq!(web.tls, PathBuf::from("/tmp/a/tls"));
         assert_eq!(web.problem, PathBuf::from("/tmp/a/problem"));
         let error = settings(&[(FRONT, "web"), (NAME, "pbx.example"), (LISTEN, "here")]);
-        assert!(error.unwrap_err().starts_with("RUSTERISK_TEST_LISTEN: is no address"));
+        assert!(
+            error
+                .unwrap_err()
+                .starts_with("RUSTERISK_TEST_LISTEN: is no address")
+        );
     }
 
     #[test]
