@@ -23,7 +23,7 @@ use tokio::{
         UnixStream,
         unix::{OwnedReadHalf, OwnedWriteHalf},
     },
-    sync::{mpsc, watch},
+    sync::{Notify, mpsc, watch},
     task::JoinHandle,
     time::{
         Instant, Interval, MissedTickBehavior, interval, interval_at, sleep, sleep_until, timeout,
@@ -245,7 +245,8 @@ const NOT_SAVED: &str = "The call engine uses the changes, but cannot save them 
 /// Changes are counted. One is in effect once the count that was applied reaches it.
 #[derive(Debug)]
 struct Progress {
-    is_connected: bool,
+    /// `None` while it is connected.
+    away_since: Option<Instant>,
     link_trouble: Option<LinkTrouble>,
     wanted: u64,
     tried: u64,
@@ -258,8 +259,8 @@ struct Progress {
     reach: Reach,
     problems: Vec<Broken>,
     set_aside: Option<SetAside>,
-    /// What the engine has said last on this connection.
-    status: Option<Box<EngineStatus>>,
+    /// What the engine has said last on this connection, and when it was asked for that.
+    status: Option<(Box<EngineStatus>, Instant)>,
     /// Whether the last entries of the engine's journal could not be saved.
     journal_fails: bool,
 }
@@ -290,6 +291,25 @@ pub struct LinkTrouble {
     pub reason: Cow<'static, str>,
 }
 
+/// How things are, for whoever wants to replace the engine or this server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Look {
+    /// For how long the engine has been gone. `None` while it is there.
+    pub away: Option<Duration>,
+    /// Whether it uses the site with every change.
+    pub has_site: bool,
+    /// What it has said about calls last, on this connection.
+    pub legs: Option<Legs>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Legs {
+    pub asked: Instant,
+    /// Of ordinary calls, and of calls to emergency services.
+    pub ordinary: u16,
+    pub emergency: u16,
+}
+
 /// Where the engine is, and what it is told besides what is in the database.
 #[derive(Debug, Clone)]
 pub struct EngineSettings {
@@ -307,6 +327,8 @@ pub struct EngineSettings {
 #[derive(Clone)]
 pub struct Engine {
     progress: Arc<watch::Sender<Progress>>,
+    /// Somebody wants to know now how things are.
+    look: Arc<Notify>,
     wait: Duration,
 }
 
@@ -318,7 +340,7 @@ impl Engine {
         timing: EngineTiming,
     ) -> (Self, mpsc::Receiver<WakeEvent>, JoinHandle<()>) {
         let progress = Arc::new(watch::Sender::new(Progress {
-            is_connected: false,
+            away_since: Some(Instant::now()),
             link_trouble: None,
             wanted: 1,
             tried: 0,
@@ -332,8 +354,10 @@ impl Engine {
             status: None,
             journal_fails: false,
         }));
+        let look = Arc::<Notify>::default();
         let engine = Self {
             progress: progress.clone(),
+            look: look.clone(),
             wait: timing.wait,
         };
         let (wakes, wake_events) = mpsc::channel(WAITING_WAKES);
@@ -343,6 +367,7 @@ impl Engine {
             backoff: Backoff::new(timing.retry_first, timing.retry_longest),
             timing,
             progress,
+            look,
             wakes,
             tried_at: Instant::now(),
             in_use: None,
@@ -404,7 +429,24 @@ impl Engine {
     }
 
     pub fn is_connected(&self) -> bool {
-        self.progress.borrow().is_connected
+        self.progress.borrow().away_since.is_none()
+    }
+
+    /// How things are now. The engine is asked at once how it is, or called at once if it is gone,
+    /// so whoever looks again a moment later knows more.
+    pub fn look(&self) -> Look {
+        self.look.notify_one();
+        let progress = self.progress.borrow();
+        let legs = progress.status.as_ref().map(|(status, asked)| Legs {
+            asked: *asked,
+            ordinary: status.legs,
+            emergency: status.emergency_legs,
+        });
+        Look {
+            away: progress.away_since.map(|since| since.elapsed()),
+            has_site: progress.away_since.is_none() && progress.applied == progress.wanted,
+            legs,
+        }
     }
 
     pub fn link_trouble(&self) -> Option<LinkTrouble> {
@@ -439,7 +481,8 @@ impl Engine {
 
     /// What the engine says about itself, unless it is gone or was not asked yet.
     pub fn status(&self) -> Option<Box<EngineStatus>> {
-        self.progress.borrow().status.clone()
+        let progress = self.progress.borrow();
+        progress.status.as_ref().map(|(status, _)| status.clone())
     }
 
     /// Nothing of the journal is lost when this is false. The engine keeps it until it is saved.
@@ -470,6 +513,7 @@ struct Worker {
     settings: EngineSettings,
     timing: EngineTiming,
     progress: Arc<watch::Sender<Progress>>,
+    look: Arc<Notify>,
     wakes: mpsc::Sender<WakeEvent>,
     backoff: Backoff,
     /// When the last try to give the engine everything began.
@@ -534,8 +578,11 @@ impl Greeting {
 /// From the first word of the engine on.
 struct Connection {
     wire: Wire,
+    began: Instant,
     alive: Interval,
     ask: Interval,
+    /// When the engine was asked how it is, and has not answered yet.
+    asked_status: Option<Instant>,
     /// When the engine has said something last.
     heard: Instant,
     /// The engine answers one site before it gets the next, so they cannot pile up.
@@ -551,8 +598,10 @@ impl Connection {
         ask.set_missed_tick_behavior(MissedTickBehavior::Delay);
         Self {
             wire,
+            began: now,
             alive,
             ask,
+            asked_status: None,
             heard: now,
             asked: None,
         }
@@ -585,15 +634,19 @@ impl Worker {
             self.tried_at = Instant::now();
             let trouble = self.talk().await;
             self.progress.send_modify(|progress| {
-                progress.is_connected = false;
+                progress.away_since.get_or_insert_with(Instant::now);
                 progress.status = None;
             });
             self.settles = None;
             let again = self.failed(target, &trouble);
             let changed = changes.wait_for(|progress| progress.wanted > progress.tried);
-            // Cannot fail: this task holds a sender too. A new change does not wait. One that came
-            // during the connection does not either, as that may have ended for another reason.
-            let _ = timeout_at(again, changed).await;
+            tokio::select! {
+                // Cannot fail: this task holds a sender too. A new change does not wait. One that
+                // came during the connection does not either, as that may have ended for another
+                // reason.
+                _ = timeout_at(again, changed) => {}
+                () = self.look.notified() => {}
+            }
         }
     }
 
@@ -661,7 +714,7 @@ impl Worker {
         self.refused.clear();
         let mut is_waiting = false;
         self.progress.send_modify(|progress| {
-            progress.is_connected = true;
+            progress.away_since = None;
             progress.link_trouble = None;
             if !has_it && progress.applied == progress.wanted {
                 progress.want();
@@ -684,6 +737,7 @@ impl Worker {
         // The last change that was sent, and when to send it again.
         let mut sent = self.progress.borrow().applied;
         let mut again: Option<Instant> = None;
+        let look = self.look.clone();
         let mut incoming = Incoming::new(greeting.journal);
         // If that is over, nothing is missing that comes on this connection.
         self.journal_rests = self.journal_rests.filter(|until| *until > Instant::now());
@@ -743,7 +797,13 @@ impl Worker {
                         connection.ask.reset_after(ASK_AGAIN);
                     } else {
                         connection.wire.send(&Order::Status)?;
+                        connection.asked_status.get_or_insert_with(Instant::now);
                     }
+                    continue;
+                }
+                // One question at a time. Whoever looks does so again.
+                () = look.notified(), if connection.asked_status.is_none() => {
+                    connection.ask.reset_immediately();
                     continue;
                 }
                 () = until(self.journal_rests) => return Err(Trouble::JournalNotSaved),
@@ -764,7 +824,10 @@ impl Worker {
                 Ok(Event::Status(status)) => Some((status.revision, status.saved)),
                 _ => None,
             };
-            let answer = self.take(message, &connection.asked);
+            // One that nobody has asked for counts as old.
+            let asked_status = uses.and_then(|_| connection.asked_status.take());
+            let asked_status = asked_status.unwrap_or(connection.began);
+            let answer = self.take(message, &connection.asked, asked_status);
             if let Some((revision, is_saved)) = uses {
                 if is_free && greeting.revision != revision {
                     greeting.revision = revision;
@@ -872,6 +935,7 @@ impl Worker {
         &mut self,
         message: Result<Event, Unreadable>,
         asked: &Option<Asked>,
+        asked_status: Instant,
     ) -> Option<Result<bool, Vec<Broken>>> {
         let is_asked =
             |revision| (asked.as_ref()).is_some_and(|asked| asked.id.revision == revision);
@@ -888,7 +952,7 @@ impl Worker {
             }
             Ok(Event::Status(status)) => {
                 self.progress
-                    .send_modify(|progress| progress.status = Some(status));
+                    .send_modify(|progress| progress.status = Some((status, asked_status)));
             }
             Ok(_) | Err(Unreadable::Entry { .. }) => {}
             Err(Unreadable::Site { why, .. } | Unreadable::Other { why }) => {
