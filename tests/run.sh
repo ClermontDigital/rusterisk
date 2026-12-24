@@ -85,6 +85,7 @@ suite() {
     --env RUSTERISK_TEST_RING_SECONDS="$ring_seconds" \
     --env RUSTERISK_TEST_SOUND_PORTS="$sound_ports" \
     --env RUSTERISK_TEST_ENGINE="${engine_state:-}" \
+    --env RUSTERISK_TEST_SERVER_RESTARTS="${server_restarts:-0}" \
     --env RUSTERISK_TEST_PROGRAM="${program:-}" \
     "$phones_image" python3 -m calltest.suite "$name" "$1"
 }
@@ -164,6 +165,19 @@ program="$program $(docker inspect --format '{{.State.StartedAt}}' "$run-engine"
 program="$program $(awk '/ready for calls/ { print $1; exit }' \
   <<<"$(docker logs --timestamps "$run-engine" 2>&1)")"
 
+# How often Docker had to start this one again by itself. Docker begins at 0 after each "docker
+# start", so whoever starts one or removes it calls "remember" before.
+restarts() {
+  local now earlier=0
+  now=$(docker inspect --format '{{.RestartCount}}' "$run-$1") || return 1
+  if [ -f "$scratch/restarts-$1" ]; then earlier=$(<"$scratch/restarts-$1"); fi
+  echo $((earlier + now))
+}
+remember() {
+  local all
+  all=$(restarts "$1") && echo "$all" >"$scratch/restarts-$1"
+}
+
 # What the phones cannot do themselves. They ask for it with a line such as "host: kill server". See
 # calltest/host.py.
 carry_out() {
@@ -174,14 +188,14 @@ carry_out() {
     # It is not always over yet when Docker says that it has killed it.
     kill) docker kill "$run-$2" && docker wait "$run-$2" ;;
     stop) docker stop --timeout 10 "$run-$2" ;;
-    start) docker start "$run-$2" ;;
+    start) remember "$2" && docker start "$run-$2" ;;
     state)
       docker inspect --format '{{.State.Running}} {{.State.ExitCode}} {{.RestartCount}}' "$run-$2"
       ;;
     # Another container for the server, with other settings.
     server)
       docker logs "$run-server" >>"$scratch/server.log" 2>&1
-      docker rm --force "$run-server" && start_server "${@:2}"
+      remember server && docker rm --force "$run-server" && start_server "${@:2}"
       ;;
     guest) invite "$2" ;;
     disk) change_disk "${@:2}" ;;
@@ -271,7 +285,8 @@ started=$SECONDS
 docker stop --timeout 10 "$run-engine" >/dev/null
 engine_state="$was_running $(docker inspect --format '{{.State.ExitCode}}' "$run-engine")"
 engine_state="$engine_state $((SECONDS - started))"
-engine_state="$engine_state $(docker inspect --format '{{.RestartCount}}' "$run-engine")"
+engine_state="$engine_state $(restarts engine)"
+if [ -n "$has_server" ]; then server_restarts=$(restarts server); fi
 logs() {
   docker logs "$run-engine"
   if [ -n "$has_server" ]; then

@@ -53,10 +53,10 @@ def place_calls():
         group(("5", calls.needs_a_password, site))
 
 
-def ran_without_fault(log):
+def ran_without_fault(log, restarts_of_server=0):
     faults = re.findall(r"^.*(?:panicked(?!=false)|thread failed).*$", log, re.M)
     check(not faults, "its log has faults:\n" + "\n".join(faults[:5]))
-    Ended().check()
+    Ended().check(of_server=restarts_of_server)
     return "it stopped when it was told to, and its log has no faults"
 
 
@@ -64,7 +64,8 @@ def ran_without_fault(log):
 SUITES = {
     "calls": (lambda: prepare(calls.NUMBERS), place_calls, "0", ran_without_fault),
     "server": (lambda: None, served.everything, "0s", ran_without_fault),
-    "both": (lambda: None, both.everything, "0b", ran_without_fault),
+    # In b10, Docker has to start the server again.
+    "both": (lambda: None, both.everything, "0b", lambda log: ran_without_fault(log, 1)),
     "disks": (lambda: None, disks.everything, "0d", ran_without_fault),
     "hostile": (lambda: prepare(hostile.NUMBERS), hostile.everything, "0h", ran_without_fault),
     "faults": (lambda: prepare(faults.NUMBERS), faults.everything, "0f", faults.log_is_right),
