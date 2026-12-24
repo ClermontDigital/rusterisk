@@ -1,6 +1,6 @@
 // What is around every page once someone is signed in.
 
-import { type MouseEvent, useCallback, useMemo, useRef, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, type SessionState } from "./api.ts";
 import type { Farewell } from "./app.tsx";
@@ -17,7 +17,7 @@ import { useStatus } from "./status.ts";
 import { FormError } from "./ui/form.tsx";
 import { useAction } from "./ui/hooks.ts";
 import { DoneIcon } from "./ui/icons.tsx";
-import { Link } from "./ui/navigation.tsx";
+import { Link, usePath } from "./ui/navigation.tsx";
 import { EmergencyWarning, Notices } from "./ui/notices.tsx";
 
 interface Props {
@@ -42,6 +42,20 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
   const say = useCallback((text: string) => {
     setMessage({ text, page: location.pathname });
   }, []);
+  const path = usePath();
+  useEffect(() => {
+    // Whoever comes back to that page later must not take it for news.
+    setMessage((message) => (message?.page === path ? message : null));
+  }, [path]);
+  const list = notices(status, answers, removals, paired);
+  const shown = list.map(({ id }) => id).join(" ");
+  const shownBefore = useRef("");
+  useEffect(() => {
+    const before = shownBefore.current.split(" ");
+    shownBefore.current = shown;
+    // What is wrong now can be the opposite of what was done.
+    if (shown !== "" && shown.split(" ").some((id) => !before.includes(id))) setMessage(null);
+  }, [shown]);
   const main = useRef<HTMLElement>(null);
   const skip = (event: MouseEvent) => {
     // Not by the address, or the next Back would seem to do nothing.
@@ -105,10 +119,10 @@ export function Shell({ route, session, onAsk, onLeave }: Props) {
         </div>
       </header>
       <main id="main" ref={main} tabIndex={-1} className="inside">
-        <Notices list={notices(status, answers, removals, paired)} />
+        <Notices list={list} />
         <FormError error={signOut.error} />
         <div role="status">
-          {message?.page === location.pathname && (
+          {message?.page === path && (
             <p className="done">
               <DoneIcon />
               <span>{message.text}</span>
