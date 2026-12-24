@@ -450,10 +450,16 @@ fn a_store_that_is_full_loses_its_oldest_and_counts_them() {
     }
     assert!(world.files_of("journal") <= 12);
     let has_another_name = !open(&world.book).next_names.is_empty();
-    assert!(!has_another_name, "the disk has reserved all numbers in time");
+    assert!(
+        !has_another_name,
+        "the disk has reserved all numbers in time"
+    );
     let copy = world.files.power_cut(&mut Repeatable::new(1));
     let after_a_crash = start(&copy).1;
-    assert_eq!(open(&after_a_crash).stores.calls.unseen.len(), JOURNAL_ENTRIES);
+    assert_eq!(
+        open(&after_a_crash).stores.calls.unseen.len(),
+        JOURNAL_ENTRIES
+    );
     // With the news of the start.
     let lost = 12_401 - JOURNAL_ENTRIES;
     let report = open(&world.book).report(at(0));
@@ -665,7 +671,9 @@ fn a_file_that_cannot_be_read_stays_until_there_is_enough_that_is_newer() {
     world.add(CALLS, 10);
     world.catch_up();
     let file = format!("journal/{:020}.jsonl", 1);
-    world.files.damage(&file, |bytes| bytes.resize(3 << 20, b' '));
+    world
+        .files
+        .damage(&file, |bytes| bytes.resize(3 << 20, b' '));
     world.restart();
     assert!(world.report().leaves_some);
     world.made.calls.drain(..10);

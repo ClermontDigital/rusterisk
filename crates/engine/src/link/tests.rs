@@ -1051,7 +1051,14 @@ fn a_site_without_phones_waits_for_one_that_was_read_too_late() {
     kept.came_too_late(Duration::ZERO);
     let folder = TempDir::new().unwrap();
     let path = folder.path().join("engine.sock");
-    let bench = bench_on(folder, path, own_user(), None, (files, kept), Clock::start());
+    let bench = bench_on(
+        folder,
+        path,
+        own_user(),
+        None,
+        (files, kept),
+        Clock::start(),
+    );
     let mut server = bench.server();
     let mut empty = site();
     empty.database = types::DatabaseId::generate(&mut types::Repeatable::new(6));
@@ -1092,10 +1099,7 @@ fn a_site_without_phones_waits_for_one_that_was_read_too_late() {
         ..allow
     };
     let answer = apply(allow);
-    assert!(
-        matches!(answer, Some(Event::Applied { .. })),
-        "{answer:?}"
-    );
+    assert!(matches!(answer, Some(Event::Applied { .. })), "{answer:?}");
 }
 
 /// It is in use then, whether anyone hears of it or not.

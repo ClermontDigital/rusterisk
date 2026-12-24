@@ -225,10 +225,7 @@ mod tests {
         log.add("ü".repeat(LONGEST).as_bytes(), false);
         assert_eq!(text(log.next()), format!("{}\n", "ü".repeat(LONGEST)));
         log.add("ü".repeat(LONGEST + 1).as_bytes(), false);
-        assert_eq!(
-            text(log.next()),
-            format!("{}{CUT}\n", "ü".repeat(LONGEST))
-        );
+        assert_eq!(text(log.next()), format!("{}{CUT}\n", "ü".repeat(LONGEST)));
     }
 
     /// Takes nothing until the test lets it.
