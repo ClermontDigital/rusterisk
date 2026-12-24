@@ -582,7 +582,9 @@ fn only_a_phone_over_udp_is_called_again_after_a_100() {
         };
         leg.response(&trying, &mut context);
         let mut repeats = Vec::new();
-        while let Some(next) = leg.next_due() {
+        while leg.is_open()
+            && let Some(next) = leg.next_due()
+        {
             context.now = next;
             leg.due(&mut context);
             for (_, message) in context.out.packets.drain(..) {

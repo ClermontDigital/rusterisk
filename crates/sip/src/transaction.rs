@@ -25,10 +25,6 @@ const AT_LEAST: Duration = Duration::from_secs(4);
 /// How long "ringing" is sent again. The caller does not say that it has arrived, and without it
 /// nobody hears that a phone rings.
 const RINGING: Duration = Duration::from_millis(3500);
-/// How long a call goes out again to a phone that has said only 100, and the first wait. With
-/// `LONGEST_GAP` that is 1, 3, 7 and 11 seconds after its 100.
-const TRYING: Duration = Duration::from_secs(11);
-const AFTER_100: Duration = Duration::from_secs(1);
 
 /// Says when to send something again. Each wait is twice as long as the one before.
 ///
@@ -73,6 +69,11 @@ impl Repeat {
         self.gap = self.gap.saturating_mul(2).min(self.longest_gap).min(left);
         self.next = now.saturating_add(self.gap);
         Step::Again
+    }
+
+    /// Whether the next step gives up.
+    fn is_through(&self) -> bool {
+        self.waited.saturating_add(self.gap) >= self.give_up
     }
 }
 
@@ -269,8 +270,8 @@ enum Sent {
     /// A phone that we call has said only 100. If its 180 gets lost, that comes again only when the
     /// request does (17.2.1).
     ///
-    /// By 17.1.1.2 we should not repeat the request any more. We do it on purpose, because the phone
-    /// cannot tell that from the case that its 100 was lost.
+    /// By 17.1.1.2 we should not repeat the request any more. We do it on purpose, because the
+    /// phone cannot tell that from the case that its 100 was lost.
     Trying(Repeat),
     /// Something has come back, and the answer is still missing.
     Ringing,
@@ -321,12 +322,15 @@ impl InviteSent {
         self.state == Sent::Done
     }
 
-    /// A phone that we call has said that it has the request, and nothing more.
+    /// A phone that we call has said that it has the request, and nothing more. It gets it again 1,
+    /// 3, 7 and 11 seconds after that. Later than that, the exchange does not wait for it to ring.
     pub fn trying(&mut self, now: Duration) {
         if self.is_calling() {
+            let gap = ROUND_TRIP.saturating_mul(2);
             self.state = Sent::Trying(Repeat {
-                next: now.saturating_add(AFTER_100),
-                gap: AFTER_100,
+                next: now.saturating_add(gap),
+                gap,
+                give_up: limits::RINGS_WITHIN,
                 ..Repeat::new(now, LONGEST_GAP)
             });
         }
@@ -356,8 +360,8 @@ impl InviteSent {
             Step::Again => out.packets.push((path, self.request.to_vec())),
             Step::GiveUp => self.finish(),
         }
-        // That was the last one. It may still ring for as long as the exchange lets it.
-        if matches!(&self.state, Sent::Trying(repeat) if repeat.waited >= TRYING) {
+        // That was the last one. The phone may still ring for as long as the exchange lets it.
+        if matches!(&self.state, Sent::Trying(repeat) if repeat.is_through()) {
             self.rings();
         }
         step
