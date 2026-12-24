@@ -315,7 +315,10 @@ mod tests {
     #[tokio::test]
     async fn each_word_is_mailed_once_a_day() {
         let site = Site::new().await;
-        assert_eq!(site.after(site.warnings(None, QUICK), 0, &[]).await, [""; 0]);
+        assert_eq!(
+            site.after(site.warnings(None, QUICK), 0, &[]).await,
+            [""; 0]
+        );
         let waits = Some(Waits::OlderCopy);
         let full = WarningRules {
             least_free: 101,
@@ -353,7 +356,10 @@ mod tests {
         let site = Site::new().await;
         let day = Duration::from_secs(24 * 60 * 60);
         site.is_on_trial_since(SystemTime::now());
-        assert_eq!(site.after(site.warnings(None, QUICK), 0, &[]).await, [""; 0]);
+        assert_eq!(
+            site.after(site.warnings(None, QUICK), 0, &[]).await,
+            [""; 0]
+        );
         let first = SystemTime::UNIX_EPOCH + 20_000 * day;
         site.is_on_trial_since(first);
         let warnings = site.warnings(None, QUICK);
