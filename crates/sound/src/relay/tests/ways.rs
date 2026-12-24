@@ -35,7 +35,11 @@ impl Pair {
 
     /// Whether A hears a packet that comes to B's port from here.
     fn is_heard(&mut self, from: &str) -> bool {
-        self.bench.now += PACKET;
+        self.is_heard_after(PACKET, from)
+    }
+
+    fn is_heard_after(&mut self, pause: Duration, from: &str) -> bool {
+        self.bench.now += pause;
         self.sequence += 1;
         let packet = rtp(8, self.sequence, 0, 1, b"1");
         let out = self.bench.packet(10002, from, &packet);
@@ -168,6 +172,27 @@ fn nobody_takes_the_sound_away_later() {
         }
         assert_eq!(pair.is_heard(B_AT), !is_late, "{packets}");
         assert_eq!(pair.to(), if is_late { ROUTED } else { B_AT });
+    }
+}
+
+/// Whoever sends a second of sound all at once is not surer than the first packet.
+#[test]
+fn many_packets_at_once_do_not_take_the_place_of_the_phone() {
+    for (pause, packets, is_sure) in [
+        (Duration::ZERO, 50, false),
+        (Duration::ZERO, 140, false),
+        (Duration::from_millis(19), 50, false),
+        (Duration::from_millis(20), 50, true),
+        // Such as one packet now and then that keeps the way open.
+        (Duration::from_secs(1), 49, false),
+    ] {
+        let mut pair = Pair::new();
+        for _ in 0..packets {
+            assert!(pair.is_heard_after(pause, ROUTED));
+        }
+        let is_phone_heard = pair.is_heard_after(pause, B_AT);
+        assert_eq!(is_phone_heard, !is_sure, "{packets} with {pause:?}");
+        assert_eq!(pair.to(), if is_sure { ROUTED } else { B_AT });
     }
 }
 
