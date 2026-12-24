@@ -1,7 +1,7 @@
 //! Calls to mobile phones, which have to be woken before they can ring.
 //!
-//! `docs/ARCHITECTURE.md` describes the whole of it. The dialplan says when such a call starts and
-//! when its ringing ends. A phone that has been woken can ask which of the two is the case.
+//! `docs/ARCHITECTURE.md` describes the whole of it. The call engine says when such a call starts
+//! and when its ringing ends. A phone that has been woken can ask which of the two is the case.
 
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -13,12 +13,11 @@ use tokio::{sync::mpsc, task::JoinSet, time::interval};
 use tracing::error;
 
 use crate::{
-    ami::{EmergencyCall, WakeEvent},
-    apply::Applier,
     complaints::Complaints,
     db::{Db, Sleeper},
+    engine::Engine,
     push::{Dead, Pusher},
-    types::{CallId, ExtensionNumber},
+    types::{CallId, ExtensionId},
 };
 
 /// Together at most two minutes, which is as long as a call ID may be kept.
@@ -33,6 +32,19 @@ const MAX_CALLS: usize = 1_000;
 /// at most when Apple or Google does not answer.
 const MAX_WAKING: usize = 256;
 
+/// What the call engine says about a call for which phones have to be woken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WakeEvent {
+    Started {
+        call: CallId,
+        extension: ExtensionId,
+    },
+    Ended {
+        call: CallId,
+        answered: bool,
+    },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallState {
     Ringing,
@@ -45,7 +57,7 @@ pub enum CallState {
 pub struct Calls(Mutex<HashMap<CallId, Call>>);
 
 struct Call {
-    extension: ExtensionNumber,
+    extension: ExtensionId,
     started: Instant,
     state: CallState,
 }
@@ -58,14 +70,14 @@ impl Call {
 
 impl Calls {
     /// Whether this is a new call. The same ID again changes nothing.
-    fn start(&self, id: CallId, extension: ExtensionNumber, now: Instant) -> bool {
+    fn start(&self, id: CallId, extension: ExtensionId, now: Instant) -> bool {
         let mut calls = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         calls.retain(|_, call| !call.is_old(now));
         if calls.len() >= MAX_CALLS && !calls.contains_key(&id) {
             let first = calls
                 .iter()
                 .min_by_key(|(_, call)| (call.state == CallState::Ringing, call.started));
-            if let Some(first) = first.map(|(id, _)| id.clone()) {
+            if let Some(first) = first.map(|(id, _)| *id) {
                 calls.remove(&first);
             }
         }
@@ -103,31 +115,26 @@ impl Calls {
     }
 
     /// `None` for a call that is not known, or is not for this extension.
-    pub fn state(&self, id: &CallId, extension: &ExtensionNumber) -> Option<CallState> {
+    pub fn state(&self, id: &CallId, extension: ExtensionId) -> Option<CallState> {
         self.state_at(id, extension, Instant::now())
     }
 
-    fn state_at(
-        &self,
-        id: &CallId,
-        extension: &ExtensionNumber,
-        now: Instant,
-    ) -> Option<CallState> {
+    fn state_at(&self, id: &CallId, extension: ExtensionId, now: Instant) -> Option<CallState> {
         let calls = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         calls
             .get(id)
-            .filter(|call| call.extension == *extension && !call.is_old(now))
+            .filter(|call| call.extension == extension && !call.is_old(now))
             .map(|call| call.state)
     }
 }
 
-/// Keeps track of calls and wakes the phones they are for, until nothing more can come from
-/// Asterisk.
+/// Keeps track of calls and wakes the phones they are for, until nothing more can come from the
+/// call engine.
 pub async fn follow_calls(
     mut events: mpsc::Receiver<WakeEvent>,
     calls: Arc<Calls>,
     db: Db,
-    applier: Applier,
+    engine: Engine,
     pusher: Arc<Pusher>,
 ) {
     let mut sweep = interval(SWEEP_EVERY);
@@ -142,7 +149,7 @@ pub async fn follow_calls(
                 None => return,
                 Some(WakeEvent::Started { call, extension }) => {
                     let now = Instant::now();
-                    if !calls.start(call.clone(), extension.clone(), now) {
+                    if !calls.start(call, extension, now) {
                         continue;
                     }
                     if waking.len() >= MAX_WAKING {
@@ -155,7 +162,7 @@ pub async fn follow_calls(
                         until: now + pusher.useful(),
                         calls: calls.clone(),
                         db: db.clone(),
-                        applier: applier.clone(),
+                        engine: engine.clone(),
                         pusher: pusher.clone(),
                     };
                     waking.spawn(wake.everyone());
@@ -172,17 +179,17 @@ pub async fn follow_calls(
 #[derive(Clone)]
 struct Wake {
     call: CallId,
-    extension: ExtensionNumber,
+    extension: ExtensionId,
     until: Instant,
     calls: Arc<Calls>,
     db: Db,
-    applier: Applier,
+    engine: Engine,
     pusher: Arc<Pusher>,
 }
 
 impl Wake {
     async fn everyone(self) {
-        let sleepers = match self.db.sleepers(&self.extension).await {
+        let sleepers = match self.db.sleepers(self.extension).await {
             Ok(sleepers) => sleepers,
             Err(error) => {
                 error!(%error, "phones were not woken");
@@ -198,7 +205,7 @@ impl Wake {
 
     async fn one(self, sleeper: Sleeper) {
         let still_rings =
-            || self.calls.state(&self.call, &self.extension) == Some(CallState::Ringing);
+            || self.calls.state(&self.call, self.extension) == Some(CallState::Ringing);
         let (device, target, until) = (&sleeper.device, &sleeper.target, self.until.into());
         let dead = self
             .pusher
@@ -208,7 +215,7 @@ impl Wake {
             return;
         };
         match self.db.forget_push_target(&sleeper, since).await {
-            Ok(true) => self.applier.update_directory(),
+            Ok(true) => self.engine.update(),
             Ok(false) => {}
             Err(error) => {
                 error!(%error, %device, "a push token that no longer works was not forgotten");
@@ -217,57 +224,38 @@ impl Wake {
     }
 }
 
-/// Puts emergency calls in the audit record until nothing more can come from Asterisk.
-pub async fn record_emergencies(mut calls: mpsc::Receiver<EmergencyCall>, db: Db) {
-    while let Some(call) = calls.recv().await {
-        let record = db.record_emergency_call(&call.number, call.device.as_ref(), call.connected());
-        if let Err(error) = record.await {
-            let EmergencyCall {
-                number,
-                device,
-                result,
-            } = call;
-            // Then at least the log has it.
-            error!(%error, number, ?device, result, "an emergency call is missing from the audit record");
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voicemail::office::extension_id;
 
     fn id(n: u64) -> CallId {
         CallId::parse(&format!("00000000-0000-4000-8000-{n:012x}")).unwrap()
-    }
-
-    fn number(text: &str) -> ExtensionNumber {
-        ExtensionNumber::parse(text).unwrap()
     }
 
     #[test]
     fn a_call_rings_until_it_ends() {
         let calls = Calls::default();
         let start = Instant::now();
-        let state = |n, extension| calls.state_at(&id(n), &number(extension), start);
-        assert!(calls.start(id(1), number("101"), start));
-        assert_eq!(state(1, "101"), Some(CallState::Ringing));
-        assert_eq!(state(1, "102"), None, "the call of someone else");
-        assert_eq!(state(2, "101"), None);
+        let state = |n, extension| calls.state_at(&id(n), extension_id(extension), start);
+        assert!(calls.start(id(1), extension_id(101), start));
+        assert_eq!(state(1, 101), Some(CallState::Ringing));
+        assert_eq!(state(1, 102), None, "the call of someone else");
+        assert_eq!(state(2, 101), None);
         calls.end(&id(1), false);
-        assert_eq!(state(1, "101"), Some(CallState::Ended));
+        assert_eq!(state(1, 101), Some(CallState::Ended));
         // The same event again does not make it ring again, nor for someone else.
-        assert!(!calls.start(id(1), number("102"), start));
-        assert_eq!(state(1, "101"), Some(CallState::Ended));
-        assert_eq!(state(1, "102"), None);
+        assert!(!calls.start(id(1), extension_id(102), start));
+        assert_eq!(state(1, 101), Some(CallState::Ended));
+        assert_eq!(state(1, 102), None);
         // Two calls of the same caller, and one that was over before it began.
-        calls.start(id(2), number("101"), start);
+        calls.start(id(2), extension_id(101), start);
         calls.end(&id(2), true);
         calls.end(&id(2), false);
-        assert_eq!(state(2, "101"), Some(CallState::Answered));
+        assert_eq!(state(2, 101), Some(CallState::Answered));
         calls.end(&id(3), true);
-        assert_eq!(state(3, "101"), None);
-        assert!(calls.start(id(3), number("101"), start));
+        assert_eq!(state(3, 101), None);
+        assert!(calls.start(id(3), extension_id(101), start));
     }
 
     #[test]
@@ -275,16 +263,16 @@ mod tests {
         assert!(KEPT + SWEEP_EVERY <= Duration::from_secs(120));
         let calls = Calls::default();
         let start = Instant::now();
-        calls.start(id(1), number("101"), start);
+        calls.start(id(1), extension_id(101), start);
         let later = start + KEPT;
         let just_before = later - Duration::from_millis(1);
         calls.sweep(just_before);
         assert!(
             calls
-                .state_at(&id(1), &number("101"), just_before)
+                .state_at(&id(1), extension_id(101), just_before)
                 .is_some()
         );
-        assert!(calls.state_at(&id(1), &number("101"), later).is_none());
+        assert!(calls.state_at(&id(1), extension_id(101), later).is_none());
         calls.sweep(later);
         assert!(calls.0.lock().unwrap().is_empty());
     }
@@ -297,13 +285,13 @@ mod tests {
         let after = |n| start + Duration::from_millis(n);
         let max = u64::try_from(MAX_CALLS).unwrap();
         for n in 0..max {
-            calls.start(id(n), number("101"), after(n));
+            calls.start(id(n), extension_id(101), after(n));
             if n > 0 {
                 calls.end(&id(n), n % 2 == 0);
             }
         }
         for n in max..max + 10 {
-            calls.start(id(n), number("101"), after(n));
+            calls.start(id(n), extension_id(101), after(n));
         }
         assert_eq!(calls.0.lock().unwrap().len(), MAX_CALLS);
         for (n, expected) in [
@@ -313,7 +301,7 @@ mod tests {
             (11, Some(CallState::Ended)),
             (max + 9, Some(CallState::Ringing)),
         ] {
-            assert_eq!(calls.state(&id(n), &number("101")), expected, "{n}");
+            assert_eq!(calls.state(&id(n), extension_id(101)), expected, "{n}");
         }
     }
 
@@ -323,14 +311,14 @@ mod tests {
         let start = Instant::now();
         let many = u64::try_from(MAX_CALLS).unwrap() + 10;
         for n in 0..many {
-            calls.start(id(n), number("101"), start + Duration::from_millis(n));
+            calls.start(id(n), extension_id(101), start + Duration::from_millis(n));
         }
         assert_eq!(calls.0.lock().unwrap().len(), MAX_CALLS);
         for (n, expected) in [(9, None), (10, Some(CallState::Ringing))] {
-            assert_eq!(calls.state(&id(n), &number("101")), expected, "{n}");
+            assert_eq!(calls.state(&id(n), extension_id(101)), expected, "{n}");
         }
         assert_eq!(
-            calls.state(&id(many - 1), &number("101")),
+            calls.state(&id(many - 1), extension_id(101)),
             Some(CallState::Ringing)
         );
     }

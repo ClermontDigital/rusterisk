@@ -1,12 +1,16 @@
 [package]
 name = "rusterisk-server"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.91"
-description = "Management service for Rusterisk"
-publish = false
+description = "The API and the web pages of Rusterisk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
+link = { path = "../crates/link" }
+types = { path = "../crates/types" }
+
 argon2 = "0.6"
 aws-lc-rs = { version = "1", default-features = false, features = ["alloc", "aws-lc-sys"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
@@ -16,9 +20,8 @@ getrandom = "0.4"
 http-body-util = { version = "0.1", features = ["channel"] }
 hyper = { version = "1.13", default-features = false, features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1.22", default-features = false, features = ["server-graceful", "service", "tokio"] }
-jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
+jiff = { version = "0.2", default-features = false, features = ["serde", "std", "tzdb-bundle-always"] }
 lettre = { version = "0.11.26", default-features = false, features = ["aws-lc-rs", "builder", "smtp-transport", "tokio1-rustls", "webpki-roots"] }
-md-5 = "0.11"
 rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -50,19 +53,3 @@ all = { level = "deny", priority = -1 }
 dbg_macro = "deny"
 todo = "deny"
 unwrap_used = "deny"
-
-# Enough for readable backtraces, at a fraction of the disk space.
-[profile.dev]
-debug = "line-tables-only"
-
-# Hashing a password is slow on purpose. Without this it takes a second in the tests.
-[profile.dev.package.argon2]
-opt-level = 3
-
-[profile.dev.package.blake2]
-opt-level = 3
-
-[profile.release]
-strip = true
-lto = "thin"
-codegen-units = 4

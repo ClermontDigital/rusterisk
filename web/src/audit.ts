@@ -98,6 +98,8 @@ function change(entry: AuditEntry): string {
       return `Voicemail of ${extension} was heard or deleted on a phone. It is not known which`;
     case "use_recovery_code":
       return `${by} used a recovery code instead of the authenticator`;
+    case "try_site_again":
+      return `${by} had the last change tried again that had not worked`;
     default:
       // A newer server can do things that this page does not know.
       return `${by} did something else: ${entry.action.replaceAll("_", " ")}`;

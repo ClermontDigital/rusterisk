@@ -135,7 +135,7 @@ impl Apple {
             .header("apns-push-type", "voip")
             .header("apns-priority", "10")
             .header("apns-expiration", expires.as_secs())
-            .body(json!({"call_id": call.as_str()}).to_string().into())
+            .body(json!({"call_id": call.expose()}).to_string().into())
             .ok()
         });
         let Some(request) = request else {
