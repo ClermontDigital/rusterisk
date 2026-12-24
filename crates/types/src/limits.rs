@@ -372,6 +372,8 @@ pub const BROKEN_ROWS_TOLD: usize = 100;
 pub const DROPPED_SENDERS_TOLD: usize = 10;
 /// How many addresses and how many numbers the status names for each line that are not in the site.
 pub const STRANGE_THINGS_TOLD: usize = 10;
+/// The server leaves out what is more than that.
+pub const WARNINGS_TOLD: usize = 20;
 
 // The machine.
 
