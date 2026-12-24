@@ -117,10 +117,7 @@ fn a_phone_holds_the_call_and_goes_on() {
         for (n, text) in (0..).zip(["hold", "go on", "hold", "go on"]) {
             let (theirs, ours) = (t(first + n), u(ours + n));
             let out = bench.offers(one, theirs, Some(text));
-            let expected = [
-                take_offer(one, theirs, text),
-                make_offer(other, ours, one),
-            ];
+            let expected = [take_offer(one, theirs, text), make_offer(other, ours, one)];
             assert_eq!(out, expected);
             assert_eq!(bench.ours(other, ours), [offer(other, ours)]);
             // It answers the same each time, or something else.
@@ -142,10 +139,7 @@ fn a_phone_holds_the_call_and_goes_on() {
 /// Many phones do that every few minutes, only to hear that the call is still there.
 #[test]
 fn a_phone_that_says_the_same_again_does_not_disturb_the_other_one() {
-    for (leg, first, other, text) in [
-        (A, 1, B, "offer of the caller"),
-        (B, 0, A, "their answer"),
-    ] {
+    for (leg, first, other, text) in [(A, 1, B, "offer of the caller"), (B, 0, A, "their answer")] {
         let mut bench = Bench::talking();
         for n in first..first + 3 {
             let out = bench.offers(leg, t(n), Some(text));
@@ -194,7 +188,10 @@ fn an_offer_that_is_of_no_use_changes_nothing() {
     let out = bench.unusable(A, t(1));
     assert_eq!(out, [reject(A, t(1), REFUSED), make_offer(B, u(2), A)]);
     assert_eq!(bench.ours(B, u(2)), [offer(B, u(2))]);
-    assert_eq!(bench.accepts(B, u(2), "fine"), [take_answer(B, u(2), "fine")]);
+    assert_eq!(
+        bench.accepts(B, u(2), "fine"),
+        [take_answer(B, u(2), "fine")]
+    );
     assert!(bench.is_settled());
 }
 
@@ -289,10 +286,7 @@ fn an_offer_of_ours_that_has_crossed_one_is_made_again() {
     bench.rejects(B, u(1), crossed(4000));
     bench.ours(A, t(1));
     let out = bench.offers(B, t(0), Some("hold as well"));
-    let expected = [
-        take_offer(B, t(0), "hold as well"),
-        make_offer(A, u(0), B),
-    ];
+    let expected = [take_offer(B, t(0), "hold as well"), make_offer(A, u(0), B)];
     assert_eq!(out, expected);
     bench.ours(A, u(0));
     bench.accepts(A, u(0), "still on hold");
@@ -616,7 +610,14 @@ fn a_phone_with_two_offers_at_once_gets_one() {
 #[test]
 fn what_belongs_to_no_round_changes_nothing() {
     let mut bench = Bench::told("hold");
-    for (leg, id) in [(A, t(0)), (A, t(2)), (A, u(0)), (B, t(0)), (B, u(0)), (B, u(2))] {
+    for (leg, id) in [
+        (A, t(0)),
+        (A, t(2)),
+        (A, u(0)),
+        (B, t(0)),
+        (B, u(0)),
+        (B, u(2)),
+    ] {
         assert_eq!(bench.ours(leg, id), []);
         assert_eq!(bench.accepts(leg, id, "fine"), []);
         assert_eq!(bench.rejects(leg, id, REFUSED), []);

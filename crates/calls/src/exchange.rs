@@ -514,7 +514,10 @@ impl Exchange {
             tracing::error!(call = n, "a fault: the call ends");
             return self.end(now, &record, Cause::Broken, out);
         }
-        tracing::error!(call = n, "a fault: two phones stay connected without their call");
+        tracing::error!(
+            call = n,
+            "a fault: two phones stay connected without their call"
+        );
         for known in self.legs.values_mut().filter(|known| known.call == n) {
             let leg = known.leg.id;
             if let Some(id) = known.asks.take() {

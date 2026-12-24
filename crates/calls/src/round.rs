@@ -156,9 +156,7 @@ impl Party {
             return;
         };
         match (round.stage, id.by) {
-            (Stage::Offering, Side::Us)
-                if self.waiting.is_some() || round.tells != other.now() =>
-            {
+            (Stage::Offering, Side::Us) if self.waiting.is_some() || round.tells != other.now() => {
                 // The phone has made an offer itself in the meantime, or the other phone has said
                 // something newer.
                 self.tried = round.tells;
@@ -212,7 +210,11 @@ impl Party {
     /// The phone has refused our offer, or taken back its own.
     pub fn rejected(&mut self, id: OfferId, why: Rejection, office: &mut Office) {
         let leg = self.leg.id;
-        if self.waiting.take_if(|(waiting, _)| *waiting == id).is_some() {
+        if self
+            .waiting
+            .take_if(|(waiting, _)| *waiting == id)
+            .is_some()
+        {
             return;
         }
         if let Some(round) = self.round.take_if(|round| round.id == id) {
