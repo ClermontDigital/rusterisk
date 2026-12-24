@@ -86,6 +86,13 @@ fn place(extension: &str, n: u8) -> Place {
     }
 }
 
+fn to(extension: &str, n: u8) -> Destination {
+    Destination::Contact {
+        device: device(extension, n),
+        contact: place(extension, n).contact,
+    }
+}
+
 fn sdp(text: &str) -> Sdp {
     Sdp::new(text).unwrap()
 }
@@ -299,7 +306,7 @@ fn one_call() {
     let [
         Output::Signal(SignalOrder::Call {
             leg: B,
-            to,
+            to: called,
             shown,
             call: Some(_),
             sdp: offer,
@@ -308,7 +315,7 @@ fn one_call() {
     else {
         panic!("{out:?}");
     };
-    assert_eq!(*to, Destination::Contact(place("102", 1).contact));
+    assert_eq!(*called, to("102", 1));
     let caller = Shown {
         number: Some("101".into()),
         name: Some("Phone 101".into()),
@@ -378,10 +385,15 @@ fn all_phones_ring_and_the_first_that_answers_wins() {
     let mut ids = Vec::new();
     for (leg, n) in [(D, 3), (B, 1), (C, 2)] {
         let out = bench.ours(leg, U0);
-        let [Output::Signal(SignalOrder::Call { to, call, .. })] = &out[..] else {
+        let [
+            Output::Signal(SignalOrder::Call {
+                to: called, call, ..
+            }),
+        ] = &out[..]
+        else {
             panic!("{out:?}");
         };
-        assert_eq!(*to, Destination::Contact(place("103", n).contact));
+        assert_eq!(*called, to("103", n));
         ids.push(call.unwrap());
     }
     // The phones of an extension are told that it is the same call.
@@ -532,7 +544,11 @@ fn only_phones_that_have_signed_in_ring() {
     let [Output::Signal(SignalOrder::Call { to, .. })] = &out[..] else {
         panic!("{out:?}");
     };
-    assert_eq!(*to, Destination::Contact(moved));
+    let expected = Destination::Contact {
+        device: device.clone(),
+        contact: moved,
+    };
+    assert_eq!(*to, expected);
     bench.gone(theirs(3), Gone::Cancelled);
 
     bench.signal(SignalEvent::Unregistered { device });
@@ -552,7 +568,7 @@ fn your_own_number_rings_your_other_phones() {
             called.push(to.clone());
         }
     }
-    let others = [1, 3].map(|n| Destination::Contact(place("103", n).contact));
+    let others = [1, 3].map(|n| to("103", n));
     assert_eq!(called, others);
 }
 
@@ -848,10 +864,15 @@ fn a_new_site() {
     assert!(out.contains(&end(theirs(2), Cause::NotFound)));
     bench.call_from(theirs(3), caller(), "105");
     let out = bench.ours(ours(2), U0);
-    let [Output::Signal(SignalOrder::Call { to, shown, .. })] = &out[..] else {
+    let [
+        Output::Signal(SignalOrder::Call {
+            to: called, shown, ..
+        }),
+    ] = &out[..]
+    else {
         panic!("{out:?}");
     };
-    assert_eq!(*to, Destination::Contact(place("105", 1).contact));
+    assert_eq!(*called, to("105", 1));
     assert_eq!(shown.name.as_deref(), Some("Front desk"));
 }
 

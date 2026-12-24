@@ -64,10 +64,6 @@ impl Registrar {
         self.contacts.get(device)
     }
 
-    pub fn find_contact(&self, id: ContactId) -> Option<(&DeviceId, &Contact)> {
-        self.contacts.iter().find(|(_, contact)| contact.id == id)
-    }
-
     /// The error is the code of the reply. `device` has signed the request.
     pub fn register(
         &mut self,
