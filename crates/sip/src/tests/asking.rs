@@ -394,25 +394,34 @@ fn the_log_says_once_an_hour_that_a_phone_is_gone_and_back() {
     });
 }
 
-/// Also when it was away for so long that it has to sign in, and then goes again.
+/// Also when it was away for so long that it has to sign in, or when it has left, and then goes
+/// again.
 #[test]
 fn the_log_remembers_a_phone_that_was_signed_out() {
-    let lines = Lines::default();
-    with_log(&lines, || {
-        let mut world = new_world();
-        let (mut ben, _) = silent_ben(&mut world);
-        world.wait(300.0);
-        let device = DeviceId::parse(BEN).unwrap();
-        assert_eq!(world.event(), SignalEvent::Unregistered { device });
-        world.packets.clear();
-        assert_eq!(lines.lock().unwrap().len(), 1);
-        let contact = renews(&mut world, &mut ben);
+    for leaves in [false, true] {
+        let lines = Lines::default();
+        with_log(&lines, || {
+            let mut world = new_world();
+            let (mut ben, contact) = silent_ben(&mut world);
+            let device = DeviceId::parse(BEN).unwrap();
+            let unregistered = SignalEvent::Unregistered { device };
+            if leaves {
+                let (to, all) = (format!("<sip:{BEN}@a>"), "Contact: *\r\nExpires: 0\r\n");
+                ben.signed(&mut world, "REGISTER", "sip:192.168.1.2", &to, all);
+                world.events(&[state(contact, ContactState::Alive), unregistered]);
+            } else {
+                world.wait(300.0);
+                world.events(&[unregistered]);
+            }
+            world.packets.clear();
+            let contact = renews(&mut world, &mut ben);
+            assert_eq!(lines.lock().unwrap().len(), 2);
+            becomes_silent(&mut world, contact);
+            replies(&mut world);
+            assert_eq!(world.event(), state(contact, ContactState::Alive));
+        });
         assert_eq!(lines.lock().unwrap().len(), 2);
-        becomes_silent(&mut world, contact);
-        replies(&mut world);
-        assert_eq!(world.event(), state(contact, ContactState::Alive));
-    });
-    assert_eq!(lines.lock().unwrap().len(), 2);
+    }
 }
 
 // During a call.
