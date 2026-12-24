@@ -7,7 +7,7 @@ use super::*;
 use crate::{
     files::made_up::MadeUp,
     journal::{Each, Journal},
-    test_support::{LONG, sent, site},
+    test_support::{LONG, RELEASE, sent, site},
 };
 
 struct Bench {
@@ -161,7 +161,7 @@ fn a_start_waits_only_for_a_while() {
     let start = |files: &MadeUp, patience| {
         let (disk, opening, at_start) = begin(patience);
         let files = files.clone();
-        let thread = thread::spawn(|| opening.run(|| Ok(files)));
+        let thread = thread::spawn(|| opening.run(|| Ok(files), || RELEASE.into()));
         (disk, at_start, thread)
     };
     let files = with_reserve();
@@ -210,7 +210,7 @@ fn a_journal_that_was_read_too_late_stays_as_it_is() {
         let soon = Duration::from_millis(50);
         let (disk, opening, at_start) = begin(if has_time { LONG } else { soon });
         let on_it = files.clone();
-        let thread = thread::spawn(|| opening.run(|| Ok(on_it)));
+        let thread = thread::spawn(|| opening.run(|| Ok(on_it), || RELEASE.into()));
         let found = runtime.block_on(at_start.read(Clock::start(), true));
         assert_eq!(found.is_some(), has_time);
         let journal = journal(found.and_then(|found| found.journal), &disk);
@@ -280,7 +280,7 @@ fn whoever_comes_second_hears_it_or_ends_later() {
     let runtime = crate::new_runtime().unwrap();
     let in_use = || Err::<MadeUp, _>(InUse);
     let (_disk, opening, mut at_start) = begin(LONG);
-    let thread = thread::spawn(move || opening.run(in_use));
+    let thread = thread::spawn(move || opening.run(in_use, || RELEASE.into()));
     assert!(runtime.block_on(at_start.open()).is_err());
     assert!(thread.join().unwrap().is_err());
 
@@ -288,10 +288,11 @@ fn whoever_comes_second_hears_it_or_ends_later() {
     let (_disk, opening, mut at_start) = begin(patience);
     let (go_on, waits) = std::sync::mpsc::channel::<()>();
     let thread = thread::spawn(move || {
-        opening.run(|| {
+        let open = || {
             let _ = waits.recv();
             in_use()
-        })
+        };
+        opening.run(open, || RELEASE.into())
     });
     assert!(runtime.block_on(at_start.open()).is_ok());
     // It has waited long enough, and does not wait once more.
