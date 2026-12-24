@@ -40,9 +40,11 @@ pub struct SetAside {
     pub again_at: Option<SystemTime>,
 }
 
-/// How often the engine has come back without a site that it had taken.
+/// How often the engine has come back without a site that it was given.
 #[derive(Default)]
 pub(super) struct Relapses {
+    /// What the engine was given, and has not answered.
+    asked: Option<u64>,
     /// What the engine has taken, and since when.
     taken: Option<(u64, Instant)>,
     revision: u64,
@@ -52,19 +54,30 @@ pub(super) struct Relapses {
 }
 
 impl Relapses {
+    pub(super) fn gets(&mut self, revision: u64) {
+        self.asked = Some(revision);
+    }
+
+    pub(super) fn refuses(&mut self) {
+        self.asked = None;
+    }
+
     pub(super) fn takes(&mut self, revision: u64) {
-        // It says so again and again while it cannot save it.
+        self.asked = None;
         if self.taken.is_none_or(|(known, _)| known != revision) {
             self.taken = Some((revision, Instant::now()));
         }
     }
 
     pub(super) fn comes_back(&mut self, engine: &Greeting, timing: &EngineTiming) {
-        let is_older = |taken: &mut (u64, Instant)| engine.revision < taken.0;
-        let Some((revision, since)) = self.taken.take_if(is_older) else {
-            return;
+        let asked = self.asked.take().filter(|asked| engine.revision < *asked);
+        let taken = self.taken.take_if(|(taken, _)| engine.revision < *taken);
+        let (revision, since) = match (asked, taken) {
+            (Some(revision), _) => (revision, None),
+            (None, Some((revision, since))) => (revision, Some(since)),
+            (None, None) => return,
         };
-        let has_worked = since.elapsed() >= timing.relapse_later;
+        let has_worked = since.is_some_and(|since| since.elapsed() >= timing.relapse_later);
         if self.revision != revision || has_worked {
             self.in_a_row = 0;
         }
@@ -77,10 +90,12 @@ impl Relapses {
             return;
         }
         self.in_a_row = self.in_a_row.saturating_add(1);
-        let wait = match self.in_a_row {
-            // Somebody may only have restarted it.
-            1 => None,
-            2 => Some(timing.relapse_first),
+        // Somebody may only have restarted it. If it has not answered, the connection may have ended
+        // for a reason that has nothing to do with the site.
+        let is_normal = if since.is_some() { 1 } else { 2 };
+        let wait = match self.in_a_row.saturating_sub(is_normal) {
+            0 => None,
+            1 => Some(timing.relapse_first),
             _ => Some(timing.relapse_later),
         };
         self.until = wait.map(|wait| Instant::now() + wait);

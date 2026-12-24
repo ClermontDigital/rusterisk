@@ -653,6 +653,48 @@ async fn a_site_that_the_engine_comes_back_without_has_to_wait() {
     assert!(mail.contains("keeps going back to an older"), "{mail}");
 }
 
+/// Its disk takes nothing either, so it cannot say why it was gone. All calls end each time.
+#[tokio::test]
+async fn a_site_that_the_engine_never_answers_has_to_wait() {
+    let timing = EngineTiming {
+        retry_first: Duration::from_millis(100),
+        retry_longest: Duration::from_secs(1),
+        relapse_first: Duration::from_secs(3),
+        ..QUICK
+    };
+    let setup = Setup::with(timing.clone(), false).await;
+    setup.fake.start_again();
+    assert!(setup.add("101").await);
+    let before = setup.fake.site().unwrap();
+    let asked = setup.fake.asked().len();
+    setup.fake.goes_wrong(Fault::DiesBeforeSaving);
+    let start = Instant::now();
+    setup.store("102").await;
+    setup.engine.update();
+    let aside = until(|| async { setup.engine.set_aside() }).await;
+    assert_eq!(aside.in_use, InUse::Previous);
+    // Each time it had to wait longer.
+    assert!(start.elapsed() >= timing.retry_first * 5);
+    setup.until_reason("keeps going back to an older").await;
+    setup.wait_in_vain().await;
+    assert_eq!(setup.fake.asked().len(), asked + 3);
+
+    // After a while it gets it once.
+    until(|| async { (setup.fake.asked().len() > asked + 3).then_some(()) }).await;
+    assert!(SystemTime::now() >= aside.again_at.unwrap());
+    let much_later = SystemTime::now() + Duration::from_secs(30 * 60);
+    until(|| async { setup.engine.set_aside()?.again_at.filter(|at| *at > much_later) }).await;
+    setup.wait_in_vain().await;
+    assert_eq!(setup.fake.asked().len(), asked + 4);
+    assert_eq!(setup.fake.site(), Some(before));
+
+    // A change is something else.
+    setup.fake.goes_wrong(Fault::None);
+    assert!(setup.add("103").await);
+    assert_eq!(setup.fake.asked().len(), asked + 5);
+    assert_eq!(setup.engine.set_aside(), None);
+}
+
 /// It can be what repairs it, or the removal of a stolen phone.
 #[tokio::test]
 async fn a_change_never_waits_for_a_site_that_has_to() {
