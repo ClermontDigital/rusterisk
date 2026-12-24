@@ -241,6 +241,47 @@ fn a_phone_changes_the_call() {
 }
 
 #[test]
+fn every_reply_goes_back_the_whole_way() {
+    let others = [
+        "SIP/2.0/TCP b;branch=z9hG4bK2",
+        "\u{10}?_s12",
+        "f(\u{12}#nch=z9hG4bK1010",
+    ];
+    for (mut world, mut phone) in both() {
+        let (leg, at) = (phone.leg, phone.at);
+        let (ip, port) = at.split_once(':').unwrap();
+        for is_yes in [true, false] {
+            phone.n += 1;
+            let [a, b, c] = others;
+            let way = format!(",{a}\r\nVia: {b} , {c}\r\nFrom:");
+            let invite = phone.invite(HOLD).replacen("\r\nFrom:", &way, 1);
+            world.send(at, &invite);
+            let trying = world.got_one(at, "100");
+            let (offered, id) = phone.offered(HOLD);
+            assert_eq!(world.event(), offered);
+            match is_yes {
+                true => accept(&mut world, leg, id, HELD),
+                false => reject(&mut world, leg, id),
+            }
+            let last = world.got_one(at, if is_yes { "200" } else { "488" });
+            let branch = format!("z9hG4bKround{}", phone.n);
+            let first =
+                format!("SIP/2.0/UDP {at};branch={branch};received={ip};rport={port}");
+            for reply in [trying, last] {
+                let vias = reply.all("Via");
+                assert_eq!((vias[0], &vias[1..]), (&*first, &others[..]));
+            }
+            let ack = match is_yes {
+                true => phone.ack(""),
+                false => phone.ack_of_no(),
+            };
+            world.send(at, &ack);
+        }
+        phone.still_talks(&mut world);
+    }
+}
+
+#[test]
 fn every_no_to_an_offer_has_a_code() {
     let wait = Duration::ZERO;
     for (why, code) in [
