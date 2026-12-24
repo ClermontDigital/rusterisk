@@ -49,6 +49,21 @@ enum Invite {
     Sent(InviteSent),
 }
 
+/// How far the call has come. How far the messages about that are is in `Invite`, `Rounds` and
+/// `Cancel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// Nobody has said yes or no yet, whoever has called whom.
+    Ringing,
+    Talking,
+    /// The exchange does not know the leg any more.
+    Ended {
+        /// Our `BYE` has to wait until the phone knows that the call was answered. RFC 3261 does
+        /// not let us send it before the `ACK` is here.
+        owes_bye: bool,
+    },
+}
+
 /// Taking back a call that we have made. That has to wait for the first reply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cancel {
@@ -74,7 +89,7 @@ pub struct Leg {
     /// How many of its next steps break on purpose.
     #[cfg(any(test, feature = "faults"))]
     pub faults: usize,
-    is_open: bool,
+    state: State,
     /// A step of it broke. The exchange has heard that it is gone, and it is here only to tell its
     /// phone.
     has_broken: bool,
@@ -83,8 +98,6 @@ pub struct Leg {
     invite: Invite,
     rounds: Rounds,
     cancel: Cancel,
-    /// Our `BYE` has to wait until the phone knows that the call was answered.
-    hang_up_later: bool,
     acks: Vec<Ack>,
     /// `BYE`, `CANCEL` and `OPTIONS` that nobody has answered yet.
     requests: Vec<RequestSent>,
@@ -205,13 +218,12 @@ impl Leg {
             began,
             #[cfg(any(test, feature = "faults"))]
             faults: 0,
-            is_open: true,
+            state: State::Ringing,
             has_broken: false,
             dialog,
             invite,
             rounds: Rounds::default(),
             cancel: Cancel::No,
-            hang_up_later: false,
             acks: Vec::new(),
             requests: Vec::new(),
             must_ask: false,
@@ -231,21 +243,17 @@ impl Leg {
     }
 
     pub fn is_open(&self) -> bool {
-        self.is_open
+        !matches!(self.state, State::Ended { .. })
     }
 
     /// Whether it was answered, and neither side has hung up.
     pub fn is_connected(&self) -> bool {
-        let is_answered = match &self.invite {
-            Invite::Received(invite) => !invite.is_waiting(),
-            Invite::Sent(invite) => invite.is_done(),
-        };
-        self.is_open && (is_answered || self.rounds.now.is_some())
+        self.state == State::Talking
     }
 
     /// Whether the exchange has to hear of its end.
     pub fn is_known(&self) -> bool {
-        self.is_open && !self.has_broken
+        self.is_open() && !self.has_broken
     }
 
     /// To go on with if the next step breaks.
@@ -271,7 +279,7 @@ impl Leg {
 
     /// Whether anything is left to do or to wait for.
     pub fn is_over(&self, now: Duration) -> bool {
-        !self.is_open && self.next_repeat().is_none() && self.keep_until <= now
+        !self.is_open() && self.next_repeat().is_none() && self.keep_until <= now
     }
 
     fn next_repeat(&self) -> Option<Duration> {
@@ -290,7 +298,7 @@ impl Leg {
 
     /// Only after its end.
     pub fn forgotten_at(&self) -> Option<Duration> {
-        (!self.is_open).then_some(self.keep_until)
+        (!self.is_open()).then_some(self.keep_until)
     }
 
     /// How much memory it takes up, with its places in `Legs`.
@@ -326,7 +334,7 @@ impl Leg {
     }
 
     pub fn progress(&mut self, early: Option<&Sdp>, cx: &mut Context<'_>) {
-        if self.is_open && self.rounds.now.is_none() {
+        if self.state == State::Ringing {
             let code = if early.is_some() { 183 } else { 180 };
             self.progress_with(code, early, cx);
         }
@@ -347,7 +355,7 @@ impl Leg {
     }
 
     pub fn answer(&mut self, sdp: &Sdp, cx: &mut Context<'_>) {
-        if self.is_open && self.rounds.now.is_none() {
+        if self.state == State::Ringing {
             self.say_yes(sdp, cx);
         }
     }
@@ -361,36 +369,31 @@ impl Leg {
                 .header("Contact", contact(cx.office))
                 .header("Allow", ALLOW);
             invite.accept(cx.now, self.path, draft.finish(Some(sdp)), cx.out);
+            self.state = State::Talking;
         }
     }
 
     pub fn end(&mut self, why: Cause, cx: &mut Context<'_>) {
-        if !self.is_open {
-            return;
-        }
+        let before = self.state;
         self.close(None, cx);
-        let is_answered = self.rounds.now.is_some();
+        match before {
+            State::Ringing => match &self.invite {
+                Invite::Received(_) => self.say_no(code_for(why), cx),
+                Invite::Sent(_) => self.take_back(why, cx),
+            },
+            State::Talking => self.end_talk(cx),
+            State::Ended { .. } => {}
+        }
+    }
+
+    fn end_talk(&mut self, cx: &mut Context<'_>) {
         match &mut self.invite {
-            Invite::Received(invite) if invite.is_waiting() => {
-                if !is_answered {
-                    self.say_no(code_for(why), cx);
-                    return;
-                }
-                self.say_no(487, cx);
-            }
             Invite::Received(invite) if invite.is_accepted() => {
-                // RFC 3261 does not let us send a BYE before the ACK is here.
-                self.hang_up_later = true;
+                self.state = State::Ended { owes_bye: true };
                 return;
             }
-            Invite::Sent(invite) if !invite.is_done() => {
-                if !is_answered {
-                    self.take_back(why, cx);
-                    return;
-                }
-                invite.finish();
-            }
-            Invite::Received(_) | Invite::Sent(_) => {}
+            Invite::Received(_) => self.say_no(487, cx),
+            Invite::Sent(invite) => invite.finish(),
         }
         self.hang_up(cx);
     }
@@ -429,7 +432,7 @@ impl Leg {
     }
 
     fn end_by_ourselves(&mut self, gone: Gone, why: Cause, cx: &mut Context<'_>) {
-        if self.is_open {
+        if self.is_open() {
             let leg = self.id;
             cx.out.events.push(SignalEvent::Gone { leg, why: gone });
             self.end(why, cx);
@@ -438,8 +441,8 @@ impl Leg {
 
     /// From now on the leg finishes by itself. The exchange hears of the end once at most.
     fn close(&mut self, event: Option<SignalEvent>, cx: &mut Context<'_>) {
-        if self.is_open {
-            self.is_open = false;
+        if self.is_open() {
+            self.state = State::Ended { owes_bye: false };
             cx.out.events.extend(event);
             self.rounds.forget_waiting();
             self.must_ask = false;
@@ -518,9 +521,10 @@ impl Leg {
         self.dialog.call_id == request.call_id && (is_known || self.is_unanswered())
     }
 
-    /// Whether we have called, and the phone has not said yes or no yet.
+    /// Whether we have called, and the phone has not said yes or no yet. It may still do that after
+    /// the end.
     fn is_unanswered(&self) -> bool {
-        self.rounds.now.is_none()
+        self.state != State::Talking
             && matches!(&self.invite, Invite::Sent(invite) if !invite.is_done())
     }
 
@@ -586,12 +590,14 @@ impl Leg {
         if let Invite::Received(invite) = &mut self.invite {
             invite.finish();
         }
-        if self.hang_up_later {
-            self.hang_up(cx);
-        }
-        if self.is_open && self.rounds.now.is_none() {
-            let leg = self.id;
-            cx.out.events.push(SignalEvent::Confirmed { leg });
+        let is_first = self.rounds.now.is_none();
+        match self.state {
+            State::Talking if is_first => {
+                let leg = self.id;
+                cx.out.events.push(SignalEvent::Confirmed { leg });
+            }
+            State::Ended { owes_bye: true } => self.hang_up(cx),
+            _ => {}
         }
         if let Some(id) = self.rounds.wants_answer() {
             self.agreed(id, answer, cx);
@@ -614,14 +620,15 @@ impl Leg {
 
     fn phone_hung_up(&mut self, cx: &mut Context<'_>) {
         let is_unanswered = self.is_unanswered();
-        if self.rounds.now.is_none() {
+        if self.state == State::Ringing {
             self.give_up_waiting(cx);
         }
         self.gone(Gone::HungUp, cx);
+        // It may still wait for our yes, and gets that until it says that it has it. Then no BYE
+        // has to follow.
+        self.state = State::Ended { owes_bye: false };
         match &mut self.invite {
             Invite::Received(invite) if invite.is_waiting() => self.say_no(487, cx),
-            // It may still wait for our yes, and gets that until it says that it has it.
-            Invite::Received(invite) if invite.is_accepted() => self.hang_up_later = false,
             Invite::Sent(invite) if !is_unanswered => invite.finish(),
             Invite::Received(_) | Invite::Sent(_) => {}
         }
@@ -668,10 +675,11 @@ impl Leg {
         }
     }
 
-    /// Something has come back, whatever it means. Of our first `INVITE`, the exchange wants to know.
+    /// Something has come back, whatever it means. Of our first `INVITE`, the exchange wants to
+    /// know.
     fn tried(&mut self, cx: &mut Context<'_>) {
         let is_first = matches!(&self.invite, Invite::Sent(invite) if invite.is_calling());
-        if is_first && self.is_open && self.rounds.now.is_none() {
+        if is_first && self.state == State::Ringing {
             let leg = self.id;
             cx.out.events.push(SignalEvent::Trying { leg });
         }
@@ -688,7 +696,7 @@ impl Leg {
     }
 
     fn asked(&mut self, replied: bool, cx: &mut Context<'_>) {
-        if self.is_open {
+        if self.is_open() {
             let leg = self.id;
             cx.out.events.push(SignalEvent::Asked { leg, replied });
         }
@@ -701,10 +709,9 @@ impl Leg {
         if invite.is_done() {
             return;
         }
-        let is_round = self.rounds.now.is_some();
         invite.rings();
         self.send_cancel(cx);
-        if self.is_open && response.code > 100 && !is_round {
+        if self.state == State::Ringing && response.code > 100 {
             let (leg, early) = (self.id, response.content.sdp());
             cx.out.events.push(SignalEvent::Rings { leg, early });
         }
@@ -728,7 +735,8 @@ impl Leg {
         self.confirm(&dialog, response, cx);
         if answers == 0 {
             self.dialog = dialog;
-            if self.is_open {
+            if self.is_open() {
+                self.state = State::Talking;
                 let (leg, sdp) = (self.id, response.content.sdp());
                 cx.out.events.push(SignalEvent::Answered { leg, sdp });
             } else {
@@ -801,7 +809,8 @@ impl Leg {
                 let is_over = invite.step(cx.now, self.path, cx.out) == Step::GiveUp;
                 // The phone never said that it knows of the answer. If it has hung up all the same,
                 // there is nothing more to say.
-                if is_over && was_accepted && (self.is_open || self.hang_up_later) {
+                let has_hung_up = self.state == State::Ended { owes_bye: false };
+                if is_over && was_accepted && !has_hung_up {
                     self.gone(Gone::Lost, cx);
                     self.hang_up(cx);
                 }
