@@ -20,15 +20,27 @@ use crate::{
 
 /// The thread, and the test in place of the exchange and the network.
 struct Bench {
-    _folder: TempDir,
-    path: PathBuf,
+    // Without these two, the threads end. So they go first.
+    _end: oneshot::Sender<()>,
     journal: Journal,
+    /// This one and that of the disk.
+    _threads: Threads,
     tasks: Receiver<Task>,
     memory: Memory,
     files: MadeUp,
-    end: Option<oneshot::Sender<()>>,
-    /// This one and that of the disk.
-    threads: Vec<thread::JoinHandle<()>>,
+    path: PathBuf,
+    _folder: TempDir,
+}
+
+struct Threads(Vec<thread::JoinHandle<()>>);
+
+impl Drop for Threads {
+    fn drop(&mut self) {
+        for thread in self.0.drain(..) {
+            let thread = thread.join();
+            assert!(thread::panicking() || thread.is_ok());
+        }
+    }
 }
 
 fn bench(user: u32, site: Option<Site>) -> Bench {
@@ -74,24 +86,14 @@ fn bench_on(
         link.run(&runtime, ended, &Pulse::default());
     });
     Bench {
-        _folder: folder,
-        path,
+        _end: end,
         journal,
+        _threads: Threads(vec![link_thread, thread::spawn(|| disk_thread.run())]),
         tasks,
         memory,
         files,
-        end: Some(end),
-        threads: vec![link_thread, thread::spawn(|| disk_thread.run())],
-    }
-}
-
-impl Drop for Bench {
-    fn drop(&mut self) {
-        self.end = None;
-        for thread in self.threads.drain(..) {
-            let thread = thread.join();
-            assert!(thread::panicking() || thread.is_ok());
-        }
+        path,
+        _folder: folder,
     }
 }
 
