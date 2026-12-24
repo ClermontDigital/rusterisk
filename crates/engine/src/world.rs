@@ -58,7 +58,7 @@ pub fn machine() -> Option<Box<str>> {
 const OF_SUM: usize = 12;
 
 /// The version of this engine and the beginning of the sum of its program, such as
-/// `0.1.0 3f9c0a17b2de`, because two images can have the same version. It says which repairs are
+/// `0.1.0 3f9c0a17b2de`, because two programs can have the same version. It says which repairs are
 /// missing, so it stays on this machine: no phone hears it, and no stranger.
 pub fn release() -> Box<str> {
     // The one that runs, also if there is another one in its place by now.
