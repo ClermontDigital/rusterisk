@@ -167,7 +167,7 @@ jobs:
           timeout 60 sh -c 'until docker exec server rusterisk-server healthcheck; do sleep 1; done' ||
             { docker logs server; exit 1; }
       # The limits are a few times what it is now, here and in the test: 15 MB, 24 MB, 1 MB of
-      # memory at rest, and 50 ms for a start.
+      # memory at rest, 9 MB with every connection that there can be, and 50 ms for a start.
       - name: The size of the program and of the image
         run: |
           docker cp server:/usr/local/bin/rusterisk-server "$RUNNER_TEMP/"
@@ -179,7 +179,10 @@ jobs:
       - name: Memory, and the time that a start takes
         env:
           RUSTERISK_SHIPPED: ${{ runner.temp }}/rusterisk-server
-        run: cargo test --locked --package rusterisk-server --test http weight -- --ignored --nocapture
+        # One after the other, so that they do not hold each other up.
+        run: |
+          cargo test --locked --package rusterisk-server --test http weight -- \
+            --ignored --nocapture --test-threads 1
       - name: The server as compose.yaml describes it, beside the call engine
         env:
           COMPOSE_PROFILES: server
