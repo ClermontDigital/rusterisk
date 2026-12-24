@@ -33,6 +33,7 @@ pages() {
   fi
 }
 stop() {
+  trap '' TERM # asked once is enough
   if [ -d /var/lib/engine ]; then : > /var/lib/engine/asked; fi
   if [ -d /seen ]; then : > /seen/asked; fi
   sleep "$(told stop 0)"
@@ -95,6 +96,10 @@ case ${1:-} in
     case ${2:-} in '' | */*) fail 'It takes a bare name in /data.' 2 ;; esac
     copy=/data/$2
     how=$(told check pass)
+    if [ "$how" = slow ]; then # a check that takes its time, and says when it has begun
+      : > /seen/checking
+      sleep 5
+    fi
     if [ "$how" = spoil ]; then echo spoiled >> "$db"; fi # a check that writes into the database itself
     [ -s "$copy" ] || fail 'The copy is empty or not there.'
     ! grep -q DAMAGED "$copy" || fail 'The copy is damaged.'

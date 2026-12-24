@@ -36,3 +36,4 @@ services:
       start_period: 100ms
     volumes:
       - { type: bind, source: /var/lib/rusterisk-told/phones, target: /told, read_only: true }
+      - { type: bind, source: /var/lib/rusterisk-told/seen, target: /seen }
