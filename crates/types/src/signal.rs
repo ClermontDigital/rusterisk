@@ -225,14 +225,18 @@ pub enum Gone {
     Broken,
 }
 
-/// Whether a phone in a call is still there. Only `Gone` can be a reason to end the call, because
-/// some phones never reply to a question, or not during a call.
+/// Whether a phone in a call is still there. Some never reply to a question, or not during a call.
+/// So only `Gone` can end an ordinary call, or give the place of a call to emergency services to
+/// somebody else. For a new call of the same phone, `Mute` is enough.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Presence {
     /// Whatever it said.
     Replied,
     /// It has replied before, and now it replies neither in the call nor to the usual question
-    /// outside it. Or it has begun anew and says that it does not know this call (481).
+    /// outside it. That one counts only if the phone is signed in at the address that the call
+    /// comes from. For everybody else, only the question in the call counts. Or it has begun anew
+    /// and says that it does not know this call (481). Only that last one is told so far: a phone
+    /// that falls silent is `Mute`.
     Gone,
     /// It does not reply, and nothing says that it is gone.
     Mute,

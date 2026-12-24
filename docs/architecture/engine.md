@@ -74,7 +74,7 @@ A watchdog looks after all of them, and ends the process if one stops moving. Do
 
 ### Two lanes
 
-Between two threads there are always two queues. One is for emergency calls and is emptied first, the other is for everything else. A leg stays in the lane it began in, so its messages never overtake each other.
+Between two threads there are always two queues. One is for emergency calls and is emptied first, the other is for everything else. A leg stays in the lane it began in, so its messages never overtake each other. **Planned:** there is one exception. An end that makes room for an emergency call goes into the lane for emergencies. If it overtakes the beginning of its own call there, that call never goes out.
 
 Both queues have a fixed size. A few places at the end are only for messages that end something, so hanging up always fits. When an ordinary queue fills up, new ordinary calls are refused before anything is stored about them.
 
