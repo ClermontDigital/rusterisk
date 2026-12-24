@@ -1,0 +1,191 @@
+//! The container that `compose.yaml` describes, seen from outside: what it may do, and who gets in.
+//!
+//! Needs Linux, Docker and the port 5060:
+//! `cargo test --package engine --test container -- --ignored`.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+mod support;
+
+use std::{
+    fs,
+    process::Command,
+    time::{Duration, Instant},
+};
+
+use types::limits::{ENGINE_USER, MEMORY_BYTES, PHONE_PORT, PROXY_USER, SERVER_USER};
+
+use crate::support::{HERE, LONG, Site, calls::small_site, phone::Phone};
+
+const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../compose.yaml");
+/// The one that `server/Dockerfile` names as well. In the image of the engine, there is nothing that
+/// could try anything.
+const NODE: &str =
+    "node:24-alpine3.22@sha256:191c9f0080fcbbc6547a85dc0ff7988072214a355aabdc1d2ec55a7dae5eea8a";
+/// Says whom the folder belongs to, what happens to an attempt to remove the socket, and what it
+/// heard first.
+const VISIT: &str = r#"
+const fs = require("fs");
+const path = "/run/engine/engine.sock";
+let heard = "nothing";
+const socket = require("net").connect(path);
+socket.on("data", (bytes) => { heard = bytes.subarray(4).toString(); socket.destroy(); });
+socket.on("error", (error) => { heard = error.code; });
+socket.on("close", () => {
+  const { uid, mode } = fs.statSync("/run/engine");
+  let removal = "removed";
+  try { fs.unlinkSync(path); } catch (error) { removal = error.code; }
+  console.log([uid, (mode & 0o7777).toString(8), removal, heard].join(" "));
+});
+"#;
+
+fn docker(args: &[&str]) -> (bool, String) {
+    let output = Command::new("docker").args(args).output().unwrap();
+    let said = [output.stdout, output.stderr].concat();
+    let said = String::from_utf8(said).unwrap().trim().to_owned();
+    (output.status.success(), said)
+}
+
+fn well(args: &[&str]) -> String {
+    let (is_well, said) = docker(args);
+    assert!(is_well, "{args:?}: {said}");
+    said
+}
+
+/// Has a name of its own, so that it touches nothing that was there before, and leaves nothing
+/// behind.
+struct Container {
+    site: Site,
+    project: String,
+}
+
+impl Container {
+    fn start() -> Self {
+        let container = Self {
+            site: small_site(),
+            project: format!("rusterisk-test-{}", std::process::id()),
+        };
+        container.compose(&["up", "--build", "--detach"]);
+        container.wait(1);
+        container
+    }
+
+    fn compose(&self, args: &[&str]) {
+        let mut command = Command::new("docker");
+        command.args(["compose", "--project-name", &self.project, "--file", FILE]);
+        command.env("RUSTERISK_SITE_FILE", self.site.file());
+        assert!(command.args(args).status().unwrap().success(), "{args:?}");
+    }
+
+    fn name(&self) -> String {
+        format!("{}-engine-1", self.project)
+    }
+
+    /// Until it is ready for calls for this time.
+    fn wait(&self, times: usize) -> String {
+        let start = Instant::now();
+        loop {
+            let said = well(&["logs", &self.name()]);
+            if said.matches("ready for calls").count() == times {
+                return said;
+            }
+            assert!(start.elapsed() < LONG, "{said}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Someone who has the folder of the socket as every client has it.
+    fn visit(&self, user: u32) -> String {
+        let user = format!("{user}:{user}");
+        let folder = format!("{}_run:/run/engine:ro", self.project);
+        let mut args = vec!["run", "--rm", "--network", "none", "--user", &user];
+        args.extend(["--volume", &folder, NODE, "node", "--eval", VISIT]);
+        let output = Command::new("docker").args(&args).output().unwrap();
+        let said = String::from_utf8(output.stdout).unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{errors}");
+        said.trim().into()
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        self.compose(&["down", "--volumes"]);
+    }
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn the_container_can_do_no_more_than_it_has_to() {
+    let container = Container::start();
+    let name = container.name();
+
+    // What the kernel says about the process.
+    let pid = well(&["inspect", "--format", "{{.State.Pid}}", &name]);
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let value = |name: &str| {
+        let line = status.lines().find_map(|line| line.strip_prefix(name));
+        let words: Vec<_> = line.unwrap().split_whitespace().collect();
+        words.join(" ")
+    };
+    let user = [ENGINE_USER.to_string().as_str(); 4].join(" ");
+    assert_eq!((value("Uid:"), value("Gid:")), (user.clone(), user));
+    for capabilities in ["CapInh:", "CapPrm:", "CapEff:", "CapBnd:", "CapAmb:"] {
+        assert_eq!(value(capabilities), "0000000000000000", "{capabilities}");
+    }
+    let filters = (value("NoNewPrivs:"), value("Seccomp:"));
+    assert_eq!(filters, ("1".into(), "2".into()));
+    let group = fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+    let group = group.trim().strip_prefix("0::").unwrap();
+    let limit = |name| fs::read_to_string(format!("/sys/fs/cgroup{group}/{name}")).unwrap();
+    assert_eq!(limit("memory.max").trim(), MEMORY_BYTES.to_string());
+    assert_eq!(limit("memory.swap.max").trim(), "0");
+    assert_eq!(limit("pids.max").trim(), "64");
+
+    // Nothing can be written but the folder of the socket.
+    let (is_well, said) = docker(&["cp", FILE, &format!("{name}:/new")]);
+    assert!(!is_well && said.contains("read-only"), "{said}");
+
+    // Phones reach it at the address of the office, and nobody at another one.
+    let ports = well(&["port", &name]);
+    assert_eq!(ports.lines().count(), 41, "{ports}");
+    for port in ports.lines() {
+        assert!(port.contains(&format!("/udp -> {HERE}:")), "{port}");
+    }
+    let mut phone = Phone::new("101", (HERE, PHONE_PORT).into());
+    phone.sign_in();
+    // A release does not know the numbers that make it fail on purpose.
+    for number in ["*990", "*991", "*992", "*993"] {
+        let call = phone.call(number);
+        let refused = phone.expect("SIP/2.0 404");
+        phone.accept_refusal(&call, &refused);
+    }
+
+    // A log that gets stuck holds up no call.
+    let mode = "{{index .HostConfig.LogConfig.Config \"mode\"}}";
+    assert_eq!(well(&["inspect", "--format", mode, &name]), "non-blocking");
+
+    // Without a network, there is no address that phones could be told.
+    let alone = ["run", "--rm", "--network", "none", "rusterisk-engine"];
+    let (is_well, said) = docker(&alone);
+    assert!(!is_well && said.contains("RUSTERISK_ADDRESS"), "{said}");
+
+    // The server gets in, and nobody else, not even root or the engine's own user. Nobody can take
+    // away the socket.
+    let of_the_engine = format!("{ENGINE_USER} 755 EROFS");
+    let hello = container.visit(SERVER_USER);
+    let expected = format!("{of_the_engine} {{\"Hello\":");
+    assert!(hello.starts_with(&expected), "{hello}");
+    for other in [0, ENGINE_USER, PROXY_USER] {
+        let said = container.visit(other);
+        assert_eq!(said, format!("{of_the_engine} nothing"), "{other}");
+    }
+
+    // The next engine finds the socket of this one, and replaces it.
+    container.compose(&["restart"]);
+    let said = container.wait(2);
+    phone.sign_in();
+    let next = container.visit(SERVER_USER);
+    assert!(next.contains("Hello") && next != hello, "{next}");
+    assert!(!said.contains("ERROR"), "{said}");
+}

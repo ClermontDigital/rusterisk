@@ -68,6 +68,7 @@ suite prepare </dev/null
 # The address of the engine is not set, so the tests show that it finds its own.
 docker run --detach --name "$run-engine" --network "$run" --network-alias engine \
   --read-only --cap-drop ALL --security-opt no-new-privileges --memory 512m --pids-limit 64 \
+  --tmpfs /run/engine:uid=10002,mode=755 \
   --volume "$run-work:/work:ro" --env RUSTERISK_SITE_FILE=/work/site/site.json \
   --env RUSTERISK_TEST_RING_SECONDS="$ring_seconds" \
   --env RUSTERISK_TEST_SOUND_PORTS="$sound_ports" "$engine_image" >/dev/null

@@ -7,6 +7,7 @@ use std::{
     io::{self, Read},
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     ops::RangeInclusive,
+    os::fd::AsFd,
     path::{Path, PathBuf},
     str::FromStr,
     time::Duration,
@@ -14,7 +15,9 @@ use std::{
 
 use link::{Broken, Site};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use socket2::SockRef;
 use thiserror::Error;
+use tracing::warn;
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use types::{Net, limits};
 
@@ -27,8 +30,12 @@ const LOG: &str = "RUSTERISK_LOG";
 // Only for tests.
 const PHONE_PORT: &str = "RUSTERISK_TEST_PHONE_PORT";
 const SOUND_PORTS: &str = "RUSTERISK_TEST_SOUND_PORTS";
+const SOCKET: &str = "RUSTERISK_TEST_SOCKET";
 const RING_SECONDS: &str = "RUSTERISK_TEST_RING_SECONDS";
 const MAX_CALL_SECONDS: &str = "RUSTERISK_TEST_MAX_CALL_SECONDS";
+
+/// Where the server connects. The folder belongs to the engine, and the server can only read it.
+const SERVER_SOCKET: &str = "/run/engine/engine.sock";
 
 /// Where phones may be, unless the settings say something else: all private ranges, because phones
 /// often have a network of their own.
@@ -79,7 +86,8 @@ fn advice(error: &io::Error) -> String {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    pub site_file: PathBuf,
+    /// `None`: the server brings the site.
+    pub site_file: Option<PathBuf>,
     /// The address that is written into messages. `None`: the one of the default route.
     pub address: Option<Ipv4Addr>,
     /// The address to open ports on. `None`: the same.
@@ -90,6 +98,7 @@ pub struct Settings {
     pub log: Targets,
     pub phone_port: u16,
     pub sound_ports: RangeInclusive<u16>,
+    pub socket: PathBuf,
     pub calls: calls::Settings,
 }
 
@@ -102,15 +111,19 @@ impl Settings {
         })
     }
 
-    /// An empty variable counts as not set, which is how Compose passes an unset one.
+    /// An empty variable counts as not set, which is how Compose passes an unset one. Only for the
+    /// site that is a mistake, because an office without phones would look as if it was meant.
     fn from_lookup(
         lookup: impl Fn(&'static str) -> Result<Option<String>, StartError>,
     ) -> Result<Self, StartError> {
         let get = |name| Ok(lookup(name)?.filter(|value| !value.is_empty()));
-        let site_file = get(SITE_FILE)?
-            .ok_or_else(|| wrong(SITE_FILE, "has to name the file with the extensions"))?;
+        let site_file = lookup(SITE_FILE)?;
+        if site_file.as_ref().is_some_and(String::is_empty) {
+            let reason = "has to name the file with the extensions, or must not be there at all";
+            return Err(wrong(SITE_FILE, reason));
+        }
         let mut settings = Self {
-            site_file: site_file.into(),
+            site_file: site_file.map(PathBuf::from),
             address: None,
             listen: None,
             local: PRIVATE.map(|(address, bits)| net(address, bits)).into(),
@@ -118,6 +131,7 @@ impl Settings {
             log: Targets::new().with_default(LevelFilter::INFO),
             phone_port: limits::PHONE_PORT,
             sound_ports: limits::SOUND_PORTS,
+            socket: SERVER_SOCKET.into(),
             calls: calls::Settings::default(),
         };
         if let Some(value) = get(ADDRESS)? {
@@ -145,6 +159,9 @@ impl Settings {
         }
         if let Some(value) = get(SOUND_PORTS)? {
             settings.sound_ports = sound_ports(&value)?;
+        }
+        if let Some(value) = get(SOCKET)? {
+            settings.socket = value.into();
         }
         if let Some(value) = get(RING_SECONDS)? {
             settings.calls.ring = seconds(RING_SECONDS, &value)?;
@@ -237,23 +254,13 @@ pub fn read_site(file: &Path) -> Result<Site, StartError> {
     if json.len() > limits::APPLY_BYTES {
         return Err(cannot(format!("it is longer than {most} bytes")));
     }
-    let site: Site = serde_json::from_slice(&json).map_err(|error| cannot(explain(&error)))?;
+    let site: Site =
+        serde_json::from_slice(&json).map_err(|error| cannot(link::explain(&error)))?;
     link::check(&site).map_err(|broken| StartError::BrokenSite {
         file: file.into(),
         broken,
     })?;
     Ok(site)
-}
-
-/// Some messages of the parser quote a value, and that can be a password.
-fn explain(error: &serde_json::Error) -> String {
-    let text = error.to_string();
-    let names_a_field = ["missing field", "unknown field", "duplicate field"];
-    if error.is_syntax() || error.is_eof() || names_a_field.iter().any(|n| text.starts_with(n)) {
-        return text;
-    }
-    let (line, column) = (error.line(), error.column());
-    format!("a value is not what it has to be, just before line {line}, column {column}")
 }
 
 /// The address that this machine uses towards other networks. Nothing is sent to find out.
@@ -278,6 +285,26 @@ pub fn open_port(listen: Ipv4Addr, port: u16) -> Result<UdpSocket, StartError> {
     };
     let at = SocketAddr::from((listen, port));
     open().map_err(|error| StartError::Port { at, error })
+}
+
+/// For switches and routers on the way, so that calls come before downloads. These are the classes of
+/// RFC 4594, in the byte of the IP header that has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Mark {
+    /// Class selector 3.
+    Signalling = 24 << 2,
+    /// Expedited forwarding.
+    Sound = 46 << 2,
+}
+
+/// Calls work without it, so nothing ends if the system refuses.
+pub fn mark<'a, S: AsFd + 'a>(sockets: impl IntoIterator<Item = &'a S>, mark: Mark) {
+    let set = |socket: &S| SockRef::from(socket).set_tos_v4(mark as u32);
+    // If it refuses one, it refuses all.
+    if let Some(error) = sockets.into_iter().find_map(|socket| set(socket).err()) {
+        warn!(?mark, %error, "packets go out without a mark that would let them go first");
+    }
 }
 
 /// Every port is an open file. Some systems allow only 256 of them, unless a program asks.
@@ -305,9 +332,8 @@ mod tests {
     const EXAMPLE: &str = include_str!("../../link/testdata/site.json");
 
     fn settings(set: &[(&str, &str)]) -> Result<Settings, String> {
-        let site = [(SITE_FILE, "/site.json")];
         let find = |name| {
-            let mut all = set.iter().chain(&site);
+            let mut all = set.iter();
             Ok(all.find(|(n, _)| *n == name).map(|(_, v)| (*v).into()))
         };
         Settings::from_lookup(find).map_err(|error| error.to_string())
@@ -316,7 +342,8 @@ mod tests {
     #[test]
     fn what_is_not_set_has_a_sensible_value() {
         let settings = settings(&[]).unwrap();
-        assert_eq!(settings.site_file, Path::new("/site.json"));
+        assert_eq!(settings.site_file, None);
+        assert_eq!(settings.socket, Path::new("/run/engine/engine.sock"));
         assert_eq!((settings.address, settings.listen), (None, None));
         let is_local = |address: &str| {
             let address = address.parse().unwrap();
@@ -344,6 +371,7 @@ mod tests {
     #[test]
     fn everything_can_be_set() {
         let changed = settings(&[
+            (SITE_FILE, "/site.json"),
             (ADDRESS, "192.168.1.5"),
             (LISTEN, "0.0.0.0"),
             (LOCAL_NETS, "192.168.1.0/24, 127.0.0.1"),
@@ -351,11 +379,12 @@ mod tests {
             (LOG, "info,sip=debug"),
             (PHONE_PORT, "5070"),
             (SOUND_PORTS, "10000-10039"),
+            (SOCKET, "/tmp/engine.sock"),
             (RING_SECONDS, "3"),
             (MAX_CALL_SECONDS, "15"),
         ]);
         let expected = Settings {
-            site_file: "/site.json".into(),
+            site_file: Some("/site.json".into()),
             address: Some(Ipv4Addr::new(192, 168, 1, 5)),
             listen: Some(Ipv4Addr::UNSPECIFIED),
             local: ["192.168.1.0/24", "127.0.0.1/32"]
@@ -365,6 +394,7 @@ mod tests {
             log: "info,sip=debug".parse().unwrap(),
             phone_port: 5070,
             sound_ports: 10000..=10039,
+            socket: "/tmp/engine.sock".into(),
             calls: calls::Settings {
                 ring: Duration::from_secs(3),
                 longest_call: Duration::from_secs(15),
@@ -383,6 +413,7 @@ mod tests {
             LOG,
             PHONE_PORT,
             SOUND_PORTS,
+            SOCKET,
             RING_SECONDS,
             MAX_CALL_SECONDS,
         ];
@@ -476,6 +507,17 @@ mod tests {
         assert_eq!(text(most).lines().count(), 1 + most);
         assert!(text(most).ends_with("extension 99: Wrong."));
         assert!(text(most + 5).ends_with("\n  and 5 more"));
+    }
+
+    #[test]
+    fn packets_are_marked() {
+        let [first, second] = [(); 2].map(|()| UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+        for (kind, expected) in [(Mark::Signalling, 0x60), (Mark::Sound, 0xb8)] {
+            mark([&first, &second], kind);
+            for socket in [&first, &second] {
+                assert_eq!(SockRef::from(socket).tos_v4().unwrap(), expected);
+            }
+        }
     }
 
     #[test]

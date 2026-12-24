@@ -12,6 +12,7 @@ services:
       context: .
       dockerfile: crates/engine/Dockerfile
     image: rusterisk-engine
+    user: "10002:10002"
     environment:
       RUSTERISK_SITE_FILE: /site.json
       RUSTERISK_ADDRESS: ${RUSTERISK_ADDRESS:-127.0.0.1}
@@ -30,6 +31,9 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      # Where the server connects. The volume belongs to the engine, as in its image. Whoever else
+      # mounts it gets it read only, which is enough to connect.
+      - run:/run/engine
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -38,5 +42,9 @@ services:
     pids_limit: 64
     logging:
       driver: json-file
-      options: { max-size: 10m, max-file: "3" }
+      # When Docker does not keep up, lines get lost. Otherwise calls would have to wait for it.
+      options: { mode: non-blocking, max-size: 10m, max-file: "3" }
     restart: on-failure
+
+volumes:
+  run:

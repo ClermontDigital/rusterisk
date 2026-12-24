@@ -19,6 +19,13 @@ impl Clock {
         Self { start }
     }
 
+    /// As if the engine had run for some time already.
+    #[cfg(test)]
+    pub fn started(ago: Duration) -> Self {
+        let start = Instant::now().checked_sub(ago).unwrap();
+        Self { start }
+    }
+
     pub fn now(&self) -> Now {
         Now {
             since_start: self.start.elapsed(),

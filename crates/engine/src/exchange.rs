@@ -1,24 +1,37 @@
 //! The thread that decides about calls.
 
 use std::{
-    sync::mpsc::{self, SyncSender, TrySendError},
+    io,
+    sync::{
+        Arc,
+        mpsc::{self, SyncSender, TrySendError},
+    },
     time::Duration,
 };
 
 use calls::{Exchange, Input, Output};
 use tracing::{error, info};
-use types::{Lane, Now, SignalOrder, SoundOrder};
+use types::{Cause, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent, SoundOrder};
 
 use crate::{
     complaints::Complaints,
-    queue::{Receiver, Sender},
+    link::{Seen, Task},
+    memory::Memory,
+    network,
+    queue::{Full, Message, Receiver, Sender},
+    watchdog::{self, Pulse},
     world::Clock,
 };
+
+/// Whoever dials this stops the exchange, to test that the watchdog notices it.
+#[cfg(any(test, feature = "faults"))]
+pub const STALL: &str = "*993";
 
 /// `calls::Exchange`, or what stands in for it in tests.
 pub trait Rules: Send + 'static {
     fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>);
     fn next_due(&self) -> Option<Duration>;
+    fn legs(&self, lane: Lane) -> usize;
 }
 
 impl Rules for Exchange {
@@ -28,6 +41,10 @@ impl Rules for Exchange {
 
     fn next_due(&self) -> Option<Duration> {
         Exchange::next_due(self)
+    }
+
+    fn legs(&self, lane: Lane) -> usize {
+        Exchange::legs(self, lane)
     }
 }
 
@@ -51,13 +68,10 @@ impl Bell {
 }
 
 impl Rung {
-    fn wait(&self, most: Option<Duration>) {
+    fn wait(&self, most: Duration) {
         // After an error there is something to do as well: a timer is due, or nobody can ring any
         // more and the queues are over.
-        let _ = match most {
-            Some(most) => self.0.recv_timeout(most).is_ok(),
-            None => self.0.recv().is_ok(),
-        };
+        let _ = self.0.recv_timeout(most);
     }
 }
 
@@ -67,18 +81,22 @@ pub struct ExchangeThread<R> {
     pub rung: Rung,
     pub from_network: Receiver<Input>,
     pub from_sound: Receiver<Input>,
-    pub to_network: Sender<SignalOrder>,
+    pub from_link: Receiver<Task>,
+    pub to_network: Sender<network::Order>,
     pub to_sound: Sender<SoundOrder>,
+    pub memory: Memory,
 }
 
 impl<R: Rules> ExchangeThread<R> {
     /// Ends when the network or the sound has ended, or when it is asked to stop and there is no
-    /// call to end.
-    pub fn run(mut self) {
+    /// call to end. Fails if the engine has to start again to have its memory free.
+    pub fn run(mut self, pulse: &Pulse) -> io::Result<()> {
         let mut out = Vec::new();
         let mut lost = Complaints::default();
         let mut sound_first = false;
+        let mut result = Ok(());
         while !self.from_network.is_over() && !self.from_sound.is_over() {
+            pulse.beat();
             let due = self.rules.next_due();
             let is_due = due.is_some_and(|due| self.clock.until(due).is_zero());
             if is_due {
@@ -87,22 +105,46 @@ impl<R: Rules> ExchangeThread<R> {
             // Always one message as well, so that a timer that stays due cannot hold them up.
             let input = self.next_input(sound_first);
             sound_first = !sound_first;
-            let is_idle = input.is_none() && !is_due;
+            let task = self.from_link.next();
+            let is_idle = input.is_none() && task.is_none() && !is_due;
             let stops = input == Some(Input::Stop);
             if let Some(input) = input {
+                #[cfg(any(test, feature = "faults"))]
+                stall_if_dialled(&input);
                 self.rules.handle(self.clock.now(), input, &mut out);
             }
             if stops && out.is_empty() {
-                return;
+                return Ok(());
+            }
+            if let Some(task) = task {
+                self.work_on(task, &mut out);
             }
             self.carry_out(&mut out, &mut lost);
             if is_idle {
-                self.rung.wait(due.map(|due| self.clock.until(due)));
+                let (legs, now) = (self.legs(), self.clock.now().since_start);
+                if self.memory.has_to_end(now, legs.legs, legs.emergency_legs) {
+                    // Whoever calls for help from now on gets no answer. The phone tries again until
+                    // the new engine is there, which is soon.
+                    result = Err(io::Error::other("memory was short, so it starts again"));
+                    break;
+                }
+                let next = due.map(|due| self.clock.until(due));
+                self.rung.wait(watchdog::wait(next));
             }
         }
-        // If it was the sound that failed, phones can still hear that their calls are over.
+        // Phones can still hear that their calls are over, unless it was the network that failed.
         self.rules.handle(self.clock.now(), Input::Stop, &mut out);
         self.carry_out(&mut out, &mut lost);
+        result
+    }
+
+    /// Without the phones, which only the network knows.
+    fn legs(&self) -> Seen {
+        Seen {
+            legs: self.rules.legs(Lane::Ordinary),
+            emergency_legs: self.rules.legs(Lane::Emergency),
+            registered: Vec::new(),
+        }
     }
 
     /// Both queues take turns, so that neither can hold up the other.
@@ -116,40 +158,104 @@ impl<R: Rules> ExchangeThread<R> {
         lanes.find_map(|lane| first.take(lane).or_else(|| second.take(lane)))
     }
 
-    fn carry_out(&self, out: &mut Vec<Output>, lost: &mut Complaints) {
-        for output in out.drain(..) {
-            let sent = match output {
-                Output::Signal(order) => self.to_network.send(order),
-                Output::Sound(order) => self.to_sound.send(order),
-                Output::Journal(store, entry) => {
-                    info!(?store, ?entry, "for the journal");
-                    Ok(())
+    fn work_on(&mut self, task: Task, out: &mut Vec<Output>) {
+        match task {
+            Task::ServerHere(is_here) => {
+                let input = Input::ServerHere(is_here);
+                self.rules.handle(self.clock.now(), input, out);
+            }
+            Task::Site(site, use_it) => {
+                // First for the network. If that has no room, the old one stays here as well. And
+                // what it says when it uses the new one comes only after this.
+                let order = network::Order::Site(Arc::clone(&site), use_it.clone());
+                if self.to_network.send(order).is_ok() {
+                    self.rules.handle(self.clock.now(), Input::Site(site), out);
+                    let _ = use_it.try_send(());
                 }
-                Output::Tell(event) => {
-                    info!(?event, "for the server");
-                    Ok(())
+            }
+            Task::Look(say) => {
+                // If there is no room for it, the server gets no answer and asks again.
+                let _ = self.to_network.send(network::Order::Look(self.legs(), say));
+            }
+        }
+    }
+
+    fn carry_out(&mut self, out: &mut Vec<Output>, lost: &mut Complaints) {
+        while !out.is_empty() {
+            let orders = out.drain(..);
+            let losses: Vec<_> = orders.filter_map(|order| self.pass_on(order)).collect();
+            for loss in losses {
+                if let Some(unsaid) = lost.add(self.clock.now().since_start) {
+                    error!(
+                        unsaid,
+                        ?loss,
+                        "a queue had no room for an order of the exchange"
+                    );
                 }
-            };
-            if sent.is_err()
-                && let Some(unsaid) = lost.add(self.clock.now().since_start)
-            {
-                error!(
-                    unsaid,
-                    "an order of the exchange did not fit into a queue and is lost"
-                );
+                self.rules.handle(self.clock.now(), loss, out);
+            }
+        }
+    }
+
+    /// If something about a leg gets lost, the others would not agree about it any more, so it
+    /// ends. Gives what the rules have to hear then. For an end there is always room.
+    fn pass_on(&self, output: Output) -> Option<Input> {
+        match output {
+            Output::Signal(order) => {
+                // Of a leg that does not exist yet, there is nothing to end.
+                let is_new = matches!(order, SignalOrder::Call { .. });
+                let order = network::Order::Signal(order);
+                let Full(order) = self.to_network.send(order).err()?;
+                let leg = leg_to_end(&order)?;
+                if !is_new {
+                    let why = Cause::Broken;
+                    let end = network::Order::Signal(SignalOrder::End { leg, why });
+                    let _ = self.to_network.send(end);
+                }
+                let why = Gone::Broken;
+                Some(Input::Signal(SignalEvent::Gone { leg, why }))
+            }
+            Output::Sound(order) => {
+                let Full(order) = self.to_sound.send(order).err()?;
+                let leg = leg_to_end(&order)?;
+                // To this, the rules answer with the end for both others.
+                Some(Input::Sound(SoundEvent::Failed { leg }))
+            }
+            Output::Journal(store, entry) => {
+                info!(?store, ?entry, "for the journal");
+                None
+            }
+            Output::Tell(event) => {
+                info!(?event, "for the server");
+                None
             }
         }
     }
 }
 
+#[cfg(any(test, feature = "faults"))]
+fn stall_if_dialled(input: &Input) {
+    if let Input::Signal(SignalEvent::Called { dialled, .. }) = input
+        && dialled.as_str() == STALL
+    {
+        error!("someone has dialled {STALL}, so the exchange stalls");
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
+fn leg_to_end(lost: &impl Message) -> Option<LegId> {
+    lost.leg().filter(|_| !lost.is_ending())
+}
+
 #[cfg(test)]
 mod tests {
-    use types::{Gone, Lane, SignalEvent, SoundEvent, limits::QUEUE_MESSAGES};
-
     use super::*;
     use crate::{
-        queue::queue,
-        test_support::{Diary, leg},
+        memory::Meter,
+        queue::{Crowd, queue},
+        test_support::{Diary, LANES, leg},
     };
 
     /// Keeps what it is told, and lets the thread end after `most` of it.
@@ -159,6 +265,8 @@ mod tests {
         due: Option<Duration>,
         answers: Vec<Output>,
         other_ends: Option<(Sender<Input>, Sender<Input>)>,
+        legs: usize,
+        emergency_legs: usize,
     }
 
     impl Rules for StandIn {
@@ -174,28 +282,40 @@ mod tests {
         fn next_due(&self) -> Option<Duration> {
             self.due
         }
+
+        fn legs(&self, lane: Lane) -> usize {
+            match lane {
+                Lane::Ordinary => self.legs,
+                Lane::Emergency => self.emergency_legs,
+            }
+        }
     }
 
     struct Bench {
         thread: ExchangeThread<StandIn>,
-        network: Receiver<SignalOrder>,
+        network: Receiver<network::Order>,
         sound: Receiver<SoundOrder>,
+        link: Sender<Task>,
     }
 
     impl Bench {
         fn new(most: usize, due: Option<Duration>) -> Self {
             let (bell, rung) = bell();
             let other_bell = bell.clone();
-            let (network_out, from_network) = queue(move || bell.ring());
-            let (sound_out, from_sound) = queue(move || other_bell.ring());
-            let (to_network, network) = queue(|| {});
-            let (to_sound, sound) = queue(|| {});
+            let crowd = Crowd::default();
+            let (network_out, from_network) = queue(&crowd, move || bell.ring());
+            let (sound_out, from_sound) = queue(&crowd, move || other_bell.ring());
+            let (link, from_link) = queue(&crowd, || {});
+            let (to_network, network) = queue(&crowd, || {});
+            let (to_sound, sound) = queue(&crowd, || {});
             let rules = StandIn {
                 told: Diary::default(),
                 most,
                 due,
                 answers: Vec::new(),
                 other_ends: Some((network_out, sound_out)),
+                legs: 0,
+                emergency_legs: 0,
             };
             let thread = ExchangeThread {
                 rules,
@@ -203,13 +323,16 @@ mod tests {
                 rung,
                 from_network,
                 from_sound,
+                from_link,
                 to_network,
                 to_sound,
+                memory: Memory::default(),
             };
             Self {
                 thread,
                 network,
                 sound,
+                link,
             }
         }
 
@@ -226,12 +349,22 @@ mod tests {
         /// Runs the thread to its end and gives what it was told before it had to stop.
         fn run(self) -> Vec<Input> {
             let told = self.thread.rules.told.clone();
-            self.thread.run();
+            self.thread.run(&Pulse::default()).unwrap();
             let told = told.take().into_iter().map(|(input, _)| input);
             let mut told: Vec<_> = told.collect();
             assert_eq!(told.pop(), Some(Input::Stop));
             told
         }
+    }
+
+    /// All that is about calls.
+    fn orders(network: &Receiver<network::Order>) -> Vec<SignalOrder> {
+        let orders = std::iter::from_fn(|| network.next());
+        let orders = orders.filter_map(|order| match order {
+            network::Order::Signal(order) => Some(order),
+            network::Order::Site(..) | network::Order::Look(..) => None,
+        });
+        orders.collect()
     }
 
     fn signal(lane: Lane, n: u64) -> Input {
@@ -283,18 +416,20 @@ mod tests {
         let due = Duration::from_millis(40);
         let bench = Bench::new(1, Some(due));
         let told = bench.thread.rules.told.clone();
-        bench.thread.run();
+        bench.thread.run(&Pulse::default()).unwrap();
         let told = told.take();
         let (input, now) = &told[0];
         assert_eq!((told.len(), input), (2, &Input::Due));
         assert!(now.since_start >= due);
+        // Not only when the thread looks by itself.
+        assert!(now.since_start < due + Duration::from_millis(300));
     }
 
     #[test]
     fn it_ends_all_calls_when_either_of_the_others_has_ended() {
         for network_ends in [true, false] {
             let mut bench = Bench::new(usize::MAX, None);
-            let (leg, why) = (leg(Lane::Ordinary, 1), types::Cause::Broken);
+            let (leg, why) = (leg(Lane::Ordinary, 1), Cause::Broken);
             let end = SignalOrder::End { leg, why };
             bench.thread.rules.answers = vec![Output::Signal(end.clone())];
             let network_orders = bench.network;
@@ -307,9 +442,9 @@ mod tests {
                 Box::new(network)
             };
             let told = bench.thread.rules.told.clone();
-            bench.thread.run();
+            bench.thread.run(&Pulse::default()).unwrap();
             assert_eq!(told.take()[0].0, Input::Stop);
-            assert_eq!(network_orders.next(), Some(end));
+            assert_eq!(orders(&network_orders), [end]);
             assert!(network_orders.is_over());
             drop(still_there);
         }
@@ -327,7 +462,7 @@ mod tests {
         // The queues are not over yet, so only the thread itself can end this.
         assert_eq!(stop(Vec::new()).run(), []);
 
-        let (leg, why) = (leg(Lane::Ordinary, 1), types::Cause::HungUp);
+        let (leg, why) = (leg(Lane::Ordinary, 1), Cause::HungUp);
         let bench = stop(vec![Output::Signal(SignalOrder::End { leg, why })]);
         // What the phone says to that still has to be heard.
         bench.sound(Lane::Ordinary, 1);
@@ -335,29 +470,168 @@ mod tests {
     }
 
     #[test]
-    fn orders_reach_the_right_thread_and_what_does_not_fit_stops_nothing() {
-        let mut bench = Bench::new(2, None);
-        let close = SoundOrder::Close {
-            leg: leg(Lane::Ordinary, 1),
-        };
-        let end = SignalOrder::End {
-            leg: leg(Lane::Ordinary, 1),
-            why: types::Cause::HungUp,
-        };
-        let too_many = vec![Output::Sound(close.clone()); QUEUE_MESSAGES + 1];
-        bench.thread.rules.answers = too_many;
-        bench.thread.rules.answers.push(Output::Signal(end.clone()));
+    fn orders_reach_the_right_thread() {
+        let mut bench = Bench::new(1, None);
+        let leg = leg(Lane::Ordinary, 1);
+        let close = SoundOrder::Close { leg };
+        let why = Cause::HungUp;
+        let end = SignalOrder::End { leg, why };
+        bench.thread.rules.answers =
+            vec![Output::Sound(close.clone()), Output::Signal(end.clone())];
         bench.signal(Lane::Ordinary, 1);
-        bench.signal(Lane::Ordinary, 2);
         let (network, sound) = (bench.network, bench.sound);
-        bench.thread.run();
-        assert_eq!(network.next(), Some(end));
-        assert_eq!(network.next(), None);
-        let closed = std::iter::from_fn(|| sound.next());
-        assert_eq!(
-            closed.filter(|order| *order == close).count(),
-            QUEUE_MESSAGES
-        );
+        bench.thread.run(&Pulse::default()).unwrap();
+        assert_eq!(orders(&network), [end]);
+        assert_eq!((sound.next(), sound.next()), (Some(close), None));
         assert!(network.is_over() && sound.is_over());
+    }
+
+    #[test]
+    fn a_new_site_is_used_by_both_or_by_neither() {
+        for has_room in [true, false] {
+            let mut bench = Bench::new(usize::MAX, None);
+            if !has_room {
+                let leg = leg(Lane::Ordinary, 0);
+                let fill = || network::Order::Signal(SignalOrder::Progress { leg, early: None });
+                while bench.thread.to_network.send(fill()).is_ok() {}
+            }
+            let site = Arc::new(crate::test_support::site());
+            let (use_it, mut in_use) = tokio::sync::mpsc::channel(2);
+            let task = Task::Site(Arc::clone(&site), use_it);
+            bench.thread.work_on(task, &mut Vec::new());
+            let told = bench.thread.rules.told.take();
+            let told: Vec<_> = told.into_iter().map(|(input, _)| input).collect();
+            // This side says that it uses it, and the other one can say so as well.
+            let says = [in_use.try_recv().is_ok(), in_use.is_closed()];
+            let passed_on = std::iter::from_fn(|| bench.network.next());
+            let passed_on = passed_on.filter_map(|order| match order {
+                network::Order::Site(site, _) => Some(site),
+                _ => None,
+            });
+            let passed_on: Vec<_> = passed_on.collect();
+            if has_room {
+                assert_eq!(told, [Input::Site(Arc::clone(&site))]);
+                assert_eq!((says, passed_on), ([true, false], vec![site]));
+            } else {
+                assert_eq!(told, []);
+                assert_eq!((says, passed_on), ([false, true], vec![]));
+            }
+        }
+    }
+
+    #[test]
+    fn it_ends_for_want_of_memory_only_when_no_call_is_in_the_way() {
+        const MB: usize = 1024 * 1024;
+        let run = |used, legs, emergency_legs| {
+            let mut bench = Bench::new(1, None);
+            bench.thread.clock = Clock::started(Duration::from_secs(60 * 60));
+            let meter = Meter {
+                memory: bench.thread.memory.clone(),
+                crowd: Crowd::default(),
+                clock: bench.thread.clock,
+                used,
+            };
+            meter.look();
+            let rules = &mut bench.thread.rules;
+            (rules.legs, rules.emergency_legs) = (legs, emergency_legs);
+            let other_ends = rules.other_ends.take();
+            let told = rules.told.clone();
+            // If it does not end by itself, this ends it.
+            let end = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(other_ends);
+            });
+            let is_well = bench.thread.run(&Pulse::default()).is_ok();
+            end.join().unwrap();
+            // Either way, phones hear of it.
+            let told = told.take();
+            assert_eq!((told.len(), &told[0].0), (1, &Input::Stop));
+            is_well
+        };
+        assert!(!run(|| Some(381 * MB), 0, 0));
+        assert!(run(|| Some(381 * MB), 1, 0));
+        assert!(run(|| Some(381 * MB), 0, 1));
+        assert!(run(|| Some(379 * MB), 0, 0));
+    }
+
+    #[test]
+    fn it_works_on_what_the_server_wants_between_calls() {
+        let bench = Bench::new(3, None);
+        bench.link.send(Task::ServerHere(true)).unwrap();
+        bench.link.send(Task::ServerHere(false)).unwrap();
+        bench.signal(Lane::Ordinary, 1);
+        let expected = [
+            signal(Lane::Ordinary, 1),
+            Input::ServerHere(true),
+            Input::ServerHere(false),
+        ];
+        assert_eq!(bench.run(), expected);
+    }
+
+    #[test]
+    fn what_does_not_fit_ends_its_leg_everywhere() {
+        for lane in LANES {
+            let mut bench = Bench::new(usize::MAX, None);
+            let sdp = types::Sdp::new("").unwrap();
+            let quiet = SoundOrder::Silence { leg: leg(lane, 0) };
+            let rings = SignalOrder::Progress {
+                leg: leg(lane, 0),
+                early: None,
+            };
+            let fill = || network::Order::Signal(rings.clone());
+            while bench.thread.to_network.send(fill()).is_ok() {}
+            while bench.thread.to_sound.send(quiet.clone()).is_ok() {}
+
+            let [answered, called, silenced, ended] = [5, 6, 7, 8].map(|n| leg(lane, n));
+            let why = Cause::HungUp;
+            let end = SignalOrder::End { leg: ended, why };
+            let close = SoundOrder::Close { leg: ended };
+            let mut out = vec![
+                Output::Signal(SignalOrder::Answer {
+                    leg: answered,
+                    sdp: sdp.clone(),
+                }),
+                Output::Signal(SignalOrder::Call {
+                    leg: called,
+                    to: types::Destination::Trunk {
+                        trunk: types::TrunkId(1),
+                        number: "1".into(),
+                    },
+                    shown: types::Shown {
+                        number: None,
+                        name: None,
+                    },
+                    call: None,
+                    sdp,
+                }),
+                Output::Sound(SoundOrder::Silence { leg: silenced }),
+                Output::Signal(end.clone()),
+                Output::Sound(close.clone()),
+            ];
+            // What the rules want then is carried out as well.
+            let more = SoundOrder::Close { leg: answered };
+            bench.thread.rules.answers = vec![Output::Sound(more.clone())];
+            bench.thread.carry_out(&mut out, &mut Complaints::default());
+
+            let why = Gone::Broken;
+            let told = bench.thread.rules.told.take();
+            let told: Vec<_> = told.into_iter().map(|(input, _)| input).collect();
+            assert_eq!(
+                told,
+                [
+                    Input::Signal(SignalEvent::Gone { leg: answered, why }),
+                    Input::Signal(SignalEvent::Gone { leg: called, why }),
+                    Input::Sound(SoundEvent::Failed { leg: silenced }),
+                ]
+            );
+            let why = Cause::Broken;
+            let broken = SignalOrder::End { leg: answered, why };
+            let mut orders = orders(&bench.network);
+            orders.retain(|order| *order != rings);
+            assert_eq!(orders, [broken, end]);
+            let orders = std::iter::from_fn(|| bench.sound.next());
+            let orders: Vec<_> = orders.filter(|order| *order != quiet).collect();
+            assert_eq!(orders, [close, more]);
+        }
     }
 }
