@@ -26,6 +26,8 @@ use crate::{
 pub const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
 /// Far longer than anything here takes. Reached only when a test fails.
 pub const LONG: Duration = Duration::from_secs(10);
+/// The version, and a program that there is not.
+pub const RELEASE: &str = concat!(env!("CARGO_PKG_VERSION"), " 3f9c0a17b2de");
 pub const LANES: [Lane; 2] = [Lane::Ordinary, Lane::Emergency];
 
 /// What happened, in order. The stand-ins write it and the test reads it.

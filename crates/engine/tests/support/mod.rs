@@ -21,7 +21,7 @@ use std::{
 
 use rustix::process::{Pid, Signal, kill_process};
 use tempfile::TempDir;
-use types::FileSum;
+use types::{FileSum, Net};
 
 pub const HERE: Ipv4Addr = Ipv4Addr::LOCALHOST;
 /// Far longer than anything here takes. Reached only when a test fails.
@@ -30,7 +30,7 @@ pub const LONG: Duration = Duration::from_secs(10);
 /// A site and ports for one test.
 pub struct Site {
     folder: TempDir,
-    pub phone_port: u16,
+    phone_port: u16,
     pub sound_ports: String,
     never_dials: bool,
 }
@@ -40,43 +40,76 @@ pub struct Site {
 pub fn check_lines(json: &[u8], never_dials: bool) -> Result<(), String> {
     let site: Result<link::Site, _> = serde_json::from_slice(json);
     let site = site.map_err(|error| format!("this is no site: {error}"))?;
+    if !never_dials && !site.trunks.is_empty() {
+        let why = "a test that may dial has a line. Take it out of the site, or use \
+                   `Site::this_test_never_dials`";
+        return Err(why.into());
+    }
     for line in &site.trunks {
-        let server = &line.server;
-        if !never_dials {
-            return Err(format!("a test that may dial has a line to {server}"));
+        let id = line.id.0;
+        let mut hosts = [Some(&line.server), line.domain.as_ref()]
+            .into_iter()
+            .flatten();
+        if let Some(host) = hosts.find(|host| !is_nobodys(host)) {
+            return Err(format!("line {id}: {host:?} could be somebody's"));
         }
-        // A name could lead anywhere, so it is refused as well.
-        for host in [Some(server), line.domain.as_ref()].into_iter().flatten() {
-            let address = host.parse::<Ipv4Addr>();
-            if !address.is_ok_and(|address| address.is_documentation()) {
-                return Err(format!("{host} is no address for documentation"));
-            }
-        }
-        for net in &line.networks {
-            let is_small = net.bits >= 24;
-            if !matches!(net.address, IpAddr::V4(it) if is_small && it.is_documentation()) {
-                return Err(format!("{net} is not only for documentation"));
-            }
+        if let Some(net) = line.networks.iter().find(|net| !is_nobodys_net(net)) {
+            return Err(format!("line {id}: {net} could be somebody's"));
         }
     }
     Ok(())
 }
 
+/// Whether it is an address for documentation (RFC 5737) or a name that nobody can have (RFC 6761).
+fn is_nobodys(host: &str) -> bool {
+    match host.parse::<Ipv4Addr>() {
+        Ok(address) => address.is_documentation(),
+        // Some systems read an address with a space and anything after it as that address.
+        Err(_) => {
+            let is_of_a_name = |b: u8| b.is_ascii_alphanumeric() || b"-.".contains(&b);
+            host.ends_with(".invalid") && host.bytes().all(is_of_a_name)
+        }
+    }
+}
+
+/// Whether there are only addresses for documentation in it (RFC 5737 and 3849).
+fn is_nobodys_net(net: &Net) -> bool {
+    match net.address {
+        IpAddr::V4(address) => net.bits >= 24 && address.is_documentation(),
+        IpAddr::V6(address) => net.bits >= 32 && address.segments()[..2] == [0x2001, 0xdb8],
+    }
+}
+
+/// Fails where the test has given it the site.
+#[track_caller]
+fn must_be_nobodys(json: &[u8], never_dials: bool) {
+    if let Err(why) = check_lines(json, never_dials) {
+        panic!("{why}");
+    }
+}
+
 impl Site {
     /// Without any line, so that phones can dial whatever they like.
+    #[track_caller]
     pub fn new(json: &str) -> Self {
         Self::with(json, false)
     }
 
     /// The name is the promise that no phone dials anything in this test. In return, its sites can
-    /// have lines, with addresses for documentation only. `calls::phone` refuses such a site.
+    /// have lines.
+    ///
+    /// The promise only keeps the phones of `calls` away. Others on this machine could still call,
+    /// and an engine can ask a line something by itself. What keeps all of that in is the address:
+    /// a line here has one for documentation, or a name that nobody can have.
+    #[track_caller]
     pub fn this_test_never_dials(json: &str) -> Self {
         Self::with(json, true)
     }
 
+    #[track_caller]
     fn with(json: &str, never_dials: bool) -> Self {
         static NEXT: AtomicU16 = AtomicU16::new(0);
-        check_lines(json.as_bytes(), never_dials).unwrap();
+        must_be_nobodys(json.as_bytes(), never_dials);
         let folder = TempDir::new().unwrap();
         fs::write(folder.path().join("site.json"), json).unwrap();
         fs::create_dir(folder.path().join("data")).unwrap();
@@ -93,6 +126,11 @@ impl Site {
         }
     }
 
+    pub fn phone_port(&self) -> u16 {
+        self.phone_port
+    }
+
+    /// Nobody checks what a test writes there by itself.
     pub fn file(&self) -> PathBuf {
         self.folder.path().join("site.json")
     }
@@ -102,16 +140,20 @@ impl Site {
         self.folder.path().join("engine.sock")
     }
 
-    /// What the engine keeps.
+    /// What the engine keeps. `has_kept` puts a site there. Nobody checks what a test writes there
+    /// by itself.
     pub fn data(&self) -> PathBuf {
         self.folder.path().join("data")
     }
 
     /// As if an earlier engine had written this file.
+    #[track_caller]
     pub fn has_kept(&self, path: &str, content: &[u8]) {
-        // Each of the others is a site.
+        // These have no line in them. `registrations.json` says where phones are, and the engine
+        // calls them there, but only on local networks. `command` makes that this machine.
+        // Everything else is looked at as a site.
         if !["devices.json", "registrations.json", "starts.json"].contains(&path) {
-            check_lines(content, self.never_dials).unwrap();
+            must_be_nobodys(content, self.never_dials);
         }
         self.write(path, content);
     }
@@ -124,22 +166,9 @@ impl Site {
     }
 
     /// The same with the last site that the server has sent.
+    #[track_caller]
     pub fn has_kept_whole(&self, json: &[u8]) {
-        check_lines(json, self.never_dials).unwrap();
-        self.write_whole(json);
-    }
-
-    /// The same with the largest site that the rules allow. How many bytes it has.
-    ///
-    /// Its lines have names, so nobody checks them here. See the test that uses this.
-    pub fn has_kept_the_largest(&self) -> usize {
-        assert!(self.never_dials, "the largest site has lines");
-        let largest = serde_json::to_vec(&link::sample::largest()).unwrap();
-        self.write_whole(&largest);
-        largest.len()
-    }
-
-    fn write_whole(&self, json: &[u8]) {
+        must_be_nobodys(json, self.never_dials);
         let site: link::Site = serde_json::from_slice(json).unwrap();
         let sum = FileSum::of(json);
         let list = link::DeskPhones::of(&site, sum).unwrap();
@@ -149,6 +178,8 @@ impl Site {
         self.write("starts.json", record.to_string().as_bytes());
     }
 
+    /// Whoever changes a path in it, or which networks are local, has to know which lines and
+    /// phones the engine finds then.
     pub fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rusterisk-engine"));
         command
