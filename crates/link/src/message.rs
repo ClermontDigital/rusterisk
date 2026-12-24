@@ -272,6 +272,9 @@ pub struct EngineStatus {
     pub version: Box<str>,
     pub revision: u64,
     pub saved: bool,
+    /// Whether it lets apps connect. An engine that does not say so does not.
+    #[serde(default)]
+    pub takes_apps: bool,
     pub legs: u16,
     pub emergency_legs: u16,
     pub memory_kb: u32,
