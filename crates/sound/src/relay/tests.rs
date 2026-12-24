@@ -896,7 +896,7 @@ fn ports_come_back_and_rest() {
     let port = |bench: &mut Bench, leg| {
         bench.open(leg, A_IP);
         let mut used = bench.sound.ports.used.iter();
-        *used.find(|(_, user)| **user == leg).unwrap().0
+        *used.find(|(_, (user, _))| *user == leg).unwrap().0
     };
     assert_eq!(port(&mut bench, legs[0]), 10000);
     assert_eq!(port(&mut bench, legs[1]), 10002);
@@ -1051,7 +1051,6 @@ fn orders_for_nobody() {
     let mut bench = Bench::new([10000]);
     let (leg, id, like) = (A, THEIRS, Some(B));
     let sdp = Sdp::new("").unwrap();
-    let (lane, legs) = (Lane::Ordinary, vec![A]);
     for order in [
         SoundOrder::MakeOffer { leg, id, like },
         SoundOrder::TakeOffer { leg, id, sdp },
@@ -1059,7 +1058,6 @@ fn orders_for_nobody() {
         SoundOrder::Join { a: A, b: B },
         SoundOrder::Close { leg },
         SoundOrder::Start { leg },
-        SoundOrder::Check { lane, legs },
     ] {
         assert_eq!(bench.order(order), []);
     }
@@ -1071,6 +1069,46 @@ fn orders_for_nobody() {
         bench.join(A, other);
         assert_eq!(bench.sound.legs[&A].joined, None);
     }
+}
+
+#[test]
+fn legs_that_only_one_side_knows() {
+    let mut bench = Bench::new([10000, 10002, 10004]);
+    let failed = |leg| SoundEvent::Failed { leg };
+    let check = |legs: &[LegId]| SoundOrder::Check {
+        lane: Lane::Ordinary,
+        legs: legs.to_vec(),
+    };
+    let emergency = numbered(Lane::Emergency, 1);
+    bench.call("8", "8");
+    bench.open(emergency, C_IP);
+    // We have lost one that the exchange still has.
+    assert_eq!(bench.order(check(&[A, C, B])), [failed(C)]);
+    // After five seconds it must know all of ours.
+    bench.now += KNOWN_AFTER;
+    assert_eq!(bench.order(check(&[])), []);
+    bench.hear_each_other(5004, 6000);
+    assert_eq!(bench.order(check(&[B, A])), []);
+    bench.hear_each_other(5004, 6000);
+
+    assert_eq!(bench.out.packets, []);
+    assert_eq!(bench.order(check(&[A])), []);
+    let goodbye = std::mem::take(&mut bench.out.packets);
+    assert_eq!((goodbye[0].0, goodbye.len()), (10003, 1));
+    assert_eq!(bench.sound.legs[&A].joined, None);
+    assert_eq!(bench.sound.ports.free, [10002]);
+
+    // One that has failed only has its port. The exchange may have missed that.
+    bench.order(SoundOrder::Silence { leg: A });
+    assert_eq!(bench.order(check(&[A])), [failed(A)]);
+    assert_eq!(bench.order(check(&[])), []);
+    assert_eq!(bench.sound.ports.free, [10002, 10000]);
+
+    // Emergency calls have a list of their own.
+    assert!(bench.sound.legs.contains_key(&emergency));
+    let (lane, legs) = (Lane::Emergency, vec![]);
+    assert_eq!(bench.order(SoundOrder::Check { lane, legs }), []);
+    assert!(bench.is_empty());
 }
 
 #[test]
@@ -1177,7 +1215,7 @@ fn any_order() -> impl Strategy<Value = SoundOrder> {
     let formats = prop::sample::select(vec!["8", "0 8 101", "0", "101 8 0", "18"]);
     let more = vec!["", "a=sendonly\r\n", "m=video 1 RTP/AVP 9\r\n", "m="];
     let more = prop::sample::select(more);
-    (0..18u8, leg.clone(), leg, id, formats, more).prop_map(
+    (0..19u8, leg.clone(), leg, id, formats, more).prop_map(
         |(kind, leg, other, id, formats, more)| {
             let like = Some(other).filter(|_| kind % 2 == 0);
             let sdp = Sdp::new(self::sdp(A_IP, 5004, formats) + more).unwrap();
@@ -1189,6 +1227,10 @@ fn any_order() -> impl Strategy<Value = SoundOrder> {
                 10..12 => SoundOrder::TakeAnswer { leg, id, sdp },
                 12..15 => SoundOrder::Join { a: leg, b: other },
                 15..17 => SoundOrder::Withdraw { leg, id },
+                17 => SoundOrder::Check {
+                    lane: Lane::Ordinary,
+                    legs: vec![leg, other],
+                },
                 _ => SoundOrder::Close { leg },
             }
         },

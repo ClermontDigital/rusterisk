@@ -1,7 +1,7 @@
 //! All legs, their ports, and who hears whom.
 
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -17,6 +17,9 @@ use crate::{
     rtcp,
     sdp::Direction,
 };
+
+/// How old a leg is when the exchange must know it. A younger one may be newer than its list.
+const KNOWN_AFTER: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -127,13 +130,7 @@ impl Sound {
                 Ok(None)
             }),
             SoundOrder::Join { a, b } => self.join(a, b),
-            SoundOrder::Close { leg } => {
-                self.step(leg, None, out, |leg, _, out| {
-                    out.packets.extend(leg.report(now, true));
-                });
-                self.remove(leg);
-                self.ports.give_back(leg);
-            }
+            SoundOrder::Close { leg } => self.close(now, leg, out),
             SoundOrder::Open { leg, .. } => self.fail(leg, "only desk phones work yet", out),
             SoundOrder::Play { leg, .. }
             | SoundOrder::Silence { leg }
@@ -143,7 +140,7 @@ impl Sound {
                     self.fail(leg, "this cannot be done yet", out);
                 }
             }
-            SoundOrder::Check { .. } => tracing::error!("legs cannot be compared yet"),
+            SoundOrder::Check { lane, legs } => self.check(now, lane, &legs, out),
         }
     }
 
@@ -182,7 +179,7 @@ impl Sound {
         if self.ports.legs().filter(|leg| leg.lane == id.lane).count() >= most {
             return self.fail(id, "there are too many", out);
         }
-        let Some(port) = self.ports.take(id) else {
+        let Some(port) = self.ports.take(id, now.since_start) else {
             return self.fail(id, "no port is free", out);
         };
         let ours = (self.office, port);
@@ -190,6 +187,33 @@ impl Sound {
         let leg = Leg::new(now.since_start, id, ours, theirs, &mut *self.random);
         self.reports.insert((leg.report_at, id));
         self.legs.insert(id, Box::new(leg));
+    }
+
+    fn close(&mut self, now: Now, leg: LegId, out: &mut Out) {
+        self.step(leg, None, out, |leg, _, out| {
+            out.packets.extend(leg.report(now, true));
+        });
+        self.remove(leg);
+        self.ports.give_back(leg);
+    }
+
+    /// Compares our legs with those of the exchange, because an order or an event can get lost.
+    fn check(&mut self, now: Now, lane: Lane, known: &[LegId], out: &mut Out) {
+        for leg in known {
+            if !self.legs.contains_key(leg) {
+                out.events.push(SoundEvent::Failed { leg: *leg });
+            }
+        }
+        let known: HashSet<&LegId> = known.iter().collect();
+        let forgotten = self.ports.used.values().filter(|(leg, since)| {
+            let age = now.since_start.saturating_sub(*since);
+            leg.lane == lane && age > KNOWN_AFTER && !known.contains(leg)
+        });
+        let forgotten: Vec<LegId> = forgotten.map(|(leg, _)| *leg).collect();
+        for leg in forgotten {
+            tracing::error!(?leg, "the exchange does not know this leg, so it ends");
+            self.close(now, leg, out);
+        }
     }
 
     /// Does one step of offer and answer, which may give something to say. If it fails, the round
@@ -287,7 +311,8 @@ impl Sound {
 /// all others, because sound of the last call may still be on its way.
 struct Ports {
     free: VecDeque<u16>,
-    used: HashMap<u16, LegId>,
+    /// With the time when the leg was opened.
+    used: HashMap<u16, (LegId, Duration)>,
 }
 
 impl Ports {
@@ -304,15 +329,15 @@ impl Ports {
         }
     }
 
-    fn take(&mut self, leg: LegId) -> Option<u16> {
+    fn take(&mut self, leg: LegId, now: Duration) -> Option<u16> {
         let port = self.free.pop_front()?;
-        self.used.insert(port, leg);
+        self.used.insert(port, (leg, now));
         Some(port)
     }
 
     fn give_back(&mut self, leg: LegId) {
         let mut used = self.used.iter();
-        let port = used.find_map(|(port, user)| (*user == leg).then_some(*port));
+        let port = used.find_map(|(port, (user, _))| (*user == leg).then_some(*port));
         if let Some(port) = port {
             self.used.remove(&port);
             self.free.push_back(port);
@@ -320,12 +345,12 @@ impl Ports {
     }
 
     fn leg(&self, port: u16) -> Option<LegId> {
-        self.used.get(&port).copied()
+        self.used.get(&port).map(|(leg, _)| *leg)
     }
 
     /// All that were opened and not closed yet.
     fn legs(&self) -> impl Iterator<Item = LegId> {
-        self.used.values().copied()
+        self.used.values().map(|(leg, _)| *leg)
     }
 }
 
