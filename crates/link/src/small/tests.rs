@@ -284,7 +284,9 @@ fn before_and_after() -> [Site; 2] {
     };
     let (removed, added, mut changed) = (another(), another(), another());
     let mut before = small();
-    before.extensions[0].devices.extend([removed, changed.clone()]);
+    before.extensions[0]
+        .devices
+        .extend([removed, changed.clone()]);
     changed.digest = Some(SipDigest::parse(&"ab".repeat(16)).unwrap());
     let mut after = small();
     after.extensions[0].devices.extend([changed, added]);
@@ -456,5 +458,8 @@ fn a_cut_site_follows_the_rules() {
             }
         }
     }
-    assert!(with_phones > has_moved && has_moved > 20, "{with_phones} {has_moved}");
+    assert!(
+        with_phones > has_moved && has_moved > 20,
+        "{with_phones} {has_moved}"
+    );
 }

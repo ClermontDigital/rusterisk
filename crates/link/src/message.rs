@@ -296,8 +296,8 @@ pub struct PhoneStatus {
     /// What it sends and gets on its way to us.
     pub encrypted: bool,
     pub model: Option<PhoneModel>,
-    /// Whether it still replies when the engine asks. `None`: it has never replied yet, and some
-    /// phones never do.
+    /// Whether it still replies when the engine asks. `None`: it has not replied yet, or not since
+    /// it was silent. Some phones never do, and work all the same.
     pub replies: Option<bool>,
 }
 

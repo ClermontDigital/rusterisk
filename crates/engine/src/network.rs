@@ -113,17 +113,7 @@ impl Signalling for Sip {
     }
 
     fn phones(&self, now: Now) -> Vec<PhoneStatus> {
-        let phones = Sip::registrations(self, now).into_iter();
-        phones
-            .map(|phone| PhoneStatus {
-                device: phone.device,
-                address: phone.address.ip(),
-                since: now.wall,
-                encrypted: false,
-                model: None,
-                replies: None,
-            })
-            .collect()
+        Sip::phones(self, now)
     }
 
     fn dropped(&self) -> Vec<(IpAddr, u32)> {
