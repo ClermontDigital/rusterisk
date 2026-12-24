@@ -124,6 +124,8 @@ if [ "${1:-}" = breaks ]; then
   broken 'the image that .env names is taken for a new one' replace 's/^  if test "\$new" != "\$old"; then /  if true; then /'
   broken 'the way back ends with a line that says STOPPED' replace 's/ echo .The old one runs again\..; exit 1; fi$/ next="The old one runs again."; false; fi/'
   broken 'a refusal names a command' replace 's/case \$BASH_COMMAND in false) echo "STOPPED at line \$LINENO\." ;; \*) \(echo "STOPPED at line \$LINENO: \$BASH_COMMAND"\) ;; esac/\1/'
+  broken 'nobody looks at the image that Docker has started' replace 's/{ \[\[ "\$was" == \*" \$image" \]\] || /{ true || /'
+  broken 'a good end of certificates says nothing' replace 's/ \*) echo "The new certificates runs[^;]*;;//'
   broken 'nobody looks again' replace 's/ && stays; }$/; }/'
   broken 'it looks again at once' replace 's/^stays() { sleep 12; /stays() { /'
   echo "$n breaks, bash $BASH_VERSION"; exit $bad
@@ -162,6 +164,7 @@ case "$*" in
     roll; echo yes > "$W/running"; echo "$image" > "$W/image"
     if [[ $image == r/n* ]]; then echo changed >> "$db"; echo 'of changed' > "$j"; fi ;;
   "compose up"*engine|"compose up"*phones|"compose up"*web|"compose up"*certificates) s=${*: -1}; image=$(named "$(echo "$s" | tr '[:lower:]' '[:upper:]')_IMAGE"); was=$(cat "$W/$s")
+    if [ -n "${FIXED:-}" ]; then image=$was; fi                                                 # a compose file that does not take the image from .env
     if [[ " $* " != *" --force-recreate "* ]] && [ "$image" = "$was" ] && [ "$(cat "$W/$s.up")" != no ]; then exit 0; fi
     if [ -n "${NOT_MADE:-}" ] && [ "$image" != "$was" ]; then exit 1; fi                       # the new container cannot be made, and the old one goes on
     if [ -n "${SLOW:-}" ]; then echo stopping > "$W/$s.up"; kill -TERM "$PPID"; exit 130; fi     # stopped by hand while Docker stops the old one
@@ -176,7 +179,7 @@ case "$*" in
     status=running; if [ "$up" = no ]; then status=exited; fi
     health=healthy; if [[ $image == r/[dfiq]* ]] && [ -n "${SICK:-}" ]; then health=starting; fi
     f=$3; f=${f//'{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}'/$health}; f=${f//'{{.State.Health.Status}}'/$health}
-    f=${f//'{{.State.Status}}'/$status}; echo "${f//'{{.State.StartedAt}}'/T$n}" ;;   # what was asked for, in its order
+    f=${f//'{{.State.Status}}'/$status}; f=${f//'{{.Config.Image}}'/$image}; echo "${f//'{{.State.StartedAt}}'/T$n}" ;;   # what was asked for, in its order
 esac
 END
 cat > "$top/bin/sync" <<'END'
@@ -206,7 +209,7 @@ chmod +x "$top/bin/docker" "$top/bin/sync" "$top/bin/ln"
 again() { unset FAIL STOP_AT CALLS; }
 fresh() {   # an old server that runs, and what an update of last month left behind
   local s; W=$(mktemp -d "$top/w.XXXXXX") || exit 1; export W; mkdir -p "$W/etc" "$W/top/server" "$W/top/copies" "$W/top/trial"
-  again; unset FULL_AT SPOILS SICK AWAY FROM_ASK AT_FIRST TWO_DISKS ENGINE_IMAGE SERVER_IMAGE SLOW NOT_MADE DIES MUTE_LATER; d=$W/top/server; c=$W/top/copies; t=$W/top/trial/trial
+  again; unset FULL_AT SPOILS SICK AWAY FROM_ASK AT_FIRST TWO_DISKS ENGINE_IMAGE SERVER_IMAGE SLOW NOT_MADE DIES MUTE_LATER FIXED; d=$W/top/server; c=$W/top/copies; t=$W/top/trial/trial
   printf 'RUSTERISK_NAME=x\nSERVER_IMAGE=%s\nENGINE_IMAGE=%s\nPHONES_IMAGE=%s\nWEB_IMAGE=%s\nCERTIFICATES_IMAGE=%s\n' "$O" "$E" "$H" "$P" "$C" > "$W/etc/.env"
   echo old-data > "$d/rusterisk.db"; : > "$d/rusterisk.db-journal"; echo id > "$d/machine"
   echo last-month > "$c/before.db"; echo older > "$c/after.db"; echo "SERVER_IMAGE=$L" > "$c/image"; touch "$c/trial"
@@ -369,7 +372,9 @@ fresh; export ENGINE_IMAGE=$L; swap yes engine "$F"; want 'a variable of the she
 fresh; swap yes phones "$I"; want 'the same for phones' "$? $(phones) $(engine)" '0 r/i r/i r/e r/e'; want 'it looks once more after 12 s' "$(cat "$W/slept")" 12; has 'and it says what that closes' "$W/out" 'This closes the connection of every desk phone. They connect again by themselves.'; has 'and which phones to try' "$W/out" "Let two phones outside the office call each other. If they do not hear each other: ./replace phones $H"
 swap yes phones "$H"; want 'and back' "$? $(phones)" '0 r/h r/h'
 fresh; swap yes web "$Q"; want 'the same for web' "$? $(of web) $(engine)" '0 r/q r/q r/e r/e'; has 'and it says what that closes' "$W/out" 'This closes every page that is open. It touches no call and no desk phone.'; has 'and what to try' "$W/out" "Open the pages and an app. If one of them does not open: ./replace web $P"
-fresh; swap yes certificates "$D"; want 'the same for certificates' "$? $(of certificates) $(engine)" '0 r/d r/d r/e r/e'; want 'and it says that this touches nothing, and names no test' "$(tail -1 "$W/out")" 'This touches no call, no desk phone and no page.'
+fresh; swap yes certificates "$D"; want 'the same for certificates' "$? $(of certificates) $(engine)" '0 r/d r/d r/e r/e'; has 'and it says that this touches nothing' "$W/out" 'This touches no call, no desk phone and no page.'; want 'and its last line says that it runs, and names the way back' "$(tail -1 "$W/out")" "The new certificates runs. If a mail says that a renewal has failed: ./replace certificates $C"
+fresh; export FIXED=1; swap yes engine "$F"; want 'Docker runs the engine with another image than the one that was typed: .env keeps its name' "$? $(engine)" '1 r/e r/e'; has 'and it says so' "$W/out" 'Docker runs engine with another image. The compose file has to take the image from .env.'; has 'and that the old one runs' "$W/out" 'The old one runs again.'
+fresh; export FIXED=1; swap yes phones "$I"; want 'the same for phones' "$? $(phones)" '1 r/h r/h'; has 'and it says so' "$W/out" 'Docker runs phones with another image.'
 fresh; export MUTE_LATER=1; swap yes engine "$F"; want 'Docker does not answer after the 12 s: nothing is put back for that' "$? $(engine)" '0 r/f r/f'
 fresh; export FAIL='compose ps --quiet'; swap yes engine "$F"; want 'Docker does not say what it has started: that does not count as good' $? 1; has 'and the way back is named' "$W/out" "Type now: ./replace engine $E"
 fresh; export DIES=1; swap yes engine "$F"; want 'a new engine that ends within 12 s: the old one is back' "$? $(engine) $(cat "$W/engine.up")" '1 r/e r/e yes'; has 'and it says so' "$W/out" 'The old one runs again.'
