@@ -3,11 +3,13 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use link::{Device, Extension, FORMAT};
+use link::{
+    Device, Extension, Group, NumberFormat, Office, OutsideNumber, Prompt, ShownIn, Target, Trunk,
+};
 use types::{
     Caller, ContactId, DatabaseId, Destination, DeviceKind, Dialled, DisplayName, ExtensionNumber,
-    Gone, Lane, Maker, OfferId, RecordId, Refusal, Repeatable, Sdp, Secret, Shown, Side, SipDigest,
-    SoundKind, TrunkId, Unusable,
+    FullNumber, Gone, GroupId, Lane, Maker, NumberKind, OfferId, OfficeId, RecordId, Refusal,
+    Repeatable, Sdp, Secret, Shown, Side, SipDigest, SoundKind, TrunkId, Unusable,
 };
 
 use super::*;
@@ -53,23 +55,35 @@ fn site() -> Site {
         name: DisplayName::parse(&format!("Phone {number}")).unwrap(),
         devices: (1..=count).map(|n| desk(&device(number, n))).collect(),
         mailbox: None,
+        shows: None,
+        minutes_a_day: None,
     };
     Site {
-        format: FORMAT,
-        database: DatabaseId::generate(&mut Repeatable::new(1)),
         revision: 1,
-        zone: "Australia/Brisbane".into(),
+        offices: vec![office(1, "192.168.0.0/16")],
         extensions: phones.map(extension).into(),
-        trunks: Vec::new(),
-        emergency: Vec::new(),
+        ..Site::empty(DatabaseId::generate(&mut Repeatable::new(1)))
     }
+}
+
+fn office(id: u32, network: &str) -> Office {
+    Office {
+        id: OfficeId(id),
+        name: DisplayName::parse("Office").unwrap(),
+        networks: vec![network.parse().unwrap()],
+        area_code: "07".into(),
+    }
+}
+
+fn password(id: &DeviceId, password: &str) -> SipDigest {
+    SipDigest::new(id, &Secret::parse(password).unwrap())
 }
 
 fn desk(id: &DeviceId) -> Device {
     Device {
         id: id.clone(),
         kind: DeviceKind::Desk,
-        digest: SipDigest::new(id, &Secret::parse("example").unwrap()),
+        digest: Some(password(id, "example")),
         connection_key: None,
         can_wake: false,
         may_listen: true,
@@ -883,7 +897,7 @@ fn emergency_numbers_come_first() {
                     by: from.clone(),
                     address: place("101", 1).address,
                     dialled: Dialled::parse(form).unwrap(),
-                    office: None,
+                    office: Some(OfficeId(1)),
                     tried: None,
                     connected: false,
                 };
@@ -895,6 +909,141 @@ fn emergency_numbers_come_first() {
                 assert!(bench.is_empty());
             }
         }
+    }
+}
+
+/// Whoever comes to help has to know where that is.
+#[test]
+fn the_journal_says_from_which_office_someone_has_called_for_help() {
+    let mut bench = Bench::new();
+    bench.handle(Input::Site(Arc::new(site_with_a_trunk())));
+    let phone = |extension| Caller::Device(device(extension, 1));
+    for (from, address, expected) in [
+        // The network decides, whoever it is.
+        (phone("101"), [192, 168, 2, 9], 2),
+        (phone("102"), [192, 168, 2, 9], 2),
+        (Caller::Stranger, [192, 168, 3, 9], 3),
+        // From somewhere else, the number that this person shows.
+        (phone("102"), [203, 0, 113, 9], 3),
+        // Nobody knows.
+        (phone("101"), [203, 0, 113, 9], 1),
+        (phone("999"), [203, 0, 113, 9], 1),
+        (Caller::Stranger, [203, 0, 113, 9], 1),
+    ] {
+        let leg = LegId {
+            lane: Lane::Emergency,
+            ..A
+        };
+        let out = bench.signal(SignalEvent::Called {
+            leg,
+            record: record_of(leg),
+            from: from.clone(),
+            address: address.into(),
+            dialled: Dialled::parse("000").unwrap(),
+            unknown: None,
+            shown: None,
+            sdp: None,
+        });
+        let [_, Output::Journal(Store::Emergency, Entry::Emergency { office, .. })] = &out[..]
+        else {
+            panic!("{out:?}");
+        };
+        assert_eq!(*office, Some(OfficeId(expected)), "{from:?} {address:?}");
+    }
+
+    // The engine has no site yet.
+    let empty = Site::empty(DatabaseId::generate(&mut Repeatable::new(1)));
+    bench.handle(Input::Site(Arc::new(empty)));
+    let leg = LegId {
+        lane: Lane::Emergency,
+        ..A
+    };
+    let out = bench.call_from(leg, Caller::Stranger, "000");
+    assert!(matches!(
+        &out[..],
+        [_, Output::Journal(_, Entry::Emergency { office: None, .. })]
+    ));
+}
+
+fn trunk(main_number: FullNumber, office: OfficeId) -> Trunk {
+    Trunk {
+        id: TrunkId(1),
+        name: DisplayName::parse("Main line").unwrap(),
+        office,
+        server: "sip.example.com".into(),
+        port: None,
+        networks: vec!["203.0.113.0/24".parse().unwrap()],
+        our_port: 5062,
+        inside: false,
+        sign_in: None,
+        domain: None,
+        from_user: None,
+        shown_in: link::ShownIn::From,
+        main_number,
+        sends: link::NumberFormat::National,
+        calls: 4,
+        minutes_a_day: 1000,
+    }
+}
+
+/// Three offices. 102 shows the number of the only trunk, which belongs to the third one.
+fn site_with_a_trunk() -> Site {
+    let number = FullNumber::parse("+61733334444").unwrap();
+    let mut site = site();
+    site.offices = (1..=3)
+        .map(|n| office(n, &format!("192.168.{n}.0/24")))
+        .collect();
+    site.extensions[1].shows = Some(number.clone());
+    site.numbers = vec![OutsideNumber {
+        number: number.clone(),
+        trunk: TrunkId(1),
+        target: Target::Extension(ExtensionNumber::parse("102").unwrap()),
+        if_unreachable: None,
+    }];
+    site.trunks = vec![Trunk {
+        id: TrunkId(1),
+        name: DisplayName::parse("Main line").unwrap(),
+        office: OfficeId(3),
+        server: "sip.example.com".into(),
+        port: None,
+        networks: vec!["203.0.113.0/24".parse().unwrap()],
+        our_port: 5062,
+        inside: false,
+        sign_in: None,
+        domain: None,
+        from_user: None,
+        shown_in: ShownIn::From,
+        main_number: number,
+        sends: NumberFormat::National,
+        calls: 4,
+        minutes_a_day: 1000,
+    }];
+    site
+}
+
+/// Trunks and groups come in later stages. What a site says about them already leads no call away.
+#[test]
+fn what_cannot_be_called_yet_is_not_found() {
+    let mut site = site_with_a_trunk();
+    site.allowed = vec![NumberKind::Landline, NumberKind::Mobile, NumberKind::Free];
+    site.groups = vec![Group {
+        id: GroupId(1),
+        number: Some(ExtensionNumber::parse("600").unwrap()),
+        name: DisplayName::parse("Sales").unwrap(),
+        members: vec![ExtensionNumber::parse("102").unwrap()],
+        seconds: 20,
+        then: Some(Target::Say(Prompt::Closed)),
+    }];
+    let mut bench = Bench::new();
+    bench.handle(Input::Site(Arc::new(site)));
+    let out = bench.call("102");
+    assert!(out.contains(&open(A, place("101", 1).address)), "{out:?}");
+    let numbers = ["600", "0733334444", "+61491570156", "1800160401"];
+    for (n, number) in (2..).zip(numbers) {
+        let caller = Caller::Device(device("101", 1));
+        let out = bench.call_from(theirs(n), caller, number);
+        let expected = end(theirs(n), Cause::NotFound);
+        assert!(out.contains(&expected), "{number}: {out:?}");
     }
 }
 
@@ -1025,6 +1174,8 @@ fn a_new_site() {
         name: DisplayName::parse("New").unwrap(),
         devices: vec![desk(&added)],
         mailbox: None,
+        shows: None,
+        minutes_a_day: None,
     });
     assert_eq!(bench.handle(Input::Site(Arc::new(new))), []);
     assert!(!bench.exchange.places.contains_key(&device("102", 1)));
@@ -1109,7 +1260,7 @@ fn site_with_new_password(extension: &str, n: u8) -> Input {
     let id = device(extension, n);
     let devices = site.extensions.iter_mut().flat_map(|e| &mut e.devices);
     for device in devices.filter(|device| device.id == id) {
-        device.digest = SipDigest::new(&id, &Secret::parse("another").unwrap());
+        device.digest = Some(password(&id, "another"));
     }
     Input::Site(Arc::new(site))
 }
@@ -1176,6 +1327,46 @@ fn an_app_has_its_own_kind_of_sound() {
     let out = bench.call_from(theirs(2), Caller::Device(device("102", 1)), "101");
     assert!(out.contains(&app(theirs(2))));
     assert!(out.contains(&open(C, place("101", 1).address)));
+}
+
+/// It is told one address only, so sound has to know where the browser is.
+#[test]
+fn a_browser_has_the_sound_of_an_app_and_an_address() {
+    let mut site = site();
+    let browser = &mut site.extensions[1].devices[0];
+    browser.kind = DeviceKind::Browser;
+    browser.digest = None;
+    let mut bench = Bench::new();
+    bench.handle(Input::Site(Arc::new(site)));
+    let expected = |leg| {
+        Output::Sound(SoundOrder::Open {
+            leg,
+            kind: SoundKind::App {
+                browser_at: Some(place("102", 1).address),
+            },
+            wait: false,
+        })
+    };
+    let out = bench.call("102");
+    assert!(out.contains(&expected(B)), "{out:?}");
+}
+
+#[test]
+fn a_phone_that_becomes_another_kind_is_out_of_its_calls_at_once() {
+    let mut site = site();
+    let phone = &mut site.extensions[1].devices[0];
+    phone.kind = DeviceKind::App;
+    let mut bench = Bench::talking();
+    let out = bench.handle(Input::Site(Arc::new(site.clone())));
+    assert_eq!(bench.record(&out).3, Cause::DeviceRemoved);
+    // And one that needs no password any more.
+    let phone = &mut site.extensions[1].devices[0];
+    phone.kind = DeviceKind::Browser;
+    phone.digest = None;
+    bench.call_from(theirs(2), Caller::Device(device("101", 1)), "102");
+    bench.ours(C, U0);
+    let out = bench.handle(Input::Site(Arc::new(site)));
+    assert!(out.contains(&end(C, Cause::DeviceRemoved)), "{out:?}");
 }
 
 #[test]

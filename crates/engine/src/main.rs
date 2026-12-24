@@ -38,7 +38,7 @@ use crate::{
     watchdog::{LOOK_EVERY, Pulse, Watchdog},
     world::{Clock, SystemRandom},
 };
-use ::link::{FORMAT, Site};
+use ::link::Site;
 use ::sound::Sound;
 use calls::Exchange;
 use sip::Sip;
@@ -154,19 +154,6 @@ struct Engine<R, S, B> {
     used: Used,
 }
 
-/// What the engine works with until the server has brought a site.
-fn no_site(random: &mut SystemRandom) -> Site {
-    Site {
-        format: FORMAT,
-        database: DatabaseId::generate(random),
-        revision: 0,
-        zone: "UTC".into(),
-        extensions: Vec::new(),
-        trunks: Vec::new(),
-        emergency: Vec::new(),
-    }
-}
-
 impl Engine<Exchange, Sip, Sound> {
     /// Only `server` can connect as the server.
     fn open(settings: &Settings, runtime: &Runtime, server: u32) -> Result<Self, StartError> {
@@ -177,7 +164,8 @@ impl Engine<Exchange, Sip, Sound> {
             Some(site) => Arc::clone(site),
             None => {
                 warn!("{NO_SITE}");
-                Arc::new(no_site(&mut random()?))
+                // Until the server has brought one.
+                Arc::new(Site::empty(DatabaseId::generate(&mut random()?)))
             }
         };
         let address = settings

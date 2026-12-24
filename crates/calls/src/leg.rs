@@ -113,6 +113,9 @@ impl Leg {
                 signed_in_from: address,
             },
             DeviceKind::App => SoundKind::App { browser_at: None },
+            DeviceKind::Browser => SoundKind::App {
+                browser_at: Some(address),
+            },
         };
         self.in_sound = true;
         office.sound(SoundOrder::Open {

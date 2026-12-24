@@ -283,7 +283,7 @@ impl Town {
         small.extensions[1].devices.remove(1);
         // 911 has another password there.
         let phone = &mut small.extensions[3].devices[0];
-        phone.digest = SipDigest::new(&phone.id, &Secret::parse("another").unwrap());
+        phone.digest = Some(password(&phone.id, "another"));
         Self {
             bench: Bench::new(),
             site: large.clone(),

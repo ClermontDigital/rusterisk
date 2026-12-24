@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use link::{Device, Extension, FORMAT, Site};
+use link::{Device, Extension, Site};
 use md5::{Digest, Md5};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DisplayName, ExtensionNumber,
@@ -52,7 +52,7 @@ fn site(devices: &[(&str, &str)]) -> Arc<Site> {
             name: DisplayName::from(&number),
             number,
             devices: vec![Device {
-                digest: SipDigest::new(&id, &Secret::parse(password).unwrap()),
+                digest: Some(SipDigest::new(&id, &Secret::parse(password).unwrap())),
                 id,
                 kind: DeviceKind::Desk,
                 connection_key: None,
@@ -60,16 +60,14 @@ fn site(devices: &[(&str, &str)]) -> Arc<Site> {
                 may_listen: false,
             }],
             mailbox: None,
+            shows: None,
+            minutes_a_day: None,
         }
     };
     Arc::new(Site {
-        format: FORMAT,
-        database: DatabaseId::generate(&mut Repeatable::new(1)),
         revision: 1,
-        zone: "Australia/Brisbane".into(),
         extensions: devices.iter().enumerate().map(extension).collect(),
-        trunks: Vec::new(),
-        emergency: Vec::new(),
+        ..Site::empty(DatabaseId::generate(&mut Repeatable::new(1)))
     })
 }
 
@@ -306,6 +304,8 @@ impl World {
 struct Phone {
     id: &'static str,
     password: &'static str,
+    /// Used in place of what follows from the password.
+    digest: Option<&'static str>,
     at: String,
     /// Counts what it has sent, so that nothing looks the same twice.
     n: u32,
@@ -319,6 +319,7 @@ impl Phone {
         Self {
             id,
             password,
+            digest: None,
             at: at.into(),
             n: 0,
             nonce: String::new(),
@@ -344,7 +345,10 @@ impl Phone {
             let digest = Md5::digest(text);
             digest.iter().map(|byte| format!("{byte:02x}")).collect()
         };
-        let secret = md5(format!("{id}:rusterisk:{}", self.password));
+        let secret = match self.digest {
+            Some(digest) => digest.to_owned(),
+            None => md5(format!("{id}:rusterisk:{}", self.password)),
+        };
         let what = md5(format!("{method}:{uri}"));
         let response = md5(format!("{secret}:{nonce}:{count:08x}:c0:auth:{what}"));
         format!(

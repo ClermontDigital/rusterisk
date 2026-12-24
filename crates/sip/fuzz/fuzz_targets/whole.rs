@@ -11,7 +11,7 @@ use libfuzzer_sys::{
     arbitrary::{self, Unstructured},
     fuzz_target,
 };
-use link::{Device, Extension, FORMAT, Site};
+use link::{Device, Extension, Site};
 use md5::{Digest, Md5};
 use sip::{Out, Path, Settings, Sip};
 use types::{
@@ -106,25 +106,23 @@ fn site(bens_digest: &str) -> Arc<Site> {
             devices: vec![Device {
                 id: DeviceId::parse(id).unwrap(),
                 kind: DeviceKind::Desk,
-                digest: SipDigest::parse(digest).unwrap(),
+                digest: Some(SipDigest::parse(digest).unwrap()),
                 connection_key: None,
                 can_wake: false,
                 may_listen: false,
             }],
             mailbox: None,
+            shows: None,
+            minutes_a_day: None,
         }
     };
     Arc::new(Site {
-        format: FORMAT,
-        database: DatabaseId::generate(&mut Repeatable::new(1)),
         revision: 1,
-        zone: "Australia/Brisbane".into(),
         extensions: vec![
             extension("101", ANNA.id, DIGEST),
             extension("102", BEN.id, bens_digest),
         ],
-        trunks: Vec::new(),
-        emergency: Vec::new(),
+        ..Site::empty(DatabaseId::generate(&mut Repeatable::new(1)))
     })
 }
 

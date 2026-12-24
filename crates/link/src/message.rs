@@ -261,15 +261,49 @@ pub struct EngineStatus {
     pub emergency_legs: u16,
     pub memory_mb: u32,
     pub registered: Vec<DeviceId>,
-    pub emergency: EmergencyState,
+    pub lines: Vec<LineStatus>,
+    pub offices: Vec<OfficeStatus>,
+    /// To the outside, within the last 24 hours. Those overseas are in both.
+    pub minutes: u32,
+    pub overseas_minutes: u32,
     /// The senders outside local networks that try most, and how often.
     pub dropped: Vec<(IpAddr, u32)>,
     pub warnings: Vec<Box<str>>,
 }
 
+/// How a trunk is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineStatus {
+    pub trunk: TrunkId,
+    pub state: TrunkState,
+    /// When it changed to this.
+    pub since: Timestamp,
+    pub calls: u16,
+    /// Within the last 24 hours.
+    pub minutes: u32,
+    /// Where the provider sees us, if it says so.
+    pub seen_at: Option<IpAddr>,
+    /// Addresses of the provider that are missing in the networks of the trunk. The last ones.
+    pub unlisted: Vec<IpAddr>,
+    /// Numbers that were called and are none of the site. The last ones.
+    pub unknown: Vec<Dialled>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfficeStatus {
+    pub office: OfficeId,
+    pub emergency: EmergencyState,
+}
+
+/// What a call to emergency services from an office would find now. "Ready" would say too much:
+/// whether the call shows the right address, only a person can find out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EmergencyState {
-    Ready,
-    NoRoute,
+    /// One of its own trunks.
+    LineAnswers,
+    /// Only a trunk of another office, so the address would be the wrong one.
+    OtherOffice,
     NoTrunkAnswers,
+    /// The site has none at all.
+    NoRoute,
 }

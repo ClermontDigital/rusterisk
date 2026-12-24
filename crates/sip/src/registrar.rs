@@ -177,17 +177,20 @@ impl Registrar {
         }
     }
 
-    /// Signs these out and gives those that were here.
-    pub fn sign_out(&mut self, devices: &[DeviceId]) -> Vec<DeviceId> {
+    /// Signs these out and gives those that were here, and where.
+    pub fn sign_out(&mut self, devices: &[DeviceId]) -> Vec<(DeviceId, Path)> {
         self.keep_only(|device, _| !devices.contains(device))
     }
 
-    fn keep_only(&mut self, is_kept: impl Fn(&DeviceId, &Contact) -> bool) -> Vec<DeviceId> {
+    fn keep_only(
+        &mut self,
+        is_kept: impl Fn(&DeviceId, &Contact) -> bool,
+    ) -> Vec<(DeviceId, Path)> {
         let mut gone = Vec::new();
         self.contacts.retain(|device, contact| {
             let is_kept = is_kept(device, contact);
             if !is_kept {
-                gone.push(device.clone());
+                gone.push((device.clone(), contact.path));
             }
             is_kept
         });
@@ -196,7 +199,7 @@ impl Registrar {
     }
 
     /// Those that did not come back in time.
-    pub fn expire(&mut self, now: Duration) -> Vec<DeviceId> {
+    pub fn expire(&mut self, now: Duration) -> Vec<(DeviceId, Path)> {
         if self.next.is_none_or(|next| next > now) {
             return Vec::new();
         }
