@@ -1,4 +1,7 @@
-use std::net::IpAddr;
+use std::{
+    net::IpAddr,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use link::{Device, Extension, FORMAT};
 use types::{
@@ -1284,4 +1287,52 @@ fn the_journal_has_the_beginning_and_the_end() {
             |o: &Output| matches!(o, Output::Journal(_, Entry::Call { n, .. }) if *n == place);
         assert_eq!(out.iter().any(ends), number != "102");
     }
+}
+
+/// Counts the lines of the log.
+struct Log(Arc<AtomicUsize>);
+
+impl tracing::Subscriber for Log {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn event(&self, _: &tracing::Event<'_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // Nobody here uses spans.
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// The log has room for only so much. A phone that dials 000 again and again must not push out what
+/// else is in it.
+#[test]
+fn emergency_calls_do_not_fill_the_log() {
+    let lines = Arc::new(AtomicUsize::new(0));
+    tracing::subscriber::with_default(Log(Arc::clone(&lines)), || {
+        let mut bench = Bench::new();
+        let mut dial = |n, pause| {
+            bench.now += Duration::from_millis(pause);
+            let out = bench.call_from(theirs(n), Caller::Device(device("101", 1)), "000");
+            assert!(matches!(out[1], Output::Journal(Store::Emergency, _)));
+            (lines.load(Ordering::Relaxed), bench.exchange.unsaid)
+        };
+        assert_eq!(dial(0, 0), (1, 0));
+        for n in 1..1000 {
+            assert_eq!(dial(n, 10), (1, n));
+        }
+        assert_eq!(dial(1000, 10), (2, 0));
+    });
 }
