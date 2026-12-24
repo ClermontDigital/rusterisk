@@ -111,22 +111,21 @@ test("the time that is left counts down, and then the page says that it is over"
 const BEN = { name: "ben", created_at: "2026-01-30T09:30:00Z", last_sign_in_at: null };
 const SELF = { ...BEN, name: "anna", last_sign_in_at: "2026-01-31T09:30:00Z" };
 
-function accounts(remove: (name: string) => unknown): Server {
-  const list = [SELF, BEN];
-  const removing = (name: string) => () => {
-    const answer = remove(name);
-    if (answer === undefined) list.splice(list.findIndex((account) => account.name === name), 1);
-    return answer;
+function accounts(refusal?: Refused): Server {
+  let list = [SELF, BEN];
+  const remove = (name: string) => () => {
+    if (refusal === undefined) list = list.filter((account) => account.name !== name);
+    return refusal;
   };
   return server({
     "GET accounts": () => list,
-    "DELETE accounts/anna": removing("anna"),
-    "DELETE accounts/ben": removing("ben"),
+    "DELETE accounts/anna": remove("anna"),
+    "DELETE accounts/ben": remove("ben"),
   });
 }
 
 test("an account is removed only after a question, and the list shows it", async () => {
-  const page = open("/account", accounts(() => undefined));
+  const page = open("/account", accounts());
   await page.click("Remove ben");
   await page.sees("ben is signed out everywhere at once, and cannot sign in again.");
   assert.ok(page.says("Setup codes that ben made and nobody has used yet stop working."));
@@ -140,7 +139,7 @@ test("an account is removed only after a question, and the list shows it", async
 });
 
 test("whoever removes their own account is signed out, and reads why", async () => {
-  const page = open("/account", accounts(() => undefined));
+  const page = open("/account", accounts());
   await page.click("Remove your account");
   await page.sees("You are signed out at once, and cannot sign in again.");
   await page.confirm();
@@ -150,7 +149,7 @@ test("whoever removes their own account is signed out, and reads why", async () 
 });
 
 test("the last account stays, and the page says what to do first", async () => {
-  const page = open("/account", accounts(() => new Refused(409, "last_account")));
+  const page = open("/account", accounts(new Refused(409, "last_account")));
   await page.click("Remove your account");
   await page.confirm();
   await page.click("Remove my account");
