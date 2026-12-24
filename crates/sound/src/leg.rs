@@ -55,8 +55,8 @@ struct Round {
     offer_by: Side,
     ours: Option<Ours>,
     theirs: Option<Theirs>,
-    /// The phone has answered a later offer, and nobody can use what it said. It goes by that all
-    /// the same, and no longer by this round.
+    /// The phone has answered again or a later offer, and nobody can use what it said. It goes by
+    /// that all the same, and no longer by this round.
     is_left: bool,
 }
 
@@ -370,12 +370,17 @@ impl Leg {
         });
         match theirs {
             Ok(theirs) => {
-                round.theirs = Some(theirs);
+                (round.theirs, round.is_left) = (Some(theirs), false);
                 Ok(())
             }
             Err(why) => {
-                if let Some(before) = &mut self.before {
-                    before.is_left = true;
+                // This round stays if something has been agreed in it already.
+                let agreed = match round.is_agreed() {
+                    true => Some(round),
+                    false => self.before.as_mut(),
+                };
+                if let Some(agreed) = agreed {
+                    agreed.is_left = true;
                 }
                 Err(Problem::Unusable(why))
             }
@@ -385,6 +390,10 @@ impl Leg {
     /// Whether there is sound that goes on if nothing else is agreed.
     pub fn has_agreed(&self) -> bool {
         self.agreed().next().is_some()
+    }
+
+    pub fn has_agreed_in(&self, id: OfferId) -> bool {
+        self.agreed().any(|round| round.id == id)
     }
 
     fn agreed(&self) -> impl Iterator<Item = &Round> {

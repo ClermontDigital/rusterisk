@@ -818,7 +818,7 @@ impl World {
                 (leg.open, leg.again) = (Some((id, offer_by)), None);
                 leg.next[usize::from(id.by == Side::Them)] = id.n.saturating_add(1);
             }
-            // The round ends below, or stays as it was.
+            // If it is open, the round ends below. What was agreed in it before stays.
             Verb::MakeAnswer | Verb::TakeAnswer if has_failed => {}
             Verb::MakeAnswer | Verb::TakeAnswer => {
                 (leg.open, leg.again) = (None, Some((verb, id)));
@@ -830,7 +830,7 @@ impl World {
             }
             Verb::Withdraw => leg.end_round(id),
         }
-        if has_failed {
+        if has_failed && leg.open.is_some() {
             leg.end_round(id);
         }
         Ok(())
