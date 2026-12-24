@@ -142,9 +142,12 @@ function emergency(entry: AuditEntry): string {
     case "emergency_call":
       return `${from} called ${number}, and the call connected`;
     case "emergency_call_tried":
-      return `${from} called ${number}. A phone line was tried, and another entry says if it answered`;
+      return (
+        `${from} called ${number}. A phone line was tried. If it answered, another entry says ` +
+        "so. Without one, the call did not connect"
+      );
     case "emergency_call_failed":
-      return `${from} called ${number}, and the call did not connect`;
+      return `${from} called ${number}. There was no phone line to try, so the call did not connect`;
     default:
       // Such as one that the server itself could not read.
       return `${from} called ${number}. It is not known here if the call connected`;

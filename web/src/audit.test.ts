@@ -79,7 +79,7 @@ test("an emergency call says whether it connected", () => {
   const call = { who: { kind: "device", name: "d1" }, number: "000", address: null };
   assert.equal(
     text({ ...call, action: "emergency_call_failed" }),
-    "Extension 101 called 000, and the call did not connect",
+    "Extension 101 called 000. There was no phone line to try, so the call did not connect",
   );
   assert.equal(
     text({ ...call, action: "emergency_call", extension: null, device: "d1" }),
@@ -87,7 +87,8 @@ test("an emergency call says whether it connected", () => {
   );
   assert.equal(
     text({ ...call, action: "emergency_call_tried" }),
-    "Extension 101 called 000. A phone line was tried, and another entry says if it answered",
+    "Extension 101 called 000. A phone line was tried. If it answered, another entry says so. " +
+      "Without one, the call did not connect",
   );
   assert.equal(
     text({
@@ -96,7 +97,7 @@ test("an emergency call says whether it connected", () => {
       action: "emergency_call_failed",
       extension: null,
     }),
-    "An unknown phone called 000, and the call did not connect",
+    "An unknown phone called 000. There was no phone line to try, so the call did not connect",
   );
   // The server could not read it, or is newer than this page. It is still one.
   for (const action of ["emergency_call_unread", "emergency_call_new"]) {
