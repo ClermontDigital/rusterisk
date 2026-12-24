@@ -228,11 +228,13 @@ impl Bench {
     fn wait_and_check(&mut self, seconds: u64) -> Vec<Output> {
         self.now += Duration::from_secs(seconds);
         let is_due = self.exchange.next_due().is_some_and(|due| due <= self.now);
-        if is_due {
-            self.handle(Input::Due)
-        } else {
-            Vec::new()
+        if !is_due {
+            return Vec::new();
         }
+        let out = self.handle(Input::Due);
+        let next = self.exchange.next_due();
+        assert!(next.is_none_or(|due| due > self.now), "due again at once");
+        out
     }
 
     fn is_empty(&self) -> bool {
@@ -760,10 +762,15 @@ fn a_phone_with_sound_of_no_use_leaves_the_others_ringing() {
     // The next one has answered before that was clear.
     let mut bench = one_of_three_has_answered();
     assert_eq!(bench.answer(D), []);
+    // Only its first answer counts.
+    let (leg, again) = (D, Some(sdp("another answer")));
+    let out = bench.signal(SignalEvent::Answered { leg, sdp: again });
+    assert_eq!(out, []);
     let out = bench.sound(unusable.clone());
     assert_eq!(out, [end(C, Cause::NoCodec), close(C)]);
-    let out = bench.ours(A, T0);
-    assert_eq!(out[1..], [make_reply(D)]);
+    let (leg, id, sdp) = (D, U0, sdp("their answer"));
+    let take_answer = Output::Sound(SoundOrder::TakeAnswer { leg, id, sdp });
+    assert_eq!(bench.ours(A, T0), [take_answer, make_reply(D)]);
     let expected = [end(B, Cause::AnsweredElsewhere), close(B)];
     assert_eq!(bench.ours(A, T0)[2..], expected);
 
