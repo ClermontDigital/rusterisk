@@ -136,7 +136,8 @@ impl Referee {
             SignalOrder::Offer { leg, id, .. } => {
                 self.rounds.insert((*leg, *id), false);
             }
-            SignalOrder::Accept { leg, id, .. } if self.rounds.get(&(*leg, *id)) == Some(&true) => {}
+            SignalOrder::Accept { leg, id, .. } if self.rounds.get(&(*leg, *id)) == Some(&true) => {
+            }
             SignalOrder::Accept { leg, id, .. } | SignalOrder::Reject { leg, id, .. } => {
                 self.rounds.remove(&(*leg, *id));
             }
