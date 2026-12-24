@@ -29,6 +29,16 @@ npm run dev      # http://localhost:5173, with the server at http://localhost:80
 - **Every error says what happened and what to do next**, in `src/errors.ts`. A test fails when the server has an error that is missing there.
 - **The tests know what the server really answers.** A test of the server writes its answers into `server/tests/answers.json` and fails when they were different, so nobody edits that file by hand. `test/answers.ts` compares them with the types in `src/api.ts`, and `npm run check` fails when a name differs. It also fails for a name that the types do not know. What the pages leave out on purpose is listed there with the reason. The call engine behind these answers is a stand-in.
 
+## Not seen yet
+
+The tests cannot see a real browser, and nobody has looked at these there yet. Somebody has to, before the pages are given to an office:
+
+- **The dialog with the password of a new phone, on a small screen and with a screen reader.** Is what it says about the call engine seen, and is it read out when it changes? It points to the notices at the top of the page. They are behind the dialog, and a screen reader does not reach them while it is open.
+- **The real call engine, stopped and started again,** with a page open and with one that was just loaded. What is seen in the first 3 seconds, and does a short restart stay quiet?
+- **A notice that comes and goes, with VoiceOver and with NVDA.** Only the new one should be read out, once, and with its button.
+- **A laptop that wakes from sleep.** In some browsers, the clock that the pages use stops meanwhile. If the engine is gone at that moment, the page may show for up to 3 seconds what was so hours ago.
+- **The band about emergency services with four notices below it, on a narrow phone.** How much of the page is left?
+
 ## Where things are
 
 | Place | What |
