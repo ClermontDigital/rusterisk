@@ -8,7 +8,9 @@ use std::{
 };
 
 use link::{Entry, Store};
-use rusterisk_server::{http::listener::WebUsers, server::Ended, signin::reset::reset_account};
+use rusterisk_server::{
+    check::check_database, http::listener::WebUsers, server::Ended, signin::reset::reset_account,
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -825,12 +827,15 @@ async fn a_copy_of_the_data_can_be_made_and_checked() {
     assert_eq!(mode(&snapshot), 0o600);
     let copy = test.path("data/before.new");
     fs::copy(&snapshot, &copy).unwrap();
-    let good = run(&test, &["check-database", "before.new"]).await;
-    assert!(good.status.success(), "{good:?}");
-    assert!(good.stdout.starts_with(b"before.new is good."), "{good:?}");
+    let good = check_database(&test.config, "before.new").await.unwrap();
+    assert!(good.starts_with("before.new is good."), "{good}");
     fs::write(&copy, "this is something else entirely").unwrap();
-    let bad = run(&test, &["check-database", "before.new"]).await;
-    assert!(!bad.status.success() && !bad.stderr.is_empty(), "{bad:?}");
+    assert!(check_database(&test.config, "before.new").await.is_err());
+    // The machine with the tests has not what an installed server has.
+    let refused = run(&test, &["check-database", "before.new"]).await;
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    let refused = String::from_utf8(refused.stderr).unwrap();
+    assert!(refused.contains("needs the compose.yaml"), "{refused}");
 }
 
 // The record
