@@ -239,7 +239,7 @@ The server saves an entry and its number in one database transaction and then co
 
 **A kept site that breaks a rule** is used all the same, and the status says which rule. The engine has written it itself, and a release with stricter rules must not leave an office without phones. Only a site that comes from the server is refused.
 
-**If the disk is full,** the engine gives up its `reserve` and tries once more, and the status says so. It makes the file again when there is room.
+**If the disk is full,** the engine gives up its `reserve` and tries once more, and the status says so. It makes the file again when there is room. Until then, what is left is for sites, the notes about starts, and the entries of `Emergency`. Those of `Calls` and `Lines` wait in memory, or a few busy days could use it up.
 
 **If the disk does not answer,** nobody waits for it for long. A start waits 10 seconds, begins without a site and says so, and hears all the same when it is asked to stop. What comes from the disk later is used only if the server has not brought a site by then. Until the engine knows what is on the disk, it refuses a site without phones, unless the server says that it may be one of another database. A server that has lost its data would otherwise take the phones away. The phones have to sign in again in that case.
 
