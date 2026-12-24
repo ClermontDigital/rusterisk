@@ -376,14 +376,18 @@ impl<F: Files> Kept<F> {
         self.about = Some(about);
     }
 
+    /// Whether there may be a small site to try again. If it never had a line, there is none.
+    fn has_small_again(&self) -> bool {
+        let may_be_there = || self.record.reads_nothing || self.has_file(EMERGENCY_ASIDE);
+        self.in_use.is_none() && may_be_there()
+    }
+
     /// Without phones, a site that has failed may work now.
     fn plan(&mut self, now: Duration) {
-        let has_none = self.in_use.is_none();
         self.has_phones = self.in_use.as_ref().is_some_and(|it| !it.is_small());
         self.can_try = false;
-        let was_reading = self.record.reads_nothing;
-        let has_small = has_none && (was_reading || self.has_file(EMERGENCY_ASIDE));
-        let has_whole = was_reading || !self.record.left_out.is_empty();
+        let has_small = self.has_small_again();
+        let has_whole = self.record.reads_nothing || !self.record.left_out.is_empty();
         let wait = if self.has_phones || !(has_small || has_whole) {
             None
         } else if has_small && !self.record.has_tried_small {
@@ -403,7 +407,7 @@ impl<F: Files> Kept<F> {
             return None;
         }
         let has_none = self.in_use.is_none();
-        let is_first = has_none && !self.record.has_tried_small;
+        let is_first = self.has_small_again() && !self.record.has_tried_small;
         self.record.has_tried_small |= has_none;
         self.record.has_tried |= !is_first;
         self.plan(now);

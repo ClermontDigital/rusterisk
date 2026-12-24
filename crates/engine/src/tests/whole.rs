@@ -269,11 +269,11 @@ fn a_kept_site_that_breaks_many_rules_still_has_phones() {
     drop(kept);
 
     let office = Office::open_in(folder, settings(), None, |exchange| exchange);
+    let (mut server, _) = office.server();
     let [mut first, mut second] = ["101", "102"].map(|number| Phone::new(number, office.phones));
     first.sign_in();
     second.sign_in();
     connect(&mut first, &mut second);
-    let (mut server, _) = office.server();
     assert_eq!(status(&mut server).1, 1);
     office.close();
 }
