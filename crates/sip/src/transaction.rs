@@ -25,6 +25,10 @@ const AT_LEAST: Duration = Duration::from_secs(4);
 /// How long "ringing" is sent again. The caller does not say that it has arrived, and without it
 /// nobody hears that a phone rings.
 const RINGING: Duration = Duration::from_millis(3500);
+/// How long a call goes out again to a phone that has said only 100, and the first wait. With
+/// `LONGEST_GAP` that is 1, 3, 7 and 11 seconds after its 100.
+const TRYING: Duration = Duration::from_secs(11);
+const AFTER_100: Duration = Duration::from_secs(1);
 
 /// Says when to send something again. Each wait is twice as long as the one before.
 ///
@@ -262,6 +266,12 @@ pub struct InviteSent {
 enum Sent {
     /// Nothing has come back yet.
     Calling(Repeat),
+    /// A phone that we call has said only 100. If its 180 gets lost, that comes again only when the
+    /// request does (17.2.1).
+    ///
+    /// By 17.1.1.2 we should not repeat the request any more. We do it on purpose, because the phone
+    /// cannot tell that from the case that its 100 was lost.
+    Trying(Repeat),
     /// Something has come back, and the answer is still missing.
     Ringing,
     Done,
@@ -311,8 +321,20 @@ impl InviteSent {
         self.state == Sent::Done
     }
 
-    pub fn rings(&mut self) {
+    /// A phone that we call has said that it has the request, and nothing more.
+    pub fn trying(&mut self, now: Duration) {
         if self.is_calling() {
+            self.state = Sent::Trying(Repeat {
+                next: now.saturating_add(AFTER_100),
+                gap: AFTER_100,
+                ..Repeat::new(now, LONGEST_GAP)
+            });
+        }
+    }
+
+    /// From now on the request does not go out again.
+    pub fn rings(&mut self) {
+        if !self.is_done() {
             self.state = Sent::Ringing;
             self.request = Box::default();
         }
@@ -325,7 +347,7 @@ impl InviteSent {
 
     pub fn step(&mut self, now: Duration, path: Path, out: &mut Out) -> Step {
         let step = match &mut self.state {
-            Sent::Calling(repeat) => repeat.step(now),
+            Sent::Calling(repeat) | Sent::Trying(repeat) => repeat.step(now),
             Sent::Ringing if self.until.is_some_and(|until| until <= now) => Step::GiveUp,
             Sent::Ringing | Sent::Done => Step::Wait,
         };
@@ -334,12 +356,16 @@ impl InviteSent {
             Step::Again => out.packets.push((path, self.request.to_vec())),
             Step::GiveUp => self.finish(),
         }
+        // That was the last one. It may still ring for as long as the exchange lets it.
+        if matches!(&self.state, Sent::Trying(repeat) if repeat.waited >= TRYING) {
+            self.rings();
+        }
         step
     }
 
     pub fn next_due(&self) -> Option<Duration> {
         match &self.state {
-            Sent::Calling(repeat) => Some(repeat.next),
+            Sent::Calling(repeat) | Sent::Trying(repeat) => Some(repeat.next),
             Sent::Ringing => self.until,
             Sent::Done => None,
         }
