@@ -4,6 +4,7 @@ SIP, *992 in the sound and *994 in the plan. *993 stalls the exchange. After
 that is built for these tests has the numbers.
 """
 
+import itertools
 import re
 import time
 
@@ -45,17 +46,20 @@ def legs(server):
 
 
 def one_call_ends(site, server, first, second):
-    with site.sip("103", register=True) as third, site.sip("104", register=True):
+    with site.sip("103", register=True) as third, site.sip("104", register=True) as fourth:
+        # In turns, because the engine takes only 20 requests in a second from a phone.
+        turns = itertools.cycle([(third, "104"), (fourth, "103")])
         connect(first, second, "102")
         started = time.monotonic()
         check(legs(server) == 2, f"{legs(server)} legs, although there is one call")
         try:
-            for number, wanted in list(BREAKS_A_CALL.items()) * TIMES:
-                got = third.invite(number, timeout=2)
+            breaks = list(BREAKS_A_CALL.items()) * TIMES
+            for (number, wanted), (phone, other) in zip(breaks, turns):
+                got = phone.invite(number, timeout=2)
                 check(got.status == wanted, f"{number} should have got {wanted}: {got}")
                 wait_until(lambda: legs(server) == 2, 5, f"the leg of {number} to be gone")
-                got = third.invite("104")
-                check(got.answered, f"after {number}, 103 could not call 104: {got}")
+                got = phone.invite(other)
+                check(got.answered, f"after {number}, its caller could not call {other}: {got}")
             talk(1, first, second)
         finally:  # or the next test would find the two in this call
             sides = end_call(first, second, (TONE_A, TONE_B), time.monotonic() - started)
@@ -64,7 +68,7 @@ def one_call_ends(site, server, first, second):
 
 
 def nobody_knows_the_office(site, server):
-    """Whoever calls for help hears what they would hear anyway. Only the record lacks the office."""
+    """Whoever calls for help hears what they always hear. Only the record lacks the office."""
     with site.sip("103", register=True) as phone:
         got = phone.invite(BREAKS_AN_OFFICE)
         check(got.status == 404, f"nobody has {BREAKS_AN_OFFICE}, and whoever calls it gets {got}")
