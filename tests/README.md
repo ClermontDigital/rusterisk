@@ -131,8 +131,9 @@ someone starts them on GitHub:
   open. The same goes for whatever else tries things at random or on purpose, when it
   fails on GitHub: `run.sh --hostile`, `crates/office`, and each test in `proptest!`,
   which [`random-tests.sh`](../.github/random-tests.sh) finds by itself. See
-  [`quietly.sh`](../.github/quietly.sh). To try a target yourself, with cargo-fuzz and a
-  nightly Rust:
+  [`quietly.sh`](../.github/quietly.sh). What it keeps begins with a `PROPTEST_RNG_SEED`,
+  and with that a test in `proptest!` tries the same again. To try a target yourself,
+  with cargo-fuzz and a nightly Rust:
   `cargo fuzz run --fuzz-dir crates/sip/fuzz whole -- -len_control=0 -max_len=9000`
 - `storms.yml` runs `crates/office` with 20 times as many storms. For one test:
   `OFFICE_TIMES=20 cargo test --package office <name>`. On GitHub each run has other

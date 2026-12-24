@@ -10,10 +10,14 @@ Rusterisk is not ready for production. An office also needs these:
 - **A test with real phones:** at least three makes of desk phone, a cordless system, an adapter for old phones, and two providers.
 - **A week under load** with 200 legs, and a day of fuzzing for each parser.
 - **What the pages say about calls to emergency services.** Today no phone line can be set up, and the pages rightly say that these phones cannot make such calls. Before the first line can be set up:
-  - Say "this page does not know yet" while a page loads. Otherwise that is a false alarm, and people learn to ignore it.
+  - Say wherever a page does not know whether a line answers that it does not know, and not "cannot". Otherwise that is a false alarm, and people learn to ignore it. It is so while a page loads and while the server does not answer. It is always so where nobody has signed in, because only an administrator may ask for the status: signing in, setting up, the page after a fault, `/pair`, `/voicemail` and the fixed words in `index.html`. Until the first line exists, "cannot" is true and clearer. After that it needs words that are true with a line and without one:
+    - On `/pair` and `/voicemail` and in `index.html`: "Do not count on the office's desk phones in an emergency. Call from a mobile phone."
+    - Everywhere else: "This page does not know whether these phones can call emergency services. In an emergency, call from a mobile phone."
+    - The band is an alert. A screen reader must not say "cannot" aloud each time that a page loads.
   - Say in the first words of every page when no phone is signed in, although the lines answer. A person at such a phone cannot call for help, and today only a notice says so.
   - Say that a phone line which answers is not yet proven to reach emergency services. Nobody should be told to try it by calling 000.
   - Name offices by their name, not by their number, and say who has to repair it.
+  - Check whether the leg of a line is in `legs` and `emergency_legs`. The dialog before the last change is tried again calls each of them a phone.
   - Give the yellow band with these words the warning icon that every notice has, and bolder or larger words. Today it looks like a notice about mail.
 
 ## Call engine
@@ -45,6 +49,7 @@ Rusterisk is not ready for production. An office also needs these:
 - Test with real pushes, real phones, mobile networks and the TLS proxy.
 - Let one caller use only a part of the 10 pushes a minute that a phone can get. Someone who redials all the time can use them up, and other calls then do not wake that phone.
 - Take missed calls in the app from call records.
+- When the first engine takes apps, let the status say so, and let the pages go by that instead of `APPS` in `web/src/engine.ts`. An older engine may run beside newer pages.
 
 ## Voicemail
 
@@ -60,7 +65,6 @@ Rusterisk is not ready for production. An office also needs these:
 - Never edit a migration once a site has run it. Add a new one.
 - Start with a database in which a single row belongs to nothing any more, such as a recovery code without its account. Today the server stops and says to restore a backup, and `reset-account` stops as well. Calls go on meanwhile.
 - Let the API list and delete an extension whose stored number is not valid.
-- Warn when requests come through a proxy that is not in `RUSTERISK_TRUSTED_PROXIES`, because all phones then share one limit. The log says so today only when the proxy has all the connections that one address can have.
 - Document that pairing codes expire by the wall clock.
 - Copy the audit record to a second place. Record changes of push target.
 - Move to an SQLite library without RUSTSEC-2026-0459 before the first release, and remove it from `deny.toml`. This needs Rust 1.94 or newer.
@@ -76,4 +80,6 @@ Rusterisk is not ready for production. An office also needs these:
 - Tell another system of events with a signed request, so that it does not have to ask.
 - Add accounts that can look but not change anything.
 - Test the pages in Firefox and Safari on every change, and with a screen reader before the first release.
+- When the proxy for web pages exists, run `web/browser/pages.mjs` through it, at an `https://` address with a name. Add what cannot be seen before: `Strict-Transport-Security`, a change from another address refused, and the limit for one address.
+- Cover what is shown once when the session has ended that showed it, such as the password of a phone, a setup code or recovery codes. The dialog hides it behind one button, "Show it again", and says why it is still there: "You were signed out. This is still here because it can be shown only once." It is never removed, and no clock runs. This helps against eyes and cameras, and not against somebody at the keyboard.
 - Translate the pages.
