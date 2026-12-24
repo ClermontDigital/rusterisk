@@ -4,6 +4,7 @@ import { test } from "node:test";
 
 import type { Platform, ServiceState, Status } from "./api.ts";
 import {
+  APPS,
   goneForAMoment,
   isAboutAside,
   isUnderstood,
@@ -389,6 +390,20 @@ test("a setting that the server cannot use is named, with what does not work wit
   assert.match(shown("RUSTERISK_NEW")[0]?.text ?? "", /Its log says what is wrong\.$/);
 });
 
+test("nobody is told to count on an app before one can connect", (t) => {
+  t.after(() => {
+    APPS.canConnect = false;
+  });
+  for (const state of ["failing", "not_configured"] as const) {
+    const status: Status = { ...FINE, push: { apns: state, fcm: "ready" } };
+    const text = () => notices(status, true, [], new Set<Platform>(["ios"]))[0]?.text ?? "";
+    APPS.canConnect = false;
+    assert.match(text(), /, count only on desk phones\.$/);
+    APPS.canConnect = true;
+    assert.match(text(), /, count only on phones where the app is open, and on desk phones\.$/);
+  }
+});
+
 test("a kind of phone that cannot be woken is named, with the settings to look at", () => {
   const shown = (apns: ServiceState, fcm: ServiceState, ...paired: Platform[]) =>
     notices({ ...FINE, push: { apns, fcm } }, true, [], new Set(paired));
@@ -622,7 +637,7 @@ test("a problem that does not keep a phone from calling is not made worse than i
     assert.equal(smallProblem(small), meaning);
     const [notice] = notices({ ...FINE, problems: [small] }, true, [], NONE);
     assert.equal(notice?.title, "Extension 101 does not work as it should");
-    assert.match(notice?.text ?? "", /can still make calls/);
+    assert.match(notice?.text ?? "", /^This does not keep any phone from making calls\./);
     assert.deepEqual(notice?.items, [`Extension 101: ${meaning}`]);
     assert.ok(takesPhone({ ...FINE, problems: [small] }, "101", "d1"));
   }
@@ -635,7 +650,7 @@ test("a problem that does not keep a phone from calling is not made worse than i
     const status: Status = { ...FINE, problems: [{ row, rule }] };
     const [notice] = notices(status, true, [], NONE);
     assert.equal(notice?.title, `${name} does not work as it should`);
-    assert.match(notice?.text ?? "", /can still make calls/);
+    assert.match(notice?.text ?? "", /^This does not keep any phone from making calls\./);
     const [item = ""] = notice?.items ?? [];
     assert.ok(item.startsWith(`${name}: Calls that nobody takes there end, `), item);
     assert.ok(item.endsWith(rule), item);

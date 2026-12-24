@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
 import type { Device, Platform, ServiceState, Status } from "../src/api.ts";
+import { APPS } from "../src/engine.ts";
 import {
   FINE,
   held,
@@ -16,6 +17,10 @@ import {
   until,
   words,
 } from "./page.ts";
+
+/** As it is. All other tests here are about the day on which an engine lets apps connect. */
+const TODAY = APPS.canConnect;
+APPS.canConnect = true;
 
 const PAIRING = { code: "the-code", expires_at: new Date(Date.now() + 600_000).toISOString() };
 const phone = (username: string): Device => ({
@@ -61,6 +66,31 @@ async function nextLook(): Promise<void> {
   const quick = (act: () => void, wait = 0) => real(act, wait > 1000 ? 1 : wait);
   mock.method(globalThis, "setTimeout", quick);
 }
+
+test("while no app can connect, nobody is told that a mobile phone rings", async (t) => {
+  t.after(() => {
+    APPS.canConnect = true;
+    mock.restoreAll();
+  });
+  APPS.canConnect = TODAY;
+  await nextLook();
+  const NOT_YET = "Mobile phones cannot take calls yet.";
+  const { answers, devices } = site();
+  devices.length = 0;
+  const page = open("/extensions/101", answers);
+  await page.sees("because it has no phone. Add a desk phone.");
+  assert.ok(page.says(NOT_YET));
+  const main = [...document.querySelectorAll("main .button.main")];
+  assert.deepEqual(main.map(words), ["Add a desk phone"]);
+  await showCode(page);
+  devices.push(phone("d-new"));
+  await until("it is paired", () => page.dialog()?.textContent?.includes("The phone is paired"));
+  // The page has the time to learn that the engine is well.
+  await page.later();
+  const said = words(page.dialog());
+  assert.ok(said.includes(`Anna's iPhone belongs to 101 now. ${NOT_YET}`), said);
+  assert.doesNotMatch(said, /ring/);
+});
 
 test("a phone that was paired since the page was opened is not taken for the new one", async (t) => {
   t.after(() => mock.restoreAll());
