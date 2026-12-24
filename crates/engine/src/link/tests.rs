@@ -15,7 +15,7 @@ use crate::{
     kept::Kept,
     memory::Meter,
     queue::{Crowd, Receiver, queue},
-    test_support::{self, LONG, Server, log_of, own_user, sent, signed_in, site},
+    test_support::{self, LONG, RELEASE, Server, log_of, own_user, sent, signed_in, site},
 };
 
 /// The thread, and the test in place of the exchange and the network.
@@ -680,7 +680,7 @@ fn the_status_says_what_the_disk_does_not_take() {
 #[test]
 fn the_status_says_how_the_last_starts_have_ended() {
     let clock = Clock::start();
-    let open = |files: &MadeUp| Kept::open(files.clone(), None, clock.now());
+    let open = |files: &MadeUp| Kept::open(files.clone(), None, RELEASE, clock.now());
     let warnings_with = |mut kept: Kept<MadeUp>, files: MadeUp| {
         let site = kept.choose();
         let folder = TempDir::new().unwrap();

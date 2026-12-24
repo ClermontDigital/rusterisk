@@ -48,7 +48,6 @@ const EMERGENCY_ASIDE: &str = "emergency.aside.json";
 const LIST: &str = "devices.json";
 const LIST_ASIDE: &str = "devices.aside.json";
 const RECORD: &str = "starts.json";
-const RELEASE: &str = env!("CARGO_PKG_VERSION");
 /// It came as a message, which does not have to say everything that is written here.
 const SITE_BYTES: usize = 2 * limits::APPLY_BYTES;
 /// It has room for as many phones as there can be, each with the longest name.
@@ -276,19 +275,19 @@ pub struct Kept<F> {
 
 impl<F: Files> Kept<F> {
     /// This counts as a start. `machine` says which start of the machine it belongs to, if anyone
-    /// knows.
-    pub fn open(files: F, machine: Option<Box<str>>, now: Now) -> Self {
+    /// knows, and `release` is the one of `world`.
+    pub fn open(files: F, machine: Option<Box<str>>, release: &str, now: Now) -> Self {
         let mut kept = Self::open_uncounted(files, now);
         kept.counts = true;
         let before = kept.record.clone();
         let can_do_without = kept.look_at_mark();
-        kept.leaves_out = kept.record.begin(machine.clone(), RELEASE, now.wall);
+        kept.leaves_out = kept.record.begin(machine.clone(), release, now.wall);
         // Before a site is read, because that can be what the engine fails with.
         kept.catch_up(Duration::ZERO);
         if can_do_without && kept.written.is_none() {
             // Nobody counts how often the engine fails with it, so once has to be enough.
             kept.record = before;
-            kept.leaves_out = kept.record.begin(machine, RELEASE, now.wall);
+            kept.leaves_out = kept.record.begin(machine, release, now.wall);
         }
         if kept.leaves_out != LeavesOut::Nothing {
             warn!("the engine has failed again and again, so its phones have to sign in again");
@@ -326,7 +325,7 @@ impl<F: Files> Kept<F> {
             since_start: Duration::ZERO,
             wall: Timestamp::UNIX_EPOCH,
         };
-        Self::open(files, None, now)
+        Self::open(files, None, crate::test_support::RELEASE, now)
     }
 
     /// For an engine that has its site from elsewhere. If it fails, nothing here is to blame, until

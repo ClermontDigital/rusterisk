@@ -14,6 +14,7 @@ use std::{
 };
 
 use rustix::process::Signal;
+use types::FileSum;
 
 use crate::support::{
     HERE, LONG, Running, Site,
@@ -173,6 +174,37 @@ fn it_logs_no_secret_of_the_site() {
         assert!(SITE.contains(secret));
         assert!(!said.contains(secret), "{said}");
     }
+}
+
+/// Two programs with the same version are two releases. Whoever hears which one this is can look up
+/// which repairs are missing.
+#[test]
+fn only_this_machine_knows_which_program_it_is() {
+    let program = std::fs::read(env!("CARGO_BIN_EXE_rusterisk-engine")).unwrap();
+    let sum = FileSum::of(&program).to_string();
+    let site = small_site();
+    site.has_kept_whole(&std::fs::read(site.file()).unwrap());
+    let mut command = site.command();
+    let running = Running::start_with(command.env_remove("RUSTERISK_SITE_FILE"));
+    let [mut first, mut second] = phones(&site);
+    let mut call = connect(&mut first, &mut second);
+    first.hang_up(&mut call.caller);
+    second.is_hung_up();
+    let help = first.call("000");
+    let refused = first.expect("SIP/2.0 503");
+    first.accept_refusal(&help, &refused);
+    let (is_well, said) = running.stop(Signal::TERM);
+    assert!(is_well, "{said}");
+
+    let release = format!("{} {}", env!("CARGO_PKG_VERSION"), &sum[..12]);
+    let record = std::fs::read_to_string(site.data().join("starts.json")).unwrap();
+    let expected = format!("\"release\":\"{release}\"");
+    assert!(record.contains(&expected), "{record}");
+    assert_eq!(said.matches(&release).count(), 1, "{said}");
+    // That is all that they hear about it.
+    assert!(second.has_heard("User-Agent: Rusterisk\r\n"));
+    let is_told = |phone: &Phone| phone.has_heard(&sum[..8]);
+    assert!(!is_told(&first) && !is_told(&second));
 }
 
 #[test]
