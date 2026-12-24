@@ -802,6 +802,44 @@ fn another_release_begins_anew() {
     assert_eq!(kept.next_due(), None);
 }
 
+/// Without a note, it would do that at every start, and no failure would ever count.
+#[test]
+fn another_release_does_not_begin_anew_without_a_note() {
+    let (one_aside, mut kept) = without_the_last();
+    kept.due(at(60));
+    // This one is saved, and only the note about that is missing.
+    let (one_marked, mut kept, new) = with_a_third();
+    without_the_note(&one_marked, || kept.uses(at(100), new));
+    let only_one = MadeUp::default();
+    let (mut kept, _) = start_on("this", &only_one);
+    kept.announce(new_site(1));
+    without_the_note(&only_one, || kept.uses(at(5), new_site(1)));
+    only_one.remove(EMERGENCY).unwrap();
+
+    for (files, goes_on, begins_anew) in [
+        (one_aside, (cut(1), Some(2)), (cut(2), Some(2))),
+        (one_marked, (cut(2), Some(3)), (whole(3), None)),
+        (only_one, (whole(1), None), (whole(1), None)),
+    ] {
+        update(&files);
+        files.fail(0..usize::MAX);
+        let start = |files: &MadeUp| {
+            let (kept, site) = start_on("this", files);
+            (told(site), kept.failed_with())
+        };
+        for _ in 0..3 {
+            assert_eq!(start(&files), goes_on);
+        }
+        assert_eq!(start(&copy(&files)), begins_anew);
+
+        // The disk can also work again while the engine runs. The next start begins anew.
+        let (mut kept, _) = start_on("this", &files);
+        files.fail(0..0);
+        kept.due(at(10));
+        assert_eq!(&*written_by(&files, RELEASE), "another");
+    }
+}
+
 /// Its apps are missing, so only the server can say whether all of it works. It sends the site as
 /// soon as the engine does not name it any more.
 #[test]
