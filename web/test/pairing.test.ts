@@ -116,6 +116,23 @@ test("a phone that the call engine takes a moment later is said to ring then", a
   await other.sees("it does not ring yet");
 });
 
+test("a phone is not said to ring when the page cannot read what the server says", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  for (const field of ["pending_changes", "problems", "push", "voicemail"]) {
+    const { answers, devices } = site();
+    const page = open("/extensions/101", answers);
+    await showCode(page);
+    devices.push(phone("d-new"));
+    await page.sees("Anna's iPhone now rings when someone calls 101");
+    answers["GET status"] = () => ({ ...FINE, [field]: undefined });
+    await page.sees("This page does not know yet whether it rings.");
+    assert.ok(!page.says("now rings"), field);
+    assert.ok(!page.says("it does not ring yet"), field);
+    assert.ok(!page.says("This page has a fault"), field);
+  }
+});
+
 test("a phone rings when only the disk of the engine does not have it", async (t) => {
   t.after(() => mock.restoreAll());
   await nextLook();

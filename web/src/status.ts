@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, api, type Platform, type Status } from "./api.ts";
-import { goneForAMoment, usesAllChanges } from "./engine.ts";
+import { goneForAMoment, isUnderstood, usesAllChanges } from "./engine.ts";
 import { mobilePlatforms } from "./notices.ts";
 import { type Removal, stillWaiting } from "./removals.ts";
 
@@ -95,7 +95,8 @@ export const LOOK_AGAIN = 2_500;
 
 /**
  * How the phone system is, for as long as someone waits for that. Null while nobody knows, also
- * when it was known before.
+ * when it was known before, and when this page cannot read what the server says. It is used beside
+ * a password that is shown once, and a fault would take that away.
  */
 export function useStatusNow(): Status | null {
   const [status, setStatus] = useState<Status | null>(null);
@@ -108,7 +109,7 @@ export function useStatusNow(): Status | null {
       try {
         const now = await api.status(true, abort.signal);
         if (abort.signal.aborted) return;
-        if (!isMoment(now)) setStatus(now);
+        if (!isMoment(now)) setStatus(isUnderstood(now) ? now : null);
       } catch (error) {
         if (abort.signal.aborted) return;
         setStatus(null);

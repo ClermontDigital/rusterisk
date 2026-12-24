@@ -88,6 +88,9 @@ test("what the server does not say, or says in new words, is never taken for goo
       const status = { ...FINE, [field]: value } as Status;
       const isSaid = ids(status, true, [], NONE).length > 0 || emergencyWarning(status) !== null;
       assert.ok(isSaid, `${field}: ${value}`);
+      // That nobody knows about emergency calls says nothing about a new phone.
+      const isReady = field === "emergency" && value === null;
+      assert.equal(takesPhone(status, "101", "d1"), isReady, `${field}: ${value}`);
     }
   }
   const again_at = "soon";
@@ -103,6 +106,9 @@ test("what the server does not say, or says in new words, is never taken for goo
     { older_copy: { since: "today" } },
     { set_aside: { since: SINCE, in_use: "previous" } },
     { set_aside: { since: SINCE, in_use: "previous", again_at } },
+    { problems: [null] },
+    { problems: [{ row: "extension 101" }] },
+    { problems: [{ rule: "Its number is not valid." }] },
   ]) {
     const status = { ...FINE, ...change } as unknown as Status;
     assert.ok(!isUnderstood(status), JSON.stringify(change));
@@ -330,6 +336,8 @@ test("a removed phone is watched until a later status says that it is done", () 
   assert.deepEqual(stillWaiting([...removals, later], FINE, 200), [later]);
   assert.deepEqual(stillWaiting(removals, UNSAVED, 200), [], "only the disk does not have it");
   assert.equal(stillWaiting(removals, { ...UNSAVED, engine: "unreachable" }, 200), removals);
+  const unsaid = { ...FINE, pending_changes: undefined } as unknown as Status;
+  assert.equal(stillWaiting(removals, unsaid, 200), removals, "nobody says whether it waits");
 });
 
 test("a setting that the server cannot use is named, with what does not work without it", () => {
