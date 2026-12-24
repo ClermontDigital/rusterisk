@@ -114,6 +114,17 @@ async fn a_new_password_ends_the_other_sessions() {
         sign_in(&test, &mut elsewhere, credentials).await.status,
         204
     );
+    // What is on paper goes on working, with the new password only.
+    let recover = |password: &str| {
+        let code = &alice.recovery_codes[0];
+        json!({"name": "alice", "password": password, "recovery_code": code})
+    };
+    let old = sign_in(&test, &mut elsewhere, recover(PASSWORD)).await;
+    assert_eq!(old.error(), "sign_in_failed");
+    assert_eq!(
+        sign_in(&test, &mut elsewhere, recover(new)).await.status,
+        204
+    );
 }
 
 #[tokio::test]
