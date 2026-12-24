@@ -332,10 +332,11 @@ if [ "$name" = calls ]; then
   waiting
 fi
 if [ "$bad" = 0 ]; then exit 0; fi
-echo "The end of the engine's log:"
-docker logs --tail 40 "$run-engine"
-if [ -n "$has_server" ]; then
-  echo "The end of the server's log:"
-  docker logs --tail 40 "$run-server"
-fi
+# Everyone can read this. See masked in calltest/results.py.
+end_of_log() {
+  echo "The end of the $1's log:"
+  docker logs --tail 40 "$run-$1" 2>&1 | sed -E 's/d[0-9a-f]{16}/(a phone)/g'
+}
+end_of_log engine
+if [ -n "$has_server" ]; then end_of_log server; fi
 exit 1

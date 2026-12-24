@@ -50,7 +50,8 @@ def everything():
     run("b8", start_empty, office)
     run("b9", held_database, office)
     # Now one site has worked for a minute. So the engine has that one, whatever it is doing when it
-    # is killed. d11 has the case that it has none.
+    # is killed. d11 has the case that it has none. And b9 must not come after a site that was set
+    # aside, because the engine connects anew when the next one has worked for a minute.
     run("b5", engine_goes, office)
     run("b10", stuck_database, office)
     run("b11", engine_hangs, office)

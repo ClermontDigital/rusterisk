@@ -85,6 +85,10 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | Journal | What is damaged or gone on the engine's disk costs only what was in it. The engine begins with the rest, and the server brings the site | `d10`. engine: `a_fault_costs_only_the_line_that_it_is_in`, `without_its_names_the_journal_begins_anew_and_removes_nothing` |
 | Others | Phones by other people can call, hold, change the codec and hang up, and nothing is left. They understand it when we ask them for a change | `t1` to `t9`. The last part: `t1`, `t2`, `t9` |
 
+When a test fails, its message and the logs of both programs are printed, and everyone
+can read them. The usernames of phones are left out. Addresses are not, but they are
+those of containers, which are gone after the run.
+
 **The front does not exist yet,** and the server lets in nobody else. So
 `calltest/front.py` stands in for it, as a user of its own, beside each server. It takes
 connections over TCP, writes the first line, and passes on every byte. In that line is
