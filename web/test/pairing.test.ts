@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
 import type { Device, Platform, ServiceState, Status } from "../src/api.ts";
+import { APPS } from "../src/engine.ts";
 import {
   FINE,
   held,
@@ -17,6 +18,10 @@ import {
   words,
 } from "./page.ts";
 
+/** As it is. All other tests here are about the day on which an engine lets apps connect. */
+const TODAY = APPS.canConnect;
+APPS.canConnect = true;
+
 const PAIRING = { code: "the-code", expires_at: new Date(Date.now() + 600_000).toISOString() };
 const phone = (username: string): Device => ({
   username,
@@ -26,8 +31,13 @@ const phone = (username: string): Device => ({
   created_at: "2026-01-31T09:30:00Z",
 });
 
+interface Change {
+  status?: Partial<Status>;
+  cancel?: (() => unknown) | undefined;
+}
+
 /** A server on which phones can be paired while the page is open. */
-function site(change: { status?: Partial<Status>; cancel?: () => unknown } = {}) {
+function site(change: Change = {}) {
   const devices: Device[] = [...RECEPTION.devices];
   const cancelled: unknown[] = [];
   const answers = server({
@@ -57,6 +67,31 @@ async function nextLook(): Promise<void> {
   mock.method(globalThis, "setTimeout", quick);
 }
 
+test("while no app can connect, nobody is told that a mobile phone rings", async (t) => {
+  t.after(() => {
+    APPS.canConnect = true;
+    mock.restoreAll();
+  });
+  APPS.canConnect = TODAY;
+  await nextLook();
+  const NOT_YET = "Mobile phones cannot take calls yet.";
+  const { answers, devices } = site();
+  devices.length = 0;
+  const page = open("/extensions/101", answers);
+  await page.sees("because it has no phone. Add a desk phone.");
+  assert.ok(page.says(NOT_YET));
+  const main = [...document.querySelectorAll("main .button.main")];
+  assert.deepEqual(main.map(words), ["Add a desk phone"]);
+  await showCode(page);
+  devices.push(phone("d-new"));
+  await until("it is paired", () => page.dialog()?.textContent?.includes("The phone is paired"));
+  // The page has the time to learn that the engine is well.
+  await page.later();
+  const said = words(page.dialog());
+  assert.ok(said.includes(`Anna's iPhone belongs to 101 now. ${NOT_YET}`), said);
+  assert.doesNotMatch(said, /ring/);
+});
+
 test("a phone that was paired since the page was opened is not taken for the new one", async (t) => {
   t.after(() => mock.restoreAll());
   await nextLook();
@@ -71,10 +106,16 @@ test("a phone that was paired since the page was opened is not taken for the new
   await page.sees("Anna's iPhone now rings when someone calls 101");
 });
 
-test("a phone that Asterisk does not know about does not ring yet", async (t) => {
+test("a phone that the call engine does not use does not ring yet", async (t) => {
   t.after(() => mock.restoreAll());
   await nextLook();
-  for (const status of [{ pending_changes: true }, { asterisk: "unreachable" as const }]) {
+  const cases: Partial<Status>[] = [
+    { pending_changes: true },
+    { engine_trouble: { kind: "other_database", reason: "No." } },
+    { problems: [{ row: "device d-new", rule: "An app needs a connection key." }] },
+    { problems: [{ row: "extension 101", rule: "This engine does not like it." }] },
+  ];
+  for (const status of cases) {
     const { answers, devices } = site({ status });
     const page = open("/extensions/101", answers);
     await showCode(page);
@@ -82,6 +123,76 @@ test("a phone that Asterisk does not know about does not ring yet", async (t) =>
     await page.sees("it does not ring yet");
     assert.ok(!page.says("now rings"));
   }
+});
+
+test("a phone that the call engine takes a moment later is said to ring then", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  const change: Parameters<typeof site>[0] = { status: { pending_changes: true } };
+  const { answers, devices } = site(change);
+  const page = open("/extensions/101", answers);
+  await showCode(page);
+  devices.push(phone("d-new"));
+  await page.sees("it does not ring yet");
+  change.status = {};
+  await page.sees("Anna's iPhone now rings when someone calls 101");
+  // That was so, and nobody knows whether it still is.
+  answers["GET status"] = () => NO_ANSWER;
+  await page.sees("This page does not know yet whether it rings.");
+  assert.ok(!page.says("now rings"));
+  // It may only be gone for a moment, and when nobody knows that, nobody says it.
+  const status = { engine: "unreachable" } as const;
+  const gone = site({ status });
+  const other = open("/extensions/101", gone.answers);
+  await showCode(other);
+  gone.devices.push(phone("d-new"));
+  await other.sees("This page does not know yet whether it rings.");
+  await other.later();
+  await other.sees("it does not ring yet");
+});
+
+test("a phone is not said to ring when the page cannot read what the server says", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  for (const field of ["pending_changes", "problems", "push", "voicemail"]) {
+    const { answers, devices } = site();
+    const page = open("/extensions/101", answers);
+    await showCode(page);
+    devices.push(phone("d-new"));
+    await page.sees("Anna's iPhone now rings when someone calls 101");
+    answers["GET status"] = () => ({ ...FINE, [field]: undefined });
+    await page.sees("This page does not know yet whether it rings.");
+    assert.ok(!page.says("now rings"), field);
+    assert.ok(!page.says("it does not ring yet"), field);
+    assert.ok(!page.says("This page has a fault"), field);
+  }
+});
+
+test("a phone may belong to an extension that was left out and has no number", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  const row = 'extension "4f1d7c0a92be4e35a8d6b3097c21e5f8"';
+  const problems = [{ row, rule: "Left out: its number is not valid." }];
+  const { answers, devices } = site();
+  const page = open("/extensions/101", answers);
+  await showCode(page);
+  devices.push(phone("d-new"));
+  // The page says the same before its first look at the server, so this waits for that look.
+  await page.sees("Anna's iPhone now rings when someone calls 101");
+  answers["GET status"] = () => ({ ...FINE, problems });
+  await page.sees("This page does not know yet whether it rings.");
+  assert.ok(!page.says("now rings") && !page.says("it does not ring yet"));
+});
+
+test("a phone rings when only the disk of the engine does not have it", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  const pending = { since: "2026-01-31T09:30:00Z", reason: "No.", state: "not_saved" } as const;
+  const { answers, devices } = site({ status: { pending_changes: true, pending } });
+  const page = open("/extensions/101", answers);
+  await showCode(page);
+  devices.push(phone("d-new"));
+  await page.sees("Anna's iPhone now rings when someone calls 101");
 });
 
 test("a phone that cannot be woken is not said to ring when its app is closed", async (t) => {
@@ -163,7 +274,38 @@ test("a code that could not be cancelled is not said to have ended", async () =>
   const page = open("/extensions/101", answers);
   await showCode(page);
   page.escape();
-  await page.sees("The code could not be cancelled, so it works until");
+  await page.sees("The code could not be cancelled, so it may work until");
+  await page.click("Close");
+  await until("it is closed", () => !page.dialog());
+});
+
+test("the code is cancelled as well when a phone was paired", async (t) => {
+  t.after(() => mock.restoreAll());
+  await nextLook();
+  const pair = async (cancel?: () => unknown) => {
+    const { answers, devices, cancelled } = site({ cancel });
+    open("/", answers);
+    const page = open("/extensions/101", answers);
+    await showCode(page);
+    devices.push(phone("d-new"));
+    await page.sees("The phone is paired");
+    assert.deepEqual(cancelled, []);
+    return { page, cancelled };
+  };
+  // The answer when a phone has used it.
+  for (const answer of [undefined, new Refused(404, "not_found")]) {
+    const { page, cancelled } = await pair(() => answer);
+    await page.click("Close");
+    await until("it is closed", () => !page.dialog());
+    assert.deepEqual(cancelled, ["the-code"]);
+  }
+  const left = await pair();
+  history.back();
+  await until("it is cancelled", () => left.cancelled.length === 1);
+
+  const { page } = await pair(() => NO_ANSWER);
+  await page.click("Close");
+  await page.sees("The code could not be cancelled, so it may work until");
   await page.click("Close");
   await until("it is closed", () => !page.dialog());
 });

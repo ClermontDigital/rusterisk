@@ -3,6 +3,7 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { ApiError, onFailedChange, UNREACHABLE } from "../api.ts";
 import { serverNow } from "../clock.ts";
 import { waitAfter } from "../errors.ts";
+import { keepLooking } from "../seen.ts";
 
 /** The server's time, again and again, for something that counts down. */
 export function useServerNow(every: number): number {
@@ -50,26 +51,23 @@ export function useLoad<T>(
   // Each object is a new round, even when it says the same.
   const [round, setRound] = useState({ background: false });
   useEffect(() => {
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const ask = async (background: boolean) => {
+    // Only the first time can it be that someone has asked for it.
+    let { background } = round;
+    const looking = keepLooking(async (signal) => {
+      const isBackground = background;
+      background = true;
       try {
-        const data = await load(background, abort.signal);
-        if (!abort.signal.aborted) setState({ data, error: null });
+        const data = await load(isBackground, signal);
+        if (!signal.aborted) setState({ data, error: null });
       } catch (error) {
-        if (abort.signal.aborted) return;
+        if (signal.aborted) return TRY_AGAIN;
         // What was there stays, because old data with an error is more use than none.
         setState((before) => ({ data: before.data, error }));
-        if (error instanceof ApiError && error.code === UNREACHABLE) {
-          timer = setTimeout(ask, TRY_AGAIN, true);
-        }
+        if (error instanceof ApiError && error.code === UNREACHABLE) return TRY_AGAIN;
       }
-    };
-    void ask(round.background);
-    return () => {
-      clearTimeout(timer);
-      abort.abort();
-    };
+      return null;
+    });
+    return looking.stop;
   }, [load, round]);
 
   const reload = useCallback(() => {

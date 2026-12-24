@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-AU">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -10,14 +10,21 @@
     <script type="module" src="/src/main.tsx"></script>
   </head>
   <body>
-    <!-- The first words are here as well, so that they do not depend on a script. -->
+    <!--
+      The first words are here as well, so that they do not depend on a script. They are those for
+      someone who may be elsewhere, because every address begins with this file.
+    -->
     <div id="root">
-      <aside class="no-line" aria-label="No emergency calls">
+      <aside class="no-line" aria-label="Emergency calls">
         <p class="inside">
-          <strong>These phones cannot call emergency services.</strong> In an emergency, call from a
-          mobile phone.
+          <strong>The office's desk phones cannot call emergency services.</strong> In an emergency,
+          call from a mobile phone.
         </p>
       </aside>
+      <main class="loading">
+        Loading. If this stays, load the page again. If it still stays, this browser may be too old
+        for Rusterisk.
+      </main>
     </div>
     <noscript>Rusterisk needs JavaScript. Turn it on for this site and load the page again.</noscript>
   </body>
