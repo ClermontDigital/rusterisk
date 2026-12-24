@@ -167,8 +167,6 @@ pub struct Kept<F> {
     in_use: Option<InUse>,
     /// The other threads may use it any moment.
     about: Option<InUse>,
-    /// It was found when nobody waited for it any more.
-    late: Option<InUse>,
     /// Since when, counted from the start.
     since: Duration,
     is_good: bool,
@@ -223,7 +221,6 @@ impl<F: Files> Kept<F> {
             counts: false,
             in_use: None,
             about: None,
-            late: None,
             since: Duration::ZERO,
             is_good: false,
             is_ending: false,
@@ -252,17 +249,6 @@ impl<F: Files> Kept<F> {
         self.catch_up(Duration::ZERO);
         let in_use = self.in_use.as_ref()?;
         Some(Arc::clone(&in_use.site))
-    }
-
-    /// The disk was so slow that the engine has begun without what `choose` has found. If the server
-    /// does not bring a site, `try_again` gives this one.
-    pub fn came_too_late(&mut self) {
-        if let Some(found) = self.in_use.take() {
-            self.late = Some(found);
-            self.has_phones = false;
-            self.try_at = None;
-            self.can_try = true;
-        }
     }
 
     fn find(&mut self) -> Option<InUse> {
