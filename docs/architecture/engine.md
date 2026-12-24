@@ -15,9 +15,10 @@ flowchart TD
     sound["sound<br/>passes on the sound"]
     link["link<br/>the site and its rules"]
     types["types<br/>numbers, names, limits"]
+    steady["steady<br/>the log's queue, the watchdog"]
     server["server"]
 
-    engine --> sip & calls & sound
+    engine --> sip & calls & sound & steady
     office --> sip & calls & sound
     server --> link
     sip --> link
@@ -26,9 +27,9 @@ flowchart TD
     sound --> types
 ```
 
-An arrow means "uses", and all of them use `types`. `calls`, `sip` and `sound` do not know each other. They share only the messages in `crates/types`, so each can be read, tested and replaced alone. A check in CI fails if one of them starts to use something new.
+An arrow means "uses", and all the others use `types`. `calls`, `sip` and `sound` do not know each other. They share only the messages in `crates/types`, so each can be read, tested and replaced alone. A check in CI fails if one of them starts to use something new.
 
-`crates/messages`, for voicemail files and prompts, joins them with the voicemail stage. `crates/preface` is one line of text with an address in it, and uses nothing at all. Every connection from the proxy will begin with it.
+`crates/messages`, for voicemail files and prompts, joins them with the voicemail stage. `crates/preface` is one line of text with an address in it, and uses nothing at all. Every connection from the proxy will begin with it. `crates/steady` is the queue of the log and the watchdog. It uses nothing at all either, so that other programs can have both.
 
 ## Told what happened, answer with what to do
 
