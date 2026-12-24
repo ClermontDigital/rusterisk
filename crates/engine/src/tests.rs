@@ -62,6 +62,10 @@ impl Signalling for StandIn {
     fn next_due(&self) -> Option<Duration> {
         None
     }
+
+    fn recover(&mut self, _: &mut sip::Out) {
+        panic!("again");
+    }
 }
 
 impl Rules for StandIn {
