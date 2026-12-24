@@ -50,6 +50,10 @@ use self::{aside::Untold, journal::Incoming};
 /// More than can ring at once.
 const WAITING_WAKES: usize = 1024;
 
+/// What comes together of the journal is saved together. If this is much smaller, it takes long to
+/// catch up after the server was away.
+const READ_AT_ONCE: usize = 128 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct EngineTiming {
     /// How long a request waits for its change before it is told `applied: false`.
@@ -809,7 +813,7 @@ impl Wire {
             write,
             reader: Reader::new(),
             waiting: None,
-            input: vec![0; 16 * 1024].into(),
+            input: vec![0; READ_AT_ONCE].into(),
             output: Vec::new(),
             written: 0,
         }

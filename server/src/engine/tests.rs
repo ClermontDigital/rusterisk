@@ -714,6 +714,22 @@ async fn after_a_restore_a_new_site_has_a_new_number() {
     assert_eq!(setup.engine.set_aside(), None);
 }
 
+/// It can only come from an engine whose data is damaged.
+#[tokio::test]
+async fn a_number_that_nothing_can_follow_is_told() {
+    let setup = Setup::new().await;
+    let last = link::Site {
+        revision: limits::LAST_REVISION,
+        ..setup.fake.site().unwrap()
+    };
+    setup.fake.stop();
+    setup.until_connected(false).await;
+    setup.fake.has(Some(last));
+    setup.fake.start_again();
+    setup.until_reason("no later one can follow").await;
+    assert!(setup.engine.is_connected(), "phones can still be woken");
+}
+
 /// What was left out for the engine can be all that there is. That is an accident, so what the
 /// server allows has to stay as it was.
 #[tokio::test]
