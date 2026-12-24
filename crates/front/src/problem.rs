@@ -105,7 +105,7 @@ impl Problem {
             // its chain, its key, its name or the file itself. Its count goes up when the file
             // or the reason changes, and not at each look.
             no_certificate: counts.nothing.entry().filter(|_| counts.nothing_now),
-            chain_refused: counts.refused.entry().filter(|_| counts.refused_now),
+            current_refused: counts.refused.entry().filter(|_| counts.refused_now),
             phone_unknown_root: counts.unknown_root.entry(),
             phone_expired: counts.expired.entry(),
             phone_bad_certificate: counts.bad.entry(),
@@ -196,14 +196,14 @@ mod tests {
         // A new file is refused, and another one after it.
         problem.looked(&look(false, true, true, Some(1_805_893_509)), 200);
         problem.looked(&look(false, true, false, Some(1_805_893_509)), 201);
-        assert_eq!(problem.text(), "chain_refused 1 200\nends 1 1805893509\n");
+        assert_eq!(problem.text(), "current_refused 1 200\nends 1 1805893509\n");
         problem.looked(&look(false, true, true, Some(1_805_893_509)), 300);
-        assert_eq!(problem.text(), "chain_refused 2 300\nends 1 1805893509\n");
+        assert_eq!(problem.text(), "current_refused 2 300\nends 1 1805893509\n");
         // A good one comes. The count stays for the next time.
         problem.looked(&look(false, false, false, Some(1_900_000_000)), 400);
         assert_eq!(problem.text(), "ends 1 1900000000\n");
         problem.looked(&look(false, true, true, Some(1_900_000_000)), 500);
-        assert_eq!(problem.text(), "chain_refused 3 500\nends 1 1900000000\n");
+        assert_eq!(problem.text(), "current_refused 3 500\nends 1 1900000000\n");
 
         // Clients that refuse are counted by their reason, and stay.
         problem.client_refused(Refusal::UnknownRoot, 600);
@@ -218,7 +218,10 @@ mod tests {
         let problem = Problem::default();
         problem.looked(&look(true, true, true, None), 10);
         problem.looked(&look(true, true, false, None), 11);
-        assert_eq!(problem.text(), "no_certificate 1 10\nchain_refused 1 10\n");
+        assert_eq!(
+            problem.text(),
+            "no_certificate 1 10\ncurrent_refused 1 10\n"
+        );
         problem.looked(&look(false, false, false, Some(5)), 12);
         assert_eq!(problem.text(), "ends 1 5\n");
         problem.looked(&look(true, false, false, None), 13);

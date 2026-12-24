@@ -2,15 +2,15 @@
 //! server reads it.
 //!
 //! ```text
-//! chain_refused 2 1798117509
+//! current_refused 2 1798117509
 //! phone_unknown_root 14 1798117400
 //! ends 1 1805893509
 //! ```
 //!
 //! Each line is a word, a count since that front started, and the Unix second of the last time.
 //! A word that is not there has not happened, or is not true now. The words stand in the order of
-//! [`Problems`], each at most once, and there is one way to write a file. `chain_refused` says
-//! more than its name: the newest file is not what the front shows, whatever the reason.
+//! [`Problems`], each at most once, and there is one way to write a file. `current_refused` says
+//! that the newest file is not what the front shows, whatever the reason.
 //!
 //! Whoever reads it skips a word that it does not know, so that a later front can say more. It
 //! believes nothing else that is not in this form. Any stranger can make a phone's word count, so
@@ -43,11 +43,11 @@ pub struct Problems {
     /// that is so.
     pub no_certificate: Option<Entry>,
     /// `current.pem` is there and is not what the front shows, so the front goes on with what it
-    /// had. The word names the most likely reason, a chain that does not lead to a root that desk
-    /// phones know. It stands for every other reason as well: a key or a name that does not
-    /// fit, a file that cannot be read, and an expired certificate that a front shows at its
-    /// start because it has nothing better. There only while that is so.
-    pub chain_refused: Option<Entry>,
+    /// had. The word stands for every reason: a chain that does not lead to a root that desk
+    /// phones know, a key or a name that does not fit, a file that cannot be read, and an
+    /// expired certificate that a front shows at its start because it has nothing better. The
+    /// log of the front has the reason. There only while that is so.
+    pub current_refused: Option<Entry>,
     /// Clients that refused our certificate because they do not know its root.
     pub phone_unknown_root: Option<Entry>,
     /// Clients that refused it because it has expired, or because their own clock is wrong.
@@ -59,7 +59,7 @@ pub struct Problems {
 }
 
 const NO_CERTIFICATE: &str = "no_certificate";
-const CHAIN_REFUSED: &str = "chain_refused";
+const CURRENT_REFUSED: &str = "current_refused";
 const PHONE_UNKNOWN_ROOT: &str = "phone_unknown_root";
 const PHONE_EXPIRED: &str = "phone_expired";
 const PHONE_BAD_CERTIFICATE: &str = "phone_bad_certificate";
@@ -69,7 +69,7 @@ impl Problems {
     fn all(&self) -> [(&'static str, Option<Entry>); 6] {
         [
             (NO_CERTIFICATE, self.no_certificate),
-            (CHAIN_REFUSED, self.chain_refused),
+            (CURRENT_REFUSED, self.current_refused),
             (PHONE_UNKNOWN_ROOT, self.phone_unknown_root),
             (PHONE_EXPIRED, self.phone_expired),
             (PHONE_BAD_CERTIFICATE, self.phone_bad_certificate),
@@ -81,7 +81,7 @@ impl Problems {
     fn place(&mut self, word: &str) -> Option<(usize, &mut Option<Entry>)> {
         Some(match word {
             NO_CERTIFICATE => (1, &mut self.no_certificate),
-            CHAIN_REFUSED => (2, &mut self.chain_refused),
+            CURRENT_REFUSED => (2, &mut self.current_refused),
             PHONE_UNKNOWN_ROOT => (3, &mut self.phone_unknown_root),
             PHONE_EXPIRED => (4, &mut self.phone_expired),
             PHONE_BAD_CERTIFICATE => (5, &mut self.phone_bad_certificate),
@@ -171,7 +171,7 @@ mod tests {
     fn all() -> Problems {
         Problems {
             no_certificate: entry(1, 1_798_117_000),
-            chain_refused: entry(2, 1_798_117_509),
+            current_refused: entry(2, 1_798_117_509),
             phone_unknown_root: entry(14, 1_798_117_400),
             phone_expired: entry(u64::MAX, u64::MAX),
             phone_bad_certificate: entry(3, 0),
@@ -180,7 +180,7 @@ mod tests {
     }
 
     const ALL: &str = "no_certificate 1 1798117000\n\
-                       chain_refused 2 1798117509\n\
+                       current_refused 2 1798117509\n\
                        phone_unknown_root 14 1798117400\n\
                        phone_expired 18446744073709551615 18446744073709551615\n\
                        phone_bad_certificate 3 0\n\
@@ -215,14 +215,14 @@ mod tests {
     #[test]
     fn a_word_of_a_later_version_is_skipped() {
         let expected = Problems {
-            chain_refused: entry(2, 1_798_117_509),
+            current_refused: entry(2, 1_798_117_509),
             ends: entry(1, 1_805_893_509),
             ..Problems::default()
         };
         for file in [
-            "later 5 6\nchain_refused 2 1798117509\nends 1 1805893509\n",
-            "chain_refused 2 1798117509\nphone_slow 7 8\nends 1 1805893509\n",
-            "chain_refused 2 1798117509\nends 1 1805893509\nz 1 0\nz 1 0\n",
+            "later 5 6\ncurrent_refused 2 1798117509\nends 1 1805893509\n",
+            "current_refused 2 1798117509\nphone_slow 7 8\nends 1 1805893509\n",
+            "current_refused 2 1798117509\nends 1 1805893509\nz 1 0\nz 1 0\n",
         ] {
             assert_eq!(read(file.as_bytes()), Ok(expected), "{file}");
         }
@@ -249,19 +249,19 @@ mod tests {
             // The count of this word is always 1.
             "ends 2 1805893509\n",
             "ends 0 1805893509\n",
-            "chain_refused 0 1798117509\n",
-            "chain_refused 01 1798117509\n",
-            "chain_refused +1 1798117509\n",
-            "chain_refused -1 1798117509\n",
-            "chain_refused 1 01798117509\n",
-            "chain_refused 1 1798117509.5\n",
-            "chain_refused 1 0x10\n",
-            "chain_refused one 1798117509\n",
-            "chain_refused 18446744073709551616 1\n",
-            "chain_refused 1 18446744073709551616\n",
+            "current_refused 0 1798117509\n",
+            "current_refused 01 1798117509\n",
+            "current_refused +1 1798117509\n",
+            "current_refused -1 1798117509\n",
+            "current_refused 1 01798117509\n",
+            "current_refused 1 1798117509.5\n",
+            "current_refused 1 0x10\n",
+            "current_refused one 1798117509\n",
+            "current_refused 18446744073709551616 1\n",
+            "current_refused 1 18446744073709551616\n",
             // Twice, and in another order.
-            "chain_refused 1 1\nchain_refused 1 1\n",
-            "ends 1 1\nchain_refused 1 1\n",
+            "current_refused 1 1\ncurrent_refused 1 1\n",
+            "ends 1 1\ncurrent_refused 1 1\n",
             "phone_expired 1 1\nphone_unknown_root 1 1\n",
             // No words.
             "Ends 1 1\n",
@@ -270,7 +270,7 @@ mod tests {
             "1 1 1\n",
             "wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww 1 1\n",
             // A good line does not make up for a bad one.
-            "chain_refused 1 1\nlater\n",
+            "current_refused 1 1\nlater\n",
             "later 0 1\nends 1 1\n",
         ] {
             assert_eq!(read(file.as_bytes()), Err(NotRead), "{file:?}");
