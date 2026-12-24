@@ -1,7 +1,7 @@
 //! The answers that the web pages are tested with. They are in a file, so that those tests do not
 //! need this server. When an answer changes, the pages have to follow.
 
-use std::{cell::RefCell, fs};
+use std::{cell::RefCell, fs, time::Duration};
 
 use ::types::{Caller, DeviceId, Dialled, FullNumber, OfficeId, RecordId, TrunkId};
 use link::{EmergencyState, EngineStatus, Entry, Event, OfficeStatus, Store, Tried};
@@ -79,7 +79,9 @@ async fn answers() -> Value {
     all.extend(about_accounts().await);
     all.push(("GET audit", about_calls_for_help().await));
     let mut statuses = about_the_engine().await;
+    statuses.extend(about_the_connection().await);
     statuses.extend(about_failures_of_the_engine().await);
+    statuses.push(("older_copy", about_an_older_copy().await));
     statuses.extend(about_the_server().await);
     all.push(("GET status", Value::from_iter(statuses)));
     Value::from_iter(all)
@@ -227,11 +229,12 @@ async fn about_the_engine() -> Answers {
     until(async || get(&test, "status").await["engine"] == "unreachable").await;
     assert!(!rename_101(&test, "Front desk").await);
     let unreachable = get(&test, "status").await;
+    // The engine lets in only one user, and that is not the one who runs this.
     test.engine.goes_wrong(Fault::DiesAtOnce);
     test.engine.start_again();
-    let refused = status(&test, |now| waits_for(now, "does not let this server in")).await;
+    let wrong_user = status(&test, |now| has_trouble(now, Some("wrong_user"))).await;
     test.engine.goes_wrong(Fault::CannotSave);
-    let unsaved = status(&test, |now| waits_for(now, "cannot save them to its disk")).await;
+    let unsaved = status(&test, |now| now["pending"]["state"] == "not_saved").await;
     test.engine.goes_wrong(Fault::None);
     assert!(rename_101(&test, "Reception").await);
     test.until_status("connected", false).await;
@@ -242,12 +245,16 @@ async fn about_the_engine() -> Answers {
     test.create("103").await;
     let left_out = status(&test, |now| now["problems"][0].is_object()).await;
     assert_eq!(test.create("104").await["applied"], false);
-    let not_taken = status(&test, |now| waits_for(now, "refused the changes")).await;
+    let not_taken = status(&test, |now| {
+        let said = now["pending"]["reason"].as_str();
+        said.is_some_and(|said| said.contains("refused the changes"))
+    });
+    let not_taken = not_taken.await;
     vec![
         ("fine", fine),
         ("busy", busy),
         ("unreachable", unreachable),
-        ("refused", refused),
+        ("wrong_user", wrong_user),
         ("unsaved", unsaved),
         ("left_out", left_out),
         ("not_taken", not_taken),
@@ -286,6 +293,61 @@ fn short_of_memory(revision: u64) -> Event {
         dropped: Vec::new(),
         warnings: vec![warning.into()],
     }))
+}
+
+/// What can be wrong between the two while the engine runs.
+async fn about_the_connection() -> Answers {
+    let mut test = TestServer::without_engine(|config| {
+        config.timing.engine.silent_after = Duration::from_secs(2);
+    })
+    .await;
+    test.stop().await;
+    test.engine.goes_wrong(Fault::SaysNothing);
+    test.engine.start_again();
+    test.start_again().await;
+    let not_known_yet = status(&test, |now| has_trouble(now, None)).await;
+    let silent = status(&test, |now| has_trouble(now, Some("silent"))).await;
+    test.engine.goes_wrong(Fault::TalksNonsense);
+    test.engine.start_again();
+    let nonsense = status(&test, |now| has_trouble(now, Some("unknown"))).await;
+
+    // These two are connected all the same.
+    test.engine.goes_wrong(Fault::None);
+    test.engine.reads(&[]);
+    test.engine.start_again();
+    let other_version = status(&test, |now| has_trouble(now, Some("other_version"))).await;
+    let another = TestServer::start().await;
+    another.create("101").await;
+    let test = TestServer::start().await;
+    test.engine.stop();
+    test.engine.has(another.engine.site());
+    test.engine.start_again();
+    let other_database = status(&test, |now| has_trouble(now, Some("other_database"))).await;
+    vec![
+        ("not_known_yet", not_known_yet),
+        ("silent", silent),
+        ("nonsense", nonsense),
+        ("other_version", other_version),
+        ("other_database", other_database),
+    ]
+}
+
+/// As when somebody has put a backup back, and the engine still has its own disk.
+async fn about_an_older_copy() -> Value {
+    let mut test = TestServer::start().await;
+    test.create("101").await;
+    test.stop().await;
+    let (database, copy) = (test.path("data/rusterisk.db"), test.path("copy.db"));
+    fs::copy(&database, &copy).unwrap();
+    test.start_again().await;
+    test.create("102").await;
+    test.stop().await;
+    fs::copy(&copy, &database).unwrap();
+    test.start_again().await;
+    test.until_status("connected", false).await;
+    let now = status(&test, |now| has_trouble(now, None)).await;
+    assert!(now["older_copy"].is_object());
+    now
 }
 
 async fn about_failures_of_the_engine() -> Answers {
@@ -379,9 +441,10 @@ fn username(answer: &Value) -> DeviceId {
     DeviceId::parse(answer["device"]["username"].as_str().unwrap()).unwrap()
 }
 
-fn waits_for(now: &Value, reason: &str) -> bool {
-    let said = now["pending"]["reason"].as_str();
-    said.is_some_and(|said| said.contains(reason))
+/// Whether this is wrong with the connection, once the server has looked at its voicemail too.
+fn has_trouble(now: &Value, kind: Option<&str>) -> bool {
+    let has_looked = now["voicemail"]["state"] == "ready";
+    has_looked && now["engine_trouble"]["kind"].as_str() == kind
 }
 
 /// Whether the engine has the new name now.

@@ -7,7 +7,7 @@ import { readError, type Status } from "../src/api.ts";
 import { isUnderstood } from "../src/engine.ts";
 import { notices } from "../src/notices.ts";
 import { REAL } from "./answers.ts";
-import { ANNA, FINE, focusOn, open, type Page, Refused, server, until, words } from "./page.ts";
+import { ANNA, FINE, focusOn, open, Refused, server, until, words } from "./page.ts";
 
 type Name = keyof (typeof REAL)["GET status"];
 
@@ -24,15 +24,36 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
     says: ["No phone line of office 2 answers.", "It refuses new calls, but not those for help"],
     first: "The phones of offices 3 and 4 cannot call emergency services.",
   },
+  not_known_yet: { ids: ["engine", "pending"], says: ["It is not known yet whether calls work"] },
   unreachable: {
     ids: ["engine", "pending"],
-    says: ["Calls may not work", "Changes are waiting since", "The server keeps trying."],
+    says: ["Calls may not work", "Changes are waiting since"],
   },
-  refused: {
+  silent: { ids: ["engine", "pending"], says: ["The call engine does not answer the server."] },
+  wrong_user: {
     ids: ["engine", "pending"],
-    says: ["Changes do not reach the phones", "The server keeps trying."],
+    says: ["Changes do not reach the phones", "the server runs as the wrong user"],
   },
-  unsaved: { ids: ["warnings", "not-saved"], says: ["The call engine cannot save changes"] },
+  other_version: {
+    ids: ["engine", "warnings", "pending"],
+    says: ["update both to the same release"],
+  },
+  other_database: {
+    ids: ["engine", "warnings", "pending"],
+    says: ["The call engine has other phones than these pages"],
+  },
+  nonsense: {
+    ids: ["engine", "pending"],
+    says: ["Something went wrong. The server's log has the details. Ask whoever runs the server"],
+  },
+  unsaved: {
+    ids: ["warnings", "not-saved"],
+    says: ["All changes work, but the call engine has not saved them yet"],
+  },
+  older_copy: {
+    ids: ["older-copy", "warnings"],
+    says: ["Phones and accounts that were removed may work again"],
+  },
   left_out: {
     ids: ["warnings", "problems"],
     says: [
@@ -87,6 +108,8 @@ for (const name of Object.keys(EXPECTED) as Name[]) {
     );
     const page = open("/", server({ "GET status": () => status }));
     await page.sees("Reception");
+    // The engine may only be gone for a moment.
+    await page.later();
     for (const text of says) await page.sees(text);
     // That a call for help would go wrong is said first, whatever else there is.
     const all = words(document.body).replace(/^Skip to the page/, "");
@@ -137,11 +160,19 @@ test("the pages can show every real answer", async () => {
   assert.equal(error.code, "not_found");
 });
 
-/** Asks for the status again, as after a while. */
-async function later(page: Page): Promise<void> {
-  page.comeBack();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-}
+test("an older copy of the data is shown on every page, and no page can end that", async () => {
+  const older = real("older_copy").older_copy;
+  const NOTICE = "Phones and accounts that were removed may work again";
+  for (const path of ["/", "/extensions/101", "/activity", "/account", "/x"]) {
+    const page = open(path, server({ "GET status": () => ({ ...FINE, older_copy: older }) }));
+    await page.sees(NOTICE);
+    const notice = document.querySelector(".notice");
+    assert.match(words(notice), /The person who looks after the machine/);
+    assert.equal(notice?.querySelectorAll("a, button, input").length, 0, path);
+    await page.later();
+    assert.ok(page.says(NOTICE), path);
+  }
+});
 
 test("someone can have the last change tried again, after hearing what it can do", async () => {
   let status = real("previous");
@@ -181,7 +212,7 @@ test("the question goes on when what it is about has gone meanwhile", async () =
   await page.click(TRY);
   await until("the question", () => page.dialog());
   status = FINE;
-  await later(page);
+  await page.later();
   await until("the notice is gone", () => !page.says("The last change does not work"));
   assert.ok(page.dialog(), "nothing closes under someone's fingers");
   await page.click("Not now");
@@ -198,9 +229,9 @@ test("a screen reader hears a new notice, and not all of them again", async () =
   assert.equal(list?.getAttribute("aria-live"), "polite");
   const known = document.querySelector(".notice");
   status = { ...status, journal: "failing" };
-  await later(page);
+  await page.later();
   await page.sees("The page Activity may miss calls to emergency services");
-  assert.equal(document.querySelector(".notice"), known, "the others stay as they are");
+  assert.ok(document.querySelector(".notice") === known, "the others stay as they are");
 });
 
 test("the first warning comes back when the server stops answering", async () => {
@@ -215,8 +246,8 @@ test("the first warning comes back when the server stops answering", async () =>
   await page.sees("Reception");
   await until("the warning is gone", () => !page.says(NONE));
   answers = false;
-  await later(page);
-  await later(page);
+  await page.later();
+  await page.later();
   await page.sees("The Rusterisk server does not answer");
   assert.ok(page.says(NONE));
 });

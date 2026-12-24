@@ -1,16 +1,7 @@
 // What every page has to say about the state of the phone system.
 
 import type { Extension, Platform, Problem, ServiceState, Status } from "./api.ts";
-import {
-  isAboutAside,
-  isUnderstood,
-  NOT_REACHED,
-  NOT_SAVED,
-  REFUSED,
-  smallProblem,
-  triesAgain,
-  usesAllChanges,
-} from "./engine.ts";
+import { isAboutAside, isUnderstood, smallProblem, triesAgain, usesAllChanges } from "./engine.ts";
 import type { Removal } from "./removals.ts";
 import { shortTime } from "./time.ts";
 
@@ -106,7 +97,8 @@ export function notices(
   const serious: Notice[] = [];
   if (known !== null) {
     serious.push(...otherOffice(known), ...stillSignedIn(known));
-    serious.push(...unreachable(known), ...setAside(known, zone), ...warnings(known));
+    serious.push(...engine(known), ...setAside(known, zone), ...olderCopy(known, zone));
+    serious.push(...warnings(known));
   }
   serious.push(...waiting(known, removals, zone));
   if (!answers) {
@@ -184,33 +176,91 @@ function stillSignedIn(status: Status): Notice[] {
   ];
 }
 
-function unreachable({ engine, pending }: Status): Notice[] {
-  if (engine === "connected") return [];
-  if (pending?.reason === REFUSED) {
-    return [
-      {
-        id: "engine",
-        title: "Changes do not reach the phones",
-        text:
-          "The call engine runs but refuses this server. Calls go on, but changes do not count, " +
-          "and a mobile phone may not ring while its app is closed. Ask whoever runs the server " +
-          "to check that no second Rusterisk server is running, and to look at the server's log. " +
-          "Do not restart anything for this, because that ends calls and does not help.",
-      },
-    ];
-  }
-  return [
-    {
-      id: "engine",
-      title: "Calls may not work",
-      text:
-        "The server cannot reach the call engine. If the engine still runs, calls go on, but a " +
-        "mobile phone may not ring while its app is closed. If it does not, no phone works. Try a " +
-        "call to find out. Changes are saved, and wait until the engine is back. If this goes on " +
-        "for more than a minute, ask whoever runs the server to check that the engine is running.",
-    },
-  ];
+const RUNS =
+  "The call engine runs, and goes on with what it was told last. Changes are saved, but do not " +
+  "reach it.";
+const NO_RESTART =
+  "Do not start the call engine again for this, because that ends all calls and does not help.";
+
+/**
+ * What can be wrong between the server and the call engine. To start the engine again can only help
+ * when it does not answer, so it is not the advice for anything else.
+ */
+export const TROUBLES: Record<string, { title: string; text: string }> = {
+  unreachable: {
+    title: "Calls may not work",
+    text:
+      "The server cannot reach the call engine. If the engine still runs, calls go on. If it " +
+      "does not, no phone works. Try a call to find out. Changes are saved, and wait until the " +
+      "engine is back. If this goes on for more than a minute, ask whoever runs the server to " +
+      "check that the engine is running.",
+  },
+  silent: {
+    title: "Calls may not work",
+    text:
+      "The call engine does not answer the server. Try a call to find out if calls work. Changes " +
+      "are saved, and wait until the engine answers. If this goes on for more than a minute, ask " +
+      "whoever runs the server to look at the log of the engine. To start the engine again can " +
+      "help, but it ends all calls.",
+  },
+  wrong_user: {
+    title: "Changes do not reach the phones",
+    text:
+      `${RUNS} It does not let this server in, because the server runs as the wrong user. Ask ` +
+      "whoever runs the server to look at the server's log, which names the right one. " +
+      NO_RESTART,
+  },
+  another_server: {
+    title: "Changes do not reach the phones",
+    text:
+      `${RUNS} It does not let this server in, and the reason may be that another one is ` +
+      "connected. Ask whoever runs the server to check that no second Rusterisk server is " +
+      `running, and to look at the server's log. ${NO_RESTART}`,
+  },
+  other_version: {
+    title: "Changes do not reach the phones",
+    text:
+      `${RUNS} The two are of releases that do not fit together. Ask whoever runs the server to ` +
+      "update both to the same release, when nobody is on the phone, because an update of the " +
+      "engine ends all calls. To start it again without an update does not help.",
+  },
+  other_database: {
+    title: "The call engine has other phones than these pages",
+    text:
+      "It has the phones of another database, and keeps them. So phones that are shown here may " +
+      "not work, some that are not shown may, and changes do not count. Ask whoever runs the " +
+      "server to restore the right database from a backup. Only if the phones of the engine may " +
+      "be lost, the server can be started once with RUSTERISK_START_EMPTY=yes instead. " +
+      NO_RESTART,
+  },
+};
+
+function engine({ engine, engine_trouble: trouble }: Status): Notice[] {
+  if (trouble === null) return engine === "connected" ? [] : [NOT_KNOWN_YET];
+  const { title, text } = TROUBLES[trouble.kind] ?? {
+    title: "Something is wrong between the server and the call engine",
+    text:
+      `${CANNOT_TELL} Changes are saved, but may not reach the phones. ${trouble.reason} Ask ` +
+      "whoever runs the server to look into that. Do not start the call engine again before, " +
+      "because that ends all calls.",
+  };
+  // The two can be connected although something is wrong, and then the server does wake them.
+  const others =
+    engine === "connected"
+      ? ""
+      : " Until this is over, a mobile phone may not ring while its app is closed.";
+  return [{ id: "engine", title, text: text + others }];
 }
+
+/** The server has only just started, or has not found out yet why the connection ended. */
+const NOT_KNOWN_YET: Notice = {
+  id: "engine",
+  title: "It is not known yet whether calls work",
+  text:
+    "The server is not connected to the call engine, and cannot say why yet. This page looks " +
+    "again by itself. If you need to know now, try a call. Changes are saved, and wait for the " +
+    "engine.",
+};
 
 function setAside({ set_aside: aside }: Status, zone?: string): Notice[] {
   if (aside === null) return [];
@@ -242,6 +292,23 @@ function setAside({ set_aside: aside }: Status, zone?: string): Notice[] {
   ];
 }
 
+/** Nothing on these pages ends it, because the accounts are from the older copy as well. */
+function olderCopy({ older_copy: older }: Status, zone?: string): Notice[] {
+  if (older === null) return [];
+  return [
+    {
+      id: "older-copy",
+      title: "Phones and accounts that were removed may work again",
+      text:
+        `Since ${shortTime(older.since, zone)} the server works with an older copy of its data, ` +
+        "such as one from a backup. What was changed after that copy was made is gone, so " +
+        "removed phones and accounts can be back, and old passwords too. The person who looks " +
+        "after the machine that the server runs on has to deal with this, on that machine. This " +
+        "notice stays until then, and nobody can end it on these pages.",
+    },
+  ];
+}
+
 /** The engine knows best what it means, so these are its own words. */
 function warnings({ engine_status: said }: Status): Notice[] {
   if (said === null || said.warnings.length === 0) return [];
@@ -255,21 +322,25 @@ function warnings({ engine_status: said }: Status): Notice[] {
   ];
 }
 
+const KEEPS_TRYING = "The server keeps trying.";
+
 /** Why changes wait and what comes next, as far as no other notice says it. */
 function why(status: Status): string {
-  const reason = status.pending?.reason ?? "";
+  // The last removal can be newer than this status, and then nothing is known about it yet.
+  if (status.pending?.state !== "not_applied") return KEEPS_TRYING;
+  const { reason } = status.pending;
   if (isAboutAside(reason)) return "The notice about the last change says why, and what is next.";
-  const isSaid = status.engine === "unreachable" && [REFUSED, NOT_REACHED].includes(reason);
+  if (reason === status.engine_trouble?.reason) return "The notice about the call engine says why.";
   const next = triesAgain(status)
-    ? "The server keeps trying."
+    ? KEEPS_TRYING
     : "The server does not try this again before something is changed. Ask whoever runs it to " +
       "look at its log, and to check that the server and the call engine are of the same release.";
-  return isSaid || reason === NOT_SAVED ? next : `${reason} ${next}`.trim();
+  return `${reason} ${next}`.trim();
 }
 
 function waiting(status: Status | null, removals: Removal[], zone?: string): Notice[] {
-  const reason = status?.pending?.reason ?? "";
-  const since = status?.pending ? shortTime(status.pending.since, zone) : null;
+  const pending = status?.pending ?? null;
+  const since = pending?.state === "not_applied" ? shortTime(pending.since, zone) : null;
   if (removals.length > 0) {
     const what = sentenceList(removals.map((removal) => removal.what));
     const others = since === null ? "" : ` Changes have been waiting since ${since}.`;
@@ -286,19 +357,8 @@ function waiting(status: Status | null, removals: Removal[], zone?: string): Not
   }
   if (!status?.pending_changes) return [];
   // The notice about a change that was set aside has said all of this.
-  if (status.set_aside !== null && isAboutAside(reason)) return [];
-  if (reason === NOT_SAVED) {
-    return [
-      {
-        id: "not-saved",
-        title: "The call engine cannot save changes",
-        text:
-          "It has the last changes, but could not write them to its disk. If it restarts, a phone " +
-          "that was removed may work again until the server reaches it. The server keeps trying. " +
-          "Ask whoever runs the server to check that the disk of the engine works and is not full.",
-      },
-    ];
-  }
+  if (status.set_aside !== null && isAboutAside(pending?.reason ?? "")) return [];
+  if (pending?.state === "not_saved") return [notSaved(status)];
   return [
     {
       id: "pending",
@@ -308,6 +368,30 @@ function waiting(status: Status | null, removals: Removal[], zone?: string): Not
         `sign in. ${why(status)}`,
     },
   ];
+}
+
+/** Nothing waits here, and no phone works that should not. Only a restart can change that. */
+function notSaved(status: Status): Notice {
+  if (!usesAllChanges(status)) {
+    return {
+      id: "not-saved",
+      title: "The call engine may have lost the last changes",
+      text:
+        "It used them when the server last reached it, but did not have them on its disk. If it " +
+        "has started again since then, a phone that was removed may work again until the server " +
+        "reaches the engine.",
+    };
+  }
+  return {
+    id: "not-saved",
+    title: "All changes work, but the call engine has not saved them yet",
+    text:
+      "Phones that were removed cannot sign in any more. The engine only does not have the last " +
+      "changes on its disk. It keeps trying, and this notice goes away by itself. Do not start " +
+      "the engine again before that, because a removed phone could then work again until the " +
+      "server reaches the engine. If this goes on for more than a few minutes, ask whoever runs " +
+      "the server to check that the disk of the engine works and is not full.",
+  };
 }
 
 /** More would push everything else off the screen. */

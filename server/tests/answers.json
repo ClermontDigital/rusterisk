@@ -187,9 +187,11 @@
           "The engine is short of memory. It refuses new calls, but not those for help, and starts again as soon as it can."
         ]
       },
+      "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
       "mail": "ready",
+      "older_copy": null,
       "pending": null,
       "pending_changes": false,
       "problems": [],
@@ -228,12 +230,15 @@
           "Nothing is kept on the disk yet."
         ]
       },
+      "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
       "mail": "not_configured",
+      "older_copy": null,
       "pending": {
         "reason": "The call engine has failed with this site at every start, so no phone is signed in. It tries again by itself. Change something, or have it tried again now.",
-        "since": "2026-01-31T09:30:00Z"
+        "since": "2026-01-31T09:30:00Z",
+        "state": "not_applied"
       },
       "pending_changes": true,
       "problems": [],
@@ -276,11 +281,13 @@
           "Nothing is kept on the disk yet."
         ]
       },
+      "engine_trouble": null,
       "ignored_settings": [
         "RUSTERISK_WS_URL"
       ],
       "journal": "failing",
       "mail": "failing",
+      "older_copy": null,
       "pending": null,
       "pending_changes": false,
       "problems": [],
@@ -319,9 +326,11 @@
           "Nothing is kept on the disk yet."
         ]
       },
+      "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
       "mail": "ready",
+      "older_copy": null,
       "pending": null,
       "pending_changes": false,
       "problems": [],
@@ -360,12 +369,15 @@
           "Nothing is kept on the disk yet."
         ]
       },
+      "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
       "mail": "not_configured",
+      "older_copy": null,
       "pending": {
         "reason": "The call engine keeps going back to an older configuration, so a phone that was removed since then may work again. Its disk may be full or broken. After a while it gets the newest one again. Change something, or try it again now.",
-        "since": "2026-01-31T09:30:00Z"
+        "since": "2026-01-31T09:30:00Z",
+        "state": "not_applied"
       },
       "pending_changes": true,
       "problems": [],
@@ -408,9 +420,11 @@
           "Nothing is kept on the disk yet."
         ]
       },
+      "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
       "mail": "ready",
+      "older_copy": null,
       "pending": null,
       "pending_changes": false,
       "problems": [
@@ -454,9 +468,11 @@
           "Nothing is kept on the disk yet."
         ]
       },
+      "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
       "mail": "not_configured",
+      "older_copy": null,
       "pending": null,
       "pending_changes": false,
       "problems": [],
@@ -470,6 +486,65 @@
         "bytes": 0,
         "limit": 2000000000,
         "state": "off"
+      }
+    },
+    "nonsense": {
+      "emergency": null,
+      "engine": "unreachable",
+      "engine_status": null,
+      "engine_trouble": {
+        "kind": "unknown",
+        "reason": "Something went wrong. The server's log has the details."
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "older_copy": null,
+      "pending": {
+        "reason": "Something went wrong. The server's log has the details.",
+        "since": "2026-01-31T09:30:00Z",
+        "state": "not_applied"
+      },
+      "pending_changes": true,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": null,
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "not_known_yet": {
+      "emergency": null,
+      "engine": "unreachable",
+      "engine_status": null,
+      "engine_trouble": null,
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "older_copy": null,
+      "pending": {
+        "reason": "The call engine is being told now.",
+        "since": "2026-01-31T09:30:00Z",
+        "state": "not_applied"
+      },
+      "pending_changes": true,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": null,
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
       }
     },
     "not_taken": {
@@ -495,12 +570,15 @@
           "Nothing is kept on the disk yet."
         ]
       },
+      "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
       "mail": "ready",
+      "older_copy": null,
       "pending": {
         "reason": "The call engine refused the changes, because of extension 104: This engine does not like it.",
-        "since": "2026-01-31T09:30:00Z"
+        "since": "2026-01-31T09:30:00Z",
+        "state": "not_applied"
       },
       "pending_changes": true,
       "problems": [
@@ -509,6 +587,146 @@
           "rule": "This engine does not like it."
         }
       ],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "older_copy": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_mb": 40,
+        "version": "0.1.0",
+        "warnings": [
+          "Nothing is kept on the disk yet."
+        ]
+      },
+      "engine_trouble": null,
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "older_copy": {
+        "since": "2026-01-31T09:30:00Z"
+      },
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "other_database": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_mb": 40,
+        "version": "0.1.0",
+        "warnings": [
+          "Nothing is kept on the disk yet."
+        ]
+      },
+      "engine_trouble": {
+        "kind": "other_database",
+        "reason": "The call engine has the phones of another database, and keeps them. Restore the database from a backup. To lose those phones and start afresh, set RUSTERISK_START_EMPTY=yes for one start."
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "older_copy": null,
+      "pending": {
+        "reason": "The call engine has the phones of another database, and keeps them. Restore the database from a backup. To lose those phones and start afresh, set RUSTERISK_START_EMPTY=yes for one start.",
+        "since": "2026-01-31T09:30:00Z",
+        "state": "not_applied"
+      },
+      "pending_changes": true,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "other_version": {
+      "emergency": [],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_mb": 40,
+        "version": "0.1.0",
+        "warnings": [
+          "Nothing is kept on the disk yet."
+        ]
+      },
+      "engine_trouble": {
+        "kind": "other_version",
+        "reason": "The call engine and this server do not understand each other. Update both to the same release."
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "older_copy": null,
+      "pending": {
+        "reason": "The call engine and this server do not understand each other. Update both to the same release.",
+        "since": "2026-01-31T09:30:00Z",
+        "state": "not_applied"
+      },
+      "pending_changes": true,
+      "problems": [],
       "push": {
         "apns": "not_configured",
         "fcm": "not_configured"
@@ -544,12 +762,15 @@
           "Nothing is kept on the disk yet."
         ]
       },
+      "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
       "mail": "not_configured",
+      "older_copy": null,
       "pending": {
         "reason": "The call engine has failed with the last change at every start, so it uses what was set before. A phone that was removed since then may work again. Change something, or try it again.",
-        "since": "2026-01-31T09:30:00Z"
+        "since": "2026-01-31T09:30:00Z",
+        "state": "not_applied"
       },
       "pending_changes": true,
       "problems": [],
@@ -578,16 +799,22 @@
         "state": "ready"
       }
     },
-    "refused": {
+    "silent": {
       "emergency": null,
       "engine": "unreachable",
       "engine_status": null,
+      "engine_trouble": {
+        "kind": "silent",
+        "reason": "The call engine does not answer."
+      },
       "ignored_settings": [],
       "journal": "ready",
-      "mail": "ready",
+      "mail": "not_configured",
+      "older_copy": null,
       "pending": {
-        "reason": "The call engine does not let this server in. The server's log has the details.",
-        "since": "2026-01-31T09:30:00Z"
+        "reason": "The call engine does not answer.",
+        "since": "2026-01-31T09:30:00Z",
+        "state": "not_applied"
       },
       "pending_changes": true,
       "problems": [],
@@ -607,12 +834,18 @@
       "emergency": null,
       "engine": "unreachable",
       "engine_status": null,
+      "engine_trouble": {
+        "kind": "unreachable",
+        "reason": "The call engine cannot be reached."
+      },
       "ignored_settings": [],
       "journal": "ready",
       "mail": "ready",
+      "older_copy": null,
       "pending": {
         "reason": "The call engine cannot be reached.",
-        "since": "2026-01-31T09:30:00Z"
+        "since": "2026-01-31T09:30:00Z",
+        "state": "not_applied"
       },
       "pending_changes": true,
       "problems": [],
@@ -651,9 +884,11 @@
           "Nothing is kept on the disk yet."
         ]
       },
+      "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
       "mail": "not_configured",
+      "older_copy": null,
       "pending": null,
       "pending_changes": false,
       "problems": [],
@@ -692,12 +927,15 @@
           "Nothing is kept on the disk yet."
         ]
       },
+      "engine_trouble": null,
       "ignored_settings": [],
       "journal": "ready",
       "mail": "ready",
+      "older_copy": null,
       "pending": {
         "reason": "The call engine uses the changes, but cannot save them to its disk. If it restarts, removed phones may work again until this server reaches it.",
-        "since": "2026-01-31T09:30:00Z"
+        "since": "2026-01-31T09:30:00Z",
+        "state": "not_saved"
       },
       "pending_changes": true,
       "problems": [],
@@ -706,6 +944,37 @@
         "fcm": "not_configured"
       },
       "removed_phones": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "wrong_user": {
+      "emergency": null,
+      "engine": "unreachable",
+      "engine_status": null,
+      "engine_trouble": {
+        "kind": "wrong_user",
+        "reason": "The call engine does not let this server in. The server's log has the details."
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "ready",
+      "older_copy": null,
+      "pending": {
+        "reason": "The call engine does not let this server in. The server's log has the details.",
+        "since": "2026-01-31T09:30:00Z",
+        "state": "not_applied"
+      },
+      "pending_changes": true,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": null,
       "set_aside": null,
       "voicemail": {
         "bytes": 0,
