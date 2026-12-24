@@ -6,14 +6,23 @@
 
 use std::{
     fmt::{self, Display, Write},
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 
-use types::Sdp;
+use types::{Dialled, Sdp};
 
 /// How many values `Via` and `Record-Route` can have. Each one is a machine on the way, and in an
 /// office there is hardly ever one.
 const MOST_ON_THE_WAY: usize = 10;
+
+/// How many bytes the address in a `Contact` can have. We keep it, and it stands in every request
+/// to that phone.
+const LONGEST_CONTACT: usize = 512;
+
+pub const WRONG_CONTACT: &str = "a mistake in its Contact";
+
+/// Where someone listens who names no port.
+const SIP_PORT: u16 = 5060;
 
 /// How many seconds a phone should wait before it asks again for what we cannot do just now.
 const RETRY_AFTER: u32 = 2;
@@ -99,8 +108,16 @@ impl Name {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Headers(Vec<(Name, Box<str>)>);
+
+/// Only the names. `Authorization` must not get into a log, and nor must who calls whom.
+impl fmt::Debug for Headers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self.0.iter().map(|(name, _)| name);
+        f.debug_list().entries(names).finish()
+    }
+}
 
 impl Headers {
     /// A line that begins with a space goes on with the one before it.
@@ -165,20 +182,52 @@ impl Headers {
     }
 
     fn content(&self, body: &[u8]) -> Content {
-        let is_sdp = |kind: &str| {
-            let kind = kind.split(';').next().unwrap_or_default();
-            let kind = kind.trim_matches(is_space);
-            kind.eq_ignore_ascii_case("application/sdp")
-        };
         if body.is_empty() {
             return Content::Nothing;
         }
-        let sdp = match self.one(Name::ContentType) {
-            Ok(Some(kind)) if is_sdp(kind) => Sdp::new(String::from_utf8_lossy(body)),
-            _ => None,
-        };
-        sdp.map_or(Content::Other, Content::Sdp)
+        let kind = self.one(Name::ContentType).ok().flatten();
+        let kind = kind.unwrap_or_default();
+        let body = String::from_utf8_lossy(body);
+        let sdp = Sdp::new(&*body).filter(|_| is_sdp(kind));
+        match sdp {
+            Some(sdp) => Content::Sdp(sdp),
+            None => Content::Other(sdp_among_parts(kind, &body)),
+        }
     }
+}
+
+/// Whether this value of `Content-Type` means a description of sound.
+fn is_sdp(kind: &str) -> bool {
+    let kind = kind.split(';').next().unwrap_or_default();
+    let kind = kind.trim_matches(is_space);
+    kind.eq_ignore_ascii_case("application/sdp")
+}
+
+/// The SDP in a body that has several parts (RFC 2046, 5.1). Some phones add to a call for help
+/// where they are, as in RFC 6442.
+fn sdp_among_parts(kind: &str, body: &str) -> Option<Sdp> {
+    let parts = split(kind, ';')?;
+    let (kind, params) = parts.split_first()?;
+    let (kind, _) = kind.split_once('/')?;
+    let params = read_params(params)?;
+    let boundary = param(&params, "boundary")?.trim_matches('"');
+    if !kind.eq_ignore_ascii_case("multipart") || boundary.is_empty() {
+        return None;
+    }
+    // The first boundary can stand at the very beginning.
+    let body = format!("\r\n{body}");
+    let between = format!("\r\n--{boundary}");
+    let mut parts = body.split(&between).skip(1);
+    parts.find_map(|part| {
+        let (head, sdp) = part.split_once("\r\n\r\n")?;
+        // The rest of the line with the boundary is no header.
+        let headers = Headers::read(head.split("\r\n").skip(1))?;
+        if !headers.all(Name::ContentType).any(is_sdp) {
+            return None;
+        }
+        let end = if sdp.ends_with("\r\n") { "" } else { "\r\n" };
+        Sdp::new(format!("{sdp}{end}"))
+    })
 }
 
 /// A part of a message that breaks a rule. A request with one gets 400.
@@ -189,19 +238,20 @@ pub struct Bad;
 pub enum Content {
     Nothing,
     Sdp(Sdp),
-    Other,
+    /// What nobody has to be able to read. If there is SDP among it, this is it.
+    Other(Option<Sdp>),
 }
 
 impl Content {
     pub fn sdp(&self) -> Option<Sdp> {
         match self {
             Self::Sdp(sdp) => Some(sdp.clone()),
-            Self::Nothing | Self::Other => None,
+            Self::Nothing | Self::Other(_) => None,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     pub method: Method,
     pub uri: Uri,
@@ -218,20 +268,58 @@ pub struct Request {
     pub echo: Echo,
 }
 
-impl Request {
-    /// Where the phone wants the later requests of the call to be addressed to.
-    pub fn contact(&self) -> Option<&str> {
-        let [contact] = *self.headers.list(Name::Contact).ok()? else {
-            return None;
-        };
-        read_contact(contact)
+/// As for `Headers`.
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut text = f.debug_struct("Request");
+        text.field("method", &self.method);
+        text.field("headers", &self.headers).finish_non_exhaustive()
     }
 }
 
-fn read_contact(value: &str) -> Option<&str> {
-    let address = Address::read(value)?;
-    let uri = Uri::read(address.uri)?;
-    (uri.is_sip() && !uri.has_headers).then_some(address.uri)
+impl Request {
+    /// Where the phone wants the later requests of the call to be addressed to. The error says why
+    /// that cannot be done.
+    pub fn contact(&self) -> Result<&str, &'static str> {
+        let [contact] = *self.headers.list(Name::Contact).unwrap_or_default() else {
+            return Err(WRONG_CONTACT);
+        };
+        read_contact(contact)
+    }
+
+    /// The first `Contact` that can be used, whatever the others are.
+    pub fn any_contact(&self) -> Option<&str> {
+        let lines = self.headers.all(Name::Contact);
+        let mut contacts = lines.filter_map(|line| split(line, ',')).flatten();
+        contacts.find_map(|contact| read_contact(contact).ok())
+    }
+
+    /// The same without what is of no use for a call. Of a body with several parts, only the SDP is
+    /// left.
+    pub fn plain(&self) -> Self {
+        let content = match &self.content {
+            Content::Other(sdp) => sdp.clone().map_or(Content::Nothing, Content::Sdp),
+            content => content.clone(),
+        };
+        Self {
+            content,
+            ..self.clone()
+        }
+    }
+}
+
+fn read_contact(value: &str) -> Result<&str, &'static str> {
+    let address = Address::read(value).ok_or(WRONG_CONTACT)?;
+    read_place(address.uri).map(|_| address.uri)
+}
+
+/// The address in a `Contact`, if requests can be sent to it. The error says why not.
+pub fn read_place(text: &str) -> Result<Uri, &'static str> {
+    if text.len() > LONGEST_CONTACT {
+        return Err("the address in its Contact is longer than 512 bytes");
+    }
+    let uri = Uri::read(text).filter(|uri| uri.is_sip() && !uri.has_headers);
+    uri.ok_or(WRONG_CONTACT)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -252,10 +340,11 @@ pub struct Response {
 pub enum Parsed {
     Request(Box<Request>),
     Response(Box<Response>),
-    /// A request that gets this reply and nothing else.
+    /// A request that gets this reply and nothing else. `why` is for the log.
     Refused {
         code: u16,
         echo: Echo,
+        why: &'static str,
     },
 }
 
@@ -294,11 +383,11 @@ pub fn parse(bytes: &[u8], source: Option<SocketAddr>) -> Result<Parsed, Unreada
         Ok(request) => Ok(Parsed::Request(Box::new(request))),
         // Nobody may answer an ACK.
         Err(_) if is_ack => Err(Unreadable("it is an ACK with a mistake")),
-        Err(code) => Ok(Parsed::Refused { code, echo }),
+        Err((code, why)) => Ok(Parsed::Refused { code, echo, why }),
     }
 }
 
-/// The error is the code of the reply.
+/// The error is the code of the reply, and why.
 fn read_request(
     start: &str,
     method: Method,
@@ -306,49 +395,50 @@ fn read_request(
     headers: Headers,
     echo: &Echo,
     body: &[u8],
-) -> Result<Request, u16> {
+) -> Result<Request, (u16, &'static str)> {
     let parts: Vec<&str> = start.splitn(4, ' ').collect();
     let [_, uri, version] = *parts else {
-        return Err(400);
+        return Err((400, "a mistake in its first line"));
     };
     if version != "SIP/2.0" {
-        return Err(if version.starts_with("SIP/") {
-            505
-        } else {
-            400
+        return Err(match version.starts_with("SIP/") {
+            true => (505, "it is not SIP/2.0"),
+            false => (400, "a mistake in its first line"),
         });
     }
-    let uri = Uri::read(uri).ok_or(400u16)?;
+    let uri = Uri::read(uri).ok_or((400u16, "a mistake in the address in its first line"))?;
     if uri.scheme == Scheme::Other {
-        return Err(416);
+        return Err((416, "it is for an address of an unknown kind"));
     }
-    // Headers in an address are for someone who makes a new request from it.
-    if uri.has_headers {
-        return Err(400);
+    // Headers in an address are for someone who makes a new request from it. In a call for help
+    // they do not matter.
+    if uri.has_headers && !uri.is_for_help() {
+        return Err((400, "the address in its first line has headers"));
     }
-    let read = || {
-        let from = headers.needed(Name::From)?;
-        let (cseq, cseq_method) = cseq(&headers)?;
-        if cseq_method != method {
-            return Err(Bad);
-        }
-        Ok(Request {
-            method: method.clone(),
-            uri,
-            branch: via.branch,
-            sent_by: via.sent_by,
-            from: from.into(),
-            from_tag: tag(from)?,
-            to_tag: tag(headers.needed(Name::To)?)?,
-            call_id: call_id(&headers)?,
-            cseq,
-            record_route: record_route(&headers)?,
-            content: headers.content(cut(&headers, body)?),
-            headers: headers.clone(),
-            echo: echo.clone(),
-        })
-    };
-    read().map_err(|Bad| 400)
+    let wrong = |why: &'static str| move |Bad| (400u16, why);
+    let from = headers.needed(Name::From);
+    let from = from.map_err(wrong("a mistake in its From"))?;
+    let (cseq, cseq_method) = cseq(&headers).map_err(wrong("a mistake in its CSeq"))?;
+    if cseq_method != method {
+        return Err((400, "its CSeq has another method"));
+    }
+    let to_tag = headers.needed(Name::To).and_then(tag);
+    let body = cut(&headers, body).map_err(wrong("a mistake in its Content-Length"))?;
+    Ok(Request {
+        uri,
+        branch: via.branch,
+        sent_by: via.sent_by,
+        from: without_end(from).into(),
+        from_tag: tag(from).map_err(wrong("a mistake in its From"))?,
+        to_tag: to_tag.map_err(wrong("a mistake in its To"))?,
+        call_id: call_id(&headers).map_err(wrong("a mistake in its Call-ID"))?,
+        cseq,
+        record_route: record_route(&headers).map_err(wrong("a mistake in its Record-Route"))?,
+        content: headers.content(body),
+        method,
+        headers,
+        echo: echo.clone(),
+    })
 }
 
 fn read_response(rest: &str, headers: &Headers, body: &[u8]) -> Result<Response, Bad> {
@@ -362,7 +452,8 @@ fn read_response(rest: &str, headers: &Headers, body: &[u8]) -> Result<Response,
     let (cseq, method) = cseq(headers)?;
     // It is used only if it makes sense, because the call exists all the same.
     let contacts = headers.list(Name::Contact).unwrap_or_default();
-    let contact = contacts.first().and_then(|contact| read_contact(contact));
+    let contact = contacts.first();
+    let contact = contact.and_then(|contact| read_contact(contact).ok());
     Ok(Response {
         code: code.filter(|_| is_code).ok_or(Bad)?,
         branch: Via::read(via).ok_or(Bad)?.branch,
@@ -431,6 +522,8 @@ pub fn seconds(text: &str) -> Option<u32> {
 /// What every reply repeats from its request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Echo {
+    /// To which port of the sender the replies go. `None`: the one that the request came from.
+    pub port: Option<u16>,
     /// `Via`, `From`, `Call-ID`, `CSeq` and `Timestamp`, ready to be sent.
     head: Box<str>,
     /// `Record-Route`, only for replies that begin a call.
@@ -470,8 +563,9 @@ impl Echo {
         for route in headers.all(Name::RecordRoute) {
             routes.add("Record-Route", route);
         }
-        let to: Box<str> = headers.all(Name::To).next()?.into();
+        let to: Box<str> = without_end(headers.all(Name::To).next()?).into();
         let echo = Self {
+            port: via.port_for_replies(source),
             head: head.0.into(),
             routes: routes.0.into(),
             has_tag: tag(&to).is_ok_and(|tag| tag.is_some()),
@@ -598,14 +692,20 @@ pub enum Scheme {
     Sip,
     Sips,
     Tel,
+    /// `urn:service:sos`, the address of emergency services (RFC 5031).
+    Help,
     Other,
 }
+
+/// What people dial who want the same.
+const HELP: &str = "000";
 
 /// An address such as `sip:101@192.168.1.2:5060;transport=udp`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Uri {
     pub scheme: Scheme,
-    /// As it was sent, with its percent signs and parameters. For `tel`, all of the number.
+    /// As it was sent, with its percent signs and parameters. For `tel`, all of the number, and for
+    /// `urn:service:sos` the one that people dial.
     pub user: Option<Box<str>>,
     /// Lower case. Empty for anything but `sip` and `sips`.
     pub host: Box<str>,
@@ -628,15 +728,21 @@ impl Uri {
             "sip" => Scheme::Sip,
             "sips" => Scheme::Sips,
             "tel" => Scheme::Tel,
+            "urn" if is_service_for_help(before_headers(rest)) => Scheme::Help,
             _ => Scheme::Other,
         };
-        if matches!(scheme, Scheme::Tel | Scheme::Other) {
+        let user = match scheme {
+            Scheme::Tel => Some(before_headers(rest)),
+            Scheme::Help => Some(HELP),
+            _ => None,
+        };
+        if !matches!(scheme, Scheme::Sip | Scheme::Sips) {
             return Some(Self {
                 scheme,
-                user: (scheme == Scheme::Tel).then(|| rest.into()),
+                user: user.map(Into::into),
                 host: "".into(),
                 port: None,
-                has_headers: false,
+                has_headers: rest.contains('?'),
             });
         }
         // An at sign can stand in one place only. Anywhere else it has to be written as %40.
@@ -665,13 +771,30 @@ impl Uri {
         matches!(self.scheme, Scheme::Sip | Scheme::Sips)
     }
 
+    /// Whether this is an address of emergency services.
+    pub fn is_for_help(&self) -> bool {
+        let dialled = self.user.as_deref().and_then(Dialled::parse);
+        dialled.is_some_and(|dialled| dialled.emergency().is_some())
+    }
+
     /// Whether both lead to the same phone, whatever their parameters are.
     pub fn is_same_place(&self, other: &Self) -> bool {
         self.scheme == other.scheme
             && self.user == other.user
             && self.host == other.host
-            && self.port.unwrap_or(5060) == other.port.unwrap_or(5060)
+            && self.port.unwrap_or(SIP_PORT) == other.port.unwrap_or(SIP_PORT)
     }
+}
+
+/// In an address that is neither `sip` nor `sips`.
+fn before_headers(address: &str) -> &str {
+    address.split('?').next().unwrap_or_default()
+}
+
+/// Also for one kind of help, such as `service:sos.fire`.
+fn is_service_for_help(service: &str) -> bool {
+    let service = service.to_ascii_lowercase();
+    service == "service:sos" || service.starts_with("service:sos.")
 }
 
 /// There can be spaces around the colon, as RFC 3261 allows in a `Via`.
@@ -731,7 +854,7 @@ impl<'a> Address<'a> {
     }
 }
 
-/// `None` if there is nothing between two semicolons.
+/// Some phones write a semicolon with nothing behind it. That says nothing, so it is skipped.
 fn read_params<'a>(parts: &[&'a str]) -> Option<Vec<(&'a str, Option<&'a str>)>> {
     let read = |part: &&'a str| {
         let (name, value) = match part.split_once('=') {
@@ -741,7 +864,13 @@ fn read_params<'a>(parts: &[&'a str]) -> Option<Vec<(&'a str, Option<&'a str>)>>
         let name = name.trim_end_matches(is_space);
         is_token(name).then_some((name, value))
     };
-    parts.iter().map(read).collect()
+    let parts = parts.iter().filter(|part| !part.is_empty());
+    parts.map(read).collect()
+}
+
+/// An address without semicolons at its end, so that we can write a parameter behind it.
+fn without_end(address: &str) -> &str {
+    address.trim_end_matches([';', ' ', '\t'])
 }
 
 /// A parameter without a value has an empty one.
@@ -756,6 +885,9 @@ fn param<'a>(params: &[(&'a str, Option<&'a str>)], name: &str) -> Option<&'a st
 struct Via {
     transport: Box<str>,
     sent_by: Box<str>,
+    /// `None` if the sender gives itself a name.
+    address: Option<IpAddr>,
+    port: Option<u16>,
     /// Empty for phones that follow the older RFC 2543.
     branch: Box<str>,
     params: Vec<(Box<str>, Option<Box<str>>)>,
@@ -772,7 +904,7 @@ impl Via {
             return None;
         }
         let (host, port) = host_and_port(sent_by.trim_matches(is_space))?;
-        let port = port.map(|port| format!(":{port}")).unwrap_or_default();
+        let its_port = port.map(|port| format!(":{port}")).unwrap_or_default();
         let params = read_params(params)?;
         let branch = param(&params, "branch").unwrap_or_default();
         if !branch.is_empty() && !is_plain(branch) {
@@ -781,20 +913,39 @@ impl Via {
         let owned = |(name, value): &(&str, Option<&str>)| ((*name).into(), value.map(Into::into));
         Some(Self {
             transport: transport.into(),
-            sent_by: format!("{host}{port}").into(),
+            sent_by: format!("{host}{its_port}").into(),
+            address: host.trim_matches(['[', ']']).parse().ok(),
+            port,
             branch: branch.into(),
             params: params.iter().map(owned).collect(),
         })
     }
 
-    /// Says where the request really came from, as in RFC 3581.
+    /// Whether the sender wants replies at the port that it sends from, as in RFC 3581.
+    fn asks_for_port(&self) -> bool {
+        let mut names = self.params.iter().map(|(name, _)| name);
+        names.any(|name| name.eq_ignore_ascii_case("rport"))
+    }
+
+    /// As in section 18.2.2 of RFC 3261. Some phones send from one port and listen on another.
+    ///
+    /// In one case we do not follow it. If the request came from another address than the sender
+    /// believes to have, a router on the way has changed the address, and with it the port. At the
+    /// port that the sender names, the router knows nobody, so the reply would be lost.
+    fn port_for_replies(&self, source: Option<SocketAddr>) -> Option<u16> {
+        let source = source.map(|source| source.ip().to_canonical());
+        let believed = self.address.map(|address| address.to_canonical());
+        let is_changed = source.zip(believed).is_some_and(|(a, b)| a != b);
+        let goes_back = self.asks_for_port() || is_changed;
+        (!goes_back).then(|| self.port.unwrap_or(SIP_PORT))
+    }
+
+    /// Says where the request really came from.
     fn with_source(&self, source: Option<SocketAddr>) -> String {
         let mut text = format!("SIP/2.0/{} {}", self.transport, self.sent_by);
-        let mut asks_for_port = false;
         for (name, value) in &self.params {
-            if name.eq_ignore_ascii_case("rport") {
-                asks_for_port = true;
-            } else if !name.eq_ignore_ascii_case("received") {
+            let is = |known: &str| name.eq_ignore_ascii_case(known);
+            if !is("rport") && !is("received") {
                 text.push(';');
                 text.push_str(name);
                 if let Some(value) = value {
@@ -805,7 +956,7 @@ impl Via {
         }
         if let Some(source) = source {
             text.push_str(&format!(";received={}", source.ip()));
-            if asks_for_port {
+            if self.asks_for_port() {
                 text.push_str(&format!(";rport={}", source.port()));
             }
         }

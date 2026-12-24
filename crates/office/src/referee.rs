@@ -35,6 +35,7 @@ struct Leg {
     /// What `crates/sip` and `crates/calls` know: that this leg is over.
     sip_knows: bool,
     calls_know: bool,
+    was_heard: bool,
     was_answered: bool,
     was_confirmed: bool,
     came_in: bool,
@@ -180,7 +181,17 @@ impl Referee {
                     return need(false, "a leg that does not exist");
                 };
                 need(!it.sip_knows, "a leg that is over");
+                let has_replied = match event {
+                    SignalEvent::Rings { .. } | SignalEvent::Answered { .. } => true,
+                    SignalEvent::Refused { code, .. } => *code > 0,
+                    _ => false,
+                };
+                need(!has_replied || it.was_heard, "a reply before the first one");
                 match event {
+                    SignalEvent::Trying { .. } => {
+                        need(!it.came_in && !it.was_heard, "this leg was heard before");
+                        it.was_heard = true;
+                    }
                     SignalEvent::Rings { .. } => {
                         need(!it.came_in && !it.was_answered, "this leg cannot ring");
                     }
@@ -553,6 +564,7 @@ mod tests {
             leg,
             why: Gone::HungUp,
         };
+        referee.sip_says(&SignalEvent::Trying { leg });
         referee.sip_says(&SignalEvent::Rings { leg, early: None });
         assert_eq!(referee.fouls, [""; 0]);
         assert_eq!(referee.left().len(), 1);

@@ -51,9 +51,11 @@ impl Dialled {
         &self.0
     }
 
-    /// Phones that write every number with a country code send `+61000`.
+    /// Phones that write every number with a country code send `+61000`. On many phones `#` is the
+    /// key that sends a number, and some of them send it as well.
     pub fn emergency(&self) -> Option<EmergencyNumber> {
         let number = self.0.strip_prefix("+61").unwrap_or(&self.0);
+        let number = number.strip_suffix('#').unwrap_or(number);
         let mut numbers = EMERGENCY_NUMBERS.into_iter();
         numbers.find(|known| *known == number).map(EmergencyNumber)
     }
@@ -367,6 +369,8 @@ mod tests {
                 format!("+61{number}"),
                 format!("%2B61{number}"),
                 format!("+61 {number}"),
+                format!("{number}#"),
+                format!("+61{number}%23;user=phone"),
                 format!("{number};phone-context=+61"),
                 format!("{number}%3Bphone-context=+61"),
                 format!("{number};user=phone"),
@@ -400,8 +404,9 @@ mod tests {
     #[test]
     fn what_only_looks_like_an_emergency_number() {
         for number in [
-            "00", "00000", "0001", "1000", "1060", "10", "9110", "101", "*000", "000#", "61000",
-            "+000", "+610", "+61", "+6100", "+6161000", "+44999", "131106",
+            "00", "00000", "0001", "1000", "1060", "10", "9110", "101", "*000", "#000", "000##",
+            "000*", "000#1", "61000", "+000", "+610", "+61", "+6100", "+6161000", "+44999",
+            "131106",
         ] {
             let dialled = Dialled::parse(number).unwrap();
             assert_eq!(dialled.emergency(), None, "{number}");

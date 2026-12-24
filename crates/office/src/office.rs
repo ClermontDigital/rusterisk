@@ -541,7 +541,7 @@ impl Office {
                 socket: 0,
                 remote: from,
             };
-            if let Ok(message) = Message::read(&packet.bytes) {
+            if let Ok(message) = Message::read_any(&packet.bytes) {
                 self.referee.engine_gets(&message);
             }
             return self.with_sip(|sip, now, out| sip.received(now, path, &packet.bytes, out));
@@ -557,7 +557,12 @@ impl Office {
         }
         let is_there = |phone: &Phone| phone.address.ip() == to.ip();
         let Some(phone) = self.phones.iter().position(is_there) else {
-            return self.lost_its_way(&packet);
+            // A reply goes to the port that someone has named, whatever that is.
+            let mut strangers = self.strangers.iter_mut();
+            return match strangers.find(|(at, _)| at.ip() == to.ip()) {
+                Some((_, came_back)) => came_back.push(packet.bytes),
+                None => self.lost_its_way(&packet),
+            };
         };
         let it = self.phone(phone);
         if port == it.address.port() {
@@ -691,7 +696,8 @@ impl Office {
 
     fn send(&mut self, from: SocketAddr, to: SocketAddr, bytes: Vec<u8>) {
         let packet = Packet { from, to, bytes };
-        if to == SocketAddr::from((OFFICE, SIP_PORT)) {
+        let office = SocketAddr::from((OFFICE, SIP_PORT));
+        if to == office {
             self.sent.push(packet.bytes.clone());
         }
         let mut arrivals = self.network.carry(&packet);
@@ -699,8 +705,9 @@ impl Office {
         if is_chosen {
             arrivals.clear();
         }
-        if from.port() == SIP_PORT {
-            let message = Message::read(&packet.bytes);
+        // A phone may send from any port.
+        if from == office || to == office {
+            let message = Message::read_any(&packet.bytes);
             let is_storm = self.network.weather() == Weather::Storm;
             if arrivals.is_empty() && (is_chosen || is_storm) {
                 self.lost
@@ -732,13 +739,16 @@ impl Office {
         let Some(loses) = &mut self.loses else {
             return false;
         };
-        let phone = |at| self.phones.iter().position(|phone| phone.address == at);
+        let phone = |at: SocketAddr| {
+            let mut phones = self.phones.iter();
+            phones.position(|phone| phone.address.ip() == at.ip())
+        };
         let way = match (phone(packet.from), phone(packet.to)) {
             (Some(phone), _) => Way::From(phone),
             (_, Some(phone)) => Way::To(phone),
             _ => return false,
         };
-        Message::read(&packet.bytes).is_ok_and(|message| loses(way, &message))
+        Message::read_any(&packet.bytes).is_ok_and(|message| loses(way, &message))
     }
 
     fn at(&mut self, at: Duration, event: Event) {

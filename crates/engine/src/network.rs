@@ -20,11 +20,13 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    Cause, DeviceId, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, limits::SIP_BYTES_UDP,
+    Cause, DeviceId, Gone, Lane, LegId, Now, Registration, SignalEvent, SignalOrder,
+    limits::SIP_BYTES_UDP,
 };
 
 use crate::{
     complaints::Complaints,
+    disk::Disk,
     link::Seen,
     queue::{Crowd, Full, Message, Receiver, Sender},
     watchdog::{self, Pulse},
@@ -33,6 +35,8 @@ use crate::{
 
 /// How many messages are read before orders and timers get their turn again.
 const PACKETS_IN_A_ROW: usize = 64;
+/// How often the disk hears where the phones are.
+const PHONES_EVERY: Duration = Duration::from_secs(5);
 /// How long phones have to hear that their calls have ended, when the engine stops or a part of it
 /// has failed. It is enough for one repeat.
 pub const GOODBYE: Duration = Duration::from_secs(1);
@@ -78,7 +82,9 @@ pub trait Signalling: Send + 'static {
     fn due(&mut self, now: Now, out: &mut Out);
     fn next_due(&self) -> Option<Duration>;
     /// The phones that have signed in.
-    fn registered(&self, now: Now) -> Vec<DeviceId>;
+    fn registrations(&self, now: Now) -> Vec<Registration>;
+    /// What an earlier engine has said about its phones.
+    fn restore(&mut self, now: Now, kept: Vec<Registration>, out: &mut Out);
     /// Who has sent something from where no phone can be, and how often.
     fn dropped(&self) -> Vec<(IpAddr, u32)>;
     /// How many legs there are, also those that only finish their last messages.
@@ -112,9 +118,12 @@ impl Signalling for Sip {
         Sip::next_due(self)
     }
 
-    fn registered(&self, now: Now) -> Vec<DeviceId> {
-        let kept = Sip::registrations(self, now).into_iter();
-        kept.map(|registration| registration.device).collect()
+    fn registrations(&self, now: Now) -> Vec<Registration> {
+        Sip::registrations(self, now)
+    }
+
+    fn restore(&mut self, now: Now, kept: Vec<Registration>, out: &mut Out) {
+        Sip::restore(self, now, kept, out);
     }
 
     fn dropped(&self) -> Vec<(IpAddr, u32)> {
@@ -150,6 +159,9 @@ pub struct NetworkThread<S> {
     pub crowd: Crowd,
     /// `GOODBYE`, except in tests.
     pub goodbye: Duration,
+    /// Where the last engine has seen phones.
+    pub were_here: Vec<Registration>,
+    pub disk: Disk,
     pub state: State,
 }
 
@@ -161,6 +173,8 @@ pub struct State {
     /// not be said again, and without it the phone would not ring.
     phones: BTreeMap<DeviceId, SignalEvent>,
     is_busy: bool,
+    /// When the disk last heard of the phones, counted from the start.
+    told_disk: Duration,
     troubles: Troubles,
 }
 
@@ -173,6 +187,10 @@ impl<S: Signalling> NetworkThread<S> {
         let mut end = None;
         // One byte more than allowed, so that `Sip` sees which messages are too long.
         let mut bytes = vec![0; SIP_BYTES_UDP + 1];
+        let were_here = mem::take(&mut self.were_here);
+        if !were_here.is_empty() {
+            self.step(|signalling, now, out| signalling.restore(now, were_here, out));
+        }
         while !self.orders.is_over() && !self.has_come(end) {
             pulse.beat();
             let next = self.signalling.next_due().into_iter().chain(end).min();
@@ -199,8 +217,18 @@ impl<S: Signalling> NetworkThread<S> {
             if self.has_come(self.signalling.next_due()) {
                 self.step(S::due);
             }
+            if self.has_come(Some(self.state.told_disk.saturating_add(PHONES_EVERY))) {
+                self.tell_the_disk();
+            }
         }
+        self.tell_the_disk();
         self.say_goodbye(end, pulse).await;
+    }
+
+    fn tell_the_disk(&mut self) {
+        let now = self.clock.now();
+        self.disk.phones(now, self.signalling.registrations(now));
+        self.state.told_disk = now.since_start;
     }
 
     /// Nobody decides about calls any more. What phones say now is not read: they repeat it, and the
@@ -237,7 +265,8 @@ impl<S: Signalling> NetworkThread<S> {
                 }
             }
             Order::Look(mut seen, say) => {
-                seen.registered = self.signalling.registered(self.clock.now());
+                let phones = self.signalling.registrations(self.clock.now());
+                seen.registered = phones.into_iter().map(|phone| phone.device).collect();
                 seen.dropped = self.signalling.dropped();
                 let _ = say.send(seen);
             }
@@ -413,6 +442,9 @@ mod tests {
 
     use super::*;
     use crate::{
+        disk::{DiskThread, disk},
+        files::made_up::MadeUp,
+        kept::Kept,
         queue::queue,
         test_support::{Diary, HERE, LANES, LONG, hear, leg, phone, record},
     };
@@ -427,6 +459,8 @@ mod tests {
         Busy(bool),
         /// With its revision.
         Site(u64),
+        /// How many phones.
+        Restored(usize),
     }
 
     /// Answers each message with its length and an event, and then breaks if it began with `BROKEN`.
@@ -478,8 +512,14 @@ mod tests {
             assert!(site.revision != u64::from(BROKEN), "on purpose");
         }
 
-        fn registered(&self, _: Now) -> Vec<DeviceId> {
-            vec![device(1)]
+        fn registrations(&self, _: Now) -> Vec<Registration> {
+            vec![was_here(1)]
+        }
+
+        /// Breaks if there are two.
+        fn restore(&mut self, _: Now, kept: Vec<Registration>, _: &mut Out) {
+            self.told.add(Told::Restored(kept.len()));
+            assert!(kept.len() != 2, "on purpose");
         }
 
         fn dropped(&self) -> Vec<(IpAddr, u32)> {
@@ -538,10 +578,21 @@ mod tests {
         DeviceId::parse(&format!("d{n:016x}")).unwrap()
     }
 
+    fn was_here(n: u8) -> Registration {
+        Registration {
+            device: device(n),
+            contact: "sip:phone@192.168.1.5".into(),
+            address: ([192, 168, 1, 5], 5060).into(),
+            seconds_left: 60,
+        }
+    }
+
     struct Bench {
         told: Diary<Told>,
         address: SocketAddr,
         events: Receiver<Input>,
+        files: MadeUp,
+        disk: DiskThread<MadeUp>,
         thread: NetworkThread<StandIn>,
     }
 
@@ -556,6 +607,8 @@ mod tests {
         let socket = UdpSocket::bind((HERE, 0)).await.unwrap();
         let address = socket.local_addr().unwrap();
         let told = Diary::default();
+        let files = MadeUp::default();
+        let (disk, disk_thread) = disk(Kept::open_somewhere(files.clone()), Clock::start());
         let (inside, outside) = if gives_itself_orders {
             (Some(order), None)
         } else {
@@ -576,12 +629,16 @@ mod tests {
             to_exchange,
             crowd,
             goodbye: Duration::from_millis(40),
+            were_here: Vec::new(),
+            disk,
             state: State::default(),
         };
         let bench = Bench {
             told,
             address,
             events,
+            files,
+            disk: disk_thread,
             thread,
         };
         (bench, outside)
@@ -633,6 +690,59 @@ mod tests {
         assert_eq!(place(Told::Order(2)) + 1, place(Told::Order(1)));
         assert!(place(Told::Order(1)) <= PACKETS_IN_A_ROW + 2);
         assert!(place(Told::Due) <= 2 * PACKETS_IN_A_ROW + 3);
+    }
+
+    /// The first thing that `Sip` hears, so that the first call finds its phone.
+    #[tokio::test]
+    async fn phones_are_where_the_last_engine_has_seen_them() {
+        // With two, it breaks. Then they have to sign in again, and everything else goes on.
+        let pulse = Pulse::default();
+        for count in [1, 2] {
+            let (mut bench, orders) = bench(false).await;
+            bench.thread.were_here = vec![was_here(1); count];
+            let orders = orders.unwrap();
+            orders.send(order(Lane::Ordinary, 1)).unwrap();
+            drop(orders);
+            let run = bench.thread.run(pending(), &pulse);
+            time::timeout(LONG, run).await.unwrap();
+            let told = bench.told.take();
+            assert_eq!(told[0], Told::Restored(count));
+            assert_eq!(*told.last().unwrap(), Told::Order(1));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_disk_hears_where_the_phones_are() {
+        let found = |files: &MadeUp| {
+            let copy = files.power_cut(&mut types::Repeatable::new(1));
+            let now = Clock::start().now().wall;
+            Kept::open_somewhere(copy).read_phones(now).len()
+        };
+        let pulse = Pulse::default();
+        // At the end, whoever has asked for it.
+        let (bench, orders) = bench(false).await;
+        drop(orders);
+        bench.thread.run(pending(), &pulse).await;
+        assert_eq!(found(&bench.files), 0);
+        bench.disk.run();
+        assert_eq!(found(&bench.files), 1);
+
+        // And in the middle, because nobody asks before a fault.
+        let (mut bench, orders) = self::bench(false).await;
+        bench.thread.clock = Clock::started(PHONES_EVERY);
+        let disk = std::thread::spawn(|| bench.disk.run());
+        let files = bench.files;
+        let is_known = async {
+            while found(&files) == 0 {
+                time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::select! {
+            () = bench.thread.run(pending(), &pulse) => panic!("it has ended"),
+            known = time::timeout(LONG, is_known) => known.unwrap(),
+        }
+        drop(orders);
+        disk.join().unwrap();
     }
 
     /// Each of the three ways in breaks once, after it has given something.
