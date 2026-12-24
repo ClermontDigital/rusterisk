@@ -2,6 +2,7 @@ use types::{Dialled, FullNumber, OfferId, Refusal, Rejection, Side, ToSend, Trun
 
 use super::*;
 use crate::{
+    asking::Outside,
     leg::{Context, Leg, NewCall, Party},
     message::{Parsed, parse},
 };
@@ -586,7 +587,7 @@ fn only_a_phone_over_udp_is_called_again_after_a_100() {
             && let Some(next) = leg.next_due()
         {
             context.now = next;
-            leg.due(&mut context);
+            leg.due(Outside::Unknown, &mut context);
             for (_, message) in context.out.packets.drain(..) {
                 assert_eq!(message, invite);
                 repeats.push(next.as_secs_f64());
