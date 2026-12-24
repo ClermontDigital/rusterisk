@@ -375,12 +375,13 @@ fn one_call() {
         id: T0,
         sdp: sdp("our answer"),
     });
+    // The caller may speak as soon as it knows, so by then the two have to hear each other.
     let expected = [
+        Output::Sound(SoundOrder::Join { a: A, b: B }),
         Output::Signal(SignalOrder::Answer {
             leg: A,
             sdp: sdp("our answer"),
         }),
-        Output::Sound(SoundOrder::Join { a: A, b: B }),
     ];
     assert_eq!(out, expected);
     assert_eq!(bench.signal(SignalEvent::Confirmed { leg: A }), []);
