@@ -51,10 +51,19 @@ pub enum State {
 #[derive(Debug)]
 pub enum Round {
     /// The phone waits for our answer, or for our offer.
-    Theirs { id: OfferId, sdp: Option<Sdp> },
+    Theirs {
+        id: OfferId,
+        sdp: Option<Sdp>,
+    },
     /// It has got the offer that it wanted.
-    Late { id: OfferId, ours: Sdp },
-    Ours { id: OfferId, ours: Sdp },
+    Late {
+        id: OfferId,
+        ours: Sdp,
+    },
+    Ours {
+        id: OfferId,
+        ours: Sdp,
+    },
 }
 
 impl Round {
@@ -70,7 +79,10 @@ impl Round {
 /// How a phone answers an offer.
 #[derive(Debug, Clone, Copy)]
 pub enum Reply {
-    Yes { can: &'static str, all: bool },
+    Yes {
+        can: &'static str,
+        all: bool,
+    },
     No,
     /// It has just made an offer itself.
     Cross,
@@ -290,7 +302,10 @@ impl Sip {
             }
             SignalOrder::Accept { leg, id, sdp } => {
                 if let Some(it) = self.legs.get_mut(&leg)
-                    && let Some(Round::Theirs { id: known, sdp: said }) = &it.round
+                    && let Some(Round::Theirs {
+                        id: known,
+                        sdp: said,
+                    }) = &it.round
                     && *known == id
                 {
                     match said.clone() {
