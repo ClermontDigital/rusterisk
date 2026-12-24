@@ -220,6 +220,40 @@ fn both_want_something_at_once() {
     });
 }
 
+/// Whoever presses hold waits for it. With single packets lost, three attempts take 1.5 seconds,
+/// and a phone that has met an offer of ours waits up to 4 before it tries again.
+#[test]
+fn both_have_their_answers_soon() {
+    const DELAYS: [u64; 8] = [0, 1, 2, 4, 7, 20, 100, 300];
+    for (weather, longest) in [(Weather::Fine, 5), (Weather::EveryThird, 20)] {
+        for seed in 0..160 {
+            let n = seed as usize;
+            let delay = Duration::from_millis(DELAYS[n % 8]);
+            let first = n / 8 % 2;
+            let setup = Setup {
+                weather,
+                seed,
+                ..Setup::default()
+            };
+            let mut office = talking(setup, |_| {}).unwrap();
+            office.offers_may_cross = true;
+            for (count, change) in (1..).zip([Change::Hold, Change::GoOn]) {
+                wants(&mut office, first, change);
+                office.run(delay);
+                wants(&mut office, 1 - first, Change::Move);
+                let what = format!("answer {count} for both, {weather:?}, seed {seed}");
+                office.wait(what, longest * SECOND, |o| {
+                    [0, 1].iter().all(|who| replies(o, *who).len() >= count)
+                });
+                for who in [0, 1] {
+                    assert_eq!(replies(&office, who), vec![200; count], "seed {seed}");
+                }
+            }
+            close(office);
+        }
+    }
+}
+
 /// RFC 3264, 8 wants the number of a description to go up by one. We make an offer for a phone that
 /// has just made one itself, and count it although it never leaves. No phone is known that minds.
 #[test]
