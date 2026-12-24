@@ -56,11 +56,12 @@ export function triesAgain({ pending, set_aside: aside }: Status): boolean {
 }
 
 /** The engine has what these are about all the same. It lacks what any other problem is about. */
-export const SMALL_PROBLEMS: Record<string, string> = {
-  "Shows its number:":
+export const SMALL_PROBLEMS: Record<string, () => string> = {
+  "Shows its number:": () =>
     "Other phones show its number, because its name is not valid. Give it a new name.",
-  "Shown without its name": "It works, but these pages cannot show its name.",
-  "Not woken:": "It does not ring while its app is closed.",
+  "Shown without its name": () => "It works, but these pages cannot show its name.",
+  "Not woken:": () =>
+    APPS.canConnect ? "It does not ring while its app is closed." : "The server cannot wake it.",
 };
 
 /** Such a row is only about where a call goes next. Whoever has it stays, with all phones. */
@@ -72,7 +73,7 @@ export function smallProblem({ row, rule }: Problem): string | null {
     return `Calls that nobody takes there end, and do not go on to where they should. ${rule}`;
   }
   const known = Object.entries(SMALL_PROBLEMS).find(([start]) => rule.startsWith(start));
-  return known?.[1] ?? null;
+  return known?.[1]() ?? null;
 }
 
 /** An extension whose number the server cannot say. It gives the ID then, which nobody knows. */

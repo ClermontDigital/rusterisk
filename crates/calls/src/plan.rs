@@ -6,13 +6,6 @@ use std::net::IpAddr;
 use link::{Device, Extension, Site, Target};
 use types::{Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, OfficeId, Shown};
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Plan {
-    Emergency(EmergencyPlan),
-    Ordinary(OrdinaryPlan),
-    Refuse(Cause),
-}
-
 /// A type of its own, so that nothing made for ordinary calls can be applied to it by mistake.
 #[derive(Debug, PartialEq, Eq)]
 pub struct EmergencyPlan {
@@ -39,19 +32,23 @@ pub enum Step {
     BreakSound,
 }
 
-/// Emergency numbers come before everything else, also before an extension with that number and
-/// before the question of who is calling.
-pub fn plan(site: &Site, from: &Caller, dialled: &Dialled) -> Plan {
-    if let Some(number) = dialled.emergency() {
-        return Plan::Emergency(EmergencyPlan { number });
-    }
-    match ordinary(site, from, dialled) {
-        Ok(plan) => Plan::Ordinary(plan),
-        Err(why) => Plan::Refuse(why),
+/// For every phone, emergency numbers come before everything else, also before an extension with
+/// that number and before the question of whose phone it is. The site is not asked, so nothing that
+/// is wrong there can matter to whoever calls for help.
+///
+/// Only phones call for help. A call on a line comes in, whatever number it is for.
+pub fn emergency(from: &Caller, dialled: &Dialled) -> Option<EmergencyPlan> {
+    match from {
+        Caller::Device(_) | Caller::Stranger => {
+            let number = dialled.emergency()?;
+            Some(EmergencyPlan { number })
+        }
+        Caller::Trunk(_) => None,
     }
 }
 
-fn ordinary(site: &Site, from: &Caller, dialled: &Dialled) -> Result<OrdinaryPlan, Cause> {
+/// For every call that is not for help. The error is why nobody rings.
+pub fn plan(site: &Site, from: &Caller, dialled: &Dialled) -> Result<OrdinaryPlan, Cause> {
     let Caller::Device(id) = from else {
         return Err(Cause::NotAllowed);
     };
@@ -88,8 +85,16 @@ fn fault(dialled: &Dialled) -> Option<Step> {
     match dialled.as_str() {
         "*990" => Some(Step::Break),
         "*992" => Some(Step::BreakSound),
+        "*994" => panic!("the fault that someone has dialled"),
         _ => None,
     }
+}
+
+/// After this one, the next search for an office breaks. Nobody has the number, and the phone hears
+/// that.
+#[cfg(any(test, feature = "faults"))]
+pub fn breaks_an_office(dialled: &Dialled) -> bool {
+    dialled.as_str() == "*995"
 }
 
 #[cfg(not(any(test, feature = "faults")))]

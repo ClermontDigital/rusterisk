@@ -84,7 +84,7 @@ export function VoicemailOf({ extension, loaded }: Props) {
   const testMail = useAction(async () => {
     setSaid(null);
     const sending = ifUnanswered("test_mail_unanswered", api.sendTestMail(number));
-    await ifRefused(429, "too_many_mails", sending);
+    await ifRefused("too_many_attempts", "too_many_mails", sending);
     const isConfirmed = voicemail !== null && isMailed(voicemail);
     setSaid({
       at: "mail",
