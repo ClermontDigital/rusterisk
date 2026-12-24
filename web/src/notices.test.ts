@@ -96,6 +96,12 @@ test("what the server does not say, or says in new words, is never taken for goo
   const again_at = "soon";
   for (const change of [
     { engine_status: { version: "0.1.0" } },
+    { engine_status: { version: "0.1.0", warnings: [null] } },
+    { engine_status: { version: "0.1.0", warnings: [{ text: "It is short of memory." }] } },
+    { removed_phones: [null] },
+    { removed_phones: [{ extension: "101" }] },
+    { removed_phones: [{ username: "d1" }] },
+    { removed_phones: [{ username: "d1", extension: 101 }] },
     { engine_trouble: { kind: "silent" } },
     { engine_trouble: { reason: "No." } },
     { pending: { reason: "", state: "not_applied" } },
