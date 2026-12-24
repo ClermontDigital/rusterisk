@@ -158,6 +158,8 @@ fn asides() -> [String; 4] {
 
 pub struct Kept<F> {
     files: F,
+    /// What the clock said when the engine started.
+    started: Timestamp,
     record: Record,
     /// As it is on the disk. `None`: nobody knows.
     written: Option<Record>,
@@ -177,9 +179,8 @@ pub struct Kept<F> {
     is_ending: bool,
     /// When a site of this format was first on the disk, until the others are gone.
     first_saved: Option<Duration>,
-    /// Whether there are files that were left out, and when they go.
+    /// Whether there are files that were left out.
     has_asides: bool,
-    asides_go_at: Option<Duration>,
     /// When to do again what has failed.
     again: Option<Duration>,
     /// When a site that was left out gets another try.
@@ -193,14 +194,15 @@ pub struct Kept<F> {
 impl<F: Files> Kept<F> {
     /// This counts as a start. `machine` says which start of the machine it belongs to, if anyone
     /// knows.
-    pub fn open(files: F, machine: Option<Box<str>>) -> Self {
-        let mut kept = Self::open_uncounted(files);
+    pub fn open(files: F, machine: Option<Box<str>>, now: Now) -> Self {
+        let mut kept = Self::open_uncounted(files, now);
         kept.counts = true;
-        kept.leaves_out = kept.record.begin(machine, RELEASE);
+        kept.leaves_out = kept.record.begin(machine, RELEASE, now.wall);
         // Before anything else is read, because that can be what the engine fails with.
         kept.catch_up(Duration::ZERO);
         if kept.leaves_out != LeavesOut::Nothing {
             warn!("the engine has failed again and again, so its phones have to sign in again");
+            kept.record.asides_go_at = None;
             if let Err(error) = Phones::leave_out(&kept.files) {
                 warn!(%error, "what is known about the phones stays where it is");
             }
@@ -208,16 +210,28 @@ impl<F: Files> Kept<F> {
         kept
     }
 
+    /// For tests in which neither the machine nor the time matters.
+    #[cfg(test)]
+    pub fn open_somewhere(files: F) -> Self {
+        let now = Now {
+            since_start: Duration::ZERO,
+            wall: Timestamp::UNIX_EPOCH,
+        };
+        Self::open(files, None, now)
+    }
+
     /// For an engine that has its site from elsewhere. If it fails, nothing here is to blame, until
     /// the server has sent a site.
-    pub fn open_uncounted(files: F) -> Self {
+    pub fn open_uncounted(files: F, now: Now) -> Self {
         let read = files::read_json(&files, RECORD, RECORD_BYTES);
         let written: Option<Record> = read.unwrap_or_else(|error| {
             warn!(file = RECORD, %error, "a file on the disk cannot be read");
             None
         });
+        let started = now.wall.checked_sub(now.since_start);
         Self {
             files,
+            started: started.unwrap_or(now.wall),
             record: written.clone().unwrap_or_default(),
             written,
             leaves_out: LeavesOut::Nothing,
@@ -230,7 +244,6 @@ impl<F: Files> Kept<F> {
             is_ending: false,
             first_saved: None,
             has_asides: false,
-            asides_go_at: None,
             again: None,
             try_at: None,
             can_try: false,
@@ -319,7 +332,8 @@ impl<F: Files> Kept<F> {
         small.or_else(|| small_again(self))
     }
 
-    fn set_aside(&self, place: Place) {
+    fn set_aside(&mut self, place: Place) {
+        self.record.asides_go_at = None;
         let path = place.path();
         if let Err(error) = files::rename(&self.files, &path, &place.aside()) {
             warn!(file = path, %error, "a file on the disk stays where it is");
@@ -499,6 +513,7 @@ impl<F: Files> Kept<F> {
         self.since = now;
         self.is_good = false;
         self.counts = true;
+        self.record.is_running = !self.is_ending;
         self.record.is_reading = false;
         self.plan(now);
         if !is_new && self.has_phones {
@@ -549,6 +564,7 @@ impl<F: Files> Kept<F> {
         self.is_ending = true;
         if self.counts {
             self.record.at_risk = false;
+            self.record.is_running = false;
         }
         self.catch_up(now);
     }
@@ -569,6 +585,16 @@ impl<F: Files> Kept<F> {
         (!in_use.is_some_and(is_another)).then_some(failed.revision)
     }
 
+    /// When the engine has failed. Who asks looks which ones are still of interest.
+    pub fn failed_at(&self) -> &[Timestamp] {
+        &self.record.failed_at
+    }
+
+    /// Something could not be written, and will be tried again.
+    pub fn is_behind(&self) -> bool {
+        self.again.is_some()
+    }
+
     /// The rule that the site in use breaks, if it was kept by a release with other rules.
     pub fn breaks(&self) -> Option<&str> {
         self.in_use.as_ref()?.breaks.as_deref()
@@ -585,12 +611,21 @@ impl<F: Files> Kept<F> {
         is_open.then(|| self.since.saturating_add(GOOD_AFTER))
     }
 
+    /// Not before the site in use has worked for a minute with this start as well.
+    fn asides_go_at(&self) -> Option<Duration> {
+        let is_open = self.is_good && self.has_asides;
+        let go_at = self.record.asides_go_at.filter(|_| is_open)?;
+        // Below nothing if it was before this start.
+        let from_start = Duration::try_from(go_at.duration_since(self.started));
+        Some(from_start.unwrap_or_default())
+    }
+
     /// When to call `due`, counted from the start.
     pub fn next_due(&self) -> Option<Duration> {
         let first_saved = self.first_saved;
         let others = first_saved.map(|first| first.saturating_add(OTHER_FORMATS_STAY));
         let try_at = self.try_at.filter(|_| !self.can_try);
-        let asides = self.asides_go_at;
+        let asides = self.asides_go_at();
         let all = [self.good_at(), others, asides, self.again, try_at];
         all.into_iter().flatten().min()
     }
@@ -614,8 +649,9 @@ impl<F: Files> Kept<F> {
             self.first_saved = None;
             self.remove_other_formats();
         }
-        if self.asides_go_at.is_some_and(has_come) {
+        if self.asides_go_at().is_some_and(has_come) {
             self.remove_asides();
+            self.catch_up(now);
         }
     }
 
@@ -627,6 +663,7 @@ impl<F: Files> Kept<F> {
             self.save_small(),
             {
                 self.note_risk();
+                self.plan_asides(now);
                 self.save_record()
             },
             self.phones.save(&self.files),
@@ -640,12 +677,19 @@ impl<F: Files> Kept<F> {
             _ => {}
         }
         self.again = failed.map(|_| now.saturating_add(TRY_AGAIN));
-        let are_of_use = !self.is_good || !self.has_phones || !self.record.left_out.is_empty();
-        if are_of_use || !self.has_asides {
-            self.asides_go_at = None;
-        } else {
-            let go_at = now.saturating_add(ASIDES_STAY);
-            self.asides_go_at.get_or_insert(go_at);
+    }
+
+    /// The sites that were left out are of no more use once a whole one is good. A new start does
+    /// not make them stay any longer.
+    fn plan_asides(&mut self, now: Duration) {
+        if self.record.reads_nothing || !self.record.left_out.is_empty() {
+            self.record.asides_go_at = None;
+        } else if self.is_good && self.has_phones && self.has_asides {
+            let latest = self.started.checked_add(now.saturating_add(ASIDES_STAY));
+            let latest = latest.unwrap_or(self.started);
+            // If the clock was wrong when it was written, a day is still the most.
+            let go_at = self.record.asides_go_at.unwrap_or(latest).min(latest);
+            self.record.asides_go_at = Some(go_at);
         }
     }
 
@@ -661,6 +705,8 @@ impl<F: Files> Kept<F> {
                 // The next start reads again, and must not find what the engine could not read.
                 let current = Place::Current;
                 files::rename(&self.files, &current.path(), &current.aside())?;
+                self.has_asides = true;
+                self.record.asides_go_at = None;
             }
             in_use.source = match place {
                 Place::Small => Source::Small,
@@ -737,7 +783,7 @@ impl<F: Files> Kept<F> {
     }
 
     fn remove_asides(&mut self) {
-        self.asides_go_at = None;
+        self.record.asides_go_at = None;
         let removed = asides()
             .into_iter()
             .try_for_each(|path| self.files.remove(&path));

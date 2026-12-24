@@ -13,7 +13,7 @@ use std::{
 
 use link::Site;
 use tokio::{sync::oneshot, time};
-use types::{Now, Registration};
+use types::{Now, Registration, Timestamp};
 
 use crate::{
     files::{Files, InUse, reserve::Reserve},
@@ -65,8 +65,14 @@ pub struct Report {
     pub can_try: bool,
     /// The rule that the site in use breaks.
     pub breaks: Option<Box<str>>,
+    /// When the engine has failed. Some of it can be long ago.
+    pub failed_at: Vec<Timestamp>,
+    /// It has failed while it was reading, so it reads as little as it can.
+    pub reads_nothing: bool,
     /// It has no room for the reserve.
     pub is_full: bool,
+    /// Something is not on it that should be there.
+    pub is_behind: bool,
     /// It has not answered for longer than anyone waits for it.
     pub is_slow: bool,
 }
@@ -251,9 +257,9 @@ impl Opening {
         };
         self.shared.state().busy_since = Some(Instant::now());
         let mut kept = if needs_site {
-            Kept::open(files, world::machine())
+            Kept::open(files, world::machine(), clock.now())
         } else {
-            Kept::open_uncounted(files)
+            Kept::open_uncounted(files, clock.now())
         };
         // Before a site is chosen, so that the next start knows that the engine was still reading.
         let shelf = open_shelf(&kept);
@@ -433,12 +439,16 @@ impl<F: Files> DiskThread<F> {
     }
 
     fn publish(&self) {
+        let journal = self.shelf.as_ref().and_then(Shelf::next_due);
         let report = Report {
             saved: self.kept.saved().cloned(),
             failed_with: self.kept.failed_with(),
             can_try: self.kept.can_try(),
             breaks: self.kept.breaks().map(Into::into),
+            failed_at: self.kept.failed_at().to_vec(),
+            reads_nothing: self.kept.reads_nothing(),
             is_full: self.reserve.is_missing(),
+            is_behind: self.kept.is_behind() || journal.is_some(),
             is_slow: false,
         };
         self.shared.state().report = report;

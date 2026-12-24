@@ -608,7 +608,7 @@ mod tests {
         let address = socket.local_addr().unwrap();
         let told = Diary::default();
         let files = MadeUp::default();
-        let (disk, disk_thread) = disk(Kept::open(files.clone(), None), Clock::start());
+        let (disk, disk_thread) = disk(Kept::open_somewhere(files.clone()), Clock::start());
         let (inside, outside) = if gives_itself_orders {
             (Some(order), None)
         } else {
@@ -716,7 +716,7 @@ mod tests {
         let found = |files: &MadeUp| {
             let copy = files.power_cut(&mut types::Repeatable::new(1));
             let now = Clock::start().now().wall;
-            Kept::open(copy, None).read_phones(now).len()
+            Kept::open_somewhere(copy).read_phones(now).len()
         };
         let pulse = Pulse::default();
         // At the end, whoever has asked for it.

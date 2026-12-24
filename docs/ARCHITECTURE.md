@@ -212,10 +212,10 @@ The server saves an entry and its number in one database transaction and then co
 
 | In `/var/lib/engine` | For |
 |---|---|
-| `lock`, `starts.json` | Only one engine can use the volume. How often it failed within a minute, on which start of the machine and with which release, the site that it is about to use, and the one that it has set aside |
+| `lock`, `starts.json` | Only one engine can use the volume. How often it failed within a minute, on which start of the machine and with which release, when it has failed in the last 24 hours, the site that it is about to use, the one that it has set aside, and when what it left out goes |
 | `sites/<format>/current.json`, `previous.json` | The site in use and the one before, with checksums. Written under a new name, saved and renamed. A site becomes `previous.json` only after it has run for a minute, and one that was set aside never does |
 | `emergency.json` | A small site with only what 000 needs: offices, lines, their main numbers, which lead to the extension for calls back, and no phones. Written when a site that has a line has run for a minute, or at once if there is none yet |
-| `*.aside.json` | What the engine has failed with. A day after it is of no more use, it goes, because it holds digests of phones that may have been removed |
+| `*.aside.json` | What the engine has failed with. A day after it is of no more use, it goes, because it holds digests of phones that may have been removed. A new start does not make it stay any longer |
 | `reserve` | 8 MB that are there only to be given up |
 | `registrations.json` | Where the desk phones are, and for how many seconds that is still good. Not until when, because the clock can be wrong after a power cut |
 | `journal/`, `emergency/`, `lines/` | The three stores `Calls`, `Emergency` and `Lines`, in files of up to 1,000 entries. Each line begins with its checksum, so a fault costs one entry and not the others |
@@ -230,9 +230,10 @@ The server saves an entry and its number in one database transaction and then co
 **If saved data makes the engine fail at every start,** it leaves out more each time: after three starts within a minute the registrations, then the current site, and then everything but `emergency.json`. Only a fault, a hang or a kill counts. A stop on request does not, from the signal on, and neither does a setting, a port or an address that does not fit, or a machine that has started again. Phones on local networks can then still call 000. What it left out is kept, and the status says what happened. See "a site that was set aside" above.
 
 - If it fails with `emergency.json` as well, it runs without any site for a minute and tries that one again. If it fails again, the next try comes with those of the whole sites.
-- If it fails four times while it reads, nobody knows with which file. So it reads none, and then tries them one after the other as if they had been left out.
+- If it is still reading when it fails for the fourth time in a row, or later, nobody knows with which file. So it reads none, and then tries them one after the other as if they had been left out. If only the older site works then, the engine puts the newer one aside. The server does not hear of that, and sends it again like a new one.
 - With another release, the last failure does not count, and what was set aside gets another try. The new release may have repaired the fault, or the old one may never have had it.
-- With `RUSTERISK_SITE_FILE`, nothing of this is counted.
+- With `RUSTERISK_SITE_FILE`, nothing of this is counted until the server has sent a site. So it does not belong on a machine with a server: if the engine fails with the site of the server, no start would ever name it.
+- The status says how often the engine has ended in the last 24 hours without being asked to, however long it had run. A site that it fails with only after an hour is never set aside, so somebody has to see that.
 
 **A kept site that breaks a rule** is used all the same, and the status says which rule. The engine has written it itself, and a release with stricter rules must not leave an office without phones. Only a site that comes from the server is refused.
 
@@ -660,7 +661,7 @@ If the office address does not exist yet when the engine starts, it tries again 
 | `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` | **Planned.** `yes` or `no`. Whether phones on local networks can call emergency services when their sign-in fails. By default `yes`. While only `emergency.json` is in use, no phone can sign in, so they always can |
 | `RUSTERISK_EXTERNAL_ADDRESS` | **Planned.** The public address, which goes into messages to lines and to phones outside. An IPv4 address, or a name that is looked up every minute, where the last good answer stays. Without it, lines are told the office address, and the status warns |
 | `RUSTERISK_PLACE` | **Planned.** `office`, or `cloud` for a machine in a data centre. With `cloud`, there are no local networks unless `RUSTERISK_LOCAL_NETS` names them, or every machine in the same private network would count as a desk phone. By default `office` |
-| `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out. Without it, a new engine has no phones until the server sends a site. If the file is missing or wrong, the engine does not start |
+| `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out, and not for a machine with a server. Without it, a new engine has no phones until the server sends a site. If the file is missing or wrong, the engine does not start |
 | `RUSTERISK_LOG` | How much is logged, such as `info` or `debug` |
 
 These are for tests only, and an engine in an office has none of them:

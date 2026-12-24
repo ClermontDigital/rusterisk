@@ -39,7 +39,7 @@ fn bench(user: u32, site: Option<Site>) -> Bench {
 
 fn bench_at(folder: TempDir, path: PathBuf, user: u32, site: Option<Site>) -> Bench {
     let files = MadeUp::default();
-    let kept = Kept::open(files.clone(), None);
+    let kept = Kept::open_somewhere(files.clone());
     let site = site.map(Arc::new);
     bench_on(folder, path, user, site, (files, kept), Clock::start())
 }
@@ -613,7 +613,7 @@ fn the_status_says_that_the_disk_is_full() {
     let path = folder.path().join("engine.sock");
     let files = MadeUp::default();
     files.limit(1024 * 1024);
-    let kept = Kept::open(files.clone(), None);
+    let kept = Kept::open_somewhere(files.clone());
     let clock = Clock::start();
     let site = Some(Arc::new(site()));
     let bench = bench_on(folder, path, own_user(), site, (files, kept), clock);
@@ -627,11 +627,12 @@ fn the_status_says_that_the_disk_is_full() {
 #[test]
 fn the_status_says_that_the_kept_site_breaks_a_rule() {
     let files = MadeUp::default();
-    let mut kept = Kept::open(files.clone(), None);
+    let mut kept = Kept::open_somewhere(files.clone());
     let mut broken = site();
     broken.emergency[0].trunk = TrunkId(9);
     kept.uses(Duration::ZERO, Arc::new(broken));
-    let mut kept = Kept::open(files.clone(), None);
+    kept.end(Duration::ZERO);
+    let mut kept = Kept::open_somewhere(files.clone());
     let site = kept.choose();
     let folder = TempDir::new().unwrap();
     let path = folder.path().join("engine.sock");
@@ -640,6 +641,51 @@ fn the_status_says_that_the_kept_site_breaks_a_rule() {
     let warnings = bench.status(&mut bench.server()).warnings;
     let expected = format!("{BREAKS_A_RULE} emergency route 1: ");
     assert!(warnings.len() == 1 && warnings[0].starts_with(&expected));
+}
+
+#[test]
+fn the_status_says_what_the_disk_does_not_take() {
+    let files = MadeUp::default();
+    let mut kept = Kept::open_somewhere(files.clone());
+    files.fail(0..usize::MAX);
+    let site = Arc::new(site());
+    kept.uses(Duration::ZERO, Arc::clone(&site));
+    let (folder, clock) = (TempDir::new().unwrap(), Clock::start());
+    let path = folder.path().join("engine.sock");
+    let bench = bench_on(folder, path, own_user(), Some(site), (files, kept), clock);
+    let status = bench.status(&mut bench.server());
+    assert!(!status.saved);
+    assert_eq!(*status.warnings, [DISK_IS_BEHIND.into()]);
+}
+
+#[test]
+fn the_status_says_how_the_last_starts_have_ended() {
+    let clock = Clock::start();
+    let open = |files: &MadeUp| Kept::open(files.clone(), None, clock.now());
+    let warnings = |files: MadeUp| {
+        let mut kept = open(&files);
+        let site = kept.choose();
+        let folder = TempDir::new().unwrap();
+        let path = folder.path().join("engine.sock");
+        let bench = bench_on(folder, path, own_user(), site, (files, kept), clock);
+        bench.status(&mut bench.server()).warnings
+    };
+    let files = MadeUp::default();
+    let mut kept = open(&files);
+    kept.uses(Duration::ZERO, Arc::new(site()));
+    kept.due(Duration::from_secs(60));
+    let revision = 8;
+    kept.announce(Arc::new(Site { revision, ..site() }));
+    let (failed, aside) = (format!("{HAS_FAILED} 1"), format!("{SET_ASIDE} 8"));
+    assert_eq!(*warnings(files), [failed.into(), aside.into()]);
+
+    let files = MadeUp::default();
+    for _ in 0..4 {
+        open(&files);
+    }
+    let failed = format!("{HAS_FAILED} 4");
+    let expected = [NO_SITE.into(), READS_NOTHING.into(), failed.into()];
+    assert_eq!(*warnings(files), expected);
 }
 
 fn ended(n: u32) -> Entry {
@@ -894,7 +940,7 @@ fn a_new_site_is_written_down_before_anyone_uses_it() {
     let bench = bench(own_user(), Some(site()));
     let would_blame = || {
         let files = bench.files.power_cut(&mut types::Repeatable::new(1));
-        Kept::open(files, None).failed_with()
+        Kept::open_somewhere(files).failed_with()
     };
     let mut server = bench.server();
     for (revision, is_taken) in [(8, true), (9, false)] {
@@ -921,10 +967,10 @@ fn a_new_site_is_written_down_before_anyone_uses_it() {
 #[test]
 fn without_phones_it_tries_the_last_site_again_when_nobody_calls() {
     let files = MadeUp::default();
-    let mut kept = Kept::open(files.clone(), None);
+    let mut kept = Kept::open_somewhere(files.clone());
     kept.uses(Duration::ZERO, Arc::new(site()));
     let begin = || {
-        let mut kept = Kept::open(files.clone(), None);
+        let mut kept = Kept::open_somewhere(files.clone());
         let site = kept.choose();
         (kept, site)
     };

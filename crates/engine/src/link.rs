@@ -31,18 +31,18 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    DeviceId, JournalId, LegId, OfficeId,
+    DeviceId, JournalId, LegId, OfficeId, Timestamp,
     limits::{ALIVE_EVERY, SILENT_AFTER},
 };
 
 use crate::{
     complaints::Complaints,
-    disk::Disk,
+    disk::{self, Disk},
     journal::{Each, Journal},
     memory::{self, Level, Memory},
     queue::{Message, Sender},
     watchdog::{self, Pulse},
-    world::Clock,
+    world::{self, Clock},
 };
 
 const TRY_AGAIN: Duration = Duration::from_secs(1);
@@ -537,20 +537,9 @@ impl Desk {
         let site = self.site();
         let offices = site.as_deref().map(offices);
         let disk = self.disk.report();
-        let journal = self.journal.report(self.clock.now().wall);
         let is_on_disk = |site| disk.saved.as_ref().is_some_and(|it| Arc::ptr_eq(it, site));
         let saved = site.as_ref().is_some_and(is_on_disk);
-        let no_site = site.is_none().then_some(NO_SITE);
-        let is_full = disk.is_full.then_some(DISK_IS_FULL);
-        let is_slow = disk.is_slow.then_some(DISK_IS_SLOW);
-        let is_wrong = journal.is_server_wrong.then_some(SERVER_IS_WRONG);
-        let memory = self.memory.level().warning();
-        let warnings = [no_site, memory, is_full, is_slow, is_wrong];
-        let warnings = warnings.into_iter().flatten().map(Into::into);
-        let breaks = |rule| format!("{BREAKS_A_RULE} {rule}").into();
-        let breaks: Option<Box<str>> = disk.breaks.map(breaks);
-        let lost = |lost| format!("{JOURNAL_WAS_FULL} {lost}").into();
-        let lost: Option<Box<str>> = (journal.lost > 0).then(|| lost(journal.lost));
+        let warnings = self.warnings(site.is_some(), &disk);
         Some(Event::Status(Box::new(EngineStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             revision: site.map_or(0, |site| site.revision),
@@ -565,8 +554,35 @@ impl Desk {
             minutes: 0,
             overseas_minutes: 0,
             dropped: seen.dropped,
-            warnings: warnings.chain(breaks).chain(lost).collect(),
+            warnings,
         })))
+    }
+
+    /// Everything that somebody should look at.
+    fn warnings(&self, has_site: bool, disk: &disk::Report) -> Vec<Box<str>> {
+        let now = self.clock.now().wall;
+        let journal = self.journal.report(now);
+        let texts = [
+            (!has_site).then_some(NO_SITE),
+            self.memory.level().warning(),
+            disk.is_full.then_some(DISK_IS_FULL),
+            disk.is_behind.then_some(DISK_IS_BEHIND),
+            disk.is_slow.then_some(DISK_IS_SLOW),
+            disk.reads_nothing.then_some(READS_NOTHING),
+            journal.is_server_wrong.then_some(SERVER_IS_WRONG),
+        ];
+        let is_recent = |at: &&Timestamp| world::is_within_a_day(**at, now);
+        let failures = disk.failed_at.iter().filter(is_recent).count();
+        let breaks = disk.breaks.as_ref();
+        let more = [
+            (failures > 0).then(|| format!("{HAS_FAILED} {failures}")),
+            disk.failed_with.map(|it| format!("{SET_ASIDE} {it}")),
+            breaks.map(|it| format!("{BREAKS_A_RULE} {it}")),
+            (journal.lost > 0).then(|| format!("{JOURNAL_WAS_FULL} {}", journal.lost)),
+        ];
+        let texts = texts.into_iter().flatten().map(Into::into);
+        let more = more.into_iter().flatten().map(Into::into);
+        texts.chain(more).collect()
     }
 }
 
@@ -596,6 +612,18 @@ const DISK_IS_FULL: &str = "The disk is full, and the engine has no reserve left
 
 pub const DISK_IS_SLOW: &str =
     "The disk does not answer. Until it does, the engine keeps nothing of what happens.";
+
+const DISK_IS_BEHIND: &str = "The engine cannot write to its disk, and tries again every 10 \
+     seconds. Until then, a new start would begin with what is older.";
+
+const READS_NOTHING: &str = "The engine has failed again and again while it was reading its disk, \
+     so it reads as little as it can.";
+
+const HAS_FAILED: &str =
+    "The engine has ended without being asked to. So often in the last 24 hours:";
+
+const SET_ASIDE: &str =
+    "The engine has failed with a site of the server, and goes on without it. Its revision:";
 
 /// Another release has kept it, and had other rules.
 const BREAKS_A_RULE: &str = "The site that the engine has kept breaks a rule:";

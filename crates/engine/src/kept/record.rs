@@ -4,12 +4,16 @@
 use std::mem;
 
 use serde::{Deserialize, Serialize};
+use types::Timestamp;
 
 use super::Place;
+use crate::world::is_within_a_day;
 
 /// So many failures in a row cost what the engine knows about its phones, and each further one costs
 /// a site.
 const FAILURES_WITH_ALL: u32 = 3;
+/// So many failures are remembered. More often than that says no more.
+const REMEMBERED: usize = 100;
 /// There is room for two sites that were left out. More than that nobody could find any more.
 const LEFT_OUT: usize = 4;
 
@@ -54,6 +58,11 @@ pub struct Record {
     /// The engine has not run for a minute with what it uses, and nobody has asked it to stop. If
     /// the next start finds this, the engine has failed.
     pub at_risk: bool,
+    /// The same, however long it has run. A site that the engine fails with only after an hour is
+    /// never set aside, and somebody has to hear of it.
+    pub is_running: bool,
+    /// When a start has found that the last one had failed, within the last day.
+    pub failed_at: Vec<Timestamp>,
     /// It does not have a site yet.
     pub is_reading: bool,
     /// How often in a row it has failed in that minute.
@@ -69,6 +78,8 @@ pub struct Record {
     pub came_after: Option<Box<str>>,
     /// The sums of the sites that no start begins with.
     pub left_out: Vec<Box<str>>,
+    /// When the files go that were left out. `None`: they may still be of use.
+    pub asides_go_at: Option<Timestamp>,
     /// It has already tried the whole ones again.
     pub has_tried: bool,
     /// And the small one.
@@ -83,10 +94,17 @@ impl Record {
     /// The engine starts. If the machine has started again as well, nobody can say that the engine
     /// has failed. Most of the time it was the power. And nobody knows whether this release would
     /// fail as another one did.
-    pub fn begin(&mut self, machine: Option<Box<str>>, release: &str) -> LeavesOut {
+    pub fn begin(&mut self, machine: Option<Box<str>>, release: &str, at: Timestamp) -> LeavesOut {
         let is_another = differ(self.release.as_deref(), Some(release));
-        let is_blameless = is_another || differ(self.machine.as_deref(), machine.as_deref());
+        let had_no_power = differ(self.machine.as_deref(), machine.as_deref());
+        let is_blameless = is_another || had_no_power;
         let has_failed = self.at_risk && !is_blameless;
+        if mem::replace(&mut self.is_running, true) && !had_no_power {
+            self.failed_at.push(at);
+        }
+        self.failed_at.retain(|one| is_within_a_day(*one, at));
+        let too_many = self.failed_at.len().saturating_sub(REMEMBERED);
+        self.failed_at.drain(..too_many);
         self.machine = machine;
         self.release = Some(release.into());
         self.at_risk = true;
