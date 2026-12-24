@@ -287,6 +287,15 @@ async fn a_connection_of_the_front_gets_the_place_of_one_that_ends_after_it_came
     }
     assert!(start.elapsed() < AT_ONCE, "{:?}", start.elapsed());
     assert_eq!(logged.text(), "");
+
+    // By now each of them had to wait, and each has a place like any other.
+    assert!(is_closed(&mut office.front.ask().await).await);
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert_eq!(lines(&logged), 1, "{}", logged.text());
+    let _own = answered(&office.own, 8).await;
+    let log = logged.text();
+    let full = "every place for a connection is taken";
+    assert!(log.contains(full), "{log}");
 }
 
 /// Whatever the front does, and however many of its clients have gone again.
