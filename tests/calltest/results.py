@@ -47,13 +47,16 @@ BOTH = {
     "b8": "With RUSTERISK_START_EMPTY=yes, the engine takes the other database",
     "b9": "Another program holds the database for over a minute. The server says so and goes on",
     "b10": "The server's own database is stuck. It ends, Docker starts it again, and both agree",
+    "b11": "The engine stands still. The server says so, and both agree once it goes on",
+    "b12": "Several changes while the engine is away. It has them soon after it is back",
+    "b13": "The engine fails with a change again and again. It gets it three times and no more",
 }
 DISKS = {
     "0d": "Both programs run through all of this without a fault, and the engine stops when told",
-    "d1": "The database is held for 10 seconds while 300 entries come, and each is there once",
-    "d2": "The engine sets a site aside. The server says so, and the next change ends it for good",
-    "d3": "The server is killed 8 times while people call, and each call is there once",
-    "d4": "The engine is killed 4 times while people call, and each call is there once",
+    "d1": "The engine is killed 3 times while people call, and each call is there once",
+    "d2": "The database is held for 10 seconds while 300 entries come, and each is there once",
+    "d3": "The engine sets a site aside. The server says so, and the next change ends it for good",
+    "d4": "The server is killed 8 times while people call, and each call is there once",
     "d5": "The engine's disk is full, the server is away, the engine is killed: nothing is lost",
     "d6": "The engine's disk is an older copy, and each call is there once",
     "d7": "The engine's disk does not answer, and a change is in use all the same",
@@ -66,9 +69,11 @@ FAULTS = {
     "f3": "A part stalls. The engine is back within 10 seconds, and phones can call",
     "f4": "The pause does not cost the server its connection",
 }
-# Faults of the engine that are known and not repaired yet. These tests fail because of them. Once
-# one passes, the run fails until its line is gone from here.
-KNOWN_FAULTS = set()
+# Faults of the engine or the server that are known and not repaired yet. These tests fail because of
+# them. Once one passes, the run fails until its line is gone from here.
+KNOWN_FAULTS = {
+    "b12",  # the server waits longer after each change that fails, however soon one follows another
+}
 HOSTILE = {
     "0h": "The engine starts, runs through all of this without a fault, and stops when told",
     "h1": "Our own message for each case of RFC 4475 gets the right reply or none",
@@ -242,6 +247,6 @@ def summary(suite):
         print(f"  {'later':<12} {test:<3} {name}")
     known = len(KNOWN_FAULTS & set(wanted))
     print(f"\n{good} of {len(wanted)} are as expected" +
-          (f", {known} of them a known fault of the engine" if known else "") +
+          (f", {known} of them a known fault" if known else "") +
           (f". {len(later)} more wait for a later stage" if later else ""))
     return 0 if good == len(wanted) and not unknown else 1

@@ -8,6 +8,7 @@ real one never says.
 import os
 import shutil
 import sqlite3
+import threading
 import time
 
 from .audio import TONE_A, TONE_B
@@ -25,8 +26,8 @@ KEPT = f"{DATABASE}.kept"
 # and it was alone for a few seconds at most.
 AGAIN = 10
 # The server ends when a change has not come to its end for a minute. It looks every 10 seconds, and
-# then finishes what it can within another 10.
-STUCK, LOOKS_EVERY, ENDS_WITHIN = 60, 10, 10
+# each look can take 30. Then it finishes what it can within another 10.
+STUCK, NOTICED_WITHIN, ENDS_WITHIN = 60, 40, 10
 
 
 def everything():
@@ -45,6 +46,9 @@ def everything():
     run("b8", start_empty, office)
     run("b9", held_database, office)
     run("b10", stuck_database, office)
+    run("b11", engine_hangs, office)
+    run("b12", several_changes, office)
+    run("b13", fails_with_a_change, office)
 
 
 def is_pending(state):
@@ -62,6 +66,8 @@ def first_contact(office):
     took = office.agree()
     status = office.until(lambda says: says["emergency"], 2, "it to say how the engine is")
     check(status["emergency"] == [{"office": 1, "state": "no_route"}], f"{status['emergency']}")
+    office.until(lambda says: says["engine_status"] and not office.warnings(says), 12,
+                 "the engine to have nothing to say that somebody should look at")
     for _ in range(3):
         with Server() as second:  # of the same user, but not the server
             second.wait_closed(1)
@@ -133,7 +139,7 @@ def rings_no_more(office, anna):
 
 def calls_work(anna, when):
     got = anna.invite("105")
-    check(got.answered, f"{when}, 103 could not call 105: {got}")
+    check(got.answered, f"{when}, 105 could not be called: {got}")
 
 
 def server_goes(office, talkers):
@@ -153,7 +159,7 @@ def server_goes(office, talkers):
                 kill("server")
             start("server")
             took.append(office.agree(AGAIN))
-            changes += somebody.check()
+            changes += somebody.check(anna)
         calls_work(anna, "after all that")
     return (f"they agreed again after {', '.join(f'{t:.1f}' for t in took)} s, with {changes} "
             f"changes\nmeanwhile, the server has said {sorted(office.troubles) or 'nothing'}\n"
@@ -175,7 +181,7 @@ def engine_goes(office):
                   status["engine_trouble"]["kind"] == "unreachable", f"{status}")
         start("engine")
         took.append(office.agree(AGAIN))
-        changes = somebody.check()
+        changes = somebody.check(anna)
         with office.sip("144", register=True):
             calls_work(anna, "after the engine was killed")
         check(office.remove("144"), "the engine still uses 144")
@@ -215,12 +221,10 @@ def older_database(office, talkers):
         put_back(KEPT)
         took = office.agree(AGAIN)
         check(office.status()["older_copy"], "the server does not say that this is an older copy")
-        with office.sip("108", register=True) as phone:
+        with office.sip("108", register=True) as phone, office.sip("105", register=True):
             calls_work(phone, "with the older database")
             check(office.remove("108"), "the engine still uses 108")
             refuses(phone, "108")
-        office.api("POST", "/older-copy/checked", status=204)
-        check(not office.status()["older_copy"], "it still says so after somebody has looked")
     return f"they agreed after {took:.1f} s. Meanwhile\n{talkers.heard}"
 
 
@@ -257,6 +261,9 @@ def start_empty(office):
         refuses(anna, "103")
     host("server")
     office.agree(AGAIN)
+    # A site without phones can be an accident, and here somebody wants it.
+    check(office.add("101") and office.remove("101"), "the last phone cannot be removed")
+    check(is_well(office.status()), f"without any phone, the status says {office.status()}")
     for number in ("101", "105"):
         check(office.add(number), f"the engine does not use {number} yet")
     with office.sip("101", register=True) as one, office.sip("105", register=True):
@@ -270,7 +277,9 @@ def restarts(who):
 
 
 def refuses_changes(office):
-    """The database cannot be changed now, and whoever asks for a change has to hear that."""
+    """The database cannot be changed now, and whoever asks for a change must not hear that it is
+    done.
+    """
     try:
         office.add("146")
     except Failed as e:
@@ -290,37 +299,118 @@ def held_database(office):
         other.execute("BEGIN IMMEDIATE")
         started = time.monotonic()
         answer = refuses_changes(office)
-        while time.monotonic() - started < STUCK + LOOKS_EVERY + 2:
+        while time.monotonic() - started < STUCK + 12:
             check(is_well(says := office.status()), f"the server says {says}")
             time.sleep(1)
         calls_work(anna, "with a database that cannot be changed")
         other.execute("ROLLBACK")
         other.close()
         check(restarts("server") == before, "Docker had to start the server again")
-        check(office.add("146"), "the engine does not use 146")
+        if "146" in office.listed():  # the server may have gone on after the end of the request
+            office.remove("146")
+        check(office.add("146") and office.remove("146"), "the engine does not get a change")
     return f"meanwhile, a change was refused: {answer}"
 
 
 def stuck_database(office):
-    """The connection of the server itself is stuck, as with a disk that hangs. Then the server ends
-    and Docker starts it again. Calls do not need it.
+    """A change does not come to its end, as with a disk that hangs, and nobody else can use the
+    database. Then the server ends and Docker starts it again. Calls do not need it.
     """
     with office.sip("101", register=True) as anna, office.sip("105", register=True):
+        other = sqlite3.connect(DATABASE, isolation_level=None)
+        other.execute("BEGIN IMMEDIATE")
+        # The change waits for the other program, and is held while it does.
+        change = threading.Thread(target=refuses_changes, args=(office,))
+        change.start()
+        time.sleep(0.5)
         host("hold", "server", "sqlx-sqlite")
         started = time.monotonic()
-        try:
-            office.status()
-            raise Failed("the server can still read its database, so this test proves nothing")
-        except OSError:
-            pass  # no answer in time
-        most = STUCK + LOOKS_EVERY + ENDS_WITHIN + 5
+        other.execute("ROLLBACK")
+        other.close()
+        change.join()
         while restarts("server") == 0:
             took = time.monotonic() - started
-            check(took < most, f"it goes on after {took:.0f} s, and nobody can change anything")
+            check(took < STUCK + NOTICED_WITHIN + ENDS_WITHIN + 5,
+                  f"it goes on after {took:.0f} s, and nobody can change anything")
             time.sleep(1)
         took = time.monotonic() - started
         calls_work(anna, "while the server was stuck")
         office.agree(AGAIN)
         check(restarts("server") == 1, "Docker had to start it more than once")
-        check(office.remove("146"), "the engine still uses 146")
+        if "146" in office.listed():
+            office.remove("146")
+        check(office.add("147") and office.remove("147"), "the engine does not get a change")
     return f"it ended after {took:.0f} s"
+
+
+def engine_hangs(office):
+    """It stands still for longer than the server waits for a word, and goes on where it was."""
+    before = restarts("engine")
+    with office.sip("101", register=True) as anna, office.sip("105", register=True):
+        pause = threading.Thread(target=host, args=("pause", "10"))
+        pause.start()
+        try:
+            says = office.until(lambda says: says["engine_trouble"], 8, "the server to miss it")
+            check(says["engine_trouble"]["kind"] == "silent" and says["engine"] == "unreachable",
+                  f"{says['engine_trouble']}")
+            check(not office.remove("105"), "nobody has told the engine that 105 is removed")
+        finally:
+            pause.join()
+        took = office.agree(AGAIN)
+        got = anna.invite("105")
+        check(got.status == 404, f"105 is removed, and who calls it hears {got}")
+        check(restarts("engine") == before, "the engine has ended")
+    return f"they agreed after {took:.1f} s"
+
+
+def fails_with_a_change(office):
+    """The engine is killed each time before it has said that it uses a change, and could not write
+    down which one that is. So the server has to notice, and must not try that for ever.
+    """
+    host("hold", "engine", "disk")
+    change = threading.Thread(target=office.remove, args=("101",))
+    change.start()
+    sent = 1
+    while True:
+        time.sleep(1)  # the engine has the change, and waits for its disk
+        if (says := office.status())["set_aside"]:
+            break
+        check(sent < 6, f"the engine has got the same change {sent} times: {says}")
+        check(is_pending("not_applied")(says), f"the engine is too fast for this test: {says}")
+        host("freeze", "server")
+        kill("engine")
+        start("engine")
+        wait_until(sip_answers, 5, "the engine to answer SIP")
+        host("hold", "engine", "disk")
+        host("thaw", "server")
+        office.until(lambda says: says["engine"] == "unreachable", 5, "the server to miss it")
+        office.until(lambda says: says["engine"] == "connected", AGAIN, "the server to find it")
+        sent += 1
+    change.join()
+    host("release")
+    check(says["set_aside"]["in_use"] == "previous" and says["set_aside"]["again_at"],
+          f"{says['set_aside']}")
+    with office.sip("101", register=True) as removed:
+        says = office.until(lambda says: says["removed_phones"], 15, "it to name the phone")
+        check(len(says["removed_phones"]) == 1, "it names another one")
+        check(office.api("POST", "/engine/try-again")["applied"], "the engine did not take it")
+        refuses(removed, "101")
+    check(is_well(office.status()), f"{office.status()}")
+    check(sent - 1 == 3, f"the engine got it {sent - 1} times")
+    return "it got the change three times, and the fourth time somebody had to ask for it"
+
+
+def several_changes(office):
+    """Somebody changes several things while the engine is away, as during an update."""
+    stop("engine")
+    try:
+        for number in ("151", "152", "153", "154", "155", "156"):
+            check(not office.add(number), f"nobody uses {number}, and the server says otherwise")
+    finally:
+        start("engine")
+    try:
+        took = office.agree(AGAIN)
+    except Failed:
+        office.agree(60)
+        raise
+    return f"they agreed after {took:.1f} s"

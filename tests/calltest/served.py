@@ -65,6 +65,7 @@ class Talkers:
     def __exit__(self, failed, *_):
         if failed:
             self.first.hangup()
+            time.sleep(1)  # or the next call of these two would see the end of this one
             return
         talk(2, self.first, self.second)  # too short a call says nothing about its sound
         talked = time.monotonic() - self.started
