@@ -25,9 +25,9 @@ use rustls::{
 
 use crate::support::{
     Behind, Client, LONG, NAME, PAGES, PHONES_NAME, PROOF, Running, Site, Tried, address,
-    is_closed, local,
+    is_closed, local, long_hello,
     made::{self, Authority},
-    many_files, now, tcp, until,
+    many_files, much, now, tcp, until,
 };
 
 /// What a client says. The tests look for it in the log, where it must never be.
@@ -40,12 +40,6 @@ const LEFT_OUT: &str = " more connections have ended, and their lines were left 
 /// What a client is told that is refused before it has seen a certificate.
 fn refused() -> rustls::Error {
     rustls::Error::AlertReceived(AlertDescription::AccessDenied)
-}
-
-/// Bytes that are not the same from one place to the next, so that a piece that is lost or
-/// comes twice is noticed.
-fn much(bytes: usize) -> Vec<u8> {
-    (0..bytes).map(|at| (at % 251) as u8).collect()
 }
 
 /// The version of TLS and the word in the line about a connection.
@@ -201,23 +195,6 @@ fn nothing_of_one_connection_shortens_the_next() {
             assert_eq!(phone.tls.conn.tls13_tickets_received(), 0);
         }
     }
-}
-
-/// The beginning of a first message that says of itself that it is nearly as long as TLS allows,
-/// cut after so many bytes.
-fn long_hello(bytes: usize) -> Vec<u8> {
-    // A message of a handshake begins with its kind and its length in three bytes.
-    let mut message: Vec<u8> = vec![1, 0, 0xff, 0];
-    message.resize(4 + 0xff00, 0);
-    // It comes in records, each with its kind, a version, and its length in two bytes.
-    let mut sent: Vec<u8> = Vec::new();
-    for record in message.chunks(16_384) {
-        sent.extend([0x16, 0x03, 0x03]);
-        sent.extend(u16::try_from(record.len()).unwrap().to_be_bytes());
-        sent.extend(record);
-    }
-    sent.truncate(bytes);
-    sent
 }
 
 #[test]
