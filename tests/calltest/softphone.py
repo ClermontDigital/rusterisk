@@ -143,6 +143,23 @@ statmode_default off
         # The account is added over the control connection, not from the
         # accounts file, so that no registration event can be missed.
         self.command("uanew", self._account())
+        # Whoever calls this phone before it has the account gets a 404. This is the first command
+        # on the connection, so the first response is about it.
+        response = self._first_response()
+        if not response.get("ok"):
+            raise PhoneError(f"phone {self.name}: no account: {response.get('data')}")
+
+    def _first_response(self, timeout=10):
+        deadline = time.monotonic() + timeout
+        with self._changed:
+            while True:
+                for event in self.events:
+                    if event.get("response"):
+                        return event
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise PhoneError(f"phone {self.name}: did not say whether it has the account")
+                self._changed.wait(left)
 
     def _account(self):
         register = self.register if self.password else 0
