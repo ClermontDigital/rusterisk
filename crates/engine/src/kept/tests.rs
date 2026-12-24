@@ -802,6 +802,44 @@ fn another_release_begins_anew() {
     assert_eq!(kept.next_due(), None);
 }
 
+/// Without a note, it would do that at every start, and no failure would ever count.
+#[test]
+fn another_release_does_not_begin_anew_without_a_note() {
+    let (one_aside, mut kept) = without_the_last();
+    kept.due(at(60));
+    // This one is saved, and only the note about that is missing.
+    let (one_marked, mut kept, new) = with_a_third();
+    without_the_note(&one_marked, || kept.uses(at(100), new));
+    let only_one = MadeUp::default();
+    let (mut kept, _) = start_on("this", &only_one);
+    kept.announce(new_site(1));
+    without_the_note(&only_one, || kept.uses(at(5), new_site(1)));
+    only_one.remove(EMERGENCY).unwrap();
+
+    for (files, goes_on, begins_anew) in [
+        (one_aside, (cut(1), Some(2)), (cut(2), Some(2))),
+        (one_marked, (cut(2), Some(3)), (whole(3), None)),
+        (only_one, (whole(1), None), (whole(1), None)),
+    ] {
+        update(&files);
+        files.fail(0..usize::MAX);
+        let start = |files: &MadeUp| {
+            let (kept, site) = start_on("this", files);
+            (told(site), kept.failed_with())
+        };
+        for _ in 0..3 {
+            assert_eq!(start(&files), goes_on);
+        }
+        assert_eq!(start(&copy(&files)), begins_anew);
+
+        // The disk can also work again while the engine runs. The next start begins anew.
+        let (mut kept, _) = start_on("this", &files);
+        files.fail(0..0);
+        kept.due(at(10));
+        assert_eq!(&*written_by(&files, RELEASE), "another");
+    }
+}
+
 /// Its apps are missing, so only the server can say whether all of it works. It sends the site as
 /// soon as the engine does not name it any more.
 #[test]
@@ -1240,6 +1278,37 @@ fn the_first_site_is_not_given_up_after_one_failure() {
     kept.due(at(65));
     assert_eq!((found(&files), kept.failed_with()), (whole(1), None));
     assert_eq!(kept.record.failures, 0);
+}
+
+/// The engine has failed again and again with its first site, and has run without one since.
+fn a_minute_without_a_site() -> (MadeUp, Kept<MadeUp>) {
+    let files = MadeUp::default();
+    let (mut kept, _) = start_on("this", &files);
+    for _ in 0..4 {
+        kept.announce(new_site(1));
+        (kept, _) = start_on("this", &files);
+    }
+    assert_eq!(kept.failed_with(), Some(1));
+    kept.due(at(60));
+    (files, kept)
+}
+
+#[test]
+fn after_a_minute_without_a_site_the_next_one_is_not_named_after_one_failure() {
+    let (files, mut kept) = a_minute_without_a_site();
+    kept.announce(new_site(2));
+    let (kept, site) = start_on("this", &files);
+    assert_eq!((told(site), kept.failed_with()), (None, Some(1)));
+}
+
+#[test]
+fn after_a_minute_without_a_site_the_next_one_stays_if_it_is_saved() {
+    let (files, mut kept) = a_minute_without_a_site();
+    let new = new_site(2);
+    kept.announce(new.clone());
+    without_the_note(&files, || kept.uses(at(70), new));
+    let (kept, site) = start_on("this", &files);
+    assert_eq!((told(site), kept.failed_with()), (whole(2), Some(1)));
 }
 
 /// With that one, the phones can call each other.
