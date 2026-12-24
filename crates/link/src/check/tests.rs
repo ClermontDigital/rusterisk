@@ -434,8 +434,10 @@ fn trunks() {
     one(row, "The office has to exist.", |site| {
         site.trunks[0].office = OfficeId(2);
     });
-    let too_long = ["a"; 128].join(".");
-    let long_part = format!("{}.example.com", "a".repeat(64));
+    let longest = ["a"; 127].join(".");
+    let too_long = format!("a{longest}");
+    let longest_part = format!("{}.example.com", "a".repeat(63));
+    let too_long_part = format!("a{longest_part}");
     for host in [
         "",
         "sip.example.com:5060",
@@ -451,7 +453,7 @@ fn trunks() {
         "[2001:db8::1]",
         "2001:db8::1",
         &too_long,
-        &long_part,
+        &too_long_part,
     ] {
         let rule = "The server has to be a host name or an IPv4 address.";
         one(row, rule, |site| site.trunks[0].server = host.into());
@@ -463,6 +465,8 @@ fn trunks() {
         "203.0.113.10",
         "3cx.example.com",
         "SIP.Example.com",
+        &longest,
+        &longest_part,
     ] {
         good(|site| {
             site.trunks[0].server = host.into();
@@ -491,7 +495,9 @@ fn trunks() {
         let rule = "A network of a provider needs a length of at least /8.";
         one(row, rule, |site| site.trunks[0].networks.push(network));
     }
-    good(|site| site.trunks[0].networks.push(net("10.0.0.0/8")));
+    for network in ["10.0.0.0/8", "203.0.113.10/32", "2001:db8::1/128"] {
+        good(|site| site.trunks[0].networks.push(net(network)));
+    }
     for calls in [0, 101, u16::MAX] {
         one(row, "A trunk takes 1 to 100 calls at once.", |site| {
             site.trunks[0].calls = calls;
@@ -564,6 +570,7 @@ fn users_of_trunks() {
     }
     let longest = "a".repeat(128);
     for user in [
+        "7",
         "0733334444",
         "anna@example.com",
         "+61733334444",
