@@ -1,7 +1,7 @@
 //! What the tests of several threads need.
 
 use std::{
-    io::{ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     net::{Ipv4Addr, SocketAddr, UdpSocket},
     ops::RangeInclusive,
     os::unix::net::UnixStream,
@@ -50,6 +50,35 @@ impl<T> Diary<T> {
     pub fn take(&self) -> Vec<T> {
         std::mem::take(&mut self.0.lock().unwrap())
     }
+}
+
+/// What this says in the log, on this thread.
+pub fn log_of(run: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let log = || tracing_subscriber::fmt().with_ansi(false);
+    // While there is only one log, `tracing` asks the thread that comes to a line first whether
+    // anybody reads it. In a test without a log that is a no, and it counts for good and for all.
+    let nobody = log().with_writer(io::sink).finish();
+    let _ = tracing::subscriber::set_global_default(nobody);
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let log = log().with_writer(move || writer.clone()).finish();
+    tracing::subscriber::with_default(log, run);
+    let lines = lines.0.lock().unwrap();
+    String::from_utf8(lines.clone()).unwrap()
 }
 
 pub fn leg(lane: Lane, n: u64) -> LegId {

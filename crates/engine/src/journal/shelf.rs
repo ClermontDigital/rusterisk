@@ -10,7 +10,7 @@ use serde::{Deserialize, de::IgnoredAny};
 use tracing::{error, info, warn};
 use types::{FileSum, JournalId, Random, Timestamp, limits::JOURNAL_ENTRIES};
 
-use super::{Book, Each, Name, Page, Past, RESERVED, STORES, Saved, open};
+use super::{Book, Each, Left, Name, Page, Past, RESERVED, STORES, Saved, open};
 use crate::files::{
     self, Files,
     reserve::{self, with_reserve},
@@ -67,6 +67,10 @@ pub struct Shelf<F> {
     parts: Each<Vec<Part>>,
     /// When to do again what has failed.
     again: Option<Duration>,
+    /// It has said that it cannot write, and not yet that it can again.
+    is_behind: bool,
+    /// What has failed was a call for help itself.
+    help_fails: bool,
     /// There was a reserve. When it is gone, the disk is full, and what is left belongs to a new
     /// site and to whoever calls for help.
     has_reserve: bool,
@@ -229,6 +233,7 @@ impl<F: Files> Shelf<F> {
             reserved: found.clone(),
             seen: found.clone(),
             lost: None,
+            left: Left::default(),
         });
         let last = Each::new(|store| *found.get(store).max(saved.reserved.get(store)));
         let unseen = Each::new(|store| {
@@ -255,11 +260,14 @@ impl<F: Files> Shelf<F> {
             unseen,
             lost: saved.lost,
             leaves_some: !has_all || (is_new && has_files),
+            left: saved.left,
         };
         let shelf = Self {
             files,
             parts,
             again,
+            is_behind: again.is_some(),
+            help_fails: false,
             has_reserve: false,
         };
         (shelf, past)
@@ -280,19 +288,27 @@ impl<F: Files> Shelf<F> {
         if self.again.is_some_and(|again| now < again) {
             // Whoever calls for help does not wait because something else has failed. What goes
             // wrong here is in the log already.
-            let last = open(book).last().emergency;
-            let _ = self.write_entries(book, Store::Emergency, last, now);
+            if !self.help_fails {
+                let last = open(book).last().emergency;
+                let result = self.write_entries(book, Store::Emergency, last, now);
+                self.help_fails = result.is_err();
+            }
             return;
         }
         let result = self.write(book, now, false);
-        match &result {
-            Err(error) if self.again.is_none() => {
+        self.again = result.is_err().then(|| now.saturating_add(TRY_AGAIN));
+        match result {
+            Err(error) if !self.is_behind => {
+                self.is_behind = true;
                 error!(%error, "the engine cannot write its journal to the disk. It tries again");
             }
-            Ok(()) if self.again.is_some() => info!("the journal is on the disk again"),
+            // What waits for room is not there yet.
+            Ok(false) if self.is_behind => {
+                self.is_behind = false;
+                info!("the journal is on the disk again");
+            }
             _ => {}
         }
-        self.again = result.err().map(|_| now.saturating_add(TRY_AGAIN));
     }
 
     /// Nothing comes any more.
@@ -300,22 +316,43 @@ impl<F: Files> Shelf<F> {
         if let Err(error) = self.write(book, now, true) {
             error!(%error, "the last entries of the journal are not on the disk");
         }
+        let missing = Each::new(|store| open(book).stores.get(store).unsaved.len());
+        if missing != Each::default() {
+            let Each {
+                calls,
+                emergency,
+                lines,
+            } = missing;
+            error!(
+                calls,
+                emergency,
+                lines,
+                "the engine ends with entries that are not on its disk. Those that the server does \
+                 not have either are lost"
+            );
+        }
     }
 
-    /// Whatever goes wrong with one store, the others get their turn. Gives the first fault.
-    fn write(&mut self, book: &Mutex<Book>, now: Duration, is_last: bool) -> io::Result<()> {
+    /// Whatever goes wrong with one store, the others get their turn. Gives the first fault, or
+    /// whether something waits until the disk has room.
+    fn write(&mut self, book: &Mutex<Book>, now: Duration, is_last: bool) -> io::Result<bool> {
         // Whoever makes another entry asks for the next pass. If they counted here, calls that never
         // stop would keep a new site from the disk.
         let last = open(book).last();
         // Also if this fails, there can be numbers left that were reserved before.
-        let mut results = vec![self.write_names(book, is_last)];
+        let mut results = vec![self.write_names(book, is_last).map(|()| false)];
         for store in STORES {
-            results.push(self.write_entries(book, store, *last.get(store), now));
+            let result = self.write_entries(book, store, *last.get(store), now);
+            if store == Store::Emergency {
+                self.help_fails = result.is_err();
+            }
+            results.push(result);
         }
         for store in STORES {
-            results.push(self.remove_done(book, store, now));
+            results.push(self.remove_done(book, store, now).map(|()| false));
         }
-        results.into_iter().collect()
+        let mut results = results.into_iter();
+        results.try_fold(false, |waits, result| Ok(waits | result?))
     }
 
     fn write_names(&self, book: &Mutex<Book>, is_last: bool) -> io::Result<()> {
@@ -327,18 +364,18 @@ impl<F: Files> Shelf<F> {
         Ok(())
     }
 
-    /// Up to the number `last`.
+    /// Up to the number `last`. Gives whether they wait in memory, because the disk is full.
     fn write_entries(
         &mut self,
         book: &Mutex<Book>,
         store: Store,
         last: u64,
         now: Duration,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         loop {
             let pages = open(book).unsaved(store, last, FILE_ENTRIES);
             let Some(first) = pages.first().map(|page| page.seq) else {
-                return Ok(());
+                return Ok(false);
             };
             let files = self.files.clone();
             let has_one = reserve::is_there(&files);
@@ -347,8 +384,8 @@ impl<F: Files> Shelf<F> {
             let mut append = || self.append(store, first, &pages, now);
             let saved = match store {
                 Store::Emergency => with_reserve(&files, append)?,
-                // They wait in memory. The status says that the disk is full.
-                Store::Calls | Store::Lines if is_full => return Ok(()),
+                // The status says that the disk is full.
+                Store::Calls | Store::Lines if is_full => return Ok(true),
                 Store::Calls | Store::Lines => append()?,
             };
             open(book).have_saved(store, saved);
@@ -377,8 +414,8 @@ impl<F: Files> Shelf<F> {
             part.last = page.seq;
             bytes.extend(line);
         }
+        let path = path(store, part.first);
         let write = || -> io::Result<()> {
-            let path = path(store, part.first);
             if old.is_none() {
                 files::make_folders(files, &path)?;
                 // An earlier attempt can have left one behind.
@@ -393,11 +430,17 @@ impl<F: Files> Shelf<F> {
             Ok(())
         };
         if let Err(error) = write() {
-            // Nobody knows how much of it is there, so the next attempt begins another file.
-            parts.extend(old.map(|old| Part {
-                is_open: false,
-                ..old
-            }));
+            // Nobody knows how much of it is there, so the next attempt begins another file. A new
+            // one goes, because the next one can have another name.
+            match old {
+                Some(old) => parts.push(Part {
+                    is_open: false,
+                    ..old
+                }),
+                None => {
+                    let _ = files.remove(&path);
+                }
+            }
             return Err(error);
         }
         part.is_open = part.has_room();
