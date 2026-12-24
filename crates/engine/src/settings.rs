@@ -164,7 +164,7 @@ impl Settings {
             settings.socket = value.into();
         }
         if let Some(value) = get(RING_SECONDS)? {
-            settings.calls.ring = seconds(RING_SECONDS, &value)?;
+            settings.calls.ring = Some(seconds(RING_SECONDS, &value)?);
         }
         if let Some(value) = get(MAX_CALL_SECONDS)? {
             settings.calls.longest_call = seconds(MAX_CALL_SECONDS, &value)?;
@@ -396,7 +396,7 @@ mod tests {
             sound_ports: 10000..=10039,
             socket: "/tmp/engine.sock".into(),
             calls: calls::Settings {
-                ring: Duration::from_secs(3),
+                ring: Some(Duration::from_secs(3)),
                 longest_call: Duration::from_secs(15),
             },
         };
@@ -472,7 +472,7 @@ mod tests {
         let spaces = " ".repeat(limits::APPLY_BYTES - EXAMPLE.len());
         assert_eq!(read(&format!("{EXAMPLE}{spaces}")), Ok(site));
         let error = read(&format!("{EXAMPLE}{spaces} ")).unwrap_err();
-        assert!(error.contains("longer than 2097152 bytes"), "{error}");
+        assert!(error.contains("longer than 3145728 bytes"), "{error}");
     }
 
     #[test]

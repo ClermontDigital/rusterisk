@@ -6,13 +6,13 @@ use std::{
 
 use link::{EmergencyRoute, Office, Store};
 use tempfile::TempDir;
-use types::{Lane, TrunkId};
+use types::{DeviceId, Lane, TrunkId};
 
 use super::*;
 use crate::{
     memory::Meter,
     queue::{Crowd, Receiver, queue},
-    test_support::{LONG, Server, own_user, site},
+    test_support::{LONG, Server, own_user, signed_in, site},
 };
 
 /// The thread, and the test in place of the exchange and the network.
@@ -485,20 +485,21 @@ fn the_status_says_how_things_are() {
         let Task::Look(say) = bench.task() else {
             panic!("not a question");
         };
-        let registered = vec![DeviceId::parse("d3f9c2a81b7e4d605").unwrap()];
+        let phones = vec![signed_in(DeviceId::parse("d3f9c2a81b7e4d605").unwrap())];
         let dropped = vec![("203.0.113.9".parse().unwrap(), 7)];
         say.send(Seen {
             legs: 4,
             emergency_legs: 2,
-            registered: registered.clone(),
+            phones: phones.clone(),
             dropped: dropped.clone(),
         })
         .unwrap();
         let Some(Event::Status(status)) = server.hear() else {
             panic!("not a status");
         };
-        assert!(status.memory_mb < 1000);
-        assert!(status.memory_mb > 0 || !cfg!(target_os = "linux"));
+        assert!(status.memory_kb < 1_000_000);
+        assert!(status.memory_kb > 0 || !cfg!(target_os = "linux"));
+        assert!(status.processor_ms <= processor_ms());
         assert_eq!(
             *status,
             EngineStatus {
@@ -507,8 +508,9 @@ fn the_status_says_how_things_are() {
                 saved: false,
                 legs: 4,
                 emergency_legs: 2,
-                memory_mb: status.memory_mb,
-                registered,
+                memory_kb: status.memory_kb,
+                processor_ms: status.processor_ms,
+                phones,
                 lines: vec![],
                 offices,
                 minutes: 0,
@@ -517,6 +519,14 @@ fn the_status_says_how_things_are() {
                 warnings,
             }
         );
+    }
+}
+
+#[test]
+fn work_takes_time_of_the_processor() {
+    let (before, start) = (processor_ms(), Instant::now());
+    while processor_ms() < before + 20 {
+        assert!(start.elapsed() < LONG, "it stands still");
     }
 }
 

@@ -11,7 +11,7 @@ use std::{
 use calls::{Input, Output};
 use sip::Path;
 use types::{
-    Caller, Cause, DeviceId, Dialled, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent,
+    Caller, Cause, Dialled, Gone, Lane, LegId, Now, SignalEvent, SignalOrder, SoundEvent,
     SoundOrder,
 };
 
@@ -99,7 +99,7 @@ impl Signalling for StandIn {
 
     fn site(&mut self, _: Now, _: Arc<Site>, _: &mut sip::Out) {}
 
-    fn registered(&self, _: Now) -> Vec<DeviceId> {
+    fn phones(&self, _: Now) -> Vec<::link::PhoneStatus> {
         Vec::new()
     }
 
