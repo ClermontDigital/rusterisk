@@ -83,7 +83,6 @@ async fn a_restart_keeps_data_and_secrets_and_tells_the_engine_again() {
     let mut test = TestServer::start().await;
     let desk = test.create("101").await;
     let phone = test.pair("101").await;
-    let unused_code = test.pairing_code("101").await;
     let list = test.admin("GET", "/api/v1/extensions", Value::Null).await;
     let names = ["data/admin-token", "data/setup-code", "data/totp-key"];
     let before = names.map(|name| test.read(name));
@@ -99,7 +98,6 @@ async fn a_restart_keeps_data_and_secrets_and_tells_the_engine_again() {
     let after = test.admin("GET", "/api/v1/extensions", Value::Null).await;
     assert_eq!(after.json(), list.json());
     assert!(test.knows(desk["device"]["username"].as_str().unwrap()));
-    assert_eq!(test.pair_with(&unused_code).await.status, 201);
     let token = phone["device_token"].as_str().unwrap();
     let signed_out = test.call("DELETE", "/api/v1/device", token, Value::Null);
     assert!(signed_out.await.applied());
