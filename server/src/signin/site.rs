@@ -22,8 +22,8 @@ pub enum InvalidSiteUrl {
 
 impl SiteUrl {
     /// Whether a request that changes something comes from a page of this site. Other sites can
-    /// send requests too, but cannot choose this header. The address the request was sent to is
-    /// not used, because a proxy can change what it says.
+    /// send requests too, but cannot choose this header. `Host` says nothing about that: their
+    /// requests have the right one as well.
     pub fn sent(&self, headers: &HeaderMap) -> bool {
         let is_json = single(headers, CONTENT_TYPE).is_some_and(|kind| {
             let kind = kind.split(';').next().unwrap_or_default();
@@ -43,6 +43,11 @@ impl SiteUrl {
             Some(end) => &host[..=end],
             None => host.split(':').next().unwrap_or_default(),
         }
+    }
+
+    /// Another one than usual.
+    pub fn has_port(&self) -> bool {
+        !self.0.ends_with(self.host())
     }
 }
 
@@ -115,13 +120,16 @@ mod tests {
 
     #[test]
     fn hosts() {
-        for (url, host) in [
-            ("https://pbx.example", "pbx.example"),
-            ("https://pbx.example:8443", "pbx.example"),
-            ("https://[2001:db8::1]:8443", "[2001:db8::1]"),
-            ("https://192.0.2.1", "192.0.2.1"),
+        for (url, host, has_port) in [
+            ("https://pbx.example", "pbx.example", false),
+            ("https://pbx.example:443", "pbx.example", false),
+            ("https://pbx.example:8443", "pbx.example", true),
+            ("https://[2001:db8::1]", "[2001:db8::1]", false),
+            ("https://[2001:db8::1]:8443", "[2001:db8::1]", true),
+            ("https://192.0.2.1", "192.0.2.1", false),
         ] {
-            assert_eq!(url.parse::<SiteUrl>().unwrap().host(), host);
+            let url: SiteUrl = url.parse().unwrap();
+            assert_eq!((url.host(), url.has_port()), (host, has_port));
         }
     }
 
