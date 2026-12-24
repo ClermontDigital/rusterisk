@@ -509,7 +509,10 @@ mod tests {
         let trial = dir.path().join("trial");
         fs::write(trial.join("trial"), "").unwrap();
         let text = said(&state).await;
-        assert!(text.starts_with("An update is being tried since "), "{text}");
+        assert!(
+            text.starts_with("An update is being tried since "),
+            "{text}"
+        );
         let rest = "Nobody can change anything here until that is over. This does not stop phones \
                     or calls.";
         assert!(text.ends_with(rest), "{text}");

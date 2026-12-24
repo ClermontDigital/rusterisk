@@ -93,7 +93,10 @@ async fn scripts_and_styles_are_kept_and_nothing_else_is_served() {
                 .contains("cache-control: public, max-age=31536000, immutable")
         );
         assert!(file.head.contains("x-content-type-options: nosniff"));
-        assert!(file.head.contains("cross-origin-opener-policy: same-origin"));
+        assert!(
+            file.head
+                .contains("cross-origin-opener-policy: same-origin")
+        );
         assert!(file.head.contains("x-robots-tag: noindex"));
     }
     let icon = test.call("GET", "/icon.svg", "", Value::Null).await;
