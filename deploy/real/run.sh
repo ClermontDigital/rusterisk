@@ -104,7 +104,7 @@ short() { # the name that the test knows an image by
   case $1 in
     "$O") echo o ;; "$N") echo n ;; "$P") echo p ;; "$L") echo l ;; "$B") echo b ;;
     "$E") echo e ;; "$F") echo f ;; "$G") echo g ;; "$H") echo h ;; "$I") echo i ;;
-    "$X") echo x ;; "$Y") echo y ;; "$J") echo j ;; "$S") echo s ;; "$K") echo k ;; '') echo none ;;
+    "$X") echo x ;; "$Y") echo y ;; "$J") echo j ;; "$S") echo s ;; "$K") echo k ;; "$T") echo t ;; '') echo none ;;
     *) echo another ;;
   esac
 }
@@ -309,7 +309,8 @@ during() {
   PATH=$here/quick:$PATH ./replace "$@" < "$W/answer" > "$W/out" 2>&1 &
   pid=$!
   exec 9> "$W/answer"
-  until grep -q 'closes the connection of every desk phone' "$W/out"; do
+  for _ in $(seq 600); do # the sentence before the question, and not for ever
+    if grep -qE '^This (ends|closes|touches) ' "$W/out"; then break; fi
     kill -0 "$pid" 2> /dev/null || break
     sleep 0.1
   done
@@ -406,6 +407,8 @@ if [ "$part" = update-server ]; then
   want 'it leads back' "$(state)" "$OLD"
   want 'the pages are open' "$(pages)" open
   has 'it says so' "$W/out" 'THE OLD SERVER RUNS, with the data from before the update.'
+  want 'and its last line says what the record does not have' "$(tail -n 1 "$W/out")" \
+    'Calls to 000 since the update are not in this record. So no ./replace within an hour from now, whatever it says, unless you know that there was none.'
   want 'the newer database is set aside' "$(tr '\n' ' ' < "$c/after.db")" 'migration 1 old-data migration 2 '
   want 'no server has started with open pages' "$(grep -c open "$seen/starts")" 0
 
@@ -432,6 +435,7 @@ if [ "$part" = update-server ]; then
   show 'back-server restore'
   want 'the data from before is back, and waits' "$(state) $(pages)" "${OLD}waits waits"
   has 'it says what comes next' "$W/out" 'Type: docker compose exec server rusterisk-server restored ACCOUNT'
+  has 'and what the record does not have' "$W/out" 'Calls to 000 since the update are not in this record.'
   docker compose exec -T server rusterisk-server restored somebody < /dev/null > /dev/null 2>&1
   want 'that command opens the pages' "$(pages)" open
   back restore
