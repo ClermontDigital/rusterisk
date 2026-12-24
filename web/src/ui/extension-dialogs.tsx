@@ -13,7 +13,7 @@ import { Button, errorFor, Field, FormError, NAME_ERRORS, NAME_RULE, Submit } fr
 import { useAction, useWarnBeforeLeaving } from "./hooks.ts";
 import { DoneIcon, WarningIcon } from "./icons.tsx";
 import { closeAndFocusTitle } from "./navigation.tsx";
-import { useShowOnce } from "./once.tsx";
+import { useOnce } from "./once.tsx";
 import { SecretLine, ShownOnce } from "./secret.tsx";
 
 interface Props {
@@ -25,15 +25,14 @@ const NUMBER_ERRORS = ["invalid_number", "emergency_number", "outside_number", "
 
 export function AddExtension({ all, onChanged, onClose }: Props & { all: Extension[] }) {
   const site = useSite();
-  const showOnce = useShowOnce();
+  const once = useOnce();
   const [number, setNumber] = useState(() => suggestNumber(all));
   const [name, setName] = useState("");
   const action = useAction(async () => {
     const adding = api.addExtension(number.trim(), name.trim());
     const phone = await ifUnanswered("extension_unanswered", adding);
-    showOnce((close) => (
-      <NewPhoneDialog
-        title={`Set up the phone for ${phone.number}`}
+    once.show(`Set up the phone for ${phone.number}`, (close) => (
+      <NewPhoneLogin
         number={phone.number}
         phone={phone}
         onClose={() => {
@@ -85,19 +84,18 @@ export function AddExtension({ all, onChanged, onClose }: Props & { all: Extensi
 }
 
 interface NewPhoneProps {
-  title: string;
   number: string;
   phone: NewPhone;
   onClose: () => void;
 }
 
 /** The only time that anyone sees this password. The server keeps nothing it could show again. */
-export function NewPhoneDialog({ title, number, phone, onClose }: NewPhoneProps) {
+export function NewPhoneLogin({ number, phone, onClose }: NewPhoneProps) {
   const { device: login } = phone;
   const status = useStatusNow();
   useWarnBeforeLeaving(true);
   return (
-    <Dialog title={title}>
+    <>
       <div role="status">
         <WhetherTaken isTaken={status && takesPhone(status, number, login.username)} />
       </div>
@@ -118,7 +116,7 @@ export function NewPhoneDialog({ title, number, phone, onClose }: NewPhoneProps)
           I have entered or saved them
         </Button>
       </div>
-    </Dialog>
+    </>
   );
 }
 
