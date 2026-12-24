@@ -1,6 +1,7 @@
 //! More than one account, and changing or losing what they sign in with.
 
 use std::{
+    fs,
     io::Write,
     process::{Command, Output, Stdio},
 };
@@ -631,6 +632,21 @@ async fn the_health_check_is_a_request_for_this_site() {
     for name in ["", "https://pbx.example"] {
         assert!(!check(name).await.unwrap(), "{name}");
     }
+}
+
+/// A new release is asked before it takes the place of the old one.
+#[tokio::test]
+async fn a_copy_of_the_data_can_be_checked() {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    let copy = test.path("data/before.new");
+    fs::copy(test.path("data/rusterisk.db"), &copy).unwrap();
+    let good = run(&test, &["check-database", "before.new"]).await;
+    assert!(good.status.success(), "{good:?}");
+    assert!(good.stdout.starts_with(b"before.new is good."), "{good:?}");
+    fs::write(&copy, "this is something else entirely").unwrap();
+    let bad = run(&test, &["check-database", "before.new"]).await;
+    assert!(!bad.status.success() && !bad.stderr.is_empty(), "{bad:?}");
 }
 
 // The record

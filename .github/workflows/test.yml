@@ -235,6 +235,8 @@ jobs:
             grep "^tmpfs /run/web " /proc/mounts
           '
           [ -z "$(docker port "$server")" ]
+          # An update waits as long as this before it counts as failed.
+          [ "$(docker inspect --format '{{.Config.Healthcheck.StartPeriod}}' "$server")" = 3m0s ]
           how=$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.LogConfig.Config}}' "$server")
           echo "$how"
           [ "$how" = "unless-stopped map[max-file:3 max-size:10m mode:non-blocking]" ]
