@@ -14,7 +14,10 @@ use super::{
         message_from, name_from, options_from, place_from,
     },
 };
-use crate::types::{DisplayName, ExtensionNumber, MailAddress, MessageId};
+use crate::{
+    mail::{Letter, Person, moved},
+    types::{DisplayName, ExtensionNumber, MailAddress, MessageId},
+};
 
 /// What is older than this is no news to anyone.
 const TOO_OLD: Duration = Duration::from_secs(3 * 24 * 60 * 60);
@@ -47,14 +50,13 @@ pub struct DueMail {
     pub timeouts: u32,
 }
 
-/// A mail to an address that gets no more mail about an extension. If that was not the wish of its
-/// owner, this is how they find out.
+/// A mail that is not about a message.
 #[derive(Debug, Clone)]
 pub struct DueNotice {
     pub id: i64,
-    pub number: ExtensionNumber,
-    pub name: DisplayName,
     pub address: MailAddress,
+    pub subject: String,
+    pub text: String,
     pub tries: u32,
 }
 
@@ -184,18 +186,16 @@ impl Db {
         patience: Patience,
     ) -> Result<Vec<DueNotice>, DbError> {
         let sql = format!(
-            "SELECT id, number, name, address AS mail_to, tries FROM mail_notices \
+            "SELECT id, address AS mail_to, subject, text, tries FROM mail_notices \
              WHERE {DUE} AND created_at > ?5 ORDER BY tries, id"
         );
         let rows = due(&sql, now, patience).fetch_all(&self.pool).await?;
         let due = |row: &SqliteRow| -> Result<DueNotice, DbError> {
-            let number = text(row, "number")?.unwrap_or_default();
             Ok(DueNotice {
                 id: row.try_get("id")?,
-                number: ExtensionNumber::parse(number)
-                    .map_err(|_| DbError::Corrupt("extension number"))?,
-                name: name_from(row, "name")?,
                 address: address_from(row)?.ok_or(DbError::Corrupt("mail address"))?,
+                subject: row.try_get("subject")?,
+                text: row.try_get("text")?,
                 tries: row.try_get("tries")?,
             })
         };
@@ -264,7 +264,8 @@ fn due(sql: &str, now: SystemTime, patience: Patience) -> Query<'_> {
 }
 
 /// Whoever had the mail of this extension until now has to be told, if they had confirmed that it
-/// was theirs. Give this the transaction that takes the address away.
+/// was theirs. If that was not their wish, this is how they find out. Give this the transaction
+/// that takes the address away.
 pub(super) async fn add_notice(
     connection: &mut SqliteConnection,
     extension: &SqliteRow,
@@ -273,13 +274,33 @@ pub(super) async fn add_notice(
     let Some(address) = address_from(extension)?.filter(|_| confirmed) else {
         return Ok(());
     };
-    sqlx::query("INSERT INTO mail_notices (number, name, address, created_at) VALUES (?, ?, ?, ?)")
-        .bind(text(extension, "number")?)
-        .bind(text(extension, "name")?)
-        .bind(address.expose())
-        .bind(unix_seconds(SystemTime::now()))
-        .execute(&mut *connection)
-        .await?;
+    // Something damaged there must not keep the address from being taken away.
+    let number = ExtensionNumber::parse(text(extension, "number")?.unwrap_or_default());
+    let (Ok(number), Ok(name)) = (number, name_from(extension, "name")) else {
+        return Ok(());
+    };
+    let person = Person {
+        name: &name,
+        number: &number,
+    };
+    insert_notice(connection, &address, &moved(person)).await
+}
+
+/// Puts a mail in line that is not about a message.
+pub(super) async fn insert_notice(
+    connection: &mut SqliteConnection,
+    to: &MailAddress,
+    letter: &Letter,
+) -> Result<(), DbError> {
+    sqlx::query(
+        "INSERT INTO mail_notices (address, subject, text, created_at) VALUES (?, ?, ?, ?)",
+    )
+    .bind(to.expose())
+    .bind(&letter.subject)
+    .bind(&letter.text)
+    .bind(unix_seconds(SystemTime::now()))
+    .execute(&mut *connection)
+    .await?;
     sqlx::query(
         "DELETE FROM mail_notices WHERE id NOT IN \
          (SELECT id FROM mail_notices ORDER BY id DESC LIMIT ?)",

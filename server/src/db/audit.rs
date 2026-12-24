@@ -100,6 +100,8 @@ pub(super) enum Action {
     DeleteVoicemail,
     /// Someone heard or deleted messages with `*97`.
     ListenVoicemail,
+    /// The engine was given a site again with which it had failed.
+    TrySiteAgain,
 }
 
 impl Action {
@@ -129,6 +131,7 @@ impl Action {
             Self::MarkVoicemail => "mark_voicemail",
             Self::DeleteVoicemail => "delete_voicemail",
             Self::ListenVoicemail => "listen_voicemail",
+            Self::TrySiteAgain => "try_site_again",
         }
     }
 
@@ -256,6 +259,23 @@ impl Db {
             address: Some(by.address),
             extension: Some(extension),
             device: device.map(DeviceId::as_str),
+            ..Entry::default()
+        };
+        self.write(connection, &entry).await
+    }
+
+    /// The same for something about the site as a whole.
+    pub(super) async fn record_site(
+        &self,
+        connection: &mut SqliteConnection,
+        by: &Caller,
+        action: Action,
+    ) -> Result<(), DbError> {
+        let entry = Entry {
+            kind: action.kind(),
+            action: action.as_str(),
+            who: by.who.kind_and_name(),
+            address: Some(by.address),
             ..Entry::default()
         };
         self.write(connection, &entry).await

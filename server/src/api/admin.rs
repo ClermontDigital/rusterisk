@@ -6,11 +6,12 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
+use link::{EmergencyState, EngineStatus};
 use serde::{Deserialize, Serialize};
 
 use super::{AppState, Body, NewCredentials, Outcome, error::ApiError, to_the_end};
 use crate::{
-    db::{Caller, DbError, Device, Extension},
+    db::{Caller, DbError, Device, Extension, Removed},
     time::rfc3339,
     types::{
         DeviceId, DeviceName, DisplayName, ExtensionNumber, PairingCode, Platform, REALM,
@@ -21,14 +22,61 @@ use crate::{
 #[derive(Serialize)]
 pub struct StatusView {
     engine: &'static str,
+    /// Null while nobody knows.
+    engine_status: Option<EngineView>,
+    /// What a call to emergency services would find, for each office. Null while nobody knows.
+    emergency: Option<Vec<OfficeView>>,
     pending_changes: bool,
     pending: Option<PendingView>,
+    /// The engine has failed with the newest site, and uses another one.
+    set_aside: Option<SetAsideView>,
+    /// Those that are signed in all the same, because the engine does not have the newest site.
+    /// Null while nobody knows.
+    removed_phones: Option<Vec<RemovedView>>,
     push: PushView,
     mail: &'static str,
     voicemail: VoicemailView,
     ignored_settings: Vec<&'static str>,
     /// What the engine was not told, because it is not right.
     problems: Vec<ProblemView>,
+}
+
+/// What the engine says about itself.
+#[derive(Serialize)]
+struct EngineView {
+    version: String,
+    /// Phones in calls, and those of them in calls to emergency services.
+    legs: u16,
+    emergency_legs: u16,
+    memory_mb: u32,
+    warnings: Vec<String>,
+    /// Who sends most from outside the local networks without being let in.
+    dropped: Vec<DroppedView>,
+}
+
+#[derive(Serialize)]
+struct DroppedView {
+    address: String,
+    times: u32,
+}
+
+#[derive(Serialize)]
+struct OfficeView {
+    office: u32,
+    state: &'static str,
+}
+
+#[derive(Serialize)]
+struct SetAsideView {
+    since: String,
+    in_use: &'static str,
+}
+
+#[derive(Serialize)]
+struct RemovedView {
+    username: String,
+    /// Whose it was, if the audit record still says so.
+    extension: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -57,6 +105,47 @@ struct PendingView {
     reason: String,
 }
 
+impl From<&EngineStatus> for EngineView {
+    fn from(status: &EngineStatus) -> Self {
+        let dropped = status.dropped.iter();
+        Self {
+            version: status.version.to_string(),
+            legs: status.legs,
+            emergency_legs: status.emergency_legs,
+            memory_mb: status.memory_mb,
+            warnings: status.warnings.iter().map(ToString::to_string).collect(),
+            dropped: dropped
+                .map(|(address, times)| DroppedView {
+                    address: address.to_string(),
+                    times: *times,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<Removed> for RemovedView {
+    fn from(phone: Removed) -> Self {
+        Self {
+            username: phone.device.to_string(),
+            extension: phone.extension.map(|number| number.to_string()),
+        }
+    }
+}
+
+fn emergency(status: &EngineStatus) -> Vec<OfficeView> {
+    let offices = status.offices.iter().map(|office| OfficeView {
+        office: office.office.0,
+        state: match office.emergency {
+            EmergencyState::LineAnswers => "line_answers",
+            EmergencyState::OtherOffice => "other_office",
+            EmergencyState::NoTrunkAnswers => "no_line_answers",
+            EmergencyState::NoRoute => "no_route",
+        },
+    });
+    offices.collect()
+}
+
 pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
     let engine = if state.engine.is_connected() {
         "connected"
@@ -67,6 +156,20 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
         since: rfc3339(pending.since),
         reason: pending.reason.into_owned(),
     });
+    let status = state.engine.status();
+    let set_aside = state.engine.set_aside().map(|aside| SetAsideView {
+        since: rfc3339(aside.since),
+        in_use: aside.in_use.as_str(),
+    });
+    let removed_phones = match &status {
+        // What the engine has said last can be from before the last change.
+        _ if pending.is_none() => Some(Vec::new()),
+        Some(status) => {
+            let removed = state.db.removed_among(&status.registered).await.ok();
+            removed.map(|phones| phones.into_iter().map(RemovedView::from).collect())
+        }
+        None => None,
+    };
     let voicemail = state.voicemail.health();
     let problems = state.engine.problems().into_iter();
     let problems = problems.take(BROKEN_ROWS_TOLD).map(|broken| ProblemView {
@@ -75,8 +178,12 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
     });
     Json(StatusView {
         engine,
+        engine_status: status.as_deref().map(EngineView::from),
+        emergency: status.as_deref().map(emergency),
         pending_changes: pending.is_some(),
         pending,
+        set_aside,
+        removed_phones,
         push: PushView {
             apns: state.pusher.apple().as_str(),
             fcm: state.pusher.google().as_str(),
@@ -90,6 +197,18 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
         ignored_settings: state.ignored_settings.clone(),
         problems: problems.collect(),
     })
+}
+
+/// Gives the engine a site again that it has set aside. If it fails again, calls end.
+pub async fn try_site_again(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> Result<Json<Outcome>, ApiError> {
+    to_the_end(async move {
+        state.db.try_site_again(&caller).await?;
+        Ok(state.tell_engine().await)
+    })
+    .await
 }
 
 #[derive(Serialize)]

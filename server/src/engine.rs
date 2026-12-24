@@ -17,7 +17,7 @@ use ::types::{
     DatabaseId,
     limits::{self, SERVER_USER},
 };
-use link::{Allow, Broken, Event, FrameError, Order, PROTOCOL, Reader, Unreadable};
+use link::{Allow, Broken, EngineStatus, Event, FrameError, Order, PROTOCOL, Reader, Unreadable};
 use thiserror::Error;
 use tokio::{
     io::{self, AsyncReadExt, AsyncWriteExt},
@@ -35,10 +35,16 @@ use crate::{
     backoff::Backoff,
     complaints::Complaints,
     db::{Db, DbError},
+    mail::Caretaker,
     push::Reach,
     site::{Facts, describe, format_for},
     wake::WakeEvent,
 };
+
+mod aside;
+
+use self::aside::Untold;
+pub use self::aside::{InUse, SetAside};
 
 /// More than can ring at once.
 const WAITING_WAKES: usize = 1024;
@@ -58,6 +64,10 @@ pub struct EngineTiming {
     pub answer_within: Duration,
     /// When to send a site again that the engine uses, but could not save.
     pub save_again: Duration,
+    /// How often the engine is asked how it is.
+    pub ask_every: Duration,
+    /// After running for so long with a site, the engine has not failed with it.
+    pub settled_after: Duration,
 }
 
 impl Default for EngineTiming {
@@ -71,6 +81,8 @@ impl Default for EngineTiming {
             silent_after: limits::SILENT_AFTER,
             answer_within: Duration::from_secs(10),
             save_again: Duration::from_secs(5 * 60),
+            ask_every: Duration::from_secs(10),
+            settled_after: Duration::from_secs(60),
         }
     }
 }
@@ -103,6 +115,8 @@ enum Trouble {
     Refused(Broken),
     #[error("the site cannot be sent: {0}")]
     Write(FrameError),
+    #[error("it has failed with this site at every start, and has set it aside")]
+    SetAside(InUse),
 }
 
 impl From<FrameError> for Trouble {
@@ -133,6 +147,15 @@ impl Trouble {
                  database from a backup. To lose those phones and start afresh, set \
                  RUSTERISK_START_EMPTY=yes for one start."
             }
+            Self::SetAside(InUse::Previous) => {
+                "The call engine has failed with the last change at every start, so it uses what \
+                 was set before. A phone that was removed since then may work again. Change \
+                 something, or try it again."
+            }
+            Self::SetAside(InUse::EmergencyOnly) => {
+                "The call engine has failed with this site at every start, so no phone is signed \
+                 in. It tries again by itself. Change something, or have it tried again now."
+            }
             Self::Refused(Broken { row, rule }) => {
                 return format!("The call engine refused the changes, because of {row}: {rule}")
                     .into();
@@ -159,6 +182,9 @@ struct Progress {
     unsaved_since: Option<SystemTime>,
     reach: Reach,
     problems: Vec<Broken>,
+    set_aside: Option<SetAside>,
+    /// What the engine has said last on this connection.
+    status: Option<Box<EngineStatus>>,
 }
 
 impl Progress {
@@ -185,6 +211,8 @@ pub struct EngineSettings {
     pub facts: Facts,
     /// Whoever started this service agrees that the engine loses the phones it has.
     pub start_empty: bool,
+    /// Who gets a mail when phones do not work as they should.
+    pub caretaker: Option<Caretaker>,
 }
 
 /// Asks for changes to be applied. All copies talk to the same loop.
@@ -211,6 +239,8 @@ impl Engine {
             unsaved_since: None,
             reach: settings.facts.reach,
             problems: Vec::new(),
+            set_aside: None,
+            status: None,
         }));
         let engine = Self {
             progress: progress.clone(),
@@ -226,6 +256,8 @@ impl Engine {
             wakes,
             in_use: None,
             refused: Vec::new(),
+            untold: None,
+            settles: None,
             last_warning: None,
             complaints: Complaints::default(),
         };
@@ -283,6 +315,16 @@ impl Engine {
     pub fn problems(&self) -> Vec<Broken> {
         self.progress.borrow().problems.clone()
     }
+
+    /// Whether the engine has failed with the site that it should have.
+    pub fn set_aside(&self) -> Option<SetAside> {
+        self.progress.borrow().set_aside
+    }
+
+    /// What the engine says about itself, unless it is gone or was not asked yet.
+    pub fn status(&self) -> Option<Box<EngineStatus>> {
+        self.progress.borrow().status.clone()
+    }
 }
 
 struct Worker {
@@ -296,8 +338,18 @@ struct Worker {
     in_use: Option<SiteId>,
     /// Rows that the engine did not take, since the last change.
     refused: Vec<Broken>,
+    untold: Option<Untold>,
+    /// When the site that is in use has worked for long enough.
+    settles: Option<Instant>,
     last_warning: Option<Instant>,
     complaints: Complaints,
+}
+
+/// What it takes that the engine uses the site.
+enum Step {
+    Wait(SiteId),
+    /// It does so already.
+    Nothing(SiteId),
 }
 
 /// A site that the engine has not answered yet.
@@ -319,6 +371,17 @@ struct Greeting {
     formats: Vec<u16>,
     database: Option<DatabaseId>,
     revision: u64,
+    set_aside: Option<u64>,
+}
+
+impl Greeting {
+    /// In the place of a site that it has set aside.
+    fn uses(&self) -> InUse {
+        match self.revision {
+            0 => InUse::EmergencyOnly,
+            _ => InUse::Previous,
+        }
+    }
 }
 
 impl Worker {
@@ -328,7 +391,11 @@ impl Worker {
         loop {
             let target = changes.borrow_and_update().wanted;
             let trouble = self.talk().await;
-            self.progress.send_modify(|p| p.is_connected = false);
+            self.progress.send_modify(|progress| {
+                progress.is_connected = false;
+                progress.status = None;
+            });
+            self.settles = None;
             let wait = self.failed(target, &trouble);
             let changed = changes.wait_for(|progress| progress.wanted > progress.tried);
             // Cannot fail: this task holds a sender too. A new change does not wait.
@@ -359,7 +426,7 @@ impl Worker {
             return error.into();
         }
         self.notice(&greeting);
-        match self.keep_in_line(wire, &greeting).await {
+        match self.keep_in_line(wire, greeting).await {
             Ok(never) => match never {},
             Err(trouble) => trouble,
         }
@@ -380,6 +447,7 @@ impl Worker {
         let is_same = self.in_use.is_some_and(|site| {
             greeting.database == Some(site.database) && greeting.revision == site.revision
         });
+        self.settles = is_same.then(|| Instant::now() + self.timing.settled_after);
         let has_it = is_same && self.refused.is_empty();
         if has_it {
             self.backoff.reset();
@@ -397,11 +465,13 @@ impl Worker {
     async fn keep_in_line(
         &mut self,
         mut wire: Wire,
-        greeting: &Greeting,
+        mut greeting: Greeting,
     ) -> Result<std::convert::Infallible, Trouble> {
         let mut changes = self.progress.subscribe();
         let mut alive = interval(self.timing.alive_every);
         alive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut ask = interval(self.timing.ask_every);
+        ask.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut heard = Instant::now();
         // The engine answers one site before it gets the next, so they cannot pile up.
         let mut asked: Option<Asked> = None;
@@ -416,43 +486,71 @@ impl Worker {
                     self.refused.clear();
                 }
                 (sent, again) = (target, None);
-                match self.send_site(&mut wire, greeting).await {
-                    Ok(id) => {
+                match self.send_site(&mut wire, &greeting).await {
+                    Ok(Step::Wait(id)) => {
                         let until = Instant::now() + self.timing.answer_within;
                         asked = Some(Asked { target, id, until });
                     }
+                    Ok(Step::Nothing(id)) => again = self.applied(target, id, true),
                     // The connection is still good for waking phones.
-                    Err(trouble) => again = Some(Instant::now() + self.failed(target, &trouble)),
+                    Err(trouble) => {
+                        let wait = self.failed(target, &trouble);
+                        let is_final = matches!(trouble, Trouble::SetAside(_));
+                        again = (!is_final).then(|| Instant::now() + wait);
+                    }
                 }
             }
             let answer = asked.as_ref().map(|asked| asked.until);
-            tokio::select! {
-                message = wire.next() => {
-                    heard = Instant::now();
-                    let Some(answer) = self.take(message?, &asked) else {
-                        continue;
-                    };
-                    let Some(asked) = asked.take() else {
-                        continue;
-                    };
-                    again = match answer {
-                        Ok(is_saved) => self.applied(&asked, is_saved),
-                        Err(why) => Some(Instant::now() + self.refused(&asked, why)),
-                    };
+            let message = tokio::select! {
+                message = wire.next() => message?,
+                _ = alive.tick() => {
+                    if !wire.is_writing() {
+                        wire.send(&Order::Alive)?;
+                    }
+                    continue;
                 }
-                _ = alive.tick() => if !wire.is_writing() {
-                    wire.send(&Order::Alive)?;
-                },
+                _ = ask.tick() => {
+                    if !wire.is_writing() {
+                        wire.send(&Order::Status)?;
+                    }
+                    continue;
+                }
                 () = sleep_until(heard + self.timing.silent_after) => return Err(Trouble::Silent),
                 () = until(answer) => return Err(Trouble::Silent),
-                () = until(again), if asked.is_none() => {}
+                () = until(again), if asked.is_none() => continue,
                 // Cannot fail: this task holds a sender too.
-                _ = changes.wait_for(|progress| progress.wanted > sent), if asked.is_none() => {}
+                _ = changes.wait_for(|progress| progress.wanted > sent), if asked.is_none() => {
+                    continue;
+                }
+            };
+            heard = Instant::now();
+            let uses = match &message {
+                Ok(Event::Status(status)) => Some(status.revision),
+                _ => None,
+            };
+            let answer = self.take(message, &asked);
+            if let Some(revision) = uses {
+                if asked.is_none() && greeting.revision != revision {
+                    greeting.revision = revision;
+                    // The engine has tried by itself whether one works after all.
+                    if self.progress.borrow().set_aside.is_some() {
+                        again = Some(Instant::now());
+                    }
+                }
+                self.look_at_status().await;
+            }
+            if let Some(answer) = answer
+                && let Some(asked) = asked.take()
+            {
+                again = match answer {
+                    Ok(is_saved) => self.applied(asked.target, asked.id, is_saved),
+                    Err(why) => self.refused(asked.target, why),
+                };
             }
         }
     }
 
-    async fn send_site(&mut self, wire: &mut Wire, to: &Greeting) -> Result<SiteId, Trouble> {
+    async fn send_site(&mut self, wire: &mut Wire, to: &Greeting) -> Result<Step, Trouble> {
         if format_for(&to.formats).is_none() {
             return Err(Trouble::Formats(to.formats.clone()));
         }
@@ -476,14 +574,24 @@ impl Worker {
         // The number is for what the engine should have, whatever it does not like of it.
         let content = described.content().map_err(FrameError::Write);
         let content = content.map_err(Trouble::Write)?;
-        let revision = self.db.revision_of(&content).await?;
-        described.site.revision = revision;
+        let revision = self.db.revision_of(&content, to.revision, to.set_aside);
+        let revision = revision.await?;
         described.leave_out(&self.refused);
         self.tell_problems(described.left_out);
+        let id = SiteId { database, revision };
+        if to.set_aside == Some(revision) {
+            if to.revision == revision {
+                // The engine has tried it by itself.
+                return Ok(Step::Nothing(id));
+            }
+            self.is_set_aside(revision, to.uses()).await;
+            return Err(Trouble::SetAside(to.uses()));
+        }
+        described.site.revision = revision;
         let site = Box::new(described.site);
         wire.send(&Order::Apply { site, allow })
             .map_err(Trouble::Write)?;
-        Ok(SiteId { database, revision })
+        Ok(Step::Wait(id))
     }
 
     fn tell_problems(&self, problems: Vec<Broken>) {
@@ -517,6 +625,10 @@ impl Worker {
             Ok(Event::RingOver { call, answered }) => {
                 self.wake(WakeEvent::Ended { call, answered });
             }
+            Ok(Event::Status(status)) => {
+                self.progress
+                    .send_modify(|progress| progress.status = Some(status));
+            }
             // The journal stays with the engine until this server can save it.
             Ok(_) | Err(Unreadable::Entry { .. }) => {}
             Err(Unreadable::Site { why, .. } | Unreadable::Other { why }) => {
@@ -535,13 +647,16 @@ impl Worker {
     }
 
     /// Says when to send it again, which is only needed if the engine could not save it.
-    fn applied(&mut self, asked: &Asked, is_saved: bool) -> Option<Instant> {
-        self.in_use = Some(asked.id);
+    fn applied(&mut self, target: u64, id: SiteId, is_saved: bool) -> Option<Instant> {
+        self.in_use = Some(id);
+        self.untold = None;
+        self.settles = Some(Instant::now() + self.timing.settled_after);
         self.backoff.reset();
         self.progress.send_modify(|progress| {
-            progress.tried = asked.target;
-            progress.applied = asked.target;
+            progress.tried = target;
+            progress.applied = target;
             progress.reason = None;
+            progress.set_aside = None;
             // Anything still waiting came in since this was sent.
             progress.since = SystemTime::now();
             progress.unsaved_since = match progress.unsaved_since {
@@ -560,23 +675,22 @@ impl Worker {
         Some(Instant::now() + self.timing.save_again)
     }
 
-    /// Says how long to wait before the next try. When the engine names rows, the others can still
-    /// go through.
-    fn refused(&mut self, asked: &Asked, why: Vec<Broken>) -> Duration {
-        let new = why.iter().filter(|broken| {
-            let is_row = broken.row.starts_with("extension ") || broken.row.starts_with("device ");
-            is_row && !self.refused.iter().any(|known| known.row == broken.row)
-        });
-        let new: Vec<Broken> = new.cloned().collect();
-        if !new.is_empty() {
-            self.refused.extend(new);
-            return Duration::ZERO;
-        }
-        let first = why.into_iter().next().unwrap_or(Broken {
+    /// Says when to try again. An older engine can know a stricter rule. It gets the site once more
+    /// without the rows that it names, because the change can be that a phone was removed.
+    fn refused(&mut self, target: u64, why: Vec<Broken>) -> Option<Instant> {
+        let is_first = self.refused.is_empty();
+        let is_about_all = why.iter().all(|broken| &*broken.row == "site");
+        let first = why.first().cloned().unwrap_or(Broken {
             row: "site".into(),
             rule: "It does not say why.".into(),
         });
-        self.failed(asked.target, &Trouble::Refused(first))
+        if is_first && !is_about_all {
+            self.refused = why;
+            return Some(Instant::now());
+        }
+        let wait = self.failed(target, &Trouble::Refused(first));
+        // It may only have had no time. To a row it would say no again.
+        is_about_all.then(|| Instant::now() + wait)
     }
 
     /// Writes down that the changes up to this one are still waiting. Says how long to wait before
@@ -666,11 +780,13 @@ impl Wire {
                 formats,
                 database,
                 revision,
+                set_aside,
                 ..
             }) => Ok(Greeting {
                 formats,
                 database,
                 revision,
+                set_aside,
             }),
             _ => Err(Trouble::Nonsense("it did not begin with Hello".into())),
         }

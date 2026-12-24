@@ -208,11 +208,10 @@ impl Config {
             self.mail.encryption = encryption.unwrap_or_default();
         }
         if let Some(value) = get(mail::MAIL_FROM) {
-            let address = MailAddress::parse(&value).map_err(|_| ConfigError {
-                name: mail::MAIL_FROM,
-                reason: "must be one address, such as voicemail@office.example".into(),
-            });
-            self.mail.from = self.or_ignore(address);
+            self.mail.from = self.or_ignore(mail_address(mail::MAIL_FROM, &value));
+        }
+        if let Some(value) = get(mail::WARNING_MAIL) {
+            self.mail.warnings = self.or_ignore(mail_address(mail::WARNING_MAIL, &value));
         }
         self.mail.user = get(mail::SMTP_USER);
         self.mail.password_file = get(mail::SMTP_PASSWORD_FILE);
@@ -224,6 +223,13 @@ impl Config {
     fn or_ignore<T>(&mut self, value: Result<T, ConfigError>) -> Option<T> {
         value.map_err(|error| self.ignored.push(error)).ok()
     }
+}
+
+fn mail_address(name: &'static str, value: &str) -> Result<MailAddress, ConfigError> {
+    MailAddress::parse(value).map_err(|_| ConfigError {
+        name,
+        reason: "must be one address, such as voicemail@office.example".into(),
+    })
 }
 
 fn parse<T: FromStr>(name: &'static str, value: &str) -> Result<T, ConfigError>
@@ -371,6 +377,7 @@ mod tests {
                 "RUSTERISK_MAIL_FROM",
                 "Rusterisk <voicemail@office.example>",
             ),
+            ("RUSTERISK_WARNING_MAIL", "sam"),
         ] {
             let config = with(name, value).unwrap();
             let default = Config::default();
@@ -386,7 +393,7 @@ mod tests {
             assert_eq!(config.voicemail.zone, TimeZone::UTC);
             assert_eq!(config.mail.server, None);
             assert_eq!(config.mail.encryption, mail::Encryption::StartTls);
-            assert!(config.mail.from.is_none());
+            assert!(config.mail.from.is_none() && config.mail.warnings.is_none());
             let [problem] = &config.ignored[..] else {
                 panic!("{name}={value}: {:?}", config.ignored);
             };
@@ -462,6 +469,7 @@ mod tests {
                 "RUSTERISK_SMTP_PASSWORD_FILE" => "/run/secrets/smtp",
                 "RUSTERISK_SMTP_CA_FILE" => "/run/secrets/ca.pem",
                 "RUSTERISK_MAIL_FROM" => "voicemail@office.example",
+                "RUSTERISK_WARNING_MAIL" => "sam@office.example",
                 _ => return None,
             };
             Some(value.to_owned())
@@ -476,6 +484,7 @@ mod tests {
         assert_eq!(mail.password_file.as_deref(), Some("/run/secrets/smtp"));
         assert_eq!(mail.ca_file.as_deref(), Some("/run/secrets/ca.pem"));
         assert_eq!(mail.from.unwrap().expose(), "voicemail@office.example");
+        assert_eq!(mail.warnings.unwrap().expose(), "sam@office.example");
         assert!(!Config::default().mail.is_wanted);
         // A mistake there does not look as if nobody wanted mail.
         let wrong = with("RUSTERISK_SMTP_SERVER", "mail.example").unwrap();

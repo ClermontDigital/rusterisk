@@ -11,8 +11,11 @@ use std::{
     time::Duration,
 };
 
-use ::types::JournalId;
-use link::{Allow, Broken, Event, FORMAT, Order, PROTOCOL, Reader, Site, check};
+use ::types::{DeviceId, JournalId, limits::BROKEN_ROWS_TOLD};
+use link::{
+    Allow, Broken, EmergencyState, EngineStatus, Event, FORMAT, OfficeStatus, Order, PROTOCOL,
+    Reader, Site, check,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
@@ -70,7 +73,13 @@ struct State {
     formats: Vec<u16>,
     /// Rows that this engine does not take, although they follow the rules of the link.
     dislikes: HashSet<String>,
+    /// How many of those it names at once.
+    names: usize,
     site: Option<Site>,
+    /// A site that it does not want again.
+    set_aside: Option<u64>,
+    legs: u16,
+    signed_in: Vec<DeviceId>,
     /// Every order to apply a site, whatever came of it.
     asked: Vec<(Site, Allow)>,
     hellos: usize,
@@ -104,7 +113,11 @@ impl FakeEngine {
                     protocol: PROTOCOL,
                     formats: vec![FORMAT],
                     dislikes: HashSet::new(),
+                    names: BROKEN_ROWS_TOLD,
                     site: None,
+                    set_aside: None,
+                    legs: 0,
+                    signed_in: Vec::new(),
                     asked: Vec::new(),
                     hellos: 0,
                     alives: 0,
@@ -158,9 +171,32 @@ impl FakeEngine {
         lock(&self.shared.state).dislikes = rows.iter().map(|row| row.to_string()).collect();
     }
 
-    /// As if its disk had been replaced.
+    /// How many of the rows that it does not like it names at once.
+    pub fn names(&self, rows: usize) {
+        lock(&self.shared.state).names = rows;
+    }
+
+    /// As if its disk had been replaced. If it runs, it has changed to this one by itself.
     pub fn has(&self, site: Option<Site>) {
         lock(&self.shared.state).site = site;
+    }
+
+    /// As if it had failed with its site at every start. It is gone, and goes on with this one when
+    /// it starts again.
+    pub fn sets_its_site_aside(&self, goes_on_with: Site) {
+        self.stop();
+        let mut state = lock(&self.shared.state);
+        state.set_aside = state.site.as_ref().map(|site| site.revision);
+        state.site = Some(goes_on_with);
+    }
+
+    /// How many phones are in calls.
+    pub fn has_legs(&self, legs: u16) {
+        lock(&self.shared.state).legs = legs;
+    }
+
+    pub fn has_signed_in(&self, phones: &[DeviceId]) {
+        lock(&self.shared.state).signed_in = phones.into();
     }
 
     pub fn site(&self) -> Option<Site> {
@@ -277,7 +313,7 @@ impl Shared {
                 formats: state.formats.clone(),
                 database: state.site.as_ref().map(|site| site.database),
                 revision: state.site.as_ref().map_or(0, |site| site.revision),
-                set_aside: None,
+                set_aside: state.set_aside,
                 journal: JournalId::parse(&"5".repeat(32)).unwrap(),
             }
         };
@@ -357,12 +393,22 @@ impl Shared {
                 return Some(None);
             }
             Order::Apply { site, allow } => (*site, allow),
-            Order::Status | Order::Seen { .. } | Order::Ticket { .. } => return Some(None),
+            Order::Status => {
+                let status = lock(&self.state).status();
+                say(stream, &Event::Status(Box::new(status))).await?;
+                return Some(None);
+            }
+            Order::Seen { .. } | Order::Ticket { .. } => return Some(None),
         };
         let revision = site.revision;
         let (fault, problems) = {
             let mut state = lock(&self.state);
             state.asked.push((site.clone(), allow));
+            if state.set_aside == Some(revision) {
+                state
+                    .mistakes
+                    .push("a site again that was set aside".into());
+            }
             (state.fault, state.problems(&site, allow))
         };
         if !problems.is_empty() {
@@ -391,6 +437,31 @@ impl Shared {
 }
 
 impl State {
+    fn status(&self) -> EngineStatus {
+        let site = self.site.as_ref();
+        let offices = site.into_iter().flat_map(|site| &site.offices);
+        EngineStatus {
+            version: "0.1.0".into(),
+            revision: site.map_or(0, |site| site.revision),
+            saved: true,
+            legs: self.legs,
+            emergency_legs: 0,
+            memory_mb: 40,
+            registered: self.signed_in.clone(),
+            lines: Vec::new(),
+            offices: offices
+                .map(|office| OfficeStatus {
+                    office: office.id,
+                    emergency: EmergencyState::NoRoute,
+                })
+                .collect(),
+            minutes: 0,
+            overseas_minutes: 0,
+            dropped: vec![([198, 51, 100, 7].into(), 12)],
+            warnings: vec!["Nothing is kept on the disk yet.".into()],
+        }
+    }
+
     fn problems(&self, new: &Site, allow: Allow) -> Vec<Broken> {
         let problem = |row: &str, rule: &str| Broken {
             row: row.into(),
@@ -413,6 +484,7 @@ impl State {
         });
         let disliked: Vec<Broken> = rows
             .filter(|row| self.dislikes.contains(row))
+            .take(self.names)
             .map(|row| problem(&row, "This engine does not like it."))
             .collect();
         if !disliked.is_empty() {

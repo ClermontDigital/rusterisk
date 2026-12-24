@@ -1,5 +1,6 @@
 use std::fs;
 
+use ::types::DeviceId;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 
@@ -158,6 +159,91 @@ async fn removing_the_last_extension_is_not_a_loss() {
     test.engine.has(before);
     test.start_again().await;
     test.engine.until(|site| site.extensions.is_empty()).await;
+}
+
+#[tokio::test]
+async fn the_status_has_what_the_engine_says() {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    let status = async || {
+        test.admin("GET", "/api/v1/status", Value::Null)
+            .await
+            .json()
+    };
+    until(async || status().await["engine_status"].is_object()).await;
+    let known = status().await;
+    let expected = json!({
+        "version": "0.1.0",
+        "legs": 0,
+        "emergency_legs": 0,
+        "memory_mb": 40,
+        "warnings": ["Nothing is kept on the disk yet."],
+        "dropped": [{"address": "198.51.100.7", "times": 12}],
+    });
+    assert_eq!(known["engine_status"], expected);
+    let no_route = json!([{"office": 1, "state": "no_route"}]);
+    assert_eq!(known["emergency"], no_route);
+    assert_eq!(known["set_aside"], Value::Null);
+    // Nobody can say then what a call to emergency services would find.
+    test.engine.stop();
+    until(async || status().await["engine"] == "unreachable").await;
+    let gone = status().await;
+    assert_eq!(gone["engine_status"], Value::Null);
+    assert_eq!(gone["emergency"], Value::Null);
+}
+
+/// The engine is back at the site from before a phone was stolen.
+#[tokio::test]
+async fn the_status_names_removed_phones_that_work_again() {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    let stolen = test.create("102").await["device"]["username"].clone();
+    let phone = DeviceId::parse(stolen.as_str().unwrap()).unwrap();
+    let removed = async || {
+        let status = test.admin("GET", "/api/v1/status", Value::Null).await;
+        status.json()["removed_phones"].clone()
+    };
+    assert_eq!(removed().await, json!([]));
+    let before = test.engine.site().unwrap();
+    test.engine.has_signed_in(&[phone]);
+    let gone = test.admin("DELETE", "/api/v1/extensions/102", Value::Null);
+    assert!(gone.await.applied());
+    assert_eq!(removed().await, json!([]));
+
+    test.engine.sets_its_site_aside(before);
+    test.engine.start_again();
+    let named = json!([{"username": stolen, "extension": "102"}]);
+    until(async || removed().await == named).await;
+    test.engine.stop();
+    until(async || removed().await == Value::Null).await;
+}
+
+#[tokio::test]
+async fn someone_can_try_a_site_again_that_the_engine_has_set_aside() {
+    let test = TestServer::start().await;
+    test.create("101").await;
+    let site = test.engine.site().unwrap();
+    test.engine.sets_its_site_aside(site.for_emergency());
+    test.engine.start_again();
+    let status = async || {
+        test.admin("GET", "/api/v1/status", Value::Null)
+            .await
+            .json()
+    };
+    until(async || status().await["set_aside"].is_object()).await;
+    let aside = status().await;
+    assert_eq!(aside["set_aside"]["in_use"], "emergency_only");
+    assert!(aside["set_aside"]["since"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(aside["pending_changes"], true);
+
+    let again = test.admin("POST", "/api/v1/engine/try-again", Value::Null);
+    assert!(again.await.applied());
+    assert!(test.extension("101").is_some());
+    assert_eq!(status().await["set_aside"], Value::Null);
+    let audit = test.admin("GET", "/api/v1/audit?limit=1", Value::Null);
+    let newest = &audit.await.json()["entries"][0];
+    assert_eq!(newest["action"], "try_site_again");
+    assert_eq!(newest["who"]["kind"], "admin-token");
 }
 
 #[tokio::test]

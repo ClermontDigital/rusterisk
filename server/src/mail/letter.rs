@@ -5,9 +5,10 @@ use std::fmt;
 use jiff::tz::TimeZone;
 
 use crate::{
-    db::Message,
+    db::{Message, Removed},
+    engine::{InUse, SetAside},
     time::{local_day, local_minute},
-    types::{DisplayName, ExtensionNumber, LinkKey},
+    types::{DisplayName, ExtensionNumber, LinkKey, MailAddress},
 };
 
 pub struct Letter {
@@ -107,22 +108,76 @@ impl Writer {
         }
     }
 
-    /// To the address from before, in case someone else has changed it.
-    pub fn moved(&self, person: Person<'_>) -> Letter {
-        Letter {
-            subject: format!("No more mail about voicemail for {person}"),
-            text: format!(
-                "Mail about voicemail messages for {person} no longer comes to this address, \
-                 because the settings were changed. If you did not expect that, ask whoever looks \
-                 after your phones.\n"
-            ),
-            recording: None,
-        }
-    }
-
     /// The key is behind the `#`, so browsers do not send it to any server.
     fn link(&self, what: &str, key: &LinkKey) -> String {
         format!("{}/voicemail#{what}={}", self.url, key.expose())
+    }
+}
+
+/// To the address from before, in case someone else has changed it.
+pub fn moved(person: Person<'_>) -> Letter {
+    Letter {
+        subject: format!("No more mail about voicemail for {person}"),
+        text: format!(
+            "Mail about voicemail messages for {person} no longer comes to this address, because \
+             the settings were changed. If you did not expect that, ask whoever looks after your \
+             phones.\n"
+        ),
+        recording: None,
+    }
+}
+
+/// Whoever looks after the site, and what a mail to them needs.
+#[derive(Debug, Clone)]
+pub struct Caretaker {
+    pub address: MailAddress,
+    /// Where the web pages are, if there are any.
+    pub url: Option<String>,
+    pub zone: TimeZone,
+}
+
+impl Caretaker {
+    /// The call engine has failed with the newest site at every start. These phones were removed
+    /// and are signed in.
+    pub fn site_set_aside(&self, aside: SetAside, removed: &[Removed]) -> Letter {
+        let since = local_minute(aside.since, &self.zone);
+        let (subject, mut text) = match aside.in_use {
+            InUse::Previous => (
+                "The last change to the phones does not work",
+                format!(
+                    "Rusterisk has failed with the last change at every start. Since {since} it \
+                     uses what was set before. Phones and calls work, but a phone that was \
+                     added last does not, and one that was removed last may work again.\n\n\
+                     It stays like this until someone changes something or tries it again.\n"
+                ),
+            ),
+            InUse::EmergencyOnly => (
+                "No phone works",
+                format!(
+                    "Rusterisk has failed with the phones and settings of this site at every \
+                     start. Since {since} no phone is signed in, and nobody can call. For \
+                     emergencies, use a mobile phone.\n\n\
+                     Rusterisk tries again by itself from time to time.\n"
+                ),
+            ),
+        };
+        if !removed.is_empty() {
+            text += "\nThese phones were removed and are signed in again:\n";
+        }
+        for phone in removed {
+            text += &match &phone.extension {
+                Some(number) => format!("- {} of extension {number}\n", phone.device),
+                None => format!("- {}\n", phone.device),
+            };
+        }
+        if let Some(url) = &self.url {
+            text += &format!("\nTo change something or to try again now: {url}\n");
+        }
+        Letter {
+            subject: subject.into(),
+            text,
+            recording: None,
+        }
     }
 }
 
@@ -143,7 +198,7 @@ mod tests {
     use super::*;
     use crate::{
         random,
-        types::{CallerNumber, MessageId},
+        types::{CallerNumber, MessageId, new_device_id},
     };
 
     fn message() -> Message {
@@ -194,6 +249,53 @@ mod tests {
         assert_eq!(letter.text, "Left: 24 Dec 2026, 09:31\nLength: 3:00\n");
         let recording = letter.recording.unwrap();
         assert_eq!(recording.name, "voicemail-101-2026-12-24.wav");
+    }
+
+    #[test]
+    fn a_site_that_does_not_work() {
+        let since = UNIX_EPOCH + Duration::from_secs(1_798_065_060);
+        let caretaker = Caretaker {
+            address: MailAddress::parse("sam@office.example").unwrap(),
+            url: Some("https://pbx.example".into()),
+            zone: TimeZone::get("Australia/Melbourne").unwrap(),
+        };
+        for (in_use, subject) in [
+            (
+                InUse::Previous,
+                "The last change to the phones does not work",
+            ),
+            (InUse::EmergencyOnly, "No phone works"),
+        ] {
+            let letter = caretaker.site_set_aside(SetAside { since, in_use }, &[]);
+            assert_eq!(letter.subject, subject);
+            assert!(letter.text.contains("Since 24 Dec 2026, 09:31 "));
+            assert!(letter.text.ends_with(" now: https://pbx.example\n"));
+            assert!(!letter.text.contains("signed in again"));
+        }
+        let without_pages = Caretaker {
+            url: None,
+            ..caretaker
+        };
+        let aside = SetAside {
+            since,
+            in_use: InUse::Previous,
+        };
+        let letter = without_pages.site_set_aside(aside, &[]);
+        assert!(letter.text.ends_with("tries it again.\n"));
+        let (known, unknown) = (new_device_id(), new_device_id());
+        let removed = [
+            Removed {
+                device: known.clone(),
+                extension: ExtensionNumber::parse("102").ok(),
+            },
+            Removed {
+                device: unknown.clone(),
+                extension: None,
+            },
+        ];
+        let letter = without_pages.site_set_aside(aside, &removed);
+        let phones = format!("signed in again:\n- {known} of extension 102\n- {unknown}\n");
+        assert!(letter.text.ends_with(&phones), "{}", letter.text);
     }
 
     #[test]
