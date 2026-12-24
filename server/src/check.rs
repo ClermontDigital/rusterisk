@@ -7,16 +7,18 @@ use std::{
     time::Duration,
 };
 
+use link::Broken;
 use rustix::{
     fs::{Access, access},
     io::Errno,
 };
 use thiserror::Error;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout};
 
 use crate::{
     config::Config,
     db::{self, Db, DbError},
+    site,
 };
 
 /// To bring the data up to date. An update waits 3 minutes for the new server, which needs some of
@@ -28,10 +30,17 @@ pub enum CheckError {
     #[error("there is no valid RUSTERISK_NAME, and without it the server never counts as healthy")]
     NoName,
     #[error(
+        "RUSTERISK_DEV_LISTEN is set. With it there is no web.sock, and the server never counts as \
+         healthy"
+    )]
+    InDevelopment,
+    #[error(
         "the server cannot make its socket in {0}: {1}. This release needs the compose.yaml that \
          belongs to it"
     )]
     NoPlace(PathBuf, Errno),
+    #[error("there is no folder {0}. This release needs the compose.yaml that belongs to it")]
+    NoFolder(PathBuf),
     #[error("give the name of a copy in {0}, without a path. The data in use is never checked")]
     NotACopy(PathBuf),
     #[error("cannot read {0}: {1}")]
@@ -41,16 +50,17 @@ pub enum CheckError {
     #[error("the data is damaged: {0}")]
     Damaged(String),
     #[error(
-        "it takes {0} seconds to bring the data up to date, and an update waits for at most {1}. \
+        "the data was not up to date after {0} seconds, and an update does not wait any longer. \
          The notes of this release say what to do"
     )]
-    TooSlow(u64, u64),
+    TooSlow(u64),
     #[error("{0}")]
     Db(#[from] DbError),
 }
 
-/// Brings the copy with this name up to date, reads all of it and says how that went. Whoever asks
-/// throws the copy away. No other file with data is opened.
+/// Brings the copy with this name up to date, reads all of it and says how that went, and which
+/// rows the call engine is not told as they are. Those are no reason to stay with the old release.
+/// Whoever asks throws the copy away. No other file with data is opened.
 pub async fn check_database(config: &Config, name: &str) -> Result<String, CheckError> {
     check_within(config, name, LONGEST).await
 }
@@ -62,6 +72,14 @@ async fn check_within(
 ) -> Result<String, CheckError> {
     if config.name.is_none() {
         return Err(CheckError::NoName);
+    }
+    if config.listen.is_some() {
+        return Err(CheckError::InDevelopment);
+    }
+    for folder in [&config.trial_dir, &config.machine_dir] {
+        if !folder.is_dir() {
+            return Err(CheckError::NoFolder(folder.clone()));
+        }
     }
     let place = config.web_socket.parent().unwrap_or(Path::new("/"));
     access(place, Access::WRITE_OK | Access::EXEC_OK)
@@ -79,26 +97,30 @@ async fn check_within(
     }
 
     let start = Instant::now();
-    let db = Db::open(&path).await?;
-    let took = start.elapsed();
+    // What goes on in the copy then ends with this program.
+    let opened = timeout(longest, Db::open(&path)).await;
+    let db = opened.map_err(|_| CheckError::TooSlow(longest.as_secs()))??;
+    let ms = start.elapsed().as_millis();
     let checked = read_all(&db).await;
     db.close().await;
-    checked?;
-    if took >= longest {
-        let (took, longest) = (took.as_secs(), longest.as_secs());
-        return Err(CheckError::TooSlow(took, longest));
+    let mut text = format!("{name} is good. It was up to date after {ms} ms.");
+    let problems = checked?;
+    if !problems.is_empty() {
+        text += "\nThese rows in it are not right, and the status page names them as well:";
+        for row in problems {
+            text += &format!("\n- {}: {}", row.row, row.rule);
+        }
     }
-    let ms = took.as_millis();
-    Ok(format!("{name} is good. It was up to date after {ms} ms."))
+    Ok(text)
 }
 
-async fn read_all(db: &Db) -> Result<(), CheckError> {
+/// Gives the rows that are not right.
+async fn read_all(db: &Db) -> Result<Vec<Broken>, CheckError> {
     if let Some(damage) = db.damage().await? {
         return Err(CheckError::Damaged(damage));
     }
-    db.extensions().await?;
     db.accounts().await?;
-    Ok(())
+    Ok(site::left_out(db.extensions().await?))
 }
 
 #[cfg(test)]
@@ -110,7 +132,6 @@ mod tests {
 
     use sqlx::{ConnectOptions, Connection, Row, sqlite::SqliteConnectOptions};
     use tempfile::TempDir;
-    use tokio::time::timeout;
 
     use super::*;
 
@@ -122,8 +143,13 @@ mod tests {
         let in_use = dir.path().join(db::FILE);
         let made = Command::new("mkfifo").arg(in_use).status();
         assert!(made.unwrap().success());
+        for folder in ["trial", "machine"] {
+            fs::create_dir(dir.path().join(folder)).unwrap();
+        }
         let config = Config {
             data_dir: dir.path().into(),
+            trial_dir: dir.path().join("trial"),
+            machine_dir: dir.path().join("machine"),
             web_socket: dir.path().join("web.sock"),
             name: "pbx.example".parse().ok(),
             ..Config::default()
@@ -150,6 +176,7 @@ mod tests {
         let (dir, config) = with_copy().await;
         let said = check(&config, "copy").await.unwrap();
         assert!(said.starts_with("copy is good."), "{said}");
+        assert_eq!(said.lines().count(), 1, "{said}");
         let whole = dir.path().join("copy").display().to_string();
         for name in [
             "",
@@ -181,6 +208,18 @@ mod tests {
             check(&config, "text").await,
             Err(CheckError::Db(_))
         ));
+    }
+
+    /// Going back would change nothing about it.
+    #[tokio::test]
+    async fn it_names_the_rows_that_are_not_right() {
+        let (dir, config) = with_copy().await;
+        let wrong = "INSERT INTO extensions (id, number, name, created_at) \
+                     VALUES (printf('%032x', 1), '101', '', 0)";
+        ask(&dir, wrong).await;
+        let said = check(&config, "copy").await.unwrap();
+        assert!(said.starts_with("copy is good."), "{said}");
+        assert!(said.contains("\n- extension 101: "), "{said}");
     }
 
     /// Where nobody would look until they needed it.
@@ -226,6 +265,18 @@ mod tests {
         };
         let refused = check(&nameless, "copy").await;
         assert!(matches!(refused, Err(CheckError::NoName)));
+        let in_development = Config {
+            listen: "127.0.0.1:0".parse().ok(),
+            ..config.clone()
+        };
+        let refused = check(&in_development, "copy").await;
+        assert!(matches!(refused, Err(CheckError::InDevelopment)));
+        for folder in ["trial", "machine"] {
+            fs::remove_dir(dir.path().join(folder)).unwrap();
+            let refused = check(&config, "copy").await;
+            assert!(matches!(refused, Err(CheckError::NoFolder(_))), "{folder}");
+            fs::create_dir(dir.path().join(folder)).unwrap();
+        }
         let homeless = Config {
             web_socket: dir.path().join("web/web.sock"),
             ..config
