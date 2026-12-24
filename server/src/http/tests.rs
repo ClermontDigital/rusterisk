@@ -139,9 +139,16 @@ async fn the_kernel_keeps_little_for_a_slow_client() {
     let (stream, peer) = socket.accept().await.unwrap();
     assert_eq!(peer, Peer::Front);
     let size = socket_send_buffer_size(&stream).unwrap();
-    // Linux says twice as much, because it counts what it needs itself.
-    let wanted = if cfg!(target_os = "linux") { 2 } else { 1 } * 64 * 1024;
-    assert_eq!(size, wanted);
+    let most = 64 * 1024;
+    assert_eq!(size, if cfg!(target_os = "linux") { most } else { most / 2 });
+    // And that is really all.
+    let mut taken = 0;
+    stream.writable().await.unwrap();
+    while let Ok(more) = stream.try_write(&[0; 100 * 1024]) {
+        taken += more;
+    }
+    println!("The kernel takes {taken} bytes before the client has read any.");
+    assert!((most / 4..=most).contains(&taken), "{taken}");
 }
 
 /// The log says that places have run out, and does not fill up with it.
