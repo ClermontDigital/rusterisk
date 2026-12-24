@@ -187,6 +187,24 @@ impl Caretaker {
         }
     }
 
+    pub fn older_copy(&self) -> Letter {
+        let mut text = String::from(
+            "The call engine knows a newer configuration than the database of the server. So an \
+             older copy of the database is in use, such as one from a backup.\n\n\
+             What was changed after that copy was made is gone. Phones and accounts that were \
+             removed since then may work again, and so may old passwords.\n\n\
+             Look through the phones and the accounts now, and remove what should not be there.\n",
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nThe pages: {url}\n");
+        }
+        Letter {
+            subject: "An older copy of the data is in use".into(),
+            text,
+            recording: None,
+        }
+    }
+
     /// Somebody has the password of this account and guesses the second factor.
     pub fn password_known(&self, account: &AccountName) -> Letter {
         let mut text = format!(

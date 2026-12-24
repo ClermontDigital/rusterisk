@@ -711,6 +711,11 @@ impl Worker {
         if to.database.is_some_and(|theirs| theirs != database) && !start_empty {
             return Err(Trouble::OtherDatabase);
         }
+        let highest = to.revision.max(to.set_aside.unwrap_or_default());
+        // One that no other can follow says only that the data of the engine is damaged.
+        if to.database == Some(database) && highest < limits::LAST_REVISION {
+            self.notice_older_copy(highest).await?;
+        }
         let stored = self.db.extensions().await?;
         let facts = Facts {
             reach: self.progress.borrow().reach,
@@ -748,6 +753,18 @@ impl Worker {
         described.site.revision = revision;
         let site = Box::new(described.site);
         Ok(Step::Send(id, Order::Apply { site, allow }))
+    }
+
+    async fn notice_older_copy(&self, highest: u64) -> Result<(), DbError> {
+        let caretaker = self.settings.caretaker.as_ref();
+        let mail = caretaker.map(|caretaker| (&caretaker.address, caretaker.older_copy()));
+        if self.db.notice_older_copy(highest, mail).await? {
+            warn!(
+                "an older copy of the data is in use, because the call engine knows a newer site \
+                 than this database. Removed phones and accounts may work again"
+            );
+        }
+        Ok(())
     }
 
     fn tell_problems(&self, problems: Vec<Broken>) {

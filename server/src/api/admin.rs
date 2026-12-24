@@ -30,6 +30,8 @@ pub struct StatusView {
     pending: Option<PendingView>,
     /// The engine has failed with the newest site, and uses another one.
     set_aside: Option<SetAsideView>,
+    /// The database is older than what the engine knows, and nobody has looked through it yet.
+    older_copy: Option<OlderCopyView>,
     /// Those that are signed in all the same, because the engine does not have the newest site.
     /// Null while nobody knows.
     removed_phones: Option<Vec<RemovedView>>,
@@ -74,6 +76,11 @@ struct SetAsideView {
     in_use: &'static str,
     /// Null when the engine has set it aside itself.
     again_at: Option<String>,
+}
+
+#[derive(Serialize)]
+struct OlderCopyView {
+    since: String,
 }
 
 #[derive(Serialize)]
@@ -150,7 +157,7 @@ fn emergency(status: &EngineStatus) -> Vec<OfficeView> {
     offices.collect()
 }
 
-pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
+pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, ApiError> {
     let engine = if state.engine.is_connected() {
         "connected"
     } else {
@@ -165,6 +172,10 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
         since: rfc3339(aside.since),
         in_use: aside.in_use.as_str(),
         again_at: aside.again_at.map(rfc3339),
+    });
+    let older_copy = state.db.older_copy().await?;
+    let older_copy = older_copy.map(|since| OlderCopyView {
+        since: rfc3339(since),
     });
     let removed_phones = match &status {
         // What the engine has said last can be from before the last change.
@@ -181,13 +192,14 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
         row: broken.row.into(),
         rule: broken.rule.into(),
     });
-    Json(StatusView {
+    Ok(Json(StatusView {
         engine,
         engine_status: status.as_deref().map(EngineView::from),
         emergency: status.as_deref().map(emergency),
         pending_changes: pending.is_some(),
         pending,
         set_aside,
+        older_copy,
         removed_phones,
         journal: if state.engine.saves_journal() {
             "ready"
@@ -206,7 +218,19 @@ pub async fn status(State(state): State<AppState>) -> Json<StatusView> {
         },
         ignored_settings: state.ignored_settings.clone(),
         problems: problems.collect(),
+    }))
+}
+
+/// Ends the warning about an older copy of the data.
+pub async fn check_older_copy(
+    State(state): State<AppState>,
+    caller: Caller,
+) -> Result<StatusCode, ApiError> {
+    to_the_end(async move {
+        state.db.check_older_copy(&caller).await?;
+        Ok(StatusCode::NO_CONTENT)
     })
+    .await
 }
 
 /// Gives the engine a site again that it has set aside. If it fails again, calls end.

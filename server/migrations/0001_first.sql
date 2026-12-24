@@ -10,7 +10,9 @@ CREATE TABLE site (
     revision INTEGER NOT NULL,
     -- A hash of the site with this revision. Null if the next site has to have a new one, even if
     -- it is the same.
-    content  TEXT
+    content  TEXT,
+    -- Since when an older copy of this database is in use, until somebody has looked through it.
+    older_since INTEGER
 ) STRICT;
 
 INSERT INTO site (one, database, revision) VALUES (1, lower(hex(randomblob(16))), 0);
