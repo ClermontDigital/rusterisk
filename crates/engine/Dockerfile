@@ -20,6 +20,7 @@ COPY crates/office/Cargo.toml crates/office/
 COPY crates/preface/Cargo.toml crates/preface/
 COPY crates/sip/Cargo.toml crates/sip/
 COPY crates/sound/Cargo.toml crates/sound/
+COPY crates/steady/Cargo.toml crates/steady/
 COPY crates/types/Cargo.toml crates/types/
 # It is in the same workspace, so Cargo wants to know about it. Nothing of it is built here.
 COPY server/Cargo.toml server/
