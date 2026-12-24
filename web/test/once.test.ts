@@ -335,7 +335,7 @@ test("recovery codes can be saved as a file, and printed", async (t) => {
   await until("it is let go", () => resolveObjectURL(saved?.address ?? "") === undefined);
 });
 
-const IN_CLIPBOARD = "It is in the clipboard until something else is copied.";
+const IN_CLIPBOARD = "It is in the clipboard at least until something else is copied.";
 
 test("only what was copied last is said to be in the clipboard", async (t) => {
   hurry(t);
