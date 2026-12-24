@@ -640,7 +640,7 @@ impl Facts<'_> {
     fn warnings(&self) -> Vec<Box<str>> {
         let Self { disk, journal, .. } = self;
         let texts = [
-            self.site.is_none().then_some(NO_SITE),
+            self.site.is_none().then(|| no_site(disk)),
             self.level.warning(),
             disk.is_full.then_some(DISK_IS_FULL),
             disk.is_behind.then_some(DISK_IS_BEHIND),
@@ -710,8 +710,19 @@ fn processor_ms() -> u64 {
 }
 
 /// For the log and for the server.
-pub const NO_SITE: &str =
+pub fn no_site(disk: &disk::Report) -> &'static str {
+    match disk.failed_with {
+        Some(_) => NO_OTHER_SITE,
+        None => NO_SITE,
+    }
+}
+
+const NO_SITE: &str =
     "The engine has no site yet, so there are no phones. It waits for the server.";
+
+/// The server does not send that one again by itself.
+const NO_OTHER_SITE: &str = "The engine has failed with its site and has no other one, so there \
+     are no phones. To have them back, change something or use \"Try again\".";
 
 const TOO_EARLY: &str = "The engine does not know yet which site is on its disk, so it takes none \
      without phones. Send it again.";

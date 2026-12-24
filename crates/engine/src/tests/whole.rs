@@ -523,7 +523,7 @@ fn without_phones_it_tries_the_last_site_again_by_itself() {
         );
         assert!(is_told, "{hello:?}");
         let warnings = ask(&mut server).warnings;
-        if !warnings.iter().any(|it| **it == *NO_SITE) {
+        if !warnings.iter().any(|it| it.contains("there are no phones")) {
             break;
         }
         assert!(start.elapsed() < LONG, "it stays without phones");
