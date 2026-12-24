@@ -364,7 +364,10 @@ impl Town {
         let mut large = roundabout();
         let crowd = CROWD.map(|number| extension(number, PHONES_OF_EACH));
         large.extensions.extend(crowd);
-        large.groups[0].members.extend(CROWD.map(id_of));
+        let members = &mut large.groups[0].members;
+        members.extend(CROWD.map(id_of));
+        // No site from the server has a member twice, but one from the disk may.
+        members.push(id_of(CROWD[0]));
         let mut town = Self::with(large, Bench::with_a_crowd());
         town.dialled = &NUMBERS_IN_A_CROWD;
         town.bench.exchange.most_legs = most_legs;
@@ -912,7 +915,10 @@ impl Town {
                 Target::Group(_) => {
                     let it = &site.groups[0];
                     known.way.clone_from(&it.then);
-                    (it.members.iter().filter_map(find).collect(), it.seconds)
+                    let mut members = it.members.clone();
+                    let mut seen = BTreeSet::new();
+                    members.retain(|id| seen.insert(*id));
+                    (members.iter().filter_map(find).collect(), it.seconds)
                 }
                 Target::Outside { then, .. } => {
                     known.way = then.map(|then| *then);

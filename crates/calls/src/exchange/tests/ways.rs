@@ -398,6 +398,19 @@ fn an_extension_comes_before_a_group_with_its_number() {
     assert_eq!(who_rings(&mut bench), [device("102", 1)]);
 }
 
+/// The same for a member that a group has twice.
+#[test]
+fn each_member_of_a_group_rings_once() {
+    let members = ["102", "103", "102"];
+    let mut bench = with(|site| site.groups = vec![group("600", &members, None)]);
+    let out = bench.call("600");
+    let who = ["102", "103"].map(id_of).to_vec();
+    assert_eq!(written(&out), [(record_of(A), who)]);
+    let [first, second, third] = all_of_103();
+    let phones = [device("102", 1), first, second, third];
+    assert_eq!(who_rings(&mut bench), phones);
+}
+
 #[test]
 fn where_a_group_leads_to() {
     for (does, why) in [(0, Cause::NoAnswer), (1, Cause::Busy)] {
