@@ -62,16 +62,62 @@ fn every_address_of_emergency_services() {
         "sip:%2B61000%23@192.168.1.2;user=phone",
         "urn:service:sos",
         "URN:Service:SOS.fire",
+        // With headers, which mean nothing here.
+        "sip:000@192.168.1.2?Subject=fire",
+        "sip:000#@192.168.1.2:5060;user=phone?x=y&z",
+        "sips:000@192.168.1.2?",
+        "tel:000?x=y",
+        "tel:+61000;phone-context=a?x=y",
+        "urn:service:sos?x=y",
+        "urn:service:sos.fire?x=y",
     ] {
         assert_eq!(calls(uri, &more).2, Some(sdp(OFFER)), "{uri}");
     }
-    for uri in ["urn:service:counseling", "urn:service:sosx", "urn:sos"] {
+    for (uri, code) in [
+        ("urn:service:counseling", "416"),
+        ("urn:service:sosx", "416"),
+        ("urn:sos", "416"),
+        ("urn:sos?service:sos", "416"),
+        ("sip:102@192.168.1.2?x=y", "400"),
+        ("sip:102@192.168.1.2?x=000", "400"),
+        ("sip:0001@192.168.1.2?x=y", "400"),
+        ("tel:102?x=y", "400"),
+    ] {
         let mut world = World::new();
         let invite = Phone::anna().request("INVITE", uri, TO, &more);
         world.send(ANNA_AT, &invite);
-        world.got_one(ANNA_AT, "416");
+        world.got_one(ANNA_AT, code);
         world.no_event();
     }
+}
+
+/// `CANCEL` and the `ACK` of a refusal have the address of the `INVITE`.
+#[test]
+fn a_call_for_help_whose_address_has_headers_can_end() {
+    let more = format!("{CONTACT}{}", with_body(OFFER));
+    let uri = "sip:000@192.168.1.2?x=y";
+    let (mut world, caller, _) = calls(uri, &more);
+    let cancel = caller.cancel();
+    assert!(cancel.starts_with(&format!("CANCEL {uri} SIP/2.0\r\n")));
+    world.send(ANNA_AT, &cancel);
+    let got = world.got_all(ANNA_AT, &["200", "487"]);
+    assert_eq!(world.event(), gone(caller.leg, Gone::Cancelled));
+    let ack = caller.about_invite("ACK", got[1].header("To"));
+    world.send(ANNA_AT, &ack);
+    assert_eq!(world.repeats(40.0, ANNA_AT), []);
+    world.no_leg_is_left();
+}
+
+/// A change of an old call, which we do not know any more, must not become a new one.
+#[test]
+fn a_change_of_a_call_for_help_that_we_do_not_know_calls_nobody() {
+    let more = format!("{CONTACT}{}", with_body(OFFER));
+    let mut world = World::new();
+    let to = format!("{TO};tag=old");
+    let change = Phone::anna().request("INVITE", NUMBER, &to, &more);
+    world.send(ANNA_AT, &change);
+    world.got_one(ANNA_AT, "481");
+    world.no_event();
 }
 
 #[test]

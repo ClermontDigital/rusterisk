@@ -9,7 +9,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 
-use types::Sdp;
+use types::{Dialled, Sdp};
 
 /// How many values `Via` and `Record-Route` can have. Each one is a machine on the way, and in an
 /// office there is hardly ever one.
@@ -378,8 +378,9 @@ fn read_request(
     if uri.scheme == Scheme::Other {
         return Err((416, "it is for an address of an unknown kind"));
     }
-    // Headers in an address are for someone who makes a new request from it.
-    if uri.has_headers {
+    // Headers in an address are for someone who makes a new request from it. In a call for help
+    // they do not matter.
+    if uri.has_headers && !uri.is_for_help() {
         return Err((400, "the address in its first line has headers"));
     }
     let wrong = |why: &'static str| move |Bad| (400u16, why);
@@ -694,11 +695,11 @@ impl Uri {
             "sip" => Scheme::Sip,
             "sips" => Scheme::Sips,
             "tel" => Scheme::Tel,
-            "urn" if is_for_help(rest) => Scheme::Help,
+            "urn" if is_service_for_help(before_headers(rest)) => Scheme::Help,
             _ => Scheme::Other,
         };
         let user = match scheme {
-            Scheme::Tel => Some(rest),
+            Scheme::Tel => Some(before_headers(rest)),
             Scheme::Help => Some(HELP),
             _ => None,
         };
@@ -708,7 +709,7 @@ impl Uri {
                 user: user.map(Into::into),
                 host: "".into(),
                 port: None,
-                has_headers: false,
+                has_headers: rest.contains('?'),
             });
         }
         // An at sign can stand in one place only. Anywhere else it has to be written as %40.
@@ -737,6 +738,12 @@ impl Uri {
         matches!(self.scheme, Scheme::Sip | Scheme::Sips)
     }
 
+    /// Whether this is an address of emergency services.
+    pub fn is_for_help(&self) -> bool {
+        let dialled = self.user.as_deref().and_then(Dialled::parse);
+        dialled.is_some_and(|dialled| dialled.emergency().is_some())
+    }
+
     /// Whether both lead to the same phone, whatever their parameters are.
     pub fn is_same_place(&self, other: &Self) -> bool {
         self.scheme == other.scheme
@@ -746,8 +753,13 @@ impl Uri {
     }
 }
 
+/// In an address that is neither `sip` nor `sips`.
+fn before_headers(address: &str) -> &str {
+    address.split('?').next().unwrap_or_default()
+}
+
 /// Also for one kind of help, such as `service:sos.fire`.
-fn is_for_help(service: &str) -> bool {
+fn is_service_for_help(service: &str) -> bool {
     let service = service.to_ascii_lowercase();
     service == "service:sos" || service.starts_with("service:sos.")
 }
