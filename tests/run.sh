@@ -2,7 +2,7 @@
 # Call tests with real softphones. Needs only Docker.
 #
 #   tests/run.sh             start the engine, place calls, and check what each side hears
-#   tests/run.sh --selftest  only prove that the check of the sound catches bad sound
+#   tests/run.sh --selftest  only prove that the checks of the sound and of the lines work
 #   tests/run.sh --server    the engine with a server that comes, goes and makes mistakes
 #   tests/run.sh --both      the engine with the real server, and each of them stops and comes back
 #   tests/run.sh --disks     the same, with disks that are full, slow, broken or older copies
