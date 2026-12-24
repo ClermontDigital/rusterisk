@@ -115,6 +115,19 @@ fn whoever_waits_hears_whether_it_is_on_the_disk() {
     assert_eq!(found(&bench.end()), Some(22));
 }
 
+/// Not only at the next look, which can be a minute later.
+#[test]
+fn whoever_asks_hears_at_once_that_the_disk_is_full() {
+    let bench = bench();
+    assert!(bench.uses(&numbered(1)));
+    wait_until(|| is_idle(&bench.disk));
+    assert!(!bench.disk.report().is_full);
+    bench.files.limit(bench.files.used());
+    assert!(bench.uses(&numbered(2)));
+    assert!(bench.disk.report().is_full);
+    assert_eq!(found(&bench.end()), Some(2));
+}
+
 #[test]
 fn nobody_waits_for_long_for_a_disk_that_hangs() {
     let bench = bench();
