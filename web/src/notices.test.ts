@@ -167,7 +167,7 @@ test("a restart is only the advice when the engine does not answer", () => {
       assert.equal(notice?.id, "engine", kind);
       if (["unreachable", "silent"].includes(kind)) {
         assert.equal(notice?.title, "Calls may not work");
-        assert.match(text, /Try a call/);
+        assert.match(text, /Try a call to another extension/);
         assert.match(text, /check that the engine is running|start the engine again can help/);
       } else {
         assert.match(text, /Do not start the call engine again|without an update does not help/);
@@ -224,7 +224,10 @@ test("the engine may be gone for a moment, and not for longer", (t) => {
 
 test("nobody is told that calls go on when the engine may have stopped", () => {
   const [engine] = notices(DOWN, true, [], NONE);
-  assert.match(engine?.text ?? "", /If the engine still runs, calls go on\. .*Try a call/);
+  assert.match(
+    engine?.text ?? "",
+    /If the engine still runs, calls go on\. .*Try a call to another extension/,
+  );
   assert.match(engine?.text ?? "", /Changes are saved, and wait/);
 });
 
@@ -319,7 +322,10 @@ test("whoever can end all calls hears how many phones are in one", () => {
 test("nobody is told that calls work when the server does not answer", () => {
   const [server, ...others] = notices(FINE, false, [], NONE);
   assert.deepEqual(others, []);
-  assert.match(server?.text ?? "", /^This page cannot tell whether calls work\. Try a call\. /);
+  assert.match(
+    server?.text ?? "",
+    /^This page cannot tell whether calls work\. Try a call to another extension\. /,
+  );
   // An error is an answer too, such as while another program holds the database.
   assert.match(server?.title ?? "", /does not answer as it should$/);
   assert.match(server?.text ?? "", /check that it is running and to look at its log\.$/);
@@ -483,7 +489,7 @@ test("a call to emergency services that would go wrong is said before everything
   assert.equal(said("no_route"), NONE_AT_ALL);
   assert.equal(
     said("no_line_answers"),
-    "These phones may not reach emergency services, because no phone line answers.",
+    "These phones might not reach emergency services, because no phone line answers.",
   );
   assert.equal(
     said("line_answers", "no_route", "other_office"),
@@ -491,7 +497,7 @@ test("a call to emergency services that would go wrong is said before everything
   );
   assert.equal(
     said("line_answers", "no_line_answers", "no_line_answers"),
-    "The phones of offices 2 and 3 may not reach emergency services, because no phone line answers.",
+    "The phones of offices 2 and 3 might not reach emergency services, because no phone line answers.",
   );
   // The worse of the two, because it is not better for the others.
   assert.match(said("no_route", "no_line_answers") ?? "", /^These phones cannot/);
@@ -738,5 +744,5 @@ test("a site without mail is not asked to set it up on every page", () => {
 test("what several settings have in common is said once", () => {
   const ignored_settings = ["RUSTERISK_SMTP_SERVER", "RUSTERISK_SMTP_USER"];
   const [settings] = notices({ ...FINE, ignored_settings }, true, [], NONE);
-  assert.equal(settings?.text.match(/the server sends no mail/g)?.length, 1);
+  assert.equal(settings?.text.match(/the server sends no email/g)?.length, 1);
 });

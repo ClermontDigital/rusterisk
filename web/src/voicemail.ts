@@ -55,9 +55,9 @@ export function whoElse(number: string, voicemail: Voicemail): string {
   const { can_play, mail_to, mail_recording, mail_link } = voicemail;
   const phones = `people with a mobile phone of ${number}`;
   const hasSound = isMailed(voicemail) && (mail_recording || mail_link);
-  const hearers = hasSound ? `${phones} or with the mail to ${mail_to}` : phones;
+  const hearers = hasSound ? `${phones} or with the email to ${mail_to}` : phones;
   const mail =
-    isMailed(voicemail) && !hasSound ? `, and the mail to ${mail_to} says who called` : "";
+    isMailed(voicemail) && !hasSound ? `, and the email to ${mail_to} says who called` : "";
   const start = "Everyone who can sign in here sees who left messages, and when";
   switch (can_play) {
     case true:
@@ -80,8 +80,8 @@ export function whatGoes({ devices, name }: Extension, voicemail: Voicemail | nu
       : `Voicemail: ${messageCount(voicemail.messages).toLowerCase()}${unheard}`,
     "Recorded greetings, if there are any",
     voicemail === null || voicemail.mail_to === null
-      ? "The mail address for voicemail, if there is one"
-      : `The mail address ${voicemail.mail_to}, and the links in mails sent there`,
+      ? "The email address for voicemail, if there is one"
+      : `The email address ${voicemail.mail_to}, and the links in emails sent there`,
     mobiles === 0
       ? "Pairing codes that nobody has used yet"
       : `${mobiles === 1 ? "The mobile phone" : `All ${mobiles} mobile phones`} of ${apart(name)}, ` +
@@ -100,7 +100,7 @@ export function whatStays({ number, devices }: Extension): string[] {
           `${desks === 1 ? "The desk phone, with its password" : `${desks} desk phones, with their passwords`}. ` +
             `Whoever knows ${desks === 1 ? "that" : "one of those"} can use the number until the phone is removed`,
         ]),
-    "Recordings that were sent by mail. They stay in the mail account",
+    "Recordings that were sent by email. They stay in the email account",
     "What the page Activity says about the time before",
   ];
 }

@@ -82,12 +82,12 @@ test("whoever reads the mail counts too, but only once mail goes out", () => {
   const says = (settings: Partial<Voicemail>) =>
     whoElse("101", { ...MAILED, can_play: false, ...settings });
   for (const sound of [{ mail_link: true }, { mail_recording: true }]) {
-    assert.match(says(sound), /phone of 101 or with the mail to anna@example\.com can hear them/);
+    assert.match(says(sound), /phone of 101 or with the email to anna@example\.com can hear them/);
     assert.doesNotMatch(says({ ...sound, mail_confirmed: false }), /anna/);
   }
   assert.match(
     says({}),
-    /only people with a mobile phone of 101 can hear them, and the mail to anna@/,
+    /only people with a mobile phone of 101 can hear them, and the email to anna@/,
   );
 });
 
@@ -114,7 +114,7 @@ test("before a number goes to a new person, all that is lost is named", () => {
   // What is not known is named all the same.
   const unknown = whatGoes({ ...ANNA, devices: [] }, null).join("\n");
   assert.match(unknown, /All voicemail messages/);
-  assert.match(unknown, /The mail address for voicemail, if there is one/);
+  assert.match(unknown, /The email address for voicemail, if there is one/);
   assert.match(unknown, /Pairing codes/);
 });
 
@@ -125,6 +125,6 @@ test("what stays is named as well, and who can still use it", () => {
     stays,
     /The desk phone, with its password\. Whoever knows that can use the number until/,
   );
-  assert.match(stays, /sent by mail\. They stay in the mail account/);
+  assert.match(stays, /sent by email\. They stay in the email account/);
   assert.doesNotMatch(whatStays({ ...ANNA, devices: [] }).join("\n"), /desk phone/);
 });

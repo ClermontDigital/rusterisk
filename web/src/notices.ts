@@ -25,7 +25,11 @@ export interface Notice {
 }
 
 /** For when nobody knows how the phone system is. Never say then that calls work. */
-export const CANNOT_TELL = "This page cannot tell whether calls work. Try a call.";
+export const CANNOT_TELL =
+  "This page cannot tell whether calls work. Try a call to another extension.";
+
+/** For someone who may be elsewhere, with a phone in their hand that can call for help. */
+export const NOT_FROM_DESKS = "The office's desk phones cannot call emergency services.";
 
 /**
  * The first words of a page while a call to emergency services would go wrong. Also while nobody
@@ -43,7 +47,7 @@ export function emergencyWarning(status: Status | null): string | null {
       : `The phones of ${without.length === 1 ? "office" : "offices"} ${names}`;
   const hasLine = without.length > 0 && without.every(({ state }) => state === "no_line_answers");
   return hasLine
-    ? `${phones} may not reach emergency services, because no phone line answers.`
+    ? `${phones} might not reach emergency services, because no phone line answers.`
     : `${phones} cannot call emergency services.`;
 }
 
@@ -58,7 +62,7 @@ export function wakes(platform: Platform | null, { push }: Status): ServiceState
   return kind === undefined ? "not_configured" : push[kind.service];
 }
 
-const NO_MAIL = "Until then, the server sends no mail, also no warnings.";
+const NO_MAIL = "Until then, the server sends no email, also no warnings.";
 
 /** What people notice of a setting that is not valid, for those that the server can do without. */
 const WITHOUT: Record<string, string> = {
@@ -69,7 +73,7 @@ const WITHOUT: Record<string, string> = {
   RUSTERISK_WS_URL: "Until then, no mobile phone can be paired.",
   // Without it, everyone who comes through the proxy has the same address.
   RUSTERISK_TRUSTED_PROXIES: "Until then, one person's wrong password can make others wait.",
-  RUSTERISK_TIMEZONE: "Until then, the times in mails can be wrong.",
+  RUSTERISK_TIMEZONE: "Until then, the times in emails can be wrong.",
   RUSTERISK_SMTP_SERVER: NO_MAIL,
   RUSTERISK_SMTP_TLS: NO_MAIL,
   RUSTERISK_SMTP_USER: NO_MAIL,
@@ -203,17 +207,17 @@ export const TROUBLES: Record<string, { title: string; text: string }> = {
     title: "Calls may not work",
     text:
       "The server cannot reach the call engine. If the engine still runs, calls go on. If it " +
-      "does not, no phone works. Try a call to find out. Changes are saved, and wait until the " +
-      "engine is back. If this goes on for more than a minute, ask whoever runs the server to " +
-      "check that the engine is running.",
+      "does not, no phone works. Try a call to another extension to find out. Changes are saved, " +
+      "and wait until the engine is back. If this goes on for more than a minute, ask whoever " +
+      "runs the server to check that the engine is running.",
   },
   silent: {
     title: "Calls may not work",
     text:
-      "The call engine does not answer the server. Try a call to find out if calls work. Changes " +
-      "are saved, and wait until the engine answers. If this goes on for more than a minute, ask " +
-      "whoever runs the server to look at the log of the engine. To start the engine again can " +
-      "help, but it ends all calls.",
+      "The call engine does not answer the server. Try a call to another extension to find out " +
+      "if calls work. Changes are saved, and wait until the engine answers. If this goes on for " +
+      "more than a minute, ask whoever runs the server to look at the log of the engine. To " +
+      "start the engine again can help, but it ends all calls.",
   },
   wrong_user: {
     title: "Changes do not reach the phones",
@@ -241,9 +245,7 @@ export const TROUBLES: Record<string, { title: string; text: string }> = {
     text:
       "It has the phones of another database, and keeps them. So phones that are shown here may " +
       "not work, some that are not shown may, and changes do not count. Ask whoever runs the " +
-      "server to restore the right database from a backup. Only if the phones of the engine may " +
-      "be lost, the server can be started once with RUSTERISK_START_EMPTY=yes instead. " +
-      NO_RESTART,
+      `server to restore the right database from a backup. ${NO_RESTART}`,
   },
 };
 
@@ -270,8 +272,8 @@ const NOT_KNOWN_YET: Notice = {
   title: "It is not known yet whether calls work",
   text:
     "The server is not connected to the call engine, and cannot say why yet. This page looks " +
-    "again by itself. If you need to know now, try a call. Changes are saved, and wait for the " +
-    "engine.",
+    "again by itself. If you need to know now, try a call to another extension. Changes are " +
+    "saved, and wait for the engine.",
 };
 
 function setAside({ set_aside: aside }: Status, zone?: string): Notice[] {
@@ -553,7 +555,7 @@ function waking({ push }: Status, paired: ReadonlySet<Platform>): Notice[] {
   return list;
 }
 
-/** Mail that nobody has set up is only of interest where an extension has a mail address. */
+/** Email that nobody has set up is only of interest where an extension has an address for it. */
 function voicemail({ mail, voicemail: { state, bytes, limit } }: Status): Notice[] {
   const list: Notice[] = [];
   if (state === "full") {
@@ -577,19 +579,19 @@ function voicemail({ mail, voicemail: { state, bytes, limit } }: Status): Notice
       id: "voicemail-unreadable",
       title: "Voicemail messages may be missing here",
       text:
-        "The server cannot read all of them, and sends no mail about those. That does not mean " +
+        "The server cannot read all of them, and sends no email about those. That does not mean " +
         "that they were deleted. Ask whoever runs the server to look for the reason in its log.",
     });
   }
   if (mail === "failing") {
     list.push({
       id: "mail",
-      title: "Mail from the server may not arrive",
+      title: "Email from the server may not arrive",
       text:
-        "That is mail about new messages, and warnings for whoever runs the server. The messages " +
-        "themselves are kept. Ask whoever runs the server to look for the reason in its log, and " +
-        "to check the settings that begin with RUSTERISK_SMTP_ and RUSTERISK_MAIL_FROM. The " +
-        "server tries a mail again for up to 24 hours.",
+        "That is email about new messages, and warnings for whoever runs the server. The " +
+        "messages themselves are kept. Ask whoever runs the server to look for the reason in its " +
+        "log, and to check the settings that begin with RUSTERISK_SMTP_ and RUSTERISK_MAIL_FROM. " +
+        "The server tries an email again for up to 24 hours.",
     });
   }
   return list;

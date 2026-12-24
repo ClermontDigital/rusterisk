@@ -126,7 +126,7 @@ test("the record says what was done with voicemail, and by whom", () => {
   );
   assert.equal(
     text({ action: "mark_voicemail", who: { kind: "mail-link", name: null } }),
-    "Someone with a link from a mail marked a voicemail message of extension 101 as heard",
+    "Someone with a link from an email marked a voicemail message of extension 101 as heard",
   );
   const unknown = { who: { kind: "unknown", name: null }, extension: null };
   assert.match(
