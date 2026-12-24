@@ -8,6 +8,7 @@ npm run lint     # Biome: formatting and rules. "npm run format" repairs what it
 npm run check    # types
 npm test         # the logic, and what the pages show, with Node's own test runner
 npm run build    # into dist/
+node test/built.ts  # after the build: whether the server can send it, and its size
 npm run dev      # http://localhost:5173, with the server at http://localhost:8080
 ```
 
