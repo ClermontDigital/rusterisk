@@ -1,54 +1,65 @@
-//! Clients that are slow, many, or behind a proxy.
+//! Clients that are slow or many, and the front that passes them on.
 
-use std::{net::SocketAddr, time::Duration};
+use std::time::Duration;
 
-use rusterisk_server::config::Config;
+use rusterisk_server::{config::Config, http::listener::WebUsers};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
+    net::UnixStream,
     time::{sleep, timeout},
 };
 
 use crate::{
     fake_engine::Fault,
-    support::{PATIENCE, TestServer, exchange, until},
+    support::{HERE, NOBODY, PATIENCE, TestServer, exchange, first_line, until},
 };
 
 /// Long enough to notice something that should not happen, without making the tests slow.
 const A_MOMENT: Duration = Duration::from_millis(100);
 
-async fn connect(addr: SocketAddr, text: &str) -> TcpStream {
-    let mut stream = TcpStream::connect(addr).await.unwrap();
+const HEALTHZ: &str = "GET /healthz HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+
+async fn connect(test: &TestServer, text: &str) -> UnixStream {
+    let mut stream = test.connect().await;
     stream.write_all(text.as_bytes()).await.unwrap();
     stream
 }
 
-async fn healthz(addr: SocketAddr) -> u16 {
-    let request = b"GET /healthz HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
-    exchange(addr, request).await.status
+async fn healthz(test: &TestServer) -> u16 {
+    let stream = test.connect().await;
+    exchange(stream, HEALTHZ.as_bytes()).await.status
+}
+
+/// Everything until the server hangs up.
+async fn rest_of(mut stream: UnixStream) -> Vec<u8> {
+    let mut answer = Vec::new();
+    let _ = timeout(PATIENCE, stream.read_to_end(&mut answer))
+        .await
+        .expect("the server hangs up");
+    answer
 }
 
 /// Sends the head of a request such as `POST /path`, and returns once the server asks for the body.
-async fn let_in(test: &TestServer, route: &str, token: &str, body: &str) -> TcpStream {
-    let_in_for(test, "192.0.2.1", route, token, body).await
+async fn let_in(test: &TestServer, route: &str, token: &str, body: &str) -> UnixStream {
+    let_in_for(test, HERE, route, token, body).await
 }
 
-/// The same for a client behind a proxy.
+/// The same for a client somewhere else.
 async fn let_in_for(
     test: &TestServer,
     client: &str,
     route: &str,
     token: &str,
     body: &str,
-) -> TcpStream {
+) -> UnixStream {
     let head = format!(
         "{route} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nAuthorization: Bearer {token}\r\n\
-         X-Forwarded-For: {client}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\n\r\n",
         body.len()
     );
-    let mut stream = connect(test.addr(), &head).await;
+    let mut stream = test.connect_for(client).await;
+    stream.write_all(head.as_bytes()).await.unwrap();
     let mut answer = [0; 25];
     timeout(PATIENCE, stream.read_exact(&mut answer))
         .await
@@ -58,7 +69,7 @@ async fn let_in_for(
     stream
 }
 
-async fn finish(mut stream: TcpStream, body: &str) -> String {
+async fn finish(mut stream: UnixStream, body: &str) -> String {
     stream.write_all(body.as_bytes()).await.unwrap();
     let mut answer = String::new();
     stream.read_to_string(&mut answer).await.unwrap();
@@ -70,12 +81,7 @@ async fn a_client_that_does_not_finish_its_request_is_dropped() {
     let test = TestServer::with(|config| config.limits.head = A_MOMENT).await;
     let answered = "GET /healthz HTTP/1.1\r\nHost: test\r\n\r\n";
     for text in ["", "GET /healthz HTTP/1.1\r\nHost: te", answered] {
-        let mut stream = connect(test.addr(), text).await;
-        let mut answer = Vec::new();
-        // Ends when the server hangs up.
-        let _ = timeout(PATIENCE, stream.read_to_end(&mut answer))
-            .await
-            .unwrap_or_else(|_| panic!("{text:?} keeps the connection open"));
+        let answer = rest_of(connect(&test, text).await).await;
         assert_eq!(answer.starts_with(b"HTTP/1.1 200"), text == answered);
     }
 }
@@ -83,43 +89,114 @@ async fn a_client_that_does_not_finish_its_request_is_dropped() {
 #[tokio::test]
 async fn connections_above_the_limit_wait_for_their_turn() {
     let test = TestServer::with(|config| config.limits.connections = 2).await;
-    let first = connect(test.addr(), "").await;
-    let _second = connect(test.addr(), "").await;
-    let third = healthz(test.addr());
+    let first = connect(&test, "").await;
+    let _second = connect(&test, "").await;
+    let third = healthz(&test);
     tokio::pin!(third);
     assert!(timeout(A_MOMENT, &mut third).await.is_err());
     drop(first);
     assert_eq!(timeout(PATIENCE, third).await.unwrap(), 200);
 }
 
+/// The front has 256 places, and shares them out among the clients. An office behind one router
+/// looks like one client. The health check must get in all the same.
 #[tokio::test]
-async fn one_address_cannot_have_every_connection() {
-    let test = TestServer::with(|config| config.limits.connections_per_address = 2).await;
-    let first = connect(test.addr(), "").await;
-    let _second = connect(test.addr(), "").await;
-    let is_closed = async || {
-        let mut one_more = TcpStream::connect(test.addr()).await.unwrap();
-        let request = b"GET /healthz HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
-        let _ = one_more.write_all(request).await;
-        let mut answer = Vec::new();
-        // At once, and not when its turn comes.
-        let _ = timeout(PATIENCE, one_more.read_to_end(&mut answer))
-            .await
-            .expect("the server hangs up");
-        answer.is_empty()
-    };
-    assert!(is_closed().await);
-    drop(first);
-    until(async || !is_closed().await).await;
+async fn the_front_can_fill_all_its_places() {
+    let test = TestServer::with(|config| config.limits.head = PATIENCE).await;
+    let mut open = Vec::new();
+    for _ in 0..256 {
+        open.push(connect(&test, "").await);
+    }
+    assert_eq!(healthz(&test).await, 200);
+    // There is a wall all the same.
+    for _ in 0..8 {
+        open.push(connect(&test, "").await);
+    }
+    let one_more = healthz(&test);
+    tokio::pin!(one_more);
+    assert!(timeout(A_MOMENT, &mut one_more).await.is_err());
+    open.pop();
+    assert_eq!(timeout(PATIENCE, one_more).await.unwrap(), 200);
+}
 
-    // Everyone comes through the proxy, so it may have more.
-    let test = TestServer::with(|config| {
-        config.limits.connections_per_address = 1;
-        config.trusted_proxies = "127.0.0.1".parse().unwrap();
+// The front
+
+#[tokio::test]
+async fn a_connection_has_to_say_whose_it_is() {
+    let test = TestServer::with(|config| config.limits.head = PATIENCE).await;
+    let request = |line: &str| format!("{line}{HEALTHZ}");
+    for wrong in [
+        request(""),
+        request("\n"),
+        request("2 192.0.2.1 50000 1.3\n"),
+        request("1 192.0.2.1 50000 1.3\r\n"),
+        request("PROXY TCP4 192.0.2.1 192.0.2.2 50000 443\r\n"),
+        "1".repeat(64),
+    ] {
+        let mut stream = test.knock().await;
+        let _ = stream.write_all(wrong.as_bytes()).await;
+        let answer = String::from_utf8(rest_of(stream).await).unwrap();
+        assert_eq!(answer, "", "{wrong:?}");
+    }
+    // Only the first one counts, and the next is something that no client sends.
+    let twice = first_line(HERE).repeat(2) + HEALTHZ;
+    let mut stream = test.knock().await;
+    stream.write_all(twice.as_bytes()).await.unwrap();
+    assert!(rest_of(stream).await.starts_with(b"HTTP/1.1 400"));
+}
+
+/// The front may write it together with what the client sends, or in pieces.
+#[tokio::test]
+async fn the_first_line_can_come_in_any_pieces() {
+    let test = TestServer::start().await;
+    let all = first_line(HERE) + HEALTHZ;
+    for size in [1, 7, 24, 40, all.len()] {
+        let mut stream = test.knock().await;
+        for piece in all.as_bytes().chunks(size) {
+            stream.write_all(piece).await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        let answer = rest_of(stream).await;
+        assert!(answer.starts_with(b"HTTP/1.1 200"), "{size}");
+    }
+}
+
+/// Whoever says nothing keeps nobody else waiting, and not for long either.
+#[tokio::test]
+async fn a_connection_that_says_nothing_is_closed() {
+    let test = TestServer::with(|config| config.limits.first_line = PATIENCE).await;
+    let mut silent = Vec::new();
+    for _ in 0..20 {
+        silent.push(test.knock().await);
+    }
+    assert_eq!(timeout(PATIENCE / 2, healthz(&test)).await, Ok(200));
+
+    let test = TestServer::without_engine(|config| {
+        config.limits.first_line = A_MOMENT;
+        config.limits.head = PATIENCE * 10;
     })
     .await;
-    let _first = connect(test.addr(), "").await;
-    assert_eq!(healthz(test.addr()).await, 200);
+    for said in ["", "1 192.0.2.1 50"] {
+        let mut stream = test.knock().await;
+        stream.write_all(said.as_bytes()).await.unwrap();
+        assert_eq!(rest_of(stream).await, b"", "{said:?}");
+    }
+}
+
+/// The kernel says who connects. What a connection says about itself does not count.
+#[tokio::test]
+async fn nobody_but_the_front_gets_in() {
+    let test = TestServer::without_engine(|config| {
+        config.web_users = WebUsers {
+            front: NOBODY,
+            own: NOBODY + 1,
+        };
+    })
+    .await;
+    let mut stream = test.knock().await;
+    let all = first_line(HERE) + HEALTHZ;
+    let _ = stream.write_all(all.as_bytes()).await;
+    assert_eq!(rest_of(stream).await, b"");
 }
 
 /// The token of a new phone.
@@ -178,7 +255,7 @@ async fn nobody_can_use_up_the_room_of_others() {
             // Not for refusals either, and not for the health check.
             let refused = test.call("GET", "/api/v1/status", "guess", Value::Null);
             assert_eq!(refused.await.status, 401);
-            assert_eq!(healthz(test.addr()).await, 200);
+            assert_eq!(healthz(&test).await, 200);
             assert!(timeout(A_MOMENT, ask(who)).await.is_err(), "{who}");
             test.engine.answers();
         };
@@ -238,14 +315,9 @@ async fn a_request_does_not_outlive_its_phone() {
     assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
 }
 
-/// The proxy may have any number of connections, so they do not limit its clients.
 #[tokio::test]
-async fn a_client_behind_a_proxy_cannot_leave_many_requests_unfinished() {
-    let test = TestServer::with(|config: &mut Config| {
-        config.limits.arriving_per_address = 2;
-        config.trusted_proxies = "127.0.0.1".parse().unwrap();
-    })
-    .await;
+async fn a_client_cannot_leave_many_requests_unfinished() {
+    let test = TestServer::with(|config| config.limits.arriving_per_address = 2).await;
     test.create("101").await;
     let phone = phone(&test).await;
     let push = json!({"provider": "fcm", "token": "a", "environment": "production"}).to_string();
@@ -254,20 +326,29 @@ async fn a_client_behind_a_proxy_cannot_leave_many_requests_unfinished() {
     // Whatever they are for, and in the name of a phone or not.
     let pairing = let_in_for(&test, here, "POST /api/v1/pair", "", &guess).await;
     let changing = let_in_for(&test, here, "PUT /api/v1/device/push", &phone, &push).await;
-    assert_eq!(guess_through_a_proxy(&test, here).await, 429);
-    // More in the front of the list does not make it someone else.
-    let claims = format!("{there}, {here}");
-    assert_eq!(guess_through_a_proxy(&test, &claims).await, 429);
-    assert_eq!(guess_through_a_proxy(&test, there).await, 403);
+    assert_eq!(guess_from(&test, here).await, 429);
+    assert_eq!(guess_from(&test, there).await, 403);
 
     let answer = finish(changing, &push).await;
     assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
-    assert_eq!(guess_through_a_proxy(&test, here).await, 403);
+    assert_eq!(guess_from(&test, here).await, 403);
     // One that is given up counts no longer either.
     let _another = let_in_for(&test, here, "POST /api/v1/pair", "", &guess).await;
-    assert_eq!(guess_through_a_proxy(&test, here).await, 429);
+    assert_eq!(guess_from(&test, here).await, 429);
     drop(pairing);
-    until(async || guess_through_a_proxy(&test, here).await == 403).await;
+    until(async || guess_from(&test, here).await == 403).await;
+}
+
+#[tokio::test]
+async fn one_client_has_32_places_for_requests_on_their_way() {
+    let test = TestServer::with(|config| config.limits.head = PATIENCE).await;
+    let guess = guess().to_string();
+    let mut open = Vec::new();
+    for _ in 0..32 {
+        open.push(let_in_for(&test, "192.0.2.1", "POST /api/v1/pair", "", &guess).await);
+    }
+    assert_eq!(guess_from(&test, "192.0.2.1").await, 429);
+    assert_eq!(guess_from(&test, "192.0.2.2").await, 403);
 }
 
 /// All of them pass the first check, because none has failed yet.
@@ -308,12 +389,12 @@ async fn guesses_that_wait_for_a_turn_are_checked_again() {
 #[tokio::test]
 async fn a_request_in_progress_is_finished_before_the_service_stops() {
     let mut test = TestServer::start().await;
-    let (addr, token) = (test.addr(), test.admin_token());
+    let (socket, token) = (test.config.web_socket.clone(), test.admin_token());
     let body = json!({"number": "101", "name": "Reception"}).to_string();
     let request = let_in(&test, "POST /api/v1/extensions", &token, &body).await;
     let answer = async {
         // Refused connections show that it is stopping.
-        while TcpStream::connect(addr).await.is_ok() {
+        while UnixStream::connect(&socket).await.is_ok() {
             sleep(Duration::from_millis(5)).await;
         }
         finish(request, &body).await
@@ -323,35 +404,35 @@ async fn a_request_in_progress_is_finished_before_the_service_stops() {
     assert!(answer.contains("\"applied\":true"));
 }
 
-async fn guess_through_a_proxy(test: &TestServer, forwarded_for: &str) -> u16 {
-    let body = json!({"code": "guess", "device_name": "Phone", "platform": "ios"}).to_string();
+async fn guess_from(test: &TestServer, client: &str) -> u16 {
+    guess_with(test, client, "").await
+}
+
+async fn guess_with(test: &TestServer, client: &str, header: &str) -> u16 {
+    let body = guess().to_string();
     let request = format!(
-        "POST /api/v1/pair HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\
-         X-Forwarded-For: {forwarded_for}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\n\r\n{body}",
+        "POST /api/v1/pair HTTP/1.1\r\nHost: test\r\nConnection: close\r\n{header}\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
-    exchange(test.addr(), request.as_bytes()).await.status
+    let stream = test.connect_for(client).await;
+    exchange(stream, request.as_bytes()).await.status
 }
 
 #[tokio::test]
-async fn phones_behind_a_trusted_proxy_are_counted_one_by_one() {
-    let test = TestServer::with(|config| {
-        config.pair_attempts_per_minute = 1;
-        config.trusted_proxies = "127.0.0.1".parse().unwrap();
-    })
-    .await;
-    assert_eq!(guess_through_a_proxy(&test, "192.0.2.1").await, 403);
-    assert_eq!(guess_through_a_proxy(&test, "192.0.2.1").await, 429);
-    // What the client puts in front does not make it someone else.
-    let claims = "203.0.113.5, 192.0.2.1";
-    assert_eq!(guess_through_a_proxy(&test, claims).await, 429);
-    assert_eq!(guess_through_a_proxy(&test, "192.0.2.2").await, 403);
-}
-
-#[tokio::test]
-async fn anyone_else_cannot_claim_an_address() {
+async fn clients_are_counted_by_the_address_in_the_first_line() {
     let test = TestServer::with(|config| config.pair_attempts_per_minute = 1).await;
-    assert_eq!(guess_through_a_proxy(&test, "192.0.2.1").await, 403);
-    assert_eq!(guess_through_a_proxy(&test, "192.0.2.2").await, 429);
+    assert_eq!(guess_from(&test, "192.0.2.1").await, 403);
+    assert_eq!(guess_from(&test, "192.0.2.1").await, 429);
+    assert_eq!(guess_from(&test, "192.0.2.2").await, 403);
+    // What a client says about itself makes it nobody else.
+    for header in [
+        "X-Forwarded-For: 192.0.2.9\r\n",
+        "X-Real-IP: 192.0.2.9\r\n",
+        "Forwarded: for=192.0.2.9\r\n",
+        "X-Forwarded-For: 192.0.2.9\r\nX-Forwarded-For: 192.0.2.9, 127.0.0.1\r\n",
+    ] {
+        assert_eq!(guess_with(&test, "192.0.2.1", header).await, 429);
+    }
+    assert_eq!(guess_from(&test, "192.0.2.9").await, 403);
 }

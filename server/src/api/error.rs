@@ -38,6 +38,12 @@ impl ApiError {
         "not_found",
         "There is no such thing here.",
     );
+    /// Nobody who opens the pages in a browser can cause this.
+    pub const OTHER_HOST: Self = Self::new(
+        StatusCode::MISDIRECTED_REQUEST,
+        "bad_request",
+        "This server only answers to the name in RUSTERISK_NAME.",
+    );
     pub const CALL_NOT_FOUND: Self = Self::new(
         StatusCode::NOT_FOUND,
         "call_not_found",
@@ -325,6 +331,10 @@ impl From<MailTrouble> for ApiError {
     }
 }
 
+/// Goes with the answer, so that the log can name the limit or the rule.
+#[derive(Clone, Copy)]
+pub struct Code(pub &'static str);
+
 #[derive(Serialize)]
 struct Body {
     error: Detail,
@@ -345,6 +355,7 @@ impl IntoResponse for ApiError {
             },
         };
         let mut response = (self.status, Json(body)).into_response();
+        response.extensions_mut().insert(Code(self.code));
         let headers = response.headers_mut();
         if self.status == StatusCode::UNAUTHORIZED {
             headers.insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
