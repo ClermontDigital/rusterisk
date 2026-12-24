@@ -128,10 +128,7 @@ fn what_else_is_in_the_message_does_not_matter() {
 #[test]
 fn there_is_always_a_place_for_what_comes_later() {
     for (contact, place) in [
-        (
-            "Contact: <tel:1>, <sip:a@b;x>, <sip:c@d>\r\n",
-            "sip:a@b;x",
-        ),
+        ("Contact: <tel:1>, <sip:a@b;x>, <sip:c@d>\r\n", "sip:a@b;x"),
         ("Contact: \"a\r\nm: <sip:e@f>\r\n", "sip:e@f"),
         ("Contact: *\r\n", "sip:192.168.1.11:5060"),
         ("", "sip:192.168.1.11:5060"),
