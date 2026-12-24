@@ -2,7 +2,9 @@
 //! each of them is for.
 //!
 //! "Not measured" means that a provider, a phone, a network or an emergency service decides what is
-//! right, and that nobody has looked yet. Such a number is a guess and proves nothing.
+//! right, and that nobody has looked yet. Such a number is a guess and proves nothing. "Estimated,
+//! not measured" means the same for what we decide ourselves: the finished recording, or what the
+//! engine then needs, will show whether it is right.
 
 use std::{ops::RangeInclusive, time::Duration};
 
@@ -122,6 +124,11 @@ pub const STRANGER_LEGS_WITHOUT_LIST: usize = 22;
 /// New calls: for a device, twice, and for all strangers.
 pub const EMERGENCY_DIALS_PER_SECOND: usize = 20;
 pub const DIALS_PER_SECOND_OF_STRANGER: usize = 2;
+/// How many strangers are counted one by one, on local networks and over TLS each. The exchange and
+/// signalling both have such a table. If it is full, whoever has a place keeps it, a new one counts
+/// only together with all others, and nobody loses a call. Estimated, not measured: about 0.7 KB
+/// for each in the exchange, and 0.3 in signalling.
+pub const STRANGERS_COUNTED: usize = DEVICES;
 /// How often the exchange hears of calls that could not be taken: for a device, twice, and once for
 /// all strangers.
 pub const IN_VAIN_EVERY: Duration = Duration::from_secs(1);
@@ -184,6 +191,16 @@ pub const SENTENCE_READY_WITHIN: Duration = Duration::from_millis(200);
 /// In front of the first word, because a phone needs a moment until it plays anything. Not
 /// measured, the phone decides.
 pub const SILENCE_BEFORE_SENTENCE: Duration = Duration::from_millis(500);
+/// The recording is never longer, without the silence in front of it. Clear speech for people who
+/// are hard of hearing is about 100 words a minute. Estimated, not measured.
+pub const SENTENCE_LENGTH: Duration = Duration::from_secs(8);
+/// Between two readings. Estimated, not measured.
+pub const SENTENCE_PAUSE: Duration = Duration::from_secs(2);
+/// This long after it is `Ready`, somebody has heard it whole: the silence, the recording and the
+/// pause. Estimated, not measured.
+pub const SENTENCE_HEARD_AFTER: Duration = SILENCE_BEFORE_SENTENCE
+    .saturating_add(SENTENCE_LENGTH)
+    .saturating_add(SENTENCE_PAUSE);
 /// While it is heard, all lines are tried again: how often, and how far apart.
 pub const MORE_ROUNDS: usize = 6;
 pub const MORE_ROUNDS_EVERY: Duration = Duration::from_secs(10);
@@ -224,6 +241,10 @@ pub const HUNG_UP_WAIT: Duration = Duration::from_secs(2);
 pub const OTHER_LINE_WITHIN: Duration = Duration::from_secs(5 * 60);
 /// For this long after an attempt that a line has got, the service may be calling back.
 pub const CALL_BACK_WITHIN: Duration = DAY;
+/// What is kept of the attempts of strangers for that, on local networks and over TLS each: the
+/// newest one on each line. A line that leaves the site gives its place back. Estimated, not
+/// measured.
+pub const STRANGER_LINES_KEPT: usize = TRUNKS;
 
 // Calls to the outside.
 
@@ -406,6 +427,7 @@ mod tests {
         ];
         assert!(steps.is_sorted_by(|a, b| a < b), "{steps:?}");
         assert!(MORE_ROUNDS_EVERY * MORE_ROUNDS as u32 <= SENTENCE_TIME);
+        assert!(SENTENCE_HEARD_AFTER * 2 < SENTENCE_TIME);
     }
 
     /// While a number outside rings, the phones go on.
