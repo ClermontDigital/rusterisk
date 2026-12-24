@@ -61,6 +61,7 @@ fn settings() -> Settings {
         socket: "/nowhere/engine.sock".into(),
         data: "/nowhere".into(),
         calls: calls::Settings::default(),
+        for_tests: Vec::new(),
     }
 }
 
@@ -430,6 +431,19 @@ fn it_says_when_the_server_cannot_get_everything_that_is_on_the_disk() {
     std::fs::write(names, "?").unwrap();
     let office = Office::open_in(folder, settings(), None, |exchange| exchange);
     warns(&mut office.server().0, "On the disk of the engine");
+    office.close();
+}
+
+#[test]
+fn it_says_when_a_setting_for_tests_was_left_behind() {
+    let settings = Settings {
+        for_tests: vec!["RUSTERISK_TEST_RING_SECONDS"],
+        ..settings()
+    };
+    let office = Office::open_with(settings, None, |exchange| exchange);
+    let mut server = office.server().0;
+    warns(&mut server, "Settings are used that are only for tests");
+    drop(server);
     office.close();
 }
 

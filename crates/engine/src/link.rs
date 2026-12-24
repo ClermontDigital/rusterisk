@@ -91,6 +91,8 @@ pub struct Link {
     pub user: u32,
     /// The one in use. `None`: there is none yet.
     pub site: Option<Arc<Site>>,
+    /// What is wrong with the settings.
+    pub settings: Option<Box<str>>,
 }
 
 pub struct LinkThread {
@@ -105,7 +107,12 @@ pub struct LinkThread {
 impl LinkThread {
     /// Goes on until the other end of `end` is gone.
     pub fn run(self, runtime: &Runtime, end: oneshot::Receiver<()>, pulse: &Pulse) {
-        let Link { path, user, site } = self.link;
+        let Link {
+            path,
+            user,
+            site,
+            settings,
+        } = self.link;
         let door = Door {
             path,
             user,
@@ -115,6 +122,7 @@ impl LinkThread {
                 clock: self.clock,
                 turned_away: Mutex::default(),
                 site: Mutex::new(site),
+                settings,
                 to_exchange: self.to_exchange,
                 memory: self.memory,
                 disk: self.disk,
@@ -257,6 +265,8 @@ struct Desk {
     /// Servers that cannot work with this engine. They may try again for hours.
     turned_away: Mutex<Complaints>,
     site: Mutex<Option<Arc<Site>>>,
+    /// What is wrong with them.
+    settings: Option<Box<str>>,
     to_exchange: Sender<Task>,
     memory: Memory,
     disk: Disk,
@@ -593,7 +603,7 @@ impl Desk {
         ];
         let texts = texts.into_iter().flatten().map(Into::into);
         let more = more.into_iter().flatten().map(Into::into);
-        texts.chain(more).collect()
+        texts.chain(more).chain(self.settings.clone()).collect()
     }
 }
 

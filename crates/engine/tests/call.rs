@@ -44,7 +44,9 @@ fn two_phones_call_each_other_talk_and_hang_up() {
     second.hears_nothing();
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
-    assert!(!said.contains("ERROR") && !said.contains("WARN"), "{said}");
+    // It says that it has settings that are only for tests, and that is all.
+    assert_eq!(said.matches(" WARN ").count(), 1, "{said}");
+    assert!(!said.contains("ERROR"), "{said}");
     // Nor whom anyone has called.
     assert!(!said.contains("Dialled"), "{said}");
 }
