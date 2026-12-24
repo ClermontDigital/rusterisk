@@ -80,6 +80,11 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | Journal | Each call gets into the database once, wherever either side is killed, and with a disk that is full, broken or an older copy | `d1`, `d2`, `d4`, `d5`, `d6`, `d8` |
 | Others | Phones by other people can call, hold, change the codec and hang up, and nothing is left. They understand it when we ask them for a change | `t1` to `t9`. The last part: `t1`, `t2`, `t9` |
 
+The tests of the server itself have an engine that is made up. What only those show,
+because the real one takes hours for it or cannot do it yet: the longer waits for a
+site that the engine goes on failing with, a site that the engine tries again by
+itself, and pushes that wake a phone.
+
 [`races.rs`](../crates/office/tests/races.rs) says more about messages that cross
 or get lost, and where each race is tested that the library rsipstack once lost.
 A test that needs a repair of the engine first is marked: with `should_panic` in
