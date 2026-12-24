@@ -387,10 +387,9 @@ def engine_hangs(office):
 
 @contextmanager
 def let_in_again(office, number):
-    """A removed phone that the engine lets in, because it has an older site. The server names it.
-
-    Once the engine has the `devices.json` of ARCHITECTURE.md, such a phone stays out. Then this has
-    to say the opposite, for b13, d3 and d8.
+    """A removed phone that the engine lets in, because it has an older site and its disk took
+    nothing of the change, not even that there was one. The server names the phone. ARCHITECTURE.md
+    accepts this. If the disk works, such a phone stays out, see d3.
     """
     username = office.devices[number]["desk"]["username"]
     with office.sip(number, register=True) as phone:
