@@ -27,10 +27,10 @@ LEGS = 200
 MIDDLE = 0.0002  # seconds that half of all packets may take through the engine. Measured: 0.00005
 LATEST = 0.005  # and 999 of 1,000. Measured: 0.0009 at most, but this one swings the most
 ALL_AT_ONCE = 1  # seconds for 200 phones to sign in, and for 100 calls to begin. Measured: 0.2
-MEMORY_KB = 5120  # of its own, with all calls. Measured: 2
-KEPT_KB = 2048  # more than before, once all calls are over. Measured: 1
+MEMORY_KB = 5120  # of its own, with all calls. Measured: 2,340
+KEPT_KB = 2048  # more than before, once all calls are over. Measured: 1,040
 TALK = 10  # seconds
-WORK_MS = 40_000  # of the processor in that time
+WORK_MS = 5_000  # of the processor in that time. Measured: 1,250
 CROWD = [str(1000 + n) for n in range(LEGS)]
 
 
