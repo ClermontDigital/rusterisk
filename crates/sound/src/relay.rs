@@ -140,7 +140,7 @@ impl Sound {
             }),
             SoundOrder::Join { a, b } => self.join(a, b),
             SoundOrder::Close { leg } => self.close(now, leg, out),
-            SoundOrder::Open { leg, .. } => self.fail(leg, "only desk phones work yet", out),
+            SoundOrder::Open { leg, .. } => self.refuse(leg, "only desk phones work yet", out),
             // So that a test can see what a panic does. A release does not have it.
             #[cfg(any(test, feature = "faults"))]
             SoundOrder::Play { leg, clips, .. } if clips.is_empty() => {
@@ -152,7 +152,7 @@ impl Sound {
             | SoundOrder::Apart { leg }
             | SoundOrder::Start { leg } => {
                 if self.legs.contains_key(&leg) {
-                    self.fail(leg, "this cannot be done yet", out);
+                    self.refuse(leg, "this cannot be done yet", out);
                 }
             }
             SoundOrder::Check { lane, legs } => self.check(now, lane, &legs, out),
@@ -189,7 +189,7 @@ impl Sound {
             Lane::Ordinary => LEGS,
         };
         if self.ports.legs().any(|leg| leg == id) {
-            return self.fail(id, "it is open already", out);
+            return self.refuse(id, "it is open already", out);
         }
         if self.ports.legs().filter(|leg| leg.lane == id.lane).count() >= most {
             return self.fail(id, "there are too many", out);
@@ -232,7 +232,7 @@ impl Sound {
     }
 
     /// Does one step of offer and answer, which may give something to say. If it fails, the round
-    /// is over, and what was agreed before it stays.
+    /// is over, and what was agreed before it stays. A step that does not fit changes nothing.
     fn round(
         &mut self,
         leg: LegId,
@@ -243,14 +243,14 @@ impl Sound {
     ) {
         let done = self.step(leg, like, out, |leg, like, _| {
             let done = work(leg, like.as_deref());
-            if done.is_err() {
+            if matches!(done, Err(Problem::Unusable(_) | Problem::NoNews)) {
                 leg.withdraw(id);
             }
             leg.follow();
             (done, leg.turned())
         });
         let Some((done, turned)) = done else {
-            // After a panic, only a leg of an emergency call is still here. It stays as it was.
+            // After a panic, only legs of an emergency call are still here. They stay as they were.
             let stays = self.step(leg, None, out, |leg, _, _| {
                 leg.withdraw(id);
                 leg.follow();
@@ -266,7 +266,13 @@ impl Sound {
             Ok(None) => {}
             Err(Problem::NoNews) => out.events.push(SoundEvent::NoNews { leg, id }),
             Err(Problem::Unusable(why)) => out.events.push(SoundEvent::Unusable { leg, id, why }),
-            Err(Problem::OutOfOrder) => return self.fail(leg, "the round does not fit", out),
+            Err(Problem::OutOfOrder) => {
+                self.refuse(leg, "the round does not fit", out);
+                if self.legs.contains_key(&leg) {
+                    let why = Unusable::Malformed;
+                    out.events.push(SoundEvent::Unusable { leg, id, why });
+                }
+            }
         }
         if let Some(Direction { sends, hears }) = turned {
             out.events.push(SoundEvent::Direction { leg, sends, hears });
@@ -307,6 +313,17 @@ impl Sound {
         }
     }
 
+    /// For an order that cannot be done. It ends the leg, because the exchange goes by something
+    /// that is not so. But in an emergency call, sound that both have agreed on goes on.
+    fn refuse(&mut self, leg: LegId, why: &str, out: &mut Out) {
+        let known = self.legs.get(&leg);
+        if leg.lane == Lane::Emergency && known.is_some_and(|leg| leg.has_agreed()) {
+            tracing::error!(?leg, "an order is left out, and the sound goes on: {why}");
+        } else {
+            self.fail(leg, why, out);
+        }
+    }
+
     fn fail(&mut self, leg: LegId, why: &str, out: &mut Out) {
         tracing::error!(?leg, "the sound of a phone ends: {why}");
         self.remove(leg);
@@ -317,7 +334,7 @@ impl Sound {
     /// if `id` is gone or the work has panicked. After a panic nothing is sent or said of what the
     /// work had to send or say, its legs have failed, and no other call is touched.
     ///
-    /// Legs of emergency calls go back even then: disturbed sound is better than none.
+    /// Both legs of an emergency call go back even then: disturbed sound is better than none.
     fn step<T>(
         &mut self,
         id: LegId,
@@ -328,6 +345,8 @@ impl Sound {
         let mut leg = self.legs.remove(&id)?;
         let mut other = other.and_then(|other| self.legs.remove(&other));
         let ids = [Some(id), other.as_ref().map(|other| other.id)];
+        let mut lanes = ids.iter().flatten().map(|leg| leg.lane);
+        let is_emergency = lanes.any(|lane| lane == Lane::Emergency);
         let (packets, events) = (out.packets.len(), out.events.len());
         let work = || work(&mut leg, other.as_deref_mut(), out);
         let result = catch_unwind(AssertUnwindSafe(work)).ok();
@@ -335,7 +354,7 @@ impl Sound {
             out.packets.truncate(packets);
             out.events.truncate(events);
         }
-        if result.is_some() || id.lane == Lane::Emergency {
+        if result.is_some() || is_emergency {
             for leg in [Some(leg), other].into_iter().flatten() {
                 self.legs.insert(leg.id, leg);
             }

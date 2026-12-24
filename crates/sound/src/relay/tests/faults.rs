@@ -162,8 +162,20 @@ fn a_panic_in_a_report_that_is_due() {
 
 #[test]
 fn an_emergency_call_goes_on_after_a_panic() {
+    // Both of its legs, also if only one of them has been in it from the start.
+    for lanes in [
+        [Lane::Emergency, Lane::Emergency],
+        [Lane::Emergency, Lane::Ordinary],
+        [Lane::Ordinary, Lane::Emergency],
+    ] {
+        goes_on_after_a_panic(lanes);
+    }
+}
+
+fn goes_on_after_a_panic(lanes: [Lane; 2]) {
     let mut bench = Bench::new([10000, 10002]);
-    let [caller, trunk] = [1, 2].map(|n| numbered(Lane::Emergency, n));
+    let [caller, trunk] = lanes.map(|lane| numbered(lane, 1));
+    let trunk = LegId { n: 2, ..trunk };
     join_callers(&mut bench, [(caller, A_IP), (trunk, B_IP)]);
     bench.hear_each_other(6000, 6000);
     let Bench { sound, out, .. } = &mut bench;
