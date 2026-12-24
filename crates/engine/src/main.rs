@@ -40,7 +40,7 @@ use crate::{
     exchange::{ExchangeThread, Rules, bell},
     files::{Folder, InUse},
     journal::{Book, Journal},
-    link::{DISK_IS_SLOW, Link, LinkThread, no_site},
+    link::{DISK_IS_SLOW, Link, LinkThread, no_site, no_way_in},
     log::{Lines, Log},
     memory::{Memory, Meter, Used},
     network::{GOODBYE, NetworkThread, Signalling},
@@ -219,7 +219,15 @@ impl Opened {
         let socket = settings::open_port(listen, settings.phone_port)?;
         mark([&socket], Mark::Signalling);
         let ports = Ports::open(listen, settings.sound_ports.clone())?;
-        info!(address = %office, %listen, sound_ports = ?settings.sound_ports, "everything is open");
+        let local: Vec<String> = settings.local.iter().map(ToString::to_string).collect();
+        info!(
+            address = %office,
+            %listen,
+            place = ?settings.place,
+            ?local,
+            sound_ports = ?settings.sound_ports,
+            "everything is open"
+        );
         Ok(Self {
             office,
             socket,
@@ -339,6 +347,15 @@ impl Engine<Exchange, Sip, Sound> {
             socket,
             ports,
         } = opened;
+        let route = settings::default_address().ok();
+        let about_networks = settings.warning_at(office.ip(), route);
+        if let Some(warning) = about_networks {
+            warn!("{warning}");
+        }
+        let is_shut = settings.local.is_empty();
+        if let Some(warning) = no_way_in(is_shut, Some(site.as_ref())) {
+            warn!("{warning}");
+        }
         let book = Book::new(found.journal, Box::new(random()?), clock.now().wall);
         let _inside = runtime.enter();
         let socket = UdpSocket::from_std(socket).map_err(StartError::System)?;
@@ -370,7 +387,12 @@ impl Engine<Exchange, Sip, Sound> {
                 path: settings.socket.clone(),
                 user: server,
                 site: found.site,
-                settings: settings.warning(),
+                settings: settings
+                    .warning()
+                    .into_iter()
+                    .chain(about_networks.map(Box::from))
+                    .collect(),
+                is_shut,
             },
             phones: found.phones,
             journal: Journal::new(book, disk.clone()),
