@@ -442,6 +442,8 @@ fn mistakes_that_get_none() {
         ("Max-Forwards: 70", "Max Forwards: 70"),
         ("Max-Forwards: 70\r\n", "Max-Forwards: 70\n"),
         ("Max-Forwards: 70\r\n", "Max-Forwards: 70\r"),
+        ("Max-Forwards: 70", "Max-Forwards: 7\n0"),
+        ("Max-Forwards: 70", "Max-Forwards: 7\r0"),
         (
             START,
             "INVITE sip:102@192.168.1.2 SIP/2.0\r\n Evil: yes\r\n",
