@@ -1032,7 +1032,9 @@ fn a_new_site_that_the_engine_fails_with_at_once_is_set_aside() {
     assert_eq!(found(&files), whole(3));
     kept.due(at(70));
     assert_eq!(kept.failed_with(), None);
-    // By now it has shown what it is worth.
+    // By now it has shown what it is worth, also when another one has come since.
+    kept.announce(new_site(4));
+    kept.uses(at(80), new_site(4));
     kept.announce(new_site(3));
     assert_eq!(start(&copy(&files)).0.failed_with(), None);
     assert_eq!(start_on("this", &files).0.failed_with(), None);
