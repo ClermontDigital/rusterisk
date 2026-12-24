@@ -1,28 +1,28 @@
-//! Tries to get settings, SQL or control commands in through everything a caller can fill in.
+//! Tries to get SIP headers, settings, SQL or commands in through everything a caller can fill in.
 
 use serde_json::{Value, json};
 
 use crate::support::{TestServer, exchange};
 
 const PAYLOADS: [&str; 22] = [
-    "x\n[evil]\ntype=endpoint",
-    "x\r\n[evil]",
-    "x\r\n\r\nAction: Originate\r\nChannel: Local/s@default",
+    "x\r\nContact: <sip:evil@example.com>",
+    "x\n evil: folded",
+    "x\r\n\r\nINVITE sip:evil@example.com SIP/2.0",
     "x\0y",
     "x\u{1b}[2J",
-    "x\u{85}[evil]",
-    "x\u{2028}[evil]",
-    "x;comment",
+    "x\u{85}evil",
+    "x\u{2028}evil",
+    "x;tag=evil",
     "x\\",
     "x\" <911>",
-    "[evil](endpoint-desk)",
-    "#include /etc/passwd",
-    "#exec id",
-    "x&PJSIP/evil",
-    "x,30,S(1)",
-    "${SHELL(id)}",
-    "$[1+1]",
-    "x=>y",
+    "<sip:evil@example.com>",
+    "x>;evil",
+    "x,sip:evil@example.com",
+    "x?Replaces=evil",
+    "x\",\"evil\":true,\"y\":\"z",
+    "x\"}]}",
+    "$(id)",
+    "<script>evil</script>",
     "x' OR '1'='1",
     "x'); DROP TABLE extensions; --",
     "../../data/admin-token",
