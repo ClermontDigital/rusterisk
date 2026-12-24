@@ -9,8 +9,8 @@ use link::{
 use types::{
     Caller, ContactId, DatabaseId, Destination, DeviceKind, Dialled, DisplayName, ExtensionId,
     ExtensionNumber, FullNumber, Gone, GroupId, Lane, Maker, NumberKind, OfferId, OfficeId,
-    RecordId, Refusal, Repeatable, Sdp, Secret, Shown, Side, SipDigest, SoundKind, TrunkId,
-    Unusable,
+    Presence, RecordId, Refusal, Repeatable, Sdp, Secret, Shown, Side, SipDigest, SoundKind,
+    TrunkId, Unusable,
 };
 
 use super::*;
@@ -1593,13 +1593,17 @@ fn the_journal_says_who_has_called() {
 #[test]
 fn news_for_later_stages_disturbs_no_call() {
     let mut bench = Bench::talking();
-    for event in [
-        SignalEvent::Trying { leg: B },
-        SignalEvent::Asked {
-            leg: B,
-            replied: false,
-        },
-    ] {
+    let asked = [Presence::Replied, Presence::Gone, Presence::Mute];
+    let asked = asked.map(|phone| SignalEvent::Asked { leg: B, phone });
+    let in_vain = SignalEvent::InVain {
+        record: record_of(A),
+        from: Caller::Stranger,
+        address: IpAddr::from([192, 168, 1, 11]),
+        dialled: Dialled::parse("000").unwrap(),
+        count: 7,
+    };
+    let trying = SignalEvent::Trying { leg: B };
+    for event in asked.into_iter().chain([trying, in_vain]) {
         assert_eq!(bench.signal(event), []);
     }
     assert_eq!(bench.exchange.legs.len(), 2);
