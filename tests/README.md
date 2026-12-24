@@ -75,7 +75,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | R6 | After 1,000 times hold and resume, now and then with another codec, there is as much of everything as before | races: `r6_hold_and_resume_a_thousand_times` |
 | R7 | Both may hang up at once. Every `BYE` gets a reply (`r7_both_hang_up_a_moment_apart`), and ours waits for the `ACK` (`hanging_up_right_after_the_answer`) | races: these two |
 | Hostile | Every case of RFC 4475 gets the right reply or none, nonsense as fast as it goes disturbs no call, and no bytes stop a parser | `h1`, `h2`. office: `every_case_of_rfc_4475_while_two_phones_talk`. The jobs "Five minutes" |
-| Together | The engine and the server find each other again by themselves, whichever of them was stopped, killed or away. Calls go on meanwhile, unless the engine is killed | `b1`, `b4`, `b5`, `b11`. `b12` is a known fault |
+| Together | The engine and the server find each other again by themselves, whichever of them was stopped, killed or away. Calls go on meanwhile, unless the engine is killed | `b1`, `b4`, `b5`, `b11`, `b12` |
 | Together | What the server says about a change is true: whether it is in use, whether it is on the disk of the engine, and what is wrong | `b2`, `b3`, `b5`, `b7`, `d7`, `d8` |
 | Together | The phones of another database do not take the place of those that the engine has, unless somebody has said so. An older copy does, and the server says so | `b6`, `b7`, `b8` |
 | Together | When the engine goes back to an older site, the server says which removed phones work again. It does not send the same site for ever | `d3`, `d8`, `b13` |
