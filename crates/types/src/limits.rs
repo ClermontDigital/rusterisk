@@ -219,7 +219,8 @@ pub const MORE_ROUNDS_EVERY: Duration = Duration::from_secs(10);
 /// attempt. It never ends a line that rings.
 pub const SENTENCE_TIME: Duration = Duration::from_secs(2 * 60);
 
-// What is written down about such calls.
+// What is written down about such calls. For that, the exchange keeps up to 4 KB of each device, so
+// 4 MB if all of them have called from two places and on every line. Estimated, not measured.
 
 /// How many calls within `RECORD_WITHIN` are written whole: of a device, of an address from which
 /// strangers call, and of all strangers. One call can have several entries.

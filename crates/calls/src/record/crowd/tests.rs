@@ -2,7 +2,7 @@ use std::net::Ipv4Addr;
 
 use link::Tried;
 use proptest::{prelude::*, sample::Index};
-use types::{Dialled, FullNumber, OfficeId};
+use types::{Dialled, FullNumber, OfficeId, limits::TRUNKS};
 
 use super::*;
 
@@ -11,11 +11,11 @@ const SECOND: Duration = Duration::from_secs(1);
 const HOME: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1));
 const AWAY: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
 
-fn device(n: u8) -> DeviceId {
+fn device(n: usize) -> DeviceId {
     DeviceId::parse(&format!("d{n:016}")).unwrap()
 }
 
-fn phone(n: u8) -> Caller {
+fn phone(n: usize) -> Caller {
     Caller::Device(device(n))
 }
 
@@ -383,6 +383,32 @@ fn a_full_table_of_addresses_is_small() {
     let calls: usize = calls.sum();
     let held = places + calls * (size_of::<Open>() + "000".len());
     assert!(held < 700 * STRANGERS_COUNTED, "{held} bytes");
+}
+
+/// The same for phones that have all called from two places and on every line.
+#[test]
+fn a_full_table_of_devices_is_small() {
+    let mut diary = Diary::new();
+    let lines: Vec<_> = (1..=TRUNKS as u32).collect();
+    // The first entry of each line and those about the answers, until there are too many.
+    let calls = (RECORD_MOST / TRUNKS) as u32 + 1;
+    for n in 0..DEVICES {
+        for address in [HOME, AWAY] {
+            diary.call(&phone(n), address, &[]);
+            diary.flood(&phone(n), address, &lines, calls, Duration::ZERO);
+        }
+    }
+    assert_eq!(diary.crowd.devices.len(), DEVICES);
+    let name = device(0).as_str().len();
+    let mut held = DEVICES * (size_of::<(DeviceId, Device)>() * 11 / 5 + name);
+    for group in diary.crowd.groups().take(2 * DEVICES) {
+        assert_eq!(group.lines.len(), TRUNKS + 1);
+        held += group.lines.len() * size_of::<(Option<TrunkId>, Duration)>() * 11 / 5;
+        assert!(group.count.last_over.is_some());
+        let calls = group.count.open.capacity() + 1;
+        held += calls * (size_of::<Open>() + "000".len() + name);
+    }
+    assert!(held < 4096 * DEVICES, "{held} bytes");
 }
 
 #[test]
