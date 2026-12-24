@@ -103,8 +103,10 @@ class Sender:
                 return found
             reply = self.phone.parse(data.decode("utf-8", "replace"))
             check(reply and reply.status, f"this is not a reply: {data!r}")
-            found.append(reply)
-            self.sock.settimeout(0.05)
+            # After the phone has moved here, it also gets again what it has not confirmed before.
+            if reply.get("call-id").startswith(f"odd-{self.n}"):
+                found.append(reply)
+                self.sock.settimeout(0.05)
 
 
 def as_bytes(text):
@@ -149,12 +151,13 @@ def works_as_before(site, server):
 
 
 def flood(phone, server, next_packet, is_over):
-    """As fast as it goes, from 20 addresses. Returns how many packets, and how the memory grew."""
+    """As fast as it goes, from 20 sockets. Returns how many packets, how many replies, and how much
+    the memory has grown."""
     before = server.status()["memory_mb"]
     senders = [Sender(phone, n) for n in range(20)]
     for sender in senders:
         sender.sock.setblocking(False)
-    sent = 0
+    sent = heard = 0
     while not is_over(sent):
         sender = senders[sent % len(senders)]
         try:
@@ -164,11 +167,15 @@ def flood(phone, server, next_packet, is_over):
         except OSError as e:  # larger than any packet can be
             check(e.errno == 90, str(e))
         sent += 1
+        try:
+            heard += bool(sender.sock.recv(65536))
+        except BlockingIOError:
+            pass
     for sender in senders:
         sender.sock.close()
     grown = server.status()["memory_mb"] - before
     check(grown <= MOST_MB, f"{sent} packets have made the memory grow by {grown} MB")
-    return sent, grown
+    return sent, heard, grown
 
 
 def nonsense(site, server, talkers):
@@ -190,9 +197,10 @@ def nonsense(site, server, talkers):
             return message
 
         end = time.monotonic() + FLOOD_SECONDS
-        sent, grown = flood(phone, server, next_packet, lambda _: time.monotonic() > end)
+        sent, heard, grown = flood(phone, server, next_packet, lambda _: time.monotonic() > end)
         works_as_before(site, server)
-    return f"{sent} packets (seed {seed}), {grown} MB more memory. Meanwhile\n{talkers.heard}"
+    return (f"{sent} packets (seed {seed}), {heard} replies, {grown} MB more memory. Meanwhile\n"
+            f"{talkers.heard}")
 
 
 def without_signature(site, server, talkers):
@@ -203,7 +211,9 @@ def without_signature(site, server, talkers):
             sender.n = n
             return sender.write(message)
 
-        sent, grown = flood(phone, server, next_packet, lambda sent: sent == REQUESTS)
+        sent, heard, grown = flood(phone, server, next_packet, lambda sent: sent == REQUESTS)
+        check(heard > REQUESTS / 2, f"only {heard} replies, so it has not seen many of them")
         check(server.status()["legs"] == 2, f"{server.status()['legs']} legs, although one calls")
         works_as_before(site, server)
-    return f"{sent} calls without a signature, {grown} MB more memory. Meanwhile\n{talkers.heard}"
+    return (f"{sent} calls without a signature, {heard} replies, {grown} MB more memory. "
+            f"Meanwhile\n{talkers.heard}")

@@ -31,6 +31,11 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt
       - run: cargo fmt --all --check
+      # The fuzz targets are not in the workspace.
+      - run: |
+          for part in sip sound; do
+            cargo fmt --manifest-path "crates/$part/fuzz/Cargo.toml" --check
+          done
       # These three have no sockets, no clock, no threads and no async, so that a whole office can
       # be tested in fake time. Whoever adds a name here has to know that it keeps to that.
       - name: What calls, sip and sound may use
@@ -62,6 +67,11 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - if: ${{ !cancelled() }}
+        run: |
+          for part in sip sound; do
+            cargo clippy --locked --manifest-path "crates/$part/fuzz/Cargo.toml" -- -D warnings
+          done
 
   engine:
     name: Engine tests
@@ -120,6 +130,14 @@ jobs:
       - run: >-
           "$RUNNER_TEMP/cargo-deny" --manifest-path server/Cargo.toml
           --config "$PWD/deny.toml" --locked check advisories
+      # A part of libfuzzer-sys has the licence NCSA. That is fine for tests, and what we ship does
+      # not have it. So only this check allows it.
+      - run: |
+          sed 's/^    "MIT",$/&\n    "NCSA",/' deny.toml > "$RUNNER_TEMP/deny.toml"
+          for part in sip sound; do
+            "$RUNNER_TEMP/cargo-deny" --manifest-path "crates/$part/fuzz/Cargo.toml" \
+              --config "$RUNNER_TEMP/deny.toml" --locked check
+          done
 
   web:
     name: Web pages
@@ -209,6 +227,12 @@ jobs:
         with:
           persist-credentials: false
       - run: tests/run.sh --faults
+
+  fuzz:
+    name: Five minutes
+    uses: ./.github/workflows/fuzz.yml
+    with:
+      seconds: 300
 
   words:
     name: How we write

@@ -120,6 +120,12 @@ impl Sender {
         let mut last = (0, String::new());
         for reply in &office.came_back(self.at)[before..] {
             let reply = String::from_utf8(reply.clone()).map_err(|e| e.to_string())?;
+            // The phone has moved here, and gets again what it has not confirmed at its last place.
+            if !reply.contains(&format!("\r\nCall-ID: odd-{}", self.n))
+                && reply.contains("\r\nCall-ID: odd-")
+            {
+                continue;
+            }
             let code = check(&reply, &format!("odd-{}", self.n))?;
             if code == 401 && reply.len() > 2 * length {
                 return Err(format!("{} bytes for {length}", reply.len()));
@@ -156,7 +162,8 @@ fn check(reply: &str, call: &str) -> Result<u16, String> {
     let is_good = body.is_empty()
         && lines.all(|line| line.contains(": ") && !line.contains(['\r', '\n']))
         && head.contains(&format!("\r\nCall-ID: {call}"));
-    code.filter(|_| is_good).ok_or(format!("a bad reply: {reply}"))
+    code.filter(|_| is_good)
+        .ok_or(format!("a bad reply: {reply}"))
 }
 
 #[test]
@@ -191,7 +198,9 @@ fn every_case_of_rfc_4475_while_two_phones_talk() {
                 }
                 Err(why) => wrong.push(format!("{}: {why}", case.name)),
             }
-            let line = last.lines().find_map(|it| it.strip_prefix("WWW-Authenticate: "));
+            let line = last
+                .lines()
+                .find_map(|it| it.strip_prefix("WWW-Authenticate: "));
             challenge = line.map(str::to_owned);
             sender.n += 1;
         }
