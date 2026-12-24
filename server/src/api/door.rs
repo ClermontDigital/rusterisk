@@ -28,6 +28,7 @@ use super::{
     AppState,
     error::{ApiError, Code},
 };
+use crate::shut::Shut;
 
 /// Whose request it is, as far as the connection says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +79,33 @@ pub async fn pass(State(state): State<AppState>, mut request: Request, next: Nex
     };
     log(&state, &method, client, &noted.0, started, &response);
     response
+}
+
+/// Answers nothing but `/healthz` and the commands of this program while an update is being tried,
+/// or while the data waits.
+pub async fn stay_shut(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let client = request.extensions().get::<Client>();
+    let is_own = client.is_some_and(|client| client.is_own);
+    let path = request.uri().path();
+    let (is_health, is_page) = (path == "/healthz", !path.starts_with("/api/"));
+    let shut = if is_own || is_health {
+        None
+    } else {
+        state.gate.shut().await
+    };
+    let Some(shut) = shut else {
+        return next.run(request).await;
+    };
+    let error = match shut {
+        Shut::Trial(_) => ApiError::UPDATE_ON_TRIAL,
+        Shut::Data(_) => ApiError::DATA_WAITS,
+    };
+    let text = state.gate.text(shut);
+    if is_page {
+        error.as_page(&text)
+    } else {
+        error.saying(&text)
+    }
 }
 
 fn log(
@@ -179,22 +207,23 @@ impl fmt::Display for SiteName {
 
 #[cfg(test)]
 mod tests {
-    use std::{convert::Infallible, net::Ipv4Addr, time::Duration};
+    use std::{convert::Infallible, fs, net::Ipv4Addr, sync::Arc, time::Duration};
 
     use axum::{
         body::{Body, Bytes},
         http::{
-            header::{CONTENT_LENGTH, CONTENT_TYPE},
+            header::{CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER},
             request::Builder,
         },
     };
-    use http_body_util::channel::Channel;
+    use http_body_util::{BodyExt, channel::Channel};
     use tower::ServiceExt;
     use tracing::Level;
 
     use super::*;
     use crate::{
         api::{router, tests::state},
+        shut::{Gate, Waits},
         test_log::capture,
     };
 
@@ -384,6 +413,60 @@ mod tests {
         assert!(!line(6).contains("code="), "{}", line(6));
         // The health check comes every half minute, for ever.
         assert!(!logged.text().contains("192.0.2.8"));
+    }
+
+    /// Whoever replaces the server has to see the calls while an update is being tried.
+    #[tokio::test]
+    async fn while_the_pages_are_shut_two_answers_are_left() {
+        let (dir, mut state) = state().await;
+        let trial = dir.path().join("trial/trial");
+        let waiting = Gate::for_tests(dir.path(), Some(Waits::OtherMachine));
+        for code in ["update_on_trial", "data_waits"] {
+            if code == "data_waits" {
+                Arc::get_mut(&mut state).unwrap().gate = waiting.clone();
+            } else {
+                fs::write(&trial, "").unwrap();
+            }
+            let router = router(state.clone(), Duration::from_secs(20));
+            let ask_for = async |host: &str, is_own, method: &str, path: &str| {
+                let request = Request::builder().method(method).uri(path);
+                let request = request.header(HOST, host);
+                let request = request.extension(Client { is_own, ..FRONT });
+                let answer = router.clone().oneshot(request.body(Body::empty()).unwrap());
+                answer.await.unwrap()
+            };
+            let ask = async |is_own, method: &str, path: &str| {
+                ask_for("test", is_own, method, path).await
+            };
+            for (path, kind) in [
+                ("/", "text/plain; charset=utf-8"),
+                ("/voicemail", "text/plain; charset=utf-8"),
+                ("/calls", "text/plain; charset=utf-8"),
+                ("/api/v1/session", "application/json"),
+                ("/api/v1/nothing", "application/json"),
+            ] {
+                let answer = ask(false, "GET", path).await;
+                assert_eq!(answer.status(), 503, "{path}");
+                assert_eq!(answer.headers()[RETRY_AFTER], "60");
+                assert_eq!(answer.headers()[CONTENT_TYPE], kind, "{path}");
+                let body = answer.into_body().collect().await.unwrap().to_bytes();
+                let body = String::from_utf8(body.to_vec()).unwrap();
+                assert!(body.contains("obody can change anything here"), "{body}");
+                assert_eq!(body.contains(code), kind == "application/json", "{body}");
+            }
+            assert_eq!(ask(false, "POST", "/api/v1/pair").await.status(), 503);
+            // Who does not know the name learns nothing.
+            let stranger = ask_for("other.example", false, "GET", "/").await;
+            assert_eq!(stranger.status(), 421);
+            assert_eq!(ask(false, "GET", "/healthz").await.status(), 200);
+            assert_eq!(ask(true, "GET", "/healthz").await.status(), 200);
+            assert_eq!(ask(true, "GET", "/calls").await.status(), 200);
+            assert_eq!(ask(true, "GET", "/api/v1/session").await.status(), 403);
+            fs::remove_file(&trial).ok();
+            // The first of the two ends without a new start.
+            let is_open = ask(false, "GET", "/api/v1/session").await.status() == 200;
+            assert_eq!(is_open, code == "update_on_trial");
+        }
     }
 
     #[test]

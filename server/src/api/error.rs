@@ -24,6 +24,9 @@ use tracing::{error, warn};
 use super::{LINES_FOR_STRANGERS, limit::LogLimit};
 use crate::{db::DbError, mail::MailTrouble, signin::passwords::HashError, types::Invalid};
 
+/// Before a client asks again whether the pages are open.
+const SHUT_FOR: Duration = Duration::from_secs(60);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApiError {
     status: StatusCode,
@@ -226,6 +229,22 @@ impl ApiError {
         "mail_failed",
         "The mail server did not take the mail. The server's log says more.",
     );
+    pub const UPDATE_ON_TRIAL: Self = Self {
+        retry_after: Some(SHUT_FOR),
+        ..Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "update_on_trial",
+            "An update is being tried.",
+        )
+    };
+    pub const DATA_WAITS: Self = Self {
+        retry_after: Some(SHUT_FOR),
+        ..Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "data_waits",
+            "This data may be an older copy.",
+        )
+    };
     pub const TOO_MANY_AT_ONCE: Self = Self {
         retry_after: Some(Duration::from_secs(1)),
         ..Self::new(
@@ -249,6 +268,35 @@ impl ApiError {
             retry_after: Some(wait),
             ..Self::from_status(StatusCode::TOO_MANY_REQUESTS)
         }
+    }
+
+    /// The same with these words.
+    pub fn saying(self, message: &str) -> Response {
+        let body = Body {
+            error: Detail {
+                code: self.code,
+                message,
+            },
+        };
+        let mut response = (self.status, Json(body)).into_response();
+        response.extensions_mut().insert(Code(self.code));
+        let headers = response.headers_mut();
+        if self.status == StatusCode::UNAUTHORIZED {
+            headers.insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        if let Some(wait) = self.retry_after {
+            headers.insert(RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)));
+        }
+        response
+    }
+
+    /// Only these words, for a person who has opened a page.
+    pub fn as_page(self, message: &str) -> Response {
+        let mut response = self.saying(message);
+        let plain = HeaderValue::from_static("text/plain; charset=utf-8");
+        response.headers_mut().insert(CONTENT_TYPE, plain);
+        *response.body_mut() = message.to_owned().into();
+        response
     }
 
     /// For refusals that come from the HTTP library and have no text we would want to show.
@@ -336,34 +384,19 @@ impl From<MailTrouble> for ApiError {
 pub struct Code(pub &'static str);
 
 #[derive(Serialize)]
-struct Body {
-    error: Detail,
+struct Body<'a> {
+    error: Detail<'a>,
 }
 
 #[derive(Serialize)]
-struct Detail {
+struct Detail<'a> {
     code: &'static str,
-    message: &'static str,
+    message: &'a str,
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = Body {
-            error: Detail {
-                code: self.code,
-                message: self.message,
-            },
-        };
-        let mut response = (self.status, Json(body)).into_response();
-        response.extensions_mut().insert(Code(self.code));
-        let headers = response.headers_mut();
-        if self.status == StatusCode::UNAUTHORIZED {
-            headers.insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        }
-        if let Some(wait) = self.retry_after {
-            headers.insert(RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)));
-        }
-        response
+        self.saying(self.message)
     }
 }
 
