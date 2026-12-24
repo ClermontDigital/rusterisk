@@ -12,7 +12,7 @@ use crate::{
         Folder,
         made_up::{MadeUp, any},
     },
-    test_support::{LONG, sent, site},
+    test_support::{LONG, RELEASE, sent, site},
 };
 
 const CURRENT: &str = "sites/1/current.json";
@@ -47,7 +47,7 @@ fn start(files: &MadeUp) -> (Kept<MadeUp>, Option<Arc<Site>>) {
 /// On the same machine, the last engine has failed, unless it was asked to end or has run for a
 /// minute.
 fn start_on(machine: &str, files: &MadeUp) -> (Kept<MadeUp>, Option<Arc<Site>>) {
-    let mut kept = Kept::open(files.clone(), Some(machine.into()), now(0));
+    let mut kept = Kept::open(files.clone(), Some(machine.into()), RELEASE, now(0));
     let site = kept.choose();
     (kept, site)
 }
@@ -470,7 +470,7 @@ fn only_a_failure_in_the_first_minute_counts() {
     let is_same_after = |end: &dyn Fn(&mut Kept<MadeUp>), machine: Option<&str>| {
         let files = two_sites();
         for _ in 0..10 {
-            let mut kept = Kept::open(files.clone(), machine.map(Into::into), now(0));
+            let mut kept = Kept::open(files.clone(), machine.map(Into::into), RELEASE, now(0));
             kept.choose();
             end(&mut kept);
         }
@@ -687,13 +687,63 @@ fn a_site_that_was_read_too_late_is_used_if_there_is_no_other() {
     assert!(!kept.can_try());
 }
 
-/// As if another release had written everything.
-fn update(files: &MadeUp) {
+/// As if this release had written everything. Gives the one that has.
+fn written_by(files: &MadeUp, release: &str) -> Box<str> {
     let record = files::read_json(files, RECORD, RECORD_BYTES).unwrap();
     let mut record: Record = record.unwrap();
-    assert_eq!(record.release.as_deref(), Some(RELEASE));
-    record.release = Some("another".into());
+    let before = record.release.replace(release.into());
     files::replace_json(files, RECORD, &record).unwrap();
+    before.unwrap()
+}
+
+fn update(files: &MadeUp) {
+    assert_eq!(&*written_by(files, "another"), RELEASE);
+}
+
+/// Fails if the last one of this release did.
+fn start_with(release: &str, files: &MadeUp) -> (Kept<MadeUp>, Option<Arc<Site>>) {
+    let mut kept = Kept::open(files.clone(), Some("this".into()), release, now(0));
+    let site = kept.choose();
+    (kept, site)
+}
+
+/// Two programs can have the same version, and a program cannot always be read.
+#[test]
+fn a_release_is_a_version_and_a_program() {
+    for (before, now, is_another, after) in [
+        ("1 a", "1 a", false, "1 a"),
+        ("1 a", "1 b", true, "1 b"),
+        ("1 a", "2 a", true, "2 a"),
+        ("1 a", "2", true, "2"),
+        ("1", "2 a", true, "2 a"),
+        // Only the versions are known, and what was known stays.
+        ("1 a", "1", false, "1 a"),
+        ("1", "1 a", false, "1 a"),
+        ("1", "1", false, "1"),
+    ] {
+        let (files, _, _) = with_a_third();
+        written_by(&files, before);
+        let (kept, site) = start_with(now, &files);
+        // The failure with the third counts only for the release that has failed.
+        let expected = (!is_another).then_some(3);
+        let found = (told(site), kept.failed_with());
+        assert_eq!(found, (cut(2), expected), "{before}, {now}");
+        assert_eq!(&*written_by(&files, "?"), after, "{before}, {now}");
+    }
+}
+
+/// Otherwise no failure would count, and it would fail with the same site for ever.
+#[test]
+fn a_program_that_can_be_read_only_now_and_then_is_still_the_same() {
+    let (version, _) = RELEASE.split_once(' ').unwrap();
+    for releases in [[RELEASE, version], [version, RELEASE]] {
+        let files = two_sites();
+        written_by(&files, releases[1]);
+        let starts = releases.into_iter().cycle().take(5);
+        let sites = starts.map(|release| told(start_with(release, &files).1));
+        let good = whole(2);
+        assert_eq!(sites.collect::<Vec<_>>(), [good, good, good, good, cut(1)]);
+    }
 }
 
 /// The new one may have repaired it, or the old one may never have had the fault.
@@ -896,7 +946,7 @@ fn a_list_that_was_put_aside_stays_while_there_is_no_other() {
 fn a_new_start_does_not_keep_what_was_left_out_any_longer() {
     let start_at = |files: &MadeUp, wall: Timestamp| {
         let now = Now { wall, ..now(0) };
-        let mut kept = Kept::open(files.clone(), Some("this".into()), now);
+        let mut kept = Kept::open(files.clone(), Some("this".into()), RELEASE, now);
         kept.choose();
         kept
     };
@@ -940,7 +990,7 @@ fn for_a_day_it_knows_how_often_it_has_failed() {
             since_start: at(0),
             ..now(seconds)
         };
-        let mut kept = Kept::open(files.clone(), Some(machine.into()), now);
+        let mut kept = Kept::open(files.clone(), Some(machine.into()), RELEASE, now);
         kept.choose();
         kept
     };
@@ -1107,6 +1157,44 @@ fn a_saved_site_gets_no_more_starts_when_the_disk_takes_no_count() {
     // Nothing has failed when it was the power.
     let (kept, site) = start(&files);
     assert_eq!((told(site), kept.failed_with()), (whole(3), None));
+}
+
+/// Without it there would be no phones at all, and the server would not send it again.
+#[test]
+fn the_only_site_stays_when_the_disk_takes_no_count() {
+    let begin = || {
+        let files = MadeUp::default();
+        let (mut kept, _) = start_on("this", &files);
+        kept.announce(new_site(1));
+        (files, kept)
+    };
+    let (files, mut kept) = begin();
+    let before = files.steps();
+    kept.uses(at(5), new_site(1));
+    let steps = files.steps() - before;
+    // Not saved, saved, saved with a small one, and that with the note as well.
+    let mut had = [0; 4];
+    for step in 0..=steps {
+        let (files, mut kept) = begin();
+        files.fail(step..usize::MAX);
+        kept.uses(at(5), new_site(1));
+        let is_there = |path| files::read(&files, path, SITE_BYTES).unwrap().is_some();
+        let record = files::read_json(&files, RECORD, RECORD_BYTES).unwrap();
+        let record: Record = record.unwrap();
+        let has_mark = record.trying.is_some();
+        let (n, expected) = match (is_there(CURRENT), is_there(EMERGENCY)) {
+            (false, _) => (0, (None, None)),
+            (true, false) => (1, (whole(1), None)),
+            (true, true) if has_mark => (2, (only_small(1), Some(1))),
+            (true, true) => (3, (whole(1), None)),
+        };
+        had[n] += 1;
+        for _ in 0..3 {
+            let (kept, site) = start_on("this", &files);
+            assert_eq!((told(site), kept.failed_with()), expected, "{step}");
+        }
+    }
+    assert!(had.iter().all(|times| *times > 0), "{had:?}");
 }
 
 #[test]

@@ -54,6 +54,9 @@ const LISTEN_EVERY: Duration = Duration::from_secs(1);
 /// How long the next connection waits for the last one to end.
 const LAST_ENDS: Duration = Duration::from_millis(200);
 const READ_BYTES: usize = 16 * 1024;
+/// Whether apps can connect. Not yet, because nothing opens `ws.sock`. Whoever builds that says so
+/// here, and the pages follow.
+const TAKES_APPS: bool = false;
 /// So many characters of a warning are told. The server shows no more, and a message has to have
 /// room for all of them.
 const WARNING_CHARACTERS: usize = 200;
@@ -608,6 +611,7 @@ impl Desk {
             version: env!("CARGO_PKG_VERSION").into(),
             revision: site.map_or(0, |site| site.revision),
             saved,
+            takes_apps: TAKES_APPS,
             legs: seen.legs.try_into().unwrap_or(u16::MAX),
             emergency_legs: seen.emergency_legs.try_into().unwrap_or(u16::MAX),
             memory_kb: used_kb(),
