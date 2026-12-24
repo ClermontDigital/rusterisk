@@ -243,7 +243,8 @@ impl Call {
         for extension in extensions {
             // This tells the phones of one person that it is the same call.
             let call = CallId::generate(office.random);
-            let others = extension.devices.iter().filter(|it| !self.is_caller(&it.id));
+            let devices = extension.devices.iter();
+            let others = devices.filter(|it| !self.is_caller(&it.id));
             let here = others.filter_map(|it| Some((it, *office.places.get(&it.id)?)));
             let mut here: Vec<_> = here.collect();
             here.sort_by_key(|(_, place)| place.seems_gone);
