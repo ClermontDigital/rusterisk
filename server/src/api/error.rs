@@ -24,6 +24,10 @@ use tracing::{error, warn};
 use super::{LINES_FOR_STRANGERS, limit::LogLimit};
 use crate::{db::DbError, mail::MailTrouble, signin::passwords::HashError, types::Invalid};
 
+/// Every page says this first, also one that is not from `web/`, where `index.html` has it.
+pub const FIRST_WORDS: &str = "The office's desk phones cannot call emergency services. In an \
+                               emergency, call from a mobile phone.";
+
 /// Before a client asks again whether the pages are open.
 const SHUT_FOR: Duration = Duration::from_secs(60);
 
@@ -82,7 +86,7 @@ impl ApiError {
             StatusCode::SERVICE_UNAVAILABLE,
             "database_held",
             "Nothing was changed, because another program holds the server's database, for example \
-             to copy it. Try again in a minute. Phones and calls carry on.",
+             to copy it. Try again in a minute. This does not stop phones or calls.",
         )
     };
     pub const EXTENSION_EXISTS: Self = Self::new(
@@ -121,7 +125,7 @@ impl ApiError {
         StatusCode::SERVICE_UNAVAILABLE,
         "sign_in_off",
         "The server cannot check who you are, because something is wrong with its files or \
-         settings. Its log says what. Phones and calls carry on.",
+         settings. Its log says what. This does not stop phones or calls.",
     );
     /// The same whichever part was wrong, and whether or not there is such an account.
     pub const SIGN_IN_FAILED: Self = Self::new(
@@ -242,7 +246,7 @@ impl ApiError {
         ..Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "data_waits",
-            "This data may be an older copy.",
+            "These pages are shut.",
         )
     };
     pub const TOO_MANY_AT_ONCE: Self = Self {
@@ -290,12 +294,12 @@ impl ApiError {
         response
     }
 
-    /// Only these words, for a person who has opened a page.
+    /// Only words, for a person who has opened a page.
     pub fn as_page(self, message: &str) -> Response {
         let mut response = self.saying(message);
         let plain = HeaderValue::from_static("text/plain; charset=utf-8");
         response.headers_mut().insert(CONTENT_TYPE, plain);
-        *response.body_mut() = message.to_owned().into();
+        *response.body_mut() = format!("{FIRST_WORDS}\n\n{message}\n").into();
         response
     }
 
