@@ -42,7 +42,8 @@ services:
     pids_limit: 64
     logging:
       driver: json-file
-      options: { max-size: 10m, max-file: "3" }
+      # When Docker does not keep up, lines get lost. Otherwise calls would have to wait for it.
+      options: { mode: non-blocking, max-size: 10m, max-file: "3" }
     restart: on-failure
 
 volumes:

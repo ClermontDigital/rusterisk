@@ -161,6 +161,10 @@ fn the_container_can_do_no_more_than_it_has_to() {
         phone.accept_refusal(&call, &refused);
     }
 
+    // A log that gets stuck holds up no call.
+    let mode = "{{index .HostConfig.LogConfig.Config \"mode\"}}";
+    assert_eq!(well(&["inspect", "--format", mode, &name]), "non-blocking");
+
     // Without a network, there is no address that phones could be told.
     let alone = ["run", "--rm", "--network", "none", "rusterisk-engine"];
     let (is_well, said) = docker(&alone);
