@@ -1109,6 +1109,44 @@ fn a_saved_site_gets_no_more_starts_when_the_disk_takes_no_count() {
     assert_eq!((told(site), kept.failed_with()), (whole(3), None));
 }
 
+/// Without it there would be no phones at all, and the server would not send it again.
+#[test]
+fn the_only_site_stays_when_the_disk_takes_no_count() {
+    let begin = || {
+        let files = MadeUp::default();
+        let (mut kept, _) = start_on("this", &files);
+        kept.announce(new_site(1));
+        (files, kept)
+    };
+    let (files, mut kept) = begin();
+    let before = files.steps();
+    kept.uses(at(5), new_site(1));
+    let steps = files.steps() - before;
+    // Not saved, saved, saved with a small one, and that with the note as well.
+    let mut had = [0; 4];
+    for step in 0..=steps {
+        let (files, mut kept) = begin();
+        files.fail(step..usize::MAX);
+        kept.uses(at(5), new_site(1));
+        let is_there = |path| files::read(&files, path, SITE_BYTES).unwrap().is_some();
+        let record = files::read_json(&files, RECORD, RECORD_BYTES).unwrap();
+        let record: Record = record.unwrap();
+        let has_mark = record.trying.is_some();
+        let (n, expected) = match (is_there(CURRENT), is_there(EMERGENCY)) {
+            (false, _) => (0, (None, None)),
+            (true, false) => (1, (whole(1), None)),
+            (true, true) if has_mark => (2, (only_small(1), Some(1))),
+            (true, true) => (3, (whole(1), None)),
+        };
+        had[n] += 1;
+        for _ in 0..3 {
+            let (kept, site) = start_on("this", &files);
+            assert_eq!((told(site), kept.failed_with()), expected, "{step}");
+        }
+    }
+    assert!(had.iter().all(|times| *times > 0), "{had:?}");
+}
+
 #[test]
 fn a_mark_does_not_say_which_site_is_the_newest() {
     let files = two_sites();
