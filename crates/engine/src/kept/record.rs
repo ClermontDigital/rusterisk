@@ -162,8 +162,11 @@ impl Record {
             return;
         };
         if current == Some(site.sum) {
-            // It was saved, and only the note about that is missing.
-            self.take(site.sum);
+            // It was saved, and only the note about that is missing. Which site is the newest is
+            // written down whenever the server sends one.
+            if self.newest == Some(site.sum) {
+                self.take(site.sum);
+            }
             self.trying = None;
         } else if !has_other && self.failures < FAILURES_WITH_ALL {
             // The server sends it again at once, because the engine does not name it.

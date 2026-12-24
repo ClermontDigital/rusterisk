@@ -1092,6 +1092,29 @@ fn a_saved_site_that_fails_each_time_goes_after_the_fourth() {
     }
 }
 
+#[test]
+fn a_mark_does_not_say_which_site_is_the_newest() {
+    let files = two_sites();
+    let (mut kept, _) = start_on("this", &files);
+    kept.due(at(60));
+    // There is room for notes, but not for a site.
+    files.limit(files.used() + 2000);
+    let new = new_site(3);
+    kept.announce(new.clone());
+    kept.uses(at(70), new);
+    files.fail(0..1);
+    kept.announce(new_site(4));
+    files.fail(0..1);
+    kept.take_back(at(71));
+    let record = files::read_json::<Record>(&files, RECORD, RECORD_BYTES);
+    let record = record.unwrap().unwrap();
+    assert!(matches!(record.trying, Some(Trying::New(it)) if it.revision == 3));
+    files.limit(usize::MAX);
+    files.fail(0..1);
+    without_the_note(&files, || kept.due(at(81)));
+    assert_eq!(told(start_on("this", &files).1), cut(3));
+}
+
 /// The server sends it again at once when the engine does not name it.
 #[test]
 fn the_first_site_is_not_given_up_after_one_failure() {
