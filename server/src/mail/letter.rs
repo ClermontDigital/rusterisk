@@ -251,7 +251,8 @@ impl Caretaker {
         let mut text = String::from(
             "Phones and calls work, but the server cannot save what the call engine writes down \
              about them. So nothing new is recorded, not even calls to emergency services. The \
-             most likely reason is a full disk. The server's log has the details.\n\n\
+             most likely reasons are a full disk, and another program that has the database open, \
+             such as a copy that is being made of it. The server's log says which it is.\n\n\
              Until this is repaired, the call engine keeps the newest calls, and nothing of those \
              is lost. This mail comes once a day.\n",
         );

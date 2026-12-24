@@ -59,6 +59,12 @@ pub use self::{
 
 static MIGRATIONS: Migrator = sqlx::migrate!();
 
+/// Its name in the data folder.
+pub const FILE: &str = "rusterisk.db";
+
+/// What SQLite calls it when another program holds the file.
+const SQLITE_BUSY: u32 = 5;
+
 /// Keeps one extension from ringing without end.
 const MAX_DEVICES_PER_EXTENSION: usize = ::types::limits::DEVICES_PER_EXTENSION;
 
@@ -89,13 +95,35 @@ pub enum DbError {
     Migrate(#[from] sqlx::migrate::MigrateError),
     #[error("the table {0} refers to rows that do not exist. Restore the database from a backup")]
     BrokenReferences(String),
+    /// SQLite has waited for it, for as long as `options` says.
+    #[error(
+        "another program holds the database file {}, so it cannot be read or changed. Look for a \
+         copy that is being made of it, and for a tool that has it open",
+        FILE
+    )]
+    Held,
     #[error("database: {0}")]
-    Sql(#[from] sqlx::Error),
+    Sql(sqlx::Error),
     /// Someone changed the database by hand, or an update changed a rule.
     #[error("the database holds an invalid {0}")]
     Corrupt(&'static str),
     #[error("the engine names a site with a number that no later one can follow")]
     LastRevision,
+}
+
+impl From<sqlx::Error> for DbError {
+    fn from(error: sqlx::Error) -> Self {
+        let code = error.as_database_error().and_then(|error| error.code());
+        // The other bits say more about where it happened.
+        let kind = code
+            .and_then(|code| code.parse::<u32>().ok())
+            .map(|code| code & 0xff);
+        if kind == Some(SQLITE_BUSY) {
+            Self::Held
+        } else {
+            Self::Sql(error)
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -199,6 +227,8 @@ pub struct Db {
     pool: SqlitePool,
     /// When somebody got the only connection the last time.
     handed_out: Arc<Mutex<Instant>>,
+    /// When it could not be saved the last time that somebody uses their session.
+    use_unsaved: Arc<Mutex<Option<Instant>>>,
     keep: Keep,
 }
 
@@ -255,6 +285,7 @@ impl Db {
         Ok(Self {
             pool,
             handed_out,
+            use_unsaved: Arc::default(),
             keep: Keep::default(),
         })
     }
@@ -796,7 +827,7 @@ fn shown(name: &str) -> String {
 fn already_exists(error: sqlx::Error) -> DbError {
     match &error {
         sqlx::Error::Database(inner) if inner.is_unique_violation() => DbError::AlreadyExists,
-        _ => DbError::Sql(error),
+        _ => error.into(),
     }
 }
 
@@ -979,7 +1010,8 @@ mod tests {
         );
         // Another one does wait, and hears that it was in vain.
         let error = add(&db, "101").await.unwrap_err();
-        assert!(error.to_string().contains("locked"), "{error}");
+        assert!(matches!(error, DbError::Held), "{error}");
+        assert!(error.to_string().contains(FILE), "{error}");
     }
 
     pub(super) async fn add(db: &Db, number: &str) -> Result<DeviceId, DbError> {

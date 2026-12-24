@@ -185,6 +185,10 @@ impl Trouble {
                 "The call engine names a change with a number that cannot be right, and no later \
                  one can follow it. Ask whoever runs the server to restore a backup."
             }
+            Self::Db(DbError::Held) => {
+                "Another program holds the server's database, for example to copy it. The server \
+                 goes on by itself when that has ended."
+            }
             Self::Db(_) => {
                 "The server's database could not be read or changed. The server's log has the \
                  details."
