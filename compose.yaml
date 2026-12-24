@@ -57,8 +57,8 @@ services:
       options: { max-size: 10m, max-file: "3" }
     restart: on-failure
 
-  # Pages, API, database, pushes and mail. Its port is not published: people get to the pages
-  # through a front with a certificate, which is planned.
+  # Pages, API, database, pushes and mail. It has no port: people get to the pages through a front
+  # with a certificate, which is planned.
   server:
     profiles: [server]
     build:
@@ -69,6 +69,8 @@ services:
     # An empty one counts as not set.
     environment:
       RUSTERISK_LOG: ${RUSTERISK_LOG:-}
+      # The one name that it answers to.
+      RUSTERISK_NAME: ${RUSTERISK_NAME:-localhost}
       RUSTERISK_START_EMPTY: ${RUSTERISK_START_EMPTY:-}
       RUSTERISK_TIMEZONE: ${RUSTERISK_TIMEZONE:-}
       RUSTERISK_URL: ${RUSTERISK_URL:-}
@@ -85,6 +87,9 @@ services:
     volumes:
       # Everything that has to be kept. Nobody else has it.
       - server:/data
+      # Where the front connects. The volume belongs to the server, as in its image. Whoever else
+      # mounts it gets it read only, which is enough to connect.
+      - web:/run/web
       # The engine's. Nothing out of the server's image gets into it.
       - type: volume
         source: run
@@ -127,3 +132,10 @@ volumes:
       device: tmpfs
       o: size=64k,mode=755,uid=10002,gid=10002
   server:
+  # In memory too. There is nothing in it but a socket.
+  web:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=64k,mode=755,uid=10001,gid=10001

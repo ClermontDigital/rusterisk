@@ -37,6 +37,7 @@ RUN for crate in crates/* server; do mkdir "$crate/src" && touch "$crate/src/lib
  && cargo build --release --locked --package rusterisk-server
 
 COPY crates/link/src ./crates/link/src
+COPY crates/preface/src ./crates/preface/src
 COPY crates/types/src ./crates/types/src
 COPY server/build.rs ./server/
 COPY server/migrations ./server/migrations
@@ -48,11 +49,11 @@ RUN find crates server -name '*.rs' -exec touch {} + \
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 # A new volume takes over the owner and the mode of the folder that it is mounted at.
-RUN install -d -o 10001 -g 10001 -m 0700 /data
+RUN install -d -o 10001 -g 10001 -m 0700 /data \
+ && install -d -o 10001 -g 10001 -m 0755 /run/web
 COPY --from=build /src/target/release/rusterisk-server /usr/local/bin/
 COPY --from=web /src/dist /usr/share/rusterisk/web
 USER 10001:10001
-EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=1s \
   CMD ["rusterisk-server", "healthcheck"]
 ENTRYPOINT ["rusterisk-server"]

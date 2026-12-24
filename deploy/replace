@@ -1,0 +1,34 @@
+#!/bin/bash
+# NOT FOR USE YET: the server has no "calls", "check-database" and "trial", and this has never run with the real docker.
+# ./replace engine|phones|web|certificates NAME@sha256:...   As root. Going back is the same with the old image.
+set -Eeuo pipefail; umask 077; export LC_ALL=C; cd /etc/rusterisk; service=${1:-}; new=${2:-}
+next='Nothing was changed. Type: ./replace engine|phones|web|certificates NAME@sha256:...   For the server there is ./update-server'
+trap 'echo "STOPPED at line $LINENO: $BASH_COMMAND"; echo "$next"' ERR
+trap 'echo "STOPPED by hand. $next"; exit 1' INT TERM HUP
+case $service in engine|phones|web|certificates) ;; *) false ;; esac
+[[ $new =~ ^[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}$ ]] || false
+name=$(echo "$service" | tr '[:lower:]' '[:upper:]')_IMAGE; old=$(sed -n "s/^$name=//p" .env); test -n "$old"
+back="./replace $service $old"
+echo "For going back: $back"
+next='Nothing was changed.'
+docker image inspect "$new" > /dev/null 2>&1 || docker pull "$new"
+ask() { code=0; docker compose exec -T server rusterisk-server calls < /dev/null || code=$?; case $code in 0|9|10) ;; *) code=1 ;; esac; }   # 9 and 10: a call to 000 is up. Docker has numbers of its own, such as 137
+use() { env "$name=$1" docker compose up -d --no-deps --wait --wait-timeout 60 "$service"; }
+works() { test "$known" != 0 || { ask; test "$code" = 0 || test "$code" = 9; }; }      # 1 and 10: the engine has no site
+ask; known=$code
+next='Nothing was changed. Nothing is replaced while a call to 000 is up.'; test "$code" != 9; test "$code" != 10; next='Nothing was changed.'
+test "$known" = 0 || echo 'Nobody knows whether there are calls, or when the last one to 000 was.'
+echo 'engine ends these calls. phones closes the connection of every desk phone.'
+read -rp 'Not within an hour after a call to 000. Type yes: ' answer; test "$answer" = yes
+ask; next='Nothing was changed. Nothing is replaced while a call to 000 is up.'; test "$code" != 9; test "$code" != 10
+next='Nothing was changed. The server or the engine has gone or come back since the question. Begin again, so that the question says what is known now.'
+test "$code" = "$known"
+next="$service may be down. Type now: $back"
+if use "$new" && works; then
+  sed "s|^$name=.*|$name=$new|" .env > .env.new; sync; mv .env.new .env; sync           # only now: .env has the last one that worked
+else
+  ask; next="A call to 000 is up, so the new $service stays. When that call is over, type: $back"; test "$code" != 9; test "$code" != 10
+  next="$service may be down. Type now: $back"
+  echo 'The new one does not work. The old one comes back.'; use "$old"; next='The old one runs again.'; false
+fi
+echo "Let two phones call each other. If they do not hear each other: $back"

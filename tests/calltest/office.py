@@ -10,6 +10,7 @@ from .results import Failed, check
 from .sip import SipPhone
 from .site import RING_FOR, Site, engine
 
+NAME = "pbx.example"  # as run.sh has it
 TOKEN = "/data/admin-token"  # the disk of the server belongs to the same user as the tests
 # The longest that a call can go on when nobody takes it: `RINGS_WITHIN` of limits.rs, and then what
 # the site says.
@@ -17,9 +18,9 @@ NOBODY_AFTER = 15 + RING_FOR
 
 
 class Office(Site):
-    def __init__(self, server="server", token=None):
+    def __init__(self, front="front", token=None):
         super().__init__()
-        self.server, self.token = server, token
+        self.front, self.token = front, token
         self.patience = 5  # seconds for an answer of the server
         self.troubles = set()  # what the server has said about the engine, while somebody waited
 
@@ -29,10 +30,11 @@ class Office(Site):
         if not (token := self.token):
             with open(TOKEN) as f:
                 token = f.read().strip()
-        connection = http.client.HTTPConnection(self.server, 8080, timeout=self.patience)
+        connection = http.client.HTTPConnection(self.front, 8080, timeout=self.patience)
         try:
             connection.request(method, f"/api/v1{path}", body and json.dumps(body), {
-                "Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+                "Host": NAME, "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json"})
             answer = connection.getresponse()
             text = answer.read().decode()
         finally:
