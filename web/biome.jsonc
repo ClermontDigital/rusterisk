@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
-  "files": { "includes": ["**", "!dist", "!public", "!**/*.md", "!package-lock.json"] },
+  "files": { "includes": ["**", "!dist", "!public", "!**/*.md", "!**/package-lock.json"] },
   "formatter": { "indentStyle": "space", "lineWidth": 100 },
   "json": { "parser": { "allowComments": true } },
   "linter": {
