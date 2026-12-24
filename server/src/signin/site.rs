@@ -44,6 +44,11 @@ impl SiteUrl {
             None => host.split(':').next().unwrap_or_default(),
         }
     }
+
+    /// Another one than usual.
+    pub fn has_port(&self) -> bool {
+        !self.0.ends_with(self.host())
+    }
 }
 
 /// `None` as well when it is there twice, because then nobody can say which one counts.
@@ -115,13 +120,16 @@ mod tests {
 
     #[test]
     fn hosts() {
-        for (url, host) in [
-            ("https://pbx.example", "pbx.example"),
-            ("https://pbx.example:8443", "pbx.example"),
-            ("https://[2001:db8::1]:8443", "[2001:db8::1]"),
-            ("https://192.0.2.1", "192.0.2.1"),
+        for (url, host, has_port) in [
+            ("https://pbx.example", "pbx.example", false),
+            ("https://pbx.example:443", "pbx.example", false),
+            ("https://pbx.example:8443", "pbx.example", true),
+            ("https://[2001:db8::1]", "[2001:db8::1]", false),
+            ("https://[2001:db8::1]:8443", "[2001:db8::1]", true),
+            ("https://192.0.2.1", "192.0.2.1", false),
         ] {
-            assert_eq!(url.parse::<SiteUrl>().unwrap().host(), host);
+            let url: SiteUrl = url.parse().unwrap();
+            assert_eq!((url.host(), url.has_port()), (host, has_port));
         }
     }
 
