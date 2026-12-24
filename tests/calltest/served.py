@@ -31,8 +31,8 @@ LATEST = 0.005  # and 999 of 1,000. Measured: 0.0009 at most, but this one swing
 ALL_AT_ONCE = 1  # seconds for 200 phones to sign in, and for 100 calls to begin. Measured: 0.2
 MEMORY_KB = 5120  # of its own, with all calls. Measured: 2,570
 KEPT_KB = 2048  # more than before, once all calls are over. Measured: 1,190
-# More after a second round of 100 calls than after the first. Measured: 72, which is what the journal
-# keeps of them until a server has it. Ours never says so. A leak of 2 KB in each call gives 220.
+# More after a second round of 100 calls than after the first. Measured: 72. The journal keeps its
+# entries until a server has them, and ours never says so. A leak of 2 KB in each call gives 220.
 LEAK_KB = 150
 FORGOTTEN = 35  # seconds after a call until nothing of it is kept. SIP itself asks for 32
 TALK = 10  # seconds
