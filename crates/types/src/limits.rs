@@ -184,7 +184,8 @@ pub const ROOM_KEPT: Duration = Duration::from_secs(10 * 60);
 // The sentence that says to use another phone.
 
 /// It comes after this long without ringing, or before if no line is left. For the same time after
-/// the first reply of its line, an attempt is protected. Not measured, a provider decides.
+/// the first reply of its line, and until that line refuses, an attempt is protected. Not measured,
+/// a provider decides.
 pub const SENTENCE_AFTER: Duration = Duration::from_secs(15);
 /// If it is not ready by then, the phone gets 503.
 pub const SENTENCE_READY_WITHIN: Duration = Duration::from_millis(200);
@@ -675,8 +676,9 @@ mod tests {
     /// A reminder and not a wall. Some things it does not notice. In `sip`: a number from 100 to
     /// 699 behind an arm, `{` or `=`, because that can be a code. In `sound`: any number behind
     /// those, and other bases, because those are masks. In both: what is compared with `==`,
-    /// ranges, sizes of arrays, and what a function is given. Anywhere: 0, 1 and 255, unless it is
-    /// a time or a constant, and what is only for tests.
+    /// ranges, sizes of arrays, and what a function is given. In `calls`: a number behind
+    /// `Cause::X =>`. Anywhere: 0 and 1 unless it is a time, 255 unless it is a time or a
+    /// constant, and what is only for tests.
     #[test]
     fn nobody_types_a_limit_twice() {
         let mut bare = Vec::new();
