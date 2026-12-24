@@ -371,6 +371,42 @@ fn what_waits_is_still_sent_when_one_side_ends() {
     });
 }
 
+/// A server may answer before it has read a whole question, and end: when the question is too
+/// large for it, or when its first lines are enough to refuse it. The browser gets the whole
+/// answer, and then the end as TLS has it.
+#[test]
+fn an_answer_that_comes_before_the_end_of_a_question_reaches_the_browser() {
+    let (question, answer) = (much(300_000), much(200_000));
+    let site = Site::new("web");
+    let behind = Behind::new(&site);
+    let front = Running::start(&site);
+    let mut client = Client::of(&site);
+    // So that the kernel does not take all of it at once.
+    client.keeps = Some(16 * 1024);
+    thread::scope(|scope| {
+        let browser = scope.spawn(|| {
+            let mut browser = client.connect(front.at);
+            browser.send(&question);
+            let came = browser.rest();
+            (came, browser)
+        });
+        // The server reads the beginning. The rest waits for it, in the front and before it.
+        let mut server = behind.next();
+        assert!(server.receive(1000) == question[..1000]);
+        thread::sleep(Duration::from_millis(500));
+        // It answers and ends at once, while the browser still sends.
+        server.send(&answer);
+        drop(server);
+        let ((came, as_tls_ends), browser) = browser.join().unwrap();
+        assert!(came == answer && as_tls_ends);
+        // The front waits until the browser has seen it.
+        assert_eq!(front.has_ended(browser.local), None);
+        let browser_address = browser.local;
+        drop(browser);
+        assert_eq!(line(&front.end_of(browser_address)), ("1.3", "closed"));
+    });
+}
+
 /// Behind pages, a place counts until the server's side is closed too. So when a browser has
 /// ended, the front closes that side with it, both ways and at once.
 #[test]
