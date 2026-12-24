@@ -336,7 +336,7 @@ JSON over HTTP. Errors are `{"error": {"code": "...", "message": "..."}}`. Admin
 
 A route must state who may call it. A route without a rule is refused.
 
-**Sometimes the pages and the API are shut:** while an update of the server is being tried, see "Installation, updates and backups", and while the data waits for a person, see "After a restore". Then everything but `GET /healthz` and the server's own `GET /calls` answers `503` with `Retry-After: 60` and the code `update_on_trial` or `data_waits`. `message` says why, and what somebody on the machine has to do. Whoever opens a page gets the same words as plain text. `421` for another name comes first, so a stranger learns nothing about an update from that.
+**Sometimes the pages and the API are shut:** while an update of the server is being tried, see "Installation, updates and backups", and while the data waits for a person, see "After a restore". Then everything but `GET /healthz` and the server's own `GET /calls` answers `503` with `Retry-After: 60` and the code `update_on_trial` or `data_waits`. While an update is being tried, `message` says since when. While somebody on the machine has to do something, it says whom to ask, and the log says what. Whoever opens a page gets the same words as plain text, after those about emergency calls. `421` for another name comes first, so a stranger learns nothing about an update from that.
 
 | Route | Who | Result |
 |---|---|---|
@@ -1202,7 +1202,7 @@ Mail also needs `RUSTERISK_URL`, for its links. `mail` in the status is `failing
 A new release of the server is tried before it stays. So that nothing is lost if the one before comes back with its data, **nobody can change anything meanwhile.** Calls, phones, apps, pushes and mails go on, because the site stays as it is.
 
 - **The file `/trial/trial` says so.** A script on the machine makes it before the new server starts, and deletes it when the release stays. The folder is mounted read only, so the server can only look. It looks at every request, so nobody has to start it again. Whatever is there under this name counts, also an empty file.
-- **Without the folder `/trial` the pages are shut too,** because the server cannot know. The compose file lacks the line for it then, and the log and the page say so.
+- **Without the folder `/trial` the pages are shut too,** because the server cannot know. The compose file lacks the line for it then, and the log says so.
 - **What waits until it is over:** pages and API answer `503 update_on_trial`. Commands that change something refuse. No new database is made, and no file beside the database is made or deleted.
 - **If the engine names a newer site than the database has given,** a server on trial goes on with a higher number, because nobody could have changed anything. Without the folder `/trial` it sends no site at all, and the engine keeps the one that it has.
 - **After 15 minutes** a mail goes to `RUSTERISK_WARNING_MAIL`, and again each day, with the day on which the copy of the data from before is deleted: a week after the time of the file. `/healthz` says `trial` from then on. If that time is in the future, the start of the server counts.
@@ -1224,7 +1224,7 @@ An older copy of the data brings back what was removed after it was made: phones
 - **The machine.** The server keeps the ID of the machine that its data is right for in `/data/machine`, and compares it with `/run/rusterisk/machine`. It writes that file before it makes a new database, and after that only `restored` does. If it is missing or says something else, the data waits. **Planned:** before Docker starts, a small unit writes the ID that the machine has in its firmware to `/run/rusterisk/machine`, or `none` if it has no such ID. If reading it fails, it writes nothing.
 - **The engine.** If it names a newer site than the database has ever given, the data is older than what the engine has. The server then ends, and waits from its next start on.
 
-The server looks once a second whether that has changed, and then starts anew by itself. Why it waits, the page, the API, the log and a mail say:
+The server looks once a second whether that has changed, and then starts anew by itself. Why it waits, the log and a mail say. The page and the API only say whom to ask.
 
 | | |
 |---|---|

@@ -190,9 +190,9 @@ impl Warnings {
 
     fn line(&self, warning: Warning) -> String {
         match warning {
-            Warning::Trial { file, .. } => self.gate.text(Shut::Trial(Trial::On(file))),
-            Warning::NoFolder => self.gate.text(Shut::Trial(Trial::NoFolder)),
-            Warning::Waits(waits) => self.gate.text(Shut::Data(waits)),
+            Warning::Trial { file, .. } => self.gate.why(Shut::Trial(Trial::On(file))),
+            Warning::NoFolder => self.gate.why(Shut::Trial(Trial::NoFolder)),
+            Warning::Waits(waits) => self.gate.why(Shut::Data(waits)),
             Warning::Disk(free) => format!("only {free} % of the disk with the data is free"),
         }
     }
