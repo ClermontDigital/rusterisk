@@ -3,6 +3,9 @@
 //!
 //! It reads the form that certificates must have (DER) and nothing wider: one way to write a
 //! length, and nothing after the end.
+//!
+//! What it reads comes out of the files of this front, which the certificate program or a
+//! person has written. No client sends a certificate, so no byte of a stranger gets here.
 
 use crate::time::{Date, seconds};
 
