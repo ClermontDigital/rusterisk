@@ -21,7 +21,8 @@ import type { Farewell } from "../visitor.tsx";
 const ENDED =
   "You were signed out. That happens when you sign out in another tab, after 30 minutes without " +
   "use, after 12 hours, after five wrong confirmations, when your account was changed somewhere " +
-  "else, and when the server could not save anything for 30 minutes.";
+  "else, when the server could not save anything for 30 minutes, and after the server's data was " +
+  "put back from a copy.";
 
 const FAREWELLS: Record<Farewell, string> = {
   ended: `${ENDED} If you were changing something, it was not done. Sign in to go on.`,
@@ -107,6 +108,10 @@ export function SignInPage({ farewell, onDone }: Props) {
           <strong>Forgot your password, or have no recovery codes left?</strong> Whoever runs the
           server can reset your account with <code>rusterisk-server reset-account</code> and your
           name. That gives you a setup code, and with it you start again under the same name.
+        </p>
+        <p>
+          <strong>After the server's data was put back from a copy,</strong> every password is gone.
+          Whoever runs the server gives you a setup code.
         </p>
       </details>
       <p>

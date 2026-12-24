@@ -433,7 +433,7 @@ test("this tab notices when another one signed in as someone else, or out", asyn
   session = { state: "signed_out" };
   page.comeBack();
   await page.sees("You were signed out. That happens when you sign out in another tab,");
-  assert.ok(page.says("and when the server could not save anything for 30 minutes."));
+  assert.ok(page.says("and after the server's data was put back from a copy."));
 });
 
 test("a sign-in that cannot go on for longer says so, whatever the reason is", async () => {
