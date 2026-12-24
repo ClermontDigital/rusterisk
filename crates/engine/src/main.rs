@@ -11,6 +11,7 @@ mod settings;
 mod sound;
 #[cfg(test)]
 mod test_support;
+mod watchdog;
 mod world;
 
 use std::{
@@ -24,10 +25,11 @@ use std::{
 
 use crate::{
     exchange::{ExchangeThread, Rules, bell},
-    network::{self, GOODBYE, NetworkThread, Signalling},
+    network::{GOODBYE, NetworkThread, Signalling},
     queue::{Crowd, queue},
     settings::{Settings, StartError},
     sound::{Bridge, Ports, SoundThread},
+    watchdog::{LOOK_EVERY, Pulse, Watchdog},
     world::{Clock, SystemRandom},
 };
 use ::sound::Sound;
@@ -41,7 +43,7 @@ use tokio::{
     sync::{Notify, mpsc, oneshot},
     time,
 };
-use tracing::info;
+use tracing::{error, info};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 fn main() -> ExitCode {
@@ -55,9 +57,23 @@ fn main() -> ExitCode {
     }
 }
 
-/// How long the engine has to end, once it was asked to or one of its threads has failed. Docker
-/// waits for 10 seconds and then kills it.
-const LONGEST_END: Duration = Duration::from_secs(5);
+/// The times that the main thread goes by.
+#[derive(Debug, Clone, Copy)]
+struct Patience {
+    /// Between two looks at the other threads.
+    look_every: Duration,
+    /// How long the engine has to end, once it was asked to or one of its threads has failed.
+    longest_end: Duration,
+}
+
+/// Docker waits for 10 seconds and then kills it.
+const PATIENCE: Patience = Patience {
+    look_every: LOOK_EVERY,
+    longest_end: Duration::from_secs(5),
+};
+/// When a thread hangs, the others get only this long to tell the phones. The engine has to be back
+/// soon.
+const END_AFTER_HANG: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Error)]
 enum EngineError {
@@ -72,6 +88,8 @@ enum EngineError {
     AskedTwice,
     #[error("ended by force, because a thread does not end by itself")]
     Hangs,
+    #[error("ended by force, because the {0} thread did not move on")]
+    Hung(&'static str),
 }
 
 fn run() -> Result<(), EngineError> {
@@ -89,7 +107,7 @@ fn run() -> Result<(), EngineError> {
     let engine = Engine::open(&settings, &runtime)?;
     info!("ready for calls");
     let threads = engine.start(runtime, GOODBYE)?;
-    listener.block_on(threads.watch(asked, LONGEST_END))
+    listener.block_on(threads.watch(asked, PATIENCE))
 }
 
 fn new_runtime() -> Result<Runtime, StartError> {
@@ -226,15 +244,15 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             state: network::State::default(),
         };
         let mut threads = Threads::new(stop);
-        threads.start("exchange", move || {
-            exchange.run();
+        threads.start("exchange", move |pulse| {
+            exchange.run(pulse);
             Ok(())
         })?;
-        threads.start("sound", move || sound.run())?;
-        threads.start("network", move || {
+        threads.start("sound", move |pulse| sound.run(pulse))?;
+        threads.start("network", move |pulse| {
             // If nobody can ask any more, that counts as asking.
             let stopped = async { stopped.await.unwrap_or_default() };
-            runtime.block_on(network.run(stopped));
+            runtime.block_on(network.run(stopped, pulse));
             Ok(())
         })?;
         Ok(threads)
@@ -249,6 +267,7 @@ struct Threads {
     /// Each thread has a copy, and says so when it ends, also by a panic.
     end: mpsc::Sender<()>,
     ended: mpsc::Receiver<()>,
+    watchdog: Watchdog,
 }
 
 struct SaysWhenItEnds(mpsc::Sender<()>);
@@ -262,53 +281,73 @@ impl Drop for SaysWhenItEnds {
 impl Threads {
     fn new(stop: oneshot::Sender<()>) -> Self {
         let (end, ended) = mpsc::channel(8);
-        let all = Vec::new();
         Self {
-            all,
+            all: Vec::new(),
             stop,
             end,
             ended,
+            watchdog: Watchdog::default(),
         }
     }
 
     fn start(
         &mut self,
         name: &'static str,
-        work: impl FnOnce() -> io::Result<()> + Send + 'static,
+        work: impl FnOnce(&Pulse) -> io::Result<()> + Send + 'static,
     ) -> Result<(), StartError> {
         let end = SaysWhenItEnds(self.end.clone());
+        let pulse = self.watchdog.watch(name);
         let builder = thread::Builder::new().name(name.into());
         let handle = builder.spawn(move || {
             let _end = end;
-            work()
+            work(&pulse)
         });
         self.all.push((name, handle.map_err(StartError::System)?));
         Ok(())
     }
 
-    /// Waits until it is asked to stop or a thread fails, and then until all threads have ended.
+    /// Waits until it is asked to stop or a thread fails or hangs, and then until all threads have
+    /// ended.
     async fn watch(
         self,
         mut asked: mpsc::Receiver<()>,
-        longest_end: Duration,
+        patience: Patience,
     ) -> Result<(), EngineError> {
         let Self {
             all,
             stop,
             end,
             mut ended,
+            mut watchdog,
         } = self;
         drop(end);
-        tokio::select! {
-            _ = asked.recv() => info!("stopping"),
+        let hung = tokio::select! {
+            _ = asked.recv() => {
+                info!("stopping");
+                None
+            }
             // The others follow.
-            _ = ended.recv() => {}
-        }
+            _ = ended.recv() => None,
+            thread = watchdog.wait_for_hang(patience.look_every) => {
+                error!(thread, "a thread does not move on, so the engine has to start again");
+                Some(thread)
+            }
+        };
         let _ = stop.send(());
+        let mut longest_end = patience.longest_end;
+        if hung.is_some() {
+            longest_end = longest_end.min(END_AFTER_HANG);
+        }
         tokio::select! {
             () = async { while ended.recv().await.is_some() {} } => {}
             _ = asked.recv() => return Err(EngineError::AskedTwice),
-            () = time::sleep(longest_end) => return Err(EngineError::Hangs),
+            () = time::sleep(longest_end) => {
+                return Err(hung.map_or(EngineError::Hangs, EngineError::Hung));
+            }
+        }
+        // It has ended after all, but nobody knows what it did in the meantime.
+        if let Some(thread) = hung {
+            return Err(EngineError::Hung(thread));
         }
         // Waits for all of them, and tells the first that failed.
         let ends = all.into_iter().map(|(thread, handle)| {

@@ -19,6 +19,7 @@ use types::{Cause, DeviceId, Gone, LegId, Now, SignalEvent, SignalOrder, limits:
 use crate::{
     complaints::Complaints,
     queue::{Crowd, Full, Message, Receiver, Sender},
+    watchdog::{self, Pulse},
     world::Clock,
 };
 
@@ -95,15 +96,16 @@ pub struct State {
 impl<S: Signalling> NetworkThread<S> {
     /// Ends when the exchange has ended. Once `stop` has ended, the exchange ends all calls, and
     /// this goes on until the phones know it.
-    pub async fn run(mut self, stop: impl Future<Output = ()>) {
+    pub async fn run(mut self, stop: impl Future<Output = ()>, pulse: &Pulse) {
         let mut stop = pin!(stop);
         // When this ends, counted from the start, once it was asked to stop.
         let mut end = None;
         // One byte more than allowed, so that `Sip` sees which messages are too long.
         let mut bytes = vec![0; SIP_BYTES_UDP + 1];
         while !self.orders.is_over() && !self.has_come(end) {
-            let due = self.signalling.next_due();
-            let next = [due, end].into_iter().flatten().min();
+            pulse.beat();
+            let next = self.signalling.next_due().into_iter().chain(end).min();
+            let next = next.map(|next| self.clock.until(next));
             tokio::select! {
                 biased;
                 () = &mut stop, if end.is_none() => {
@@ -112,7 +114,7 @@ impl<S: Signalling> NetworkThread<S> {
                     end = Some(self.clock.now().since_start.saturating_add(self.goodbye));
                 }
                 () = self.rung.notified() => {}
-                () = wait(next.map(|next| self.clock.until(next))) => {}
+                () = time::sleep(watchdog::wait(next)) => {}
                 // What is wrong with the socket shows when it is read.
                 _ = self.socket.readable() => {}
             }
@@ -273,15 +275,10 @@ struct Troubles {
     sending: Complaints,
 }
 
-async fn wait(time: Option<Duration>) {
-    match time {
-        Some(time) => time::sleep(time).await,
-        None => std::future::pending().await,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::future::{pending, ready};
+
     use types::{Caller, ContactId, Dialled, Lane};
 
     use super::*;
@@ -422,6 +419,7 @@ mod tests {
 
     #[tokio::test]
     async fn messages_come_in_whole_and_answers_go_back() {
+        let pulse = Pulse::default();
         let (bench, orders) = bench(false).await;
         let (phone, from) = phone();
         // The last two are too long, and `Sip` has to see that.
@@ -434,7 +432,7 @@ mod tests {
             drop(orders);
             answers
         });
-        bench.thread.run(std::future::pending()).await;
+        bench.thread.run(pending(), &pulse).await;
         let expected = [0, 1, SIP_BYTES_UDP, SIP_BYTES_UDP + 1, SIP_BYTES_UDP + 1];
         let remote = from;
         let path = Path::Udp { socket: 0, remote };
@@ -451,13 +449,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_flood_of_messages_holds_up_neither_orders_nor_timers() {
+        let pulse = Pulse::default();
         let (bench, _) = bench(true).await;
         let (phone, _) = phone();
         for _ in 0..150 {
             phone.send_to(b"x", bench.address).unwrap();
         }
         // The queue is over once both orders are taken, so the thread ends by itself.
-        let run = bench.thread.run(std::future::pending());
+        let run = bench.thread.run(pending(), &pulse);
         time::timeout(LONG, run).await.unwrap();
         let told = bench.told.take();
         let place = |entry| told.iter().position(|told| *told == entry).unwrap();
@@ -469,6 +468,7 @@ mod tests {
     /// Each of the three ways in breaks once, after it has given something.
     #[tokio::test]
     async fn after_a_panic_only_what_recovering_gives_goes_out_and_all_else_goes_on() {
+        let pulse = Pulse::default();
         let (mut bench, orders) = bench(false).await;
         bench.thread.signalling.due = Some(Duration::ZERO);
         let orders = orders.unwrap();
@@ -482,7 +482,7 @@ mod tests {
             drop(orders);
             answer
         });
-        let run = bench.thread.run(std::future::pending());
+        let run = bench.thread.run(pending(), &pulse);
         time::timeout(LONG, run).await.unwrap();
         // The answer to the message that broke never came.
         assert_eq!(answer.await.unwrap(), b"2");
@@ -562,6 +562,7 @@ mod tests {
     /// `Sip` says it once, and a phone that the exchange does not know never rings.
     #[tokio::test]
     async fn no_phone_is_forgotten_while_there_is_no_room() {
+        let pulse = Pulse::default();
         let (mut bench, _orders) = bench(false).await;
         bench.fill(Lane::Ordinary);
         let device = |n: u8| DeviceId::parse(&format!("d{n:016x}")).unwrap();
@@ -577,7 +578,7 @@ mod tests {
         assert_eq!(bench.heard(), []);
         // Only the last word about each phone counts.
         let events = bench.events;
-        bench.thread.run(std::future::ready(())).await;
+        bench.thread.run(ready(()), &pulse).await;
         let events: Vec<_> = std::iter::from_fn(|| events.next()).collect();
         let expected = [Input::Stop, Input::Signal(here(1, 3)), Input::Signal(left)];
         assert_eq!(events, expected);
@@ -606,11 +607,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_timer_runs_without_any_message() {
+        let pulse = Pulse::default();
         let (mut bench, orders) = bench(false).await;
         let due = Duration::from_millis(40);
         bench.thread.signalling.due = Some(due);
         let clock = bench.thread.clock;
-        let run = bench.thread.run(std::future::pending());
+        let run = bench.thread.run(pending(), &pulse);
         let told = bench.told.clone();
         let watch = async move {
             while told.0.lock().unwrap().is_empty() {
@@ -627,9 +629,10 @@ mod tests {
 
     #[tokio::test]
     async fn it_ends_when_the_exchange_has_ended() {
+        let pulse = Pulse::default();
         let (bench, orders) = bench(false).await;
         let end = async { drop(orders) };
-        let run = bench.thread.run(std::future::pending());
+        let run = bench.thread.run(pending(), &pulse);
         time::timeout(LONG, async { tokio::join!(run, end) })
             .await
             .unwrap();
@@ -638,11 +641,12 @@ mod tests {
 
     #[tokio::test]
     async fn when_asked_to_stop_it_tells_the_exchange_and_goes_on_for_a_moment() {
+        let pulse = Pulse::default();
         let (bench, orders) = bench(false).await;
         let (clock, goodbye) = (bench.thread.clock, bench.thread.goodbye);
         let (phone, _) = phone();
         let (address, told, events) = (bench.address, bench.told, bench.events);
-        let run = bench.thread.run(std::future::ready(()));
+        let run = bench.thread.run(ready(()), &pulse);
         let exchange = async {
             while events.next() != Some(Input::Stop) {
                 time::sleep(Duration::from_millis(1)).await;

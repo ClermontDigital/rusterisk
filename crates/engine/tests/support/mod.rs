@@ -2,6 +2,7 @@
 
 #![allow(dead_code, clippy::indexing_slicing)]
 
+pub mod calls;
 pub mod phone;
 
 use std::{
@@ -101,10 +102,18 @@ impl Running {
         Some(Duration::from_millis((next()? + next()?) * 10))
     }
 
+    pub fn signal(&self, signal: Signal) {
+        kill_process(Pid::from_child(&self.child), signal).unwrap();
+    }
+
     /// Whether it ended well, and all it said.
-    pub fn stop(mut self, signal: Signal) -> (bool, String) {
-        let pid = Pid::from_child(&self.child);
-        kill_process(pid, signal).unwrap();
+    pub fn stop(self, signal: Signal) -> (bool, String) {
+        self.signal(signal);
+        self.end()
+    }
+
+    /// The same, for a program that ends by itself.
+    pub fn end(mut self) -> (bool, String) {
         let asked = Instant::now();
         let status = loop {
             if let Some(status) = self.child.try_wait().unwrap() {
