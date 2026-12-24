@@ -150,6 +150,12 @@ fn a_stray_packet_does_not_lock_the_phone_out() {
     assert!(pair.is_heard(B_AT));
     assert_eq!(pair.to(), B_AT);
     assert!(!pair.is_heard(ROUTED));
+
+    // The port is enough. Some phones write an address that is not theirs.
+    let mut pair = Pair::with("192.168.1.31");
+    assert!(pair.is_heard(ROUTED));
+    assert!(pair.is_heard(B_AT));
+    assert_eq!(pair.to(), B_AT);
 }
 
 /// Behind a router, the port that a phone has named can be the one of somebody else.
