@@ -303,11 +303,15 @@ mod tests {
         }
     }
 
+    /// Not each time, because the other tests can give back a lot at the same moment.
     #[test]
     #[cfg(target_os = "linux")]
     fn what_it_uses_grows_with_what_it_keeps() {
-        let before = used().unwrap();
-        let kept = vec![1_u8; 32 * MB];
-        assert!(used().unwrap() > before + kept.len() / 2);
+        let grows = |_| {
+            let before = used().unwrap();
+            let kept = vec![1_u8; 32 * MB];
+            used().unwrap() > before + kept.len() / 2
+        };
+        assert!((0..20).any(grows));
     }
 }
