@@ -73,6 +73,8 @@ export function errorFor(error: unknown, codes: string[]): unknown {
 }
 
 export const NAME_ERRORS = ["invalid_name", "name_too_long"];
+/** The server's rule for the name of an extension, for before anyone breaks it. */
+export const NAME_RULE = "Up to 40 letters, digits, spaces, dots, apostrophes and hyphens.";
 
 /** What a page says while it has nothing to show yet, or when what it shows may be old. */
 export function LoadState({ loaded: { data, error, reload } }: { loaded: Loaded<unknown> }) {

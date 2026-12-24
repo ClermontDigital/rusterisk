@@ -1,6 +1,7 @@
 // What the pages show has to be what the server has, and people have to find their way.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import type { Device, Extension, SessionState, Status } from "../src/api.ts";
@@ -49,6 +50,22 @@ test("a change whose answer was lost shows in the list, whether it was made or n
   page.type("Name", "Kitchen");
   await page.click("Add extension");
   await page.sees("102 Kitchen");
+});
+
+test("what a name may hold is said before a name is refused", async () => {
+  const RULE = "Up to 40 letters, digits, spaces, dots, apostrophes and hyphens.";
+  for (const [path, button] of [
+    ["/", "Add extension"],
+    ["/extensions/101", "Rename"],
+    ["/extensions/101", "New person"],
+  ] as const) {
+    const page = open(path, server());
+    await page.click(button);
+    await until(`the rule after ${button}`, () => words(page.dialog()).includes(RULE));
+    page.close();
+  }
+  const source = readFileSync(new URL("../../crates/types/src/text.rs", import.meta.url), "utf8");
+  assert.match(source, /A name is 1 to 40 letters, digits, spaces, dots, apostrophes or hyphens,/);
 });
 
 test("what others changed shows when someone comes back to the page", async () => {
@@ -373,9 +390,13 @@ test("this tab notices when another one signed in as someone else, or out", asyn
   page.comeBack();
   await until("the new name", () => words(document.querySelector(".who-name")) === "ben");
   assert.ok(!page.dialog(), "what anna had begun is not left for ben");
+  // Two windows side by side are both visible all the time.
+  session = { ...ANNA, account: { name: "carla" } };
+  dispatchEvent(new Event("focus"));
+  await until("the name", () => words(document.querySelector(".who-name")) === "carla");
   session = { state: "signed_out" };
   page.comeBack();
-  await page.sees("You were signed out");
+  await page.sees("You were signed out. That happens when you sign out in another tab,");
   assert.ok(page.says("and when the server could not save anything for 30 minutes."));
 });
 

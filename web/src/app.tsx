@@ -12,7 +12,7 @@ import { SignInPage } from "./pages/sign-in.tsx";
 import { parseRoute } from "./route.ts";
 import { Shell } from "./shell.tsx";
 import { Boundary } from "./ui/boundary.tsx";
-import { useWhenVisible } from "./ui/hooks.ts";
+import { useWhenBack } from "./ui/hooks.ts";
 import { navigate, usePath } from "./ui/navigation.tsx";
 import { OnceLayer } from "./ui/once.tsx";
 
@@ -81,14 +81,14 @@ function Visitor() {
     return () => onSignedOut(() => {});
   }, [leave]);
 
-  // Another tab may have signed in or out meanwhile, even as someone else.
+  // Another tab or window may have signed in or out meanwhile, even as someone else.
   const wasSignedIn = session?.state === "signed_in";
   const askAgain = useCallback(async () => {
     const now = await ask();
     if (wasSignedIn && now !== null && now.state !== "signed_in") setFarewell(ended());
     return now;
   }, [ask, wasSignedIn]);
-  useWhenVisible(askAgain);
+  useWhenBack(askAgain);
 
   /** The server said yes. This finds out whether the browser kept the cookie as well. */
   const enter = async () => {

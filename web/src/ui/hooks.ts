@@ -26,6 +26,16 @@ export function useWhenVisible(act: () => unknown): void {
   }, [act]);
 }
 
+/** The same, and also when they come from a window that was beside this one all the time. */
+export function useWhenBack(act: () => unknown): void {
+  useWhenVisible(act);
+  useEffect(() => {
+    const look = () => void act();
+    addEventListener("focus", look);
+    return () => removeEventListener("focus", look);
+  }, [act]);
+}
+
 export interface Loaded<T> {
   data: T | null;
   error: unknown;
