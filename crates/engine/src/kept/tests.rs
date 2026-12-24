@@ -1589,6 +1589,22 @@ fn without_a_list_that_can_be_read_no_phone_counts() {
     }
 }
 
+/// Somebody may have copied it there in need.
+#[test]
+fn a_whole_site_in_the_place_of_the_small_one_counts_as_little() {
+    let files = with_only_the_small_one();
+    let whole = serde_json::to_vec(&*numbered(3)).unwrap();
+    files::replace(&files, EMERGENCY, &whole).unwrap();
+    let (_, site) = start(&copy(&files));
+    let site = site.unwrap();
+    assert_eq!(phones_of(&site), [STAYS]);
+    assert_eq!(told(Some(site)), only_small(3));
+    files.remove(LIST).unwrap();
+    let (kept, site) = start(&files);
+    assert!(kept.has_no_list());
+    assert_eq!(*site.unwrap(), numbered(3).for_emergency());
+}
+
 /// Each with the longest name.
 #[test]
 fn the_list_has_room_for_as_many_phones_as_there_can_be() {
