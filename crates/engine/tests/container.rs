@@ -55,6 +55,39 @@ const wait = setInterval(() => {
 }, 50);
 "#;
 
+/// Sends one request of each kind again and again for 2 seconds, and says which had an answer.
+const ASK: &str = r#"
+const socket = require("dgram").createSocket("udp4");
+const address = process.argv[1];
+const methods = ["INVITE", "OPTIONS", "REGISTER"];
+const heard = new Set();
+const request = (method) => [
+  `${method} sip:101@${address} SIP/2.0`,
+  `Via: SIP/2.0/UDP 127.0.0.1;branch=z9hG4bK${method};rport`,
+  "Max-Forwards: 70",
+  `From: <sip:visitor@${address}>;tag=visitor`,
+  `To: <sip:101@${address}>`,
+  `Call-ID: ${method}-of-a-visitor`,
+  `CSeq: 1 ${method}`,
+  "Contact: <sip:visitor@127.0.0.1>",
+  "Content-Length: 0",
+  "", "",
+].join("\r\n");
+const send = () => methods.forEach((method) => socket.send(request(method), 5060, address));
+const end = () => {
+  clearInterval(again);
+  clearTimeout(last);
+  socket.close();
+  console.log([...heard].sort().join(" ") || "nothing");
+};
+const again = setInterval(send, 100);
+const last = setTimeout(end, 2000);
+socket.on("message", (bytes) => {
+  const [, method] = /^CSeq: 1 (\w+)/m.exec(bytes.toString());
+  if (heard.size < methods.length && heard.add(method).size === methods.length) end();
+});
+"#;
+
 fn docker(args: &[&str]) -> (bool, String) {
     let output = Command::new("docker").args(args).output().unwrap();
     let said = [output.stdout, output.stderr].concat();
@@ -68,11 +101,12 @@ fn well(args: &[&str]) -> String {
     said
 }
 
-/// Runs a program in a container without a network, and gives what it says. What Docker says itself,
-/// such as that it fetches the image, is left out.
-fn run(how: &[&str]) -> String {
+/// Runs a program in a container, and gives what it says. What Docker says itself, such as that it
+/// fetches the image, is left out.
+fn run(network: &str, how: &[&str]) -> String {
     let mut command = Command::new("docker");
-    command.args(["run", "--rm", "--network", "none"]).args(how);
+    command.args(["run", "--rm", "--network", network]);
+    command.args(how);
     let output = command.output().unwrap();
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{errors}");
@@ -126,7 +160,8 @@ impl Container {
         let user = format!("{user}:{user}");
         let folder = format!("{}_run:/run/engine:ro", self.project);
         let who = ["--user", &user, "--volume", &folder];
-        run(&[&who[..], &[NODE, "node", "--eval", VISIT]].concat())
+        let how = [&who[..], &[NODE, "node", "--eval", VISIT]].concat();
+        run("none", &how)
     }
 }
 
@@ -136,20 +171,20 @@ impl Drop for Container {
     }
 }
 
-/// A container without a network. It is removed again, also if it does not end by itself.
+/// A container that is removed again, also if it does not end by itself.
 struct Alone(String);
 
 impl Alone {
-    /// `also` is what is different about it.
+    /// An engine without a network. `also` is what is different about it.
     fn start(container: &Container, also: &[&str]) -> Self {
         let how = [also, &["rusterisk-engine"]].concat();
-        Self::run(format!("{}-alone", container.project), &how)
+        Self::run(format!("{}-alone", container.project), "none", &how)
     }
 
     /// `how` ends with the image and what to do in it.
-    fn run(name: String, how: &[&str]) -> Self {
+    fn run(name: String, network: &str, how: &[&str]) -> Self {
         let alone = Self(name);
-        let start = ["run", "--detach", "--network", "none", "--name", &alone.0];
+        let start = ["run", "--detach", "--network", network, "--name", &alone.0];
         well(&[&start[..], how].concat());
         alone
     }
@@ -219,6 +254,62 @@ impl Drop for SmallDisk {
     }
 }
 
+/// A network of Docker without a way out, which is there as long as a container uses it.
+struct Network(String);
+
+impl Network {
+    fn new(container: &Container) -> Self {
+        let network = Self(format!("{}-inside", container.project));
+        well(&["network", "create", "--internal", &network.0]);
+        network
+    }
+
+    /// Docker takes them from the private ranges.
+    fn addresses(&self) -> String {
+        let addresses = "{{(index .IPAM.Config 0).Subnet}}";
+        well(&["network", "inspect", "--format", addresses, &self.0])
+    }
+}
+
+impl Drop for Network {
+    fn drop(&mut self) {
+        docker(&["network", "rm", &self.0]);
+    }
+}
+
+fn in_a_data_centre_it_answers_only_networks_in_the_list(container: &Container) {
+    let network = Network::new(container);
+    // What a visitor in the same network has an answer to, and what the engine says meanwhile.
+    let visit = |settings: &[&str]| {
+        let always = ["RUSTERISK_ADDRESS=127.0.0.1", "RUSTERISK_LISTEN=0.0.0.0"];
+        let settings = always.iter().chain(settings);
+        let mut how: Vec<&str> = settings.flat_map(|it| ["--env", it]).collect();
+        how.push("rusterisk-engine");
+        let name = format!("{}-visited", container.project);
+        let engine = Alone::run(name, &network.0, &how);
+        engine.wait_until("ready for calls");
+        let address = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}";
+        let address = well(&["inspect", "--format", address, &engine.0]);
+        let heard = run(&network.0, &[NODE, "node", "--eval", ASK, &address]);
+        (heard, well(&["logs", &engine.0]))
+    };
+    let everything = "INVITE OPTIONS REGISTER";
+    let (heard, said) = visit(&[]);
+    assert_eq!(heard, everything, "{said}");
+
+    let (heard, said) = visit(&["RUSTERISK_PLACE=cloud"]);
+    assert_eq!(heard, "nothing", "{said}");
+    // It has heard the visitor all the same.
+    let expected = "packets from a network where no phone may be";
+    assert!(said.contains(expected), "{said}");
+
+    // The second one has the office address, which it warns of.
+    let list = format!("RUSTERISK_LOCAL_NETS={}, 127.0.0.0/8", network.addresses());
+    let (heard, said) = visit(&["RUSTERISK_PLACE=cloud", &list]);
+    assert_eq!(heard, everything, "{said}");
+    assert!(said.contains("RUSTERISK_LOCAL_NETS holds"), "{said}");
+}
+
 /// The next start still has to know that nobody is to blame for the end of this one.
 fn a_disk_that_others_have_filled_still_takes_what_matters(container: &Container) {
     let disk = SmallDisk::new(container);
@@ -227,7 +318,8 @@ fn a_disk_that_others_have_filled_still_takes_what_matters(container: &Container
     let engine = Alone::start(container, &how);
     engine.wait_until("ready for calls");
     let (name, volume) = (format!("{}-other", container.project), disk.at("/data"));
-    let other = Alone::run(name, &["--volume", &volume, NODE, "node", "--eval", FILL]);
+    let how = ["--volume", &volume, NODE, "node", "--eval", FILL];
+    let other = Alone::run(name, "none", &how);
     other.wait_until("ENOSPC");
 
     well(&["stop", &engine.0]);
@@ -313,7 +405,8 @@ fn the_container_can_do_no_more_than_it_has_to() {
     // Only the engine can read what it keeps, and no other engine can use it.
     let in_volume = |command: &[&str]| {
         let volume = format!("{}_engine:/data:ro", container.project);
-        run(&[&["--volume", &volume, NODE][..], command].concat())
+        let how = [&["--volume", &volume, NODE][..], command].concat();
+        run("none", &how)
     };
     let stat = |path| in_volume(&["stat", "-c", "%u %a", path]);
     assert_eq!(stat("/data"), format!("{ENGINE_USER} 700"));
@@ -324,6 +417,7 @@ fn the_container_can_do_no_more_than_it_has_to() {
     assert!(code == "3" && said.contains(expected), "{said}");
 
     a_disk_that_others_have_filled_still_takes_what_matters(&container);
+    in_a_data_centre_it_answers_only_networks_in_the_list(&container);
 
     // The server gets in, and nobody else, not even root or the engine's own user. Nobody can take
     // away the socket, and it needs no disk.
