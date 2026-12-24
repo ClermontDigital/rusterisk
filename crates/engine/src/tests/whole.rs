@@ -371,7 +371,7 @@ fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
         let hangs = Box::leak(Box::new(files.clone())).hang();
         let run = move || {
             opening
-                .run(|| Ok(files))
+                .run(|| Ok(files), || RELEASE.into())
                 .map_err(|InUse| io::Error::other("in use"))
         };
         threads.start_unwatched("disk", run).unwrap();
@@ -473,7 +473,7 @@ fn a_kept_site_that_breaks_many_rules_still_has_phones() {
     let data = folder.path().join("data");
     std::fs::create_dir(&data).unwrap();
     let files = Folder::open(&data).unwrap();
-    let mut kept = Kept::open(files, world::machine(), Clock::start().now());
+    let mut kept = Kept::open(files, world::machine(), RELEASE, Clock::start().now());
     kept.uses(Duration::ZERO, sent(Arc::new(broken)));
     kept.end(Duration::ZERO);
     drop(kept);
@@ -495,9 +495,10 @@ fn without_phones_it_tries_the_last_site_again_by_itself() {
     let folder = TempDir::new().unwrap();
     let data = folder.path().join("data");
     std::fs::create_dir(&data).unwrap();
+    let release = world::release();
     let begin = || {
         let files = Folder::open(&data).unwrap();
-        let mut kept = Kept::open(files, world::machine(), Clock::start().now());
+        let mut kept = Kept::open(files, world::machine(), &release, Clock::start().now());
         let site = kept.choose();
         (kept, site)
     };
