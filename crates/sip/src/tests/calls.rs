@@ -1177,6 +1177,15 @@ fn a_leg_keeps_to_its_budget() {
 }
 
 #[test]
+fn what_a_phone_has_received_is_not_kept() {
+    let mut world = World::new();
+    let (_, invite) = ring_ben(&mut world, 1);
+    let before = size(&world);
+    world.send(BEN_AT, &invite.reply("180 Ringing", "ben", ""));
+    assert!(size(&world) + invite.text.len() <= before);
+}
+
+#[test]
 fn what_is_left_of_a_call_is_small() {
     let most = types::limits::ENDED_BYTES;
     let mut world = World::new();
