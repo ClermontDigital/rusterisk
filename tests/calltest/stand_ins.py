@@ -132,9 +132,9 @@ def change(rsip, order, *codecs):
     check(got == wanted if codecs else got.startswith(wanted), f"{order}: {got}, not {wanted}")
 
 
-def changes_codec(rsip, phone):
+def changes_codec(rsip, phone, *codecs):
     """Nobody converts sound, so the engine has to ask the softphone each time."""
-    for codec in ("0", "8", "0"):
+    for codec in codecs:
         since = phone.mark()
         change(rsip, f"only {codec}", codec)
         phone.wait("CALL_REMOTE_SDP", since=since, timeout=2)
@@ -173,7 +173,7 @@ def library_holds(site, number, other):
                 count = rsip.heard_for(2)
                 check(count == 0, f"it is on hold, and {count} packets came")
         is_up(rsip, "after the hold", 3)
-        changes_codec(rsip, phone)
+        changes_codec(rsip, phone, "0", "8", "0")
         started = time.monotonic()
         rsip.tell("hang up", "ended")
         return end(phone, started)
@@ -194,7 +194,8 @@ def library_is_held(site, number, other):
         # The engine does not have to say anything here, but if it does, the library has to agree.
         told = [line for line in rsip.lines if line.startswith("other side")]
         is_up(rsip, "after the hold", 3)
-        changes_codec(rsip, phone)
+        # The softphone likes 0 best, so that is what they have now.
+        changes_codec(rsip, phone, "8", "0", "8")
         phone.hangup()
         rsip.wait("ended", timeout=AT_ONCE)
         phone.wait("CALL_CLOSED", since=phone.since, timeout=5)
