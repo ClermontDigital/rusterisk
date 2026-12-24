@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, type Platform, type Status } from "./api.ts";
-import { usesAllChanges } from "./engine.ts";
+import { goneForAMoment, usesAllChanges } from "./engine.ts";
 import { mobilePlatforms } from "./notices.ts";
 import { type Removal, stillWaiting } from "./removals.ts";
 
 /** While something is wrong or waiting, people look at the page until it is over. */
 const SOON = 3_000;
 const USUAL = 15_000;
+/** What was known longer ago than between two looks says nothing about now. */
+const TOO_OLD = USUAL + SOON;
 /** Once can be a hiccup. */
 const NO_ANSWER = 2;
 
@@ -31,6 +33,8 @@ export function useStatus(): Watch {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let abort = new AbortController();
+    const isMoment = goneForAMoment();
+    let known = 0;
     const poll = async () => {
       clearTimeout(timer);
       abort.abort();
@@ -41,16 +45,22 @@ export function useStatus(): Watch {
       try {
         const now = await api.status(true, signal);
         if (signal.aborted) return;
-        setStatus(now);
         setFailures(0);
-        setRemovals((removals) => stillWaiting(removals, now, asked));
-        if (Object.values(now.push).includes("not_configured")) {
-          // Only then does it matter which phones there are.
-          const extensions = await api.extensionsUnseen(signal);
-          if (signal.aborted) return;
-          setPaired(mobilePlatforms(extensions));
+        if (isMoment(now)) {
+          // Until the next look, the page shows what it knew.
+          if (asked - known > TOO_OLD) setStatus(null);
+        } else {
+          known = asked;
+          setStatus(now);
+          setRemovals((removals) => stillWaiting(removals, now, asked));
+          if (Object.values(now.push).includes("not_configured")) {
+            // Only then does it matter which phones there are.
+            const extensions = await api.extensionsUnseen(signal);
+            if (signal.aborted) return;
+            setPaired(mobilePlatforms(extensions));
+          }
+          if (usesAllChanges(now)) next = USUAL;
         }
-        if (usesAllChanges(now)) next = USUAL;
       } catch {
         if (signal.aborted) return;
         setFailures((failures) => failures + 1);

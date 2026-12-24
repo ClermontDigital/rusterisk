@@ -4,6 +4,7 @@ import { test } from "node:test";
 
 import type { Platform, ServiceState, Status } from "./api.ts";
 import {
+  goneForAMoment,
   isAboutAside,
   isUnderstood,
   SMALL_PROBLEMS,
@@ -182,6 +183,27 @@ test("an engine that is gone for a reason that nobody knows yet is neither well 
   assert.equal(notice?.title, "It is not known yet whether calls work");
   assert.doesNotMatch(notice?.text ?? "", /running|start/);
   assert.ok(!takesPhone(status, "101", "d1"));
+});
+
+test("the engine may be gone for a moment, and not for longer", (t) => {
+  let now = 1000;
+  t.mock.method(performance, "now", () => now);
+  const isMoment = goneForAMoment();
+  const look = (at: number, status: Status) => {
+    now = at;
+    return isMoment(status);
+  };
+  const another = troubled("another_server", "No.");
+  assert.ok(!look(1000, FINE));
+  assert.ok(look(2000, DOWN));
+  assert.ok(look(2400, DOWN), "twice in the same moment is not a second look");
+  assert.ok(look(4400, another), "it can seem so for 2 seconds more");
+  assert.ok(!look(4600, another));
+  assert.ok(!look(9000, FINE));
+  assert.ok(look(9500, DOWN), "a new moment");
+  assert.ok(!look(12_500, DOWN));
+  // These two are connected, so nothing of it is over in a moment.
+  assert.ok(!goneForAMoment()(troubled("other_database", "No.", "connected")));
 });
 
 test("nobody is told that calls go on when the engine may have stopped", () => {

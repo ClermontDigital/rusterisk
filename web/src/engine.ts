@@ -17,6 +17,23 @@ export function usesAllChanges(status: Status): boolean {
   return engine === "connected" && trouble === null && hasAll;
 }
 
+/**
+ * The engine closes the connection when what it greets a server with changes. That takes half a
+ * second, and for about 2 seconds more it can seem to have let another server in.
+ */
+const MOMENT = 2_500;
+
+/** Says for one status after the other whether the engine may only be gone for a moment. */
+export function goneForAMoment(): (status: Status) => boolean {
+  let since: number | null = null;
+  return ({ engine }) => {
+    const now = performance.now();
+    if (engine === "unreachable") since ??= now;
+    else since = null;
+    return since !== null && now - since < MOMENT;
+  };
+}
+
 export function isAboutAside(reason: string): boolean {
   return ASIDE.some((start) => reason.startsWith(start));
 }
