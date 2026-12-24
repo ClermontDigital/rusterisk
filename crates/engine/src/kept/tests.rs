@@ -1450,16 +1450,20 @@ fn a_phone_that_was_removed_stays_out_of_every_site_from_the_disk() {
     assert_eq!(had, [&twice[..], &[Told::Small(2)], &twice].concat());
 
     // The disk was slow at the start, and the other threads did not take the new one.
-    let (files, _) = two_with_another_phone();
-    let (mut kept, _) = start(&files);
-    kept.came_too_late(at(100));
-    let late = kept.try_again(at(101)).unwrap();
-    assert_eq!(told_of(Some(&late)), whole(2));
-    kept.announce(new_site(3));
-    kept.take_back(at(102));
-    let site = Arc::clone(kept.try_again(at(103)).unwrap().site());
-    assert_eq!(phones_of(&site), [STAYS]);
-    assert_eq!(told(Some(site)), cut(2));
+    for fails in [0..0, 0..usize::MAX] {
+        let (files, _) = two_with_another_phone();
+        let (mut kept, _) = start(&files);
+        kept.came_too_late(at(100));
+        let late = kept.try_again(at(101)).unwrap();
+        assert_eq!(told_of(Some(&late)), whole(2));
+        let has_list = fails.is_empty();
+        files.fail(fails);
+        kept.announce(new_site(3));
+        kept.take_back(at(102));
+        let late = kept.try_again(at(103)).unwrap();
+        assert_eq!(told_of(Some(&late)), cut(2));
+        assert!(!has_list || phones_of(late.site()) == [STAYS]);
+    }
 
     // The new one works, and is damaged later.
     let (files, mut kept) = two_with_another_phone();
@@ -1539,11 +1543,16 @@ fn a_site_is_saved_when_the_next_start_takes_all_of_it() {
     // The site and the list were there, and the note was not.
     assert!(had_only_a_part > 0);
 
-    // The disk has heard of another one, and nobody has taken that.
-    kept.announce(new_site(4));
-    kept.take_back(at(301));
-    assert!(kept.saved().is_none());
-    assert_eq!(found(&files), cut(3));
+    // The disk hears of another one, at once or a moment later, and nobody takes that.
+    for fails in [0..0, 0..1] {
+        kept.uses(at(300), new_site(3));
+        assert!(kept.saved().is_some());
+        files.fail(fails);
+        kept.announce(new_site(4));
+        kept.take_back(at(301));
+        assert!(kept.saved().is_none());
+        assert_eq!(found(&files), cut(3));
+    }
     kept.uses(at(302), new_site(5));
     assert!(kept.saved().is_some());
 
@@ -1553,14 +1562,14 @@ fn a_site_is_saved_when_the_next_start_takes_all_of_it() {
     assert!(kept.is_behind() && kept.saved().is_some());
     assert_eq!(found(&files), whole(5));
 
-    // Nobody can say whether the note about another one is there.
+    // Nobody can say whether the note about another one is there, and later it is.
     kept.announce(new_site(6));
     kept.take_back(at(363));
     assert!(kept.saved().is_none());
     files.fail(0..0);
     kept.due(at(373));
-    assert!(kept.saved().is_some());
-    assert_eq!(found(&files), whole(5));
+    assert!(kept.saved().is_none());
+    assert_eq!(found(&files), cut(5));
 }
 
 /// Two minutes are enough for a whole site to be a good one.
