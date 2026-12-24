@@ -11,7 +11,7 @@ use crate::{
         Authenticator, BROWSER, Browser, PASSWORD, Person, SESSION, SITE, change, database,
         let_pass, setup_code, sign_in, site, wait_for_the_next_code,
     },
-    support::{Held, Response, TestServer, mode, until},
+    support::{HERE, Held, Response, TestServer, mode, until},
 };
 
 async fn count(test: &TestServer, table: &str) -> i64 {
@@ -201,7 +201,7 @@ fn without_date(response: &Response) -> String {
 
 #[tokio::test]
 async fn a_failed_sign_in_does_not_say_which_part_was_wrong() {
-    let test = site_behind_a_proxy().await;
+    let test = site().await;
     let alice = Person::first(&test, "alice").await;
     let mut answers = Vec::new();
     for (field, wrong) in [
@@ -219,17 +219,17 @@ async fn a_failed_sign_in_does_not_say_which_part_was_wrong() {
         }
         // The name is not slowed down yet, and each has an address of its own.
         change(&test, "UPDATE accounts SET totp_step = 0").await;
-        let address = format!("X-Forwarded-For: 192.0.2.{}\r\n", answers.len());
-        let headers = format!("Origin: {SITE}\r\nContent-Type: application/json\r\n{address}");
-        let mut browser = Browser::default();
+        let mut browser = Browser {
+            address: Some(format!("192.0.2.{}", answers.len())),
+            ..Browser::default()
+        };
         if answers.len() >= 4 {
             // Three wrong attempts for one name are free. A known browser has its own.
             browser
                 .cookies
                 .insert(BROWSER.into(), alice.browser.cookies[BROWSER].clone());
         }
-        let answer = browser.send(&test, "POST", "/api/v1/session", &headers, body);
-        let answer = answer.await;
+        let answer = browser.call(&test, "POST", "/api/v1/session", body).await;
         assert_eq!(
             (answer.status, answer.error()),
             (403, "sign_in_failed".into())
@@ -593,10 +593,10 @@ async fn a_request_does_not_outlive_its_session() {
     let bob = Person::join(&test, "bob", &alice.offer(&test).await).await;
     let new = json!({"number": "101", "name": "Reception"});
     let adding = head(&bob, "POST", "/api/v1/extensions");
-    let adding = Held::open(test.addr(), &adding, &new).await;
+    let adding = Held::open(test.connect().await, &adding, &new).await;
     // Looking changes nothing, but shows who has which phone.
     let looking = head(&bob, "GET", "/api/v1/extensions");
-    let looking = Held::open(test.addr(), &looking, &json!({})).await;
+    let looking = Held::open(test.connect().await, &looking, &json!({})).await;
     let body = json!({"confirm": alice.confirm()});
     let removed = alice.call(&test, "DELETE", "/api/v1/accounts/bob", body);
     assert_eq!(removed.await.status, 204);
@@ -632,7 +632,7 @@ async fn a_new_password_stops_an_authenticator_that_is_being_replaced() {
     let code = Authenticator::from(&started).code();
     let body = json!({"enrolment": started["enrolment"], "totp": code});
     let head = head(&intruder, "POST", "/api/v1/account/authenticator/finish");
-    let held = Held::open(test.addr(), &head, &body).await;
+    let held = Held::open(test.connect().await, &head, &body).await;
 
     let body = json!({"new_password": "another good one", "confirm": alice.confirm()});
     let changed = alice.call(&test, "PUT", "/api/v1/account/password", body);
@@ -652,7 +652,7 @@ async fn a_request_does_not_outlive_the_admin_token() {
         test.admin_token()
     );
     let new = json!({"number": "101", "name": "Reception"});
-    let held = Held::open(test.addr(), &head, &new).await;
+    let held = Held::open(test.connect().await, &head, &new).await;
     Person::first(&test, "alice").await;
     assert_eq!(held.finish().await.status, 401);
     assert_eq!(count(&test, "extensions").await, 0);
@@ -806,34 +806,23 @@ fn wait_of(response: &Response) -> u64 {
     line.unwrap().parse().unwrap()
 }
 
-/// From addresses of their own, which a trusted proxy passes on.
+/// From an address of its own.
 async fn guess(test: &TestServer, address: &str, name: &str) -> Response {
-    let headers = format!(
-        "Origin: {SITE}\r\nContent-Type: application/json\r\nX-Forwarded-For: {address}\r\n"
-    );
     let body = json!({"name": name, "password": "wrong password", "totp": "000000"});
-    let mut stranger = Browser::default();
-    stranger
-        .send(test, "POST", "/api/v1/session", &headers, body)
-        .await
+    let mut stranger = Browser {
+        address: Some(address.into()),
+        ..Browser::default()
+    };
+    stranger.call(test, "POST", "/api/v1/session", body).await
 }
 
-async fn site_behind_a_proxy() -> TestServer {
-    TestServer::without_engine(|config| {
-        config.url = Some(SITE.parse().unwrap());
-        config.trusted_proxies = "127.0.0.1".parse().unwrap();
-    })
-    .await
-}
-
-/// The connections of a proxy are not limited, so one client could otherwise have all of them.
+/// One client could otherwise have every connection.
 #[tokio::test]
 async fn unfinished_sign_ins_and_setups_are_limited_for_each_client() {
     // More than there are places for checking passwords, so they do not take those either.
     const LIMIT: usize = 3;
     let test = TestServer::without_engine(|config| {
         config.url = Some(SITE.parse().unwrap());
-        config.trusted_proxies = "127.0.0.1".parse().unwrap();
         config.limits.arriving_per_address = LIMIT;
     })
     .await;
@@ -843,10 +832,11 @@ async fn unfinished_sign_ins_and_setups_are_limited_for_each_client() {
         ("bob", "/api/v1/setup/start"),
         ("carol", "/api/v1/setup/finish"),
     ] {
-        let head = format!("POST {path} HTTP/1.1\r\nOrigin: {SITE}\r\nX-Forwarded-For: {here}\r\n");
+        let head = format!("POST {path} HTTP/1.1\r\nOrigin: {SITE}\r\n");
         let mut unfinished = Vec::new();
         for _ in 0..LIMIT {
-            unfinished.push(Held::open(test.addr(), &head, &json!({})).await);
+            let stream = test.connect_for(here).await;
+            unfinished.push(Held::open(stream, &head, &json!({})).await);
         }
         let refused = guess(&test, here, name).await;
         assert_eq!(
@@ -863,7 +853,7 @@ async fn unfinished_sign_ins_and_setups_are_limited_for_each_client() {
 
 #[tokio::test]
 async fn wrong_attempts_slow_down_the_name_and_the_address() {
-    let test = site_behind_a_proxy().await;
+    let test = site().await;
     Person::first(&test, "alice").await;
     // Unknown names are treated in the same way.
     for (name, network) in [("alice", "198.51.100"), ("nobody", "203.0.113")] {
@@ -887,9 +877,9 @@ async fn strangers_cannot_keep_the_owner_waiting() {
     let mut alice = Person::first(&test, "alice").await;
     // From the same address, and more often than would ever be let through.
     for _ in 0..3 {
-        assert_eq!(guess(&test, "", "alice").await.status, 403);
+        assert_eq!(guess(&test, HERE, "alice").await.status, 403);
     }
-    wait_of(&guess(&test, "", "alice").await);
+    wait_of(&guess(&test, HERE, "alice").await);
     let mut stranger = Browser::default();
     wait_of(&sign_in(&test, &mut stranger, alice.credentials()).await);
     stranger.cookies.insert(BROWSER.into(), "ab".repeat(32));
@@ -952,7 +942,7 @@ async fn refused(test: &TestServer, action: &str) -> Vec<Option<String>> {
 
 #[tokio::test]
 async fn a_refused_sign_in_names_only_an_account_that_exists() {
-    let test = site_behind_a_proxy().await;
+    let test = site().await;
     let mut alice = Person::first(&test, "alice").await;
     guess(&test, "192.0.2.1", "alice").await;
     until(async || refused(&test, "sign_in").await.len() == 1).await;
@@ -974,7 +964,7 @@ async fn a_refused_sign_in_names_only_an_account_that_exists() {
 /// Then someone else may know the password. Only the record says so, and not the answer.
 #[tokio::test]
 async fn a_right_password_with_a_wrong_code_is_recorded_as_that() {
-    let test = site_behind_a_proxy().await;
+    let test = site().await;
     let mut alice = Person::first(&test, "alice").await;
     let code = alice.authenticator.code();
     let known = &mut alice.browser;
@@ -998,13 +988,17 @@ async fn a_right_password_with_a_wrong_code_is_recorded_as_that() {
 /// So that people can see whether someone else signs in as them.
 #[tokio::test]
 async fn sign_ins_are_recorded_with_their_address() {
-    let test = site_behind_a_proxy().await;
+    let test = site().await;
     let mut alice = Person::first(&test, "alice").await;
+    // What a client says about its own address does not matter.
     let headers = format!(
-        "Origin: {SITE}\r\nContent-Type: application/json\r\nX-Forwarded-For: 192.0.2.7\r\n"
+        "Origin: {SITE}\r\nContent-Type: application/json\r\nX-Forwarded-For: 192.0.2.8\r\n"
     );
     let body = alice.credentials();
-    let mut elsewhere = Browser::default();
+    let mut elsewhere = Browser {
+        address: Some("192.0.2.7".into()),
+        ..Browser::default()
+    };
     let there = elsewhere.send(&test, "POST", "/api/v1/session", &headers, body);
     assert_eq!(there.await.status, 204);
     let audit = alice.call(&test, "GET", "/api/v1/audit", Value::Null).await;
