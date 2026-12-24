@@ -13,8 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use link::{Event, Order, Reader, Site};
-use types::{Lane, LegId, Maker, RecordId, Repeatable};
+use link::{Event, Order, PhoneStatus, Reader, Site};
+use types::{DeviceId, Lane, LegId, Maker, RecordId, Repeatable, Timestamp};
 
 use crate::sound::Ports;
 
@@ -55,6 +55,17 @@ pub fn leg(lane: Lane, n: u64) -> LegId {
 
 pub fn record() -> RecordId {
     RecordId::generate(&mut Repeatable::new(5))
+}
+
+pub fn signed_in(device: DeviceId) -> PhoneStatus {
+    PhoneStatus {
+        device,
+        address: HERE.into(),
+        since: Timestamp::UNIX_EPOCH,
+        encrypted: false,
+        model: None,
+        replies: None,
+    }
 }
 
 /// Two phones, a trunk and a route for 000.

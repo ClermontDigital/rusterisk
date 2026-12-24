@@ -11,7 +11,7 @@ use std::{
 };
 
 use calls::Input;
-use link::Site;
+use link::{PhoneStatus, Site};
 use sip::{Out, Path, Sip};
 use tokio::{
     net::UdpSocket,
@@ -78,7 +78,7 @@ pub trait Signalling: Send + 'static {
     fn due(&mut self, now: Now, out: &mut Out);
     fn next_due(&self) -> Option<Duration>;
     /// The phones that have signed in.
-    fn registered(&self, now: Now) -> Vec<DeviceId>;
+    fn phones(&self, now: Now) -> Vec<PhoneStatus>;
     /// Who has sent something from where no phone can be, and how often.
     fn dropped(&self) -> Vec<(IpAddr, u32)>;
     /// How many legs there are, also those that only finish their last messages.
@@ -112,9 +112,18 @@ impl Signalling for Sip {
         Sip::next_due(self)
     }
 
-    fn registered(&self, now: Now) -> Vec<DeviceId> {
-        let kept = Sip::registrations(self, now).into_iter();
-        kept.map(|registration| registration.device).collect()
+    fn phones(&self, now: Now) -> Vec<PhoneStatus> {
+        let phones = Sip::registrations(self, now).into_iter();
+        phones
+            .map(|phone| PhoneStatus {
+                device: phone.device,
+                address: phone.address.ip(),
+                since: now.wall,
+                encrypted: false,
+                model: None,
+                replies: None,
+            })
+            .collect()
     }
 
     fn dropped(&self) -> Vec<(IpAddr, u32)> {
@@ -237,7 +246,7 @@ impl<S: Signalling> NetworkThread<S> {
                 }
             }
             Order::Look(mut seen, say) => {
-                seen.registered = self.signalling.registered(self.clock.now());
+                seen.phones = self.signalling.phones(self.clock.now());
                 seen.dropped = self.signalling.dropped();
                 let _ = say.send(seen);
             }
@@ -414,7 +423,7 @@ mod tests {
     use super::*;
     use crate::{
         queue::queue,
-        test_support::{Diary, HERE, LANES, LONG, hear, leg, phone, record},
+        test_support::{Diary, HERE, LANES, LONG, hear, leg, phone, record, signed_in},
     };
 
     #[derive(Debug, PartialEq, Eq)]
@@ -478,8 +487,8 @@ mod tests {
             assert!(site.revision != u64::from(BROKEN), "on purpose");
         }
 
-        fn registered(&self, _: Now) -> Vec<DeviceId> {
-            vec![device(1)]
+        fn phones(&self, _: Now) -> Vec<PhoneStatus> {
+            vec![signed_in(device(1))]
         }
 
         fn dropped(&self) -> Vec<(IpAddr, u32)> {
@@ -839,7 +848,7 @@ mod tests {
         let expected = Seen {
             legs: 3,
             emergency_legs: 0,
-            registered: vec![device(1)],
+            phones: vec![signed_in(device(1))],
             dropped: vec![(HERE.into(), 5)],
         };
         assert_eq!(seen.await, Ok(expected));
