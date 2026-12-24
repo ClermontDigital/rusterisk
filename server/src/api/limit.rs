@@ -228,6 +228,9 @@ impl RefusalLimit {
                 // People do not type tokens. A script or a removed phone tries again and again,
                 // and would fill the record within a day.
                 Refusal::AdminSignIn | Refusal::DeviceSignIn => HOUR,
+                // Each one counts for the warning that somebody else may know a password. The wait
+                // for each name keeps them few.
+                Refusal::SecondFactor => Duration::ZERO,
                 _ => WINDOW,
             };
             now.duration_since(then) < quiet
@@ -445,6 +448,16 @@ mod tests {
             assert!(record(refusal, n));
         }
         assert!(!record(Refusal::Confirm, 4), "they have a limit too");
+    }
+
+    #[test]
+    fn each_wrong_code_with_the_right_password_is_recorded() {
+        let limit = RefusalLimit::new(60);
+        let now = Instant::now();
+        let record = |refusal| limit.is_worth_recording(refusal, ip("192.0.2.1"), now);
+        assert!((0..60).all(|_| record(Refusal::SecondFactor)));
+        assert!(record(Refusal::SignIn));
+        assert!(!record(Refusal::SignIn));
     }
 
     /// Otherwise one forgotten script would push out everything else in 17 hours.
