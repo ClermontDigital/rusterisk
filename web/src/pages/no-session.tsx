@@ -1,7 +1,7 @@
 // What people see when the server cannot say who they are, or cannot let anyone in.
 
 import { CANNOT_TELL } from "../emergency.ts";
-import { explain, isUnanswered } from "../errors.ts";
+import { explain, isBusy, isUnanswered } from "../errors.ts";
 import { EmergencyWarning } from "../ui/emergency.tsx";
 import { Button } from "../ui/form.tsx";
 import { FrontPage } from "../ui/front-page.tsx";
@@ -23,7 +23,9 @@ interface Props {
 export function NoAnswerPage({ error, onAgain }: Props & { error: unknown }) {
   const title = isUnanswered(error)
     ? "The Rusterisk server does not answer"
-    : "Something is wrong with Rusterisk";
+    : isBusy(error)
+      ? "The Rusterisk server is busy"
+      : "Something is wrong with Rusterisk";
   return (
     <FrontPage>
       <PageTitle title={title} />

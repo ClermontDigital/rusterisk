@@ -14,6 +14,7 @@ import {
   type Page,
   pass,
   RECEPTION,
+  Refused,
   type Server,
   server,
   sleep,
@@ -126,6 +127,21 @@ test("one lost answer is an alarm only when the page knows nothing else", async 
   assert.ok(page.says(NONE));
   await aLittle();
   assert.equal(says.looks, 4, "a server in trouble is not asked all the time");
+});
+
+test("a busy server is an alarm only when what the page knows is too old", async (t) => {
+  hurry(t);
+  const { page, says } = await openWell();
+  const { looks } = says;
+  says.now = () => new Refused(429, "too_many_requests", 1);
+  pass(17_000);
+  await until("the page has asked again and again", () => says.looks > looks + 20);
+  assert.ok(!page.says(ALARM) && !page.says(NONE));
+  pass(1_000);
+  await page.sees(ALARM);
+  assert.ok(page.says(NONE));
+  says.now = () => WELL;
+  await until("all is well again", () => !page.says(ALARM) && !page.says(NONE));
 });
 
 test("what was so before a laptop slept is not shown for long after it", async (t) => {

@@ -197,7 +197,7 @@ export type SecondFactor = { totp: string } | { recovery_code: string };
 
 export type Confirmation = { password: string } & SecondFactor;
 
-/** Why something did not work. `code` is the server's, or one of the two below. */
+/** Why something did not work. `code` is the server's, or one of the first two below. */
 export class ApiError extends Error {
   readonly code: string;
   readonly status: number;
@@ -217,6 +217,13 @@ export class ApiError extends Error {
 export const UNREACHABLE = "unreachable";
 /** An answer that this page does not understand. */
 export const UNEXPECTED = "unexpected";
+/** Too many requests at once. The server has not begun with one that it refuses for this. */
+export const BUSY = "too_many_requests";
+
+/** The server asks for that much, and is usually ready then. */
+const MOMENT = 1_000;
+/** With the moments between them, these are over before the status counts as late. */
+const TRIES = 3;
 
 const TIMEOUT = 30_000;
 /**
@@ -324,7 +331,18 @@ async function change<T>(method: string, path: string, options: Options): Promis
   }
 }
 
-async function send<T>(method: string, path: string, options: Options): Promise<T> {
+/** Nobody has to hear that the server was busy for a moment. A change can be sent again as well. */
+async function send<T>(method: string, path: string, options: Options, tries = TRIES): Promise<T> {
+  try {
+    return await sendOnce<T>(method, path, options);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.code !== BUSY || tries === 1) throw error;
+  }
+  await new Promise((resolve) => setTimeout(resolve, MOMENT));
+  return send<T>(method, path, options, tries - 1);
+}
+
+async function sendOnce<T>(method: string, path: string, options: Options): Promise<T> {
   const headers: Record<string, string> = {};
   // Changes need it even without a body: it keeps other sites from sending them.
   if (method !== "GET") headers["Content-Type"] = "application/json";

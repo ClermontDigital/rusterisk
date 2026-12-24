@@ -1,6 +1,6 @@
 // What to tell people when something did not work: what happened, and what to do next.
 
-import { ApiError, isRefusal, UNREACHABLE } from "./api.ts";
+import { ApiError, BUSY, isRefusal, UNREACHABLE } from "./api.ts";
 import { serverIsAhead } from "./clock.ts";
 import { duration } from "./time.ts";
 
@@ -77,8 +77,7 @@ const TEXTS: Record<string, string> = {
   invalid_link: "This link does not work any more.",
   link_expired: "This link has expired.",
   needs_account: "Only someone who is signed in with an account can do this. Sign in first.",
-  too_many_requests:
-    "Too many requests came from your network at the same time. Wait a moment and try again.",
+  [BUSY]: "Too many requests came from your network at the same time. Wait a moment and try again.",
   too_slow: "The server took too long. Wait a moment and try again.",
   internal:
     "Something went wrong on the server. Try again. If it keeps happening, ask whoever runs the " +
@@ -143,6 +142,11 @@ export function isUnanswered(error: unknown): boolean {
   return error instanceof ApiError && error.code === UNREACHABLE;
 }
 
+/** The server answers, and has too much to do for this network at the moment. */
+export function isBusy(error: unknown): boolean {
+  return error instanceof ApiError && error.code === BUSY;
+}
+
 /** Whether what was to be removed is still there for certain. */
 export function isStillThere(error: unknown): boolean {
   return isRefusal(error) && !["not_found", "message_not_found"].includes(error.code);
@@ -157,12 +161,19 @@ export async function ifUnanswered<T>(code: string, answer: Promise<T>): Promise
   }
 }
 
-/** Gives a refusal a code of its own, when the server's says too little about what was asked. */
-export async function ifRefused<T>(status: number, code: string, answer: Promise<T>): Promise<T> {
+/**
+ * Gives a refusal a code of its own, when the server's says too little about what was asked. `was`
+ * is the server's code, or the status when all codes with it mean the same here.
+ */
+export async function ifRefused<T>(
+  was: string | number,
+  code: string,
+  answer: Promise<T>,
+): Promise<T> {
   try {
     return await answer;
   } catch (error) {
-    if (!(error instanceof ApiError) || error.status !== status) throw error;
+    if (!(error instanceof ApiError) || ![error.code, error.status].includes(was)) throw error;
     throw new ApiError(code, error.message, error.status, error.retryAfter);
   }
 }

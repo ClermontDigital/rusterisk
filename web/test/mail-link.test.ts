@@ -7,6 +7,7 @@ import { test } from "node:test";
 import {
   focusOn,
   held,
+  hurry,
   LINKED,
   NO_ANSWER,
   open,
@@ -163,14 +164,22 @@ test("someone with an expired link can have a new one", async () => {
   await focusOn("H1");
 });
 
-test("too many mails are not called wrong tries", async () => {
+test("too many mails are not called wrong tries, nor a busy server too many mails", async (t) => {
+  let why = "too_many_attempts";
   const answers = {
     "GET voicemail-link": EXPIRED,
-    "POST voicemail-link/renew": () => new Refused(429, "too_many_attempts"),
+    "POST voicemail-link/renew": () => new Refused(429, why),
   };
   const page = open(`/voicemail#key=${KEY}`, server(answers));
   await page.click("Send a new link");
   await page.sees("Too many emails were asked for");
+
+  // That is about the whole network, and not about emails.
+  hurry(t);
+  why = "too_many_requests";
+  const other = open(`/voicemail#key=${KEY}`, server(answers));
+  await other.click("Send a new link");
+  await other.sees("Too many requests came from your network");
 });
 
 test("a link that ends while the page is open says so when someone presses play", async () => {
