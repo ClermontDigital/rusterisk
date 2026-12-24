@@ -311,14 +311,15 @@ jobs:
           deploy/real/failing/docker
       # They were written with bash 3.2, and a machine that runs them has bash 5.
       - run: '[ "${BASH_VERSINFO[0]}" -ge 5 ]'
-      # A number that falls means that somebody has taken a check out, so it fails too.
+      # A number that changes means that somebody has taken a check out or put one in. The number
+      # changes with it, so that whoever reads the change sees it.
       - name: Every way through them, with stand-ins for docker
         run: |
           deploy/try.sh > "$RUNNER_TEMP/checks" || { cat "$RUNNER_TEMP/checks"; exit 1; }
           tail -n 1 "$RUNNER_TEMP/checks"
           right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, bash 5\..*/\1/p' "$RUNNER_TEMP/checks")
-          if [ "${right:-0}" -lt 502 ]; then
-            echo "::error::There were 502 checks, and all of them were right"
+          if [ "${right:-0}" -ne 533 ]; then
+            echo "::error::Not all of the 533 checks ran and were right, or there are more now"
             exit 1
           fi
       - name: Each rule is taken out once, and a check notices
@@ -328,8 +329,8 @@ jobs:
           cat "$RUNNER_TEMP/breaks"
           breaks=$(sed -n '$s/^\([0-9]*\) breaks, bash 5\..*/\1/p' "$RUNNER_TEMP/breaks")
           noticed=$(grep -c '^noticed ' "$RUNNER_TEMP/breaks")
-          if [ "${breaks:-0}" -lt 71 ] || [ "$noticed" != "$breaks" ]; then
-            echo "::error::There were 71 breaks, and each of them was noticed"
+          if [ "${breaks:-0}" -ne 91 ] || [ "$noticed" != "$breaks" ]; then
+            echo "::error::Not each of the 91 breaks ran and was noticed, or there are more now"
             exit 1
           fi
 
