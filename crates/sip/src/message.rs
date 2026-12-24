@@ -255,10 +255,11 @@ pub struct Response {
 pub enum Parsed {
     Request(Box<Request>),
     Response(Box<Response>),
-    /// A request that gets this reply and nothing else.
+    /// A request that gets this reply and nothing else. `why` is for the log.
     Refused {
         code: u16,
         echo: Echo,
+        why: &'static str,
     },
 }
 
@@ -297,11 +298,11 @@ pub fn parse(bytes: &[u8], source: Option<SocketAddr>) -> Result<Parsed, Unreada
         Ok(request) => Ok(Parsed::Request(Box::new(request))),
         // Nobody may answer an ACK.
         Err(_) if is_ack => Err(Unreadable("it is an ACK with a mistake")),
-        Err(code) => Ok(Parsed::Refused { code, echo }),
+        Err((code, why)) => Ok(Parsed::Refused { code, echo, why }),
     }
 }
 
-/// The error is the code of the reply.
+/// The error is the code of the reply, and why.
 fn read_request(
     start: &str,
     method: Method,
@@ -309,49 +310,49 @@ fn read_request(
     headers: Headers,
     echo: &Echo,
     body: &[u8],
-) -> Result<Request, u16> {
+) -> Result<Request, (u16, &'static str)> {
     let parts: Vec<&str> = start.splitn(4, ' ').collect();
     let [_, uri, version] = *parts else {
-        return Err(400);
+        return Err((400, "a mistake in its first line"));
     };
     if version != "SIP/2.0" {
-        return Err(if version.starts_with("SIP/") {
-            505
-        } else {
-            400
+        return Err(match version.starts_with("SIP/") {
+            true => (505, "it is not SIP/2.0"),
+            false => (400, "a mistake in its first line"),
         });
     }
-    let uri = Uri::read(uri).ok_or(400u16)?;
+    let uri = Uri::read(uri).ok_or((400u16, "a mistake in the address in its first line"))?;
     if uri.scheme == Scheme::Other {
-        return Err(416);
+        return Err((416, "it is for an address of an unknown kind"));
     }
     // Headers in an address are for someone who makes a new request from it.
     if uri.has_headers {
-        return Err(400);
+        return Err((400, "the address in its first line has headers"));
     }
-    let read = || {
-        let from = headers.needed(Name::From)?;
-        let (cseq, cseq_method) = cseq(&headers)?;
-        if cseq_method != method {
-            return Err(Bad);
-        }
-        Ok(Request {
-            method: method.clone(),
-            uri,
-            branch: via.branch,
-            sent_by: via.sent_by,
-            from: from.into(),
-            from_tag: tag(from)?,
-            to_tag: tag(headers.needed(Name::To)?)?,
-            call_id: call_id(&headers)?,
-            cseq,
-            record_route: record_route(&headers)?,
-            content: headers.content(cut(&headers, body)?),
-            headers: headers.clone(),
-            echo: echo.clone(),
-        })
-    };
-    read().map_err(|Bad| 400)
+    let wrong = |why: &'static str| move |Bad| (400u16, why);
+    let from = headers.needed(Name::From);
+    let from = from.map_err(wrong("a mistake in its From"))?;
+    let (cseq, cseq_method) = cseq(&headers).map_err(wrong("a mistake in its CSeq"))?;
+    if cseq_method != method {
+        return Err((400, "its CSeq has another method"));
+    }
+    let to_tag = headers.needed(Name::To).and_then(tag);
+    let body = cut(&headers, body).map_err(wrong("a mistake in its Content-Length"))?;
+    Ok(Request {
+        uri,
+        branch: via.branch,
+        sent_by: via.sent_by,
+        from: from.into(),
+        from_tag: tag(from).map_err(wrong("a mistake in its From"))?,
+        to_tag: to_tag.map_err(wrong("a mistake in its To"))?,
+        call_id: call_id(&headers).map_err(wrong("a mistake in its Call-ID"))?,
+        cseq,
+        record_route: record_route(&headers).map_err(wrong("a mistake in its Record-Route"))?,
+        content: headers.content(body),
+        method,
+        headers,
+        echo: echo.clone(),
+    })
 }
 
 fn read_response(rest: &str, headers: &Headers, body: &[u8]) -> Result<Response, Bad> {

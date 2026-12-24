@@ -4,6 +4,7 @@
 mod asking;
 mod calls;
 mod hostile;
+mod log;
 mod odd;
 mod ports;
 mod registering;
@@ -12,10 +13,8 @@ mod upkeep;
 
 use std::{
     collections::VecDeque,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    fmt::Debug,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -634,16 +633,31 @@ fn talk_to_ben(world: &mut World, n: u64) -> (LegId, Got) {
     (leg, ack)
 }
 
-/// Counts the lines of the log that the owner sees.
-struct Log(Arc<AtomicUsize>);
+/// The lines of the log that the owner sees.
+type Lines = Arc<Mutex<Vec<String>>>;
+
+/// `None`: nobody reads it.
+struct Log(Option<Lines>);
+
+struct Line(String);
+
+impl tracing::field::Visit for Line {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn Debug) {
+        self.0 += &format!("{field}={value:?} ");
+    }
+}
 
 impl tracing::Subscriber for Log {
     fn enabled(&self, line: &tracing::Metadata<'_>) -> bool {
         *line.level() <= tracing::Level::INFO
     }
 
-    fn event(&self, _: &tracing::Event<'_>) {
-        self.0.fetch_add(1, Ordering::Relaxed);
+    fn event(&self, event: &tracing::Event<'_>) {
+        if let Some(lines) = &self.0 {
+            let mut line = Line(String::new());
+            event.record(&mut line);
+            lines.lock().unwrap().push(line.0);
+        }
     }
 
     // Nobody here uses spans.
@@ -661,10 +675,10 @@ impl tracing::Subscriber for Log {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// Runs this with a log that counts its lines.
-fn with_log<T>(lines: &Arc<AtomicUsize>, run: impl FnOnce() -> T) -> T {
+/// Runs this with a log that keeps its lines.
+fn with_log<T>(lines: &Lines, run: impl FnOnce() -> T) -> T {
     // While there is only one log, `tracing` asks the thread that comes to a line first whether
     // anybody reads it. In a test without a log that is a no, and it counts for good and for all.
-    let _ = tracing::subscriber::set_global_default(Log(Arc::default()));
-    tracing::subscriber::with_default(Log(Arc::clone(lines)), run)
+    let _ = tracing::subscriber::set_global_default(Log(None));
+    tracing::subscriber::with_default(Log(Some(Arc::clone(lines))), run)
 }

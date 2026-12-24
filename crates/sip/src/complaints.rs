@@ -25,6 +25,12 @@ impl Complaints {
     }
 }
 
+/// The beginning of a text from outside, without anything that could pass for another line.
+pub fn clean(text: &str, most: usize) -> String {
+    let safe = |c: char| if c.is_ascii_graphic() { c } else { '?' };
+    text.chars().take(most).map(safe).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -39,5 +45,12 @@ mod tests {
         assert_eq!(add(24), None);
         assert_eq!(add(60), Some(1));
         assert_eq!(add(70), Some(0));
+    }
+
+    #[test]
+    fn text_from_outside_is_short_and_plain() {
+        assert_eq!(clean("a b\r\n\u{1b}[31mé", 40), "a?b???[31m?");
+        assert_eq!(clean("é€123", 3), "??1");
+        assert_eq!(clean("", 3), "");
     }
 }

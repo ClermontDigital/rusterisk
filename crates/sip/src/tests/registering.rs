@@ -500,10 +500,10 @@ fn whoever_guesses_gets_one_answer_in_five_seconds() {
 
 #[test]
 fn phones_with_a_mistake_do_not_fill_the_log() {
-    let lines = Arc::new(AtomicUsize::new(0));
+    let lines = Lines::default();
     with_log(&lines, || {
         let mut world = World::new();
-        let expect = |count: usize| assert_eq!(lines.load(Ordering::Relaxed), count);
+        let expect = |count: usize| assert_eq!(lines.lock().unwrap().len(), count);
         // Each address has tries of its own, so the brake does not stop these.
         let guess = |world: &mut World, from: u32| {
             for n in from..from + 100 {
@@ -750,7 +750,7 @@ fn a_device_of_another_kind_has_to_sign_in_again() {
 #[test]
 fn nothing_can_be_signed_in_the_name_of_a_page() {
     let tries = |site: Arc<Site>, digest: Option<&'static str>| {
-        let lines = Arc::new(AtomicUsize::new(0));
+        let lines = Lines::default();
         let answers = with_log(&lines, || {
             let mut world = World::with(site);
             let mut page = Phone::new(PAGE, "", BEN_AT);
@@ -771,7 +771,8 @@ fn nothing_can_be_signed_in_the_name_of_a_page() {
             world.no_event();
             answers
         });
-        (answers, lines.load(Ordering::Relaxed))
+        let lines = lines.lock().unwrap().clone();
+        (answers, lines)
     };
     // An empty password, an empty digest, and the digest of an empty text.
     for digest in [None, Some(""), Some("d41d8cd98f00b204e9800998ecf8427e")] {
@@ -779,8 +780,8 @@ fn nothing_can_be_signed_in_the_name_of_a_page() {
         let codes: Vec<&str> = answers.iter().flatten().map(Got::what).collect();
         // Ten before the brake, one after it, and the one for the call for help.
         assert_eq!(codes, ["401"; 12]);
-        assert_eq!(lines, 0);
-        // A device that does not exist gets the same, byte for byte.
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        // A device that does not exist gets the same, byte for byte, and the log calls it the same.
         assert_eq!(tries(site(PEOPLE), digest), (answers, lines));
     }
 }
