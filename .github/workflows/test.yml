@@ -143,7 +143,7 @@ jobs:
       - run: cargo test --locked --package rusterisk-server --no-fail-fast
         if: ${{ !cancelled() }}
 
-  # Goes when a test starts the images of the server and the call engine together.
+  # The image as it is used: its size, what it needs, and that it works beside the call engine.
   image:
     name: Image of the server
     runs-on: ubuntu-24.04
@@ -179,6 +179,39 @@ jobs:
         env:
           RUSTERISK_SHIPPED: ${{ runner.temp }}/rusterisk-server
         run: cargo test --locked --package rusterisk-server --test http weight -- --ignored --nocapture
+      - name: The server as compose.yaml describes it, beside the call engine
+        env:
+          COMPOSE_PROFILES: server
+          RUSTERISK_SITE_FILE: ${{ github.workspace }}/crates/link/testdata/site.json
+          RUSTERISK_START_EMPTY: "yes"
+        run: |
+          docker compose up --detach
+          server=$(docker compose ps --quiet server)
+          address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$server")
+          ask() {
+            token=$(docker exec "$server" cat /data/admin-token)
+            curl --silent --show-error --fail --header "Authorization: Bearer $token" \
+              "http://$address:8080/api/v1/$1" "${@:2}"
+          }
+          works() { ask status | jq --exit-status '.engine == "connected" and .pending == null'; }
+          for try in $(seq 61); do
+            works && break
+            [ "$try" -le 60 ] || { docker compose logs; exit 1; }
+            sleep 1
+          done
+          ask extensions --json '{"number":"109","name":"Reception"}' | jq --exit-status .applied
+          docker exec "$server" sh -euxc '
+            [ "$(id -u):$(id -g)" = 10001:10001 ]
+            grep "^CapBnd:[[:space:]]*0*$" /proc/1/status
+            grep "^NoNewPrivs:[[:space:]]*1$" /proc/1/status
+            grep "^Max core file size *0 *0 " /proc/1/limits
+            grep " / [^ ]* ro," /proc/mounts
+            grep " /run/engine [^ ]* ro," /proc/mounts
+          '
+          [ -z "$(docker port "$server")" ]
+          how=$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.LogConfig.Config}}' "$server")
+          echo "$how"
+          [ "$how" = "unless-stopped map[max-file:3 max-size:10m mode:non-blocking]" ]
 
   dependencies:
     name: Licences and advisories

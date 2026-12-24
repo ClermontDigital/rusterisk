@@ -4,6 +4,11 @@
 #
 # Softphones on this machine then find it at 127.0.0.1. For phones on the network, set
 # RUSTERISK_ADDRESS to the address of this machine.
+#
+# With the server beside it, which then puts its own site in the place of the one from the file:
+#
+#   RUSTERISK_SITE_FILE=/path/to/site.json RUSTERISK_START_EMPTY=yes \
+#     docker compose --profile server up --build
 name: rusterisk
 
 services:
@@ -52,6 +57,66 @@ services:
       options: { mode: non-blocking, max-size: 10m, max-file: "3" }
     restart: on-failure
 
+  # Pages, API, database, pushes and mail. Its port is not published: people get to the pages
+  # through a front with a certificate, which is planned.
+  server:
+    profiles: [server]
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    image: rusterisk-server
+    user: "10001:10001"
+    # An empty one counts as not set.
+    environment:
+      RUSTERISK_LOG: ${RUSTERISK_LOG:-}
+      RUSTERISK_START_EMPTY: ${RUSTERISK_START_EMPTY:-}
+      RUSTERISK_TIMEZONE: ${RUSTERISK_TIMEZONE:-}
+      RUSTERISK_URL: ${RUSTERISK_URL:-}
+      RUSTERISK_WS_URL: ${RUSTERISK_WS_URL:-}
+      # Without this address, warnings are only in the log.
+      RUSTERISK_WARNING_MAIL: ${RUSTERISK_WARNING_MAIL:-}
+      RUSTERISK_MAIL_FROM: ${RUSTERISK_MAIL_FROM:-}
+      RUSTERISK_SMTP_SERVER: ${RUSTERISK_SMTP_SERVER:-}
+      RUSTERISK_SMTP_TLS: ${RUSTERISK_SMTP_TLS:-}
+      RUSTERISK_SMTP_USER: ${RUSTERISK_SMTP_USER:-}
+      RUSTERISK_SMTP_PASSWORD_FILE: ${RUSTERISK_SMTP_PASSWORD_FILE:-}
+    # Only for the way out. The engine is not in it, and both meet at the socket.
+    networks: [server]
+    volumes:
+      # Everything that has to be kept. Nobody else has it.
+      - server:/data
+      # The engine's. Whoever starts first, it keeps the owner that the engine gives it.
+      - type: volume
+        source: run
+        target: /run/engine
+        read_only: true
+        volume:
+          nocopy: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    memswap_limit: 512m
+    # It can use 512 threads for files alone.
+    pids_limit: 1024
+    # When the processor is busy, the engine gets four times as much of it. Checking passwords takes
+    # a lot, and must not be heard in calls.
+    cpu_shares: 256
+    # A core dump would hold passwords and keys.
+    ulimits:
+      core: 0
+    logging:
+      driver: json-file
+      # The server does not have to wait until its log is on the disk. Lines get lost instead when
+      # Docker cannot keep up.
+      options: { mode: non-blocking, max-size: 10m, max-file: "3" }
+    # Also after it has ended itself, because only a new start could help.
+    restart: unless-stopped
+
+networks:
+  server:
+
 volumes:
   engine:
   run:
+  server:
