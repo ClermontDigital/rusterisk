@@ -15,6 +15,8 @@ from .softphone import MobilePhone, Softphone
 STATE = f"{WORK}/state.json"
 FOR_ENGINE = f"{WORK}/site/site.json"
 REALM = "rusterisk"
+# The addresses of the stand-ins for a provider in this run. See run.sh.
+PROVIDERS = os.environ.get("RUSTERISK_TEST_PROVIDERS", "").split()
 RING_FOR = 30  # seconds, as the server says it for each extension
 
 
@@ -23,16 +25,17 @@ def engine():
     return socket.gethostbyname("engine")
 
 
-def check_lines(site, stand_ins=(), network=None):
+def check_lines(site, providers=PROVIDERS):
     """Nothing that a test calls may ring a real telephone. So a line leads to a stand-in for the
-    provider that belongs to this very run, by its address. Another address in here is not enough:
-    it can be the machine that this runs on. No suite has a stand-in yet, and so no line.
+    provider that belongs to this very run, by its address, and is good only for those. Another
+    address in here is not enough: it can be the machine that this runs on, or a phone of the tests,
+    which is a stranger to a line. No suite has a stand-in yet, and so no line.
     """
     for line in site["trunks"]:
-        check(line["server"] in stand_ins,
+        check(line["server"] in providers,
               f"a line goes to {line['server']}, which is no stand-in of this run")
-        check(line["networks"] == [network],
-              f"a line is good for {line['networks']}, and not only for {network}")
+        others = set(line["networks"]) - {f"{address}/32" for address in providers}
+        check(not others, f"a line is good for {sorted(others)} as well")
 
 
 def sip_answers():
