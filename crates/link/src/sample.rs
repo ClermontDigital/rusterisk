@@ -169,7 +169,7 @@ pub fn largest() -> Site {
     };
     let origin = |n| Origin::parse(&format!("https://{}:65535", host(n))).unwrap();
     Site {
-        revision: u64::MAX,
+        revision: limits::LAST_REVISION,
         zone: zone.clone(),
         offices: (0..limits::OFFICES).map(office).collect(),
         extensions,
