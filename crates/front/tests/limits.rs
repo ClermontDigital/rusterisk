@@ -46,30 +46,33 @@ const ASKED: &[u8] = b"ASKED as a client would";
 const ANSWERED: &[u8] = b"ANSWERED as the other side would";
 
 /// What was measured is from the machines on which GitHub runs these tests, in December 2026.
-/// Where a limit is one and a half times that, it is the largest of eight runs.
+/// Where a limit is one and a half times that, it is the largest of eight runs. What hardly
+/// differs from one run to the next, as the lines and the memory, has a fifth more than the
+/// most of 22 runs, so that it cannot grow by half before anybody decides.
 ///
-/// The program, and an image with nothing in it but the program. Measured were 4,764,672 and
-/// 4,772,864 bytes. One and a half times that would be more than was planned, so these two stay
-/// as they were planned.
+/// The program, and an image with nothing in it but the program. Measured were 4,772,864 and
+/// 4,781,056 bytes. A fifth more would be more than was planned, so these two stay as they
+/// were planned.
 const PROGRAM_BYTES: u64 = 5_000_000;
 const IMAGE_BYTES: usize = 6_000_000;
-/// Its own code without the tests, in lines that are neither empty nor a comment. One and a
-/// half times 2,688.
-const LINES: usize = 4_032;
+/// Its own code without the tests, in lines that are neither empty nor a comment. A fifth more
+/// than 2,839.
+const LINES: usize = 3_406;
 /// Memory of its own in kilobytes: with nobody there, with 100 clients, and with every place
-/// taken. One and a half times 428, 1,864 and 9,960 for desk phones, and 408, 1,840 and 7,272
-/// for pages.
-const PHONES_MEMORY: [usize; 3] = [642, 2_796, 14_940];
-const WEB_MEMORY: [usize; 3] = [612, 2_760, 10_908];
+/// taken. A fifth more than 428, 1,860 and 9,844 for desk phones, and 412, 1,848 and 7,296 for
+/// pages.
+const PHONES_MEMORY: [usize; 3] = [513, 2_232, 11_812];
+const WEB_MEMORY: [usize; 3] = [494, 2_217, 8_755];
 /// Every place taken, as much waiting on each connection as fits, and nobody reads: its own
 /// memory and what the kernel holds for its connections, in kilobytes. For desk phones, and for
 /// pages.
 ///
 /// It has four parts: the front's own memory, what the kernel holds for the clients, what is on
-/// the way behind the front, and what is on the way back. Measured were 22,308 and 16,212 and
-/// twice 8,550 for desk phones, which is 55,620, and 14,864 and 19,144 and 4,864 and 17,024
-/// for pages, which is 55,896. The limit is a fifth more, in whole megabytes, but not more
-/// than was planned, which is 60 MB for pages.
+/// the way behind the front, and what is on the way back. In 22 runs they were at most 21,100
+/// and 16,176 and twice 8,550 for desk phones, and 54,348 together. For pages they were at most
+/// 13,720 and 19,312 and 4,864 and 17,024, and 54,920 together. The limit for desk phones is
+/// 66 MB, which was a fifth more than the most when it was set. For pages it is what was
+/// planned, 60 MB.
 ///
 /// The front asks the kernel for half of what it is to hold, because Linux keeps about twice
 /// what it is asked for, and then somewhat more for its own bookkeeping. Of its own, a full
@@ -78,9 +81,10 @@ const WEB_MEMORY: [usize; 3] = [612, 2_760, 10_908];
 const NOBODY_READS: (usize, usize) = (66 * 1024, 60 * 1024);
 /// And each of the four parts by itself, a fifth more than the most that was measured, so that
 /// none of them grows in the room that the others leave.
-const PHONES_PARTS: [usize; 4] = [26_866, 19_455, 10_260, 10_260];
-const WEB_PARTS: [usize; 4] = [17_837, 22_973, 5_837, 20_429];
-/// What 100,000 connections may leave behind, in kilobytes. One and a half times 116.
+const PHONES_PARTS: [usize; 4] = [25_320, 19_411, 10_260, 10_260];
+const WEB_PARTS: [usize; 4] = [16_464, 23_174, 5_836, 20_428];
+/// What 100,000 connections may leave behind, in kilobytes. One and a half times 116, which was
+/// the most in the first runs. Since then it was 108 to 124.
 const LEFT_BEHIND: usize = 174;
 
 /// The times. The same program is up to five times as fast on one of these machines as on
@@ -107,9 +111,9 @@ const PASSES: u32 = 3;
 /// And how many times as long as on the same machine without the front. That way has the same
 /// kinds of sockets, and a thread between them that only copies. Both ways are measured in ten
 /// turns, one after the other, and of each the least of the ten middle values counts: a fault
-/// of the front is in every turn, and what else the machine does is not. The number is still
-/// the one of the rule before this one, until twenty runs have been measured by this rule.
-const ADDED_TIMES: f64 = 3.09;
+/// of the front is in every turn, and what else the machine does is not. It was 1.00 to 2.29
+/// times as long in twenty runs, and this is one and a half times the most.
+const ADDED_TIMES: f64 = 3.44;
 /// A handshake as a client sees it, for half of them. No number was planned for it. It took
 /// 0.67 to 1.47 ms.
 const HANDSHAKE: Duration = Duration::from_micros(4_500);
