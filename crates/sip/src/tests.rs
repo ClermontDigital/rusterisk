@@ -3,6 +3,7 @@
 
 mod asking;
 mod calls;
+mod help;
 mod hostile;
 mod log;
 mod odd;

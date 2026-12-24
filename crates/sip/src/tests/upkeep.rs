@@ -740,6 +740,36 @@ fn a_fault_before_there_is_a_leg() {
 }
 
 #[test]
+fn a_call_for_help_that_breaks_at_once_is_told_all_the_same() {
+    struct BreaksLater(bool);
+    impl Random for BreaksLater {
+        fn fill(&mut self, bytes: &mut [u8]) {
+            assert!(!self.0, "it is broken");
+            self.0 = true;
+            bytes.fill(7);
+        }
+    }
+    let mut world = World::new();
+    let mut anna = Phone::anna();
+    anna.register(&mut world);
+    world.sip.random = Box::new(BreaksLater(false));
+    let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
+    let invite = anna.request("INVITE", "sip:000@192.168.1.2", "<sip:000@a>", &more);
+    let out = breaks(&mut world, Out::default(), |sip, now, out| {
+        sip.received(now, path(ANNA_AT), invite.as_bytes(), out);
+    });
+    let [SignalEvent::Called { leg, .. }, end] = &out.events[..] else {
+        panic!("{out:?}");
+    };
+    assert_eq!(*end, gone(*leg, Gone::Broken));
+    let [(_, reply)] = &out.packets[..] else {
+        panic!("{out:?}");
+    };
+    assert!(reply.starts_with(b"SIP/2.0 500 "));
+    world.no_leg_is_left();
+}
+
+#[test]
 fn a_fault_in_a_new_site_leaves_the_last_one() {
     let mut world = World::new();
     let mut ben = Phone::ben();
