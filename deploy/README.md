@@ -51,7 +51,9 @@ database, and that answers `calls` and `check-database` as the run tells it. The
 scripts take only a name with its digest.
 
 Each script is ended with KILL after every line, between that line and the next. Each of its
-`docker` commands fails once, and Ctrl-C comes while it waits for Docker. Then the run goes the way
+`docker` commands fails once, and Ctrl-C comes while it waits for Docker. Once for each script, the
+wait of `compose up` ends with 0 at once, for a container that Docker does not call healthy
+(`deploy/real/silent/docker`). Then the run goes the way
 that the script or the guide names, at once where a person would type at once. The part `docker`
 looks at what Docker itself does at the places where the scripts count on it, and prints one line
 for each.

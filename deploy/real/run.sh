@@ -104,7 +104,7 @@ short() { # the name that the test knows an image by
   case $1 in
     "$O") echo o ;; "$N") echo n ;; "$P") echo p ;; "$L") echo l ;; "$B") echo b ;;
     "$E") echo e ;; "$F") echo f ;; "$G") echo g ;; "$H") echo h ;; "$I") echo i ;;
-    "$X") echo x ;; "$Y") echo y ;; "$J") echo j ;; "$S") echo s ;; "$K") echo k ;; "$T") echo t ;; "$M") echo m ;; '') echo none ;;
+    "$X") echo x ;; "$Y") echo y ;; "$J") echo j ;; "$S") echo s ;; "$K") echo k ;; "$T") echo t ;; "$M") echo m ;; "$Q") echo q ;; '') echo none ;;
     *) echo another ;;
   esac
 }
@@ -130,6 +130,8 @@ O=$(image o server 1 0 '') && N=$(image n server 2 0 '') && P=$(image p server 1
   E=$(image e engine 1 3 '') && F=$(image f engine 1 3 '') && G=$(image g engine 1 3 2) &&
   M=$(image m engine 1 3 9) &&
   H=$(image h phones 1 0 '') && I=$(image i phones 1 0 '') &&
+  # New phones that count as healthy once they have run for 3 s.
+  Q=$(image q phones 1 3 '') &&
   # Phones that end after 2 s, and a new server that counts as healthy only after 6 s.
   J=$(image j phones 1 3 2) && S=$(image s server 2 6 '') &&
   # A new server that counts as healthy only after 100 s.
@@ -286,6 +288,12 @@ failing() {
   local what=$1
   shift
   FAIL=$what PATH=$here/failing:$PATH "$@"
+}
+# COMMAND: the command with the real docker, but its first "compose up --wait" does not wait and
+# ends with 0 without a word, as Compose can when the time of its wait is over.
+silent() {
+  : > "$W/silent"
+  SILENT=$W/silent PATH=$here/silent:$PATH "$@"
 }
 by_file() { # what the guide says for a script that has ended without a word
   if [ -e "$t" ]; then back; else docker compose restart --no-deps -t 30 server > /dev/null 2>&1; fi
@@ -698,6 +706,16 @@ if [ "$part" = update-server ]; then
   want 'and update-server has waited for it' "$([ $((SECONDS - began)) -ge 100 ] && echo waited)" waited
   back
   want 'and back from there' "$? $(state)" "0 $OLD"
+
+  section 'The wait of compose up ends with 0 for a new server that is not healthy'
+  fresh
+  silent update "$S"
+  want 'update-server stops, and the new server stays on trial' \
+    "$? $(in_env SERVER) $(test -e "$t" && echo trial)" '1 s trial'
+  has 'it says what Docker says' "$W/out" 'Docker does not call the server healthy.'
+  has 'and it names the way' "$W/out" 'Then: ./back-server'
+  by_word
+  want 'then what it says' "$(state)" "$OLD"
 fi
 
 # ---- back-server ----
@@ -884,6 +902,18 @@ if [ "$part" = back-server ]; then
       want "back $how when '$f' fails, then what it says" "$(state)" "$OLD${how:+waits}"
     done
   done
+
+  section 'The wait of compose up ends with 0 for an old server that is not healthy'
+  fresh
+  update
+  tell server health unwell
+  silent back
+  want 'back-server stops, and the pages stay shut' "$? $(state) $(pages)" "1 ${OLD}trial shut"
+  has 'it says what Docker says' "$W/out" 'Docker does not call the server healthy.'
+  has 'and where the reason is' "$W/out" 'The old server did not come up.'
+  forget
+  by_word
+  want 'then what it says' "$(state) $(pages)" "$OLD open"
 fi
 
 # ---- replace ----
@@ -1209,6 +1239,31 @@ if [ "$part" = replace ]; then
     swap yes engine "$E"
     want 'then what it says' "$? $(engine)" '0 yes e e'
   done
+
+  section 'The wait of compose up ends with 0 for a new one that is not healthy'
+  fresh
+  silent swap yes engine "$F"
+  want 'the old engine is back' "$? $(engine)" '1 yes e e'
+  has 'it says what Docker says' "$W/out" 'Docker does not call engine healthy.'
+  has 'and that the old one runs' "$W/out" 'The old one runs again.'
+  fresh
+  calls 1
+  silent swap yes engine "$F"
+  want 'the same when nobody knows about calls' "$? $(engine)" '1 yes e e'
+  has 'it says what Docker says' "$W/out" 'Docker does not call engine healthy.'
+  fresh
+  silent swap yes phones "$Q"
+  want 'the same for phones' "$? $(phones)" '1 yes h h'
+  has 'it says what Docker says' "$W/out" 'Docker does not call phones healthy.'
+  fresh
+  tell engine health unwell
+  silent swap yes engine "$F"
+  want 'an old engine that is not healthy either: the script does not say that it runs' \
+    "$? $(grep -c 'The old one runs again' "$W/out")" '1 0'
+  has 'the way back is named' "$W/out" "Type now: ./replace engine $E"
+  forget
+  swap yes engine "$E"
+  want 'then what it says' "$? $(engine)" '0 yes e e'
 fi
 
 # ---- What Docker does where the scripts count on it ----
