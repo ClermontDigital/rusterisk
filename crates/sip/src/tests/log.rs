@@ -38,22 +38,46 @@ fn one_line(lines: &[String], parts: &[&str]) {
 #[test]
 fn it_says_why_a_phone_is_refused() {
     for (from, to, why) in [
-        ("Digest ", "Basic ", "Authorization is not of the kind Digest"),
+        (
+            "Digest ",
+            "Basic ",
+            "Authorization is not of the kind Digest",
+        ),
         ("qop=auth, ", "", "Authorization has no qop=auth"),
         ("=MD5", "=SHA-256", "has another algorithm than MD5"),
         ("\"rusterisk\"", "\"other\"", "is for another realm"),
-        ("cnonce=\"c0\", ", "", "Authorization does not have all parts"),
-        ("cnonce=\"c0\"", "cnonce=\"c0", "Authorization cannot be read"),
+        (
+            "cnonce=\"c0\", ",
+            "",
+            "Authorization does not have all parts",
+        ),
+        (
+            "cnonce=\"c0\"",
+            "cnonce=\"c0",
+            "Authorization cannot be read",
+        ),
         ("nc=0", "nc=", "Authorization cannot be read"),
         (
             "REGISTER sip:192.168.1.2 ",
             "REGISTER sip:192.168.1.3 ",
             "the uri that it signed is not the one of its request",
         ),
-        ("REGISTER sip:", "REGISTER name:", "an address of an unknown kind"),
-        ("REGISTER sip:", "REGISTER sip:@", "address in its first line"),
+        (
+            "REGISTER sip:",
+            "REGISTER name:",
+            "an address of an unknown kind",
+        ),
+        (
+            "REGISTER sip:",
+            "REGISTER sip:@",
+            "address in its first line",
+        ),
         ("SIP/2.0\r\nVia", "SIP/3.0\r\nVia", "it is not SIP/2.0"),
-        ("From: \"A phone\"", "From: \"A phone", "a mistake in its From"),
+        (
+            "From: \"A phone\"",
+            "From: \"A phone",
+            "a mistake in its From",
+        ),
         ("To: ", "To: \"", "a mistake in its To"),
         ("Call-ID: ", "Call-ID: a ", "a mistake in its Call-ID"),
         ("2 REGISTER", "2 INVITE", "its CSeq has another method"),
