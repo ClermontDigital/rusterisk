@@ -294,7 +294,19 @@ logs() {
     docker logs "$run-server"
   fi
 }
-if logs 2>&1 | suite summary; then exit 0; fi
+# Tests of the crates that nobody runs yet, so that they are not forgotten.
+waiting() {
+  find "$root/crates" -name '*.rs' -exec awk '
+    /#\[ignore = "waits for/ { split($0, parts, "\""); why = parts[2] }
+    why && /fn / { sub(/.*fn /, ""); sub(/\(.*/, ""); print "  " $0 " " why; why = "" }' {} +
+}
+bad=0
+logs 2>&1 | suite summary || bad=1
+if [ "$name" = calls ]; then
+  echo "Tests in crates/ that wait for something, and do not run:"
+  waiting
+fi
+if [ "$bad" = 0 ]; then exit 0; fi
 echo "The end of the engine's log:"
 docker logs --tail 40 "$run-engine"
 if [ -n "$has_server" ]; then
