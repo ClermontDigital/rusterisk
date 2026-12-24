@@ -32,7 +32,7 @@ pub struct StatusView {
     pending: Option<PendingView>,
     /// The engine has failed with the newest site, and uses another one.
     set_aside: Option<SetAsideView>,
-    /// The database is older than what the engine knows, and nobody has looked through it yet.
+    /// The database is older than what the engine knows. No page can end this.
     older_copy: Option<OlderCopyView>,
     /// Those that are signed in all the same, because the engine does not have the newest site.
     /// Null while nobody knows.
