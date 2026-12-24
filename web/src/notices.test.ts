@@ -87,7 +87,7 @@ test("nobody is told that calls work when the server does not answer", () => {
 test("a waiting change says since when, and warns about removed phones", () => {
   const [pending] = notices(WAITING, true, [], NONE, "UTC");
   assert.match(pending?.title ?? "", /since .*9:30/);
-  assert.match(pending?.text ?? "", /Asterisk is being told now\./);
+  assert.match(pending?.text ?? "", /The call engine is being told now\./);
   assert.match(pending?.text ?? "", /a phone that was removed may still be able to sign in/);
 });
 
