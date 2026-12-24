@@ -18,7 +18,8 @@ import { caller, fromCaller } from "../voicemail.ts";
 
 /**
  * The key is only in the memory of this page. It leaves the address before anything is on the
- * screen, so that it is not in the history, in a picture of the screen or in a shared address.
+ * screen, so that nobody sees or shares it, and Back does not lead to it. What the browser itself
+ * wrote down when the link was opened is out of reach.
  */
 function useMailLink(): MailLink | null {
   const [link, setLink] = useState(() => readLink(location.hash));
@@ -175,7 +176,7 @@ function Expired({ linkKey, onEnded }: Props & { onEnded: (error: unknown) => vo
     const sending = ifUnanswered("new_link_unanswered", linkApi.renew(linkKey));
     const asked = ifRefused(409, "no_new_link", sending);
     try {
-      await ifRefused(429, "too_many_mails", asked);
+      await ifRefused("too_many_attempts", "too_many_mails", asked);
     } catch (error) {
       if (codeOf(error) === "invalid_link") onEnded(error);
       throw error;
