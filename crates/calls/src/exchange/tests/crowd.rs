@@ -150,6 +150,7 @@ fn what_waits_of_a_phone_is_written_when_it_is_removed() {
 /// The record is there for the calls, and not the other way round.
 #[test]
 fn a_record_that_breaks_costs_no_call_and_no_entry_of_it() {
+    type Act = fn(&mut Bench) -> Vec<Output>;
     let phone = phone("101");
     let mut bench = Bench::talking();
     for n in 1..=6 {
@@ -163,7 +164,7 @@ fn a_record_that_breaks_costs_no_call_and_no_entry_of_it() {
     assert_eq!(dial(&mut bench, 8, &phone, AT_HOME), whole(8));
 
     // Whatever else breaks it, the two talk on.
-    let steps: [(u64, fn(&mut Bench) -> Vec<Output>); 3] = [
+    let steps: [(u64, Act); 3] = [
         (2, |bench| bench.wait(limits::RECORD_SELDOM.as_secs())),
         (3, |bench| bench.handle(Input::Attempts(Vec::new()))),
         (4, |bench| bench.handle(site_without(&[("911", 1)]))),
