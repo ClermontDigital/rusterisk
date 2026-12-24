@@ -14,13 +14,14 @@ use std::{
     io::{self, Read, Write},
     net::TcpStream,
     path::{Path, PathBuf},
+    process::Command,
     sync::{Arc, Barrier, OnceLock},
     thread,
     time::{Duration, Instant},
 };
 
 use front::limits::{HANDSHAKE_BYTES, PHONES, STORE, UNFINISHED, WEB};
-use rustix::process::Signal;
+use rustix::{net::sockopt, process::Signal};
 use rustls::{
     ClientConfig,
     version::{TLS12, TLS13},
@@ -28,7 +29,7 @@ use rustls::{
 
 use crate::support::{
     Behind, Client, Kept, LONG, Passed, Running, Site, Tried, address, image, long_hello,
-    many_files, much, tcp, until,
+    many_files, much, pour, tcp, until,
 };
 
 /// What a client says.
@@ -43,6 +44,10 @@ const IMAGE_BYTES: usize = 6_000_000;
 /// taken.
 const PHONES_MEMORY: [usize; 3] = [4 * 1024, 8 * 1024, 16 * 1024];
 const WEB_MEMORY: [usize; 3] = [4 * 1024, 8 * 1024, 14 * 1024];
+/// Every place taken, as much waiting on each connection as fits, and nobody reads: its own
+/// memory and what the kernel holds for its connections, in kilobytes. For desk phones, and for
+/// pages.
+const NOBODY_READS: (usize, usize) = (50 * 1024, 60 * 1024);
 /// What 100,000 connections may leave behind, in kilobytes.
 const LEFT_BEHIND: usize = 2 * 1024;
 /// From the start of the program until its first client is passed on.
@@ -314,6 +319,135 @@ fn its_own_memory_stays_small() {
              {full} KB with {places} clients and {UNFINISHED} more that have not finished"
         );
         assert!(empty <= most[0] && hundred <= most[1] && full <= most[2]);
+    }
+}
+
+/// What `ss` says about sockets, one line for each.
+fn sockets(which: &[&str]) -> Vec<String> {
+    let said = Command::new("ss")
+        .args(["--no-header", "--oneline", "--numeric", "--memory"])
+        .args(which)
+        .output()
+        .unwrap();
+    assert!(said.status.success(), "{said:?}");
+    let said = String::from_utf8(said.stdout).unwrap();
+    said.lines().map(str::to_owned).collect()
+}
+
+/// What the kernel holds for a socket, in bytes, from its line: what has come and waits to be
+/// read (`r`), what is set aside for it (`f`), and what waits to go (`w`). For a socket between
+/// two programs of one machine it is what was sent and not read yet (`t`).
+fn held(line: &str) -> [usize; 4] {
+    let memory = line.split_once("skmem:(").unwrap().1;
+    let memory = memory.split_once(')').unwrap().0;
+    // `rb` and `tb` begin alike, and are the sizes that were set.
+    let number = |name: &str| {
+        let found = memory
+            .split(',')
+            .find_map(|field| field.strip_prefix(name)?.parse::<usize>().ok());
+        found.unwrap()
+    };
+    [number("r"), number("f"), number("w"), number("t")]
+}
+
+/// What the kernel holds for the connections of clients to a front, in bytes. And how many
+/// there are.
+fn held_for_clients(front: &Running) -> (usize, usize) {
+    let lines = sockets(&["--tcp", "src", &front.at.to_string()]);
+    let all = lines.iter().map(|line| held(line));
+    let bytes = all.map(|[came, aside, goes, _]| came + aside + goes).sum();
+    (bytes, lines.len())
+}
+
+/// What the kernel holds between a front and whoever is behind it, in bytes: on the way there,
+/// and on the way back. And how many connections there are.
+fn held_behind(site: &Site) -> (usize, usize, usize) {
+    let lines = sockets(&["--unix"]);
+    let lines: Vec<Vec<&str>> = lines
+        .iter()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    // A socket has a number, and names that of the other end. The ends behind the front are
+    // known by the path at which they were taken.
+    let path = site.socket();
+    let path = path.to_str().unwrap();
+    let behind = lines.iter().filter(|line| line.get(4) == Some(&path));
+    let (mut there, mut back, mut ends) = (0, 0, 0);
+    for end in behind {
+        back += held(&end.join(" "))[3];
+        let other = lines.iter().find(|line| line.get(5) == end.get(7));
+        there += held(&other.unwrap().join(" "))[3];
+        ends += 1;
+    }
+    (there, back, ends)
+}
+
+#[test]
+#[ignore = "needs Docker"]
+fn what_waits_when_nobody_reads_is_not_much() {
+    many_files();
+    let both = [
+        ("phones", PHONES, NOBODY_READS.0),
+        ("web", WEB, NOBODY_READS.1),
+    ];
+    for (role, numbers, most) in both {
+        let site = Site::new(role);
+        let kept = Behind::new(&site).takes_all();
+        let front = started(&site);
+        let mut client = Client::of(&site);
+        // What the test itself keeps is small as well.
+        client.keeps = Some(16 * 1024);
+        let config = client.config();
+        let places = numbers.places;
+        let mut clients = Vec::new();
+        more(&mut clients, places, &client, &config, &front, &kept);
+
+        // Both sides of every connection send for as long as anything is taken, and nobody
+        // reads. The engine and the server set the size of their end as the front sets its own.
+        for (tried, behind) in &mut clients {
+            tried.tls.sock.set_nonblocking(true).unwrap();
+            behind.stream.set_nonblocking(true).unwrap();
+            sockopt::set_socket_send_buffer_size(&behind.stream, numbers.kernel_out).unwrap();
+        }
+        let (mut up, mut down, mut quiet) = (0, 0, 0);
+        while quiet < 3 {
+            let before = up + down;
+            for (tried, behind) in &mut clients {
+                up += pour(&mut tried.tls);
+                down += pour(&mut behind.stream);
+            }
+            quiet = if up + down == before { quiet + 1 } else { 0 };
+            thread::sleep(Duration::from_millis(200));
+        }
+        // And every place before the end of a handshake, each with nearly as much as a
+        // handshake may have.
+        let nearly_all = long_hello(HANDSHAKE_BYTES - 1024);
+        let unfinished: Vec<TcpStream> = (0..UNFINISHED)
+            .map(|number| {
+                let from = address(200 + u16::try_from(number / 40).unwrap());
+                let mut unfinished = tcp(from, front.at, None);
+                unfinished.write_all(&nearly_all).unwrap();
+                unfinished
+            })
+            .collect();
+        thread::sleep(Duration::from_secs(1));
+
+        let own = own_memory(&front);
+        let (for_clients, connections) = held_for_clients(&front);
+        let (there, back, behind) = held_behind(&site);
+        // All of them were there then: nobody had been closed, and nobody had to go.
+        assert!(front.all_ended().is_empty(), "{:?}", front.all_ended());
+        assert_eq!((connections, behind), (places + unfinished.len(), places));
+        let kernel = (for_clients + there + back) / 1024;
+        eprintln!(
+            "{role}: with {places} clients that sent {up} bytes and were sent {down}, and nobody \
+             reads: {own} KB of its own. The kernel holds {} KB for the clients, {} KB on the \
+             way behind the front and {} KB on the way back",
+            for_clients / 1024,
+            there / 1024,
+            back / 1024
+        );
+        assert!(own + kernel <= most, "{role}: {} KB", own + kernel);
     }
 }
 
