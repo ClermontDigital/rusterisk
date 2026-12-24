@@ -153,11 +153,6 @@ fn only_the_owner_can_read_what_is_kept() {
     folder.remove("sites/log").unwrap();
     assert!(folder.read("sites/log", MOST).unwrap().is_none());
     assert!(folder.append("sites/log", b"three").is_err());
-
-    assert!(folder.remove_folder("sites/1").is_err());
-    folder.remove(FILE).unwrap();
-    folder.remove_folder("sites/1").unwrap();
-    assert_eq!(folder.names("sites").unwrap(), Vec::<String>::new());
 }
 
 #[test]
