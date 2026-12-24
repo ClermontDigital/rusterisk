@@ -447,6 +447,27 @@ fn the_largest_status_and_refusal_fit() {
     assert_eq!(why.len(), limits::BROKEN_ROWS_TOLD);
 }
 
+/// The engine counts its memory with this.
+#[test]
+fn the_largest_entry_of_the_journal_has_a_limit() {
+    let rings = Entry::Rings {
+        record: record(),
+        extensions: vec![extension(); limits::PHONES_PER_CALL],
+    };
+    for entry in entries().into_iter().chain([rings]) {
+        let event = Event::Journal {
+            // The one with the longest name.
+            store: Store::Emergency,
+            seq: u64::MAX,
+            at: Timestamp::MAX,
+            entry,
+        };
+        let bytes = write(&event).unwrap().len() - LENGTH;
+        let most = limits::JOURNAL_ENTRY_BYTES;
+        assert!(bytes <= most, "{bytes} bytes: {event:?}");
+    }
+}
+
 #[test]
 fn bytes_can_come_in_any_pieces() {
     let expected = orders();
