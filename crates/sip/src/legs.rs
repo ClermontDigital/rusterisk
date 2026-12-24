@@ -4,6 +4,7 @@
 //! it is left here.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
@@ -78,10 +79,24 @@ impl Legs {
         }
         self.legs.insert(id, leg);
         while self.ended.len() > limits::ENDED_CALLS
-            && let Some((_, oldest)) = self.ended.pop_first()
+            && let Some(id) = self.gives_way()
         {
-            self.take(oldest);
+            self.take(id);
         }
+    }
+
+    /// Of those that have ended, the oldest one of the phone that has the most. So the last messages
+    /// of a call never give way to another phone that calls again and again.
+    fn gives_way(&self) -> Option<LegId> {
+        let mut phones = BTreeMap::new();
+        for ended in &self.ended {
+            let (_, id) = ended;
+            let peer = &self.legs.get(id)?.peer;
+            let (count, _) = phones.entry(peer).or_insert((0_usize, Reverse(ended)));
+            *count += 1;
+        }
+        let (_, Reverse((_, id))) = phones.into_values().max()?;
+        Some(*id)
     }
 
     /// How many the exchange knows of.

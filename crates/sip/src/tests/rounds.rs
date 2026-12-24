@@ -1164,6 +1164,40 @@ fn ordinary_requests_take_no_room_from_a_call_for_help() {
 }
 
 #[test]
+fn a_device_can_call_for_help_twenty_times_a_second() {
+    let mut world = World::new();
+    let (caller, ok) = Caller::talks_to(&mut world, "000");
+    let mut talker = Talker::who_called(caller.leg, &ok);
+    let mut anna = caller.phone;
+    world.wait(1.0);
+    for n in 0..30 {
+        anna.invite(&mut world, "000");
+        if n < limits::REQUESTS_PER_SECOND {
+            world.got_one(ANNA_AT, "100");
+            assert!(matches!(world.event(), SignalEvent::Called { .. }));
+        } else {
+            world.got_one(ANNA_AT, "500");
+            world.no_event();
+        }
+    }
+    // That takes no room from the call that she has, from her other calls, or from anybody else.
+    let id = talker.offers(&mut world, HOLD);
+    accept(&mut world, talker.leg, id, HELD);
+    world.got_one(ANNA_AT, "200");
+    world.send(ANNA_AT, &talker.ack(""));
+    anna.invite(&mut world, "102");
+    world.got_one(ANNA_AT, "100");
+    world.event();
+    Phone::ben().invite(&mut world, "000");
+    world.got_one(BEN_AT, "100");
+    world.event();
+    world.wait(1.0);
+    anna.invite(&mut world, "000");
+    world.got_one(ANNA_AT, "100");
+    world.event();
+}
+
+#[test]
 fn a_leg_with_everything_that_can_wait_keeps_to_its_budget() {
     let mut world = World::new();
     let (leg, invite) = ring_ben(&mut world, 1);
