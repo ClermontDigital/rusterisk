@@ -81,11 +81,13 @@ pub async fn check<'a>(
             (place, keys)
         }
     };
+    let Checks { passwords, vault } = state.checks()?;
+    // First, so that whoever is refused here has not used up a try.
+    let turn = passwords.turn(place).ok_or(ApiError::TOO_MANY_SIGN_INS)?;
     // Counted before the check, so that many at once gain nothing.
     let attempt = state.sign_in.throttle.attempt(keys, Instant::now());
     let attempt = attempt.map_err(ApiError::too_many_attempts)?;
 
-    let Checks { passwords, vault } = state.checks()?;
     let second = match (&presented.totp, &presented.recovery_code) {
         (Some(code), _) => account
             .as_ref()
@@ -101,7 +103,7 @@ pub async fn check<'a>(
     let stored = account
         .as_ref()
         .map(|account| account.password_hash.as_str());
-    let is_right = passwords.verify(place, &password, stored).await?;
+    let is_right = passwords.verify(turn, &password, stored).await?;
 
     let name = account.as_ref().map(|account| account.name.clone());
     let proof = match (is_right, second, account) {
@@ -208,5 +210,73 @@ impl Confirmable for Nothing {
 
     fn check(_: NoFields, _: &Session) -> Result<Self, ApiError> {
         Ok(Self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::header::COOKIE;
+
+    use super::*;
+    use crate::{
+        api::tests::state,
+        db::{NewAuthenticator, NewSession, SetUp},
+        types::{AccountId, CookieSecret, SecretHash},
+    };
+
+    #[tokio::test]
+    async fn at_most_64_sign_ins_from_new_browsers_wait() {
+        let (_dir, state) = state().await;
+        let passwords = &state.checks().unwrap().passwords;
+        let address = IpAddr::from([192, 0, 2, 1]);
+        let name = AccountName::parse("alice").unwrap();
+        let browser = CookieSecret::generate();
+        let password_hash = passwords.hash(&Password::presented("right")).await;
+        let account = SetUp {
+            id: &AccountId::generate(),
+            name: &name,
+            password_hash: &password_hash.unwrap(),
+            authenticator: NewAuthenticator {
+                sealed_totp: b"sealed",
+                step: 0,
+                recovery_codes: &[],
+            },
+        };
+        let session = NewSession {
+            id: &SecretHash::of("session"),
+            browser: &SecretHash::of(browser.expose()),
+            replaces: None,
+        };
+        let code = SecretHash::of("code");
+        state.db.set_first_setup_code(&code).await.unwrap();
+        let set_up = state.db.set_up_account(&code, &account, &session, address);
+        set_up.await.unwrap();
+
+        let presented = Credentials {
+            password: "wrong".into(),
+            totp: Some("000000".into()),
+            recovery_code: None,
+        };
+        let sign_in = async |headers: &HeaderMap| {
+            let checked = check(&state, address, headers, None, Some(&name), &presented).await;
+            checked.map(|checked| checked.proof.is_some())
+        };
+        let new = HeaderMap::new();
+        let mut known = HeaderMap::new();
+        let cookie = format!("{}={}", cookie::BROWSER, browser.expose());
+        known.insert(COOKIE, cookie.parse().unwrap());
+
+        let waiting = (0..64).map(|_| passwords.turn(Place::Stranger).unwrap());
+        let waiting: Vec<_> = waiting.collect();
+        // More often than anybody can guess wrong in a row.
+        for _ in 0..10 {
+            assert_eq!(sign_in(&new).await, Err(ApiError::TOO_MANY_SIGN_INS));
+        }
+        assert_eq!(sign_in(&known).await, Ok(false));
+        // None of these was a try.
+        drop(waiting);
+        for _ in 0..3 {
+            assert_eq!(sign_in(&new).await, Ok(false));
+        }
     }
 }
