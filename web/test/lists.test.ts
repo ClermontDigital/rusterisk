@@ -474,6 +474,41 @@ test("whoever stays signed in sees that the page asks, and why it did not work",
   await until("it is closed", () => !other.dialog());
 });
 
+test("a sign-out from the warning says that it is on its way, and then why it failed", async () => {
+  const expires_at = new Date(Date.now() + 90_000).toISOString();
+  const leaving = held(() => new Refused(503, "database_held"));
+  let stays = 0;
+  const status = (_: unknown, headers: Record<string, string>) => {
+    if ("X-Rusterisk-Background" in headers) return FINE;
+    stays += 1;
+    return NO_ANSWER;
+  };
+  const page = open(
+    "/",
+    server({
+      "GET session": () => ({ ...ANNA, expires_at }),
+      "GET status": status,
+      "DELETE session": leaving.answer,
+    }),
+  );
+  await page.sees("Are you still there?");
+  await page.click("Sign out now");
+  await until("it says so", () => page.has("Signing out"));
+  page.escape();
+  leaving.release();
+  const HELD = "another program holds its database";
+  const LOST = "The server does not answer.";
+  const says = (text: string) => words(page.dialog()).includes(text);
+  await until("why nobody was signed out", () => says(HELD));
+  assert.equal(stays, 0, "Escape does nothing meanwhile");
+  await page.click("Stay signed in");
+  await until("why nobody stays signed in", () => says(LOST));
+  assert.ok(!says(HELD));
+  await page.click("Sign out now");
+  await until("why nobody was signed out", () => says(HELD));
+  assert.ok(!says(LOST));
+});
+
 test("a page that has gone does not go on asking how long someone is signed in", async (t) => {
   hurry(t);
   const soon = { ...ANNA, expires_at: new Date(Date.now() + 90_000).toISOString() };
