@@ -15,13 +15,13 @@ mod message;
 mod registrar;
 mod transaction;
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
 
 use link::Site;
 use tracing::{debug, error, info};
 use types::{
-    CallId, Caller, ContactId, Destination, DeviceId, Dialled, Lane, LegId, Maker, Net, Now,
-    Random, Refusal, Registration, Sdp, Shown, SignalEvent, SignalOrder, limits,
+    CallId, Caller, Cause, ContactId, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker,
+    Net, Now, Random, Refusal, Registration, Sdp, Shown, SignalEvent, SignalOrder, limits,
 };
 
 use crate::{
@@ -37,6 +37,8 @@ use crate::{
 
 /// How we call ourselves in messages.
 const NAME: &str = "Rusterisk";
+/// The exchange may not have heard yet of a leg that is younger than this.
+const YOUNG: Duration = Duration::from_secs(5);
 
 /// How a message came, and how one gets back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -97,6 +99,7 @@ pub struct Sip {
     registrar: Registrar,
     replies: Replies,
     legs: Legs,
+    refuses_ordinary: bool,
     /// How many legs and names there have been. So none is used twice.
     made: u64,
 }
@@ -109,6 +112,7 @@ impl Sip {
             registrar: Registrar::default(),
             replies: Replies::default(),
             legs: Legs::default(),
+            refuses_ordinary: false,
             made: 0,
             settings,
             random,
@@ -179,7 +183,7 @@ impl Sip {
                 error!(?leg, "an order that cannot be carried out yet");
                 self.step(now, leg, out, |leg, cx| leg.fail(cx));
             }
-            SignalOrder::Check { .. } => error!("legs cannot be compared yet"),
+            SignalOrder::Check { lane, legs } => self.compare(now, lane, &legs, out),
         }
     }
 
@@ -191,14 +195,36 @@ impl Sip {
     }
 
     /// While this is on, new ordinary calls get 503 before anything is kept of them.
-    pub fn busy(&mut self, _refuse_ordinary: bool) {}
-
-    /// Everything to keep for a restart.
-    pub fn registrations(&self, _now: Now) -> Vec<Registration> {
-        Vec::new()
+    pub fn busy(&mut self, refuse_ordinary: bool) {
+        self.refuses_ordinary = refuse_ordinary;
     }
 
-    pub fn restore(&mut self, _now: Now, _kept: Vec<Registration>, _out: &mut Out) {}
+    /// Everything to keep for a restart.
+    pub fn registrations(&self, now: Now) -> Vec<Registration> {
+        self.registrar.to_keep(now.since_start)
+    }
+
+    /// What was kept can be old or damaged, so it is checked like something from outside. A phone
+    /// that has signed in since then knows better.
+    pub fn restore(&mut self, now: Now, kept: Vec<Registration>, out: &mut Out) {
+        for kept in kept {
+            let (device, address) = (kept.device.clone(), kept.address.ip());
+            let is_ours = self.auth.knows(&device) && self.gate.is_local(address);
+            let contact = match is_ours {
+                true => self.registrar.restore(now.since_start, kept),
+                false => None,
+            };
+            let Some(contact) = contact else {
+                debug!(%device, "did not restore where a phone is");
+                continue;
+            };
+            out.events.push(SignalEvent::Registered {
+                device,
+                contact,
+                address,
+            });
+        }
+    }
 
     pub fn due(&mut self, now: Now, out: &mut Out) {
         let now = now.since_start;
@@ -234,6 +260,29 @@ impl Sip {
             step(&mut leg, cx);
             leg.go_on(cx);
             self.legs.put(now, leg);
+        }
+    }
+
+    /// In case a message about a leg got lost between the exchange and us. `theirs` are the legs
+    /// that the exchange has in this lane.
+    fn compare(&mut self, now: Duration, lane: Lane, theirs: &[LegId], out: &mut Out) {
+        let theirs: BTreeSet<LegId> = theirs.iter().copied().collect();
+        let mut unknown = Vec::new();
+        for leg in self.legs.iter() {
+            let is_old = leg.began.saturating_add(YOUNG) <= now;
+            if leg.is_open() && is_old && leg.id.lane == lane && !theirs.contains(&leg.id) {
+                unknown.push(leg.id);
+            }
+        }
+        for leg in unknown {
+            error!(?leg, "the exchange does not know this leg");
+            self.step(now, leg, out, |leg, cx| leg.end(Cause::Broken, cx));
+        }
+        // One that is still finishing its messages has been reported already.
+        for leg in theirs.into_iter().filter(|leg| !self.legs.has(*leg)) {
+            error!(?leg, "the exchange has a leg that is not here");
+            let why = Gone::Broken;
+            out.events.push(SignalEvent::Gone { leg, why });
         }
     }
 
@@ -401,6 +450,10 @@ impl Sip {
         };
         let dialled = request.uri.user.as_deref().and_then(Dialled::parse);
         let is_emergency = dialled.as_ref().is_some_and(|it| it.emergency().is_some());
+        if self.refuses_ordinary && !is_emergency {
+            self.reply(503, path, request, out);
+            return;
+        }
         let Some((device, remote)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
@@ -419,7 +472,8 @@ impl Sip {
             n: self.next(),
         };
         let from = Caller::Device(device);
-        let mut leg = Leg::received(id, self.new_tag(), from.clone(), path, request, contact);
+        let (tag, peer) = (self.new_tag(), from.clone());
+        let mut leg = Leg::received(now, id, tag, peer, path, request, contact);
         let cx = &mut Context {
             now,
             office: self.settings.office,
