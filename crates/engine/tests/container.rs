@@ -272,6 +272,12 @@ fn the_container_can_do_no_more_than_it_has_to() {
     assert_eq!(limit("memory.swap.max").trim(), "0");
     assert_eq!(limit("pids.max").trim(), "64");
 
+    let limits = fs::read_to_string(format!("/proc/{pid}/limits")).unwrap();
+    let mut limits = limits.lines();
+    let core = limits.find_map(|line| line.strip_prefix("Max core file size"));
+    let core: Vec<_> = core.unwrap().split_whitespace().collect();
+    assert_eq!(core, ["0", "0", "bytes"]);
+
     // Nothing can be written but the folder of the socket.
     let (is_well, said) = docker(&["cp", FILE, &format!("{name}:/new")]);
     assert!(!is_well && said.contains("read-only"), "{said}");
