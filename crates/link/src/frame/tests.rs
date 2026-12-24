@@ -721,7 +721,7 @@ fn an_older_hello_is_understood() {
 }
 
 #[test]
-fn an_engine_that_does_not_know_apps_takes_none() {
+fn an_older_and_a_newer_status_are_understood() {
     let json = serde_json::to_string(&status(0)).unwrap();
     let older = json.replace(r#","takes_apps":true"#, "");
     assert_ne!(older, json);
@@ -729,8 +729,10 @@ fn an_engine_that_does_not_know_apps_takes_none() {
         takes_apps: false,
         ..status(0)
     };
-    let read: EngineStatus = serde_json::from_str(&older).unwrap();
-    assert_eq!(read, expected);
+    let read = |json: &str| serde_json::from_str::<EngineStatus>(json).unwrap();
+    assert_eq!(read(&older), expected);
+    let newer = json.replacen('{', r#"{"later":[1],"#, 1);
+    assert_eq!(read(&newer), status(0));
 }
 
 /// The engine before this one wrote each attempt, and said nothing of others.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# NOT FOR USE YET: the server has no "calls", "check-database" and "trial", and this has never run with the real docker.
+# NOT FOR USE YET: the server has no "trial" and no "restored", and this has never run with the real server and the real engine.
 # ./replace engine|phones|web|certificates NAME@sha256:...   As root. Going back is the same with the old image.
 set -Eeuo pipefail; umask 077; export LC_ALL=C; cd /etc/rusterisk; service=${1:-}; new=${2:-}
 next='Nothing was changed. Type: ./replace engine|phones|web|certificates NAME@sha256:...   For the server there is ./update-server'
@@ -13,7 +13,8 @@ echo "For going back: $back"
 next='Nothing was changed.'
 docker image inspect "$new" > /dev/null 2>&1 || docker pull "$new"
 ask() { code=0; docker compose exec -T server rusterisk-server calls < /dev/null || code=$?; case $code in 0|9|10) ;; *) code=1 ;; esac; }   # 9 and 10: a call to 000 is up. Docker has numbers of its own, such as 137
-use() { env "$name=$1" docker compose up -d --no-deps --wait --wait-timeout 60 "$service"; }
+stays() { sleep 12; ! ids=$(docker compose ps --status running --quiet "$service") || test -n "$ids"; }      # one that Docker is still stopping counts as running, for at most 10 s
+use() { env "$name=$1" docker compose up -d --no-deps --wait --wait-timeout 60 "$service" && stays; }
 works() { test "$known" != 0 || { ask; test "$code" = 0 || test "$code" = 9; }; }      # 1 and 10: the engine has no site
 ask; known=$code
 next='Nothing was changed. Nothing is replaced while a call to 000 is up.'; test "$code" != 9; test "$code" != 10; next='Nothing was changed.'

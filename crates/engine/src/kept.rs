@@ -279,14 +279,19 @@ impl<F: Files> Kept<F> {
     pub fn open(files: F, machine: Option<Box<str>>, release: &str, now: Now) -> Self {
         let mut kept = Self::open_uncounted(files, now);
         kept.counts = true;
-        let before = kept.record.clone();
+        let marked = kept.record.clone();
         let can_do_without = kept.look_at_mark();
+        let unmarked = kept.record.clone();
         kept.leaves_out = kept.record.begin(machine.clone(), release, now.wall);
         // Before a site is read, because that can be what the engine fails with.
         kept.catch_up(Duration::ZERO);
-        if can_do_without && kept.written.is_none() {
-            // Nobody counts how often the engine fails with it, so once has to be enough.
-            kept.record = before;
+        if kept.written.is_none() {
+            // Nobody counts how often the engine fails with a site that is saved and still has its
+            // mark, so once has to be enough. And another release would begin anew at every start.
+            // It goes on like the last one, until there is a start that can write it down.
+            kept.record = if can_do_without { marked } else { unmarked };
+            let last = kept.record.release.clone();
+            let release = last.as_deref().unwrap_or(release);
             kept.leaves_out = kept.record.begin(machine, release, now.wall);
         }
         if kept.leaves_out != LeavesOut::Nothing {
@@ -855,6 +860,8 @@ impl<F: Files> Kept<F> {
         let has_come = |time: Duration| time <= now;
         if self.good_at().is_some_and(has_come) {
             self.is_good = true;
+            // Also without a site. Otherwise the next one would pay for the one before it, and a
+            // single failure could take it away.
             self.record.failures = 0;
             self.catch_up(now);
         }
