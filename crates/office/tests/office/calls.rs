@@ -378,7 +378,6 @@ fn a2g_a_phone_that_says_nothing() {
 /// An extension can ring for two minutes. Some phones stop by themselves when the time is over that
 /// is in the `INVITE`, so that one has to be longer.
 #[test]
-#[ignore = "waits for an INVITE that holds for as long as a phone can ring"]
 fn a2g_a_phone_that_keeps_to_the_time_in_an_invite() {
     fn with_the_longest_time(mut site: Site) -> Site {
         site.extensions[1].seconds = *RING_SECONDS.end();
