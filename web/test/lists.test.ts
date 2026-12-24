@@ -3,12 +3,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { Device, Extension, SessionState } from "../src/api.ts";
+import type { Device, Extension, SessionState, Status } from "../src/api.ts";
 import {
   ANNA,
   FINE,
   focusOn,
   held,
+  hurry,
   NO_ANSWER,
   open,
   type Page,
@@ -386,6 +387,90 @@ test("a sign-in that cannot go on for longer says so, whatever the reason is", a
   await page.sees("That is so after 12 hours, and while the server cannot save anything.");
   await page.click("Go on");
   await until("it is closed", () => !page.dialog());
+});
+
+test("whoever stays signed in sees that the page asks, and why it did not work", async () => {
+  const soon = { ...ANNA, expires_at: new Date(Date.now() + 90_000).toISOString() };
+  let session: unknown = soon;
+  const asking = held(() => NO_ANSWER);
+  // The page itself has an answer. This is only about what the person has asked for.
+  const status = (_: unknown, headers: Record<string, string>) =>
+    "X-Rusterisk-Background" in headers ? FINE : asking.answer({}, {});
+  const page = open("/", server({ "GET session": () => session, "GET status": status }));
+  await page.sees("Are you still there?");
+  await page.click("Stay signed in");
+  await until("it says so", () => page.has("Asking the server"));
+  page.escape();
+  assert.ok(page.dialog(), "it does not go while nobody knows");
+  asking.release();
+  await until("the reason", () => words(page.dialog()).includes("The server does not answer."));
+
+  // The server knows that it is used, but the page does not hear for how long it goes on.
+  const answers = server({ "GET session": () => session });
+  const other = open("/", answers);
+  await other.sees("Are you still there?");
+  session = NO_ANSWER;
+  await other.click("Stay signed in");
+  await until("the reason", () => words(other.dialog()).includes("The server does not answer."));
+  session = { ...ANNA, expires_at: new Date(Date.now() + 1_800_000).toISOString() };
+  await other.click("Stay signed in");
+  await until("it is closed", () => !other.dialog());
+});
+
+test("a page that has gone does not go on asking how long someone is signed in", async (t) => {
+  hurry(t);
+  const soon = { ...ANNA, expires_at: new Date(Date.now() + 90_000).toISOString() };
+  const asking = held(() => NO_ANSWER);
+  let asked = 0;
+  const session = () => {
+    asked += 1;
+    return asked === 1 ? soon : asking.answer({}, {});
+  };
+  const page = open("/", server({ "GET session": session }));
+  await until("it asks", () => asked === 2);
+  page.close();
+  asking.release();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(asked, 2);
+});
+
+test("what was done is news only once, and goes when something is wrong", async () => {
+  let status: Status = FINE;
+  const answers = server({
+    "GET status": () => status,
+    "PATCH extensions/101": () => ({ applied: true }),
+  });
+  const page = open("/extensions/101", answers);
+  const DONE = "Extension 101 is now called Front desk.";
+  const rename = async () => {
+    await page.click("Rename");
+    page.type("Name", "Front desk");
+    await page.click("Rename");
+    await page.sees(DONE);
+  };
+  await rename();
+  await page.click("Account");
+  await page.sees("People who can sign in");
+  await page.click("Extensions");
+  await page.click("101 Reception 1 desk phone");
+  await page.sees("Pair a mobile phone");
+  assert.ok(!page.says(DONE));
+
+  await rename();
+  await page.later();
+  assert.ok(page.says(DONE), "nothing has happened since");
+  status = { ...FINE, journal: "failing" };
+  await page.later();
+  await page.sees("The page Activity may miss calls to emergency services");
+  assert.ok(!page.says(DONE));
+
+  await rename();
+  await page.later();
+  assert.ok(page.says(DONE), "that was wrong before");
+  status = FINE;
+  await page.later();
+  await until("it is over", () => !page.says("The page Activity may miss"));
+  assert.ok(page.says(DONE), "what is over takes nothing away");
 });
 
 test("every right password with a wrong code is an entry of its own", async () => {

@@ -2,12 +2,12 @@
 
 import { useEffect, useState } from "react";
 
-import { api, type SessionState } from "./api.ts";
+import { ApiError, api, type SessionState, UNREACHABLE } from "./api.ts";
 import { serverNow } from "./clock.ts";
 import { clockTime, timeLeft } from "./time.ts";
 import { Dialog } from "./ui/dialog.tsx";
-import { Button } from "./ui/form.tsx";
-import { useServerNow } from "./ui/hooks.ts";
+import { Button, FormError, Submit } from "./ui/form.tsx";
+import { useAction, useServerNow } from "./ui/hooks.ts";
 
 const WARN_BEFORE = 2 * 60_000;
 /** When the server did not answer. */
@@ -26,6 +26,7 @@ export function SessionEnd({ expiresAt, onAsk, onSignOut }: Props) {
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
+    let isOver = false;
     const check = async () => {
       const left = Date.parse(expiresAt) - serverNow();
       if (left > WARN_BEFORE) {
@@ -34,13 +35,17 @@ export function SessionEnd({ expiresAt, onAsk, onSignOut }: Props) {
       }
       // What this page knows may be old, because it asks only now.
       const session = await onAsk();
+      if (isOver) return;
       if (session === null) timer = setTimeout(check, TRY_AGAIN);
       else if (session.state === "signed_in" && session.expires_at === expiresAt) {
         setWarnedFor(expiresAt);
       }
     };
     void check();
-    return () => clearTimeout(timer);
+    return () => {
+      isOver = true;
+      clearTimeout(timer);
+    };
   }, [expiresAt, onAsk]);
 
   if (warnedFor !== expiresAt || accepted === expiresAt) return null;
@@ -51,10 +56,8 @@ export function SessionEnd({ expiresAt, onAsk, onSignOut }: Props) {
         // Not in the background, so this counts as use.
         await api.status(false);
         const session = await onAsk();
-        if (session?.state === "signed_in" && session.expires_at === expiresAt) {
-          return false;
-        }
-        return true;
+        if (session === null) throw new ApiError(UNREACHABLE, "The server did not answer.");
+        return session.state !== "signed_in" || session.expires_at !== expiresAt;
       }}
       onAccept={() => setAccepted(expiresAt)}
       onEnd={onAsk}
@@ -80,13 +83,10 @@ function Warning({ expiresAt, onStay, onAccept, onEnd, onSignOut }: WarningProps
     if (isOver) void onEnd();
   }, [isOver, onEnd]);
 
-  const stay = async () => {
-    try {
-      if (!(await onStay())) setIsLast(true);
-    } catch {
-      // The page says by itself that the server does not answer, or that the session is over.
-    }
-  };
+  // The notices would say why it does not work, but they are behind this dialog.
+  const stay = useAction(async () => {
+    if (!(await onStay())) setIsLast(true);
+  });
   return isLast ? (
     <Dialog title="You have to sign in again soon" onClose={onAccept}>
       <p>
@@ -101,17 +101,20 @@ function Warning({ expiresAt, onStay, onAccept, onEnd, onSignOut }: WarningProps
       </div>
     </Dialog>
   ) : (
-    <Dialog title="Are you still there?" onClose={stay}>
-      <p>
-        You will be signed out in <span className="count">{left ?? "0:00"}</span>, because nothing
-        was done here for a while.
-      </p>
-      <div className="buttons">
-        <Button look="main" onClick={stay}>
-          Stay signed in
-        </Button>
-        <Button onClick={onSignOut}>Sign out now</Button>
-      </div>
+    <Dialog title="Are you still there?" onClose={stay.submit} busy={stay.busy}>
+      <form onSubmit={stay.submit}>
+        <p>
+          You will be signed out in <span className="count">{left ?? "0:00"}</span>, because nothing
+          was done here for a while.
+        </p>
+        <FormError error={stay.error} />
+        <div className="buttons">
+          <Submit action={stay} busy="Asking the server">
+            Stay signed in
+          </Submit>
+          <Button onClick={onSignOut}>Sign out now</Button>
+        </div>
+      </form>
     </Dialog>
   );
 }
