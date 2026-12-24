@@ -603,7 +603,7 @@ fn digits_pass_as_they_are() {
     bench.join(A, B);
 
     let before = bench.heard(10000, A_AT, &rtp(8, 100, 1600, 1, &[0xd5; 160]));
-    let mut pass = |marker, number, sequence, timestamp, sound: &[u8]| {
+    let mut pass = |marker: u8, number: u8, sequence, timestamp, sound: &[u8]| {
         bench.now += PACKET;
         let packet = rtp(number | marker, sequence, timestamp, 1, sound);
         let heard = bench.heard(10000, A_AT, &packet);
