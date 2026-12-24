@@ -5,7 +5,7 @@
 //
 // It needs what the job "Pages in a real browser" in .github/workflows/test.yml starts before, with
 // its settings for Docker Compose: a server without any account, at SITE, and the engine. It stops
-// and starts both of them.
+// and starts both of them, and shuts the pages for a while as an update on trial does.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -21,8 +21,15 @@ const PASSWORD = "seven green bottles hanging";
 const TOTP = "Code from your authenticator";
 const SECOND = 1_000;
 
-const compose = (...options) =>
-  execFileSync("docker", ["compose", ...options], { encoding: "utf8" });
+const docker = (...options) => execFileSync("docker", options, { encoding: "utf8" });
+const compose = (...options) => docker("compose", ...options);
+
+/** Does something in the folder of whoever tries an update. The server's image is there already. */
+const inTrial = (command, ...options) => {
+  const how = ["--rm", "--pull", "never", "--network", "none", "--user", "0"];
+  const folder = ["--volume", "rusterisk_trial:/trial"];
+  docker("run", ...how, ...folder, "--entrypoint", command, "rusterisk-server", ...options);
+};
 
 mkdirSync(PICTURES, { recursive: true });
 const browser = await chromium.launch({ channel: "chrome" });
@@ -40,6 +47,8 @@ const complaints = [];
 const complain = (what) => complaints.push(what);
 /** While the server is stopped on purpose, requests fail. Nothing else may go wrong then. */
 let isServerAway = false;
+/** While the pages are shut on purpose, the server answers everything with 503, and only that. */
+let isShut = false;
 /** What the server refuses here on purpose. */
 const REFUSED = [
   // Closing the dialog cancels its code, and that is gone when a phone has used it.
@@ -61,6 +70,7 @@ page.on("requestfailed", (request) => {
 });
 page.on("response", (response) => {
   if (isServerAway || response.status() < 400) return;
+  if (isShut && response.status() === 503) return;
   const what = `${response.request().method()} ${response.url()}: ${response.status()}`;
   if (!REFUSED.some((known) => known.test(what))) complain(what);
 });
@@ -287,17 +297,50 @@ async function run() {
     }
   });
 
+  const LAST = "The Rusterisk server does not answer as it should";
+  /** The one after it is due 15 seconds later. */
+  const isLook = (response) => response.url().endsWith("/status");
+  const nextLook = () => page.waitForResponse(isLook, { timeout: 20 * SECOND });
+
   await step("the server is silent, and comes back", async () => {
-    const LAST = "The Rusterisk server does not answer as it should";
-    // The next look is due 15 seconds after this one.
-    const look = (response) => response.url().endsWith("/status");
-    await page.waitForResponse(look, { timeout: 20 * SECOND });
+    await nextLook();
     isServerAway = true;
     compose("pause", "server");
     // The page notices it 18 to 20 seconds after the last good news.
     await sees(LAST, 24).finally(() => compose("unpause", "server"));
     await isGone(LAST, 15);
     isServerAway = false;
+  });
+
+  await step("the pages are shut while an update is tried, and open again", async () => {
+    const rename = dialog("Rename extension 101");
+    await nextLook();
+    isShut = true;
+    try {
+      inTrial("touch", "/trial/trial");
+      await sees(LAST, 20);
+      await press("Rename");
+      await fill("Name", "Front desk");
+      await rename.getByRole("button", { name: "Rename" }).click();
+      await rename.getByText("This does not stop phones or calls.").waitFor();
+      // For whoever comes only now. The words are the server's.
+      const other = await context.newPage();
+      const answer = await other.goto(SITE);
+      await other.close();
+      assert.equal(answer?.status(), 503);
+      const headers = answer.headers();
+      assert.match(headers["retry-after"], /^\d+$/);
+      assert.match(headers["content-type"], /^text\/plain;/);
+      assert.match(headers["content-security-policy"], /^default-src 'none'; /);
+    } finally {
+      inTrial("rm", "-f", "/trial/trial");
+    }
+    await isGone(LAST, 20);
+    isShut = false;
+    await press("Cancel");
+    // Nobody was signed out, and nothing was changed.
+    await page.reload();
+    await title("101 Reception");
   });
 
   await step("a link from an email leaves no key behind", async () => {
