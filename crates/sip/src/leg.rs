@@ -23,6 +23,9 @@ use crate::{
 
 /// How many phones behind one address can answer the same call. All but the first are sent away.
 const MOST_ANSWERS: usize = 4;
+/// How many are kept for phones that say yes again. Nobody holds a call and goes on more often in
+/// the time that a phone repeats it.
+const MOST_ACKS: usize = 16;
 /// How long a phone rings at most when it cannot be told to stop, because every message to it gets
 /// lost. A little longer than the exchange lets it ring. Not for calls to the outside: someone there
 /// can take longer to answer.
@@ -580,8 +583,8 @@ impl Leg {
         self.gone(Gone::HungUp, cx);
         match &mut self.invite {
             Invite::Received(invite) if invite.is_waiting() => self.say_no(487, cx),
-            // It knows that the call was answered, or it could not have hung up.
-            Invite::Received(invite) if invite.is_accepted() => invite.finish(),
+            // It may still wait for our yes, and gets that until it says that it has it.
+            Invite::Received(invite) if invite.is_accepted() => self.hang_up_later = false,
             Invite::Sent(invite) if !is_unanswered => invite.finish(),
             Invite::Received(_) | Invite::Sent(_) => {}
         }
@@ -628,9 +631,8 @@ impl Leg {
         if invite.is_done() {
             return;
         }
-        // Someone has to come to the phone to answer a call. A round needs nobody.
         let is_round = self.rounds.now.is_some();
-        invite.rings(is_round.then(|| cx.now.saturating_add(GIVE_UP)));
+        invite.rings();
         self.send_cancel(cx);
         if self.is_open && response.code > 100 && !is_round {
             let (leg, early) = (self.id, response.content.sdp());
@@ -676,7 +678,12 @@ impl Leg {
         let branch = self.next_branch();
         let ack = dialog.draft(&Method::Ack, &branch, response.cseq, cx.office);
         let ack = ack.finish(None);
+        self.acks.retain(|ack| cx.now < ack.until);
+        if self.acks.len() >= MOST_ACKS {
+            self.acks.remove(0);
+        }
         self.acks.push(Ack {
+            until: cx.now.saturating_add(GIVE_UP),
             cseq: response.cseq,
             tag: response.to_tag.clone(),
             message: ack.as_slice().into(),
@@ -721,8 +728,10 @@ impl Leg {
         match &mut self.invite {
             Invite::Received(invite) => {
                 let was_accepted = invite.is_accepted();
-                if invite.step(cx.now, self.path, cx.out) == Step::GiveUp && was_accepted {
-                    // The phone never said that it knows of the answer.
+                let is_over = invite.step(cx.now, self.path, cx.out) == Step::GiveUp;
+                // The phone never said that it knows of the answer. If it has hung up all the same,
+                // there is nothing more to say.
+                if is_over && was_accepted && (self.is_open || self.hang_up_later) {
                     self.gone(Gone::Lost, cx);
                     self.hang_up(cx);
                 }

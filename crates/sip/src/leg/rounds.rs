@@ -11,7 +11,7 @@ use crate::{
     dialog::contact,
     leg::{Cancel, Context, Invite, Leg},
     message::{ALLOW, Content, Method, Request, Response},
-    transaction::{InviteReceived, InviteSent, Key},
+    transaction::{GIVE_UP, InviteReceived, InviteSent, Key},
 };
 
 #[derive(Debug, Clone, Default)]
@@ -26,8 +26,8 @@ pub struct Rounds {
     turned_away: Option<u16>,
     /// In that one, the phone asked for our offer. Its answer comes in the `ACK`.
     is_late: bool,
-    /// What the exchange wants to offer as soon as it can.
-    waiting: VecDeque<(OfferId, Sdp)>,
+    /// What the exchange wants to offer as soon as it can, and since when.
+    waiting: VecDeque<(OfferId, Sdp, Duration)>,
 }
 
 impl Rounds {
@@ -52,15 +52,17 @@ impl Rounds {
     }
 
     pub fn bytes(&self) -> usize {
-        let one = |(_, sdp): &(OfferId, Sdp)| size_of::<(OfferId, Sdp)>() + sdp.as_str().len();
-        self.waiting.iter().map(one).sum()
+        let room = size_of::<(OfferId, Sdp, Duration)>();
+        let one = |sdp: &Sdp| room + sdp.as_str().len();
+        self.waiting.iter().map(|(_, sdp, _)| one(sdp)).sum()
     }
 }
 
 impl Leg {
     // What the exchange wants.
 
-    /// Goes out as soon as nothing else is under way.
+    /// Goes out as soon as nothing else is under way. The exchange hears within about `GIVE_UP` how
+    /// it ended, also if most of that has passed before its turn.
     pub fn offer(&mut self, id: OfferId, sdp: Sdp, cx: &mut Context<'_>) {
         if !self.is_open {
             return;
@@ -71,7 +73,7 @@ impl Leg {
         } else if self.rounds.waiting.len() >= limits::ROUNDS_WAITING {
             self.rejected(id, Rejection::TooOften, cx);
         } else {
-            self.rounds.waiting.push_back((id, sdp));
+            self.rounds.waiting.push_back((id, sdp, cx.now));
         }
     }
 
@@ -103,8 +105,15 @@ impl Leg {
         if !self.is_open || !is_done {
             return;
         }
-        let Some((id, sdp)) = self.rounds.waiting.pop_front() else {
-            return;
+        let (id, sdp, waited) = loop {
+            let Some((id, sdp, since)) = self.rounds.waiting.pop_front() else {
+                return;
+            };
+            let waited = cx.now.saturating_sub(since);
+            if waited < GIVE_UP {
+                break (id, sdp, waited);
+            }
+            self.rejected(id, Rejection::NoReply, cx);
         };
         self.dialog.cseq = self.dialog.cseq.saturating_add(1);
         let (cseq, branch) = (self.dialog.cseq, self.next_branch());
@@ -115,12 +124,9 @@ impl Leg {
             .header("Allow", ALLOW)
             .finish(Some(&sdp));
         let invite = InviteSent::new(cx.now, branch, cseq, self.path, request, cx.out);
-        self.invite = Invite::Sent(invite);
+        self.invite = Invite::Sent(invite.after(cx.now, waited));
         self.rounds.now = Some(id);
         self.cancel = Cancel::No;
-        // The phone may still repeat its last yes, but none from before that.
-        let last = self.acks.last().map(|ack| ack.cseq);
-        self.acks.retain(|ack| Some(ack.cseq) == last);
     }
 
     // What the phone wants.
@@ -150,7 +156,7 @@ impl Leg {
         // As in `offer`. If one went out after this round, it would undo what this round changes.
         if !self.rounds.waiting.is_empty() {
             let wait = self.wait_after_crossing(cx.random);
-            for (id, _) in std::mem::take(&mut self.rounds.waiting) {
+            for (id, ..) in std::mem::take(&mut self.rounds.waiting) {
                 self.rejected(id, Rejection::Crossed { wait }, cx);
             }
         }
@@ -241,7 +247,7 @@ impl Leg {
     /// This one, and those that wait behind it. They would meet the same fate at once.
     pub(super) fn all_rejected(&mut self, id: OfferId, why: Rejection, cx: &mut Context<'_>) {
         self.rejected(id, why, cx);
-        for (id, _) in std::mem::take(&mut self.rounds.waiting) {
+        for (id, ..) in std::mem::take(&mut self.rounds.waiting) {
             self.rejected(id, why, cx);
         }
     }

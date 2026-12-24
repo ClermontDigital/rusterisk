@@ -1,6 +1,6 @@
 //! What the two ends of a call know of each other, as in section 12 of RFC 3261.
 
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
 
 use crate::message::{Draft, Method, Response};
 
@@ -25,6 +25,8 @@ pub struct Dialog {
 /// Our `ACK` for a 200. It goes out again when the 200 does.
 #[derive(Debug, Clone)]
 pub struct Ack {
+    /// After that, the phone does not repeat its 200 any more.
+    pub until: Duration,
     /// The number of the `INVITE`.
     pub cseq: u32,
     /// Who sent the 200.

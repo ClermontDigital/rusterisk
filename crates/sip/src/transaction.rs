@@ -20,6 +20,8 @@ const ROUND_TRIP: Duration = Duration::from_millis(500);
 const LONGEST_GAP: Duration = Duration::from_secs(4);
 /// 64 times T1. Nobody waits longer than this.
 pub const GIVE_UP: Duration = Duration::from_secs(32);
+/// What an offer has at least once it goes out, however long it has waited. Enough for four copies.
+const AT_LEAST: Duration = Duration::from_secs(4);
 /// How long "ringing" is sent again. The caller does not say that it has arrived, and without it
 /// nobody hears that a phone rings.
 const RINGING: Duration = Duration::from_millis(3500);
@@ -34,6 +36,7 @@ pub struct Repeat {
     gap: Duration,
     longest_gap: Duration,
     waited: Duration,
+    give_up: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +53,7 @@ impl Repeat {
             gap: ROUND_TRIP,
             longest_gap,
             waited: Duration::ZERO,
+            give_up: GIVE_UP,
         }
     }
 
@@ -58,7 +62,7 @@ impl Repeat {
             return Step::Wait;
         }
         self.waited = self.waited.saturating_add(self.gap);
-        let left = GIVE_UP.saturating_sub(self.waited);
+        let left = self.give_up.saturating_sub(self.waited);
         if left.is_zero() {
             return Step::GiveUp;
         }
@@ -248,6 +252,9 @@ pub struct InviteSent {
     pub branch: Box<str>,
     pub cseq: u32,
     request: Box<[u8]>,
+    /// Only an offer during a call has to be answered by then. Someone has to come to the phone to
+    /// answer a call.
+    until: Option<Duration>,
     state: Sent,
 }
 
@@ -255,10 +262,8 @@ pub struct InviteSent {
 enum Sent {
     /// Nothing has come back yet.
     Calling(Repeat),
-    /// Something has come back, and the answer is still missing. `until`: we wait no longer.
-    Ringing {
-        until: Option<Duration>,
-    },
+    /// Something has come back, and the answer is still missing.
+    Ringing,
     Done,
 }
 
@@ -277,7 +282,19 @@ impl InviteSent {
             branch,
             cseq,
             request: kept,
+            until: None,
             state: Sent::Calling(Repeat::new(now, GIVE_UP)),
+        }
+    }
+
+    /// The same for an offer during a call that has waited for this long.
+    pub fn after(self, now: Duration, waited: Duration) -> Self {
+        let give_up = GIVE_UP.saturating_sub(waited).max(AT_LEAST);
+        let repeat = Repeat::new(now, GIVE_UP);
+        Self {
+            until: Some(now.saturating_add(give_up)),
+            state: Sent::Calling(Repeat { give_up, ..repeat }),
+            ..self
         }
     }
 
@@ -294,9 +311,9 @@ impl InviteSent {
         self.state == Sent::Done
     }
 
-    pub fn rings(&mut self, until: Option<Duration>) {
+    pub fn rings(&mut self) {
         if self.is_calling() {
-            self.state = Sent::Ringing { until };
+            self.state = Sent::Ringing;
             self.request = Box::default();
         }
     }
@@ -309,8 +326,8 @@ impl InviteSent {
     pub fn step(&mut self, now: Duration, path: Path, out: &mut Out) -> Step {
         let step = match &mut self.state {
             Sent::Calling(repeat) => repeat.step(now),
-            Sent::Ringing { until: Some(until) } if *until <= now => Step::GiveUp,
-            Sent::Ringing { .. } | Sent::Done => Step::Wait,
+            Sent::Ringing if self.until.is_some_and(|until| until <= now) => Step::GiveUp,
+            Sent::Ringing | Sent::Done => Step::Wait,
         };
         match step {
             Step::Wait => {}
@@ -323,7 +340,7 @@ impl InviteSent {
     pub fn next_due(&self) -> Option<Duration> {
         match &self.state {
             Sent::Calling(repeat) => Some(repeat.next),
-            Sent::Ringing { until } => *until,
+            Sent::Ringing => self.until,
             Sent::Done => None,
         }
     }
