@@ -26,9 +26,10 @@ export function noPhoneLine(_status: Status | null): boolean {
  * What the server says when Asterisk runs but does not let it in. Nothing but a restart helps then,
  * and to look whether Asterisk runs would be the wrong advice.
  */
-export const REFUSED = "Asterisk refuses this server. It has to be restarted once.";
+export const REFUSED =
+  "The call engine does not let this server in. The server's log has the details.";
 /** Said by the notice about Asterisk already. */
-export const NOT_REACHED = "Asterisk is unreachable.";
+export const NOT_REACHED = "The call engine cannot be reached.";
 
 const WAKING = [
   { platform: "ios", phones: "iPhones", service: "apns", settings: "RUSTERISK_APNS_" },

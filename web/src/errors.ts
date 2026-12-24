@@ -30,6 +30,12 @@ const TEXTS: Record<string, string> = {
   too_many_devices:
     "This extension has 10 phones, and that is the most it can have. Remove one that is no longer " +
     "used, then try again.",
+  site_full:
+    "This site has as many extensions or phones as it can have. Remove one that is no longer " +
+    "used, then try again.",
+  breaks_rule:
+    "Nothing was changed, because the phone system would refuse it. Load the page again and check " +
+    "what you entered. If that does not help, ask whoever runs the server to look at its log.",
   no_app_address:
     "Mobile phones cannot be paired yet, because the server does not know the address they should " +
     "connect to. Ask whoever runs the server to set RUSTERISK_WS_URL.",
