@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use types::{ContactId, DeviceId, limits};
+use types::{ContactId, DeviceId, Registration, limits};
 
 use crate::{
     Path,
@@ -62,10 +62,6 @@ pub struct Registrar {
 impl Registrar {
     pub fn find(&self, device: &DeviceId) -> Option<&Contact> {
         self.contacts.get(device)
-    }
-
-    pub fn find_contact(&self, id: ContactId) -> Option<(&DeviceId, &Contact)> {
-        self.contacts.iter().find(|(_, contact)| contact.id == id)
     }
 
     /// The error is the code of the reply. `device` has signed the request.
@@ -130,6 +126,48 @@ impl Registrar {
         };
         self.look_ahead();
         Ok(change)
+    }
+
+    /// Not what came through a connection. That one does not survive a restart.
+    pub fn to_keep(&self, now: Duration) -> Vec<Registration> {
+        let to_keep = |(device, contact): (&DeviceId, &Contact)| {
+            let left = contact.until.saturating_sub(now).as_secs();
+            Some(Registration {
+                device: device.clone(),
+                contact: contact.uri.clone(),
+                address: contact.path.remote()?,
+                seconds_left: u32::try_from(left).ok()?,
+            })
+        };
+        self.contacts.iter().filter_map(to_keep).collect()
+    }
+
+    /// `None` if it makes no sense, or if we know something newer.
+    pub fn restore(&mut self, now: Duration, kept: Registration) -> Option<ContactId> {
+        let uri = Uri::read(&kept.contact)?;
+        let is_good = uri.is_sip() && !uri.has_headers && kept.address.port() != 0;
+        if !is_good || kept.seconds_left == 0 || self.contacts.contains_key(&kept.device) {
+            return None;
+        }
+        self.made = self.made.saturating_add(1);
+        let id = ContactId(self.made);
+        let (_, most) = limits::REGISTRATION_TIME.into_inner();
+        let left = Duration::from_secs(kept.seconds_left.into()).min(most);
+        let contact = Contact {
+            id,
+            uri: kept.contact,
+            path: Path::Udp {
+                socket: 0,
+                remote: kept.address,
+            },
+            until: now.saturating_add(left),
+            since: now,
+            call_id: Box::default(),
+            cseq: 0,
+        };
+        self.contacts.insert(kept.device, contact);
+        self.look_ahead();
+        Some(id)
     }
 
     fn remove(&mut self, device: &DeviceId) -> Change {

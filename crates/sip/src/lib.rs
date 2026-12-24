@@ -15,12 +15,12 @@ mod message;
 mod registrar;
 mod transaction;
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, net::SocketAddr, sync::Arc, time::Duration};
 
 use link::Site;
 use tracing::{debug, error, info};
 use types::{
-    CallId, Caller, ContactId, Destination, DeviceId, Dialled, Lane, LegId, Maker, Net, Now,
+    CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
     Random, Refusal, Registration, Sdp, Shown, SignalEvent, SignalOrder, limits,
 };
 
@@ -37,6 +37,11 @@ use crate::{
 
 /// How we call ourselves in messages.
 const NAME: &str = "Rusterisk";
+/// Whoever dials this gets a leg that breaks, to test that a fault ends one call and no more.
+#[cfg(any(test, feature = "faults"))]
+const FAULT: &str = "*991";
+/// The exchange may not have heard yet of a leg that is younger than this.
+const YOUNG: Duration = Duration::from_secs(5);
 
 /// How a message came, and how one gets back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -89,6 +94,16 @@ pub struct Out {
     pub close: Vec<u64>,
 }
 
+/// Something that has begun, and how much was in `Out` before it.
+#[derive(Debug, Clone, Copy)]
+struct Begun {
+    /// If the exchange knows of it.
+    leg: Option<LegId>,
+    packets: usize,
+    events: usize,
+    close: usize,
+}
+
 pub struct Sip {
     settings: Settings,
     random: Box<dyn Random>,
@@ -97,6 +112,8 @@ pub struct Sip {
     registrar: Registrar,
     replies: Replies,
     legs: Legs,
+    begun: Option<Begun>,
+    refuses_ordinary: bool,
     /// How many legs and names there have been. So none is used twice.
     made: u64,
 }
@@ -109,13 +126,41 @@ impl Sip {
             registrar: Registrar::default(),
             replies: Replies::default(),
             legs: Legs::default(),
+            begun: None,
+            refuses_ordinary: false,
             made: 0,
             settings,
             random,
         }
     }
 
+    /// Has to be called after a panic in any of the functions that take `out`, with the same `out`.
+    /// Then what broke has never been, only that its leg is gone. All else goes on.
+    pub fn recover(&mut self, out: &mut Out) {
+        let Some(begun) = self.begun.take() else {
+            return;
+        };
+        out.packets.truncate(begun.packets);
+        out.events.truncate(begun.events);
+        out.close.truncate(begun.close);
+        if let Some(leg) = begun.leg {
+            let why = Gone::Broken;
+            out.events.push(SignalEvent::Gone { leg, why });
+        }
+    }
+
+    /// What is in `out` by now stays there if something breaks from here on.
+    fn begin(&mut self, leg: Option<LegId>, out: &Out) {
+        self.begun = Some(Begun {
+            leg,
+            packets: out.packets.len(),
+            events: out.events.len(),
+            close: out.close.len(),
+        });
+    }
+
     pub fn received(&mut self, now: Now, path: Path, bytes: &[u8], out: &mut Out) {
+        self.begin(None, out);
         let now = now.since_start;
         let message = match self.gate.check(path, bytes) {
             Ok(message) => message,
@@ -137,6 +182,7 @@ impl Sip {
     }
 
     pub fn order(&mut self, now: Now, order: SignalOrder, out: &mut Out) {
+        self.begin(None, out);
         let now = now.since_start;
         match order {
             SignalOrder::Call {
@@ -146,11 +192,11 @@ impl Sip {
                 call,
                 sdp,
             } => match to {
-                Destination::Contact(_) if self.legs.has(leg) => {
+                Destination::Contact { .. } if self.legs.has(leg) => {
                     error!(?leg, "a leg cannot be called twice");
                 }
-                Destination::Contact(contact) => {
-                    self.call(now, (leg, contact), &shown, call, &sdp, out);
+                Destination::Contact { device, .. } => {
+                    self.call(now, (leg, device), &shown, call, &sdp, out);
                 }
                 Destination::Trunk { .. } => {
                     error!(?leg, "trunks cannot be called yet");
@@ -179,28 +225,53 @@ impl Sip {
                 error!(?leg, "an order that cannot be carried out yet");
                 self.step(now, leg, out, |leg, cx| leg.fail(cx));
             }
-            SignalOrder::Check { .. } => error!("legs cannot be compared yet"),
+            SignalOrder::Check { lane, legs } => self.compare(now, lane, &legs, out),
         }
     }
 
     /// Phones that are not in the new site any more, or that have a new password, are signed out.
     pub fn site(&mut self, _now: Now, site: Arc<Site>, out: &mut Out) {
+        self.begin(None, out);
         let gone = self.auth.set_site(&site);
         let gone = self.registrar.sign_out(&gone);
         out.events.extend(gone.into_iter().map(unregistered));
     }
 
     /// While this is on, new ordinary calls get 503 before anything is kept of them.
-    pub fn busy(&mut self, _refuse_ordinary: bool) {}
-
-    /// Everything to keep for a restart.
-    pub fn registrations(&self, _now: Now) -> Vec<Registration> {
-        Vec::new()
+    pub fn busy(&mut self, refuse_ordinary: bool) {
+        self.refuses_ordinary = refuse_ordinary;
     }
 
-    pub fn restore(&mut self, _now: Now, _kept: Vec<Registration>, _out: &mut Out) {}
+    /// Everything to keep for a restart.
+    pub fn registrations(&self, now: Now) -> Vec<Registration> {
+        self.registrar.to_keep(now.since_start)
+    }
+
+    /// What was kept can be old or damaged, so it is checked like something from outside. A phone
+    /// that has signed in since then knows better.
+    pub fn restore(&mut self, now: Now, kept: Vec<Registration>, out: &mut Out) {
+        self.begin(None, out);
+        for kept in kept {
+            let (device, address) = (kept.device.clone(), kept.address.ip());
+            let is_ours = self.auth.knows(&device) && self.gate.is_local(address);
+            let contact = match is_ours {
+                true => self.registrar.restore(now.since_start, kept),
+                false => None,
+            };
+            let Some(contact) = contact else {
+                debug!(%device, "did not restore where a phone is");
+                continue;
+            };
+            out.events.push(SignalEvent::Registered {
+                device,
+                contact,
+                address,
+            });
+        }
+    }
 
     pub fn due(&mut self, now: Now, out: &mut Out) {
+        self.begin(None, out);
         let now = now.since_start;
         for leg in self.legs.due(now) {
             self.step(now, leg, out, |leg, cx| leg.due(cx));
@@ -225,6 +296,7 @@ impl Sip {
         step: impl FnOnce(&mut Leg, &mut Context<'_>),
     ) {
         if let Some(mut leg) = self.legs.take(id) {
+            self.begin(leg.is_open().then_some(id), out);
             let cx = &mut Context {
                 now,
                 office: self.settings.office,
@@ -233,7 +305,33 @@ impl Sip {
             };
             step(&mut leg, cx);
             leg.go_on(cx);
+            #[cfg(any(test, feature = "faults"))]
+            assert!(!leg.is_faulty, "the fault that someone has dialled");
             self.legs.put(now, leg);
+            self.begin(None, out);
+        }
+    }
+
+    /// In case a message about a leg got lost between the exchange and us. `theirs` are the legs
+    /// that the exchange has in this lane.
+    fn compare(&mut self, now: Duration, lane: Lane, theirs: &[LegId], out: &mut Out) {
+        let theirs: BTreeSet<LegId> = theirs.iter().copied().collect();
+        let mut unknown = Vec::new();
+        for leg in self.legs.iter() {
+            let is_old = leg.began.saturating_add(YOUNG) <= now;
+            if leg.is_open() && is_old && leg.id.lane == lane && !theirs.contains(&leg.id) {
+                unknown.push(leg.id);
+            }
+        }
+        for leg in unknown {
+            error!(?leg, "the exchange does not know this leg");
+            self.step(now, leg, out, |leg, cx| leg.end(Cause::Broken, cx));
+        }
+        // One that is still finishing its messages has been reported already.
+        for leg in theirs.into_iter().filter(|leg| !self.legs.has(*leg)) {
+            error!(?leg, "the exchange has a leg that is not here");
+            let why = Gone::Broken;
+            out.events.push(SignalEvent::Gone { leg, why });
         }
     }
 
@@ -292,7 +390,9 @@ impl Sip {
             return;
         };
         let (id, device) = (leg.id, leg.device().cloned());
-        if request.method != Method::Bye && device.is_some_and(|it| !self.auth.may_ask(now, &it)) {
+        let may_ask = request.method == Method::Bye
+            || device.is_none_or(|it| self.auth.may_ask(now, &it, id.lane));
+        if !may_ask {
             self.reply(500, path, request, out);
             return;
         }
@@ -358,7 +458,7 @@ impl Sip {
         let Some((device, remote)) = self.sign_in(now, path, request, false, out) else {
             return;
         };
-        if !self.auth.may_ask(now, &device) {
+        if !self.auth.may_ask(now, &device, Lane::Ordinary) {
             self.reply(500, path, request, out);
             return;
         }
@@ -371,7 +471,6 @@ impl Sip {
         }
         let reply = draft.finish(None);
         out.packets.push((path, reply.clone()));
-        self.replies.keep(now, key, reply);
         match (change, contact.map(|contact| contact.id)) {
             (Ok(Change::Here { same_phone }), Some(contact)) => {
                 for leg in self.legs.of_device(&device) {
@@ -388,6 +487,8 @@ impl Sip {
             (Ok(_), _) => {}
             (Err(code), _) => info!(%device, code, "a phone could not register"),
         }
+        // Last of all. Whoever gets this reply again would not be looked at again.
+        self.replies.keep(now, key, reply);
     }
 
     fn invite(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
@@ -401,10 +502,14 @@ impl Sip {
         };
         let dialled = request.uri.user.as_deref().and_then(Dialled::parse);
         let is_emergency = dialled.as_ref().is_some_and(|it| it.emergency().is_some());
+        if self.refuses_ordinary && !is_emergency {
+            self.reply(503, path, request, out);
+            return;
+        }
         let Some((device, remote)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
-        if !is_emergency && !self.auth.may_ask(now, &device) {
+        if !is_emergency && !self.auth.may_ask(now, &device, Lane::Ordinary) {
             self.reply(500, path, request, out);
             return;
         }
@@ -419,7 +524,12 @@ impl Sip {
             n: self.next(),
         };
         let from = Caller::Device(device);
-        let mut leg = Leg::received(id, self.new_tag(), from.clone(), path, request, contact);
+        let (tag, peer) = (self.new_tag(), from.clone());
+        let mut leg = Leg::received(now, id, tag, peer, path, request, contact);
+        #[cfg(any(test, feature = "faults"))]
+        {
+            leg.is_faulty = dialled.as_ref().is_some_and(|it| it.as_str() == FAULT);
+        }
         let cx = &mut Context {
             now,
             office: self.settings.office,
@@ -458,18 +568,19 @@ impl Sip {
     fn call(
         &mut self,
         now: Duration,
-        (id, contact): (LegId, ContactId),
+        (id, device): (LegId, DeviceId),
         shown: &Shown,
         call: Option<CallId>,
         sdp: &Sdp,
         out: &mut Out,
     ) {
-        let Some((device, contact)) = self.registrar.find_contact(contact) else {
-            // The phone has left or moved since the exchange looked.
+        self.begin(Some(id), out);
+        let Some(contact) = self.registrar.find(&device) else {
+            // The phone has left since the exchange looked.
             out.events.push(unavailable(id));
             return;
         };
-        let (device, target, path) = (device.clone(), contact.uri.clone(), contact.path);
+        let (target, path) = (contact.uri.clone(), contact.path);
         let office = self.settings.office;
         let host = host(office);
         let call = NewCall {
