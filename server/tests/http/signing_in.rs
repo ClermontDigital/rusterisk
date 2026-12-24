@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sqlx::Row;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use crate::{
     people::{
@@ -347,6 +347,60 @@ async fn a_session_ends_after_12_hours_however_much_it_is_used() {
     }
     assert!(alice.browser.is_in(&test).await);
     let_pass(&test, 60).await;
+    assert!(!alice.browser.is_in(&test).await);
+}
+
+/// Such as while somebody copies it.
+#[tokio::test]
+async fn whoever_is_signed_in_can_look_while_another_program_holds_the_database() {
+    let test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    // Otherwise the next use is still the same one, and nothing has to be saved.
+    let_pass(&test, 60).await;
+    let mut other = database(&test).await;
+    let mut sql = async |statement| {
+        let done = sqlx::raw_sql(statement).execute(&mut other);
+        done.await.unwrap();
+    };
+    sql("BEGIN IMMEDIATE").await;
+    assert!(alice.browser.is_in(&test).await);
+    // Each try to save something takes five seconds.
+    let start = Instant::now();
+    assert!(alice.browser.is_in(&test).await);
+    assert!(start.elapsed() < Duration::from_secs(4));
+
+    let new = json!({"number": "101", "name": "Reception"});
+    let refused = alice.call(&test, "POST", "/api/v1/extensions", new.clone());
+    let refused = refused.await;
+    assert_eq!(
+        (refused.status, refused.error()),
+        (503, "database_held".into())
+    );
+    assert!(refused.head.contains("retry-after: 60"), "{refused:?}");
+    sql("ROLLBACK").await;
+    let made = alice.call(&test, "POST", "/api/v1/extensions", new).await;
+    assert_eq!(made.status, 201, "{made:?}");
+}
+
+#[tokio::test]
+async fn whoever_is_signed_in_can_look_while_the_disk_is_full() {
+    let test = site().await;
+    let mut alice = Person::first(&test, "alice").await;
+    let_pass(&test, 60).await;
+    let mut database = database(&test).await;
+    let mut sql = async |statement| {
+        let done = sqlx::raw_sql(statement).execute(&mut database);
+        done.await.unwrap();
+    };
+    sql("CREATE TRIGGER full BEFORE UPDATE ON sessions \
+         BEGIN SELECT RAISE(ABORT, 'no room'); END")
+    .await;
+    for _ in 0..3 {
+        assert!(alice.browser.is_in(&test).await);
+    }
+    // It is not called used, so it ends as if nobody had been there.
+    sql("DROP TRIGGER full").await;
+    let_pass(&test, 29 * 60).await;
     assert!(!alice.browser.is_in(&test).await);
 }
 
