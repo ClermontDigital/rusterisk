@@ -222,7 +222,10 @@ impl Call {
         let mut groups = site.groups.iter();
         let group = groups.find(|it| it.id == id).ok_or(Cause::NotFound)?;
         self.next = group.then.clone().map(Step::To);
-        let members = group.members.iter().filter_map(|id| extension(site, *id));
+        // A site from the disk may have a member twice.
+        let mut seen = BTreeSet::new();
+        let members = group.members.iter().filter(|id| seen.insert(**id));
+        let members = members.filter_map(|id| extension(site, *id));
         // None of the caller's own phones rings, because nobody there can take the call.
         let is_own = |member: &Extension| member.devices.iter().any(|it| self.is_caller(&it.id));
         let others = members.filter(|member| !member.away && !is_own(member));
