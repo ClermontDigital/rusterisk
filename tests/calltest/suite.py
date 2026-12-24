@@ -5,15 +5,16 @@ run        place calls, while the engine runs
 summary    look at how the engine ended, print every result, and fail if any test
            failed or did not run. Its log comes in on standard input
 
-The suite "calls" has the engine alone, "server" has it with a server, and
-"faults" has an engine that breaks when someone dials *990 to *993.
+The suite "calls" has the engine alone, "server" has it with a server, "hostile"
+sends it messages that nobody should send, and "faults" has an engine that breaks
+when someone dials *990 to *993.
 """
 
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from . import calls, faults, served, tests
+from . import calls, faults, hostile, served, tests
 from .audio import TONE_A, TONE_B
 from .results import Ended, check, run, summary, wait_until
 from .site import Site, sip_answers
@@ -59,6 +60,7 @@ def ran_without_fault(log):
 SUITES = {
     "calls": (lambda: prepare(calls.NUMBERS), place_calls, "0", ran_without_fault),
     "server": (lambda: None, served.everything, "0s", ran_without_fault),
+    "hostile": (lambda: prepare(hostile.NUMBERS), hostile.everything, "0h", ran_without_fault),
     "faults": (lambda: prepare(faults.NUMBERS), faults.everything, "0f", faults.log_is_right),
 }
 
