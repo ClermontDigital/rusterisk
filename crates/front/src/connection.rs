@@ -212,13 +212,9 @@ async fn attend(visit: &mut Visit, tcp: TcpStream) -> End {
     let hello = LazyConfigAcceptor::new(Acceptor::default(), counted);
     let start = match timeout_at(until, hello).await {
         Err(_) => return End::TooSlow,
-        Ok(Err(error)) => {
-            return match end_of(&error).0 {
-                // Nothing of ours was shown yet, so nothing of ours was refused.
-                End::RefusedUs => End::NotTls,
-                end => end,
-            };
-        }
+        // Nothing of ours was shown yet, so nothing of ours was refused. An alert that comes
+        // before a first message is no first message, and `rustls` says so.
+        Ok(Err(error)) => return end_of(&error).0,
         Ok(Ok(start)) => start,
     };
     // By the name that the client asks for, before anything is sent to it.
