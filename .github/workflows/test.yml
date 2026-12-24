@@ -369,6 +369,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # They come with GitHub's machine, so one of them can be why this job fails all at once.
+      - name: Which Chrome, Node and Docker this is
+        run: |
+          google-chrome --version
+          node --version
+          docker --version
+          docker compose version
       # Docker Hub sometimes refuses one of GitHub's machines for a moment.
       - run: |
           docker compose build || {
