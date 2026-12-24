@@ -260,12 +260,17 @@ fn leg_to_end(lost: &impl Message) -> Option<LegId> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
+    use link::Entry;
+    use types::{Caller, Dialled};
+
     use super::*;
     use crate::{
         disk,
         memory::Meter,
         queue::{Crowd, queue},
-        test_support::{self, Diary, LANES, leg, record},
+        test_support::{self, Diary, LANES, leg, log_of, record},
     };
 
     /// Keeps what it is told, and lets the thread end after `most` of it.
@@ -498,6 +503,37 @@ mod tests {
         assert_eq!(orders(&network), [end]);
         assert_eq!((sound.next(), sound.next()), (Some(close), None));
         assert!(network.is_over() && sound.is_over());
+    }
+
+    /// Also when it speaks for others, who have none.
+    #[test]
+    fn each_entry_about_a_call_for_help_has_its_line_in_the_log() {
+        let entries = [0, 6].map(|more| {
+            let entry = Entry::Emergency {
+                record: record(),
+                by: Caller::Stranger,
+                address: Ipv4Addr::LOCALHOST.into(),
+                dialled: Dialled::parse("000").unwrap(),
+                office: None,
+                tried: None,
+                connected: false,
+                more,
+                more_tried: 0,
+            };
+            Output::Journal(Store::Emergency, entry)
+        });
+        let mut bench = Bench::new(1, None);
+        bench.thread.rules.answers = entries.into();
+        bench.signal(Lane::Emergency, 1);
+        let log = log_of(|| {
+            bench.run();
+        });
+        let lines = log.lines();
+        let lines = lines.filter(|line| line.contains("somebody calls for help"));
+        let lines: Vec<_> = lines.collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert!(lines[0].contains("more: 0,"), "{log}");
+        assert!(lines[1].contains("more: 6,"), "{log}");
     }
 
     #[test]

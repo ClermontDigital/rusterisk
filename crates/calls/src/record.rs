@@ -2,8 +2,12 @@
 
 use std::{net::IpAddr, time::Duration};
 
-use link::{Entry, Party};
-use types::{Caller, Cause, Dialled, ExtensionId, OfficeId, RecordId};
+use link::{Entry, Party, Tried};
+use types::{Caller, Cause, Dialled, ExtensionId, OfficeId, RecordId, TrunkId};
+
+pub use crowd::Crowd;
+
+mod crowd;
 
 /// Apart from the call, so that it can still be written down when the call has broken.
 #[derive(Debug)]
@@ -64,30 +68,53 @@ impl Record {
     }
 }
 
-/// Somebody has called for help.
-#[derive(Debug)]
+/// One thing to write down about a call for help: that no line could take it, that it is tried on a
+/// line, or that somebody has answered there.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attempt {
     pub record: RecordId,
     pub by: Caller,
     pub address: IpAddr,
     pub dialled: Dialled,
-    /// How many calls this stands for, with the one that it describes.
-    pub count: u32,
+    pub office: Option<OfficeId>,
+    pub tried: Option<Tried>,
+    pub connected: bool,
+    /// Calls without an entry that this one speaks for, and how many of them had reached a line.
+    pub more: u32,
+    pub more_tried: u32,
 }
 
 impl Attempt {
-    /// No line has taken it.
-    pub fn entry(self, office: Option<OfficeId>) -> Entry {
+    /// No line has been tried.
+    pub fn new(record: RecordId, by: Caller, address: IpAddr, dialled: Dialled) -> Self {
+        Self {
+            record,
+            by,
+            address,
+            dialled,
+            office: None,
+            tried: None,
+            connected: false,
+            more: 0,
+            more_tried: 0,
+        }
+    }
+
+    fn line(&self) -> Option<TrunkId> {
+        self.tried.as_ref().map(|tried| tried.trunk)
+    }
+
+    pub fn entry(self) -> Entry {
         Entry::Emergency {
             record: self.record,
             by: self.by,
             address: self.address,
             dialled: self.dialled,
-            office,
-            tried: None,
-            connected: false,
-            more: self.count.saturating_sub(1),
-            more_tried: 0,
+            office: self.office,
+            tried: self.tried,
+            connected: self.connected,
+            more: self.more,
+            more_tried: self.more_tried,
         }
     }
 }
