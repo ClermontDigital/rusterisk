@@ -1,0 +1,178 @@
+// When the pages ask the server, and for how long they believe what they have heard.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { Device, Status } from "../src/api.ts";
+import {
+  FINE,
+  hurry,
+  NO_ANSWER,
+  open,
+  type Page,
+  pass,
+  RECEPTION,
+  type Server,
+  server,
+  sleep,
+  until,
+} from "./page.ts";
+
+/** Better than any server says yet: a phone line answers. */
+const WELL: Status = { ...FINE, emergency: [{ office: 1, state: "line_answers" }] };
+const NONE = "These phones cannot call emergency services.";
+const ALARM = "The Rusterisk server does not answer as it should";
+const TIME = "2026-01-31T09:30:00Z";
+const never = () => new Promise(() => {});
+const aLittle = (milliseconds = 30) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+/** Only what the page does every second. The looks are 15 seconds apart. */
+function checkOften(t: Parameters<typeof hurry>[0]): void {
+  const { setInterval } = globalThis;
+  t.mock.method(globalThis, "setInterval", (act: () => void) => setInterval(act, 1));
+}
+
+/** A page on which all is well, and what the server says from then on. */
+async function openWell() {
+  const says = { now: (): unknown => WELL, looks: 0 };
+  const page = open(
+    "/",
+    server({
+      "GET status": () => {
+        says.looks += 1;
+        return says.now();
+      },
+    }),
+  );
+  await page.sees("Reception");
+  await until("the warning is gone", () => !page.says(NONE));
+  return { page, says };
+}
+
+test("good news goes when it is too old, also while an answer is still due", async (t) => {
+  checkOften(t);
+  const { page, says } = await openWell();
+  says.now = never;
+  pass(15_000);
+  page.comeBack();
+  pass(2_000);
+  await aLittle();
+  assert.equal(says.looks, 2);
+  assert.ok(!page.says(NONE), "it is not too old yet");
+  pass(1_000);
+  await page.sees(ALARM);
+  assert.ok(page.says("This page cannot tell whether calls work."));
+  assert.ok(page.says(NONE));
+
+  says.now = () => WELL;
+  page.comeBack();
+  await until("all is well again", () => !page.says(ALARM) && !page.says(NONE));
+});
+
+test("one lost answer is an alarm only when the page knows nothing else", async (t) => {
+  checkOften(t);
+  const { page, says } = await openWell();
+  says.now = () => NO_ANSWER;
+  pass(10_000);
+  page.comeBack();
+  await until("the page has asked", () => says.looks === 2);
+  assert.ok(!page.says(ALARM) && !page.says(NONE));
+  says.now = () => WELL;
+  page.comeBack();
+  await until("the page has asked again", () => says.looks === 3);
+
+  says.now = () => NO_ANSWER;
+  pass(20_000);
+  await page.sees(ALARM);
+  assert.ok(page.says(NONE));
+  await aLittle();
+  assert.equal(says.looks, 4, "a server in trouble is not asked all the time");
+});
+
+test("what was so before a laptop slept is not shown for long after it", async (t) => {
+  checkOften(t);
+  // Someone can also set the clock back meanwhile.
+  for (const by of [-3_600_000, 3_600_000]) {
+    const { page, says } = await openWell();
+    // Nothing tells the page that it was asleep, and the engine may only be gone for a moment.
+    says.now = () => ({ ...WELL, engine: "unreachable" });
+    sleep(by);
+    await page.sees(NONE);
+    assert.ok(!page.says(ALARM), "the server does answer");
+  }
+});
+
+test("a page that nobody can see asks for nothing, and asks at once when it is seen", async (t) => {
+  hurry(t);
+  let asked = 0;
+  const counted = (answers: Server): Server => {
+    const all: Server = {};
+    for (const [route, answer] of Object.entries(answers)) {
+      all[route] = (body, headers) => {
+        asked += 1;
+        return answer(body, headers);
+      };
+    }
+    return all;
+  };
+  const quiet = async (page: Page) => {
+    page.leave();
+    // What is on its way still comes.
+    await aLittle();
+    const before = asked;
+    await aLittle(60);
+    assert.equal(asked, before);
+    page.comeBack();
+    await until("it asks again", () => asked > before + 5);
+  };
+  // It tries again and again to load the list.
+  const failing = open("/", counted(server({ "GET extensions": () => NO_ANSWER })));
+  await failing.sees("The server does not answer.");
+  await quiet(failing);
+
+  const code = { code: "the-code", expires_at: new Date(Date.now() + 600_000).toISOString() };
+  const pairing = counted(server({ "POST extensions/101/pairing": () => code }));
+  const page = open("/extensions/101", pairing);
+  await page.click("Pair a mobile phone");
+  await page.click("Show the code");
+  await page.sees("scan this code");
+  await quiet(page);
+
+  const added = { device: { username: "d2", password: "p", realm: "r" }, applied: true };
+  const adding = counted(server({ "POST extensions/101/devices": () => added }));
+  const desk = open("/extensions/101", adding);
+  await desk.click("Add a desk phone");
+  await desk.sees("The call engine is ready for this phone.");
+  await quiet(desk);
+});
+
+test("which phones there are is asked once, and again after a change", async (t) => {
+  hurry(t);
+  const devices: Device[] = [...RECEPTION.devices];
+  const code = { code: "the-code", expires_at: new Date(Date.now() + 600_000).toISOString() };
+  let looks = 0;
+  let lists = 0;
+  const page = open(
+    "/extensions/101",
+    server({
+      "GET status": () => {
+        looks += 1;
+        return { ...FINE, push: { apns: "not_configured", fcm: "ready" } };
+      },
+      "GET extensions": () => {
+        lists += 1;
+        return [{ ...RECEPTION, devices: [...devices] }];
+      },
+      "POST extensions/101/pairing": () => code,
+    }),
+  );
+  await until("many looks", () => looks > 10);
+  assert.equal(lists, 2, "once for the page, and once for its notices");
+  await page.click("Pair a mobile phone");
+  await page.click("Show the code");
+  await page.sees("scan this code");
+  assert.ok(!page.says("iPhones do not ring"));
+  const platform = "ios";
+  devices.push({ username: "d2", kind: "mobile", name: "Sam's", platform, created_at: TIME });
+  await page.sees("iPhones do not ring when the app is closed");
+});

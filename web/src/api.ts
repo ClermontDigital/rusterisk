@@ -210,6 +210,11 @@ export const UNREACHABLE = "unreachable";
 export const UNEXPECTED = "unexpected";
 
 const TIMEOUT = 30_000;
+/**
+ * Whoever looks at a page must not wait long to hear that nobody knows how things are. A little
+ * more than the 5 seconds that the server waits while another program holds its database.
+ */
+const STATUS_TIMEOUT = 6_000;
 /** A message can be 3 minutes long, which is 3 MB, and not every phone has a good connection. */
 const RECORDING_TIMEOUT = 120_000;
 
@@ -271,6 +276,8 @@ interface Options {
    * request can carry a key, and only a request can keep it out of the browser's cache.
    */
   recording?: boolean;
+  /** Milliseconds, when the answer is worth nothing for as long as others. */
+  limit?: number;
 }
 
 async function request<T>(method: string, path: string, options: Options = {}): Promise<T> {
@@ -314,7 +321,8 @@ async function send<T>(method: string, path: string, options: Options): Promise<
   if (method !== "GET") headers["Content-Type"] = "application/json";
   if (options.background) headers["X-Rusterisk-Background"] = "1";
   if (options.key !== undefined) headers.Authorization = `Bearer ${options.key}`;
-  const timeout = AbortSignal.timeout(options.recording ? RECORDING_TIMEOUT : TIMEOUT);
+  const usual = options.recording ? RECORDING_TIMEOUT : TIMEOUT;
+  const timeout = AbortSignal.timeout(options.limit ?? usual);
   const init: RequestInit = {
     method,
     headers,
@@ -412,7 +420,7 @@ export const api = {
     request<RecoveryCodes>("POST", "setup/finish", { body: { enrolment, totp } }),
 
   status: (background: boolean, signal?: AbortSignal) =>
-    request<Status>("GET", "status", { background, signal }),
+    request<Status>("GET", "status", { background, signal, limit: STATUS_TIMEOUT }),
   /** Gives the engine the change again that it has set aside. */
   tryAgain: () => request<Applied>("POST", "engine/try-again", { shownBy: "status" }),
 
