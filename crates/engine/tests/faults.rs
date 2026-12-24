@@ -6,6 +6,8 @@
 
 mod support;
 
+use std::time::Duration;
+
 use rustix::process::Signal;
 
 use crate::support::{
@@ -22,6 +24,8 @@ fn a_fault_ends_one_call_and_no_other() {
     let running = Running::start(&site);
     let [mut first, mut second] = phones(&site);
     let mut third = phone(&site, "103");
+    // It hears at once that its call broke, and not only when the threads compare their legs.
+    third.waits(Duration::from_secs(3));
     let mut call = connect(&mut first, &mut second);
     for _ in 0..3 {
         for number in ["*990", "*991", "*992"] {
