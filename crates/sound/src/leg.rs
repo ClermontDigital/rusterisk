@@ -6,7 +6,10 @@ use std::{
     time::Duration,
 };
 
-use types::{LegId, Net, Now, OfferId, Random, Sdp, Side, Unusable, limits::SOUND_PACKET_BYTES};
+use types::{
+    LegId, Net, Now, OfferId, Random, Sdp, Side, Unusable,
+    limits::{SOUND_PACKET_BYTES, SOUND_PACKETS_PER_SECOND},
+};
 
 use crate::{
     rtcp,
@@ -96,6 +99,8 @@ pub struct Leg {
     named: Option<Named>,
     sound: Way,
     reports: Way,
+    /// The second that has begun, and how many packets of sound have come in it.
+    came: (u64, usize),
     incoming: Incoming,
     outgoing: Outgoing,
     /// What we are called in our reports.
@@ -127,6 +132,7 @@ impl Leg {
             named: None,
             sound: Way::default(),
             reports: Way::default(),
+            came: (0, 0),
             incoming: Incoming::default(),
             outgoing: Outgoing::new(
                 now,
@@ -286,7 +292,8 @@ impl Leg {
     pub fn take(&mut self, now: Duration, from: SocketAddr, packet: &[u8]) -> Option<Frame> {
         let from = self.sender(from, packet)?;
         let (header, sound) = Header::read(packet)?;
-        if !self.sound.takes(from) {
+        // What others send does not use up what this phone may send.
+        if !self.sound.takes(from) || self.is_too_much(now) {
             return None;
         }
         let codec = self.codec_of(header.number)?;
@@ -301,6 +308,13 @@ impl Leg {
             codec,
             sound,
         })
+    }
+
+    fn is_too_much(&mut self, now: Duration) -> bool {
+        let (second, packets) = self.came;
+        let before = if second == now.as_secs() { packets } else { 0 };
+        self.came = (now.as_secs(), before.saturating_add(1));
+        before >= SOUND_PACKETS_PER_SECOND
     }
 
     /// The numbers of the other round count as well, because sound can be faster than an answer.

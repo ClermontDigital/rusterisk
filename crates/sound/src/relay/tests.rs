@@ -14,6 +14,9 @@ const OURS: OfferId = our(0);
 const A_IP: &str = "192.168.1.20";
 const B_IP: &str = "192.168.1.30";
 const C_IP: &str = "192.168.1.40";
+/// How much sound is in a packet.
+const PACKET: Duration = Duration::from_millis(20);
+
 /// Where their sound comes from.
 const A_AT: &str = "192.168.1.20:5004";
 const B_AT: &str = "192.168.1.30:6000";
@@ -115,6 +118,7 @@ impl Bench {
 
     /// Whether A and B hear each other, and at which ports.
     fn hear_each_other(&mut self, a: u16, b: u16) {
+        self.now += PACKET;
         let (a, b) = (format!("{A_IP}:{a}"), format!("{B_IP}:{b}"));
         self.spoken += 1;
         let packet = rtp(8, self.spoken, 0, 1, b"1");
@@ -468,6 +472,37 @@ fn packets_have_a_largest_size() {
     assert_eq!(heard.sound, sound);
     let sound = vec![0; 1501 - 12];
     assert_eq!(bench.packet(10000, A_AT, &rtp(8, 2, 0, 1, &sound)), []);
+}
+
+#[test]
+fn packets_in_a_second() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8", "8");
+    bench.hear_each_other(5004, 6000);
+    let mut sequence = 2000;
+    let mut heard = |bench: &mut Bench, packets| {
+        let packets = 0..packets;
+        let heard = packets.filter(|_| {
+            sequence += 1;
+            let packet = rtp(8, sequence, 0, 1, b"1");
+            !bench.packet(10000, A_AT, &packet).is_empty()
+        });
+        heard.count()
+    };
+    for second in [7, 8, 20] {
+        bench.now = Duration::from_secs(second);
+        // What comes from anywhere else does not count.
+        for n in 0..200 {
+            let packet = rtp(8, n, 0, 9, b"1");
+            assert_eq!(bench.packet(10000, C_AT, &packet), []);
+            assert_eq!(bench.packet(10000, "192.168.1.20:7000", &packet).len(), 0);
+        }
+        assert_eq!(heard(&mut bench, 100), 100);
+        bench.now += Duration::from_millis(999);
+        assert_eq!(heard(&mut bench, 100), 50);
+        // The other one is still heard.
+        bench.heard(10002, B_AT, &rtp(8, 2000 + second as u16, 0, 1, b"1"));
+    }
 }
 
 #[test]

@@ -35,6 +35,7 @@ impl Pair {
 
     /// Whether A hears a packet that comes to B's port from here.
     fn is_heard(&mut self, from: &str) -> bool {
+        self.bench.now += PACKET;
         self.sequence += 1;
         let packet = rtp(8, self.sequence, 0, 1, b"1");
         let out = self.bench.packet(10002, from, &packet);
