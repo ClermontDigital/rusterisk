@@ -29,10 +29,11 @@ pub struct Party {
     /// The last thing that it has said.
     text: Option<Sdp>,
     /// Sound has worked with that. Then it can have an answer at once if it says the same again.
+    /// Says nothing while a round is open.
     is_good: bool,
     /// Which words of the other phone it was told, whether it liked them or not.
     knows: Option<OfferId>,
-    /// Which ones we have tried to tell it.
+    /// Which ones we have tried to tell it in vain.
     tried: Option<OfferId>,
     /// How often that has crossed an offer of its own.
     crossed: u8,
@@ -308,7 +309,6 @@ impl Party {
         };
         let is_new = !self.is_good || self.text.as_ref() != Some(&sdp);
         self.text = Some(sdp.clone());
-        self.is_good = false;
         self.round = Some(Round {
             id,
             stage: Stage::Asked,
@@ -343,7 +343,7 @@ impl Party {
 
     /// It was told these words, or cannot be told now.
     fn has_heard(&self, words: Option<OfferId>) -> bool {
-        self.round.is_none() && (self.knows == words || self.tried == words)
+        self.knows == words || self.tried == words
     }
 
     /// It has begun a round, and that one is not over.
@@ -360,7 +360,6 @@ impl Party {
 
     fn told(&mut self, words: Option<OfferId>) {
         self.knows = words;
-        self.tried = words;
         self.crossed = 0;
     }
 

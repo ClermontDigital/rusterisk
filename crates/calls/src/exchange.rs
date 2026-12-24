@@ -534,7 +534,7 @@ impl Exchange {
                 let why = Rejection::NotAcceptable;
                 out.push(Output::Signal(SignalOrder::Reject { leg, id, why }));
             }
-            if let Some(id) = known.opens.take() {
+            if let Some(id) = known.opens {
                 out.push(Output::Sound(SoundOrder::Withdraw { leg, id }));
             }
         }

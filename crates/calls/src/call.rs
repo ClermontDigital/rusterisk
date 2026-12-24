@@ -284,7 +284,7 @@ impl Call {
     /// Lets sound look at what a phone has said that has answered, and make what the caller will be
     /// told. There is only one such phone at a time.
     fn try_next(&mut self, office: &mut Office) -> Outcome {
-        let is_free = self.first.is_none() && !matches!(self.reply, Reply::Asked);
+        let is_free = !matches!(self.reply, Reply::Asked);
         let mut ringing = self.ringing.iter();
         let place = ringing.position(|phone| phone.answer.is_some());
         let Some(place) = place.filter(|_| is_free) else {
@@ -387,7 +387,8 @@ impl Call {
         if self.ringing.is_empty() && self.first.is_none() {
             return self.next(office);
         }
-        self.try_next(office)
+        // If someone else has answered, that one has its turn when sound has made its reply.
+        Ok(())
     }
 
     /// These are the phones that there are now. Any other one can neither talk nor ring.
