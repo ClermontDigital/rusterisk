@@ -1350,6 +1350,65 @@ fn legs_do_not_depend_on_each_other() {
     world.no_event();
 }
 
+/// The end of a leg that makes room for a call for help takes the lane for emergencies.
+#[test]
+fn a_leg_that_has_ended_before_it_began_does_not_begin() {
+    let mut world = World::new();
+    let contact = Phone::ben().register(&mut world);
+    let number = ToSend::Number(FullNumber::parse("+61733334444").unwrap());
+    let trunk = TrunkId(1);
+    for (n, to) in [
+        (1, bens_phone(contact)),
+        (2, Destination::Trunk { trunk, number }),
+    ] {
+        let leg = leg(n);
+        world.end(leg, Cause::MadeRoom);
+        world.order(SignalOrder::Call {
+            leg,
+            record: record(),
+            to,
+            shown: Shown {
+                number: None,
+                name: None,
+            },
+            call: None,
+            sdp: sdp(OFFER),
+        });
+        // What else has waited behind that.
+        let (lane, legs) = (Lane::Ordinary, vec![leg]);
+        world.order(SignalOrder::Ask { leg });
+        world.order(SignalOrder::Check { lane, legs });
+        world.nothing_went_out();
+        world.no_event();
+        world.no_leg_is_left();
+    }
+    // In their usual order.
+    call(&mut world, leg(3), contact);
+    let invite = world.got_one(BEN_AT, "INVITE");
+    world.end(leg(3), Cause::MadeRoom);
+    world.send(BEN_AT, &invite.reply("180 Ringing", "ben", ""));
+    world.got_one(BEN_AT, "CANCEL");
+    world.no_event();
+}
+
+#[test]
+fn only_so_many_ends_that_came_early_are_kept() {
+    let mut world = World::new();
+    let contact = Phone::ben().register(&mut world);
+    let most = types::limits::ENDED_CALLS;
+    let last = u64::try_from(most).unwrap();
+    for n in 0..=last {
+        world.end(leg(n), Cause::MadeRoom);
+    }
+    assert_eq!(world.sip.ended_early.len(), most);
+    call(&mut world, leg(1), contact);
+    call(&mut world, leg(last), contact);
+    world.nothing_went_out();
+    // The oldest one has given way.
+    call(&mut world, leg(0), contact);
+    world.got_one(BEN_AT, "INVITE");
+}
+
 #[test]
 fn a_phone_that_has_just_moved_rings_where_it_is_now() {
     let mut world = World::new();

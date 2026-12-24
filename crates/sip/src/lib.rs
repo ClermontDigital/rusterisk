@@ -19,7 +19,7 @@ mod transaction;
 
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -142,6 +142,8 @@ pub struct Sip {
     registrar: Registrar,
     replies: Replies,
     legs: Legs,
+    /// The last legs that the exchange has ended and that were not here.
+    ended_early: VecDeque<LegId>,
     begun: Option<Begun>,
     cannot_register: Complaints,
     ran_out: Complaints,
@@ -161,6 +163,7 @@ impl Sip {
             registrar: Registrar::default(),
             replies: Replies::default(),
             legs: Legs::default(),
+            ended_early: VecDeque::new(),
             begun: None,
             cannot_register: Complaints::default(),
             ran_out: Complaints::default(),
@@ -281,6 +284,9 @@ impl Sip {
         self.begin(out);
         let now = now.since_start;
         match order {
+            SignalOrder::Call { leg, .. } if self.ended_early.contains(&leg) => {
+                debug!(?leg, "a leg has ended before it began");
+            }
             SignalOrder::Call {
                 leg,
                 record,
@@ -308,6 +314,7 @@ impl Sip {
                 self.step(now, leg, out, |leg, cx| leg.answer(&sdp, cx));
             }
             SignalOrder::End { leg, why } => {
+                self.remember_end(leg);
                 self.step_or(None, now, leg, out, |leg, cx| leg.end(why, cx));
             }
             SignalOrder::Offer { leg, id, sdp } => {
@@ -531,6 +538,19 @@ impl Sip {
         self.begin(out);
     }
 
+    /// An end that makes room for a call for help overtakes the order to call. That leg must not
+    /// begin any more. No two legs have the same name, so it does not matter for how long it is
+    /// kept here.
+    fn remember_end(&mut self, leg: LegId) {
+        if leg.maker != Maker::Exchange || self.legs.has(leg) {
+            return;
+        }
+        if self.ended_early.len() >= limits::ENDED_CALLS {
+            self.ended_early.pop_front();
+        }
+        self.ended_early.push_back(leg);
+    }
+
     /// In case a message about a leg got lost between the exchange and us. `theirs` are the legs
     /// that the exchange has in this lane.
     fn compare(&mut self, now: Duration, lane: Lane, theirs: &[LegId], out: &mut Out) {
@@ -546,8 +566,10 @@ impl Sip {
             error!(?leg, "the exchange does not know this leg");
             self.step_or(None, now, leg, out, |leg, cx| leg.end(Cause::Broken, cx));
         }
-        // One that is still finishing its messages has been reported already.
-        for leg in theirs.into_iter().filter(|leg| !self.legs.has(*leg)) {
+        // One that is still finishing its messages has been reported already. And the end of one that
+        // never began can have overtaken this.
+        let is_missing = |leg: &LegId| !self.legs.has(*leg) && !self.ended_early.contains(leg);
+        for leg in theirs.into_iter().filter(is_missing) {
             error!(?leg, "the exchange has a leg that is not here");
             out.events.push(broken(leg));
         }
