@@ -349,12 +349,12 @@ jobs:
           fi
       # The design stands on its own. A few pages may name Asterisk, to say that this is none, and a
       # list of common passwords has the word as well.
-      # server/ and web/ are left out until they have moved to the new engine.
+      # web/ is left out until it has moved to the new engine.
       - name: Nothing of Asterisk
         run: |
           if git grep -inI asterisk -- . ':!README.md' ':!docs/ARCHITECTURE.md' \
             ':!docs/architecture/decisions.md' ':!.github/workflows/test.yml' \
-            ':!server' ':!web'; then
+            ':!server/src/types/common_passwords.txt' ':!web'; then
             echo "::error::Only the pages in this list may name it"
             exit 1
           fi
