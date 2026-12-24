@@ -15,10 +15,12 @@ Desk phones, a mobile app, lines to the outside, voicemail by email, and web pag
 | Transfer, music, voicemail, lines to the outside, emergency calls | Designed, not built yet |
 | Server: accounts, extensions, pairing, mail, pushes | Written for an earlier design. Being moved to the new engine, and does not build until then |
 | Web pages | Work, and are tested without a server |
-| Installation, updates and backups | Written for an earlier design. Do not use them yet |
+| Installation, updates and backups | Written for an earlier design, whose files still name Asterisk. They cannot work with the new engine and are being replaced. Do not use them yet |
 | Mobile app and SDK | In a repository of their own, not public yet |
 
-An earlier version of Rusterisk was a management service for Asterisk. This one replaces it.
+An earlier version of Rusterisk was a management service for Asterisk. This one replaces it, and nothing of Asterisk stays in it.
+
+The engine and the server are written in Rust. Around them, the web pages are TypeScript, the proxy in front is nginx, and the installer is a shell script. The tests that place calls between softphones are Python.
 
 ## Try it
 
@@ -75,7 +77,7 @@ Read more:
 
 Rusterisk is licensed under the [Apache License 2.0](LICENSE).
 
-The web pages contain React and uqr under the MIT licence, and the Atkinson Hyperlegible fonts under the SIL Open Font License. The server's list of common passwords comes from SecLists, under the MIT licence. Their texts are in [web/public/licences](web/public/licences).
+The web pages contain React and uqr under the MIT licence, and the Atkinson Hyperlegible fonts under the SIL Open Font License. The server's list of common passwords comes from SecLists, under the MIT licence. The texts for the fonts and the list are in [web/public/licences](web/public/licences). Those for React and uqr are added there when the pages are built.
 
 ## Affiliation
 
