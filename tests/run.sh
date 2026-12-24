@@ -7,7 +7,7 @@
 #   tests/run.sh --both      the engine with the real server, and each of them stops and comes back
 #   tests/run.sh --disks     the same, with disks that are full, slow, broken or older copies
 #   tests/run.sh --hostile   messages that nobody should send, while two phones talk
-#   tests/run.sh --faults    an engine that breaks when someone dials *990 to *993
+#   tests/run.sh --faults    an engine that breaks when someone dials *990 to *995
 #   tests/run.sh --stand-ins phones that other people have written
 #
 # Everything has the number of this run in its name, and nothing is published on this computer. So
