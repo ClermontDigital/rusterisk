@@ -152,9 +152,13 @@ fn a_handshake_is_quick() {
                 time
             })
             .collect();
+        let first = times[0];
         let (middle, most) = middle_and_most(&mut times);
         let version = version.version;
-        eprintln!("{role} with {version:?}: a handshake takes {middle:?}, and at most {most:?}");
+        eprintln!(
+            "{role} with {version:?}: a handshake takes {middle:?}, and at most {most:?}. The \
+             first one after the start took {first:?}"
+        );
         assert!(middle <= HANDSHAKE);
     }
 }
