@@ -45,6 +45,8 @@ pub enum Fault {
     NoAnswer,
     /// Has no time to use a new site.
     IsBusy,
+    /// Does not know yet which site is on its disk, so it takes none without phones.
+    HasNotRead,
     /// Uses the site, but has no room for it on its disk.
     CannotSave,
     /// Uses the site, and says so only when the test calls `answers`.
@@ -55,6 +57,16 @@ pub enum Fault {
     /// Sends its whole journal to every server, whatever was saved.
     SendsAllAgain,
 }
+
+// The words of the real one, in `crates/engine/src/link.rs`. It has more of them.
+const NO_SITE: &str =
+    "The engine has no site yet, so there are no phones. It waits for the server.";
+pub const DISK_IS_BEHIND: &str = "The engine cannot write to its disk, and tries again every 10 \
+     seconds. Until then, a new start would begin with what is older.";
+const TOO_EARLY: &str = "The engine does not know yet which site is on its disk, so it takes none \
+     without phones. Send it again.";
+const SET_ASIDE: &str =
+    "The engine has failed with a site of the server, and goes on without it. Its revision:";
 
 /// Often enough for a test that does not wait for long.
 const ALIVE_EVERY: Duration = Duration::from_millis(20);
@@ -672,8 +684,19 @@ impl State {
             minutes: 0,
             overseas_minutes: 0,
             dropped: vec![([198, 51, 100, 7].into(), 12)],
-            warnings: vec!["Nothing is kept on the disk yet.".into()],
+            warnings: self.warnings(),
         }
+    }
+
+    /// Everything that somebody should look at.
+    fn warnings(&self) -> Vec<Box<str>> {
+        let texts = [
+            self.site.is_none().then_some(NO_SITE),
+            (!self.is_saved).then_some(DISK_IS_BEHIND),
+        ];
+        let texts = texts.into_iter().flatten().map(Into::into);
+        let aside = self.set_aside.map(|it| format!("{SET_ASIDE} {it}").into());
+        texts.chain(aside).collect()
     }
 
     fn problems(&self, new: &Site, allow: Allow) -> Vec<Broken> {
@@ -690,6 +713,16 @@ impl State {
         if self.fault == Fault::IsBusy {
             let rule = "The engine has too much to do to take it now. Send it again.";
             return vec![problem("site", rule)];
+        }
+        let phones = |site: &Site| {
+            site.extensions
+                .iter()
+                .map(|e| e.devices.len())
+                .sum::<usize>()
+        };
+        let is_too_early = self.fault == Fault::HasNotRead && self.site.is_none();
+        if is_too_early && phones(new) == 0 && !allow.other_database {
+            return vec![problem("site", TOO_EARLY)];
         }
         let rows = new.extensions.iter().flat_map(|extension| {
             let devices = extension.devices.iter();
@@ -715,12 +748,6 @@ impl State {
         }
         let Some(old) = &self.site else {
             return Vec::new();
-        };
-        let phones = |site: &Site| {
-            site.extensions
-                .iter()
-                .map(|e| e.devices.len())
-                .sum::<usize>()
         };
         let mut problems = Vec::new();
         if old.database != new.database && !allow.other_database {
