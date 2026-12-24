@@ -139,7 +139,8 @@ impl Office {
                 {
                     let number = got.header("CSeq").split(' ').next().unwrap();
                     let (from, to) = (got.header("From"), got.header("To"));
-                    let (via, call) = (got.header("Via"), got.header("Call-ID"));
+                    // Damage can have made several of one.
+                    let (via, call) = (got.all("Via").join(","), got.header("Call-ID"));
                     for (method, body) in [
                         ("ACK", ""),
                         ("ACK", ANSWER),
@@ -299,6 +300,42 @@ fn a_short_request_gets_no_long_reply() {
     world.got_one(ANNA_AT, "200");
 }
 
+/// Only the first `Via` is ours to judge. The others go back as they came, and stay in their line.
+#[test]
+fn whatever_is_in_the_other_vias_goes_back() {
+    let options = |via: &str| {
+        let mut world = World::new();
+        let request = format!(
+            "OPTIONS sip:a SIP/2.0\r\nv:SIP/2.0/UDP a\r\nv:{via}\r\nf:<sip:a>\r\nt:<sip:a>\r\n\
+             i:1\r\nCSeq:1 OPTIONS\r\nx:{}\r\n\r\n",
+            "y".repeat(200)
+        );
+        world.send(ANNA_AT, &request);
+        let got = world.got_one(ANNA_AT, "200");
+        assert!(got.text.len() <= 2 * request.len(), "{}", got.text);
+        got
+    };
+    let names = |got: &Got| {
+        let lines = got.text.split("\r\n");
+        let names = lines.map(|line| line.split(": ").next().unwrap().to_owned());
+        names.collect::<Vec<_>>()
+    };
+    let usual = names(&options("SIP/2.0/UDP b;branch=z9hG4bK2"));
+    for via in [
+        "\u{10}?_s12",
+        "f(\u{12}#nch=z9hG4bK1010",
+        "\0\u{b}\u{c}\u{1b}[2J\u{7f}",
+        // Ends of lines, but not in SIP.
+        "a\u{85}Evil: yes\u{2028}Evil: yes",
+        "Evil: yes",
+        "a\r\n Evil: yes",
+    ] {
+        let got = options(via);
+        assert_eq!(got.all("Via")[1..], [via.replace("\r\n", "")]);
+        assert_eq!(names(&got), usual, "{via:?}");
+    }
+}
+
 proptest! {
     #[test]
     fn a_stranger_gets_at_most_twice_what_they_sent(
@@ -355,7 +392,10 @@ proptest! {
             office.world.act(|sip, now, out| sip.received(now, path(from), &bytes, out));
             // A reply repeats what the phone said, with the damage in it.
             let is_reply = |got: &Got| got.text.starts_with("SIP/2.0 ");
-            office.world.packets.retain(|(_, got)| !is_reply(got));
+            office.world.packets.retain(|(_, got)| {
+                assert!(got.all("Evil").is_empty(), "{}", got.text);
+                !is_reply(got)
+            });
             office.look();
             office.do_something(what, which);
         }

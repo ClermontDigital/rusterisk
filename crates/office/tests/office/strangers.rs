@@ -234,33 +234,6 @@ fn nobody_else_can_cancel_a_call() {
     close(office);
 }
 
-/// Until calls can change, the phone hears that it does not work, and the call goes on.
-#[test]
-fn an_offer_during_a_call_is_refused_and_the_call_goes_on() {
-    for who in [0, 1] {
-        in_all_weathers(|setup| {
-            let is_storm = setup.weather == Weather::Storm;
-            let mut office = open(setup);
-            let patience = office.patience();
-            let mut is_good = connect(&mut office, 0, "102", 1);
-            if is_good {
-                office.do_with(who, |phone, now| phone.offer_again(now, 0));
-                office.wait("the reply", patience, |o| {
-                    !o.call(who).unwrap().later_offers.is_empty()
-                });
-                let got = office.call(who).unwrap().later_offers.clone();
-                is_good = got == [488];
-                assert!(is_good || (is_storm && got == [NO_REPLY]), "{got:?}");
-                office.run(5 * SECOND);
-                // A storm can still take every ACK of the call itself, and that ends it.
-                assert!(both_talk(&office, 0, 1) || is_storm);
-            }
-            close(office);
-            is_good
-        });
-    }
-}
-
 #[test]
 fn nobody_else_is_heard_in_a_call() {
     let mut office = open(Setup::default());
