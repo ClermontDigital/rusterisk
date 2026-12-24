@@ -6,7 +6,7 @@
 
 use std::{
     fmt::{self, Display, Write},
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 
 use types::Sdp;
@@ -531,7 +531,7 @@ impl Echo {
         }
         let to: Box<str> = without_end(headers.all(Name::To).next()?).into();
         let echo = Self {
-            port: via.port_for_replies(),
+            port: via.port_for_replies(source),
             head: head.0.into(),
             routes: routes.0.into(),
             has_tag: tag(&to).is_ok_and(|tag| tag.is_some()),
@@ -840,6 +840,8 @@ fn param<'a>(params: &[(&'a str, Option<&'a str>)], name: &str) -> Option<&'a st
 struct Via {
     transport: Box<str>,
     sent_by: Box<str>,
+    /// `None` if the sender gives itself a name.
+    address: Option<IpAddr>,
     port: Option<u16>,
     /// Empty for phones that follow the older RFC 2543.
     branch: Box<str>,
@@ -867,6 +869,7 @@ impl Via {
         Some(Self {
             transport: transport.into(),
             sent_by: format!("{host}{its_port}").into(),
+            address: host.trim_matches(['[', ']']).parse().ok(),
             port,
             branch: branch.into(),
             params: params.iter().map(owned).collect(),
@@ -880,8 +883,16 @@ impl Via {
     }
 
     /// As in section 18.2.2 of RFC 3261. Some phones send from one port and listen on another.
-    fn port_for_replies(&self) -> Option<u16> {
-        (!self.asks_for_port()).then(|| self.port.unwrap_or(SIP_PORT))
+    ///
+    /// In one case we do not follow it. If the request came from another address than the sender
+    /// believes to have, a router on the way has changed the address, and with it the port. At the
+    /// port that the sender names, the router knows nobody, so the reply would be lost.
+    fn port_for_replies(&self, source: Option<SocketAddr>) -> Option<u16> {
+        let source = source.map(|source| source.ip().to_canonical());
+        let believed = self.address.map(|address| address.to_canonical());
+        let is_changed = source.zip(believed).is_some_and(|(a, b)| a != b);
+        let goes_back = self.asks_for_port() || is_changed;
+        (!goes_back).then(|| self.port.unwrap_or(SIP_PORT))
     }
 
     /// Says where the request really came from.
