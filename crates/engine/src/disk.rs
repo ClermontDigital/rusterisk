@@ -449,7 +449,9 @@ impl<F: Files> DiskThread<F> {
         let now = self.clock.now().since_start;
         self.kept.due(now);
         self.reserve.due(&self.files, now);
-        if let Some(shelf) = self.shelf.as_mut().filter(|_| self.reserve.is_missing()) {
+        if let Some(shelf) = &mut self.shelf
+            && self.reserve.is_missing(&self.files)
+        {
             shelf.reserve_is_gone();
         }
     }
@@ -466,7 +468,7 @@ impl<F: Files> DiskThread<F> {
             renumbered: self.kept.renumbered(),
             failed_at: self.kept.failed_at().to_vec(),
             reads_nothing: self.kept.reads_nothing(),
-            is_full: self.reserve.is_missing(),
+            is_full: self.reserve.is_missing(&self.files),
             is_behind: self.kept.is_behind() || journal.is_some(),
             is_slow: false,
         };

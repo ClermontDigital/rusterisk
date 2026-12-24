@@ -54,6 +54,7 @@ The first release has none of these: phones that ring in turn, calls to satellit
 | `crates/sound` | SDP, RTP, and the way of the sound from one phone to the other |
 | `crates/messages` | Voicemail files and prompts |
 | `crates/preface` | The line in front of a connection that the proxy passes on, see "The proxy". Nothing uses it yet |
+| `crates/steady` | The queue of the log and the watchdog, see "Inside the engine". It uses nothing else, so that other programs can have both |
 | `crates/engine` | The program `rusterisk-engine`: sockets, clock, threads and disk for the crates above |
 | `crates/office` | A whole office in one process, in fake time. Only for tests |
 | `server/` | The program `rusterisk-server`: API, sign-in, database, pushes and mail |
@@ -99,7 +100,7 @@ Both sockets accept one user each, which the kernel vouches for: `engine.sock` t
 | Sound | The sockets for sound, and `Sound` |
 | Link | The connection of the server. Reads and checks a whole site without holding up a call |
 | Disk, two | The site and the journal, and recordings |
-| Log | What the engine writes to its output. While Docker is stopped, nobody reads that. So no other thread ever waits for it: what has no room is counted, and the log says where lines are missing and how many. Warnings have some room of their own. **Planned:** so does each call to 000. Each entry is one line of at most 4,000 characters, whatever text of others is in it |
+| Log | What the engine writes to its output. While Docker is stopped, nobody reads that. So no other thread ever waits for it: what has no room is counted, and the log says where lines are missing and how many. Warnings have some room of their own. **Planned:** so does each call to 000. Each entry is one line of at most 4,000 bytes, whatever text of others is in it |
 | Watchdog | Looks once a second whether every thread has moved on, but not those for the disk and the log, and ends the process when one has missed five checks in a row. It counts checks and not seconds, so a machine that was paused loses no calls |
 
 One thread owns all calls, because a transfer, a group, a limit and "an emergency call takes the place of another call" concern several calls at once. With one owner there are no locks.
@@ -256,7 +257,7 @@ The server saves an entry and its number in one database transaction and then co
 - **If somebody else has a number by now** that an extension of the older site has, whoever has a phone keeps it. The other one gets a free number until the server has sent its site, and the status names the numbers.
 - **The list refuses fields that it does not know,** on purpose. So whoever adds one later has to know: after going back to an older engine, no phone counts until the server has sent its site.
 
-This accepts two cases. If the disk took nothing of a new site, not even the note in `starts.json`, or if somebody puts a whole old volume back, what that site had removed works until the server has sent it again. If the disk took the note and not the list, that is so for desk phones, but not for apps and browsers. In both, `saved` was never true. The server is on the same machine.
+This accepts two cases. If the disk took nothing of a new site, not even the note in `starts.json`, or if somebody puts a whole old volume back, what that site had removed works until the server has sent it again. If the disk took the note and not the list, that is so for desk phones, but not for apps and browsers. In both, `saved` was never true. The same holds for a moment whenever the engine has no time to take a change: the site before it stays in use, the page says that the change is not applied, and the server sends it again after 30 seconds at the latest. It is different if the engine itself ends with a change: then the server waits longer, or does not send that one again by itself, see "A site that was set aside".
 
 **If the engine fails while it begins to use a new site,** that one is set aside at once. For this, the engine writes down which one it is about to use, unless that site has already run for a minute and the engine has not failed with it since. The mark goes when the site is saved, or when it has run for a minute. Until then the next start would not find that site, and would blame the good one that it finds instead. If the disk does not take the mark, the site is used without one, or a full disk could hold up the removal of a stolen phone.
 
@@ -271,7 +272,7 @@ This accepts two cases. If the disk took nothing of a new site, not even the not
 
 **A kept site that breaks a rule** is used all the same, and the status says which rule. The engine has written it itself, and a release with stricter rules must not leave an office without phones. Only a site that comes from the server is refused.
 
-**If the disk is full,** the engine gives up its `reserve` and tries once more, and the status says so. It makes the file again when there is room. Until then, what is left is for sites, the notes about starts, and the entries of `Emergency`. Those of `Calls` and `Lines` wait in memory, or a few busy days could use it up.
+**If the disk is full,** the engine gives up its `reserve` and tries once more, and the status says so at once. It looks once a minute whether there is room again, and then makes the file again. Until then, what is left is for sites, the notes about starts, and the entries of `Emergency`. Those of `Calls` and `Lines` wait in memory, or a few busy days could use it up.
 
 **If the disk does not answer,** nobody waits for it for long. A start waits 10 seconds, begins without a site and says so, and hears all the same when it is asked to stop. What comes from the disk later is used only if the server has not brought a site by then. Until the engine knows what is on the disk, and while it reads nothing from it, it refuses a site without phones, unless the server says that it may be one of another database. A server that has lost its data would otherwise take the phones away. The phones have to sign in again in that case.
 
