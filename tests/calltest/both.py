@@ -12,13 +12,13 @@ import shutil
 import sqlite3
 import threading
 import time
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager
 
 from .audio import TONE_A, TONE_B
 from .host import host, kill, start, stop
 from .link import Server
 from .office import NAME, Changes, Office, is_well
-from .results import Failed, check, run, wait_until
+from .results import Failed, check, run, say, wait_until
 from .served import REMOVED_WITHIN, Talkers
 from .sip import ring
 from .site import engine, sip_answers
@@ -47,9 +47,9 @@ def everything():
         talkers = Talkers(first, second)
         run("b3", phones_go, office, talkers)
         run("b4", server_goes, office, talkers)
-        attempt("b6", older_database, office, talkers)
-        attempt("b7", other_database, office, talkers)
-    attempt("b8", start_empty, office)
+        run_and_put_back("b6", older_database, office, talkers)
+        run_and_put_back("b7", other_database, office, talkers)
+    run_and_put_back("b8", start_empty, office)
     run("b9", held_database, office)
     # Now one site has worked for a minute. So the engine has that one, whatever it is doing when it
     # is killed. d11 has the case that it has none. And b9 must not come after a site that was set
@@ -61,7 +61,7 @@ def everything():
     run("b13", fails_with_a_change, office)
 
 
-def attempt(test, function, office, *others):
+def run_and_put_back(test, function, office, *others):
     """These put another database in the place of the right one. If one of them stops half way, the
     next ones get the right one back, and a server whose pages are not shut.
     """
@@ -70,8 +70,8 @@ def attempt(test, function, office, *others):
         right.backup(copy)
     if run(test, function, office, *others):
         return
-    with suppress(Failed, OSError, sqlite3.Error):
-        office.devices = devices
+    office.devices = devices
+    try:
         stop("server")
         shutil.copyfile(RIGHT, DATABASE)
         with closing(sqlite3.connect(DATABASE, isolation_level=None)) as right:
@@ -81,6 +81,8 @@ def attempt(test, function, office, *others):
         office.agree(AGAIN)
         host("server")
         office.agree(AGAIN)
+    except (Failed, OSError, sqlite3.Error) as e:
+        say(f"after {test}, the right database is not back in use: {e}")
 
 
 def is_pending(state):
