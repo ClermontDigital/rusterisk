@@ -20,7 +20,7 @@ from .softphone import PhoneError, Side, local_address_towards, talk, wait_for_r
 from .tests import AT_ONCE
 
 NUMBERS = {str(number): 1 for number in (101, 102, 121, 122, 131, 132, 141, 142, 151, 152, 161, 162,
-                                         171, 172)}
+                                         171, 172, 181, 182)}
 SCENARIOS = "/opt/stand_ins/sipp"
 GIVES_UP = 32  # seconds until a 200 without an ACK ends the call
 PACKETS = 50  # in a second
@@ -38,7 +38,8 @@ def everything():
                     ("t4", no_ack, site, "141", "142"),
                     ("t5", caller, site, "151", "152", "odd_headers"),
                     ("t6", callee, site, "161", "162", "answers_at_once"),
-                    ("t7", callee, site, "171", "172", "answers_early")):
+                    ("t7", callee, site, "171", "172", "answers_early"),
+                    ("t9", library_is_asked, site, "181", "182")):
                 pool.submit(run, test, function, *args)
         run("t8", nothing_left, server)
 
@@ -124,6 +125,23 @@ def is_up(rsip, when, seconds=2):
     check(count > 0.9 * PACKETS * seconds, f"{when}, it heard {count} packets in {seconds} s")
 
 
+def change(rsip, order, *codecs):
+    """The answer to it has to name exactly these codecs, if there are any here."""
+    got = rsip.tell(order, "changed")
+    wanted = " ".join(["changed 200", *codecs])
+    check(got == wanted if codecs else got.startswith(wanted), f"{order}: {got}, not {wanted}")
+
+
+def changes_codec(rsip, phone):
+    """Nobody converts sound, so the engine has to ask the softphone each time."""
+    for codec in ("0", "8", "0"):
+        since = phone.mark()
+        change(rsip, f"only {codec}", codec)
+        phone.wait("CALL_REMOTE_SDP", since=since, timeout=2)
+        time.sleep(0.5)  # for what was on its way
+        is_up(rsip, f"after the change to codec {codec}")
+
+
 def end(phone, by):
     """The other side has hung up at this time. The phone has to know, and must have heard itself
     until then, since the last thing that happened."""
@@ -149,13 +167,13 @@ def library_holds(site, number, other):
         check(got == "talking", f"{other} calls {number} and is {got}")
         is_up(rsip, "after the answer")
         for order in ("hold", "resume"):
-            got = rsip.tell(order, "changed")
-            check(got == "changed 200", f"{order}: {got}")
+            change(rsip, order)
             time.sleep(0.5)  # for what was on its way
             if order == "hold":
                 count = rsip.heard_for(2)
                 check(count == 0, f"it is on hold, and {count} packets came")
         is_up(rsip, "after the hold", 3)
+        changes_codec(rsip, phone)
         started = time.monotonic()
         rsip.tell("hang up", "ended")
         return end(phone, started)
@@ -176,10 +194,30 @@ def library_is_held(site, number, other):
         # The engine does not have to say anything here, but if it does, the library has to agree.
         told = [line for line in rsip.lines if line.startswith("other side")]
         is_up(rsip, "after the hold", 3)
+        changes_codec(rsip, phone)
         phone.hangup()
         rsip.wait("ended", timeout=AT_ONCE)
         phone.wait("CALL_CLOSED", since=phone.since, timeout=5)
         return f"{hears_itself(phone)}\nThe library was told: {', '.join(told) or 'nothing'}"
+
+
+def library_is_asked(site, number, other):
+    """t9. Each of the two asks for a change, and then the engine has to ask the other one."""
+    with Rsip(site, number) as caller, Rsip(site, other) as callee:
+        got = caller.tell(f"call {other}", "talking", "refused")
+        check(got == "talking", f"{number} calls {other} and is {got}")
+        callee.wait("talking")
+        caller.tell("speak", "speaking")
+        is_up(caller, "after the answer")
+        for codec, first, second in (("0", caller, callee), ("8", callee, caller),
+                                     ("0", callee, caller), ("8", caller, callee)):
+            change(first, f"only {codec}", codec)
+            got, wanted = second.wait("other side"), f"other side sendrecv {codec}"
+            check(got == wanted, f"{second.number} was told: {got}, not {wanted}")
+            time.sleep(0.5)  # for what was on its way
+            is_up(caller, f"after the change to codec {codec}")
+        caller.tell("hang up", "ended")
+        callee.wait("ended", timeout=AT_ONCE)
 
 
 _ports = iter(range(16000, 17000, 10))

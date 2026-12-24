@@ -13,5 +13,12 @@ publish = false
 
 [dependencies]
 rsipstack = { version = "=0.8.13", default-features = false, features = ["platform-tokio"] }
-tokio = { version = "1.50", features = ["io-std", "io-util", "macros", "net", "rt-multi-thread"] }
+tokio = { version = "1.50", features = [
+    "io-std",
+    "io-util",
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "time",
+] }
 tokio-util = "0.7"
