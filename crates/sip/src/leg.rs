@@ -255,11 +255,13 @@ impl Leg {
         if let Invite::Received(invite) = &mut self.invite
             && let Some(echo) = invite.echo()
         {
-            let mut draft = echo.reply(code, &self.tag);
-            if code > 100 {
-                draft = draft.header("Contact", contact(cx.office));
+            let draft = echo.reply(code, &self.tag);
+            if code == 100 {
+                invite.progress(self.path, draft.finish(None), cx.out);
+            } else {
+                let draft = draft.header("Contact", contact(cx.office));
+                invite.ring(cx.now, self.path, draft.finish(sdp), cx.out);
             }
-            invite.progress(self.path, draft.finish(sdp), cx.out);
         }
     }
 

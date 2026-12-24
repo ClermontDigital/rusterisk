@@ -20,6 +20,9 @@ const ROUND_TRIP: Duration = Duration::from_millis(500);
 const LONGEST_GAP: Duration = Duration::from_secs(4);
 /// 64 times T1. Nobody waits longer than this.
 pub const GIVE_UP: Duration = Duration::from_secs(32);
+/// How long "ringing" is sent again. The caller does not say that it has arrived, and without it
+/// nobody hears that a phone rings.
+const RINGING: Duration = Duration::from_millis(3500);
 
 /// Says when to send something again. Each wait is twice as long as the one before.
 ///
@@ -112,7 +115,10 @@ pub struct InviteReceived {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Received {
     /// With what each reply repeats. The last one is written when this ends.
-    Waiting(Echo),
+    Waiting {
+        echo: Echo,
+        ringing: Option<Repeat>,
+    },
     Refused(Repeat),
     Accepted(Repeat),
     /// The `ACK` is here, or we have stopped waiting for it.
@@ -124,14 +130,17 @@ impl InviteReceived {
         Self {
             cseq: request.cseq,
             reply: Box::default(),
-            state: Received::Waiting(request.echo.clone()),
+            state: Received::Waiting {
+                echo: request.echo.clone(),
+                ringing: None,
+            },
         }
     }
 
     /// What a reply needs. `None` after the last one.
     pub fn echo(&self) -> Option<&Echo> {
         match &self.state {
-            Received::Waiting(echo) => Some(echo),
+            Received::Waiting { echo, .. } => Some(echo),
             Received::Refused(_) | Received::Accepted(_) | Received::Done => None,
         }
     }
@@ -158,10 +167,18 @@ impl InviteReceived {
         self.state == Received::Done
     }
 
-    /// Something that is not final, such as "ringing".
+    /// Something that is not final.
     pub fn progress(&mut self, path: Path, reply: Vec<u8>, out: &mut Out) {
         if self.is_waiting() {
             self.send(path, reply, out);
+        }
+    }
+
+    /// What the caller has to hear while a phone rings.
+    pub fn ring(&mut self, now: Duration, path: Path, reply: Vec<u8>, out: &mut Out) {
+        self.progress(path, reply, out);
+        if let Received::Waiting { ringing, .. } = &mut self.state {
+            *ringing = Some(Repeat::new(now, LONGEST_GAP));
         }
     }
 
@@ -197,10 +214,17 @@ impl InviteReceived {
     }
 
     pub fn step(&mut self, now: Duration, path: Path, out: &mut Out) -> Step {
-        let (Received::Refused(repeat) | Received::Accepted(repeat)) = &mut self.state else {
-            return Step::Wait;
+        let step = match &mut self.state {
+            Received::Refused(repeat) | Received::Accepted(repeat) => repeat.step(now),
+            Received::Waiting { ringing, .. } => {
+                let step = ringing.as_mut().map_or(Step::Wait, |it| it.step(now));
+                if ringing.as_ref().is_some_and(|it| it.waited >= RINGING) {
+                    *ringing = None;
+                }
+                step
+            }
+            Received::Done => Step::Wait,
         };
-        let step = repeat.step(now);
         match step {
             Step::Wait => {}
             Step::Again => out.packets.push((path, self.reply.to_vec())),
@@ -212,7 +236,8 @@ impl InviteReceived {
     pub fn next_due(&self) -> Option<Duration> {
         match &self.state {
             Received::Refused(repeat) | Received::Accepted(repeat) => Some(repeat.next),
-            Received::Waiting(_) | Received::Done => None,
+            Received::Waiting { ringing, .. } => ringing.as_ref().map(|it| it.next),
+            Received::Done => None,
         }
     }
 }
