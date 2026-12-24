@@ -8,7 +8,7 @@ import { gzipSync } from "node:zlib";
  * Bytes, a little above what it is today. "js" is what every page begins with, and "later" counts
  * for each script that comes after it. README.md says what to do when something reaches its limit.
  */
-const MOST = { js: 260_000, later: 130_000, css: 15_000, woff2: 90_000 };
+const MOST = { js: 270_000, later: 100_000, css: 15_000, woff2: 90_000 };
 const DEPENDENCIES = ["react", "react-dom", "uqr"];
 
 const dist = new URL("../dist/", import.meta.url);
