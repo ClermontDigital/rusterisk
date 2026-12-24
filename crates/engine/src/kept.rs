@@ -102,6 +102,7 @@ enum Source {
     Again { place: Place, is_aside: bool },
 }
 
+#[derive(Clone)]
 struct InUse {
     site: Arc<Site>,
     source: Source,
@@ -167,6 +168,8 @@ pub struct Kept<F> {
     in_use: Option<InUse>,
     /// The other threads may use it any moment.
     about: Option<InUse>,
+    /// It was found when nobody waited for it any more.
+    late: Option<InUse>,
     /// Since when, counted from the start.
     since: Duration,
     is_good: bool,
@@ -221,6 +224,7 @@ impl<F: Files> Kept<F> {
             counts: false,
             in_use: None,
             about: None,
+            late: None,
             since: Duration::ZERO,
             is_good: false,
             is_ending: false,
@@ -249,6 +253,20 @@ impl<F: Files> Kept<F> {
         self.catch_up(Duration::ZERO);
         let in_use = self.in_use.as_ref()?;
         Some(Arc::clone(&in_use.site))
+    }
+
+    /// The disk was so slow that the engine has begun without what `choose` has found. Unless the
+    /// server brings a site, `try_again` gives this one.
+    pub fn came_too_late(&mut self, now: Duration) {
+        let Some(found) = self.in_use.take() else {
+            return;
+        };
+        self.late = Some(found);
+        // The note about this start stays, because soon this site is in use after all.
+        self.since = now;
+        self.has_phones = false;
+        self.try_at = None;
+        self.can_try = true;
     }
 
     fn find(&mut self) -> Option<InUse> {
@@ -406,6 +424,9 @@ impl<F: Files> Kept<F> {
         if !mem::take(&mut self.can_try) {
             return None;
         }
+        if let Some(late) = self.late.clone() {
+            return Some(self.offer(late));
+        }
         let has_none = self.in_use.is_none();
         let is_first = self.has_small_again() && !self.record.has_tried_small;
         self.record.has_tried_small |= has_none;
@@ -455,6 +476,7 @@ impl<F: Files> Kept<F> {
     /// The other threads did not take what was announced.
     pub fn take_back(&mut self, now: Duration) {
         self.about = None;
+        self.can_try |= self.late.is_some();
         self.catch_up(now);
     }
 
@@ -468,6 +490,7 @@ impl<F: Files> Kept<F> {
             self.record.take(&in_use.sum);
         }
         self.in_use = Some(in_use);
+        self.late = None;
         self.since = now;
         self.is_good = false;
         self.counts = true;

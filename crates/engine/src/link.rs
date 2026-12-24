@@ -515,7 +515,8 @@ impl Desk {
         let saved = site.as_ref().is_some_and(is_on_disk);
         let no_site = site.is_none().then_some(NO_SITE);
         let is_full = disk.is_full.then_some(DISK_IS_FULL);
-        let warnings = [no_site, self.memory.level().warning(), is_full];
+        let is_slow = disk.is_slow.then_some(DISK_IS_SLOW);
+        let warnings = [no_site, self.memory.level().warning(), is_full, is_slow];
         let warnings = warnings.into_iter().flatten().map(Into::into);
         let breaks = |rule| format!("{BREAKS_A_RULE} {rule}").into();
         let breaks: Option<Box<str>> = disk.breaks.map(breaks);
@@ -561,6 +562,9 @@ pub const NO_SITE: &str =
     "The engine has no site yet, so there are no phones. It waits for the server.";
 
 const DISK_IS_FULL: &str = "The disk is full, and the engine has no reserve left on it.";
+
+pub const DISK_IS_SLOW: &str =
+    "The disk does not answer. Until it does, the engine keeps nothing of what happens.";
 
 /// Another release has kept it, and had other rules.
 const BREAKS_A_RULE: &str = "The site that the engine has kept breaks a rule:";

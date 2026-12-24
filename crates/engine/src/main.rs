@@ -25,6 +25,7 @@ mod world;
 use std::{
     io, mem,
     net::{self, SocketAddr},
+    path::PathBuf,
     process::ExitCode,
     sync::Arc,
     thread,
@@ -32,11 +33,10 @@ use std::{
 };
 
 use crate::{
-    disk::{Disk, disk},
+    disk::{AtStart, Disk, Found},
     exchange::{ExchangeThread, Rules, bell},
     files::{Folder, InUse},
-    kept::Kept,
-    link::{Link, LinkThread, NO_SITE},
+    link::{DISK_IS_SLOW, Link, LinkThread, NO_SITE},
     memory::{Memory, Meter, Used},
     network::{GOODBYE, NetworkThread, Signalling},
     queue::{Crowd, queue},
@@ -90,6 +90,8 @@ const PATIENCE: Patience = Patience {
     look_every: LOOK_EVERY,
     longest_end: Duration::from_secs(5),
 };
+/// How long a start waits for each answer of the disk. Some take minutes when a machine starts.
+const LONGEST_READ: Duration = Duration::from_secs(10);
 /// Between two attempts to get the address of the office.
 const TRY_AGAIN: Duration = Duration::from_secs(1);
 /// When a thread hangs, the others get only this long to tell the phones. The engine has to be back
@@ -125,22 +127,18 @@ fn run() -> Result<(), EngineError> {
     let listener = new_runtime()?;
     let asked = listener.block_on(async { signals() });
     let mut asked = asked.map_err(StartError::System)?;
-    let folder = open_folder(&settings)?;
-    let opened = listener.block_on(async {
-        tokio::select! {
-            opened = once_it_can(|| Opened::new(&settings)) => Some(opened),
-            _ = asked.recv() => None,
-        }
-    });
-    let Some(opened) = opened.transpose()? else {
-        info!("stopping");
+    let mut threads = Threads::default();
+    let (disk, at_start) = threads.start_disk(settings.data.clone())?;
+    let prepared = prepare(&settings, at_start, &mut asked, Clock::start);
+    let Some(prepared) = listener.block_on(prepared)? else {
+        listener.block_on(threads.give_up(disk));
         return Ok(());
     };
     let runtime = new_runtime()?;
-    let engine = Engine::open(&settings, folder, opened, &runtime, SERVER_USER)?;
+    let engine = Engine::open(&settings, prepared, disk, &runtime, SERVER_USER)?;
     info!("ready for calls");
-    let threads = engine.start(runtime, GOODBYE)?;
-    listener.block_on(threads.watch(asked, PATIENCE))
+    let work = engine.start(threads, runtime, GOODBYE)?;
+    listener.block_on(work.watch(asked, PATIENCE))
 }
 
 fn new_runtime() -> Result<Runtime, StartError> {
@@ -164,11 +162,6 @@ fn signals() -> io::Result<mpsc::Receiver<()>> {
         }
     });
     Ok(asked)
-}
-
-fn open_folder(settings: &Settings) -> Result<Folder, StartError> {
-    let folder = Folder::open(&settings.data);
-    folder.map_err(|InUse| StartError::InUse(settings.data.clone()))
 }
 
 /// What only the machine can give. If something of it is missing, no site is to blame.
@@ -215,6 +208,56 @@ async fn once_it_can<T>(mut open: impl FnMut() -> Result<T, StartError>) -> Resu
     }
 }
 
+/// What the engine has before it begins.
+struct Prepared {
+    opened: Opened,
+    clock: Clock,
+    found: Found,
+}
+
+impl Prepared {
+    async fn new(
+        settings: &Settings,
+        mut at_start: AtStart,
+        clock: impl FnOnce() -> Clock,
+    ) -> Result<Self, StartError> {
+        // First, so that a second engine ends at once.
+        let in_use = |InUse| StartError::InUse(settings.data.clone());
+        at_start.open().await.map_err(in_use)?;
+        let opened = once_it_can(|| Opened::new(settings)).await?;
+        let from_file = settings.site_file.as_deref().map(settings::read_site);
+        let from_file = from_file.transpose()?;
+        // Only from here on, it counts as a start.
+        let clock = clock();
+        let found = at_start.read(clock, from_file.is_none()).await;
+        let mut found = found.unwrap_or_else(|| {
+            warn!("{DISK_IS_SLOW}");
+            Found::default()
+        });
+        if let Some(site) = from_file {
+            found.site = Some(Arc::new(site));
+        }
+        Ok(Self {
+            opened,
+            clock,
+            found,
+        })
+    }
+}
+
+/// `None`: somebody has asked it to stop before it had everything.
+async fn prepare(
+    settings: &Settings,
+    at_start: AtStart,
+    asked: &mut mpsc::Receiver<()>,
+    clock: impl FnOnce() -> Clock,
+) -> Result<Option<Prepared>, StartError> {
+    tokio::select! {
+        prepared = Prepared::new(settings, at_start, clock) => prepared.map(Some),
+        _ = asked.recv() => Ok(None),
+    }
+}
+
 /// Everything that is open and ready, before the threads begin.
 struct Engine<R, S, B> {
     clock: Clock,
@@ -225,7 +268,7 @@ struct Engine<R, S, B> {
     ports: Ports,
     link: Link,
     phones: Vec<Registration>,
-    kept: Kept<Folder>,
+    disk: Disk,
     used: Used,
 }
 
@@ -233,26 +276,18 @@ impl Engine<Exchange, Sip, Sound> {
     /// Only `server` can connect as the server.
     fn open(
         settings: &Settings,
-        folder: Folder,
-        opened: Opened,
+        prepared: Prepared,
+        disk: Disk,
         runtime: &Runtime,
         server: u32,
     ) -> Result<Self, StartError> {
         let random = || SystemRandom::new().map_err(StartError::System);
-        let from_file = settings.site_file.as_deref().map(settings::read_site);
-        let from_file = from_file.transpose()?;
-        // Only from here on, it counts as a start.
-        let clock = Clock::start();
-        let (kept, in_use) = match from_file {
-            Some(site) => (Kept::open_uncounted(folder), Some(Arc::new(site))),
-            None => {
-                let mut kept = Kept::open(folder, world::machine());
-                let site = kept.choose();
-                (kept, site)
-            }
-        };
-        let phones = kept.read_phones(clock.now().wall);
-        let site = match &in_use {
+        let Prepared {
+            opened,
+            clock,
+            found,
+        } = prepared;
+        let site = match &found.site {
             Some(site) => Arc::clone(site),
             None => {
                 warn!("{NO_SITE}");
@@ -297,17 +332,22 @@ impl Engine<Exchange, Sip, Sound> {
                 path: settings.socket.clone(),
                 user: server,
                 journal: JournalId::generate(&mut random()?),
-                site: in_use,
+                site: found.site,
             },
-            phones,
-            kept,
+            phones: found.phones,
+            disk,
             used: memory::used,
         })
     }
 }
 
 impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
-    fn start(self, runtime: Runtime, goodbye: Duration) -> Result<Threads, StartError> {
+    fn start(
+        self,
+        mut threads: Threads,
+        runtime: Runtime,
+        goodbye: Duration,
+    ) -> Result<Work, StartError> {
         let (bell, rung) = bell();
         let [bell_for_sound, bell_for_link] = [bell.clone(), bell.clone()];
         let network_rung = Arc::new(Notify::new());
@@ -345,7 +385,6 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             orders: sound_orders,
             to_exchange: sound_to_exchange,
         };
-        let (disk, disk_thread) = disk(self.kept, self.clock);
         let network = NetworkThread {
             signalling: self.signalling,
             clock: self.clock,
@@ -356,7 +395,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             crowd: crowd.clone(),
             goodbye,
             were_here: self.phones,
-            disk: disk.clone(),
+            disk: self.disk.clone(),
             state: network::State::default(),
         };
         let link = LinkThread {
@@ -364,7 +403,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             clock: self.clock,
             to_exchange: link_to_exchange,
             memory: memory.clone(),
-            disk: disk.clone(),
+            disk: self.disk.clone(),
         };
         let meter = Meter {
             memory,
@@ -373,7 +412,6 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             used: self.used,
         };
         let link_runtime = new_runtime()?;
-        let mut threads = Threads::new(stop, meter, disk);
         threads.start("exchange", move |pulse| {
             let _keep_link: oneshot::Sender<()> = keep_link;
             exchange.run(pulse)
@@ -389,11 +427,12 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             runtime.block_on(network.run(stopped, pulse));
             Ok(())
         })?;
-        threads.start_unwatched("disk", move || {
-            disk_thread.run();
-            Ok(())
-        })?;
-        Ok(threads)
+        Ok(Work {
+            threads,
+            stop,
+            meter,
+            disk: self.disk,
+        })
     }
 }
 
@@ -409,17 +448,14 @@ async fn look_after(watchdog: &mut Watchdog, meter: &Meter, every: Duration) -> 
     }
 }
 
-/// The threads that work. When one of them ends, the others end as well, because each of them
-/// notices when the queue that it reads is over.
+/// When one of them ends, the others end as well, because each of them notices when the queue that
+/// it reads is over.
 struct Threads {
     all: Vec<(&'static str, thread::JoinHandle<io::Result<()>>)>,
-    stop: oneshot::Sender<()>,
     /// Each thread has a copy, and says so when it ends, also by a panic.
     end: mpsc::Sender<()>,
     ended: mpsc::Receiver<()>,
     watchdog: Watchdog,
-    meter: Meter,
-    disk: Disk,
 }
 
 struct SaysWhenItEnds(mpsc::Sender<()>);
@@ -430,18 +466,27 @@ impl Drop for SaysWhenItEnds {
     }
 }
 
-impl Threads {
-    fn new(stop: oneshot::Sender<()>, meter: Meter, disk: Disk) -> Self {
+impl Default for Threads {
+    fn default() -> Self {
         let (end, ended) = mpsc::channel(8);
         Self {
             all: Vec::new(),
-            stop,
             end,
             ended,
             watchdog: Watchdog::default(),
-            meter,
-            disk,
         }
+    }
+}
+
+impl Threads {
+    /// The first of them, because nobody else may wait for a disk without a limit.
+    fn start_disk(&mut self, folder: PathBuf) -> Result<(Disk, AtStart), StartError> {
+        let (disk, opening, at_start) = disk::begin(LONGEST_READ);
+        self.start_unwatched("disk", move || {
+            let opened = opening.run(|| Folder::open(&folder));
+            opened.map_err(|InUse| io::Error::other("another engine has the same folder"))
+        })?;
+        Ok((disk, at_start))
     }
 
     fn start(
@@ -469,6 +514,28 @@ impl Threads {
         Ok(())
     }
 
+    /// The engine does not begin after all.
+    async fn give_up(self, disk: Disk) {
+        info!("stopping");
+        // The next start has to know that nobody is to blame.
+        disk.end();
+        drop(disk);
+        let Self { end, mut ended, .. } = self;
+        drop(end);
+        let all = async { while ended.recv().await.is_some() {} };
+        let _ = time::timeout(PATIENCE.longest_end, all).await;
+    }
+}
+
+/// The engine, once it takes calls.
+struct Work {
+    threads: Threads,
+    stop: oneshot::Sender<()>,
+    meter: Meter,
+    disk: Disk,
+}
+
+impl Work {
     /// Waits until it is asked to stop or a thread fails or hangs, and then until all threads have
     /// ended.
     async fn watch(
@@ -477,14 +544,17 @@ impl Threads {
         patience: Patience,
     ) -> Result<(), EngineError> {
         let Self {
-            all,
+            threads,
             stop,
-            end,
-            mut ended,
-            mut watchdog,
             meter,
             disk,
         } = self;
+        let Threads {
+            all,
+            end,
+            mut ended,
+            mut watchdog,
+        } = threads;
         drop(end);
         // Nothing is logged from here on. If nobody reads the log, whoever writes to it waits for
         // ever, and this is the thread that has to notice it.

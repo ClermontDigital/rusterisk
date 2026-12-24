@@ -103,6 +103,75 @@ fn nobody_waits_for_long_for_a_disk_that_hangs() {
     assert_eq!(found(&bench.end()), Some(3));
 }
 
+/// The main thread does not wait for ever, and what it did not wait for comes later.
+#[test]
+fn a_start_waits_only_for_a_while() {
+    let runtime = crate::new_runtime().unwrap();
+    let soon = Duration::from_millis(50);
+    let start = |files: &MadeUp, patience| {
+        let (disk, opening, at_start) = begin(patience);
+        let files = files.clone();
+        let thread = thread::spawn(|| opening.run(|| Ok(files)));
+        (disk, at_start, thread)
+    };
+    let files = with_reserve();
+    let mut kept = Kept::open(files.clone(), None);
+    kept.uses(Duration::ZERO, numbered(1));
+    kept.end(Duration::ZERO);
+    for has_time in [true, false] {
+        let hangs = (!has_time).then(|| files.hang());
+        let (disk, mut at_start, thread) = start(&files, if has_time { LONG } else { soon });
+        runtime.block_on(at_start.open()).unwrap();
+        let found = runtime.block_on(at_start.read(Clock::start(), true));
+        let revision = found.map(|found| found.site.unwrap().revision);
+        assert_eq!(revision, has_time.then_some(1));
+        drop(hangs);
+        let begin = Instant::now();
+        while disk.report().can_try == has_time {
+            assert!(begin.elapsed() < LONG, "it does not say so");
+            thread::sleep(Duration::from_millis(1));
+        }
+        let again = runtime.block_on(disk.try_again());
+        assert_eq!(again.is_some(), !has_time);
+        disk.end();
+        drop(disk);
+        thread.join().unwrap().unwrap();
+    }
+
+    // Whoever stops meanwhile blames nobody.
+    for _ in 0..5 {
+        let hangs = files.hang();
+        let (disk, at_start, thread) = start(&files, soon);
+        runtime.block_on(at_start.read(Clock::start(), true));
+        disk.end();
+        drop((disk, hangs));
+        thread.join().unwrap().unwrap();
+    }
+    assert_eq!(found(&files), Some(1));
+}
+
+#[test]
+fn whoever_comes_second_hears_it_or_ends_later() {
+    let runtime = crate::new_runtime().unwrap();
+    let in_use = || Err::<MadeUp, _>(InUse);
+    let (_disk, opening, mut at_start) = begin(LONG);
+    let thread = thread::spawn(move || opening.run(in_use));
+    assert!(runtime.block_on(at_start.open()).is_err());
+    assert!(thread.join().unwrap().is_err());
+
+    let (_disk, opening, mut at_start) = begin(Duration::from_millis(50));
+    let (go_on, waits) = std::sync::mpsc::channel::<()>();
+    let thread = thread::spawn(move || {
+        opening.run(|| {
+            let _ = waits.recv();
+            in_use()
+        })
+    });
+    assert!(runtime.block_on(at_start.open()).is_ok());
+    drop(go_on);
+    assert!(thread.join().unwrap().is_err());
+}
+
 /// Calls go on, so this thread has to as well.
 #[test]
 fn a_panic_does_not_end_the_thread() {

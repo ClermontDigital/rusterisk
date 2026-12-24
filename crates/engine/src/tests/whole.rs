@@ -13,7 +13,7 @@ use types::{DeviceId, Secret, SipDigest};
 
 use self::phone::{Dialog, Phone, id_of, password_of};
 use super::*;
-use crate::test_support::Server;
+use crate::{files::made_up::MadeUp, kept::Kept, test_support::Server};
 
 struct Office {
     folder: TempDir,
@@ -98,6 +98,20 @@ impl Office {
         site: Option<Site>,
         change: impl FnOnce(Exchange) -> R + Send + 'static,
     ) -> Self {
+        let mut threads = Threads::default();
+        let disk = threads.start_disk(folder.path().join("data")).unwrap();
+        Self::open_on(threads, disk, time, folder, settings, site, change)
+    }
+
+    fn open_on<R: Rules>(
+        threads: Threads,
+        (disk, at_start): (Disk, AtStart),
+        time: Duration,
+        folder: TempDir,
+        settings: Settings,
+        site: Option<Site>,
+        change: impl FnOnce(Exchange) -> R + Send + 'static,
+    ) -> Self {
         let site_file = site.map(|site| {
             let file = folder.path().join("site.json");
             std::fs::write(&file, serde_json::to_vec(&site).unwrap()).unwrap();
@@ -110,26 +124,30 @@ impl Office {
             ..settings
         };
         let phones = (HERE, settings.phone_port).into();
-        let (ask, asked) = mpsc::channel(2);
+        let (ask, mut asked) = mpsc::channel(2);
         let engine = thread::spawn(move || {
             let runtime = new_runtime()?;
-            let folder = open_folder(&settings)?;
-            let opened = Opened::new(&settings)?;
-            let engine = Engine::open(&settings, folder, opened, &runtime, own_user())?;
+            let clock = || Clock::started(time);
+            let prepared = prepare(&settings, at_start, &mut asked, clock);
+            let Some(prepared) = runtime.block_on(prepared)? else {
+                runtime.block_on(threads.give_up(disk));
+                return Ok(());
+            };
+            let engine = Engine::open(&settings, prepared, disk, &runtime, own_user())?;
             let engine = Engine {
                 rules: change(engine.rules),
-                clock: Clock::started(time),
+                clock: engine.clock,
                 signalling: engine.signalling,
                 bridge: engine.bridge,
                 socket: engine.socket,
                 ports: engine.ports,
                 link: engine.link,
                 phones: engine.phones,
-                kept: engine.kept,
+                disk: engine.disk,
                 used: engine.used,
             };
-            let threads = engine.start(runtime, GOODBYE)?;
-            new_runtime()?.block_on(threads.watch(asked, PATIENCE))
+            let work = engine.start(threads, runtime, GOODBYE)?;
+            new_runtime()?.block_on(work.watch(asked, PATIENCE))
         });
         Self {
             folder,
@@ -248,6 +266,51 @@ fn after_a_restart_the_phones_work_without_the_server() {
     first.call("102");
     second.expect("INVITE ");
     office.close();
+}
+
+/// Nobody can call for help until the engine has started.
+#[test]
+fn a_disk_that_hangs_does_not_keep_the_engine_from_starting() {
+    let start = |files: &MadeUp, patience| {
+        let mut kept = Kept::open(files.clone(), None);
+        kept.uses(Duration::ZERO, Arc::new(site(3, &["101"])));
+        kept.end(Duration::ZERO);
+        let (disk, opening, at_start) = disk::begin(patience);
+        let (mut threads, files) = (Threads::default(), files.clone());
+        let hangs = Box::leak(Box::new(files.clone())).hang();
+        let run = move || opening.run(|| Ok(files)).map_err(|InUse| io::Error::other("in use"));
+        threads.start_unwatched("disk", run).unwrap();
+        let (folder, disk) = (TempDir::new().unwrap(), (disk, at_start));
+        let time = Duration::ZERO;
+        let office = Office::open_on(threads, disk, time, folder, settings(), None, |it| it);
+        (office, hangs)
+    };
+    let (office, hangs) = start(&MadeUp::default(), Duration::from_millis(50));
+    let (mut server, hello) = office.server();
+    assert!(
+        matches!(hello, Some(Event::Hello { revision: 0, .. })),
+        "{hello:?}"
+    );
+    // There is no site, and the status says why.
+    let begin = Instant::now();
+    while status(&mut server).1 != 2 {
+        assert!(begin.elapsed() < LONG, "{:?}", ask(&mut server).warnings);
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop((server, hangs));
+    let begin = Instant::now();
+    while !matches!(office.server().1, Some(Event::Hello { revision: 3, .. })) {
+        assert!(begin.elapsed() < LONG, "it stays without phones");
+        thread::sleep(Duration::from_millis(100));
+    }
+    Phone::new("101", office.phones).sign_in();
+    office.close();
+
+    // It hears that it has to stop, also while it waits.
+    let (office, _hangs) = start(&MadeUp::default(), 10 * LONG);
+    let begin = Instant::now();
+    office.close();
+    assert!(begin.elapsed() < LONG, "{:?}", begin.elapsed());
 }
 
 /// It was kept by a release with other rules. Every part has to live with that.

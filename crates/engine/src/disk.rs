@@ -8,7 +8,7 @@ use std::{
     mem,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use link::Site;
@@ -16,9 +16,9 @@ use tokio::{sync::oneshot, time};
 use types::{Now, Registration};
 
 use crate::{
-    files::{Files, reserve::Reserve},
+    files::{Files, InUse, reserve::Reserve},
     kept::Kept,
-    world::Clock,
+    world::{self, Clock},
 };
 
 /// How long the server's thread waits for the disk. In that time, the server still hears that the
@@ -64,12 +64,16 @@ pub struct Report {
     pub breaks: Option<Box<str>>,
     /// It has no room for the reserve.
     pub is_full: bool,
+    /// It has not answered for longer than anyone waits for it.
+    pub is_slow: bool,
 }
 
 #[derive(Default)]
 struct State {
     wanted: Wanted,
     report: Report,
+    /// Since when the thread waits for the disk. `None`: it waits for something to do.
+    busy_since: Option<Instant>,
     /// Nobody can want anything any more.
     is_over: bool,
 }
@@ -159,8 +163,125 @@ impl Disk {
     }
 
     pub fn report(&self) -> Report {
-        self.shared.state().report.clone()
+        let state = self.shared.state();
+        let is_long = |since: Instant| since.elapsed() >= PATIENCE;
+        let is_slow = state.busy_since.is_some_and(is_long);
+        Report {
+            is_slow,
+            ..state.report.clone()
+        }
     }
+}
+
+/// What the last engine has left.
+#[derive(Default)]
+pub struct Found {
+    pub site: Option<Arc<Site>>,
+    pub phones: Vec<Registration>,
+}
+
+/// The main thread has this while the engine starts. It asks for one thing after the other, and
+/// does not wait for ever.
+pub struct AtStart {
+    opened: oneshot::Receiver<Result<(), InUse>>,
+    read: oneshot::Sender<(Clock, bool)>,
+    found: oneshot::Receiver<Found>,
+    patience: Duration,
+}
+
+impl AtStart {
+    /// Fails if another engine has the folder.
+    pub async fn open(&mut self) -> Result<(), InUse> {
+        if let Ok(Ok(opened)) = time::timeout(self.patience, &mut self.opened).await {
+            return opened;
+        }
+        // The phones have waited long enough for it.
+        self.patience = Duration::ZERO;
+        Ok(())
+    }
+
+    /// Counts as a start, unless the site comes from elsewhere. `None`: the disk does not answer.
+    /// If there is a site on it, `try_again` gives that one later.
+    pub async fn read(self, clock: Clock, needs_site: bool) -> Option<Found> {
+        // If nobody hears it, nobody answers either.
+        let _ = self.read.send((clock, needs_site));
+        let mut found = self.found;
+        if let Ok(found) = time::timeout(self.patience, &mut found).await {
+            return found.ok();
+        }
+        // What was said before this counts, and later the other side knows that nobody waits.
+        found.close();
+        found.try_recv().ok()
+    }
+}
+
+/// The thread for the disk, as long as it does not know what is on it.
+pub struct Opening {
+    shared: Arc<Shared>,
+    opened: oneshot::Sender<Result<(), InUse>>,
+    read: oneshot::Receiver<(Clock, bool)>,
+    found: oneshot::Sender<Found>,
+}
+
+impl Opening {
+    /// The whole life of the thread. It fails if another engine has the folder.
+    pub fn run<F: Files>(self, open: impl FnOnce() -> Result<F, InUse>) -> Result<(), InUse> {
+        let files = match open() {
+            Ok(files) => files,
+            Err(InUse) => {
+                // If nobody waits for this answer any more, the end of the thread is one as well.
+                let _ = self.opened.send(Err(InUse));
+                return Err(InUse);
+            }
+        };
+        let _ = self.opened.send(Ok(()));
+        self.shared.state().busy_since = None;
+        let Ok((clock, needs_site)) = self.read.blocking_recv() else {
+            return Ok(());
+        };
+        self.shared.state().busy_since = Some(Instant::now());
+        let (kept, site) = if needs_site {
+            let mut kept = Kept::open(files, world::machine());
+            let site = kept.choose();
+            (kept, site)
+        } else {
+            (Kept::open_uncounted(files), None)
+        };
+        let phones = kept.read_phones(clock.now().wall);
+        let mut thread = DiskThread::new(kept, clock, self.shared);
+        if self.found.send(Found { site, phones }).is_err() {
+            thread.kept.came_too_late(clock.now().since_start);
+            thread.publish();
+        }
+        thread.run();
+        Ok(())
+    }
+}
+
+/// `patience` is how long a start waits for the disk.
+pub fn begin(patience: Duration) -> (Disk, Opening, AtStart) {
+    let shared = Arc::new(Shared::default());
+    shared.state().busy_since = Some(Instant::now());
+    let (say_opened, opened) = oneshot::channel();
+    let (ask, asked) = oneshot::channel();
+    let (say_found, found) = oneshot::channel();
+    let disk = Disk {
+        shared: Arc::clone(&shared),
+        _open: Arc::new(Open(Arc::clone(&shared))),
+    };
+    let opening = Opening {
+        shared,
+        opened: say_opened,
+        read: asked,
+        found: say_found,
+    };
+    let at_start = AtStart {
+        opened,
+        read: ask,
+        found,
+        patience,
+    };
+    (disk, opening, at_start)
 }
 
 pub struct DiskThread<F> {
@@ -171,24 +292,26 @@ pub struct DiskThread<F> {
     shared: Arc<Shared>,
 }
 
+/// For tests that begin with what is on the disk.
+#[cfg(test)]
 pub fn disk<F: Files>(kept: Kept<F>, clock: Clock) -> (Disk, DiskThread<F>) {
-    let shared = Arc::new(Shared::default());
-    let disk = Disk {
-        shared: Arc::clone(&shared),
-        _open: Arc::new(Open(Arc::clone(&shared))),
-    };
-    let thread = DiskThread {
-        files: kept.files().clone(),
-        kept,
-        reserve: Reserve::default(),
-        clock,
-        shared,
-    };
-    thread.publish();
-    (disk, thread)
+    let (disk, opening, _) = begin(Duration::ZERO);
+    (disk, DiskThread::new(kept, clock, opening.shared))
 }
 
 impl<F: Files> DiskThread<F> {
+    fn new(kept: Kept<F>, clock: Clock, shared: Arc<Shared>) -> Self {
+        let thread = Self {
+            files: kept.files().clone(),
+            kept,
+            reserve: Reserve::default(),
+            clock,
+            shared,
+        };
+        thread.publish();
+        thread
+    }
+
     /// Ends when nobody can want anything any more, and everything that was wanted is done.
     pub fn run(mut self) {
         while let Some(wanted) = self.next() {
@@ -206,12 +329,14 @@ impl<F: Files> DiskThread<F> {
         let due = self.reserve.next_due();
         let due = self.kept.next_due().map_or(due, |other| other.min(due));
         let is_idle = |state: &mut State| state.wanted.is_empty() && !state.is_over;
-        let (state, changed) = (self.shared.state(), &self.shared.changed);
+        let (mut state, changed) = (self.shared.state(), &self.shared.changed);
+        state.busy_since = None;
         let waited = changed.wait_timeout_while(state, self.clock.until(due), is_idle);
         let (mut state, waited) = waited.unwrap_or_else(PoisonError::into_inner);
         if state.wanted.is_empty() && !waited.timed_out() {
             return None;
         }
+        state.busy_since = Some(Instant::now());
         Some(mem::take(&mut state.wanted))
     }
 
@@ -257,6 +382,7 @@ impl<F: Files> DiskThread<F> {
             can_try: self.kept.can_try(),
             breaks: self.kept.breaks().map(Into::into),
             is_full: self.reserve.is_missing(),
+            is_slow: false,
         };
         self.shared.state().report = report;
     }
