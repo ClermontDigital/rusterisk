@@ -383,6 +383,7 @@ impl Exchange {
             connected: false,
             // Each one is written.
             more: 0,
+            more_tried: 0,
         };
         out.push(Output::Journal(Store::Emergency, entry));
     }
