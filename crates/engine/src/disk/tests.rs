@@ -118,7 +118,8 @@ fn a_panic_does_not_end_the_thread() {
 fn what_is_due_happens_without_a_question() {
     let files = with_reserve();
     let almost_a_minute = Duration::from_millis(59_500);
-    let kept = Kept::open(files.clone(), None);
+    let mut kept = Kept::open(files.clone(), None);
+    kept.choose();
     let steps = files.steps();
     let (disk, thread) = disk(kept, Clock::started(almost_a_minute));
     let thread = thread::spawn(|| thread.run());

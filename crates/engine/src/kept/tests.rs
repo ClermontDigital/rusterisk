@@ -554,6 +554,18 @@ fn the_small_site_gets_another_try_after_a_minute() {
         assert_eq!(told(start_on("this", &files).1), expected);
     }
 
+    // Without a line there never was one, and then nobody waits for it either.
+    let files = MadeUp::default();
+    let mut without_line = site();
+    without_line.trunks.clear();
+    without_line.revision = 1;
+    let (mut kept, _) = start(&files);
+    kept.uses(at(5), Arc::new(without_line));
+    while start_on("this", &files).1.is_some() {}
+    let (mut kept, _) = start_on("this", &files);
+    let again = next_try(&mut kept, 600);
+    assert_eq!(again.map(|site| site.revision), Some(1));
+
     // If it is this one that the engine fails with, there is a long time between two failures.
     let files = without_any();
     let all = vec![whole(2), whole(1), only_small(2)];
