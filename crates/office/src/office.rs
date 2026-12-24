@@ -557,7 +557,12 @@ impl Office {
         }
         let is_there = |phone: &Phone| phone.address.ip() == to.ip();
         let Some(phone) = self.phones.iter().position(is_there) else {
-            return self.lost_its_way(&packet);
+            // A reply goes to the port that someone has named, whatever that is.
+            let mut strangers = self.strangers.iter_mut();
+            return match strangers.find(|(at, _)| at.ip() == to.ip()) {
+                Some((_, came_back)) => came_back.push(packet.bytes),
+                None => self.lost_its_way(&packet),
+            };
         };
         let it = self.phone(phone);
         if port == it.address.port() {

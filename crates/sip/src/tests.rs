@@ -393,7 +393,11 @@ impl Phone {
         self.n += 1;
         let (id, at, n) = (self.id, self.at.clone(), self.n);
         let authorization = self.authorization(method, uri);
-        let rport = if self.sends_from.is_none() { ";rport" } else { "" };
+        let rport = if self.sends_from.is_none() {
+            ";rport"
+        } else {
+            ""
+        };
         // Phones use one name for all their registrations, until they are switched off.
         let call_id = match method {
             "REGISTER" => format!("registrations-of-{id}-{}", self.starts),

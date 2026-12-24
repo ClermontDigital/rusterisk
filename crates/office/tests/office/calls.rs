@@ -4,9 +4,7 @@
 use std::time::Duration;
 
 use link::{Entry, Party};
-use office::{
-    End, Habits, Office, Phone, Setup, State, TakesCalls, Way, Weather, phone::Change,
-};
+use office::{End, Habits, Office, Phone, Setup, State, TakesCalls, Way, Weather, phone::Change};
 use types::Cause;
 
 use crate::common::{
