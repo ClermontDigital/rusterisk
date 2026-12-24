@@ -101,6 +101,9 @@ pub struct Leg {
     /// The one that was agreed before it. It counts until the newest one is agreed too, and again
     /// if that one fails.
     before: Option<Round>,
+    /// The one before that. A phone may take back an offer after the exchange has already begun the
+    /// next round, and then this one counts again and not the one between them.
+    earlier: Option<Round>,
     named: Option<Named>,
     /// What the phone does, as far as the exchange knows.
     direction: Direction,
@@ -137,6 +140,7 @@ impl Leg {
             next: (0, 0),
             round: None,
             before: None,
+            earlier: None,
             named: None,
             direction: Direction::BOTH,
             sound: Way::default(),
@@ -197,10 +201,15 @@ impl Leg {
         Ok(())
     }
 
-    /// This round has failed. What was agreed before it counts again.
+    /// This round has failed, or the phone did not get our answer. What was agreed before it counts
+    /// again.
     pub fn withdraw(&mut self, id: OfferId) {
-        if self.round.as_ref().is_some_and(|round| round.id == id) {
+        let is_this = |round: &Round| round.id == id;
+        if self.round.as_ref().is_some_and(is_this) {
             self.round = self.before.take();
+            self.before = self.earlier.take();
+        } else if self.before.as_ref().is_some_and(is_this) {
+            self.before = self.earlier.take();
         }
     }
 
@@ -246,6 +255,7 @@ impl Leg {
             return Err(Problem::OutOfOrder);
         }
         *next = id.n.saturating_add(1);
+        self.earlier = self.before.take();
         self.before = self.round.take();
         Ok(self.round.insert(Round {
             id,
