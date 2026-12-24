@@ -7,7 +7,8 @@
 //!
 //! How much code it has is counted with the other tests, because that needs neither.
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+// Tests have addresses of this machine, and no names.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::disallowed_methods)]
 
 mod support;
 
