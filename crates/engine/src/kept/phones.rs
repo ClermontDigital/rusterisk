@@ -9,7 +9,7 @@ use types::{DeviceId, Now, Registration, Timestamp};
 use crate::files::{self, Files};
 
 const FILE: &str = "registrations.json";
-const FILE_ASIDE: &str = "registrations.aside.json";
+pub const FILE_ASIDE: &str = "registrations.aside.json";
 /// It has room for as many phones as there can be, each with the longest contact.
 const FILE_BYTES: usize = 4 * 1024 * 1024;
 /// Phones have far shorter ones. One that has not comes back when it signs in again.

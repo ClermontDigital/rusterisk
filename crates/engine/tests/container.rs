@@ -191,7 +191,14 @@ impl SmallDisk {
     fn new(container: &Container) -> Self {
         let disk = Self(format!("{}-small", container.project));
         let how = format!("o=size=12m,mode=700,uid={ENGINE_USER},gid={ENGINE_USER}");
-        let kind = ["--opt", "type=tmpfs", "--opt", "device=tmpfs", "--opt", &how];
+        let kind = [
+            "--opt",
+            "type=tmpfs",
+            "--opt",
+            "device=tmpfs",
+            "--opt",
+            &how,
+        ];
         let create = ["volume", "create", &disk.0];
         well(&[&create[..], &kind].concat());
         disk
@@ -225,6 +232,10 @@ fn a_disk_that_others_have_filled_still_takes_what_matters(container: &Container
     assert!(code == "0" && said.contains(expected), "{code}: {said}");
     let record = well(&["exec", &other.0, "cat", "/data/starts.json"]);
     assert!(record.contains("\"at_risk\":false"), "{record}");
+    // It knows which start of the machine this is, also in a container. Otherwise it would take a
+    // power cut for a fault of its own.
+    let machine = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    assert!(record.contains(machine.trim()), "{record}");
     let (is_there, _) = docker(&["exec", &other.0, "ls", "/data/reserve"]);
     assert!(!is_there);
 }
@@ -296,11 +307,6 @@ fn the_container_can_do_no_more_than_it_has_to() {
     let stat = |path| in_volume(&["stat", "-c", "%u %a", path]);
     assert_eq!(stat("/data"), format!("{ENGINE_USER} 700"));
     assert_eq!(stat("/data/lock"), format!("{ENGINE_USER} 600"));
-    // It knows which start of the machine this is, also in a container. Otherwise it would take a
-    // power cut for a fault of its own.
-    let machine = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
-    let record = in_volume(&["cat", "/data/starts.json"]);
-    assert!(record.contains(machine.trim()), "{record}");
     let volume = format!("{}_engine:/var/lib/engine", container.project);
     let (code, said) = Alone::start(&container, &["--volume", &volume]).end();
     let expected = "another engine uses /var/lib/engine already";

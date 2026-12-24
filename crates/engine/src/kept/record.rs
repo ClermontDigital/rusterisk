@@ -50,6 +50,7 @@ pub struct Record {
     pub good: Option<Box<str>>,
     /// Which start of the machine this was. `None`: nobody knows.
     pub machine: Option<Box<str>>,
+    pub release: Option<Box<str>>,
     /// The engine has not run for a minute with what it uses, and nobody has asked it to stop. If
     /// the next start finds this, the engine has failed.
     pub at_risk: bool,
@@ -57,6 +58,9 @@ pub struct Record {
     pub is_reading: bool,
     /// How often in a row it has failed in that minute.
     pub failures: u32,
+    /// It fails while it reads. So it reads nothing but the site that gets another try, until a
+    /// whole one has worked.
+    pub reads_nothing: bool,
     /// The site that it was about to use.
     pub trying: Option<Trying>,
     /// The last site from the server that the engine has failed with.
@@ -65,42 +69,72 @@ pub struct Record {
     pub came_after: Option<Box<str>>,
     /// The sums of the sites that no start begins with.
     pub left_out: Vec<Box<str>>,
-    /// It has already tried one of them again.
+    /// It has already tried the whole ones again.
     pub has_tried: bool,
+    /// And the small one.
+    pub has_tried_small: bool,
+}
+
+fn differ(one: Option<&str>, other: Option<&str>) -> bool {
+    one.zip(other).is_some_and(|(one, other)| one != other)
 }
 
 impl Record {
     /// The engine starts. If the machine has started again as well, nobody can say that the engine
-    /// has failed. Most of the time it was the power.
-    pub fn begin(&mut self, machine: Option<Box<str>>) -> LeavesOut {
-        let is_another = matches!((&self.machine, &machine), (Some(a), Some(b)) if a != b);
-        let has_failed = self.at_risk && !is_another;
+    /// has failed. Most of the time it was the power. And nobody knows whether this release would
+    /// fail as another one did.
+    pub fn begin(&mut self, machine: Option<Box<str>>, release: &str) -> LeavesOut {
+        let is_another = differ(self.release.as_deref(), Some(release));
+        let is_blameless = is_another || differ(self.machine.as_deref(), machine.as_deref());
+        let has_failed = self.at_risk && !is_blameless;
         self.machine = machine;
+        self.release = Some(release.into());
         self.at_risk = true;
+        self.reads_nothing &= !is_blameless;
         let was_reading = mem::replace(&mut self.is_reading, true);
-        match self.trying.take() {
-            Some(Trying::New(site)) if has_failed => {
-                self.leave_out(&site.sum);
-                self.set_aside = Some(site);
-                self.came_after = None;
+        if is_another {
+            self.begin_anew();
+        }
+        let leaves_out = match self.trying.take() {
+            Some(Trying::New(site)) => {
+                if has_failed {
+                    self.leave_out(&site.sum);
+                    self.set_aside = Some(site);
+                    self.came_after = None;
+                }
+                LeavesOut::Nothing
             }
-            // Now the one before it, at once.
-            Some(Trying::Again(Place::Current)) if has_failed => {
-                self.trying = Some(Trying::Again(Place::Previous));
+            Some(Trying::Again(place)) => {
+                // Now the next one, at once.
+                let place = if has_failed { place.next() } else { Some(place) };
+                self.trying = place.map(Trying::Again);
+                LeavesOut::Nothing
             }
-            Some(Trying::Again(place)) if !has_failed => self.trying = Some(Trying::Again(place)),
             None if has_failed => {
                 self.failures = self.failures.saturating_add(1);
-                return match self.failures {
+                self.reads_nothing |= self.failures > FAILURES_WITH_ALL && was_reading;
+                match self.failures {
                     ..FAILURES_WITH_ALL => LeavesOut::Nothing,
                     FAILURES_WITH_ALL => LeavesOut::ThePhones,
-                    _ if was_reading => LeavesOut::Everything,
                     _ => LeavesOut::TheBest,
-                };
+                }
             }
-            _ => {}
+            None => LeavesOut::Nothing,
+        };
+        if self.reads_nothing {
+            LeavesOut::Everything
+        } else {
+            leaves_out
         }
-        LeavesOut::Nothing
+    }
+
+    /// What was set aside gets another try, unless the server has sent something since.
+    fn begin_anew(&mut self) {
+        self.failures = 0;
+        self.has_tried = false;
+        self.has_tried_small = false;
+        let is_last = self.came_after.is_none();
+        self.trying = is_last.then_some(Trying::Again(Place::Current));
     }
 
     pub fn is_left_out(&self, sum: &str) -> bool {
@@ -131,10 +165,11 @@ impl Record {
         self.came_after = self.set_aside.as_ref().map(|_| sum.into());
     }
 
-    /// The engine has run for a minute with this one.
+    /// The engine has run for a minute with this one, which has phones.
     pub fn trust(&mut self, sum: &str) {
-        self.trying = None;
+        self.reads_nothing = false;
         self.has_tried = false;
+        self.has_tried_small = false;
         self.left_out.retain(|it| **it != *sum);
         let is_it = self.set_aside.as_ref().is_some_and(|it| *it.sum == *sum);
         if is_it || self.came_after.as_deref() == Some(sum) {

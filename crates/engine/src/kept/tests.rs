@@ -275,9 +275,10 @@ fn a_disk_that_is_full_for_a_while_gets_everything_afterwards() {
     assert_eq!(found(&files), whole(2));
 }
 
-/// Such as one that a newer check does not allow any more.
+/// Another release has written it. If a new one is stricter, there would be no phones at all until
+/// the server has sent a site that follows the new rules.
 #[test]
-fn a_site_that_breaks_a_rule_is_not_used() {
+fn a_site_that_breaks_a_rule_is_used_all_the_same() {
     let files = MadeUp::default();
     let (mut kept, _) = start(&files);
     kept.uses(at(0), numbered(1));
@@ -285,7 +286,14 @@ fn a_site_that_breaks_a_rule_is_not_used() {
     let mut broken = site();
     broken.emergency[0].trunk = types::TrunkId(9);
     files::replace_json(&files, CURRENT, &broken).unwrap();
-    assert_eq!(found(&files), only_small(1));
+    let (mut kept, site) = start(&copy(&files));
+    assert_eq!(site.as_deref(), Some(&broken));
+    let rule = kept.breaks().unwrap();
+    assert!(rule.starts_with("emergency route 1: "), "{rule}");
+    kept.uses(at(5), numbered(2));
+    assert_eq!(kept.breaks(), None);
+
+    // What makes no sense at all is no site.
     files::replace(&files, CURRENT, b"{}").unwrap();
     assert_eq!(found(&files), only_small(1));
     files::replace(&files, RECORD, b"\"nonsense\"").unwrap();
@@ -350,6 +358,7 @@ fn sites_of_another_format_go_after_a_day() {
     assert!(theirs.into_iter().all(has));
     assert_eq!(kept.next_due(), Some(at(4 * DAY)));
     kept.due(at(4 * DAY));
+    // Nothing was left out, so there is nothing else to remove.
     assert_eq!(kept.next_due(), None);
     for gone in ["sites/0", "sites/2", "sites/3/previous.json"] {
         assert!(!has(gone), "{gone}");
@@ -467,18 +476,199 @@ fn only_a_failure_in_the_first_minute_counts() {
     assert_eq!(told(start_on("this", &files).1), whole(2));
 }
 
+/// The next one of those that were left out, without waiting for the time.
+fn next_try(kept: &mut Kept<MadeUp>, after: u64) -> Option<Arc<Site>> {
+    kept.due(at(after - 1));
+    assert!(!kept.can_try(), "too early");
+    assert_eq!(kept.next_due(), Some(at(after)));
+    kept.due(at(after));
+    assert!(kept.can_try(), "too late");
+    kept.try_again(at(after))
+}
+
 /// Such as one that takes more stack than there is, which nobody can catch.
 #[test]
 fn if_it_fails_while_it_reads_it_reads_nothing() {
-    let files = two_sites();
-    for _ in 0..4 {
-        Kept::open(files.clone(), None);
-    }
+    let fails_while_it_reads = || {
+        let files = two_sites();
+        for _ in 0..4 {
+            Kept::open(files.clone(), None);
+        }
+        files
+    };
+    let files = fails_while_it_reads();
     let (mut kept, site) = start_on("this", &files);
     assert_eq!(told(site), None);
-    // Nobody knows which one it was, so all of them stay where they are.
-    kept.due(at(60));
+    // Nobody knows which one it was, so all of them stay where they are. When the machine starts
+    // again, that may be the end of it.
     assert_eq!(found(&files), whole(2));
+    // Until then, it tries them one after the other, and always knows with which one it fails.
+    assert_eq!(told(next_try(&mut kept, 60)), only_small(2));
+    let (mut kept, site) = start_on("this", &files);
+    assert_eq!(told(site), None);
+    assert_eq!(told(next_try(&mut kept, 600)), whole(2));
+    let (mut kept, site) = start_on("this", &files);
+    assert_eq!(told(site), whole(1));
+    // This one works, so the other one has to go.
+    kept.due(at(60));
+    assert_eq!(found(&files), whole(1));
+    let (mut kept, site) = start_on("this", &files);
+    assert_eq!(told(site), whole(1));
+    kept.uses(at(70), numbered(3));
+    assert_eq!(found(&files), whole(3));
+
+    // If only the small one works, the next start begins with it at once.
+    let files = fails_while_it_reads();
+    let (mut kept, _) = start_on("this", &files);
+    let small = next_try(&mut kept, 60).unwrap();
+    kept.uses(at(61), small);
+    kept.due(at(121));
+    for _ in 0..3 {
+        let (mut kept, site) = start_on("this", &files);
+        assert_eq!(told(site), only_small(2));
+        kept.due(at(60));
+        assert_eq!(kept.next_due(), Some(at(600)));
+    }
+}
+
+/// Without it, nobody can call for help.
+#[test]
+fn the_small_site_gets_another_try_after_a_minute() {
+    let without_any = || {
+        let files = two_sites();
+        while start_on("this", &files).1.is_some() {}
+        files
+    };
+    let files = without_any();
+    let (mut kept, _) = start_on("this", &files);
+    let small = next_try(&mut kept, 60).unwrap();
+    assert_eq!(told(Some(Arc::clone(&small))), only_small(2));
+    kept.uses(at(62), small);
+    assert!(kept.saved().is_some());
+    assert_eq!(found(&files), only_small(2));
+    kept.due(at(122));
+    assert!(files.all().iter().any(|path| path == EMERGENCY));
+    // It stays when the others fail once more.
+    assert_eq!(told(next_try(&mut kept, 662)), whole(2));
+    for expected in [whole(1), only_small(2), only_small(2)] {
+        assert_eq!(told(start_on("this", &files).1), expected);
+    }
+
+    // If it is this one that the engine fails with, there is a long time between two failures.
+    let files = without_any();
+    let all = vec![whole(2), whole(1), only_small(2)];
+    for (after, expected) in [
+        (60_u64, vec![only_small(2)]),
+        (600, all.clone()),
+        (3600, all.clone()),
+        (3600, all),
+    ] {
+        let (mut kept, site) = start_on("this", &files);
+        assert_eq!(told(site), None);
+        kept.due(at((after - 1).min(60)));
+        let mut tried = Vec::new();
+        let mut next = told(next_try(&mut kept, after));
+        while next.is_some() {
+            tried.push(next);
+            next = told(start_on("this", &files).1);
+        }
+        assert_eq!(tried, expected);
+    }
+}
+
+/// The new one may have repaired it, or the old one may never have had the fault.
+#[test]
+fn another_release_begins_anew() {
+    let update = |files: &MadeUp| {
+        let record = files::read_json(files, RECORD, RECORD_BYTES).unwrap();
+        let mut record: Record = record.unwrap();
+        assert_eq!(record.release.as_deref(), Some(RELEASE));
+        record.release = Some("another".into());
+        files::replace_json(files, RECORD, &record).unwrap();
+    };
+    let one_left = || {
+        let files = two_sites();
+        while start_on("this", &files).0.failed_with().is_none() {}
+        assert_eq!(found(&files), whole(1));
+        files
+    };
+    let files = one_left();
+    update(&files);
+    let (kept, site) = start_on("this", &files);
+    assert_eq!((told(site), kept.failed_with()), (whole(2), Some(2)));
+    // It fails with that one as well. The others have all their tries again.
+    for _ in 0..4 {
+        assert_eq!(told(start_on("this", &files).1), whole(1));
+    }
+    assert_eq!(told(start_on("this", &files).1), only_small(2));
+
+    // What the server has sent since comes first.
+    let files = one_left();
+    let (mut kept, _) = start_on("this", &files);
+    kept.uses(at(5), numbered(3));
+    update(&files);
+    assert_eq!(told(start_on("this", &files).1), whole(3));
+
+    // Usually nothing has failed.
+    let files = two_sites();
+    update(&files);
+    let (mut kept, site) = start_on("this", &files);
+    assert_eq!((told(site), kept.failed_with()), (whole(2), None));
+    kept.due(at(60));
+    assert_eq!(kept.next_due(), Some(OTHER_FORMATS_STAY));
+}
+
+/// They hold digests of phones that may have been removed since.
+#[test]
+fn what_was_left_out_goes_a_day_after_it_was_of_use() {
+    let left = |files: &MadeUp| {
+        let all = files.all();
+        all.iter().filter(|path| path.contains(".aside.")).count()
+    };
+    let files = two_sites();
+    let (mut kept, _) = start_on("this", &files);
+    kept.set_phones(now(5), phones(2));
+    while start_on("this", &files).1.is_some() {}
+    assert_eq!(left(&files), 4);
+    let (mut kept, _) = start_on("this", &files);
+    kept.uses(at(100), numbered(3));
+    kept.due(at(160));
+    kept.due(at(DAY + 159));
+    assert_eq!((left(&files), kept.next_due()), (4, Some(at(DAY + 160))));
+    kept.due(at(DAY + 160));
+    assert_eq!((left(&files), kept.next_due()), (0, None));
+    assert_eq!(found(&files), whole(3));
+
+    // This one may still get another try.
+    let files = two_sites();
+    let mut kept = loop {
+        let (kept, _) = start_on("this", &files);
+        if kept.failed_with().is_some() {
+            break kept;
+        }
+    };
+    kept.due(at(60));
+    kept.due(at(3 * DAY));
+    assert_eq!((left(&files), kept.next_due()), (1, None));
+}
+
+/// Whatever that site does, it says nothing about those on the disk.
+#[test]
+fn a_site_from_elsewhere_counts_for_nothing_here() {
+    let files = two_sites();
+    let steps = files.steps();
+    for _ in 0..5 {
+        let mut kept = Kept::open_uncounted(files.clone());
+        assert_eq!(kept.next_due(), None);
+        kept.due(at(60));
+        kept.end(at(61));
+    }
+    assert_eq!(files.steps(), steps);
+    // As soon as the server has sent one, everything is as usual.
+    let mut kept = Kept::open_uncounted(files.clone());
+    kept.announce(numbered(3));
+    let (kept, site) = start_on("this", &files);
+    assert_eq!((told(site), kept.failed_with()), (whole(2), Some(3)));
 }
 
 /// It can happen before it is saved and after it, but not once the note is gone.
@@ -586,17 +776,6 @@ fn a_disk_that_is_full_sets_no_site_aside() {
     let (kept, site) = start_on("this", &files);
     assert_eq!((told(site), kept.failed_with()), (whole(2), None));
 
-    // Only the site has no room.
-    let files = two_sites();
-    let (mut kept, _) = start_on("this", &files);
-    kept.due(at(60));
-    kept.announce(numbered(3));
-    files.fail(0..1);
-    kept.uses(at(100), numbered(3));
-    assert!(kept.saved().is_none());
-    let (kept, site) = start_on("this", &files);
-    assert_eq!((told(site), kept.failed_with()), (whole(2), None));
-
     // The other threads did not take it.
     let files = two_sites();
     let (mut kept, _) = start_on("this", &files);
@@ -606,6 +785,33 @@ fn a_disk_that_is_full_sets_no_site_aside() {
     kept.due(at(60));
     assert_eq!(start_on("this", &copy(&files)).0.failed_with(), Some(3));
     kept.take_back(at(100));
+    let (kept, site) = start_on("this", &files);
+    assert_eq!((told(site), kept.failed_with()), (whole(2), None));
+}
+
+/// Otherwise the good one on the disk gets the blame, and nobody ever names the other one.
+#[test]
+fn a_site_that_could_not_be_saved_is_to_blame_itself() {
+    let files = two_sites();
+    // There is room for notes, but not for a site.
+    let has_little_room = || files.limit(files.used() + 1000);
+    for n in 0..6 {
+        let (mut kept, site) = start_on("this", &files);
+        let failed = (n > 0).then_some(3);
+        assert_eq!((told(site), kept.failed_with()), (whole(2), failed), "{n}");
+        has_little_room();
+        kept.announce(numbered(3));
+        kept.uses(at(5), numbered(3));
+        kept.due(at(15));
+        assert!(kept.saved().is_none());
+    }
+    // Once it has run for a minute, a fault says nothing about it.
+    let (mut kept, _) = start_on("this", &files);
+    has_little_room();
+    kept.announce(numbered(3));
+    kept.uses(at(5), numbered(3));
+    kept.due(at(65));
+    assert!(kept.saved().is_none());
     let (kept, site) = start_on("this", &files);
     assert_eq!((told(site), kept.failed_with()), (whole(2), None));
 }
@@ -659,7 +865,7 @@ fn without_phones_it_tries_the_last_sites_again() {
 
     // This time it works.
     kept.due(at(3661));
-    assert_eq!((kept.failed_with(), kept.next_due()), (None, None));
+    assert_eq!((kept.failed_with(), kept.try_at), (None, None));
     let (kept, site) = start_on(&machine, &files);
     assert_eq!((told(site), kept.failed_with()), (whole(2), None));
     assert!(files.all().iter().any(|path| path == CURRENT));
