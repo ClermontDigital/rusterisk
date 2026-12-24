@@ -16,7 +16,8 @@ use crate::{
 
 /// How long a reply takes at most when nothing is lost (T1).
 const ROUND_TRIP: Duration = Duration::from_millis(500);
-/// The longest wait before a message is sent again (T2). A call to a phone has no such limit.
+/// The longest wait before a message is sent again (T2). Until its first reply, a call to a phone
+/// has no such limit.
 const LONGEST_GAP: Duration = Duration::from_secs(4);
 /// 64 times T1. Nobody waits longer than this.
 pub const GIVE_UP: Duration = Duration::from_secs(32);
@@ -324,8 +325,12 @@ impl InviteSent {
 
     /// A phone that we call has said that it has the request, and nothing more. It gets it again 1,
     /// 3, 7 and 11 seconds after that. Later than that, the exchange does not wait for it to ring.
+    ///
+    /// An offer during a call does not go out again. It has a time of its own.
     pub fn trying(&mut self, now: Duration) {
-        if self.is_calling() {
+        if self.until.is_some() {
+            self.rings();
+        } else if self.is_calling() {
             let gap = ROUND_TRIP.saturating_mul(2);
             self.state = Sent::Trying(Repeat {
                 next: now.saturating_add(gap),
@@ -503,6 +508,21 @@ mod tests {
         assert_eq!(repeat.step(hour), Step::Again);
         assert_eq!(repeat.step(hour), Step::Wait);
         assert_eq!(repeat.next, hour + Duration::from_secs(1));
+    }
+
+    #[test]
+    fn an_offer_does_not_go_out_again_after_a_100_and_ends_in_time() {
+        let (now, mut out) = (Duration::ZERO, Out::default());
+        let remote = "192.168.1.12:5060".parse().unwrap();
+        let path = Path::Udp { socket: 0, remote };
+        let invite = InviteSent::new(now, "b".into(), 1, path, b"INVITE".to_vec(), &mut out);
+        let mut offer = invite.after(now, GIVE_UP);
+        offer.trying(now);
+        // Now it can be taken back.
+        assert!(!offer.is_calling());
+        assert_eq!(offer.next_due(), Some(AT_LEAST));
+        assert_eq!(offer.step(AT_LEAST, path, &mut out), Step::GiveUp);
+        assert_eq!(out.packets.len(), 1);
     }
 
     #[test]
