@@ -247,11 +247,13 @@ impl Progress {
     }
 }
 
-/// A change that the engine does not have yet.
+/// A change that the engine does not have yet, or not on its disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pending {
     pub since: SystemTime,
     pub reason: Cow<'static, str>,
+    /// Only the disk of the engine is missing.
+    pub is_in_use: bool,
 }
 
 /// Where the engine is, and what it is told besides what is in the database.
@@ -372,11 +374,13 @@ impl Engine {
             return Some(Pending {
                 since: progress.since,
                 reason: progress.reason.clone().unwrap_or(TELLING.into()),
+                is_in_use: false,
             });
         }
         progress.unsaved_since.map(|since| Pending {
             since,
             reason: NOT_SAVED.into(),
+            is_in_use: true,
         })
     }
 
