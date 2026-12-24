@@ -543,11 +543,7 @@ fn no_common_codec() {
 
 /// The second phone answers with every codec that both have, and may send any of them (RFC 3264, 6.1
 /// and 7). So the first one has to be told of all of them.
-///
-/// A known fault: our answer names only the first codec, and the first phone may ignore the others.
-/// Whoever repairs that takes `should_panic` away.
 #[test]
-#[should_panic(expected = "codec 0, agreed was 8")]
 fn an_answer_with_several_codecs() {
     let mut office = open_with(Setup::default(), |office| {
         office.phones[1].habits.answers_all = true;
