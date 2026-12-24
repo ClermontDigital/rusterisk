@@ -98,7 +98,7 @@ Both sockets accept one user each, which the kernel vouches for: `engine.sock` t
 | Sound | The sockets for sound, and `Sound` |
 | Link | The connection of the server. Reads and checks a whole site without holding up a call |
 | Disk, two | The site and the journal, and recordings |
-| Log | What the engine writes to its output. While Docker is stopped, nobody reads that. So no other thread ever waits for it: what has no room is counted, and the log says where lines are missing and how many. Warnings have some room of their own, and so does each call to 000. Each entry is one line of at most 4,000 characters, whatever text of others is in it |
+| Log | What the engine writes to its output. While Docker is stopped, nobody reads that. So no other thread ever waits for it: what has no room is counted, and the log says where lines are missing and how many. Warnings have some room of their own. **Planned:** so does each call to 000. Each entry is one line of at most 4,000 characters, whatever text of others is in it |
 | Watchdog | Looks once a second whether every thread has moved on, but not those for the disk and the log, and ends the process when one has missed five checks in a row. It counts checks and not seconds, so a machine that was paused loses no calls |
 
 One thread owns all calls, because a transfer, a group, a limit and "an emergency call takes the place of another call" concern several calls at once. With one owner there are no locks.
@@ -211,7 +211,9 @@ The server saves an entry and its number in one database transaction and then co
 - The oldest entries of a store that is full. The status says how many.
 - If an old copy of the disk starts several times without the server, nobody notices that it is one. The server never gets a number twice, but it can take entries from those starts for some that it has.
 - If the disk does not answer at a start, or the engine reads nothing because it has failed while it was reading, the journal of that run is only in memory. The status says so for the whole run.
-- If `journal-id` is damaged, or a file of a store cannot be read, what is in the files is not sent. The same is true for entries from before an old copy of the disk. They stay on the disk until there are 10,000 newer ones, and the status warns about them until the next start.
+- If `journal-id` is damaged, or a file of a store cannot be read, what is in the files is not sent. The same is true for entries from before an old copy of the disk. They stay on the disk until there are 10,000 newer ones, and the status warns about them for the whole run and for a day after the next start.
+- If a later start can read such a file again, its entries count as sent. Those in `Calls` and `Lines` go at once, and those in `Emergency` after a day. That warning is the time to look at them.
+- If the engine is stopped while the disk is full, what waits in memory for room is gone, unless the server has it. The log says how many entries of each store that are.
 
 ### What the engine keeps on its disk
 
