@@ -30,8 +30,8 @@ export function SwitchOff({
     <Dialog title={`Stop taking messages for ${number}?`} onClose={onClose} busy={action.busy}>
       <form onSubmit={action.submit}>
         <p>
-          Callers cannot leave a message any more when nobody answers. Links to listen that were
-          mailed before stop working for good.
+          After this, callers cannot leave a message when nobody answers. Links to listen that were
+          sent by email before stop working for good.
         </p>
         {voicemail.messages.length > 0 && (
           <p>
@@ -66,9 +66,9 @@ export function MailSettings({ number, voicemail, onSave, onClose }: MailProps) 
   const isNew = to !== before;
   const action = useAction(async () => {
     let done = "Saved.";
-    if (isNew && to === "") done = "No mail is sent about new messages any more.";
+    if (isNew && to === "") done = "No email is sent about new messages any more.";
     else if (isNew) {
-      done = `Saved. No message is mailed to ${to} yet. Send a test mail, which has the link to confirm the address.`;
+      done = `Saved. No message is sent to ${to} yet. Send a test email, which has the link to confirm the address.`;
     }
     const settings = { mail_recording: recording, mail_link: link };
     const change = isNew ? { mail_to: to === "" ? null : to, ...settings } : settings;
@@ -77,11 +77,11 @@ export function MailSettings({ number, voicemail, onSave, onClose }: MailProps) 
   });
   const addressError = errorFor(action.error, ADDRESS_ERRORS);
   return (
-    <Dialog title={`Mail about new messages for ${number}`} onClose={onClose} busy={action.busy}>
+    <Dialog title={`Email about new messages for ${number}`} onClose={onClose} busy={action.busy}>
       <form onSubmit={action.submit}>
         <Field
-          label="Mail address"
-          hint="Leave it empty to send no mail. A new address gets no message until someone has pressed the link in the test mail."
+          label="Email address"
+          hint="Leave it empty to send no email. A new address gets no message until someone has opened the link in the test email and confirmed the address."
           type="email"
           required={false}
           value={address}
@@ -91,22 +91,22 @@ export function MailSettings({ number, voicemail, onSave, onClose }: MailProps) 
         />
         {isNew && before !== "" && (
           <p>
-            {isMailed(voicemail) && `${before} gets a mail that says it was changed. `}
-            Links to listen that were mailed before stop working for good.
+            {isMailed(voicemail) && `${before} gets an email that says it was changed. `}
+            Links to listen that were sent by email before stop working for good.
           </p>
         )}
         <Check
           label="Attach the recording"
-          hint="It stays in the mail account, even when the message is deleted here."
+          hint="It stays in the email account, even when the message is deleted here."
           checked={recording}
           onChange={setRecording}
         />
         <Check
           label="Put in a link to listen"
           hint={
-            "For people without the app. It works for 7 days, for anyone who has the mail." +
+            "For people without the app. It works for 7 days, for anyone who has the email." +
             (voicemail.mail_link
-              ? " Without this, links that were mailed before stop working for good as well."
+              ? " Without this, links that were sent before stop working for good as well."
               : "")
           }
           checked={link}
@@ -181,10 +181,10 @@ export function DeleteMessage({ number, message, onDeleted, onClose }: DeletePro
           </p>
         )}
         <p>
-          It is gone for good, here and on the phones, and a link to it in a mail stops working. If
-          the recording was sent by mail, that copy stays in the mail account.
+          It is gone for good, here and in the app, and a link to it in an email stops working. If
+          the recording was sent by email, that copy stays in the email account.
         </p>
-        <p>If you keep it, it is deleted on {calendarDay(message.delete_on)}.</p>
+        <p>If you keep it, it is deleted on {calendarDay(message.delete_on)} at the latest.</p>
         <FormError error={action.error} notRemoved="The message was NOT deleted." />
         <div className="buttons">
           <Submit action={action} busy="Deleting">

@@ -58,6 +58,19 @@ test("what the page asks by itself is marked, so that it does not keep a session
   assert.equal(await marked(() => api.addExtension("101", "Front desk")), false);
 });
 
+test("nobody waits as long for the status as for anything else", async (t) => {
+  const limits: number[] = [];
+  t.mock.method(AbortSignal, "timeout", (milliseconds: number) => {
+    limits.push(milliseconds);
+    return new AbortController().signal;
+  });
+  answer(200, "{}");
+  await api.status(true);
+  await api.accounts(true);
+  // The server itself waits 5 seconds for its database.
+  assert.deepEqual(limits, [6_000, 30_000]);
+});
+
 test("a name cannot lead to another address", async () => {
   const asked = answer(204, "");
   await api.removeAccount("../session", { password: "p", totp: "123456" });

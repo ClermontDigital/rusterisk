@@ -9,6 +9,12 @@ Rusterisk is not ready for production. An office also needs these:
 - **Another phone for emergencies,** until a line to the outside has been proven with each model of phone.
 - **A test with real phones:** at least three makes of desk phone, a cordless system, an adapter for old phones, and two providers.
 - **A week under load** with 200 legs, and a day of fuzzing for each parser.
+- **What the pages say about calls to emergency services.** Today no phone line can be set up, and the pages rightly say that these phones cannot make such calls. Before the first line can be set up:
+  - Say "this page does not know yet" while a page loads. Otherwise that is a false alarm, and people learn to ignore it.
+  - Say in the first words of every page when no phone is signed in, although the lines answer. A person at such a phone cannot call for help, and today only a notice says so.
+  - Say that a phone line which answers is not yet proven to reach emergency services. Nobody should be told to try it by calling 000.
+  - Name offices by their name, not by their number, and say who has to repair it.
+  - Give the yellow band with these words the warning icon that every notice has, and bolder or larger words. Today it looks like a notice about mail.
 
 ## Call engine
 

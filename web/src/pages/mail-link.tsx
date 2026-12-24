@@ -54,10 +54,10 @@ export function MailLinkPage() {
 function NoKey() {
   return (
     <>
-      <PageTitle title="Open the link in the mail again" />
+      <PageTitle title="Open the link in the email again" />
       <p>
-        This page plays one voicemail message, and needs the whole link from the mail about it. Go
-        back to that mail and press the link there.
+        This page plays one voicemail message, and needs the whole link from the email about it. Go
+        back to that email and open the link there.
       </p>
       <p>
         The page takes the key out of its address when it opens, so that nobody finds it there
@@ -150,14 +150,13 @@ function Linked({ linkKey, linked, onEnded }: LinkedProps) {
       </div>
       <div role="status">
         {isNotMarked && (
-          <p>
-            This page could not mark the message as heard, so the phones may still show it as new.
-          </p>
+          <p>This page could not mark the message as heard, so it may still be shown as new.</p>
         )}
       </div>
       <p>
         This link works until {dateAndTime(expires_at)} for anyone who has it, so do not pass the
-        mail on. The message itself will be deleted on {calendarDay(message.delete_on)}.
+        email on. The message itself will be deleted on {calendarDay(message.delete_on)} at the
+        latest.
       </p>
       {message.from.name === null && message.from.number !== null && (
         <p className="hint">
@@ -186,8 +185,8 @@ function Expired({ linkKey, onEnded }: Props & { onEnded: (error: unknown) => vo
   if (isSent) {
     return (
       <Finished title="A new link was sent">
-        It went to the mail address that is set for this voicemail, and can take a few minutes. If
-        it does not come, look among the unwanted mail. You can close this page.
+        It went to the email address that is set for this voicemail, and can take a few minutes. If
+        it does not come, look under junk or spam. You can close this page.
       </Finished>
     );
   }
@@ -196,7 +195,7 @@ function Expired({ linkKey, onEnded }: Props & { onEnded: (error: unknown) => vo
       <PageTitle title="This link has expired" />
       <p>
         A link to a voicemail message works for 7 days. You can have a new one for the same message.
-        It is sent only to the mail address that is set for this voicemail.
+        It is sent only to the email address that is set for this voicemail.
       </p>
       <form onSubmit={renew.submit}>
         <FormError error={renew.error} />
@@ -220,7 +219,7 @@ function Ended() {
         of it.
       </p>
       <p>
-        If you have a phone of this extension, dial *97 on it to hear your messages. Otherwise ask
+        If you have the Rusterisk app for this extension, your messages are there. Otherwise ask
         whoever looks after the phone system.
       </p>
     </>
@@ -236,8 +235,8 @@ function ConfirmAddress({ linkKey }: Props) {
   });
   if (isDone) {
     return (
-      <Finished title="The mail address is confirmed">
-        From now on, a mail comes there for each new voicemail message. You can close this page.
+      <Finished title="The email address is confirmed">
+        From now on, an email comes there for each new voicemail message. You can close this page.
       </Finished>
     );
   }
@@ -245,8 +244,8 @@ function ConfirmAddress({ linkKey }: Props) {
     case "link_expired":
       return (
         <NotConfirmed title="This link has expired">
-          The mail address was not confirmed. Such a link works for 7 days. Ask whoever looks after
-          the phone system to send you another test mail.
+          The email address was not confirmed. Such a link works for 7 days. Ask whoever looks after
+          the phone system to send you another test email.
         </NotConfirmed>
       );
     case "invalid_link":
@@ -254,16 +253,16 @@ function ConfirmAddress({ linkKey }: Props) {
         <NotConfirmed title="This link does not work any more">
           If you have confirmed the address before, there is nothing left to do. Otherwise it may
           have been changed since. Ask whoever looks after the phone system to send you another test
-          mail.
+          email.
         </NotConfirmed>
       );
   }
   return (
     <>
-      <PageTitle title="Get voicemail by mail?" />
+      <PageTitle title="Get voicemail by email?" />
       <p>
-        The phone system Rusterisk is to send a mail to you for each new voicemail message. Confirm
-        that the address where you got this link is the right one.
+        The phone system Rusterisk is to send an email to you for each new voicemail message.
+        Confirm that the address where you got this link is the right one.
       </p>
       <form onSubmit={confirm.submit}>
         <FormError error={confirm.error} />
