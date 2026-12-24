@@ -243,6 +243,11 @@ impl<F: Files> Kept<F> {
         &self.files
     }
 
+    /// The engine has failed while it was reading, so it leaves out what it can.
+    pub fn reads_nothing(&self) -> bool {
+        self.record.reads_nothing
+    }
+
     /// The best site that is there, to begin with.
     pub fn choose(&mut self) -> Option<Arc<Site>> {
         self.in_use = self.find();

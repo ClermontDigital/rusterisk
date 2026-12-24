@@ -38,6 +38,7 @@ use types::{
 use crate::{
     complaints::Complaints,
     disk::Disk,
+    journal::{Each, Journal},
     memory::{self, Level, Memory},
     queue::{Message, Sender},
     watchdog::{self, Pulse},
@@ -88,7 +89,6 @@ pub struct Link {
     /// The kernel says who connects, and it has to be this one: `limits::SERVER_USER`, except in
     /// tests.
     pub user: u32,
-    pub journal: JournalId,
     /// The one in use. `None`: there is none yet.
     pub site: Option<Arc<Site>>,
 }
@@ -99,23 +99,19 @@ pub struct LinkThread {
     pub to_exchange: Sender<Task>,
     pub memory: Memory,
     pub disk: Disk,
+    pub journal: Journal,
 }
 
 impl LinkThread {
     /// Goes on until the other end of `end` is gone.
     pub fn run(self, runtime: &Runtime, end: oneshot::Receiver<()>, pulse: &Pulse) {
-        let Link {
-            path,
-            user,
-            journal,
-            site,
-        } = self.link;
+        let Link { path, user, site } = self.link;
         let door = Door {
             path,
             user,
             clock: self.clock,
             desk: Arc::new(Desk {
-                journal,
+                journal: self.journal,
                 clock: self.clock,
                 turned_away: Mutex::default(),
                 site: Mutex::new(site),
@@ -257,7 +253,7 @@ enum Over {
 
 /// Answers the server.
 struct Desk {
-    journal: JournalId,
+    journal: Journal,
     clock: Clock,
     /// Servers that cannot work with this engine. They may try again for hours.
     turned_away: Mutex<Complaints>,
@@ -274,6 +270,7 @@ struct Desk {
 struct Known {
     revision: u64,
     set_aside: Option<u64>,
+    journal: JournalId,
 }
 
 /// While it exists, the exchange knows that the server is here. A panic drops it as well.
@@ -289,6 +286,7 @@ impl<'a> Here<'a> {
 
 impl Drop for Here<'_> {
     fn drop(&mut self) {
+        self.0.journal.hang_up();
         self.0.ask(Task::ServerHere(false));
     }
 }
@@ -331,6 +329,12 @@ impl Desk {
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut silence = Duration::ZERO;
         loop {
+            if self.journal.id() != known.journal {
+                return Err(Over::News);
+            }
+            while let Some(entry) = self.journal.next() {
+                send(&mut stream, &entry).await?;
+            }
             tokio::select! {
                 // What has come counts before the silence.
                 biased;
@@ -348,7 +352,7 @@ impl Desk {
                     }
                     reader.add(bytes.get(..length).unwrap_or_default());
                     while let Some(order) = reader.next()? {
-                        let mut answer = pin!(self.answer(order, &mut here));
+                        let mut answer = pin!(self.answer(order, known.journal, &mut here));
                         // The disk can take its time, and the server must not think that we are
                         // gone.
                         let answer = loop {
@@ -367,6 +371,7 @@ impl Desk {
                     look.reset();
                     silence = Duration::ZERO;
                 }
+                () = self.journal.news() => {}
                 _ = look.tick() => {
                     silence = silence.saturating_add(LISTEN_EVERY);
                     if silence >= SILENT_AFTER {
@@ -381,6 +386,7 @@ impl Desk {
         Known {
             revision: self.site().map_or(0, |site| site.revision),
             set_aside: self.disk.report().failed_with,
+            journal: self.journal.id(),
         }
     }
 
@@ -388,6 +394,7 @@ impl Desk {
         let Known {
             revision,
             set_aside,
+            journal,
         } = known;
         Event::Hello {
             protocol: PROTOCOL,
@@ -395,28 +402,47 @@ impl Desk {
             database: self.site().map(|site| site.database),
             revision,
             set_aside,
-            journal: self.journal,
+            journal,
         }
     }
 
     /// The same words can mean something else in another version, so nothing counts before `Hello`.
+    /// `told` is the name of the journal that the server has heard.
     async fn answer<'a>(
         self: &'a Arc<Self>,
         order: Result<Order, Unreadable>,
+        told: JournalId,
         here: &mut Option<Here<'a>>,
     ) -> Result<Option<Event>, Over> {
         let answer = match order {
             Ok(Order::Alive) => None,
-            Ok(Order::Hello { protocol, .. }) => {
+            Ok(Order::Hello {
+                protocol,
+                journal,
+                calls_seen: calls,
+                emergency_seen: emergency,
+                lines_seen: lines,
+            }) => {
                 if protocol != PROTOCOL {
                     return Err(Over::OtherVersion(protocol));
                 }
-                here.get_or_insert_with(|| Here::new(self));
+                // Only the first one says what the server has.
+                if here.is_none() {
+                    *here = Some(Here::new(self));
+                    let seen = Each {
+                        calls,
+                        emergency,
+                        lines,
+                    };
+                    self.journal.hello(told, journal, &seen);
+                }
                 None
             }
             _ if here.is_none() => return Err(Over::NoHello),
-            // Nothing is kept yet that the server could confirm.
-            Ok(Order::Seen { .. }) => None,
+            Ok(Order::Seen { store, seq }) => {
+                self.journal.seen(store, seq);
+                None
+            }
             Ok(Order::Apply { site, allow }) => {
                 let desk = Arc::clone(self);
                 // It goes on to its end, also if the server is gone by then.
@@ -511,15 +537,20 @@ impl Desk {
         let site = self.site();
         let offices = site.as_deref().map(offices);
         let disk = self.disk.report();
+        let journal = self.journal.report(self.clock.now().wall);
         let is_on_disk = |site| disk.saved.as_ref().is_some_and(|it| Arc::ptr_eq(it, site));
         let saved = site.as_ref().is_some_and(is_on_disk);
         let no_site = site.is_none().then_some(NO_SITE);
         let is_full = disk.is_full.then_some(DISK_IS_FULL);
         let is_slow = disk.is_slow.then_some(DISK_IS_SLOW);
-        let warnings = [no_site, self.memory.level().warning(), is_full, is_slow];
+        let is_wrong = journal.is_server_wrong.then_some(SERVER_IS_WRONG);
+        let memory = self.memory.level().warning();
+        let warnings = [no_site, memory, is_full, is_slow, is_wrong];
         let warnings = warnings.into_iter().flatten().map(Into::into);
         let breaks = |rule| format!("{BREAKS_A_RULE} {rule}").into();
         let breaks: Option<Box<str>> = disk.breaks.map(breaks);
+        let lost = |lost| format!("{JOURNAL_WAS_FULL} {lost}").into();
+        let lost: Option<Box<str>> = (journal.lost > 0).then(|| lost(journal.lost));
         Some(Event::Status(Box::new(EngineStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             revision: site.map_or(0, |site| site.revision),
@@ -534,7 +565,7 @@ impl Desk {
             minutes: 0,
             overseas_minutes: 0,
             dropped: seen.dropped,
-            warnings: warnings.chain(breaks).collect(),
+            warnings: warnings.chain(breaks).chain(lost).collect(),
         })))
     }
 }
@@ -569,11 +600,20 @@ pub const DISK_IS_SLOW: &str =
 /// Another release has kept it, and had other rules.
 const BREAKS_A_RULE: &str = "The site that the engine has kept breaks a rule:";
 
+const JOURNAL_WAS_FULL: &str =
+    "The server was away for so long that the journal had no room. So many entries are lost:";
+
+const SERVER_IS_WRONG: &str = "The server says that it has entries of the journal that the engine \
+     has never made. So it gets none of them.";
+
 const NO_BROWSERS: &str = "This engine cannot take calls from browsers yet.";
 
 async fn say(stream: &mut UnixStream, event: &Event) -> Result<(), Over> {
-    let bytes = link::write(event)?;
-    let sent = time::timeout(SILENT_AFTER, stream.write_all(&bytes)).await;
+    send(stream, &link::write(event)?).await
+}
+
+async fn send(stream: &mut UnixStream, message: &[u8]) -> Result<(), Over> {
+    let sent = time::timeout(SILENT_AFTER, stream.write_all(message)).await;
     sent.map_err(|_| Over::Silent)??;
     Ok(())
 }

@@ -18,7 +18,7 @@ use types::{
 use super::*;
 use crate::{
     exchange::STALL,
-    test_support::{HERE, LONG, free_ports, hear, leg, own_user, phone, record},
+    test_support::{self, HERE, LONG, free_ports, hear, leg, own_user, phone, record},
 };
 
 /// Who fails when a message comes by.
@@ -203,10 +203,10 @@ fn start_with(stand_in: StandIn, clock: Clock, used: Used) -> Running {
         link: Link {
             path: folder.path().join("engine.sock"),
             user: own_user(),
-            journal: JournalId::generate(&mut types::Repeatable::new(1)),
             site: None,
         },
         phones: Vec::new(),
+        journal: test_support::journal(&disk),
         disk,
         used,
     };
