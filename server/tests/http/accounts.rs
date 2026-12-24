@@ -625,6 +625,11 @@ async fn it_says_whether_calls_are_up() {
     assert_eq!(quiet.status.code(), Some(0), "{quiet:?}");
     let text = String::from_utf8(quiet.stdout).unwrap();
     assert!(text.contains("No ordinary call is up.\nLAST CALL TO 000: there is none"));
+    // The server answers the health check too, but nobody gets to the pages.
+    let mut nameless = command(&test, SITE, &["healthcheck"]);
+    nameless.env_remove("RUSTERISK_NAME");
+    let unhealthy = spawn_blocking(move || nameless.output().unwrap());
+    assert!(!unhealthy.await.unwrap().status.success());
 
     test.engine.has_emergency_legs(2);
     test.engine.writes(Store::Emergency, Entry::Started);
