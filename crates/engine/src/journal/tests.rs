@@ -169,6 +169,10 @@ impl World {
         self.files.names(folder).unwrap().len()
     }
 
+    fn report(&self) -> Report {
+        open(&self.book).report(at(0))
+    }
+
     /// Of the calls, the lines and the calls for help.
     fn all_files(&self) -> [usize; 3] {
         ["journal", "lines", "emergency"].map(|folder| self.files_of(folder))
@@ -353,6 +357,8 @@ fn an_old_copy_of_the_disk_costs_a_name_and_no_entry() {
     world.talk_to_the_end();
     world.is_complete();
     assert_eq!(world.database.seen.len(), 2);
+    // This run cannot know that the server has all from before the copy.
+    assert!(world.report().leaves_some);
 
     // From here on, everything is as usual.
     world.catch_up();
@@ -361,6 +367,7 @@ fn an_old_copy_of_the_disk_costs_a_name_and_no_entry() {
     world.talk_to_the_end();
     world.is_complete();
     assert_eq!(world.database.seen.len(), 2);
+    assert!(!world.report().leaves_some);
 }
 
 /// The disk is full or broken for a while. The server is there all the time, or never.
@@ -401,6 +408,7 @@ fn without_a_disk_the_journal_is_only_in_memory() {
         world.book = Mutex::new(Book::new(None, random, at(0)));
         world.add(CALLS, 3_000);
         assert!(open(&world.book).stores.calls.unsaved.is_empty());
+        assert!(world.report().is_in_memory);
         world.talk_to_the_end();
         world.is_complete();
         assert_eq!(world.database.seen.len(), 1);
@@ -586,6 +594,8 @@ fn nothing_is_lost_or_comes_twice() {
                     world.catch_up();
                 }
             }
+            let report = world.report();
+            assert!(!report.leaves_some && !report.is_in_memory);
         }
         world.talk_to_the_end();
         world.is_complete();
@@ -638,6 +648,7 @@ fn without_its_names_the_journal_begins_anew_and_removes_nothing() {
     let id = open(&world.book).id();
     world.restart();
     assert_ne!(open(&world.book).id(), id);
+    assert!(world.report().leaves_some);
     world.add(CALLS, 5);
     world.made.calls.drain(..10);
     world.catch_up();
@@ -645,4 +656,34 @@ fn without_its_names_the_journal_begins_anew_and_removes_nothing() {
     world.catch_up();
     world.is_complete();
     assert_eq!(world.files_of("journal"), 2);
+}
+
+/// Nobody knows what the server has of it, so it does not go with those that are done.
+#[test]
+fn a_file_that_cannot_be_read_stays_until_there_is_enough_that_is_newer() {
+    let mut world = World::new();
+    world.add(CALLS, 10);
+    world.catch_up();
+    let file = format!("journal/{:020}.jsonl", 1);
+    world.files.damage(&file, |bytes| bytes.resize(3 << 20, b' '));
+    world.restart();
+    assert!(world.report().leaves_some);
+    world.made.calls.drain(..10);
+    world.add(CALLS, 10);
+    world.catch_up();
+    world.restart();
+    world.talk_to_the_end();
+    world.is_complete();
+    // The one with the next ten goes.
+    assert_eq!(world.files_of("journal"), 2);
+    world.catch_up();
+    assert_eq!(world.files.names("journal").unwrap(), [&file[8..]]);
+
+    let is_there = |world: &World| world.files.all().contains(&file);
+    for n in 1..=JOURNAL_ENTRIES / 400 {
+        assert!(is_there(&world), "{n}");
+        world.add(CALLS, 400);
+        world.catch_up();
+    }
+    assert!(!is_there(&world));
 }

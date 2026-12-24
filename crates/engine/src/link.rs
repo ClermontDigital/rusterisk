@@ -579,6 +579,8 @@ impl Desk {
             disk.is_slow.then_some(DISK_IS_SLOW),
             disk.reads_nothing.then_some(READS_NOTHING),
             journal.is_server_wrong.then_some(SERVER_IS_WRONG),
+            journal.is_in_memory.then_some(ONLY_IN_MEMORY),
+            journal.leaves_some.then_some(LEAVES_SOME),
         ];
         let is_recent = |at: &&Timestamp| world::is_within_a_day(**at, now);
         let failures = disk.failed_at.iter().filter(is_recent).count();
@@ -645,6 +647,12 @@ const JOURNAL_WAS_FULL: &str =
 
 const SERVER_IS_WRONG: &str = "The server says that it has entries of the journal that the engine \
      has never made. So it gets none of them.";
+
+const ONLY_IN_MEMORY: &str = "The engine could not read its journal when it started, so the journal \
+     of this run is only in memory. Start the engine again when nobody calls.";
+
+const LEAVES_SOME: &str = "On the disk of the engine, there may be entries of the journal that the \
+     server does not have and will not get. They are in the folders journal, emergency and lines.";
 
 const NO_BROWSERS: &str = "This engine cannot take calls from browsers yet.";
 
