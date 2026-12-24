@@ -24,6 +24,7 @@ phones_image="rusterisk-test-calltest:$$"
 sound_ports=10000-10079
 ring_seconds=5
 site_file=/work/site/site.json
+site_name=pbx.example # what the server answers to. See calltest/office.py
 phones=phones # which part of tests/Dockerfile
 has_server=   # the real one
 
@@ -54,10 +55,10 @@ fi
 
 # shellcheck disable=SC2317,SC2329 # the trap calls it
 clean_up() {
-  docker rm --force "$run-engine" "$run-server" "$run-guest" "$run-holder" "$run-phones" \
-    >/dev/null 2>&1 || true
-  docker volume rm "$run-work" "$run-run" "$run-disk" "$run-data" "$run-kept" \
-    >/dev/null 2>&1 || true
+  docker rm --force "$run-engine" "$run-server" "$run-front" "$run-guest" "$run-guest-front" \
+    "$run-holder" "$run-phones" >/dev/null 2>&1 || true
+  docker volume rm "$run-work" "$run-run" "$run-disk" "$run-data" "$run-kept" "$run-web" \
+    "$run-guest-web" >/dev/null 2>&1 || true
   docker network rm "$run" >/dev/null 2>&1 || true
   docker image rm "$engine_image" "$server_image" "$phones_image" >/dev/null 2>&1 || true
   rm -rf "$scratch"
@@ -96,14 +97,28 @@ make_disk() {
     --opt "o=size=64m,mode=700,uid=$2,gid=$2" "$run-$1" >/dev/null
 }
 
+# Where a server of this user has its socket for the front.
+make_web() {
+  docker volume create --opt type=tmpfs --opt device=tmpfs \
+    --opt "o=size=64k,mode=755,uid=$2,gid=$2" "$run-$1" >/dev/null
+}
+
+# The way to a server, for whoever asks for this name. See calltest/front.py.
+start_front() {
+  docker run --detach --name "$run-$1" --network "$run" --network-alias "$1" --user 10003:10003 \
+    --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --volume "$run-$2:/run/web:ro,nocopy" "$phones_image" python3 -m calltest.front >/dev/null
+}
+
 # With the settings that come as arguments, such as RUSTERISK_START_EMPTY=yes.
 start_server() {
   local settings=() setting
   for setting in "$@"; do settings+=(--env "$setting"); done
-  docker run --detach --name "$run-server" --network "$run" --network-alias server \
+  docker run --detach --name "$run-server" --network "$run" \
     --read-only --cap-drop ALL --security-opt no-new-privileges --memory 256m --memory-swap 256m \
     --pids-limit 64 --ulimit core=0 --restart on-failure \
     --volume "$run-run:/run/engine:ro" --volume "$run-data:/data" \
+    --volume "$run-web:/run/web:nocopy" --env RUSTERISK_NAME="$site_name" \
     ${settings[@]+"${settings[@]}"} "$server_image" >/dev/null
 }
 
@@ -131,6 +146,7 @@ if [ -n "$has_server" ]; then
   wait "$server_build"
   make_disk disk 10002
   make_disk data 10001
+  make_web web 10001
 fi
 docker network create "$run" >/dev/null
 docker volume create "$run-work" >/dev/null
@@ -207,11 +223,15 @@ carry_out() {
 
 # One more server, which runs as this user. Says the token that lets the tests in.
 invite() {
-  docker rm --force "$run-guest" >/dev/null 2>&1 || true
-  docker run --detach --name "$run-guest" --network "$run" --network-alias guest \
+  docker rm --force "$run-guest" "$run-guest-front" >/dev/null 2>&1 || true
+  docker volume rm "$run-guest-web" >/dev/null 2>&1 || true
+  make_web guest-web "$1" || return 1
+  docker run --detach --name "$run-guest" --network "$run" \
     --user "$1:$1" --read-only --cap-drop ALL --security-opt no-new-privileges \
     --volume "$run-run:/run/engine:ro" --tmpfs "/data:uid=$1,mode=700" \
+    --volume "$run-guest-web:/run/web:nocopy" --env RUSTERISK_NAME="$site_name" \
     "$server_image" >/dev/null || return 1
+  start_front guest-front guest-web || return 1
   for _ in $(seq 100); do
     if docker exec "$run-guest" cat /data/admin-token 2>/dev/null; then return; fi
     sleep 0.1
@@ -278,7 +298,10 @@ obey() {
 mkfifo "$scratch/answers"
 exec 3<>"$scratch/answers"
 
-if [ -n "$has_server" ]; then start_server; fi
+if [ -n "$has_server" ]; then
+  start_server
+  start_front front web
+fi
 # If this stops half way, the summary names the tests that did not run, and fails.
 suite run <&3 | obey || true
 

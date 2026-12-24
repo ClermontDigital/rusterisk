@@ -20,6 +20,7 @@ from .results import Failed, check, run, wait_until
 from .served import REMOVED_WITHIN, Talkers
 from .sip import ring
 from .site import engine, sip_answers
+from .softphone import local_address_towards
 
 DATABASE = "/data/rusterisk.db"
 KEPT = f"{DATABASE}.kept"
@@ -91,7 +92,7 @@ def first_contact(office):
 
 def is_kept_out(user, kind):
     """A real server with a database of its own that runs as this user."""
-    guest = Office("guest", host("guest", user))
+    guest = Office("guest-front", host("guest", user))
     for _ in range(20):  # it tries again and again
         says = guest.until(lambda says: says["engine_trouble"], 5, "it to say what is wrong")
         check(says["engine_trouble"]["kind"] == kind and is_pending("not_applied")(says),
@@ -108,6 +109,10 @@ def phones_come(office):
         with office.sip(number, register=True) as phone:
             got = phone.invite("199")
             check(got.status == 404, f"{number} has signed in, and hears {got}")
+    # The front says who the client is, and the server counts by that.
+    last = office.api("GET", "/audit?limit=1")["entries"][0]
+    here, _ = local_address_towards("front")
+    check(last["address"] == here, f"{here} has made the last change, and the server says {last}")
 
 
 def phones_go(office, talkers):
