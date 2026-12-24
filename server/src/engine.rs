@@ -14,10 +14,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use ::types::{
-    DatabaseId, JournalId,
-    limits::{self, SERVER_USER},
-};
+use ::types::{DatabaseId, JournalId, limits};
 use link::{Allow, Broken, EngineStatus, Event, FrameError, Order, PROTOCOL, Reader, Unreadable};
 use thiserror::Error;
 use tokio::{
@@ -124,10 +121,15 @@ enum Trouble {
     #[error("it closed the connection")]
     Gone,
     #[error(
-        "it closed the connection without a word. It takes only one server at a time, and only one \
-         that runs as the user {SERVER_USER}"
+        "it closed the connection without a word. It lets only the user {0} in, and this server \
+         runs as another one"
     )]
-    NotLetIn,
+    WrongUser(u32),
+    #[error(
+        "it closed the connection without a word. It takes only one server at a time, so another \
+         one may be connected"
+    )]
+    AnotherServer,
     #[error("it speaks version {0} of the messages, and this server version {PROTOCOL}")]
     OtherVersion(u16),
     #[error("it says nothing")]
@@ -157,6 +159,25 @@ impl From<FrameError> for Trouble {
 }
 
 impl Trouble {
+    /// Why the two cannot work together. `None` if they do, and something else is wrong.
+    fn kind(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Unreachable(_) | Self::Gone => "unreachable",
+            Self::Silent => "silent",
+            Self::WrongUser(_) => "wrong_user",
+            Self::AnotherServer => "another_server",
+            Self::OtherVersion(_) | Self::Formats(_) => "other_version",
+            Self::OtherDatabase => "other_database",
+            Self::Nonsense(_) => "unknown",
+            Self::Db(_)
+            | Self::Refused(_)
+            | Self::Write(_)
+            | Self::SetAside(_)
+            | Self::GoesBack(..)
+            | Self::JournalNotSaved => return None,
+        })
+    }
+
     /// For the admin. The log has the details.
     fn reason(&self) -> Cow<'static, str> {
         Cow::Borrowed(match self {
@@ -170,7 +191,7 @@ impl Trouble {
             }
             Self::Unreachable(_) | Self::Gone => "The call engine cannot be reached.",
             Self::Silent => "The call engine does not answer.",
-            Self::NotLetIn => {
+            Self::WrongUser(_) | Self::AnotherServer => {
                 "The call engine does not let this server in. The server's log has the details."
             }
             Self::Nonsense(_) | Self::Write(_) | Self::JournalNotSaved => {
@@ -220,6 +241,7 @@ const NOT_SAVED: &str = "The call engine uses the changes, but cannot save them 
 #[derive(Debug)]
 struct Progress {
     is_connected: bool,
+    link_trouble: Option<LinkTrouble>,
     wanted: u64,
     tried: u64,
     applied: u64,
@@ -256,10 +278,19 @@ pub struct Pending {
     pub is_in_use: bool,
 }
 
+/// Why this server and the engine do not work together, whether or not a change waits for that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkTrouble {
+    pub kind: &'static str,
+    pub reason: Cow<'static, str>,
+}
+
 /// Where the engine is, and what it is told besides what is in the database.
 #[derive(Debug, Clone)]
 pub struct EngineSettings {
     pub socket: PathBuf,
+    /// Whom the engine lets in: `limits::SERVER_USER`, except in tests.
+    pub user: u32,
     pub facts: Facts,
     /// Whoever started this service agrees that the engine loses the phones it has.
     pub start_empty: bool,
@@ -283,6 +314,7 @@ impl Engine {
     ) -> (Self, mpsc::Receiver<WakeEvent>, JoinHandle<()>) {
         let progress = Arc::new(watch::Sender::new(Progress {
             is_connected: false,
+            link_trouble: None,
             wanted: 1,
             tried: 0,
             applied: 0,
@@ -366,6 +398,10 @@ impl Engine {
 
     pub fn is_connected(&self) -> bool {
         self.progress.borrow().is_connected
+    }
+
+    pub fn link_trouble(&self) -> Option<LinkTrouble> {
+        self.progress.borrow().link_trouble.clone()
     }
 
     pub fn pending(&self) -> Option<Pending> {
@@ -556,6 +592,7 @@ impl Worker {
         };
         let greeting = match timeout(self.timing.silent_after, wire.greeting()).await {
             Ok(Ok(greeting)) => greeting,
+            Ok(Err(Trouble::Gone)) => return self.why_not_let_in(),
             Ok(Err(trouble)) => return trouble,
             Err(_) => return Trouble::Silent,
         };
@@ -577,6 +614,16 @@ impl Worker {
         match self.keep_in_line(connection, greeting).await {
             Ok(never) => match never {},
             Err(trouble) => trouble,
+        }
+    }
+
+    /// The engine has closed the connection without a word.
+    fn why_not_let_in(&self) -> Trouble {
+        // The kernel tells the engine who connects, and tells it here as well.
+        let own = UnixStream::pair().and_then(|(one, _other)| one.peer_cred());
+        match own {
+            Ok(own) if own.uid() != self.settings.user => Trouble::WrongUser(self.settings.user),
+            _ => Trouble::AnotherServer,
         }
     }
 
@@ -602,6 +649,7 @@ impl Worker {
         let mut is_waiting = false;
         self.progress.send_modify(|progress| {
             progress.is_connected = true;
+            progress.link_trouble = None;
             if !has_it && progress.applied == progress.wanted {
                 progress.want();
             }
@@ -853,6 +901,7 @@ impl Worker {
             progress.tried = target;
             progress.applied = target;
             progress.reason = None;
+            progress.link_trouble = None;
             progress.set_aside = None;
             // Anything still waiting came in since this was sent.
             progress.since = SystemTime::now();
@@ -907,7 +956,12 @@ impl Worker {
     /// the next try.
     fn failed(&mut self, target: u64, trouble: &Trouble) -> Duration {
         let mut is_waiting = false;
+        let link_trouble = trouble.kind().map(|kind| LinkTrouble {
+            kind,
+            reason: trouble.reason(),
+        });
         self.progress.send_modify(|progress| {
+            progress.link_trouble = link_trouble;
             is_waiting = progress.applied < progress.wanted;
             if is_waiting {
                 progress.tried = progress.tried.max(target);
@@ -1025,11 +1079,7 @@ impl Wire {
     }
 
     async fn greeting(&mut self) -> Result<Greeting, Trouble> {
-        let first = self.next().await.map_err(|trouble| match trouble {
-            Trouble::Gone => Trouble::NotLetIn,
-            other => other,
-        })?;
-        match first {
+        match self.next().await? {
             Ok(Event::Hello { protocol, .. }) if protocol != PROTOCOL => {
                 Err(Trouble::OtherVersion(protocol))
             }

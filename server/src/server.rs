@@ -2,6 +2,7 @@
 
 use std::{io, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
+use ::types::limits::SERVER_USER;
 use thiserror::Error;
 use tokio::{
     net::TcpListener,
@@ -96,6 +97,7 @@ impl Server {
         };
         let settings = EngineSettings {
             socket: config.engine_socket.clone(),
+            user: SERVER_USER,
             facts: Facts {
                 zone: zone.into(),
                 reach: config.push.reach(),

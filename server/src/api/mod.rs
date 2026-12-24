@@ -480,6 +480,7 @@ async fn to_the_end<T: Send + 'static>(
 mod tests {
     use std::{net::SocketAddr, path::Path, time::SystemTime};
 
+    use ::types::limits::SERVER_USER;
     use axum::extract::ConnectInfo;
     use jiff::tz::TimeZone;
     use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
@@ -506,6 +507,7 @@ mod tests {
     pub fn engine(dir: &Path, db: &Db) -> Engine {
         let settings = EngineSettings {
             socket: dir.join("engine.sock"),
+            user: SERVER_USER,
             facts: Facts {
                 zone: "UTC".into(),
                 reach: Reach {
