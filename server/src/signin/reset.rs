@@ -12,12 +12,15 @@ use super::SETUP_CODE_LIFE;
 use crate::{
     config::Config,
     db::{self, DamagedAccount, Db, DbError},
+    shut::{Marks, MayNotChange},
     time::rfc3339,
     types::{AccountName, SetupCode},
 };
 
 #[derive(Debug, Error)]
 pub enum ResetError {
+    #[error("{0}")]
+    MayNotChange(#[from] MayNotChange),
     #[error("there is no database at {0}, so there are no accounts")]
     NoDatabase(PathBuf),
     #[error("there is no account with that name. The accounts are: {0}")]
@@ -41,6 +44,7 @@ pub async fn reset_account(
     name: &str,
     is_sure: impl FnOnce(&str) -> bool,
 ) -> Result<String, ResetError> {
+    Marks::of(config).may_change()?;
     let path = config.data_dir.join(db::FILE);
     // Opening it would create it. An empty one looks as if all phones had been removed.
     if !Db::exists(&path).await? {
@@ -78,17 +82,28 @@ async fn reset(
     let expires_at = SystemTime::now() + SETUP_CODE_LIFE;
     db.reset_account(&name, &SetupCode::hash(code.expose()), expires_at)
         .await?;
+    Ok(format!(
+        "The password, authenticator, recovery codes and sessions of {name} no longer work.\n{}",
+        how_to_set_up(config, &name, &code, expires_at),
+    ))
+}
+
+pub(crate) fn how_to_set_up(
+    config: &Config,
+    name: &AccountName,
+    code: &SetupCode,
+    expires_at: SystemTime,
+) -> String {
     let page = match &config.url {
         Some(site) => format!("open {site}/setup"),
         None => "give RUSTERISK_URL a valid address, open the setup page there".to_owned(),
     };
-    Ok(format!(
-        "The password, authenticator, recovery codes and sessions of {name} no longer work.\n\
-         To set the account up again, {page} and enter the name {name} and this code:\n\n    \
+    format!(
+        "To set the account up again, {page} and enter the name {name} and this code:\n\n    \
          {}\n\nIt works once, for this name only, until {}.",
         code.expose(),
         rfc3339(expires_at),
-    ))
+    )
 }
 
 /// Nobody can sign in, and there is no name that a setup code could be for. The accounts count all
