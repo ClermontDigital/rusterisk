@@ -45,8 +45,14 @@ pub fn in_all_weathers(test: impl Fn(Setup) -> bool) {
             broken.is_empty(),
             "{weather:?}: seeds {broken:?} of {seeds}"
         );
+        // With other storms each time, the share is never quite the same. If this many fewer went
+        // well, it is no accident: four standard deviations, in hundredths of a storm.
+        let by_chance = match luck {
+            0 => 0,
+            _ => 4 * (seeds * percent * (100 - percent)).isqrt(),
+        };
         assert!(
-            good * 100 >= seeds * percent,
+            good * 100 + by_chance >= seeds * percent,
             "{weather:?}: only {good} of {seeds} went well"
         );
     }
