@@ -196,8 +196,8 @@ impl Settings {
             None => SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, role.port()),
         };
         let mut for_tests = false;
-        for name in [LISTEN, SOCKET, TLS, PROBLEM] {
-            for_tests |= get(lookup, name)?.is_some();
+        for only in [LISTEN, SOCKET, TLS, PROBLEM] {
+            for_tests |= get(lookup, only)?.is_some();
         }
         Ok(Self {
             role,
