@@ -1,6 +1,10 @@
 //! Errors as callers see them. What went wrong inside goes to the log and not into the answer.
 
-use std::time::Duration;
+use std::{
+    fmt::Display,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Json,
@@ -17,6 +21,7 @@ use link::Broken;
 use serde::Serialize;
 use tracing::{error, warn};
 
+use super::{LINES_FOR_STRANGERS, limit::LogLimit};
 use crate::{db::DbError, mail::MailTrouble, signin::passwords::HashError, types::Invalid};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,9 +264,17 @@ impl From<Invalid> for ApiError {
 
 impl From<HashError> for ApiError {
     fn from(error: HashError) -> Self {
-        error!(%error, "a request failed");
-        Self::INTERNAL
+        failed(&error)
     }
+}
+
+/// Anyone can cause this while something is wrong with the database.
+fn failed(error: &dyn Display) -> ApiError {
+    static LOGGED: LazyLock<LogLimit> = LazyLock::new(|| LogLimit::new(LINES_FOR_STRANGERS));
+    if let Some(left_out) = LOGGED.line(Instant::now()) {
+        error!(%error, left_out, "a request failed");
+    }
+    ApiError::INTERNAL
 }
 
 impl From<DbError> for ApiError {
@@ -279,10 +292,7 @@ impl From<DbError> for ApiError {
                 warn!(%row, %rule, "a change was refused, because it would break a rule");
                 Self::BREAKS_RULE
             }
-            error => {
-                error!(%error, "a request failed");
-                Self::INTERNAL
-            }
+            error => failed(&error),
         }
     }
 }

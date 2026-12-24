@@ -38,7 +38,7 @@ use self::{
     access::{Access, Routes},
     client::TrustedProxies,
     error::ApiError,
-    limit::{AtOnce, Budget, RateLimit, Recent, RefusalLimit},
+    limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
     web::WebFiles,
 };
 use crate::{
@@ -54,6 +54,9 @@ use crate::{
 
 /// Every body this service accepts is a small JSON object.
 const MAX_BODY_BYTES: usize = 16 * 1024;
+
+/// In the log, in a minute. One page of the web GUI needs about ten.
+pub const LINES_FOR_STRANGERS: usize = 60;
 
 /// A player asks for a recording in several parts. All of them are one time of listening.
 pub const ONE_PLAY: Duration = Duration::from_secs(10 * 60);
@@ -76,6 +79,7 @@ pub struct Service {
     pub pair_limit: RateLimit,
     pub link_limit: RateLimit,
     pub refusal_limit: RefusalLimit,
+    pub strangers_logged: LogLimit,
     pub trusted_proxies: TrustedProxies,
     /// Room for requests at the same time. Phones, pairing and links have their own, so that none
     /// of them can keep the admin out.
@@ -603,6 +607,7 @@ mod tests {
             pair_limit: RateLimit::new(10),
             link_limit: RateLimit::new(10),
             refusal_limit: RefusalLimit::new(60),
+            strangers_logged: LogLimit::new(LINES_FOR_STRANGERS),
             trusted_proxies: TrustedProxies::default(),
             requests: Semaphore::new(64),
             phones: Semaphore::new(64),
