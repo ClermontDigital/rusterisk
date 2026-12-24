@@ -192,7 +192,7 @@ pub enum Entry {
         by: Caller,
         address: IpAddr,
         dialled: Dialled,
-        /// Where the phone was. `None`: the engine has no site.
+        /// Where the phone was. `None`: the engine has no site, or the search for the office broke.
         office: Option<OfficeId>,
         tried: Option<Tried>,
         connected: bool,
