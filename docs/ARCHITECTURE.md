@@ -105,7 +105,7 @@ One thread owns all calls, because a transfer, a group, a limit and "an emergenc
 
 **A leg** is one phone in one call. A call between two people has two, and a phone that rings has one. Each has an ID that is never used twice. After a leg has ended, whatever still arrives for it is ignored.
 
-**Queues.** Between two threads there are two queues, one for emergency calls and one for all others, and a leg stays in the one it began in. Each keeps its own order and has a fixed size. The emergency queue overtakes the ordinary one, and there is no fixed order between the events of `sip` and those of `sound`. The last places of each queue are only for endings, so an ending always fits. When a queue is three quarters full, new ordinary calls get 503.
+**Queues.** Between two threads there are two queues, one for emergency calls and one for all others, and a leg stays in the one it began in. **Planned:** there is one exception. An end that makes room for a call to 000 goes into the queue for emergencies, and if it overtakes the beginning of its own call there, that call never goes out. Each queue keeps its own order and has a fixed size. The emergency queue overtakes the ordinary one, and there is no fixed order between the events of `sip` and those of `sound`. The last places of each queue are only for endings, so an ending always fits. When a queue is three quarters full, new ordinary calls get 503.
 
 **A panic ends one call.** The calls that a step concerns are taken out of the table before it runs and put back when it is done. If it fails, what it wanted to do is thrown away, and its legs are ended. The phones hear of that at once: one that is calling gets 500, one that rings stops, and one in a call is hung up. A connected emergency call is the exception: it goes on as two legs with sound between them until one side hangs up. Numbers of calls are counted from the legs that exist, so they are right again at once.
 
@@ -481,10 +481,10 @@ Nothing else is a number, and the phone gets 404.
 **When nobody takes a call.** Extensions, groups and numbers outside each have `seconds`, how long they ring, and `then`, where the call goes after that.
 
 - **`then`** holds when nobody answers, when everyone is busy or declines, when no phone can be reached, and when somebody is `away`. If nothing has led to a person, the caller hears the reason that says most: busy before no answer. If somebody could have answered for the whole time, everything before that no longer counts.
-- **`seconds`** begin when the first phone rings, and at the latest 15 seconds after the phones were called.
+- **`seconds`** begin when the first phone rings. **Planned:** if none rings within 15 seconds, the call goes on to `then`, or ends.
 - **`away`** means that the phones of this person do not ring, also not in a group. **Planned:** no push goes out either. Only the person, their app or a connection switches it, over the API: once in 10 seconds and 100 times a day at most, with an event and an entry in the audit record. A site that differs only in `away` does not begin its minute anew, or somebody could keep every site from becoming a good one.
-- **In a group,** all phones of all members ring at once, up to 32, for the `seconds` of the group. The `then` of a member does not count there. If all members are away, the `then` of the group is next at once.
-- **The phone that calls never rings itself,** also not when its owner is a member of the group.
+- **In a group,** all phones of all members ring at once, up to 32, for the `seconds` of the group. **Planned:** when few places are free, a group rings fewer phones, so that 40 places are left for other calls, but five of them ring as long as there are places at all. The first phone of each member comes before the second of any, and among those, one that has replied to our last question comes before one that has not. The `then` of a member does not count there. If all members are away, the `then` of the group is next at once.
+- **The phone that calls never rings itself,** also not when its owner is a member of the group. **Planned:** then the other phones of that person do not ring either, and if nobody else is left, the `then` of the group is next at once.
 - **At most five steps.** `check` refuses a longer way and a circle. The engine counts them once more at each call and ends the call after the fifth, because a site from its own disk is used even if it breaks a rule.
 - **Planned: messages.** With voicemail, `then` leads there, and the caller can leave a message instead of getting 486 or 480.
 
@@ -582,39 +582,112 @@ They are part of the program. No setting can add or remove one. `+61` in front o
 
 **Never refused for its form.** `urn:service:sos` counts as 000. Of a message with several parts, such as a location, only the one about the sound is read. If nobody can read it, the phone gets our offer. It does not matter what the message requires, whether it has one usable `Contact`, or whether there are headers behind the address (`?x=y`). And a call that a signed-in phone has made and that cannot be carried at all is written down like every other one. Three things are left out, and get a refusal without an entry: a message that cannot be read, one of another version of SIP, and one with the tag of a call that we do not know. That last one changes an old call, for example after a restart, and must never become a new call to 000.
 
-No limit for ordinary calls applies, on number, time or money. **Planned:** these are the only ones, so that one phone cannot use up what is kept free for all:
-
-| | Signed in | Not signed in |
-|---|---|---|
-| At once | 2 for a device. A third ends the oldest one of that device | 1 for an address. A new one replaces it. 4 in all |
-| When the trunk is full | Ends the newest ordinary call there. What may be 000 calling back goes last | The same, once a minute |
-| Transfer | Yes | No |
+No limit for ordinary calls applies, on number, time or money. **Planned:** the only limits are those of this section, so that one phone cannot use up what is kept free for all.
 
 Ports, legs and memory for 20 emergency calls are always kept free.
 
-**Planned: trying the lines.** First the lines of the caller's office are tried, then those of the others, and within an office those with a route before those without one. None is left out because it is out of order. The page does not let anybody think that an office is ready while its lines have no route. Emergency services always see the main number of the line, because that one has an address. At most two are tried at the same time, and the first answer wins. As soon as one rings, no other begins.
+**Planned: which line, and when.**
 
 | When | What |
 |---|---|
-| A line refuses | The next line of this office at once |
-| It is full, by our count or by its reply | Its newest ordinary call ends, and 000 is tried there again, up to three times and 500 ms apart, because the provider may not have seen the end of that call yet |
+| Order in an office | Lines with a route and room by our count. Then lines with a route that are full by our count. Then those without a route. None is left out, not even one that is out of order. The caller's office first, then the others. The page does not let anybody think that an office is ready while its lines have no route |
+| A line refuses, or rings and then refuses, or answers with sound that we cannot use | The next line of this office at once. In the last case it gets `ACK` and `BYE` |
 | No reply of any kind for 2 seconds, or a reply and no ringing for 5 | The next line of this office as well |
 | No reply of any kind for 4 seconds | The line counts as given up, so others can begin. The attempt goes on, and ends only when another line needs its place |
-| Each line of this office has refused or counts as given up, or 10 seconds without ringing | The lines of the other offices, by the same rules. An office without a line of its own begins here, and the page warns all the time |
+| Each line of the office has refused or counts as given up, or 10 seconds without ringing | The lines of the other offices, by the same rules. An office without a line of its own begins here, and the page warns all the time |
+| A line rings | Nothing new begins. Every number from 101 to 199 counts as ringing, also early sound, because 000 may begin with a recording |
+| It has rung for 30 seconds | The next line begins as well. The one that rings is not touched |
+| Two ring already | Nothing begins. If the second place is held by a line that does not ring, that one gives way |
+| At most | Two lines at once, and never two attempts on one line. The first answer wins, and the other one ends |
+| The last attempt of this phone rang for 30 seconds without an answer, and it dials again within 5 minutes | It begins with another line of the same office. If only another office has one, that line begins together with the one that rang, never instead of it, because 000 should see the right address first |
 
-A wrong address is better than no call, because the person at 000 asks.
+Emergency services always see the main number of the line, because that one has an address. A wrong address is better than no call, because the person at 000 asks.
 
-**Planned: when no line is left,** or there is none, the app gets 503 at once and hands over to the mobile's own dialler. A desk phone hears a sentence, again and again: "This phone cannot reach emergency services. Hang up, and use a mobile phone." If that cannot start within 200 ms, the phone gets 503. If the lines have replied but none rings for 15 seconds, the caller hears the sentence while the attempts go on, and is connected if one is answered after all.
+For 000 our `INVITE` is repeated at least every 4 seconds while a line does not reply, so that a line that comes back hears of it soon. An attempt that has to give way before its line has said anything is not repeated any more, and the next round may begin a new one there. If the line replies to the old one after all, we end that at once.
+
+RFC 3261 (17.1.1.2) wants the pauses between repeats to double. For 000 we leave that rule on purpose: the pauses would grow to 16 seconds, and a line that is back would hear nothing for as long. It is the same message each time, so the other side takes it as a repeat and never as a second call (17.2.3).
+
+**Planned: room on a line.** When it is the turn of a line that is full by our count, its newest ordinary call ends, one that may be 000 calling back last of all, and 000 is tried there up to three times, 500 ms apart, because the provider may not have seen the end of that call yet. If only calls to 000 are up there, it is tried all the same.
+
+- **A guess:** the line refuses although our count says that it has room. Then the same, but once in 10 minutes for each line, whoever calls, on at most two lines for each call, only in the first round, and never for somebody without a sign-in.
+- **Never after a number that does not speak of room:** 404, 484, 604 (the number dialled), and 3xx, 400, 401, 407, 415, 420, 421, 482, 483, 488, 505, 606 (our message). For those the next line begins at once.
+- **At most one ordinary call ends for each line and each call to 000,** over all rounds. For those without a sign-in once a minute, for all of them together, and only by our count.
+- **The place that was made stays closed to ordinary calls,** in and out, until 10 minutes after the call to 000 has ended. The next call to 000 takes it and ends nobody's. So does a call to the number that was shown, because for 24 hours that may be 000 calling back.
+
+**Planned: the sentence.** The moment for it is the first of these: there is no line, or each line has refused or counts as given up, or 15 seconds have passed without ringing, or the caller has no place for a line, see "Who has a place, and who gives way".
+
+| Who calls | At the moment |
+|---|---|
+| Desk phone | The sentence, again and again: "This phone cannot reach emergency services. Hang up, and use a mobile phone." If that cannot start within 200 ms: 503 |
+| App, browser, and everybody who has dialled 106 | 503, and the attempts end. The app then hands over to the mobile's own dialler. A voice is no use to somebody with a teletypewriter |
+
+- **While it is heard,** the attempts go on, and every 10 seconds, six times at most, there is another round with the lines that the site has then. A new round begins no count again, and on a line whose last attempt still goes on it begins nothing.
+- **It stops as soon as a line rings.** Then the caller hears a ringing tone, or what the line sends before its answer, because a 180 is no use after we have answered. If that line refuses after all, the sentence goes on. If it answers, they are connected.
+- **It ends** 2 minutes after the last attempt has ended, or after the sentence has begun if there was no attempt. These 2 minutes never end a line that rings.
+
+**Whoever may call 000 and cannot be connected gets 503,** without `Retry-After`. With that header a phone is told to send us nothing for a while, also not the next call to 000. Whoever has to sign in first and has not, or has not answered the challenge, gets 401, as for any other call. **Planned:** there is one exception, over TLS while nobody can sign in, see "Two ways in without a sign-in". The three kinds of message that "Never refused for its form" leaves out keep their own answers.
+
+**Planned: who has a place, and who gives way.**
+
+| | Signed in | Not signed in |
+|---|---|---|
+| At once | 2 for a device at the address where it is signed in, and 2 for all its other addresses together | 1 for an address, 4 in all. 20 in all while nobody can sign in |
+| In all, signed in or not, and by whichever way | 20 | The same 20 |
+| Transfer | Yes | No |
+
+60 legs are kept for these 20, three for each call.
+
+A new call that is over its own limit takes the place of an older one of the same device and the same address, in this order:
+
+1. One that hears the sentence.
+2. One that no line has answered yet.
+3. One whose phone has sent no sound for 10 seconds and is gone: it does not know the call any more, or it has not replied to our question within 4 seconds. For somebody without a sign-in, 481 counts as "does not know it", in this one case.
+
+A call with anything else is never cut. Then the new caller hears the sentence, and a line is tried for them in the next round if a place is free by then.
+
+- **Over a limit for all** (4, 20) nobody loses a call to somebody else, except one that has heard the sentence whole at least once and has no round left. If there is none: 503 and an entry.
+- **A line that is full of calls to 000:** everybody gets one before anybody has two. If a phone that is signed in has no call to 000 on any line, a place is made for it, by number 2 or 3 above, before the lines of other offices are tried. Only two kinds can lose theirs: the second call of a device, and those without a sign-in while they hold two or more, of both ways together: one over TLS first, and otherwise the newest. For somebody else's call, a phone is gone only if it has replied before and now replies neither in the call nor outside it. One that never replies, or only outside a call, does not count as gone: it may be the phone of a person who cannot speak. For a phone without a sign-in, only the question in the call counts.
+
+**Planned: two ways in without a sign-in,** each with counts of its own.
+
+| | On a local network | Over TLS. Planned, with port 5061 |
+|---|---|---|
+| What is asked first | One challenge, answered with anything | The same, and the name of a desk phone of the site. A name that is not in the list gets 401 |
+| `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` is `no` | 401, except while nobody can sign in | 401 |
+| While nobody can sign in, because `devices.json` is missing or cannot be read and the site is from the disk | Always taken, whatever the setting says | Never taken, because the engine knows no names then. Whatever the setting says, a call to 000 gets 503 once it has answered a challenge, and 401 before. The challenge is one that we sent on this connection, and its answer works once: the same answer again gets 401. It is an answer and nothing else: no leg, no place and no entry. It counts among the 20 dials a second that are taken over TLS without a sign-in, and the log says at most once a minute how many there were |
+| One by one they count by | Address | The name that is given. Such a call never counts for the phone that has this name, not in its places, not in its entries and not in its wait |
+| All together at once | 4, and 20 while nobody can sign in | 4, never more |
+| Making room, whole entries, the wait of 2 seconds | Counts of their own | Counts of their own |
+
+"All without a sign-in together" means one of these two columns. Only two rules look at both at once: the 20 in all, and a line that is full of calls to 000. There, one over TLS gives way before one on a local network. A call over TLS without a sign-in never takes the place of a call to 000 that is signed in or on a local network. Over TLS a new call ends an older one only if that one gave the same name, was not signed either, and has had no sound for 10 seconds.
 
 **Planned: a transfer to 000** has no time limit any more. If it fails, the call goes back to the phone that transferred it. It never reaches voicemail.
 
-**Planned: every attempt leaves a record,** connected or not, on the disk of the engine and then in the audit record of the server. Writing it never delays the call. An attempt that went out on a line or was answered is always written whole. Of the others, each device has 5 in 10 minutes that are written whole, and so has each address from which nobody has signed in. After that one a minute is written, and its `more` says how many were not since the last one. `more_tried` says how many of those had reached a line, for a rule that also leaves out some of these. So there is always room for the attempts of everybody else.
+**Planned: the record.** Every attempt of somebody who may call 000 leaves one, connected or not, on the disk of the engine and then in the audit record of the server. So does one that is refused because `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` is `no`, once it has answered a challenge and the sign-in was wrong. Over TLS only if it names a desk phone of the site. Writing it never delays the call.
+
+| What | How it is written |
+|---|---|
+| Without a line | The first 5 calls in 10 minutes whole, then one a minute, and after 200 entries in 24 hours one in 10 minutes |
+| On a line, answered or not, whoever ended it | The first 20 calls in 10 minutes whole, then one a minute, and after 200 entries in 24 hours one in 10 minutes. After 60 entries in 10 minutes everything only counts |
+| The 200 | Both kinds counted together |
+| One call | One entry for each line, and one more if it answers, however many rounds there are |
+| For whom | A device at the address where it is signed in. All its other addresses together. Each address without a sign-in. All without a sign-in together: 50 in 10 minutes, then the same steps |
+| Left out | `more` counts these calls, and `more_tried` those of them that had reached a line |
+| Always whole. This stands above every other line of this table | The first attempt on each line in 24 hours, at once: of a device where it is signed in, of its other addresses together, and of all without a sign-in together. The last one is written when its minute, or its 10 minutes, are over |
+| In the store `Lines` | `LineBegan` and `LineEnded` of a use for 000 are written when its entry is, and not otherwise |
+| Tables | Two places for each device of the site. Addresses have a table of their own, and if that is full, a new one counts only in the common number. No counter makes room for another |
+
+**Planned: the wait of 2 seconds.** If a caller has ended six calls of their own within a minute, after they had reached a line and before anybody answered, the next one waits for 2 seconds before it goes out.
+
+- It counts for each device where it is signed in, for its other addresses together, for each address without a sign-in, and for all of those together from the 21st in a minute.
+- Never counted: a call that a line refused, one that heard the sentence, one that broke. An answered call sets the count back to nothing.
+- Always 2 seconds, never more, and never a refusal. The phone gets 180 at once. Only one attempt of a phone waits, and if it dials again, the new one takes over what is left.
 
 **Planned: when 000 calls back.** For 24 hours after an attempt that went out on a line, every call to the number that it showed rings the phone that dialled, the extension in `callback` and whatever the number leads to, whatever the hours and also if somebody is `away`. They ring for up to 2 minutes, and no `then` counts. If none of them can be reached or none has answered by then, `if_unreachable` holds. That call does not ask which numbers the site allows, or a limit set in a hurry could cut off the way back. It goes only to the one number that the owner has set, and is written down. No limit refuses or ends that call. Its minutes are added to those of the line and of the site all the same, because the provider charges them. After that the number goes its normal way. An attempt that never reached a line begins nothing. The journal keeps this over a restart, and such a call comes in even when memory is short.
 
 | | Minutes | The 4 hours | When 000 needs the line |
 |---|---|---|---|
-| A call to 000, and a leg while it is joined to one | Not counted, never refused, never ended | None | Never ended |
+| A call to 000, and a leg while it is joined to one | Not counted, never refused, never ended | None | Never ended, except as "Who has a place, and who gives way" says |
 | A possible call back | The same | None | Goes last |
 | The `if_unreachable` of a possible call back | Counted, never refused, never ended | None | Goes last |
 | After somebody has transferred it | A new leg to the outside is an ordinary one, of whoever transferred | Begin with the transfer | The leg from outside still goes last |
@@ -636,7 +709,7 @@ The engine speaks SIP over UDP with desk phones and trunks, and over a WebSocket
 - **Who may change a call.** Later requests must come from the same device, by its address, its connection or a new sign-in. The identifiers of a call prove nothing.
 - **Where messages go.** To the address that the phone signed in from, never to one that a message names. The port there is the one that the phone sends from if it asks for that with `rport`, and otherwise the one in its `Via`, or 5060 (RFC 3261, 18.2.2). Some phones listen on another port than they send from. On purpose we leave that rule if `Via` has another address than the one that the packet came from: then a router on the way has changed the address and the port, and only the port that the packet came from leads back through it. For trunks, `Contact` and `Route` are followed within `networks`, and to the addresses that the name of the trunk's own server gives. If one of those is missing in `networks`, the page warns until somebody has added it. Names in a message are never looked up.
 - **One phone, one place.** A new registration replaces the old one. It lasts as long as the phone asks, from 1 to 5 minutes, and the reply says so in `Contact` and in `Expires`. The phone is kept, and is rung, for 32 seconds longer, because its next request can be late or get lost. Some phones ask for an hour and keep to it, whatever they hear. So a phone that replies to our questions stays for the time that it asked for, up to an hour. One that has not replied, has stopped replying, or came back in time before is held to ours. The log says when a phone did not sign in again in time. For a browser the registration lasts as long as its connection. The address in its `Contact` can have 512 bytes, and with a longer one the phone gets 400. Over UDP, whoever gets the address of a phone that has just been switched off gets its questions and its calls until its registration ends, which can be an hour if it replies to our questions.
-- **Asking phones.** Every 30 seconds the engine asks each desk phone with `OPTIONS` whether it is there, not all at the same moment. Any reply will do. A phone that has replied before and says nothing until the next question is not rung until it replies again or signs a request, except for a call back from emergency services. The log says when a phone is gone and when it is back, at most once an hour for each phone, and how often it happened in between. Some phones never reply to such questions, and others stop replying although they work. A phone that signs a request after it was silent counts as one of them until it replies again. They are asked every 5 minutes, are rung as long as they are signed in, and the log says once which ones they are. An app or a browser has a connection instead. The other end of a call is asked in the same way. There, 481 ("no such call") counts as a reply as well, unless the phone has started again since the call began.
+- **Asking phones.** Every 30 seconds the engine asks each desk phone with `OPTIONS` whether it is there, not all at the same moment. Any reply will do. A phone that has replied before and says nothing until the next question is not rung until it replies again or signs a request, except for a call back from emergency services. The log says when a phone is gone and when it is back, at most once an hour for each phone, and how often it happened in between. Some phones never reply to such questions, and others stop replying although they work. A phone that signs a request after it was silent counts as one of them until it replies again. They are asked every 5 minutes, are rung as long as they are signed in, and the log says once which ones they are. An app or a browser has a connection instead. The other end of a call is asked in the same way. There, 481 ("no such call") counts as a reply as well, unless the phone has started again since the call began. **Planned:** a phone that does not reply in a call is gone or mute. It is "gone" if it has replied before, and now replies neither in the call nor to the usual question outside it, or if it says 481 after it has started again. Both questions are asked at the same time, and the reply outside counts only if the phone is signed in at the address that the call comes from. Every other one is "mute", such as a phone that has never replied, or one that replies only outside a call. Its call goes on, because somebody may be there, so after a power cut it can stay up until the longest time for a call is over. In a call to 000 this is decided after 4 seconds.
 - **`X-Rusterisk-Call`** has the name of the call, in every `INVITE` to a phone and, once the call has begun, in every reply to an `INVITE` of a phone, except where the engine refuses a change by itself (415, 481, 491 and 500). It never goes to a line. `X-PBX-Call-ID` is something else, see "Waking a mobile phone".
 
 ### Desk phones over the internet
@@ -649,7 +722,7 @@ The engine speaks SIP over UDP with desk phones and trunks, and over a WebSocket
 - **A call does not end with its connection,** because the sound does not go through the proxy. The phone connects again and goes on.
 - **Who may change a call.** Without a signature, only the connection that its leg is on. On any other one a request gets 401, and the call moves there once the phone of that leg has signed. A reply never moves a call, and no call moves from TLS to UDP.
 - **Before a correct signature** every request gets 401, whatever it asks for, and whether or not there is such a phone or such a call. Only a call to 000 can go on without one, see the next point. `ACK`, `CANCEL` and replies that belong to nothing get no answer. What cannot be read closes the connection.
-- **A call to 000 without a correct signature** is taken if it names a desk phone of the site and has answered one challenge with anything. There is one at a time for each phone, and four in all. These four are apart from those for phones on local networks, so nobody on the internet can take a place from a phone in the office. It never ends a call that was signed, and ends an earlier one of the same phone only if that has had no sound for 10 seconds. `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` switches this off as well. While `devices.json` is missing or cannot be read and the site is from the disk, no phone over TLS can call 000, because the engine knows none of their names.
+- **A call to 000 without a correct signature** is taken if it names a desk phone of the site and has answered one challenge with anything. There is one at a time for each phone, and four in all. These four are apart from those for phones on local networks, so nobody on the internet can take a place from a phone in the office. It never ends a call to 000 that was signed, and ends an earlier one of the same phone only if that has had no sound for 10 seconds. `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` switches this off as well. While `devices.json` is missing or cannot be read and the site is from the disk, no phone over TLS can call 000, because the engine knows none of their names. Such a call gets 503 once it has answered a challenge, and 401 before, whatever the setting says.
 - **The name of a phone is half a secret,** because of the rule above. No log shows it whole, only the extension or its first characters.
 - **A test number** goes the same way, has to be signed, and plays a sentence. It needs no line and calls nobody.
 - **`Via` names TLS, and `Contact` the name in the certificate:** `RUSTERISK_PHONES_NAME`, port 5061, `transport=tls`. With an address in numbers, a phone that connects again would refuse the certificate.
@@ -706,9 +779,9 @@ Sound of a desk phone over UDP is accepted only from its own addresses. The firs
 | Calls that a device starts | 4 at once. 2 of them to the outside, and two that it has joined and left count for as long as they last |
 | Ringing outside | 2 minutes, but never for 000 or a transfer to it |
 | Our own requests over UDP | 1,300 bytes |
-| Phones that ring for one call | 32 |
+| Phones that ring for one call | 32. **Planned:** `min(32, free, max(5, free - 40))` for a group, where `free` is how many of the 200 legs are free. The caller gets 503 only if none is |
 | Longest call | 4 hours |
-| Call without sound | After 60 seconds the engine asks the phone, and ends the call only if it does not reply. An emergency call ends only when both ends could not be reached for 10 minutes |
+| Call without sound | **Planned.** After 60 seconds the engine asks the phone, and again every 60 seconds as long as it is quiet, also while it is on hold. An ordinary call ends only if the phone is gone, and goes on if it is mute, see "Asking phones". An emergency call ends by itself only when both ends could not be reached for 10 minutes. "Who has a place, and who gives way" says when it ends for another one |
 | SIP message | 8 KB over UDP, 32 KB from the app, 100 headers, 16 KB of SDP |
 | Requests of a device | 20 a second. `BYE` and `CANCEL` are not counted |
 | Offers in one call | 20 waiting |
@@ -744,7 +817,7 @@ If the office address does not exist yet when the engine starts, it tries again 
 | `RUSTERISK_ADDRESS` | The office address: the one that phones know, written into messages. By default the address of the default route |
 | `RUSTERISK_LISTEN` | The address to listen on, if it is not the office address, for example behind Docker's own network |
 | `RUSTERISK_LOCAL_NETS` | The networks that desk phones can be on, separated by commas, each `/8` or smaller. By default all private ranges: `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16` |
-| `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` | **Planned.** `yes` or `no`. Whether a desk phone can call emergency services when its sign-in fails: on a local network, and over TLS as "Desk phones over the internet" says. By default `yes`. With `no`, neither can. While `devices.json` is missing or cannot be read and the site is from the disk, phones on local networks always can, because no phone can sign in then. Over TLS none can then, whatever is set here |
+| `RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN` | **Planned.** `yes` or `no`. Whether a desk phone can call emergency services when its sign-in fails: on a local network, and over TLS as "Desk phones over the internet" says. By default `yes`. With `no`, neither can. While `devices.json` is missing or cannot be read and the site is from the disk, phones on local networks always can, because no phone can sign in then. Over TLS none can then, whatever is set here, see "Two ways in without a sign-in" |
 | `RUSTERISK_EXTERNAL_ADDRESS` | **Planned.** The public address, which goes into messages to lines and to phones outside. An IPv4 address, or a name that is looked up every minute, where the last good answer stays. Without it, lines are told the office address, and the status warns |
 | `RUSTERISK_PLACE` | **Planned.** `office`, or `cloud` for a machine in a data centre. With `cloud`, there are no local networks unless `RUSTERISK_LOCAL_NETS` names them, or every machine in the same private network would count as a desk phone. By default `office` |
 | `RUSTERISK_SITE_FILE` | Reads the site from this file and not from the server. For trying things out, and not for a machine with a server. Without it, a new engine has no phones until the server sends a site. If the file is missing or wrong, the engine does not start |
