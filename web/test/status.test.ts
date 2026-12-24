@@ -3,40 +3,81 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import type { Status } from "../src/api.ts";
+import { readError, type Status } from "../src/api.ts";
 import { isUnderstood } from "../src/engine.ts";
 import { notices } from "../src/notices.ts";
 import { REAL } from "./answers.ts";
-import { ANNA, FINE, focusOn, open, Refused, server, until, words } from "./page.ts";
+import { ANNA, FINE, focusOn, open, type Page, Refused, server, until, words } from "./page.ts";
 
 type Name = keyof (typeof REAL)["GET status"];
 
 const real = (name: Name) => REAL["GET status"][name] as Status;
+const removed = (place: number) => real("previous").removed_phones?.[place]?.username;
 
-const EXPECTED: Record<Name, { ids: string[]; says: string[] }> = {
-  fine: { ids: [], says: [] },
+const NONE = "These phones cannot call emergency services.";
+const TRY = "Try the last change again";
+
+const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> = {
+  fine: { ids: ["warnings"], says: ["The call engine warns", "Nothing is kept on the disk yet."] },
+  busy: {
+    ids: ["other-office", "warnings"],
+    says: ["No phone line of office 2 answers.", "It refuses new calls, but not those for help"],
+    first: "The phones of offices 3 and 4 cannot call emergency services.",
+  },
   unreachable: {
     ids: ["engine", "pending"],
-    says: ["Calls may not work", "Changes are waiting since"],
+    says: ["Calls may not work", "Changes are waiting since", "The server keeps trying."],
+  },
+  refused: {
+    ids: ["engine", "pending"],
+    says: ["Changes do not reach the phones", "The server keeps trying."],
+  },
+  unsaved: { ids: ["warnings", "not-saved"], says: ["The call engine cannot save changes"] },
+  left_out: {
+    ids: ["warnings", "problems"],
+    says: [
+      "Extension 103 does not work",
+      "Extension 103: None of its phones can make or take calls. This engine does not like it.",
+    ],
+  },
+  not_taken: {
+    ids: ["warnings", "pending", "problems"],
+    says: [
+      "because of extension 104: This engine does not like it. The server does not try this again",
+      "Extension 103 does not work",
+    ],
   },
   previous: {
-    ids: ["still-signed-in", "set-aside"],
+    ids: ["still-signed-in", "set-aside", "warnings"],
     says: [
-      "A phone that was removed can still make calls",
-      `Extension 102: the phone ${real("previous").removed_phones?.[0]?.username}`,
+      "2 phones that were removed can still make calls",
+      `Extension 102: the phone ${removed(0)}`,
+      `The phone ${removed(1)}. It is not known any more whose it was`,
       "The last change does not work",
       "one that was removed last may work again",
     ],
   },
-  emergency_only: { ids: ["set-aside"], says: ["No phone works", "no phone is signed in"] },
-  left_out: {
-    ids: ["problems"],
-    says: ["Extension 103 does not work as it should", "This engine does not like it."],
+  emergency_only: {
+    ids: ["set-aside", "warnings"],
+    says: ["No phone works", "no phone is signed in"],
   },
+  goes_back: {
+    ids: ["set-aside", "warnings"],
+    says: ["The last change does not work", "The server tries again at"],
+  },
+  failing: {
+    ids: ["warnings", "journal", "settings", "push-failing", "voicemail-full", "mail"],
+    says: ["correct RUSTERISK_WS_URL and", "The disk of the server is nearly full"],
+  },
+  unreadable: {
+    ids: ["warnings", "voicemail-unreadable"],
+    says: ["Voicemail messages may be missing here"],
+  },
+  no_voicemail: { ids: ["warnings"], says: [] },
 };
 
 for (const name of Object.keys(EXPECTED) as Name[]) {
-  const { ids, says } = EXPECTED[name];
+  const { ids, says, first = NONE } = EXPECTED[name];
   test(`the pages show what the server says when it is "${name}"`, async () => {
     const status = real(name);
     assert.ok(isUnderstood(status));
@@ -47,57 +88,137 @@ for (const name of Object.keys(EXPECTED) as Name[]) {
     const page = open("/", server({ "GET status": () => status }));
     await page.sees("Reception");
     for (const text of says) await page.sees(text);
-    // No line is set up, and that is said first whatever else there is.
-    const first = words(document.body).replace(/^Skip to the page/, "");
-    assert.ok(first.startsWith("These phones cannot call emergency services."), first);
-    assert.equal(page.has("Try again"), status.set_aside !== null);
+    // That a call for help would go wrong is said first, whatever else there is.
+    const all = words(document.body).replace(/^Skip to the page/, "");
+    assert.ok(all.startsWith(first), all);
+    assert.equal(page.has(TRY), status.set_aside !== null);
+    assert.equal(page.says("Call engine 0.1.0"), status.engine_status !== null);
   });
 }
 
 test("the pages can show every real answer", async () => {
+  const sessions = REAL["GET session"];
   const answers = server({
     "GET extensions": () => REAL["GET extensions"],
     "GET extensions/101/voicemail": () => REAL["GET extensions/101/voicemail"],
     "GET audit": () => REAL["GET audit"],
     // It would have ended long ago.
-    "GET session": () => ({ ...REAL["GET session"], expires_at: ANNA.expires_at }),
+    "GET session": () => ({ ...sessions.signed_in, expires_at: ANNA.expires_at }),
     "GET accounts": () => REAL["GET accounts"],
-    "POST extensions/101/devices": () => REAL["POST extensions/101/devices"],
+    "GET voicemail-link": () => REAL["GET voicemail-link"],
   });
-  const list = open("/", answers);
-  await list.sees("Reception");
-  const extension = open("/extensions/101", answers);
-  await extension.sees("Sam’s iPhone");
-  await extension.sees("0299990000");
-  const activity = open("/activity", answers);
-  await activity.sees("added extension 101 with the desk phone");
-  const account = open("/account", answers);
-  await account.sees("anna");
+  const pages: [string, ...string[]][] = [
+    ["/", "Reception"],
+    ["/extensions/101", "Sam’s iPhone", "0299990000"],
+    ["/account", "anna"],
+    ["/voicemail#key=k", "Voicemail for Reception (101)", "0299990000"],
+    [
+      "/activity",
+      "added extension 101 with the desk phone",
+      "Extension 101 called 000, and the call connected",
+      "A phone line was tried. If it answered, another entry says so.",
+      "An unknown phone called 000. There was no phone line to try",
+      "It is not known here if the call connected",
+    ],
+  ];
+  for (const [path, ...texts] of pages) {
+    const page = open(path, answers);
+    for (const text of texts) await page.sees(text);
+  }
+  for (const [state, text] of [
+    ["off", "Nobody can sign in for now"],
+    ["setup", "Set up"],
+    ["signed_out", "Sign in"],
+  ] as const) {
+    const page = open("/", server({ "GET session": () => sessions[state] }));
+    await page.sees(text);
+  }
+  const error = readError(404, JSON.stringify(REAL.error), null);
+  assert.equal(error.code, "not_found");
 });
 
-test("someone can have the last change tried again", async () => {
+/** Asks for the status again, as after a while. */
+async function later(page: Page): Promise<void> {
+  page.comeBack();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+test("someone can have the last change tried again, after hearing what it can do", async () => {
   let status = real("previous");
   let answer: unknown = new Refused(503, "database_error");
   const page = open(
     "/",
     server({ "GET status": () => status, "POST engine/try-again": () => answer }),
   );
-  await page.click("Try again");
-  await page.sees("The server says database_error.");
+  await page.click(TRY);
+  await page.sees("all calls that are going on end, also those to emergency services");
+  assert.deepEqual(page.changes, [], "one press is not enough");
+  await page.click("Not now");
+  await until("it is closed", () => !page.dialog());
+  assert.deepEqual(page.changes, []);
 
+  await page.click(TRY);
+  await page.click("Try it now");
+  await page.sees("The server says database_error.");
   answer = { applied: false };
-  await page.click("Try again");
-  await page.sees("The call engine does not use the change yet");
-  assert.ok(page.has("Try again"));
+  await page.click("Try it now");
+  await page.sees("It was tried, but the call engine does not use the last change yet.");
   assert.ok(!page.says("The call engine uses the last change now."));
 
   answer = { applied: true };
   status = FINE;
-  await page.click("Try again");
+  await page.click("Try it now");
   await page.sees("The call engine uses the last change now.");
   await until("the notice is gone", () => !page.says("The last change does not work"));
   await focusOn("H1");
+  assert.ok(!page.dialog());
   assert.equal(page.changes.filter((change) => change === "POST engine/try-again").length, 3);
+});
+
+test("the question goes on when what it is about has gone meanwhile", async () => {
+  let status = real("previous");
+  const page = open("/", server({ "GET status": () => status }));
+  await page.click(TRY);
+  await until("the question", () => page.dialog());
+  status = FINE;
+  await later(page);
+  await until("the notice is gone", () => !page.says("The last change does not work"));
+  assert.ok(page.dialog(), "nothing closes under someone's fingers");
+  await page.click("Not now");
+  await until("it is closed", () => !page.dialog());
+  await focusOn("H1");
+});
+
+test("a screen reader hears a new notice, and not all of them again", async () => {
+  let status = real("previous");
+  const page = open("/", server({ "GET status": () => status }));
+  await page.sees("The last change does not work");
+  const list = document.querySelector(".notices");
+  assert.equal(list?.getAttribute("role"), null, "an alert is read as a whole");
+  assert.equal(list?.getAttribute("aria-live"), "polite");
+  const known = document.querySelector(".notice");
+  status = { ...status, journal: "failing" };
+  await later(page);
+  await page.sees("The page Activity may miss calls to emergency services");
+  assert.equal(document.querySelector(".notice"), known, "the others stay as they are");
+});
+
+test("the first warning comes back when the server stops answering", async () => {
+  const emergency: Status["emergency"] = [{ office: 1, state: "line_answers" }];
+  let answers = true;
+  const page = open(
+    "/",
+    server({
+      "GET status": () => (answers ? { ...FINE, emergency } : new Refused(502, "bad_gateway")),
+    }),
+  );
+  await page.sees("Reception");
+  await until("the warning is gone", () => !page.says(NONE));
+  answers = false;
+  await later(page);
+  await later(page);
+  await page.sees("The Rusterisk server does not answer");
+  assert.ok(page.says(NONE));
 });
 
 test("only a phone line that answers takes the first warning away", async () => {
@@ -108,8 +229,8 @@ test("only a phone line that answers takes the first warning away", async () => 
   };
   const isThere = () => document.querySelector(".no-line") !== null;
   await says([{ office: 1, state: "no_line_answers" }], "because no phone line answers.");
-  await says(null, "These phones cannot call emergency services.");
-  await says([], "These phones cannot call emergency services.");
+  await says(null, NONE);
+  await says([], NONE);
   const one = { office: 1, state: "line_answers" } as const;
   await says([one, { office: 2, state: "no_route" }], "The phones of office 2 cannot call");
   await says([one, { office: 2, state: "other_office" }], "help to the wrong address");

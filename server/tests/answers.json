@@ -1,4 +1,10 @@
 {
+  "DELETE devices/d1": {
+    "applied": true
+  },
+  "DELETE extensions/101": {
+    "applied": true
+  },
   "GET accounts": [
     {
       "created_at": "2026-01-31T09:30:00Z",
@@ -8,6 +14,66 @@
   ],
   "GET audit": {
     "entries": [
+      {
+        "account": null,
+        "action": "emergency_call_unread",
+        "address": null,
+        "at": "2026-01-31T09:30:00Z",
+        "device": null,
+        "extension": null,
+        "id": 5,
+        "number": null,
+        "refused": false,
+        "who": {
+          "kind": "unknown",
+          "name": null
+        }
+      },
+      {
+        "account": null,
+        "action": "emergency_call_failed",
+        "address": "192.0.2.7",
+        "at": "2026-01-31T09:30:00Z",
+        "device": null,
+        "extension": null,
+        "id": 4,
+        "number": "000",
+        "refused": false,
+        "who": {
+          "kind": "unknown",
+          "name": null
+        }
+      },
+      {
+        "account": null,
+        "action": "emergency_call",
+        "address": "192.0.2.7",
+        "at": "2026-01-31T09:30:00Z",
+        "device": "d1",
+        "extension": "101",
+        "id": 3,
+        "number": "000",
+        "refused": false,
+        "who": {
+          "kind": "device",
+          "name": "d1"
+        }
+      },
+      {
+        "account": null,
+        "action": "emergency_call_tried",
+        "address": "192.0.2.7",
+        "at": "2026-01-31T09:30:00Z",
+        "device": "d1",
+        "extension": "101",
+        "id": 2,
+        "number": "000",
+        "refused": false,
+        "who": {
+          "kind": "device",
+          "name": "d1"
+        }
+      },
       {
         "account": null,
         "action": "create_extension",
@@ -34,14 +100,14 @@
           "kind": "desk",
           "name": null,
           "platform": null,
-          "username": "d1"
+          "username": "d2"
         },
         {
           "created_at": "2026-01-31T09:30:00Z",
           "kind": "mobile",
           "name": "Sam’s iPhone",
           "platform": "ios",
-          "username": "d2"
+          "username": "d3"
         }
       ],
       "name": "Reception",
@@ -73,13 +139,72 @@
     "on": true
   },
   "GET session": {
-    "account": {
-      "name": "anna"
+    "off": {
+      "state": "off"
     },
-    "expires_at": "2026-01-31T09:30:00Z",
-    "state": "signed_in"
+    "setup": {
+      "state": "setup"
+    },
+    "signed_in": {
+      "account": {
+        "name": "anna"
+      },
+      "expires_at": "2026-01-31T09:30:00Z",
+      "state": "signed_in"
+    },
+    "signed_out": {
+      "state": "signed_out"
+    }
   },
   "GET status": {
+    "busy": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "line_answers"
+        },
+        {
+          "office": 2,
+          "state": "other_office"
+        },
+        {
+          "office": 3,
+          "state": "no_line_answers"
+        },
+        {
+          "office": 4,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [],
+        "emergency_legs": 0,
+        "legs": 2,
+        "memory_mb": 300,
+        "version": "0.1.0",
+        "warnings": [
+          "The engine is short of memory. It refuses new calls, but not those for help, and starts again as soon as it can."
+        ]
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "ready",
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
     "emergency_only": {
       "emergency": [
         {
@@ -128,7 +253,185 @@
         "state": "ready"
       }
     },
+    "failing": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_mb": 40,
+        "version": "0.1.0",
+        "warnings": [
+          "Nothing is kept on the disk yet."
+        ]
+      },
+      "ignored_settings": [
+        "RUSTERISK_WS_URL"
+      ],
+      "journal": "failing",
+      "mail": "failing",
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "failing",
+        "fcm": "failing"
+      },
+      "removed_phones": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "full"
+      }
+    },
     "fine": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_mb": 40,
+        "version": "0.1.0",
+        "warnings": [
+          "Nothing is kept on the disk yet."
+        ]
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "ready",
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "goes_back": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_mb": 40,
+        "version": "0.1.0",
+        "warnings": [
+          "Nothing is kept on the disk yet."
+        ]
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "pending": {
+        "reason": "The call engine keeps going back to an older configuration, so a phone that was removed since then may work again. Its disk may be full or broken. After a while it gets the newest one again. Change something, or try it again now.",
+        "since": "2026-01-31T09:30:00Z"
+      },
+      "pending_changes": true,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "set_aside": {
+        "again_at": "2026-01-31T09:30:00Z",
+        "in_use": "previous",
+        "since": "2026-01-31T09:30:00Z"
+      },
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "left_out": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_mb": 40,
+        "version": "0.1.0",
+        "warnings": [
+          "Nothing is kept on the disk yet."
+        ]
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "ready",
+      "pending": null,
+      "pending_changes": false,
+      "problems": [
+        {
+          "row": "extension 103",
+          "rule": "This engine does not like it."
+        }
+      ],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "no_voicemail": {
       "emergency": [
         {
           "office": 1,
@@ -166,10 +469,10 @@
       "voicemail": {
         "bytes": 0,
         "limit": 2000000000,
-        "state": "ready"
+        "state": "off"
       }
     },
-    "left_out": {
+    "not_taken": {
       "emergency": [
         {
           "office": 1,
@@ -194,9 +497,12 @@
       },
       "ignored_settings": [],
       "journal": "ready",
-      "mail": "not_configured",
-      "pending": null,
-      "pending_changes": false,
+      "mail": "ready",
+      "pending": {
+        "reason": "The call engine refused the changes, because of extension 104: This engine does not like it.",
+        "since": "2026-01-31T09:30:00Z"
+      },
+      "pending_changes": true,
       "problems": [
         {
           "row": "extension 103",
@@ -254,7 +560,11 @@
       "removed_phones": [
         {
           "extension": "102",
-          "username": "d3"
+          "username": "d4"
+        },
+        {
+          "extension": null,
+          "username": "d5"
         }
       ],
       "set_aside": {
@@ -268,13 +578,38 @@
         "state": "ready"
       }
     },
+    "refused": {
+      "emergency": null,
+      "engine": "unreachable",
+      "engine_status": null,
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "ready",
+      "pending": {
+        "reason": "The call engine does not let this server in. The server's log has the details.",
+        "since": "2026-01-31T09:30:00Z"
+      },
+      "pending_changes": true,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": null,
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
     "unreachable": {
       "emergency": null,
       "engine": "unreachable",
       "engine_status": null,
       "ignored_settings": [],
       "journal": "ready",
-      "mail": "not_configured",
+      "mail": "ready",
       "pending": {
         "reason": "The call engine cannot be reached.",
         "since": "2026-01-31T09:30:00Z"
@@ -292,7 +627,130 @@
         "limit": 2000000000,
         "state": "ready"
       }
+    },
+    "unreadable": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_mb": 40,
+        "version": "0.1.0",
+        "warnings": [
+          "Nothing is kept on the disk yet."
+        ]
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "not_configured",
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "unreadable"
+      }
+    },
+    "unsaved": {
+      "emergency": [
+        {
+          "office": 1,
+          "state": "no_route"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_mb": 40,
+        "version": "0.1.0",
+        "warnings": [
+          "Nothing is kept on the disk yet."
+        ]
+      },
+      "ignored_settings": [],
+      "journal": "ready",
+      "mail": "ready",
+      "pending": {
+        "reason": "The call engine uses the changes, but cannot save them to its disk. If it restarts, removed phones may work again until this server reaches it.",
+        "since": "2026-01-31T09:30:00Z"
+      },
+      "pending_changes": true,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
     }
+  },
+  "GET voicemail-link": {
+    "expires_at": "2026-01-31T09:30:00Z",
+    "extension": {
+      "name": "Reception",
+      "number": "101"
+    },
+    "message": {
+      "delete_on": "2026-05-01",
+      "from": {
+        "name": null,
+        "number": "0299990000"
+      },
+      "heard": false,
+      "id": "00000000000000000000000000000001",
+      "left_at": "2026-01-31T09:30:00Z",
+      "seconds": 2
+    }
+  },
+  "PATCH extensions/101": {
+    "applied": true
+  },
+  "PATCH extensions/101/voicemail": {
+    "applied": true
+  },
+  "POST account/authenticator/finish": {
+    "recovery_codes": [
+      "secret",
+      "secret",
+      "secret",
+      "secret",
+      "secret",
+      "secret",
+      "secret",
+      "secret",
+      "secret",
+      "secret"
+    ]
   },
   "POST account/authenticator/start": {
     "enrolment": "secret",
@@ -303,12 +761,15 @@
     "expires_at": "2026-01-31T09:30:00Z",
     "setup_code": "secret"
   },
+  "POST engine/try-again": {
+    "applied": true
+  },
   "POST extensions": {
     "applied": true,
     "device": {
       "password": "secret",
       "realm": "rusterisk",
-      "username": "d1"
+      "username": "d2"
     },
     "name": "Reception",
     "number": "101"
@@ -318,11 +779,20 @@
     "device": {
       "password": "secret",
       "realm": "rusterisk",
-      "username": "d4"
+      "username": "d6"
     }
+  },
+  "POST extensions/101/new-person": {
+    "applied": true
   },
   "POST extensions/101/pairing": {
     "code": "secret",
     "expires_at": "2026-01-31T09:30:00Z"
+  },
+  "error": {
+    "error": {
+      "code": "not_found",
+      "message": "There is no such thing here."
+    }
   }
 }

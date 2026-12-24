@@ -55,11 +55,11 @@ export const ANNA: Extract<SessionState, { state: "signed_in" }> = {
   account: { name: "anna" },
   expires_at: new Date(Date.now() + 1_800_000).toISOString(),
 };
-/** As the server says it, but with what wakes phones and sends mail. */
+/** As the server says it, but with what wakes phones, and nothing that the engine warns of. */
 export const FINE: Status = {
   ...(REAL["GET status"].fine as Status),
+  engine_status: { version: "0.1.0", warnings: [] },
   push: { apns: "ready", fcm: "ready" },
-  mail: "ready",
 };
 export const RECEPTION: Extension = {
   number: "101",
