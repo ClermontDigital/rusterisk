@@ -5,6 +5,7 @@ use std::{
     fmt::Display,
     fs::File,
     io::{self, Read},
+    iter,
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     ops::RangeInclusive,
     os::fd::AsFd,
@@ -25,6 +26,7 @@ const SITE_FILE: &str = "RUSTERISK_SITE_FILE";
 const ADDRESS: &str = "RUSTERISK_ADDRESS";
 const LISTEN: &str = "RUSTERISK_LISTEN";
 const LOCAL_NETS: &str = "RUSTERISK_LOCAL_NETS";
+const PLACE: &str = "RUSTERISK_PLACE";
 const EMERGENCY_WITHOUT_SIGN_IN: &str = "RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN";
 const LOG: &str = "RUSTERISK_LOG";
 // Only for tests.
@@ -48,13 +50,29 @@ const SERVER_SOCKET: &str = "/run/engine/engine.sock";
 /// What the engine keeps for its next start.
 const DATA_FOLDER: &str = "/var/lib/engine";
 
-/// Where phones may be, unless the settings say something else: all private ranges, because phones
-/// often have a network of their own.
+/// Where phones may be in an office, unless the settings say something else: all private ranges,
+/// because phones often have a network of their own.
 const PRIVATE: [(Ipv4Addr, u8); 3] = [
     (Ipv4Addr::new(10, 0, 0, 0), 8),
     (Ipv4Addr::new(172, 16, 0, 0), 12),
     (Ipv4Addr::new(192, 168, 0, 0), 16),
 ];
+/// Not public either: what some VPNs use, this machine, and what a machine gives itself.
+const OTHERS_INSIDE: [(Ipv4Addr, u8); 3] = [
+    (Ipv4Addr::new(100, 64, 0, 0), 10),
+    (Ipv4Addr::new(127, 0, 0, 0), 8),
+    (Ipv4Addr::new(169, 254, 0, 0), 16),
+];
+
+const HAS_THIS_MACHINE: &str = "RUSTERISK_LOCAL_NETS has the address of this machine. In a data \
+     centre, it should name only networks with desk phones in them, such as those behind a VPN.";
+const HAS_A_PUBLIC_ONE: &str = "RUSTERISK_LOCAL_NETS has a public network. Calls from there cross \
+     the internet in the clear, and whoever comes from there counts as a desk phone. Put these \
+     phones behind a VPN.";
+/// One warning, because the server takes only so many.
+const HAS_BOTH: &str = "RUSTERISK_LOCAL_NETS has the address of this machine and a public network. \
+     Whoever comes from there counts as a desk phone, and its calls are in the clear. Name only \
+     networks behind a VPN.";
 
 /// Why the engine cannot start, for the person who has to do something about it.
 #[derive(Debug, Error)]
@@ -111,6 +129,14 @@ fn advice(error: &io::Error) -> String {
     }
 }
 
+/// Where this machine is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Office,
+    /// In a data centre, where the network around it is not one for desk phones.
+    Cloud,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// `None`: the server brings the site.
@@ -119,6 +145,8 @@ pub struct Settings {
     pub address: Option<Ipv4Addr>,
     /// The address to open ports on. `None`: the same.
     pub listen: Option<Ipv4Addr>,
+    pub place: Place,
+    /// Where desk phones may be.
     pub local: Vec<Net>,
     pub emergency_without_sign_in: bool,
     /// What goes into the log.
@@ -156,6 +184,7 @@ impl Settings {
             site_file: site_file.map(PathBuf::from),
             address: None,
             listen: None,
+            place: Place::Office,
             local: PRIVATE.map(|(address, bits)| net(address, bits)).into(),
             emergency_without_sign_in: true,
             log: Targets::new().with_default(LevelFilter::INFO),
@@ -171,6 +200,16 @@ impl Settings {
         }
         if let Some(value) = get(LISTEN)? {
             settings.listen = Some(parse(LISTEN, &value, "an IPv4 address")?);
+        }
+        if let Some(value) = get(PLACE)? {
+            settings.place = match value.as_str() {
+                "office" => Place::Office,
+                "cloud" => Place::Cloud,
+                _ => return Err(wrong(PLACE, "has to be office or cloud")),
+            };
+        }
+        if settings.place == Place::Cloud {
+            settings.local = Vec::new();
         }
         if let Some(value) = get(LOCAL_NETS)? {
             settings.local = local_nets(&value)?;
@@ -217,6 +256,22 @@ impl Settings {
         let text = "Settings are used that are only for tests, and an office must not have them:";
         (!names.is_empty()).then(|| format!("{text} {names}").into())
     }
+
+    /// The same for the local networks, once the office address is known. `route` is the address of
+    /// the default route, if there is one.
+    pub fn warning_at(&self, office: IpAddr, route: Option<Ipv4Addr>) -> Option<&'static str> {
+        let others = self.listen.into_iter().chain(route);
+        let mut own = iter::once(office).chain(others.map(IpAddr::V4));
+        let is_local = |ip| self.local.iter().any(|net| net.contains(ip));
+        // In an office, a list of its networks always has this machine.
+        let has_this_machine = self.place == Place::Cloud && own.any(is_local);
+        match (has_this_machine, self.local.iter().any(is_public)) {
+            (true, true) => Some(HAS_BOTH),
+            (true, false) => Some(HAS_THIS_MACHINE),
+            (false, true) => Some(HAS_A_PUBLIC_ONE),
+            (false, false) => None,
+        }
+    }
 }
 
 fn wrong(name: &'static str, reason: impl Display) -> StartError {
@@ -248,6 +303,15 @@ fn net(address: Ipv4Addr, bits: u8) -> Net {
         address: address.into(),
         bits,
     }
+}
+
+/// Also if only a part of it is. While the engine opens only IPv4 ports, no call comes from an IPv6
+/// network. Whoever opens others has to say here which of those are public.
+fn is_public(local: &Net) -> bool {
+    let mut inside = PRIVATE.iter().chain(&OTHERS_INSIDE);
+    let is_inside = inside
+        .any(|(address, bits)| *bits <= local.bits && net(*address, *bits).contains(local.address));
+    local.address.to_canonical().is_ipv4() && !is_inside
 }
 
 fn local_nets(value: &str) -> Result<Vec<Net>, StartError> {
@@ -313,8 +377,8 @@ pub fn read_site(file: &Path) -> Result<Site, StartError> {
 pub fn default_address() -> Result<Ipv4Addr, StartError> {
     // An address that belongs to nobody, so it is on the other side of the default route.
     let nobody = (Ipv4Addr::new(192, 0, 2, 1), 9);
-    let found = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|socket| {
-        socket.connect(nobody)?;
+    let found = bind((Ipv4Addr::UNSPECIFIED, 0).into()).and_then(|socket| {
+        SockRef::from(&socket).connect(&SocketAddr::from(nobody).into())?;
         socket.local_addr()
     });
     match found.map(|found| found.ip()) {
@@ -323,9 +387,15 @@ pub fn default_address() -> Result<Ipv4Addr, StartError> {
     }
 }
 
+/// Nobody can give this a name, so it asks nobody for an address.
+#[expect(clippy::disallowed_methods, reason = "it takes only an address")]
+fn bind(at: SocketAddr) -> io::Result<UdpSocket> {
+    UdpSocket::bind(at)
+}
+
 pub fn open_port(listen: Ipv4Addr, port: u16) -> Result<UdpSocket, StartError> {
     let open = || {
-        let socket = UdpSocket::bind((listen, port))?;
+        let socket = bind((listen, port).into())?;
         socket.set_nonblocking(true)?;
         Ok(socket)
     };
@@ -374,6 +444,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::link::WARNING_CHARACTERS;
 
     const EXAMPLE: &str = include_str!("../../link/testdata/site.json");
 
@@ -392,6 +463,7 @@ mod tests {
         assert_eq!(settings.socket, Path::new("/run/engine/engine.sock"));
         assert_eq!(settings.data, Path::new("/var/lib/engine"));
         assert_eq!((settings.address, settings.listen), (None, None));
+        assert_eq!(settings.place, Place::Office);
         let is_local = |address: &str| {
             let address = address.parse().unwrap();
             settings.local.iter().any(|net| net.contains(address))
@@ -421,6 +493,7 @@ mod tests {
             (SITE_FILE, "/site.json"),
             (ADDRESS, "192.168.1.5"),
             (LISTEN, "0.0.0.0"),
+            (PLACE, "cloud"),
             (LOCAL_NETS, "192.168.1.0/24, 127.0.0.1"),
             (EMERGENCY_WITHOUT_SIGN_IN, "no"),
             (LOG, "info,sip=debug"),
@@ -435,6 +508,7 @@ mod tests {
             site_file: Some("/site.json".into()),
             address: Some(Ipv4Addr::new(192, 168, 1, 5)),
             listen: Some(Ipv4Addr::UNSPECIFIED),
+            place: Place::Cloud,
             local: ["192.168.1.0/24", "127.0.0.1/32"]
                 .map(|net| net.parse().unwrap())
                 .into(),
@@ -454,6 +528,77 @@ mod tests {
     }
 
     #[test]
+    fn in_a_data_centre_only_networks_in_the_list_are_local() {
+        let local = |set| settings(set).unwrap().local;
+        assert_eq!(local(&[(PLACE, "office")]), local(&[]));
+        assert_eq!(local(&[(PLACE, "cloud")]), []);
+        assert_eq!(local(&[(PLACE, "cloud"), (LOCAL_NETS, "")]), []);
+        let named = local(&[(PLACE, "cloud"), (LOCAL_NETS, "10.1.0.0/16")]);
+        assert_eq!(named, ["10.1.0.0/16".parse::<Net>().unwrap()]);
+    }
+
+    #[test]
+    fn a_list_with_this_machine_in_it_is_told_only_in_a_data_centre() {
+        let office = IpAddr::from([10, 1, 2, 3]);
+        let route = Some(Ipv4Addr::new(10, 2, 0, 1));
+        let told = Some(HAS_THIS_MACHINE);
+        for (place, nets, listen, expected) in [
+            ("cloud", "10.9.0.0/16", "", None),
+            ("cloud", "10.9.0.0/16", "0.0.0.0", None),
+            ("cloud", "10.9.0.0/16, 10.1.0.0/16", "", told),
+            ("cloud", "10.9.0.0/16", "10.9.0.1", told),
+            ("cloud", "10.2.0.0/16", "0.0.0.0", told),
+            ("cloud", "10.2.0.0/16, 203.0.113.0/24", "", Some(HAS_BOTH)),
+            ("cloud", "", "", None),
+            ("office", "10.1.0.0/16, 10.2.0.0/16", "", None),
+            ("", "", "", None),
+        ] {
+            let set = [(PLACE, place), (LOCAL_NETS, nets), (LISTEN, listen)];
+            let settings = settings(&set).unwrap();
+            assert_eq!(settings.warning_at(office, route), expected, "{set:?}");
+            assert_eq!(settings.warning(), None);
+        }
+    }
+
+    #[test]
+    fn a_public_network_in_the_list_is_told_everywhere() {
+        let inside = "10.0.0.0/8, 10.7.0.0/16, 172.16.0.0/12, 172.31.255.0/24, 192.168.0.0/16, \
+                      100.64.0.0/10, 100.127.1.1, 127.0.0.0/8, 169.254.0.0/16";
+        let outside = "203.0.113.0/24, 198.51.100.7, 172.0.0.0/8, 172.16.0.0/11, 172.32.0.0/16, \
+                       192.0.0.0/8, 192.168.0.0/15, 100.64.0.0/9, 100.128.0.0/16, 126.0.0.0/8, \
+                       169.254.0.0/15, ::ffff:203.0.113.0/24";
+        let no_ports = "2001:db8::/32, fd00::/8";
+        for place in ["office", "cloud"] {
+            let warning = |nets: &str| {
+                let settings = settings(&[(PLACE, place), (LOCAL_NETS, nets)]).unwrap();
+                settings.warning_at(IpAddr::from([192, 0, 2, 1]), None)
+            };
+            let one_by_one = inside.split(", ").chain(no_ports.split(", "));
+            for net in one_by_one.chain([inside]) {
+                assert_eq!(warning(net), None, "{net}");
+            }
+            for net in outside.split(", ") {
+                let expected = match (place, net) {
+                    // That one has the office address.
+                    ("cloud", "192.0.0.0/8") => HAS_BOTH,
+                    _ => HAS_A_PUBLIC_ONE,
+                };
+                assert_eq!(warning(net), Some(expected), "{net}");
+                let among_others = format!("{inside}, {net}");
+                assert_eq!(warning(&among_others), Some(expected), "{net}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_told_about_the_list_is_told_whole() {
+        for text in [HAS_THIS_MACHINE, HAS_A_PUBLIC_ONE, HAS_BOTH] {
+            assert!(text.starts_with(LOCAL_NETS), "{text}");
+            assert!(text.chars().count() <= WARNING_CHARACTERS, "{text}");
+        }
+    }
+
+    #[test]
     fn a_setting_for_tests_is_named_in_a_warning() {
         let warning = |set| settings(set).unwrap().warning();
         assert_eq!(warning(&[(LOG, "debug"), (DATA, "")]), None);
@@ -467,6 +612,7 @@ mod tests {
         let names = [
             ADDRESS,
             LISTEN,
+            PLACE,
             LOCAL_NETS,
             EMERGENCY_WITHOUT_SIGN_IN,
             LOG,
@@ -490,6 +636,8 @@ mod tests {
             (ADDRESS, "255.255.255.255"),
             (ADDRESS, "224.0.0.1"),
             (LISTEN, "192.168.1"),
+            (PLACE, "Cloud"),
+            (PLACE, "home"),
             (LOCAL_NETS, "192.168.1.0/33"),
             (LOCAL_NETS, "192.168.1.0/24,"),
             (LOCAL_NETS, "0.0.0.0/0"),

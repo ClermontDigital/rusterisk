@@ -1,6 +1,7 @@
 //! Calls between two phones through the whole program, with real packets.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::disallowed_methods)]
 
 mod support;
 

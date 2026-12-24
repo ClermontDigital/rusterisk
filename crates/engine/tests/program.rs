@@ -1,6 +1,6 @@
 //! The program itself: how it starts, how it ends, and what it says when it cannot start.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
 mod support;
 
