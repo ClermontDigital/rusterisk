@@ -74,6 +74,7 @@ keep it. Names such as `2e` and `s2` are tests of `run.sh`, all others belong to
 | R7 | Both may hang up at once. Every `BYE` gets a reply (`r7_both_hang_up_a_moment_apart`), and ours waits for the `ACK` (`hanging_up_right_after_the_answer`) | races: these two |
 | Hostile | Every case of RFC 4475 gets the right reply or none, nonsense as fast as it goes disturbs no call, and no bytes stop a parser | `h1`, `h2`. office: `every_case_of_rfc_4475_while_two_phones_talk`. The jobs "Five minutes" |
 | Others | Phones by other people can call, hold, change the codec and hang up, and nothing is left. They understand it when we ask them for a change | `t1` to `t9`. The last part: `t1`, `t2`, `t9` |
+| Front | The program in front ends TLS, says in one line who is calling, and copies bytes. A wrong name sees no certificate. Nobody holds more than a place and 16 KB each way, a new certificate is used without a restart, and nothing that a stranger does makes its log or its other clients wait | front: all of `tests/program.rs`, and the tests beside its code. Its image and its limits: `tests/container.rs` and `tests/limits.rs`, in the job "Front image and limits" |
 
 [`races.rs`](../crates/office/tests/races.rs) says more about messages that cross
 or get lost, and where each race is tested that the library rsipstack once lost.

@@ -14,6 +14,7 @@ Desk phones, a mobile app, lines to the outside, voicemail by email, and web pag
 | How much the engine withstands | Hostile messages, lost packets, too much to do, and faults of its own: one that breaks a call ends that call and no other. Tested with 100 calls at once |
 | Transfer, music, voicemail, lines to the outside, emergency calls, desk phones outside the office | Designed, not built yet |
 | Server: accounts, extensions, pairing, mail, pushes | Works with the new engine's link, and is tested against a stand-in for the engine |
+| The program in front, which encrypts the web pages and the connections of desk phones outside the office | Works by itself, and is tested with stand-ins for the engine and the server behind it. Not joined with them yet |
 | Web pages | Work, and are tested without a server |
 | Installation, updates and backups | Being designed anew, not built yet. What was written for an earlier design has been removed |
 | Mobile app and SDK | In a repository of their own, not public yet. The app cannot connect to the new engine yet |
@@ -34,6 +35,8 @@ These are the goals. Where a goal can be measured, a test fails when we miss it,
 | Work for one processor with 100 calls | 7 to 22 %, measured 21 times in ten runs | 50 % |
 | Size of the engine's image, which has nothing in it but the program | 3.9 MB | 5 MB |
 | From its start until phones can call | 0.06 to 0.15 s | 0.5 s |
+| What the program in front adds to a message, with TLS | 0.01 to 0.03 ms for half of them, depending on the machine | 0.045 ms |
+| Memory of its own that the program in front takes with 450 desk phones connected, and the size of its image | 9.7 MB and 4.8 MB | 14.6 MB and 6 MB |
 
 Measured in December 2026 on the machines on which GitHub runs our tests, between desk phones, with G.711 and without encryption.
 
