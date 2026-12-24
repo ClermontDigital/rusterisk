@@ -101,6 +101,7 @@ test("a desk phone's password waits as well", async () => {
 
 test("a new desk phone is ready only when the call engine takes it", async () => {
   const left = { row: "extension 101", rule: "Left out: its number is not valid." };
+  const nameless = { ...left, row: 'extension "4f1d7c0a92be4e35a8d6b3097c21e5f8"' };
   const shown = { row: "device d2222", rule: "Shown without its name, which is not valid." };
   const since = "2026-01-31T09:30:00Z";
   const change = { ...FINE, pending_changes: true };
@@ -129,6 +130,8 @@ test("a new desk phone is ready only when the call engine takes it", async () =>
     ["the engine is gone, maybe for a moment", true, () => gone, UNKNOWN],
     ["nobody knows", true, never, UNKNOWN],
     ["the server does not answer", true, () => NO_ANSWER, UNKNOWN],
+    // It may be the one that this phone belongs to.
+    ["one without a number was left out", true, () => ({ ...FINE, problems: [nameless] }), UNKNOWN],
     // The server may have been updated since the page was opened.
     ["it does not say whether changes wait", true, without("pending_changes"), UNKNOWN],
     ["it does not say what was left out", true, without("problems"), UNKNOWN],
