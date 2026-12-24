@@ -168,7 +168,7 @@ fn an_answer_of_no_use_makes_nobody_wait_longer() {
     let (leg, id, why) = (C, U0, Unusable::NoCommonCodec);
     bench.sound(SoundEvent::Unusable { leg, id, why });
     assert_eq!(bench.wait(0), []);
-    assert_eq!(end_of_wait(&mut bench, 1), Cause::NoAnswer);
+    assert_eq!(end_of_wait(&mut bench, 1), Cause::NoCodec);
 }
 
 fn end_of_wait(bench: &mut Bench, seconds: u64) -> Cause {
@@ -297,6 +297,11 @@ fn why_nobody_on_the_whole_way_has_answered() {
     bench.refuse(B, Refusal::Busy);
     ring(&mut bench);
     assert_eq!(end_of_wait(&mut bench, 30), Cause::NoAnswer);
+    // Nobody could answer a phone that has never said that it rings.
+    let mut bench = begin();
+    bench.refuse(B, Refusal::Busy);
+    let within = limits::RINGS_WITHIN.as_secs();
+    assert_eq!(end_of_wait(&mut bench, within), Cause::Busy);
 }
 
 /// Nothing can speak, take a message or look at the hours yet. Until then the caller neither waits

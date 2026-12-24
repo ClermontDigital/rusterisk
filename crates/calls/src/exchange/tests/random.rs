@@ -990,8 +990,12 @@ impl Town {
                 ends.insert(leg.call, why);
                 continue;
             }
-            // Whatever was before, someone could still have answered.
-            self.ledger.get_mut(&caller).unwrap().reasons = vec![Cause::NoAnswer];
+            let known = self.ledger.get_mut(&caller).unwrap();
+            match known.ring_for {
+                // Whatever was before, someone could have answered for the whole time.
+                None => known.reasons = vec![Cause::NoAnswer],
+                Some(_) => known.reasons.push(Cause::NoAnswer),
+            }
             ends.extend(self.goes_on(caller));
         }
         Must::End(ends)

@@ -505,8 +505,15 @@ impl Call {
             phone.party.due(office);
             return self.agree(office);
         }
+        // Only if a phone has said that it rings could somebody have answered for the whole time.
+        // Otherwise what was before still counts.
+        let has_rung = self.ring_for.is_none();
         self.stop_ringing(Cause::NoAnswer, office);
-        self.unanswered = Cause::NoAnswer;
+        if has_rung {
+            self.unanswered = Cause::NoAnswer;
+        } else {
+            self.nobody_there(Cause::NoAnswer);
+        }
         self.go_on(office)
     }
 
