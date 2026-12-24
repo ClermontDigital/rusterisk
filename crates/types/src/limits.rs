@@ -375,7 +375,11 @@ pub const STRANGE_THINGS_TOLD: usize = 10;
 
 // The machine.
 
+/// Of each store.
 pub const JOURNAL_ENTRIES: usize = 10_000;
+/// No entry is longer, not even one that names as many extensions as can ring. `link` tests that,
+/// and with it the engine tests that three full stores fit into memory.
+pub const JOURNAL_ENTRY_BYTES: usize = 1_400;
 pub const MEMORY_BYTES: usize = 512 * MB;
 
 /// Between two threads, one queue for each lane. Every phone can sign in at once after a power cut.
