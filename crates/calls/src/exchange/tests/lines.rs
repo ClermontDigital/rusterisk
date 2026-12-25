@@ -717,6 +717,63 @@ fn whoever_waits_is_called_for_again_and_each_line_has_one_entry() {
     assert_eq!(seconds, (rounds + limits::SENTENCE_TIME).as_secs());
 }
 
+/// Two minutes after the last attempt has ended. That can be one without any reply, or one that
+/// never comes further than its first.
+#[test]
+fn a_call_has_an_end_however_long_each_attempt_takes() {
+    let cases = [
+        (false, [0, 34, 74, 114, 154, 194, 234], 386),
+        (true, [0, 45, 95, 145, 195, 245, 295], 456),
+    ];
+    for (replies, expected, over) in cases {
+        let mut bench = Bench::with_lines(1);
+        let mut out = bench.help();
+        let (mut calls, mut seconds) = (Vec::new(), 0);
+        while !bench.is_empty() {
+            let next = line(calls.len() as u64 + 1);
+            if out.contains(&opens(next)) {
+                assert_eq!(called(&bench.ours(next, U0)), [1]);
+                calls.push(seconds);
+            }
+            let (leg, began) = (line(calls.len() as u64), calls[calls.len() - 1]);
+            if replies && seconds == began + 1 {
+                assert_eq!(bench.signal(SignalEvent::Trying { leg }), []);
+            } else if !replies && seconds == began + 32 {
+                assert_eq!(bench.refuses(leg, 0), [close(leg)]);
+            }
+            if out.contains(&play(HELP)) {
+                assert_eq!(bench.hears_sentence(), [answers()]);
+            }
+            seconds += 1;
+            out = bench.wait(1);
+        }
+        assert_eq!(calls, expected);
+        assert_eq!(seconds, over);
+    }
+
+    // One that rings at last is what the caller hears, for as long as it rings.
+    let mut bench = Bench::one_tried(1);
+    bench.signal(SignalEvent::Trying { leg: ONE });
+    assert!(bench.wait(15).contains(&play(HELP)));
+    bench.hears_sentence();
+    for second in 16..=45 {
+        let out = bench.wait(1);
+        match second {
+            40 => assert_eq!(out, [end(ONE, Cause::NoAnswer), close(ONE)]),
+            45 => assert_eq!(out, tries(TWO, HELP)),
+            _ => assert_eq!(out, []),
+        }
+    }
+    bench.ours(TWO, U0);
+    bench.signal(SignalEvent::Trying { leg: TWO });
+    bench.wait(39);
+    assert_eq!(bench.signal(rings(TWO)), [rings_for_caller()]);
+    assert_eq!(bench.wait(3600), []);
+    bench.answer(TWO);
+    bench.agreed(TWO);
+    bench.ends_with(TWO);
+}
+
 /// A line that rings is not ended by the time after which the sentence ends.
 #[test]
 fn a_line_can_ring_for_ever() {
@@ -927,10 +984,10 @@ fn only_whoever_hears_the_sentence_gives_way_to_others() {
     bench.refuses(line(3), 486);
     bench.ours(urgent(3), T0);
     bench.ready(urgent(3));
-    assert_eq!(bench.wait(9), []);
+    // The line is tried again later, and this caller has some time left for that.
+    bench.wait(limits::SENTENCE_PROTECTED.as_secs() - 1);
     assert_eq!(bench.help_from(6, STRANGER)[0], end(urgent(6), Cause::Full));
-    // It has heard the sentence whole.
-    bench.wait(2);
+    bench.wait(1);
     let out = bench.help_from(7, STRANGER);
     assert_eq!(out[0], end(urgent(3), Cause::MadeRoom));
 }
@@ -1234,6 +1291,23 @@ fn the_log_says_once_for_each_call_which_lines_were_tried() {
     });
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[1].contains("the caller talks on line 1"), "{lines:?}");
+
+    // However many call in vain, whoever is helped is not left out.
+    let lines = log_of(|| {
+        let mut bench = Bench::with_lines(1);
+        for n in 100..200_u8 {
+            bench.dial_only(n.into(), &stranger(n));
+            bench.gone(urgent(n.into()), Gone::Cancelled);
+        }
+        bench.help();
+        let last = line(101);
+        bench.ours(last, U0);
+        bench.takes(last);
+        bench.ends_with(last);
+    });
+    assert_eq!(lines.len(), limits::EMERGENCY_CALLS + 1, "{lines:?}");
+    let last = lines.last().unwrap();
+    assert!(last.contains("the caller talks on line 1"), "{last}");
 
     // Many at once do not push out what else is in the log.
     let lines = log_of(|| {

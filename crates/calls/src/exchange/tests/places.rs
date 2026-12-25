@@ -1,6 +1,6 @@
 //! How many calls for help there can be at once, and which of them gives way to which.
 
-use super::{emergency::urgent, *};
+use super::{emergency::urgent, lines::site_with_lines, *};
 
 /// A little more than this, and somebody has heard the sentence whole.
 const NOT_WHOLE: Duration = Duration::from_millis(10_400);
@@ -725,6 +725,179 @@ fn a_call_that_waits_for_a_reply_keeps_its_place_as_long_as_there_is_time() {
         bench.pass(NOT_WHOLE);
         assert_eq!(bench.dial_only(300, &stranger(5)), [expected]);
     }
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+
+impl Bench {
+    /// The calls on lines that begin now.
+    fn begin(&mut self) -> Vec<LegId> {
+        let legs = self.exchange.legs.values().map(|known| &known.leg);
+        let new = legs.filter(|leg| leg.id.maker == Maker::Exchange && !leg.in_signalling);
+        let new: Vec<_> = new.map(|leg| leg.id).collect();
+        for leg in &new {
+            self.ours(*leg, U0);
+        }
+        new
+    }
+
+    /// The same, and all of them are refused at once.
+    fn begin_in_vain(&mut self) {
+        for leg in self.begin() {
+            self.refuses(leg, 404);
+        }
+    }
+
+    /// Dials 000 at a site whose line refuses, and hears the sentence.
+    fn waits_for_a_line(&mut self, n: u64, one: &One) {
+        assert_eq!(self.dial_only(n, one), []);
+        self.begin_in_vain();
+        self.ours(urgent(n), T0);
+        self.ready(urgent(n));
+        assert_eq!(self.listener(n).unwrap().stage, Stage::Listens);
+    }
+
+    /// As many strangers as there can be do that, and this many seconds pass. In each round the
+    /// line refuses again, but the last second is not over yet.
+    fn four_wait(&mut self, seconds: u64) {
+        for n in 1..=4 {
+            self.waits_for_a_line(n.into(), &stranger(n));
+        }
+        for second in 1..=seconds {
+            assert_eq!(self.pass(SECOND), []);
+            if second < seconds {
+                self.begin_in_vain();
+            }
+        }
+    }
+}
+
+/// Its line is tried again later, which can still help. But whoever has used up their time does not
+/// keep others out for that.
+#[test]
+fn whoever_waits_for_a_round_keeps_the_place_as_long_as_there_is_time() {
+    let new = stranger(6);
+    let mut bench = Bench::with_lines(1);
+    bench.four_wait(0);
+    let protected = limits::SENTENCE_PROTECTED.as_secs();
+    for n in 0..protected {
+        assert_eq!(bench.dial_only(100 + n, &new), [(100 + n, Cause::Full)]);
+        assert_eq!(bench.pass(SECOND), []);
+        bench.begin_in_vain();
+    }
+    assert_eq!(bench.dial_only(200, &new), [(1, Cause::MadeRoom)]);
+
+    // The first of them has used up half of it in a call before.
+    let mut bench = Bench::new();
+    assert_eq!(bench.dial(50, &stranger(1)), []);
+    bench.pass(Duration::from_secs(11));
+    bench.gone(urgent(50), Gone::HungUp);
+    // And this one all of it.
+    let without_time = stranger(5);
+    use_up(&mut bench, 60, &without_time);
+    bench.handle(Input::Site(Arc::new(site_with_lines(1))));
+    bench.four_wait(0);
+    assert_eq!(bench.pass(NOT_WHOLE), []);
+    bench.begin_in_vain();
+    assert_eq!(bench.dial_only(100, &new), [(100, Cause::Full)]);
+    bench.pass(REST);
+    // Somebody without time gets no place as long as there is a round left.
+    let out = bench.dial_only(101, &without_time);
+    assert_eq!(out, [(101, Cause::Full)]);
+    assert_eq!(bench.dial_only(102, &new), [(1, Cause::MadeRoom)]);
+
+    let mut bench = Bench::new();
+    use_up(&mut bench, 60, &without_time);
+    bench.handle(Input::Site(Arc::new(site_with_lines(1))));
+    bench.four_wait(60);
+    let out = bench.dial_only(100, &without_time);
+    assert_eq!(out, [(100, Cause::Full)]);
+    // That was the last one.
+    bench.begin_in_vain();
+    let out = bench.dial_only(101, &without_time);
+    assert_eq!(out, [(1, Cause::MadeRoom)]);
+}
+
+/// It may be the one chance of this caller. The time of all of them is over.
+#[test]
+fn nobody_takes_a_place_while_something_can_come_of_a_line() {
+    type Act = fn(&mut Bench, LegId);
+    let replies: Act = |bench, leg| {
+        bench.signal(SignalEvent::Trying { leg });
+    };
+    let refuses: Act = |bench, leg| {
+        bench.refuses(leg, 404);
+    };
+    // What the lines do, how many milliseconds after they were called, and when somebody else gets
+    // a place.
+    let cases: [(&[(u64, Act)], u64); 5] = [
+        (&[(0, refuses)], 0),
+        (&[], 4000),
+        (&[(1000, replies)], 16_000),
+        (&[(1000, replies), (3000, refuses)], 3000),
+        (&[(3900, replies)], 18_900),
+    ];
+    for (n, (acts, expected)) in cases.into_iter().enumerate() {
+        let mut bench = Bench::with_lines(1);
+        bench.four_wait(30);
+        let lines = bench.begin();
+        assert_eq!(lines.len(), 4);
+        let mut after = 0;
+        loop {
+            for (_, act) in acts.iter().filter(|(when, _)| *when == after) {
+                lines.iter().for_each(|leg| act(&mut bench, *leg));
+            }
+            let call = 100 + after;
+            let out = bench.dial_only(call, &stranger(6));
+            if out != [(call, Cause::Full)] {
+                assert_eq!(out, [(1, Cause::MadeRoom)]);
+                break;
+            }
+            bench.pass(REST);
+            after += 100;
+        }
+        assert_eq!(after, expected, "case {n}");
+    }
+}
+
+/// After ten minutes the time of a caller is there again, but only for their next call. This one
+/// has lasted for so long because a line rang.
+#[test]
+fn a_long_call_gets_no_new_time() {
+    let mut bench = Bench::with_lines(1);
+    bench.four_wait(60);
+    let lines = bench.begin();
+    for leg in &lines {
+        bench.signal(rings(*leg));
+    }
+    bench.pass(limits::SENTENCE_PROTECTED_WITHIN);
+    assert_eq!(bench.dial_only(5, &stranger(6)), [(5, Cause::Full)]);
+    bench.refuses(lines[0], 480);
+    bench.ready(urgent(1));
+    assert!(!bench.is_protected(1));
+    assert_eq!(bench.dial_only(6, &stranger(6)), [(1, Cause::MadeRoom)]);
+}
+
+/// Although that one has begun to hear the sentence later.
+#[test]
+fn the_first_to_give_way_is_one_for_whom_nothing_more_is_tried() {
+    let mut bench = Bench::with_lines(1);
+    bench.four_wait(60);
+    let lines = bench.begin();
+    for leg in &lines {
+        bench.signal(rings(*leg));
+    }
+    bench.gone(urgent(2), Gone::HungUp);
+    bench.waits_for_a_line(5, &stranger(7));
+    for _ in 0..25 {
+        bench.pass(SECOND);
+        bench.begin_in_vain();
+    }
+    bench.refuses(lines[0], 480);
+    bench.ready(urgent(1));
+    assert_eq!(bench.dial_only(6, &stranger(6)), [(1, Cause::MadeRoom)]);
+    bench.begin_in_vain();
+    assert_eq!(bench.dial_only(7, &stranger(8)), [(5, Cause::MadeRoom)]);
 }
 
 #[test]
