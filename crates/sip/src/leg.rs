@@ -932,8 +932,13 @@ fn named(draft: Draft, record: Option<RecordId>) -> Draft {
     }
 }
 
-/// What a caller is told whom nobody has answered.
+/// What a caller is told whom nobody has answered. Whoever calls for help always gets 503, and can
+/// try another way then. Other codes say that it is no use, or when to try again, and a phone may
+/// hold back the next call for help until then.
 pub fn code_for(why: Cause, lane: Lane) -> u16 {
+    if lane == Lane::Emergency {
+        return 503;
+    }
     match why {
         Cause::NotFound => 404,
         Cause::Busy => 486,
@@ -944,8 +949,6 @@ pub fn code_for(why: Cause, lane: Lane) -> u16 {
         | Cause::NoTrunk
         | Cause::LimitReached
         | Cause::MadeRoom => 503,
-        // 500 says when to try again, and a phone may hold back the next call for help until then.
-        Cause::Broken if lane == Lane::Emergency => 503,
         Cause::Broken => 500,
         Cause::HungUp
         | Cause::NoAnswer

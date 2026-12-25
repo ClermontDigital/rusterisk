@@ -800,6 +800,33 @@ fn a_call_for_help_that_breaks_at_once_is_told_all_the_same() {
     world.no_leg_is_left();
 }
 
+/// Also when nobody knows yet who calls.
+#[test]
+fn a_call_that_breaks_during_the_sign_in_gets_a_reply() {
+    for (number, code) in [("102", "500"), ("000", "503")] {
+        let mut world = World::new();
+        let mut nobody = Phone::new(crate::auth::FAULTY_NAME, "any", ANNA_AT);
+        let uri = format!("sip:{number}@192.168.1.2");
+        let write = |phone: &mut Phone| {
+            let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
+            phone.request("INVITE", &uri, "<sip:x@y>", &more)
+        };
+        world.send(ANNA_AT, &write(&mut nobody));
+        nobody.take_challenge(&world.got_one(ANNA_AT, "401"));
+        let invite = write(&mut nobody);
+        let out = breaks(&mut world, Out::default(), |sip, now, out| {
+            sip.received(now, path(ANNA_AT), invite.as_bytes(), out);
+        });
+        assert_eq!(out.events, []);
+        let [(to, reply)] = &out.packets[..] else {
+            panic!("{out:?}");
+        };
+        assert_eq!(*to, path(ANNA_AT));
+        assert!(reply.starts_with(format!("SIP/2.0 {code} ").as_bytes()));
+        world.no_leg_is_left();
+    }
+}
+
 #[test]
 fn a_fault_in_a_new_site_leaves_the_last_one() {
     let mut world = World::new();

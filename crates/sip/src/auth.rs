@@ -31,6 +31,10 @@ const USERNAME: usize = 17;
 #[cfg(test)]
 pub const FAULTY_SITE: u64 = u64::MAX;
 
+/// Looking for this username breaks.
+#[cfg(test)]
+pub const FAULTY_NAME: &str = "faulty-name";
+
 pub struct Auth {
     key: [u8; 64],
     /// How many challenges there have been. Tells which of two is older.
@@ -205,6 +209,8 @@ impl Auth {
                 return Err(Unproven);
             }
         };
+        #[cfg(test)]
+        assert!(signed.user != FAULTY_NAME, "a name that breaks");
         // This comes first. It proves that the sender is where the request says, so nothing is kept
         // of an address that somebody made up. And nobody finds out about a password past the brake
         // by answering a challenge that they made up.

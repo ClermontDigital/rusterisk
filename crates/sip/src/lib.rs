@@ -949,6 +949,12 @@ impl Sip {
             self.reply(503, path, request, out);
             return;
         }
+        // If something breaks from here on, nothing is left of the call. The phone must not wait for
+        // it.
+        let mut instead = Out::default();
+        let no = leg::code_for(Cause::Broken, lane);
+        self.reply(no, path, request, &mut instead);
+        self.begin_with(None, instead, out);
         let Some((device, remote)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
@@ -959,11 +965,6 @@ impl Sip {
             self.reply(500, path, request, out);
             return;
         }
-        // If this breaks, nothing is left of the call. The phone must not wait for it.
-        let mut instead = Out::default();
-        let no = leg::code_for(Cause::Broken, lane);
-        self.reply(no, path, request, &mut instead);
-        self.begin_with(None, instead, out);
         let id = LegId {
             maker: Maker::Signalling,
             lane,
