@@ -354,6 +354,29 @@ pub enum Parsed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unreadable(pub &'static str);
 
+/// Whether somebody calls emergency services with this. It is for messages that cannot be read, so
+/// it looks only at the first line, and that one can have mistakes.
+pub fn seems_for_help(bytes: &[u8]) -> bool {
+    let mut lines = bytes.split(|byte| matches!(byte, b'\r' | b'\n'));
+    let start = lines.find(|line| !line.is_empty()).unwrap_or_default();
+    let start = String::from_utf8_lossy(start);
+    let mut words = start.split_ascii_whitespace();
+    let (Some("INVITE"), Some(address)) = (words.next(), words.next()) else {
+        return false;
+    };
+    if let Some(uri) = Uri::read(address) {
+        return uri.is_for_help();
+    }
+    // Also without `sip:` in front.
+    let address = address.trim_start_matches('<');
+    let behind_colon = address.split_once(':').map(|(_, rest)| rest);
+    let texts = [Some(address), behind_colon];
+    texts.into_iter().flatten().any(|text| {
+        let user = text.split(['@', ':', ';', '?', '>']).next();
+        is_number_for_help(user.unwrap_or_default())
+    })
+}
+
 /// `source` is where the message really came from. The reply names it.
 pub fn parse(bytes: &[u8], source: Option<SocketAddr>) -> Result<Parsed, Unreadable> {
     const END: &[u8] = b"\r\n\r\n";
@@ -775,8 +798,7 @@ impl Uri {
 
     /// Whether this is an address of emergency services.
     pub fn is_for_help(&self) -> bool {
-        let dialled = self.user.as_deref().and_then(Dialled::parse);
-        dialled.is_some_and(|dialled| dialled.emergency().is_some())
+        self.user.as_deref().is_some_and(is_number_for_help)
     }
 
     /// Whether both lead to the same phone, whatever their parameters are.
@@ -791,6 +813,10 @@ impl Uri {
 /// In an address that is neither `sip` nor `sips`.
 fn before_headers(address: &str) -> &str {
     address.split('?').next().unwrap_or_default()
+}
+
+fn is_number_for_help(user: &str) -> bool {
+    Dialled::parse(user).is_some_and(|dialled| dialled.emergency().is_some())
 }
 
 /// Also for one kind of help, such as `service:sos.fire`.

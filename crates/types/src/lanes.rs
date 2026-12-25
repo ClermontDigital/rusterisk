@@ -148,7 +148,7 @@ mod tests {
     use crate::{
         Caller, Clip, ContactId, ContactState, Destination, DeviceId, Dialled, Gone, Maker,
         OfferId, Presence, RecordId, Refusal, Rejection, Repeatable, Sdp, Shown, Side, SoundKind,
-        TrunkId, TrunkState, Unusable,
+        TrunkId, TrunkState, Unusable, WayIn,
     };
 
     const LANES: [Lane; 2] = [Lane::Emergency, Lane::Ordinary];
@@ -181,6 +181,7 @@ mod tests {
                 record: RecordId::generate(&mut Repeatable::new(1)),
                 from: Caller::Device(device()),
                 address: HERE,
+                is_at_home: false,
                 dialled: dialled(),
                 unknown: None,
                 shown: None,
@@ -395,8 +396,9 @@ mod tests {
         assert_eq!((order.leg(), order.lane()), (None, Lane::Emergency));
         let event = SignalEvent::InVain {
             record: RecordId::generate(&mut Repeatable::new(1)),
-            from: Caller::Stranger,
+            from: Caller::Stranger(WayIn::LocalNetwork),
             address: HERE,
+            is_at_home: false,
             dialled: Dialled::parse("000").unwrap(),
             count: 1,
         };
