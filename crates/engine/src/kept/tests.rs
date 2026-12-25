@@ -1758,7 +1758,14 @@ fn where_the_phones_are_is_written_when_the_disk_has_room_again() {
     assert_eq!(files.steps(), steps);
     files.fail(0..0);
     kept.due(at(15));
-    assert_eq!(start(&copy(&files)).0.read_phones(now(10).wall).phones.len(), 2);
+    assert_eq!(
+        start(&copy(&files))
+            .0
+            .read_phones(now(10).wall)
+            .phones
+            .len(),
+        2
+    );
 }
 
 /// The desk phone in each site.

@@ -335,7 +335,8 @@ mod tests {
         fn handle(&mut self, now: Now, input: Input, out: &mut Vec<Output>) {
             let mut new = Vec::new();
             self.0.handle(now, input, &mut new);
-            let is_entry = |output: &&Output| matches!(output, Output::Journal(Store::Emergency, _));
+            let is_entry =
+                |output: &&Output| matches!(output, Output::Journal(Store::Emergency, _));
             let count = new.iter().filter(is_entry).count();
             self.1.fetch_add(count, Ordering::Relaxed);
             out.append(&mut new);
@@ -692,7 +693,12 @@ mod tests {
             bench.run();
         });
         assert!(!log.contains(PHONE), "{log}");
-        let said = [NOT_CONNECTED, "calls for help entry", "for the journal", "for the server"];
+        let said = [
+            NOT_CONNECTED,
+            "calls for help entry",
+            "for the journal",
+            "for the server",
+        ];
         for said in said {
             let mut lines = log.lines().filter(|line| line.contains(said));
             assert!(lines.any(|line| line.contains("d3f9...")), "{said}: {log}");

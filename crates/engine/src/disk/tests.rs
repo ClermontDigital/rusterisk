@@ -242,7 +242,11 @@ fn what_comes_too_late_stays_until_somebody_has_it() {
     disk.want(|wanted| wanted.uses = Some((sent(numbered(2)), say)));
     disk.phones(now, Places::default());
     drop(hangs);
-    let known = || Kept::open_somewhere(files.clone()).read_phones(now.wall).homes;
+    let known = || {
+        Kept::open_somewhere(files.clone())
+            .read_phones(now.wall)
+            .homes
+    };
     wait_until(|| is_idle(&disk));
     assert_eq!(known(), homes);
     disk.phones(now, Places::default());
