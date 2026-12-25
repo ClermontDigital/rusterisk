@@ -247,6 +247,7 @@ impl Message for Input {
             Self::Sound(event) => event.leg(),
             Self::Due
             | Self::Site(_)
+            | Self::Closed(_)
             | Self::ServerHere(_)
             | Self::Attempts(_)
             | Self::Drain(_)
@@ -275,7 +276,11 @@ impl Message for Input {
             Self::Stop => Lane::Emergency,
             // The next call for help counts after these.
             Self::Attempts(_) => Lane::Emergency,
-            Self::Due | Self::Site(_) | Self::ServerHere(_) | Self::Drain(_) => Lane::Ordinary,
+            Self::Due
+            | Self::Site(_)
+            | Self::Closed(_)
+            | Self::ServerHere(_)
+            | Self::Drain(_) => Lane::Ordinary,
         }
     }
 }
