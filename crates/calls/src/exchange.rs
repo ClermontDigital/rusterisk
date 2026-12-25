@@ -9,7 +9,7 @@ use link::{Entry, Event, Site, Store};
 use types::{
     Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, Lane, LegId, Now, OfferId, Random,
     RecordId, Rejection, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp,
-    limits,
+    WayIn, limits,
 };
 
 use crate::{
@@ -828,7 +828,7 @@ fn party(arrival: &Arrival, site: Option<&Site>) -> link::Party {
             },
             None => link::Party::Stranger,
         },
-        Caller::Stranger(_) => link::Party::Stranger,
+        Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => link::Party::Stranger,
         Caller::Trunk(trunk) => {
             let shown = arrival.shown.as_ref();
             let number = shown.and_then(|shown| shown.number.as_deref());

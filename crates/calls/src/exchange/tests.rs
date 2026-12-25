@@ -1049,6 +1049,13 @@ fn the_journal_says_from_which_office_someone_has_called_for_help() {
         (phone("103"), elsewhere, 1),
         (phone("999"), elsewhere, 1),
         (STRANGER, elsewhere, 1),
+        // Over TLS the address says nothing, wherever it is. The phone of the given name does.
+        (over_tls("102", 2), [192, 168, 1, 9], 2),
+        (over_tls("102", 2), elsewhere, 2),
+        (over_tls("102", 1), [192, 168, 1, 9], 3),
+        (over_tls("101", 1), [192, 168, 2, 9], 1),
+        (over_tls("103", 1), [192, 168, 2, 9], 1),
+        (over_tls("999", 1), [192, 168, 2, 9], 1),
     ] {
         let office = office_of_help(&mut bench, from.clone(), address);
         assert_eq!(office, Some(OfficeId(expected)), "{from:?} {address:?}");
