@@ -8,6 +8,7 @@ import { AccountPage } from "./pages/account.tsx";
 import { ActivityPage } from "./pages/activity.tsx";
 import { ExtensionPage } from "./pages/extension.tsx";
 import { ExtensionsPage } from "./pages/extensions.tsx";
+import { GroupsPage } from "./pages/groups.tsx";
 import { UnknownPage } from "./pages/unknown.tsx";
 import type { Route } from "./route.ts";
 import { SessionEnd } from "./session-end.tsx";
@@ -36,6 +37,7 @@ interface Message {
 
 const PAGES = [
   { path: "/", label: "Extensions", pages: ["extensions", "extension"] },
+  { path: "/groups", label: "Groups", pages: ["groups"] },
   { path: "/activity", label: "Activity", pages: ["activity"] },
   { path: "/account", label: "Account", pages: ["account"] },
 ];
@@ -155,6 +157,8 @@ function Page({ route }: { route: Route }) {
       return <ExtensionsPage />;
     case "extension":
       return <ExtensionPage number={route.number} />;
+    case "groups":
+      return <GroupsPage />;
     case "activity":
       return <ActivityPage />;
     case "account":

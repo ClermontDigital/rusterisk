@@ -60,6 +60,8 @@ export const SMALL_PROBLEMS: Record<string, () => string> = {
   "Shows its number:": () =>
     "Other phones show its number, because its name is not valid. Give it a new name.",
   "Shown without its name": () => "It works, but these pages cannot show its name.",
+  "Rings as long as others:": () =>
+    "Its phones ring for 30 seconds, because the time that was set is not valid. Set it again.",
   "Not woken:": () =>
     APPS.canConnect ? "It does not ring while its app is closed." : "The server cannot wake it.",
 };
@@ -67,8 +69,12 @@ export const SMALL_PROBLEMS: Record<string, () => string> = {
 /** Such a row is only about where a call goes next. Whoever has it stays, with all phones. */
 export const THEN = "then of ";
 
+/** Whoever is in it can still call and be called, each with a number of their own. */
+export const GROUP = "group ";
+
 /** What a small problem means, or null for one that keeps phones from working. */
 export function smallProblem({ row, rule }: Problem): string | null {
+  if (row.startsWith(GROUP)) return `Calls to it may not ring everybody who is in it. ${rule}`;
   if (row.startsWith(THEN)) {
     return `Calls that nobody takes there end, and do not go on to where they should. ${rule}`;
   }

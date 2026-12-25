@@ -18,6 +18,28 @@ export interface Extension {
   devices: Device[];
   /** The mailbox has so many new messages that there is little room for more. */
   nearly_full: boolean;
+  /** How long its phones ring. A server may not say. */
+  seconds?: number;
+  /** Where a call goes that nobody has taken by then. Null: it ends. */
+  next?: Target | null;
+}
+
+/** Where a call goes. */
+export type Target = { kind: "extension"; extension: string } | { kind: "group"; group: number };
+
+/** Extensions that ring together. */
+export interface Group {
+  id: number;
+  name: string;
+  /** Null: nobody can dial it. */
+  number: string | null;
+  members: string[];
+  seconds: number;
+  next: Target | null;
+}
+
+export interface NewGroup extends Applied {
+  id: number;
 }
 
 export interface Message {
@@ -221,6 +243,9 @@ export interface AuditEntry {
   /** The name that it had then, and its ID. */
   office?: string | null;
   office_id?: number | null;
+  /** The same for a group. */
+  group?: string | null;
+  group_id?: number | null;
   /** Null unless this is a change that somebody has confirmed with their password. */
   changes?: { what: string; from: string | null; to: string | null }[] | null;
   number: string | null;
@@ -260,13 +285,22 @@ export class ApiError extends Error {
   readonly status: number;
   /** Seconds to wait, when the server asks for that. */
   readonly retryAfter: number | null;
+  /** What else the server says about it, such as which field is wrong. */
+  readonly details: Record<string, unknown>;
 
-  constructor(code: string, message: string, status = 0, retryAfter: number | null = null) {
+  constructor(
+    code: string,
+    message: string,
+    status = 0,
+    retryAfter: number | null = null,
+    details: Record<string, unknown> = {},
+  ) {
     super(message);
     this.name = "ApiError";
     this.code = code;
     this.status = status;
     this.retryAfter = retryAfter;
+    this.details = details;
   }
 }
 
@@ -464,8 +498,9 @@ export function readError(status: number, text: string, retryAfter: string | nul
   const wait = Number.isNaN(seconds) ? null : seconds;
   try {
     const { error } = JSON.parse(text) as { error: { code: unknown; message: unknown } };
-    if (typeof error.code === "string" && typeof error.message === "string") {
-      return new ApiError(error.code, error.message, status, wait);
+    const { code, message, ...details } = error;
+    if (typeof code === "string" && typeof message === "string") {
+      return new ApiError(code, message, status, wait, details);
     }
   } catch {
     // Not from the server itself.
@@ -493,6 +528,7 @@ const seg = encodeURIComponent;
 
 /** Where the list of extensions and their phones is, and the voicemail of one of them. */
 const LIST = "extensions";
+const GROUPS = "groups";
 const voicemailOf = (number: string) => `extensions/${seg(number)}/voicemail`;
 
 const SESSION_STATES = ["setup", "signed_out", "off", "signed_in"];
@@ -545,6 +581,20 @@ export const api = {
       body: { name },
       shownBy: LIST,
     }),
+
+  changeUnanswered: (number: string, seconds: number, next: Target | null) =>
+    request<Applied>("PUT", `extensions/${seg(number)}/unanswered`, {
+      body: { seconds, next },
+      shownBy: LIST,
+    }),
+
+  groups: (background: boolean, signal?: AbortSignal) =>
+    request<Group[]>("GET", GROUPS, { background, signal }),
+  addGroup: (group: Omit<Group, "id">) =>
+    request<NewGroup>("POST", GROUPS, { body: group, shownBy: GROUPS }),
+  changeGroup: (id: number, change: Partial<Omit<Group, "id">>) =>
+    request<Applied>("PATCH", `${GROUPS}/${id}`, { body: change, shownBy: GROUPS }),
+  removeGroup: (id: number) => request<Applied>("DELETE", `${GROUPS}/${id}`, { shownBy: GROUPS }),
 
   voicemail: (number: string, background: boolean, signal?: AbortSignal) =>
     request<Voicemail>("GET", voicemailOf(number), { background, signal }),

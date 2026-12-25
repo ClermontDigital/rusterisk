@@ -68,7 +68,7 @@ async fn the_password_is_shown_once_and_kept_nowhere() {
             ],
             "nearly_full": false,
             "seconds": 30,
-            "then": null,
+            "next": null,
         }])
     );
 

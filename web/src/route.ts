@@ -4,6 +4,7 @@
 export type Route =
   | { page: "extensions" }
   | { page: "extension"; number: string }
+  | { page: "groups" }
   | { page: "activity" }
   | { page: "account" }
   | { page: "setup" }
@@ -15,6 +16,8 @@ export function parseRoute(path: string): Route {
   switch (path) {
     case "/":
       return { page: "extensions" };
+    case "/groups":
+      return { page: "groups" };
     case "/activity":
       return { page: "activity" };
     case "/account":

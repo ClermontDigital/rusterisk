@@ -489,7 +489,7 @@ impl Detailed {
     }
 
     pub fn no_such_target() -> Self {
-        Self::from(ApiError::INVALID_TARGET).with("field", "then")
+        Self::from(ApiError::INVALID_TARGET).with("field", "next")
     }
 
     fn with(mut self, name: &'static str, value: impl Into<Value>) -> Self {
@@ -543,7 +543,7 @@ fn in_use_by(used: &Use) -> Value {
     };
     let why = match used.why {
         Why::Member => "member",
-        Why::Then => "then",
+        Why::Then => "next",
     };
     json!({ "kind": kind, "id": id, "name": used.name, "why": why })
 }

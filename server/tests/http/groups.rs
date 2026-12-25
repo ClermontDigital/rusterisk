@@ -21,7 +21,7 @@ fn sales() -> Value {
         "number": "200",
         "members": ["103", "101"],
         "seconds": 20,
-        "then": {"kind": "extension", "extension": "102"},
+        "next": {"kind": "extension", "extension": "102"},
     })
 }
 
@@ -70,7 +70,7 @@ async fn a_group_rings_as_somebody_has_set_it_up() {
         (json!({"members": ["102"]}), "members"),
         (json!({"number": null}), "number"),
         (json!({"number": "201"}), "number"),
-        (json!({"then": null}), "then"),
+        (json!({"next": null}), "next"),
     ] {
         let changed = test.admin("PATCH", &path, body.clone()).await;
         let answer = (changed.status, changed.json());
@@ -177,37 +177,37 @@ async fn whatever_is_wrong_with_a_group_is_named() {
             400,
             field("invalid_seconds", "seconds"),
         ),
-        ("then", json!("101"), 400, field("invalid_target", "then")),
-        ("then", json!({}), 400, field("invalid_target", "then")),
+        ("next", json!("101"), 400, field("invalid_target", "next")),
+        ("next", json!({}), 400, field("invalid_target", "next")),
         (
-            "then",
+            "next",
             json!({"kind": "messages", "extension": "101"}),
             400,
-            field("invalid_target", "then"),
+            field("invalid_target", "next"),
         ),
         (
-            "then",
+            "next",
             json!({"kind": "extension", "extension": "109"}),
             400,
-            field("invalid_target", "then"),
+            field("invalid_target", "next"),
         ),
         (
-            "then",
+            "next",
             json!({"kind": "extension", "extension": "101", "group": 7}),
             400,
-            field("invalid_target", "then"),
+            field("invalid_target", "next"),
         ),
         (
-            "then",
+            "next",
             json!({"kind": "group", "group": 7}),
             400,
-            field("invalid_target", "then"),
+            field("invalid_target", "next"),
         ),
         (
-            "then",
+            "next",
             json!({"kind": "group", "group": -1}),
             400,
-            field("invalid_target", "then"),
+            field("invalid_target", "next"),
         ),
         ("seconds", json!("20"), 400, json!({"code": "invalid_body"})),
         ("seconds", json!(20.5), 400, json!({"code": "invalid_body"})),
@@ -241,7 +241,7 @@ async fn whatever_is_wrong_with_a_group_is_named() {
         assert_eq!(list(&test).await, before);
     }
     // In a new one, nothing can be missing.
-    for name in ["name", "number", "members", "seconds", "then"] {
+    for name in ["name", "number", "members", "seconds", "next"] {
         let mut new = sales();
         new.as_object_mut().unwrap().remove(name);
         let refused = test.admin("POST", GROUPS, new).await;
@@ -261,20 +261,20 @@ async fn an_extension_hands_its_calls_on() {
     let test = office().await;
     let id = add(&test, sales()).await;
     let path = "/api/v1/extensions/101/unanswered";
-    for then in [
+    for next in [
         json!({"kind": "extension", "extension": "102"}),
         json!({"kind": "group", "group": id}),
         Value::Null,
     ] {
-        let body = json!({"seconds": 12, "then": then});
+        let body = json!({"seconds": 12, "next": next});
         let changed = test.admin("PUT", path, body).await;
         let answer = (changed.status, changed.json());
         assert_eq!(answer, (200, json!({"applied": true})));
         let extensions = test.admin("GET", "/api/v1/extensions", Value::Null).await;
         let first = extensions.json()[0].clone();
-        assert_eq!((&first["seconds"], &first["then"]), (&json!(12), &then));
+        assert_eq!((&first["seconds"], &first["next"]), (&json!(12), &next));
         let told = test.extension("101").unwrap();
-        assert_eq!((told.seconds, told.then.is_some()), (12, !then.is_null()));
+        assert_eq!((told.seconds, told.then.is_some()), (12, !next.is_null()));
     }
     for (path, body, status, expected) in [
         (
@@ -285,25 +285,25 @@ async fn an_extension_hands_its_calls_on() {
         ),
         (
             path,
-            json!({"then": null}),
+            json!({"next": null}),
             400,
             json!({"code": "invalid_body"}),
         ),
         (
             path,
-            json!({"seconds": 121, "then": null}),
+            json!({"seconds": 121, "next": null}),
             400,
             json!({"code": "invalid_seconds", "field": "seconds"}),
         ),
         (
             path,
-            json!({"seconds": 12, "then": {"kind": "extension", "extension": "109"}}),
+            json!({"seconds": 12, "next": {"kind": "extension", "extension": "109"}}),
             400,
-            json!({"code": "invalid_target", "field": "then"}),
+            json!({"code": "invalid_target", "field": "next"}),
         ),
         (
             "/api/v1/extensions/109/unanswered",
-            json!({"seconds": 12, "then": null}),
+            json!({"seconds": 12, "next": null}),
             404,
             json!({"code": "not_found"}),
         ),
@@ -318,7 +318,7 @@ async fn an_extension_hands_its_calls_on() {
 async fn a_circle_is_refused_and_says_where() {
     let test = office().await;
     let id = add(&test, sales()).await;
-    let to_itself = json!({"then": {"kind": "group", "group": id}});
+    let to_itself = json!({"next": {"kind": "group", "group": id}});
     let refused = test
         .admin("PATCH", &format!("{GROUPS}/{id}"), to_itself)
         .await;
@@ -337,17 +337,17 @@ async fn whoever_is_still_needed_stays() {
         let by = json!({"kind": "group", "id": id, "name": "Sales", "why": why});
         json!({"code": "in_use", "used_by": [by], "more": 0})
     };
-    for (number, why) in [("101", "member"), ("102", "then")] {
+    for (number, why) in [("101", "member"), ("102", "next")] {
         let path = format!("/api/v1/extensions/{number}");
         let refused = test.admin("DELETE", &path, Value::Null).await;
         assert_eq!(error(&refused), (409, used(why)));
     }
-    let to_sales = json!({"seconds": 12, "then": {"kind": "group", "group": id}});
+    let to_sales = json!({"seconds": 12, "next": {"kind": "group", "group": id}});
     test.admin("PUT", "/api/v1/extensions/103/unanswered", to_sales)
         .await;
     let path = format!("{GROUPS}/{id}");
     let refused = test.admin("DELETE", &path, Value::Null).await;
-    let by = json!({"kind": "extension", "id": "103", "name": "Reception", "why": "then"});
+    let by = json!({"kind": "extension", "id": "103", "name": "Reception", "why": "next"});
     let expected = json!({"code": "in_use", "used_by": [by], "more": 0});
     assert_eq!(error(&refused), (409, expected));
 

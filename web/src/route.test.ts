@@ -6,7 +6,7 @@ import { extensionPath, pairingAddress, parseRoute } from "./route.ts";
 test("addresses lead to their pages", () => {
   assert.deepEqual(parseRoute("/"), { page: "extensions" });
   assert.deepEqual(parseRoute(extensionPath("101")), { page: "extension", number: "101" });
-  for (const page of ["activity", "account", "setup", "pair", "voicemail"]) {
+  for (const page of ["groups", "activity", "account", "setup", "pair", "voicemail"]) {
     assert.deepEqual(parseRoute(`/${page}`), { page });
   }
 });
