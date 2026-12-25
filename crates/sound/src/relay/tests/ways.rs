@@ -81,6 +81,13 @@ impl Pair {
     }
 }
 
+/// Where our next reports go, of both phones.
+fn all_reports_to(pair: &mut Pair) -> Vec<String> {
+    let reports = (0..6).flat_map(|_| pair.bench.report());
+    let all: BTreeSet<String> = reports.map(|(_, to, _)| to.to_string()).collect();
+    all.into_iter().collect()
+}
+
 /// A report of a phone that has heard nothing.
 pub fn any_report() -> Vec<u8> {
     let mut report = vec![0x80, 200, 0, 6];
@@ -223,6 +230,30 @@ fn a_phone_whose_sound_has_an_address_of_its_own() {
     assert!(pair.is_heard(own_at));
     assert!(!pair.is_heard(B_AT));
     assert_eq!(pair.to(), own_at);
+}
+
+/// Behind the last port there is none for reports. That says nothing about a place that the phone
+/// has named before, and nothing may go there as long as nothing has come from there.
+#[test]
+fn a_phone_that_names_no_port_for_reports_gets_none() {
+    let own = "192.168.1.31";
+    for is_ours in [false, true] {
+        for has_reported in [false, true] {
+            let mut pair = Pair::with(own);
+            if has_reported {
+                // Without any sound there is nothing to report.
+                assert_eq!(pair.to(), B_AT);
+                pair.bench.packet(10003, "192.168.1.31:6001", &any_report());
+                assert_eq!(pair.reports_to(), "192.168.1.31:6001");
+            }
+            pair.round(is_ours, own, 65535);
+            assert_eq!(pair.to(), "192.168.1.30:65535");
+            assert_eq!(all_reports_to(&mut pair), ["192.168.1.20:5005"]);
+            // It has a place for them all the same, and shows it.
+            pair.bench.packet(10003, "192.168.1.31:7001", &any_report());
+            assert_eq!(pair.reports_to(), "192.168.1.31:7001");
+        }
+    }
 }
 
 #[test]
