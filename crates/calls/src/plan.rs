@@ -67,13 +67,6 @@ pub fn can_hear(site: &Site, from: &Caller, number: EmergencyNumber) -> bool {
     is_desk && number.to_send() != "106"
 }
 
-/// Whether neither the server nor the disk has said yet which phones there are, so that a whole
-/// office calls without a sign-in. A list without any phone is a list too. Signalling goes by the
-/// same rule.
-pub fn nobody_can_sign_in(site: &Site) -> bool {
-    site.revision == 0 && site.extensions.iter().all(|it| it.devices.is_empty())
-}
-
 /// The error is why nobody rings.
 pub fn plan(site: &Site, call: Ordinary<'_>) -> Result<OrdinaryPlan, Cause> {
     let Ordinary { from, dialled } = call;

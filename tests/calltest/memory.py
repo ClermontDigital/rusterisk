@@ -17,9 +17,10 @@ SEEN = f"{WORK}/memory"
 
 
 def folder_of(container):
-    """Docker has several ways to name it, and each has the ID in it."""
+    """Docker names it in one of two ways. Others may have the ID in their names as well."""
+    names = {container, f"docker-{container}.scope"}
     found = [folder for folder in glob.glob("/sys/fs/cgroup/**/", recursive=True)
-             if container in folder.rstrip("/").rpartition("/")[2]]
+             if folder.rstrip("/").rpartition("/")[2] in names]
     if len(found) != 1:
         sys.exit(f"{len(found)} groups are those of {container}: {found}")
     return found[0]
