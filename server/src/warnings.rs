@@ -18,7 +18,7 @@ use tracing::{debug, warn};
 use crate::{
     certificates::{Front, Fronts, Trouble},
     db::{Db, from_unix_seconds, unix_seconds},
-    engine::{Engine, LinkTrouble, Sign},
+    engine::{Engine, Link, LinkTrouble, Sign},
     files,
     mail::{Caretaker, Letter, Mailer},
     shut::{Gate, Shut, Trial, Waits},
@@ -37,10 +37,14 @@ const LOST: &str = "engine_lost";
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// After so many mails about the engine within a day, none says that it is back. Only that one makes
-/// the words new again on the same day, so whoever controls the engine cannot bring any number of
-/// mails, and the office keeps its mail account. A warning always goes out.
+/// After so many mails about the engine within a day, none says that it is back. Only that one
+/// makes the words new again on the same day, so whoever controls the engine cannot bring any
+/// number of mails, and the office keeps its mail account. A warning always goes out.
 const MAILS_BEFORE_BACK_WAITS: usize = 4;
+
+/// Once the server has worked with the engine for so long without a break, it says so all the same.
+/// What comes after that on the same day is something new.
+const BACK_FOR_GOOD: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Between two tries for the same mail.
 const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
@@ -165,8 +169,8 @@ struct Known {
 
 /// What the engine has shown of itself last. One that ends again and again shows something else at
 /// each try, so the best of the last minute counts. Nor does it count as gone at once when somebody
-/// puts another release in its place. With the time between two tries, the mail that it is gone comes
-/// about two minutes after the last sign of it.
+/// puts another release in its place. With the time between two tries, the mail that it is gone
+/// comes about two minutes after the last sign of it.
 #[derive(Default)]
 struct Signs {
     unsure: Option<(LinkTrouble, Instant)>,
@@ -199,9 +203,9 @@ struct Past {
     sent: Vec<Instant>,
 }
 
-fn may_say_back(sent: &mut Vec<Instant>, now: Instant) -> bool {
+fn may_say_back(sent: &mut Vec<Instant>, works_for: Duration, now: Instant) -> bool {
     sent.retain(|at| now.duration_since(*at) < DAY);
-    sent.len() < MAILS_BEFORE_BACK_WAITS
+    sent.len() < MAILS_BEFORE_BACK_WAITS || works_for >= BACK_FOR_GOOD
 }
 
 impl Warnings {
@@ -228,7 +232,7 @@ impl Warnings {
             let link = self.engine.link();
             let works = link.is_up && self.engine.link_trouble().is_none();
             if works && link.lasts() >= self.rules.back_after {
-                self.engine_is_back(link.since, &mut past).await;
+                self.engine_is_back(link, &mut past).await;
             }
         }
     }
@@ -338,18 +342,18 @@ impl Warnings {
 
     /// Whoever knows that the engine was gone hears that it is back. The next time is something new
     /// then, also on the same day.
-    async fn engine_is_back(&self, since: SystemTime, past: &mut Past) {
+    async fn engine_is_back(&self, link: Link, past: &mut Past) {
         let mut said = Vec::new();
         for word in ENGINE {
             said.extend(self.known(word, &mut past.known).await.said);
         }
         let began = said.into_iter().map(|(began, _)| began).min();
         if let (Some(began), Some(caretaker)) = (began, &self.caretaker) {
-            let letter = caretaker.engine_is_back(from_unix_seconds(began), since);
+            let letter = caretaker.engine_is_back(from_unix_seconds(began), link.since);
             let known = past.known.entry(BACK).or_default();
-            // Until it goes out the outage is not over, so the last mail is never this one while the
-            // engine is gone.
-            if !may_say_back(&mut past.sent, Instant::now())
+            // Until it goes out the outage is not over, so the last mail is never this one while
+            // the engine is gone.
+            if !may_say_back(&mut past.sent, link.lasts(), Instant::now())
                 || !self.send(caretaker, letter, known).await
             {
                 return;
@@ -865,11 +869,45 @@ mod tests {
         let start = Instant::now();
         let hour = 60 * MINUTE;
         let mut sent = vec![start, start + hour, start + 2 * hour];
-        assert!(may_say_back(&mut sent, start + 3 * hour));
+        assert!(may_say_back(&mut sent, 5 * hour, start + 3 * hour));
         sent.push(start + 3 * hour);
-        assert!(!may_say_back(&mut sent, start + 3 * hour));
-        assert!(!may_say_back(&mut sent, start + 23 * hour));
-        assert!(may_say_back(&mut sent, start + 24 * hour));
+        assert!(!may_say_back(&mut sent, 5 * hour, start + 3 * hour));
+        assert!(!may_say_back(&mut sent, 5 * hour, start + 23 * hour));
+        assert!(may_say_back(&mut sent, 6 * hour, start + 23 * hour));
+        assert!(may_say_back(&mut sent, 5 * hour, start + 24 * hour));
+    }
+
+    /// Whoever sees that all is well would hear nothing of the next outage before the next day.
+    #[tokio::test]
+    async fn after_six_hours_without_a_break_the_next_outage_is_something_new() {
+        let site = Site::new().await;
+        let running = tokio::spawn(site.warnings(None, QUICK).run());
+        let mut expected = Vec::new();
+        for _ in 0..2 {
+            for (is_up, lasts, subject) in
+                [(false, MINUTE, NO_ENGINE), (true, 10 * MINUTE, IS_BACK)]
+            {
+                site.engine.has_link(is_up, lasts);
+                expected.push(subject);
+                site.until_mails(expected.len()).await;
+            }
+        }
+        site.engine.has_link(false, MINUTE);
+        expected.push(NO_ENGINE);
+        site.until_mails(5).await;
+        site.engine.has_link(true, 359 * MINUTE);
+        a_while().await;
+        assert_eq!(site.mails.subjects(), expected);
+
+        site.engine.has_link(true, 360 * MINUTE);
+        expected.push(IS_BACK);
+        site.until_mails(6).await;
+        site.engine.has_link(false, MINUTE);
+        expected.push(NO_ENGINE);
+        site.until_mails(7).await;
+        a_while().await;
+        running.abort();
+        assert_eq!(site.mails.subjects(), expected);
     }
 
     #[test]
