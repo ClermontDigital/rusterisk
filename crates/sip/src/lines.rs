@@ -181,13 +181,15 @@ pub fn words(line: &Trunk, number: &ToSend, shown: &Shown, us: &str) -> Words {
         .as_deref()
         .filter(|_| line.shown_in != ShownIn::From);
     let user = shows.map(|number| own_name.map_or(number, str::to_owned));
+    // Whoever does not show a number shows no name.
+    let name = shown.name.clone().filter(|_| user.is_some());
     let from = |name| {
         let number = user.as_deref().map(Into::into);
         caller(&Shown { number, name }, us)
     };
     Words {
         target,
-        from: from(shown.name.clone()),
+        from: from(name),
         nameless: from(None),
         to: format!("<sip:{called}@{domain}>"),
         more: more.into_iter().collect(),

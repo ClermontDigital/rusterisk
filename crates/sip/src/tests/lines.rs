@@ -225,7 +225,13 @@ fn a_line_can_have_a_domain_a_port_and_a_name() {
 
 #[test]
 fn a_hidden_caller_is_hidden_from_a_line_but_not_from_help() {
-    for (leg, called) in [(leg(1), mobile()), (urgent(1), help("000"))] {
+    let named = format!("\"{NAME}\" ");
+    for (leg, called, name, before) in [
+        (leg(1), mobile(), None, ""),
+        (leg(1), mobile(), Some(NAME), ""),
+        (urgent(1), help("000"), None, ""),
+        (urgent(1), help("000"), Some(NAME), &*named),
+    ] {
         let mut world = world(vec![line()]);
         let trunk = TrunkId(1);
         world.order(SignalOrder::Call {
@@ -237,7 +243,7 @@ fn a_hidden_caller_is_hidden_from_a_line_but_not_from_help() {
             },
             shown: Shown {
                 number: None,
-                name: None,
+                name: name.map(Into::into),
             },
             call: None,
             sdp: sdp(OFFER),
@@ -246,13 +252,14 @@ fn a_hidden_caller_is_hidden_from_a_line_but_not_from_help() {
         let (from, _) = invite.header("From").split_once(";tag=").unwrap();
         let main = format!("<sip:0733334444@{PUBLIC}>");
         if leg.lane == Lane::Emergency {
-            assert_eq!(from, main);
+            assert_eq!(from, format!("{before}{main}"));
             assert_eq!(invite.header("P-Asserted-Identity"), main);
             assert_eq!(invite.all("Privacy"), [""; 0]);
         } else {
             assert_eq!(from, "\"Anonymous\" <sip:anonymous@anonymous.invalid>");
             assert_eq!(invite.header("Privacy"), "id");
             assert!(!invite.text.contains("0733334444"));
+            assert!(!invite.text.contains(NAME));
         }
     }
 }
