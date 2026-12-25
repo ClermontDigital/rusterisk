@@ -144,7 +144,7 @@ const PATIENCE: Patience = Patience {
     look_every: LOOK_EVERY,
     longest_end: Duration::from_secs(5),
 };
-/// How long a start waits for each answer of the disk. Some take minutes when a machine starts.
+/// How long a start waits for the disk in all. Some take minutes when a machine starts.
 const LONGEST_READ: Duration = Duration::from_secs(10);
 /// Between two attempts to get the address of the office.
 const TRY_AGAIN: Duration = Duration::from_secs(1);
@@ -274,6 +274,23 @@ async fn once_it_can<T>(mut open: impl FnMut() -> Result<T, StartError>) -> Resu
     }
 }
 
+/// Opens the ports, and hears meanwhile whether another engine has the folder. So whoever calls while
+/// the disk does not answer waits in an open port. If it was shut, this machine would say so, and a
+/// phone gives up at once.
+async fn open_meanwhile<T>(
+    at_start: &mut AtStart,
+    folder: &Path,
+    open: impl FnMut() -> Result<T, StartError>,
+) -> Result<T, StartError> {
+    let in_use = |InUse| StartError::InUse(folder.into());
+    let alone = async { at_start.open().await.map_err(in_use) };
+    // Another engine with the folder often has the ports as well, and the folder says more. So a
+    // port that cannot be opened waits for that answer.
+    let ports = async { Ok(once_it_can(open).await) };
+    let (opened, ()) = tokio::try_join!(ports, alone)?;
+    opened
+}
+
 /// What the engine has before it begins.
 struct Prepared {
     opened: Opened,
@@ -287,10 +304,8 @@ impl Prepared {
         mut at_start: AtStart,
         clock: impl FnOnce() -> Clock,
     ) -> Result<Self, StartError> {
-        // First, so that a second engine ends at once.
-        let in_use = |InUse| StartError::InUse(settings.data.clone());
-        at_start.open().await.map_err(in_use)?;
-        let opened = once_it_can(|| Opened::new(settings)).await?;
+        let open = || Opened::new(settings);
+        let opened = open_meanwhile(&mut at_start, &settings.data, open).await?;
         let from_file = settings.site_file.as_deref().map(settings::read_site);
         let from_file = from_file.transpose()?;
         // Only from here on, it counts as a start.
