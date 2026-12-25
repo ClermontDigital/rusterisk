@@ -4,9 +4,9 @@ use std::{collections::BTreeSet, iter, mem, time::Duration};
 
 use link::{Budget, Entry, Extension, Site, Target};
 use types::{
-    CallId, Caller, Cause, Clip, Destination, DeviceId, Dialled, ExtensionId, Gone, GroupId, Lane,
-    LegId, OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundKind,
-    SoundOrder, ToSend, TrunkId, Where, is_about_the_line, limits,
+    CallId, Caller, Cause, Clip, Destination, DeviceId, Dialled, ExtensionId, FullNumber, Gone,
+    GroupId, Lane, LegId, OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder,
+    SoundKind, SoundOrder, ToSend, TrunkId, Where, is_about_the_line, limits,
 };
 
 use crate::{
