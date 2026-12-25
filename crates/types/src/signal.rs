@@ -22,12 +22,15 @@ pub enum Caller {
 }
 
 /// How somebody who has not signed in has come to us.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WayIn {
     /// Over UDP. What comes that way from anywhere else is dropped unread.
     LocalNetwork,
-    /// Through the front for desk phones, from anywhere on the internet.
-    Tls,
+    /// Through the front for desk phones, from anywhere on the internet, with the name of a desk
+    /// phone of the site. Nobody has proved that name. It is there to count such callers one by
+    /// one, because there are only as many names as phones. The call never counts for the phone of
+    /// that name, and whoever shows it says "gave the name of", never "called".
+    Tls(DeviceId),
 }
 
 /// A `Caller` as the journal has it. There was only one way in at first, and its entries are on
@@ -37,7 +40,7 @@ pub enum WayIn {
 enum Written {
     Device(DeviceId),
     Stranger,
-    StrangerOverTls,
+    StrangerOverTls(DeviceId),
     Trunk(TrunkId),
 }
 
@@ -46,7 +49,7 @@ impl From<Written> for Caller {
         match written {
             Written::Device(device) => Self::Device(device),
             Written::Stranger => Self::Stranger(WayIn::LocalNetwork),
-            Written::StrangerOverTls => Self::Stranger(WayIn::Tls),
+            Written::StrangerOverTls(given) => Self::Stranger(WayIn::Tls(given)),
             Written::Trunk(trunk) => Self::Trunk(trunk),
         }
     }
@@ -57,7 +60,7 @@ impl From<Caller> for Written {
         match caller {
             Caller::Device(device) => Self::Device(device),
             Caller::Stranger(WayIn::LocalNetwork) => Self::Stranger,
-            Caller::Stranger(WayIn::Tls) => Self::StrangerOverTls,
+            Caller::Stranger(WayIn::Tls(given)) => Self::StrangerOverTls(given),
             Caller::Trunk(trunk) => Self::Trunk(trunk),
         }
     }
@@ -354,16 +357,24 @@ mod tests {
     #[test]
     fn who_calls_is_written_in_one_way_and_the_older_one_is_a_local_network() {
         let device = DeviceId::parse("d3f9c2a81b7e4d605").unwrap();
+        let over_tls = Caller::Stranger(WayIn::Tls(device.clone()));
         for (caller, json) in [
             (Caller::Device(device), r#"{"Device":"d3f9c2a81b7e4d605"}"#),
             (Caller::Stranger(WayIn::LocalNetwork), r#""Stranger""#),
-            (Caller::Stranger(WayIn::Tls), r#""StrangerOverTls""#),
+            (over_tls, r#"{"StrangerOverTls":"d3f9c2a81b7e4d605"}"#),
             (Caller::Trunk(TrunkId(1)), r#"{"Trunk":1}"#),
         ] {
             assert_eq!(serde_json::to_string(&caller).unwrap(), json);
             assert_eq!(serde_json::from_str::<Caller>(json).unwrap(), caller);
         }
-        for other in [r#"{"Stranger":"Tls"}"#, r#""Tls""#, r#""stranger""#] {
+        // Over TLS there is always a name, and it has the form of ours.
+        for other in [
+            r#""StrangerOverTls""#,
+            r#"{"StrangerOverTls":null}"#,
+            r#"{"StrangerOverTls":"101"}"#,
+            r#"{"Stranger":"d3f9c2a81b7e4d605"}"#,
+            r#""stranger""#,
+        ] {
             assert!(serde_json::from_str::<Caller>(other).is_err(), "{other}");
         }
     }

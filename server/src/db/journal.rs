@@ -168,6 +168,8 @@ impl Db {
             }) => EmergencyCall {
                 device: match by {
                     ::types::Caller::Device(device) => Some(device),
+                    // A name that a stranger has given proves nothing, so the phone of that name
+                    // is not the one that called.
                     ::types::Caller::Stranger(_) | ::types::Caller::Trunk(_) => None,
                 },
                 address: Some(*address),

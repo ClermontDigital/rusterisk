@@ -206,7 +206,7 @@ fn entries() -> Vec<Entry> {
         },
         emergency(Caller::Stranger(WayIn::LocalNetwork), None, None),
         emergency(
-            Caller::Stranger(WayIn::Tls),
+            Caller::Stranger(WayIn::Tls(device())),
             Some(OfficeId(1)),
             Some(Tried {
                 trunk: TrunkId(1),
@@ -596,6 +596,36 @@ fn an_entry_of_a_newer_engine_is_kept() {
         json: r#"{"QueueLeft":{"after":30}}"#.into(),
     };
     assert_eq!(read_one::<Event>(&frame(json.as_bytes())), Err(expected));
+}
+
+/// Such as one who came in by a way that this server does not know yet. What comes after that entry
+/// is read as always.
+#[test]
+fn a_caller_that_only_a_newer_engine_knows_holds_up_nothing() {
+    let entry = concat!(
+        r#"{"Emergency":{"address":"203.0.113.9","by":{"StrangerByMast":"d3f9c2a81b7e4d605"},"#,
+        r#""connected":false,"dialled":"000","office":null,"#,
+        r#""record":"00112233445566778899aabbccddeeff","tried":null}}"#,
+    );
+    let read = |entry: &str| {
+        let journal = r#"{"Journal":{"store":"Emergency","seq":1,"at":"2026-12-24T01:00:00Z","#;
+        let json = format!(r#"{journal}"entry":{entry}}}}}"#);
+        let mut reader = Reader::<Event>::new();
+        reader.add(&frame(json.as_bytes()));
+        reader.add(&write(&Event::Alive).unwrap());
+        let first = reader.next().unwrap().unwrap();
+        assert_eq!(reader.next().unwrap(), Some(Ok(Event::Alive)));
+        first
+    };
+    let expected = Unreadable::Entry {
+        store: Store::Emergency,
+        seq: 1,
+        at: "2026-12-24T01:00:00Z".parse().unwrap(),
+        json: entry.into(),
+    };
+    assert_eq!(read(entry), Err(expected));
+    // Nothing else in it was wrong.
+    assert!(read(&entry.replace("StrangerByMast", "StrangerOverTls")).is_ok());
 }
 
 #[test]
