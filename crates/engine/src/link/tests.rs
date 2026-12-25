@@ -1516,7 +1516,8 @@ fn the_log_says_once_when_no_desk_phone_can_connect() {
                         use_it.try_send(()).unwrap();
                     }
                 };
-                let handed_over = async { tokio::join!(desk.hand_over(&site, ComesFrom::Server), both_use_it) };
+                let hand_over = desk.hand_over(&site, ComesFrom::Server);
+                let handed_over = async { tokio::join!(hand_over, both_use_it) };
                 assert!(runtime.block_on(handed_over).0);
             }
         });
@@ -1527,6 +1528,26 @@ fn the_log_says_once_when_no_desk_phone_can_connect() {
     assert_eq!(said(true, &[app, phone, phone]), 1);
     assert_eq!(said(true, &[phone, app, phone]), 2);
     assert_eq!(said(false, &[phone]), 0);
+}
+
+#[test]
+fn the_log_has_only_the_beginning_of_the_name_of_a_phone_in_a_refused_site() {
+    let (desk, _tasks, _thread) = desk(false);
+    let mut broken = site();
+    broken.extensions[0].devices[0].digest = None;
+    let runtime = crate::new_runtime().unwrap();
+    let mut answer = None;
+    let said = log_of(|| {
+        let applied = desk.apply(broken, Allow::default());
+        answer = Some(runtime.block_on(applied));
+    });
+    let Some(Event::Rejected { why, .. }) = answer else {
+        panic!("it takes a site with a broken row");
+    };
+    // The server has to know which one to leave out.
+    assert_eq!(&*why[0].row, "device d3f9c2a81b7e4d605");
+    assert!(said.contains("device d3f9...: "), "{said}");
+    assert!(!said.contains("d3f9c2a81b7e4d605"), "{said}");
 }
 
 /// A server with a fault could otherwise push everything else out of the log.

@@ -50,19 +50,28 @@ pub struct Discreet<T>(pub T);
 
 impl<T: Debug> Debug for Discreet<T> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = format!("{:?}", self.0);
-        for piece in text.split_inclusive(|c: char| !c.is_ascii_alphanumeric()) {
-            let word = piece.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
-            match piece.split_at_checked(4) {
-                Some((beginning, _)) if DeviceId::parse(word).is_ok() => {
-                    let rest = piece.strip_prefix(word).unwrap_or_default();
-                    write!(out, "{beginning}...{rest}")?;
-                }
-                _ => out.write_str(piece)?,
-            }
-        }
-        Ok(())
+        write_cut(&format!("{:?}", self.0), out)
     }
+}
+
+impl<T: Display> Display for Discreet<T> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_cut(&self.0.to_string(), out)
+    }
+}
+
+fn write_cut(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+    for piece in text.split_inclusive(|c: char| !c.is_ascii_alphanumeric()) {
+        let word = piece.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+        match piece.split_at_checked(4) {
+            Some((beginning, _)) if DeviceId::parse(word).is_ok() => {
+                let rest = piece.strip_prefix(word).unwrap_or_default();
+                write!(out, "{beginning}...{rest}")?;
+            }
+            _ => out.write_str(piece)?,
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -90,6 +99,8 @@ mod tests {
         }
         let phone = DeviceId::parse(phone).unwrap();
         assert_eq!(format!("{:?}", Discreet(&phone)), r#"DeviceId("d3f9...")"#);
+        let row = format!("device {phone}: Wrong.");
+        assert_eq!(Discreet(row).to_string(), "device d3f9...: Wrong.");
     }
 
     #[test]
