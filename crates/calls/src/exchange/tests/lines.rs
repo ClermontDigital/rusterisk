@@ -387,9 +387,8 @@ fn a_line_that_has_said_something_good_before_a_useless_answer_is_connected() {
         assert_eq!(early(&mut bench, "good").len(), 2);
         // The same words again are no news.
         assert_eq!(early(&mut bench, "good"), []);
-        assert_eq!(bench.agreed(ONE), []);
-        let out = bench.answer(ONE);
-        assert_eq!(out.last(), Some(&makes_answer(Some(ONE))));
+        assert_eq!(bench.agreed(ONE), [makes_answer(Some(ONE))]);
+        assert_eq!(bench.answer(ONE).len(), 1);
         if is_useless_first {
             assert_eq!(bench.unusable(ONE, U0), []);
         }
@@ -680,6 +679,13 @@ fn whoever_cannot_hear_the_sentence_is_told_no_when_it_would_begin() {
         assert_eq!(bench.wait(300), []);
         bench.takes(ONE);
         bench.ends_with(ONE);
+
+        // With an answer from us, an app would take this for a call that somebody has ended.
+        let mut bench = begun();
+        bench.hears_line(ONE);
+        assert_eq!(bench.wait(300), []);
+        assert_eq!(bench.refuses(ONE, 503), [&[close(ONE)][..], &over].concat());
+        assert!(bench.is_empty());
     }
 }
 
@@ -785,6 +791,175 @@ fn a_line_can_ring_for_ever() {
     bench.answer(ONE);
     bench.agreed(ONE);
     bench.ends_with(ONE);
+}
+
+// A line that is heard before anybody answers there.
+
+fn takes_answer(line: LegId, what: &str) -> Output {
+    let (leg, id, sdp) = (line, U0, sdp(what));
+    Output::Sound(SoundOrder::TakeAnswer { leg, id, sdp })
+}
+
+fn listens() -> Output {
+    let early = Some(sdp("ours"));
+    Output::Signal(SignalOrder::Progress { leg: HELP, early })
+}
+
+impl Bench {
+    fn plays(&mut self, leg: LegId) -> Vec<Output> {
+        let early = Some(sdp("a voice"));
+        self.signal(SignalEvent::Rings { leg, early })
+    }
+
+    /// The phone has no answer yet, and this line is the first one that it hears.
+    fn hears_line(&mut self, line: LegId) {
+        assert!(self.plays(line).contains(&takes_answer(line, "a voice")));
+        assert_eq!(self.agreed(line), [makes_answer(Some(line))]);
+        assert_eq!(self.ours(HELP, T0), [joins(line), listens()]);
+    }
+
+    fn speaks(&mut self) -> Vec<Output> {
+        self.sound(SoundEvent::FirstSound { leg: HELP })
+    }
+}
+
+/// Most services only play their tone, and then somebody answers. The phone gets that answer.
+#[test]
+fn whoever_calls_hears_a_line_before_anybody_answers() {
+    let mut bench = Bench::one_tried(2);
+    bench.hears_line(ONE);
+    assert_eq!(bench.speaks(), []);
+    assert_eq!(bench.wait(20), []);
+    let out = bench.answer(ONE);
+    let take = takes_answer(ONE, "their answer");
+    assert_eq!(out[..3], [take, joins(ONE), answers()]);
+    assert_eq!(entries(&out), [(Some(1), true)]);
+    assert_eq!(out.len(), 4);
+    bench.ends_with(ONE);
+}
+
+/// Some never send an answer. For the record, nobody has answered.
+#[test]
+fn a_service_that_never_answers_is_heard_all_the_same() {
+    let mut bench = Bench::one_tried(1);
+    bench.hears_line(ONE);
+    assert_eq!(bench.speaks(), []);
+    assert_eq!(bench.wait(3600), []);
+    let expected = [close(HELP), end(ONE, Cause::HungUp), close(ONE)];
+    assert_eq!(bench.gone(HELP, Gone::HungUp), expected);
+    assert!(bench.is_empty());
+}
+
+/// Otherwise somebody would ask what has happened, and hear nothing.
+#[test]
+fn a_phone_that_sends_no_sound_before_an_answer_gets_one() {
+    let mut bench = Bench::one_tried(1);
+    bench.hears_line(ONE);
+    assert_eq!(bench.wait(1), [answers()]);
+    assert_eq!(bench.wait(180), []);
+    // Now it is one that has an answer, and hears from us what the line has said.
+    let out = bench.answer(ONE);
+    let (leg, id, like) = (HELP, U0, Some(ONE));
+    let tell = Output::Sound(SoundOrder::MakeOffer { leg, id, like });
+    let take = takes_answer(ONE, "their answer");
+    assert_eq!(out[..3], [take, joins(ONE), tell]);
+    assert_eq!(entries(&out), [(Some(1), true)]);
+    bench.ends_with(ONE);
+
+    // If the line has gone before that, nobody waits for sound any more.
+    let mut bench = Bench::one_tried(1);
+    bench.hears_line(ONE);
+    let out = bench.refuses(ONE, 503);
+    assert_eq!(out, [close(ONE), makes_answer(None), play(HELP)]);
+    assert_eq!(bench.wait(1), fails(Cause::NoTrunk));
+}
+
+fn fails(why: Cause) -> [Output; 2] {
+    [end(HELP, why), close(HELP)]
+}
+
+/// It hears nobody before it has our offer, and that only comes with an answer.
+#[test]
+fn a_phone_that_wants_our_offer_gets_it_as_soon_as_there_is_something_to_hear() {
+    let mut bench = Bench::with_lines(1);
+    bench.signal(SignalEvent::Called {
+        leg: HELP,
+        record: record_of(HELP),
+        from: caller(),
+        address: Where::Direct(place("101", 1).address),
+        is_at_home: true,
+        dialled: Dialled::parse("000").unwrap(),
+        unknown: None,
+        shown: None,
+        sdp: None,
+    });
+    bench.ours(ONE, U0);
+    let take = takes_answer(ONE, "a voice");
+    assert_eq!(bench.plays(ONE), [take, progress()]);
+    let (leg, id, like) = (HELP, T0, Some(ONE));
+    let make = Output::Sound(SoundOrder::MakeOffer { leg, id, like });
+    assert_eq!(bench.agreed(ONE), [make]);
+    assert_eq!(bench.ours(HELP, T0), [joins(ONE), answers()]);
+    let sdp = sdp("their answer");
+    bench.signal(SignalEvent::Accepted { leg, id, sdp });
+    assert_eq!(bench.wait(300), []);
+    let out = bench.answer(ONE);
+    assert_eq!(entries(&out), [(Some(1), true)]);
+    bench.ends_with(ONE);
+}
+
+/// The tone comes from us then, because the phone makes none as long as it plays what it gets.
+#[test]
+fn after_a_line_that_was_heard_the_caller_hears_the_next_thing() {
+    // Another line that plays something.
+    let mut bench = Bench::two_tried(2);
+    bench.hears_line(ONE);
+    bench.speaks();
+    assert_eq!(bench.plays(TWO), [takes_answer(TWO, "a voice")]);
+    assert_eq!(bench.agreed(TWO), []);
+    let out = bench.refuses(ONE, 503);
+    assert_eq!(out, [close(ONE), makes_answer(Some(TWO))]);
+    assert_eq!(bench.ours(HELP, T0), [joins(TWO), listens()]);
+    // Nobody is left.
+    let out = bench.refuses(TWO, 503);
+    assert_eq!(out, [close(TWO), makes_answer(None), play(HELP)]);
+    assert_eq!(bench.hears_sentence(), [answers()]);
+
+    // One that only rings.
+    let mut bench = Bench::two_tried(2);
+    bench.hears_line(ONE);
+    bench.speaks();
+    assert_eq!(bench.signal(rings(TWO)), []);
+    let out = bench.refuses(ONE, 503);
+    assert_eq!(out, [close(ONE), rings_for_caller()]);
+    bench.answer(TWO);
+    assert_eq!(bench.agreed(TWO), [makes_answer(Some(TWO))]);
+    assert_eq!(bench.ours(HELP, T0)[..2], [joins(TWO), answers()]);
+    bench.ends_with(TWO);
+
+    // And one that is called only now.
+    let mut bench = Bench::one_tried(2);
+    bench.hears_line(ONE);
+    let out = bench.refuses(ONE, 503);
+    let next = tries(TWO, HELP);
+    assert_eq!(
+        out,
+        [&[close(ONE)][..], &next, &[rings_for_caller()]].concat()
+    );
+}
+
+/// The phone has its answer from us already.
+#[test]
+fn whoever_hears_the_sentence_hears_a_line_as_soon_as_there_is_sound() {
+    let mut bench = Bench::one_tried(1);
+    bench.wait(4);
+    bench.hears_sentence();
+    let take = takes_answer(ONE, "a voice");
+    assert_eq!(bench.plays(ONE), [take, rings_for_caller()]);
+    assert_eq!(bench.agreed(ONE), [joins(ONE)]);
+    assert_eq!(bench.wait(60), []);
+    let out = bench.refuses(ONE, 503);
+    assert_eq!(out, [close(ONE), play(HELP)]);
 }
 
 /// At three addresses with one password, so the last one of them has no place, and only listens.
