@@ -218,7 +218,6 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
         ports: free_ports(2).0,
         link: Link {
             path: folder.path().join("engine.sock"),
-            alone: None,
             user: own_user(),
             site: None,
             settings: Vec::new(),
@@ -648,29 +647,6 @@ fn a_second_engine_leaves_the_server_to_the_first_one() {
     assert!(matches!(why, Some(StartError::InUse(_))), "{why:?}");
     assert!(thread.join().unwrap().is_err());
     std::os::unix::net::UnixStream::connect(&settings.socket).unwrap();
-}
-
-/// It has a lock of its own, which does not need the disk.
-#[test]
-fn only_one_engine_has_a_socket_also_if_the_disk_does_not_answer() {
-    let folder = TempDir::new().unwrap();
-    let settings = Settings {
-        socket: folder.path().join("engine.sock"),
-        ..whole::settings()
-    };
-    let runtime = new_runtime().unwrap();
-    let start = || {
-        let (_disk, _opening, at_start) = disk::begin(Duration::from_millis(50));
-        runtime.block_on(Prepared::new(&settings, at_start, Clock::start))
-    };
-    let first = start().unwrap();
-    let why = start().err();
-    assert!(
-        matches!(&why, Some(StartError::InUse(named)) if *named == settings.socket),
-        "{why:?}"
-    );
-    drop(first);
-    start().unwrap();
 }
 
 #[test]
