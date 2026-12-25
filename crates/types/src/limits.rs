@@ -405,6 +405,9 @@ pub const SOUND_PACKETS_PER_SECOND: usize = 150;
 /// To an address of an app that has not answered our check yet.
 pub const UNPROVEN_PACKETS: usize = 10;
 pub const APP_ADDRESSES_PER_LEG: usize = 20;
+/// An address of an app that has been silent for so long gets nothing any more, or our sound could
+/// go on to somebody who has the address by then (RFC 7675).
+pub const APP_ADDRESS_GOOD_FOR: Duration = Duration::from_secs(30);
 
 // Voicemail.
 

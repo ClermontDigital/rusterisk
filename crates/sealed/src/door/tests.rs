@@ -1,0 +1,506 @@
+use std::{sync::LazyLock, time::Instant};
+
+use proptest::prelude::*;
+use types::Repeatable;
+
+use super::*;
+use crate::browser::{Browser, Heard};
+
+/// Making one takes a moment, and they do not change.
+static IDENTITIES: LazyLock<[Arc<Identity>; 3]> =
+    LazyLock::new(|| [(); 3].map(|()| Arc::new(Identity::new(Instant::now()).unwrap())));
+
+const HOME: &str = "203.0.113.5:50000";
+const CAFE: &str = "198.51.100.9:40000";
+
+fn at(place: &str) -> SocketAddr {
+    place.parse().unwrap()
+}
+
+fn sound(number: u16) -> Vec<u8> {
+    let mut packet = vec![0x80, 8];
+    packet.extend(number.to_be_bytes());
+    packet.extend([0, 0, 0, 1, 0, 0, 0, 2]);
+    packet.extend([0xd5; 160]);
+    packet
+}
+
+fn report() -> Vec<u8> {
+    vec![0x80, 201, 0, 1, 0, 0, 0, 2]
+}
+
+/// One of ours and one browser, with nothing in between.
+struct World {
+    now: Duration,
+    random: Repeatable,
+    door: Door,
+    browser: Browser,
+    /// What the browser has heard.
+    heard: Vec<Heard>,
+    /// How many packets went to which address.
+    sent: Vec<(SocketAddr, Vec<u8>)>,
+}
+
+impl World {
+    /// Both have the SDP of the other.
+    fn new() -> Self {
+        let mut world = Self::unknown();
+        world.tell();
+        world
+    }
+
+    fn unknown() -> Self {
+        let mut random = Repeatable::new(1);
+        let [ours, theirs, _] = &*IDENTITIES;
+        let words = Words::new(&mut random);
+        let mut browser = Browser::new(theirs, at(HOME), Words::new(&mut random));
+        browser.knows(words.clone(), ours.print());
+        Self {
+            now: Duration::from_secs(100),
+            door: Door::new(ours, words),
+            random,
+            browser,
+            heard: Vec::new(),
+            sent: Vec::new(),
+        }
+    }
+
+    fn tell(&mut self) {
+        self.door
+            .knows(self.browser.words.clone(), self.browser.print());
+    }
+
+    fn wait(&mut self, seconds: f64) {
+        self.now += Duration::from_secs_f64(seconds);
+    }
+
+    /// A packet comes to us from there. What we send goes to the browser if it is there.
+    fn comes(&mut self, from: SocketAddr, packet: &[u8]) -> Result<Got, Failed> {
+        let mut out = Vec::new();
+        let mut got = Got::Nothing;
+        if named(packet).is_some() {
+            self.door
+                .asked(self.now, from, packet, &mut self.random, &mut out);
+        } else if is_answer(packet) {
+            self.door.answered(self.now, from, packet);
+        } else {
+            let mut packet = packet.to_vec();
+            got = self.door.received(self.now, from, &mut packet, &mut out)?;
+        }
+        let later = self.goes(out)?;
+        Ok(if later == Got::Nothing { got } else { later })
+    }
+
+    fn goes(&mut self, out: Vec<(SocketAddr, Vec<u8>)>) -> Result<Got, Failed> {
+        let mut got = Got::Nothing;
+        for (to, packet) in out {
+            self.sent.push((to, packet.clone()));
+            if to != self.browser.address {
+                continue;
+            }
+            let mut replies = Vec::new();
+            let heard = self
+                .browser
+                .receive(self.now, &packet, &mut replies)
+                .unwrap();
+            self.heard.push(heard);
+            for reply in replies {
+                let more = self.comes(to, &reply)?;
+                if more != Got::Nothing {
+                    got = more;
+                }
+            }
+        }
+        Ok(got)
+    }
+
+    fn ask(&mut self) {
+        let question = self.browser.ask();
+        assert_eq!(
+            self.comes(self.browser.address, &question),
+            Ok(Got::Nothing)
+        );
+    }
+
+    fn shake(&mut self) -> Result<Got, Failed> {
+        let mut out = Vec::new();
+        self.browser.due(self.now, &mut out).unwrap();
+        let mut got = Got::Nothing;
+        for packet in out {
+            let more = self.comes(self.browser.address, &packet)?;
+            if more != Got::Nothing {
+                got = more;
+            }
+        }
+        Ok(got)
+    }
+
+    fn ready() -> Self {
+        let mut world = Self::new();
+        world.ask();
+        assert_eq!(world.shake(), Ok(Got::Ready));
+        assert!(world.browser.is_ready() && world.door.is_ready());
+        world.sent.clear();
+        world.heard.clear();
+        world
+    }
+
+    /// We say something. Gives where it went.
+    fn says(&mut self, number: u16) -> Option<SocketAddr> {
+        let sealed = self.door.seal(self.now, sound(number))?;
+        let to = sealed.0;
+        self.goes(vec![sealed]).unwrap();
+        Some(to)
+    }
+
+    /// The browser says something from there.
+    fn hears(&mut self, from: SocketAddr, number: u16) -> Got {
+        let sealed = self.browser.seal(sound(number)).unwrap();
+        self.comes(from, &sealed).unwrap()
+    }
+}
+
+#[test]
+fn a_browser_finds_us_and_talks() {
+    let mut world = World::new();
+    assert_eq!(world.door.to(world.now), None);
+    world.ask();
+    // Our own question comes first.
+    assert_eq!(world.heard, [Heard::Question, Heard::Answer(at(HOME))]);
+    assert!(world.door.has_proven(world.now, at(HOME)));
+    assert_eq!(world.says(1), None, "without a key");
+    assert_eq!(world.shake(), Ok(Got::Ready));
+
+    world.heard.clear();
+    assert_eq!(world.says(1), Some(at(HOME)));
+    let (to, sealed) = world.door.seal_report(world.now, report()).unwrap();
+    assert_eq!(world.goes(vec![(to, sealed)]), Ok(Got::Nothing));
+    let expected = [Heard::Sound(sound(1)), Heard::Report(report())];
+    assert_eq!(world.heard, expected);
+
+    assert_eq!(world.hears(at(HOME), 1), Got::Sound(sound(1).len()));
+    let sealed = world.browser.seal_report(report()).unwrap();
+    assert_eq!(
+        world.comes(at(HOME), &sealed),
+        Ok(Got::Report(report().len()))
+    );
+}
+
+/// It can hear of us sooner than we do of it, and begins at once.
+#[test]
+fn a_browser_can_be_early() {
+    let mut world = World::unknown();
+    world.ask();
+    assert_eq!(world.heard, [Heard::Answer(at(HOME))]);
+    assert_eq!(world.shake(), Ok(Got::Nothing));
+    assert!(!world.browser.is_ready());
+
+    world.tell();
+    world.wait(0.3);
+    world.ask();
+    let mut got = Got::Nothing;
+    for _ in 0..40 {
+        world.wait(0.05);
+        got = world.shake().unwrap();
+        if got != Got::Nothing {
+            break;
+        }
+    }
+    assert_eq!(got, Got::Ready);
+}
+
+#[test]
+fn whoever_does_not_know_the_password_gets_nothing() {
+    let mut world = World::ready();
+    let us = world.door.ours().unwrap().clone();
+    let them = world.browser.words.clone();
+    let good = (us.name.as_str(), them.name.as_str());
+    let wrong = "x".repeat(24);
+    for (names, password) in [
+        (good, wrong.as_str()),
+        (good, them.password.as_str()),
+        ((us.name.as_str(), "someone"), us.password.as_str()),
+        (("someone", them.name.as_str()), us.password.as_str()),
+        ((them.name.as_str(), us.name.as_str()), us.password.as_str()),
+    ] {
+        let question = stun::question([1; 12], names, password, true);
+        world.comes(at(CAFE), &question).unwrap();
+        assert_eq!(world.sent, [], "{names:?}");
+        assert_eq!(world.door.addresses().collect::<Vec<_>>(), [at(HOME)]);
+    }
+    // Neither with sound nor with a handshake from elsewhere.
+    assert_eq!(world.hears(at(CAFE), 1), Got::Nothing);
+    assert_eq!(world.comes(at(CAFE), &[22; 100]), Ok(Got::Nothing));
+    assert_eq!(world.sent, []);
+}
+
+/// Somebody who knows a call could give the address of somebody else, who would get the sound.
+#[test]
+fn an_address_that_does_not_answer_gets_little() {
+    let mut world = World::ready();
+    let us = world.door.ours().unwrap().clone();
+    let theirs = world.browser.words.name.clone();
+    let question = stun::question([1; 12], (&us.name, &theirs), &us.password, true);
+    world.wait(1.0);
+    for _ in 0..20 {
+        world.comes(at(CAFE), &question).unwrap();
+        world.wait(0.05);
+    }
+    assert!(!world.door.has_proven(world.now, at(CAFE)));
+    world.sent.clear();
+    let went: Vec<_> = (0..50).filter_map(|number| world.says(number)).collect();
+    let many = went.iter().filter(|to| **to == at(CAFE)).count();
+    assert_eq!(many, UNPROVEN_PACKETS);
+    // The rest goes to where somebody has answered.
+    assert_eq!(went.len(), 50);
+    assert_eq!(went.last(), Some(&at(HOME)));
+}
+
+/// An answer that it could not have has to be made up.
+#[test]
+fn an_answer_needs_our_question_and_the_password() {
+    let mut world = World::new();
+    world.browser.answers = false;
+    world.ask();
+    let asked = world.sent[0].1.clone();
+    let id = Message::read(&asked).unwrap().id;
+    let password = world.browser.words.password.clone();
+    let us = world.door.ours().unwrap().password.clone();
+    for (from, id, password) in [
+        (HOME, id, us.as_str()),
+        (HOME, [0; 12], password.as_str()),
+        (CAFE, id, password.as_str()),
+    ] {
+        let answer = stun::answer(id, at(HOME), password);
+        assert!(!world.door.answered(world.now, at(from), &answer));
+    }
+    // Until then the same question is asked again.
+    world.ask();
+    assert_eq!(world.sent[2].1, asked);
+    let answer = stun::answer(id, at(HOME), &password);
+    assert!(world.door.answered(world.now, at(HOME), &answer));
+    // It counts once.
+    assert!(!world.door.answered(world.now, at(HOME), &answer));
+    world.sent.clear();
+    world.ask();
+    assert_eq!(world.sent.len(), 1);
+    world.wait(ASK_AGAIN.as_secs_f64());
+    world.ask();
+    assert_eq!(world.sent.len(), 3);
+    assert_ne!(Message::read(&world.sent[1].1).unwrap().id, id);
+}
+
+#[test]
+fn a_phone_that_goes_from_one_network_to_the_other_takes_its_sound_along() {
+    let mut world = World::ready();
+    assert_eq!(world.says(1), Some(at(HOME)));
+    world.wait(1.0);
+    // It looks whether there is a way first.
+    world.browser.address = at(CAFE);
+    world.browser.nominates = false;
+    world.ask();
+    assert_eq!(world.says(2), Some(at(HOME)));
+    assert_eq!(world.hears(at(CAFE), 1), Got::Sound(172));
+    world.browser.nominates = true;
+    world.ask();
+    assert_eq!(world.says(3), Some(at(CAFE)));
+    // And back.
+    world.wait(1.0);
+    world.browser.address = at(HOME);
+    world.ask();
+    assert_eq!(world.says(4), Some(at(HOME)));
+}
+
+#[test]
+fn whoever_is_silent_for_too_long_gets_nothing_any_more() {
+    let mut world = World::ready();
+    for number in 0..10 {
+        world.wait(5.0);
+        world.ask();
+        assert_eq!(world.says(number), Some(at(HOME)));
+    }
+    world.wait(29.0);
+    assert_eq!(world.says(20), Some(at(HOME)));
+    world.wait(1.0);
+    assert_eq!(world.says(21), None);
+    // Its questions alone do not help, somebody else can have the address by now.
+    world.browser.answers = false;
+    world.ask();
+    assert_eq!(world.says(22), None);
+    world.browser.answers = true;
+    world.ask();
+    assert_eq!(world.says(23), Some(at(HOME)));
+}
+
+#[test]
+fn there_are_never_too_many_addresses() {
+    let mut world = World::ready();
+    let us = world.door.ours().unwrap().clone();
+    let theirs = world.browser.words.name.clone();
+    let mut known = vec![at(HOME)];
+    for port in 1..100 {
+        world.wait(0.01);
+        let from = SocketAddr::from(([198, 51, 100, 9], port));
+        let question = stun::question([1; 12], (&us.name, &theirs), &us.password, false);
+        let mut out = Vec::new();
+        let (now, random) = (world.now, &mut world.random);
+        let asked = world
+            .door
+            .asked(now, from, &question, random, &mut out)
+            .unwrap();
+        known.push(from);
+        known.retain(|address| Some(*address) != asked.gone);
+        assert_eq!(world.door.addresses().collect::<Vec<_>>(), known);
+        assert!(known.len() <= APP_ADDRESSES_PER_LEG);
+    }
+    assert_eq!(known.len(), APP_ADDRESSES_PER_LEG);
+    // The one in use has stayed.
+    assert_eq!(world.says(1), Some(at(HOME)));
+}
+
+#[test]
+fn a_restart_keeps_the_sound_until_the_new_words_are_used() {
+    let mut world = World::ready();
+    let old = world.door.ours().unwrap().clone();
+    let new = Words::new(&mut world.random);
+    let theirs = Words::new(&mut world.random);
+    assert!(!world.door.is_restart(&world.browser.words));
+    assert!(world.door.is_restart(&theirs));
+    world.door.restart(new.clone());
+    assert_eq!(world.door.ours(), Some(&new));
+    let names: Vec<_> = world.door.names().map(str::to_owned).collect();
+    assert_eq!(names, [old.name.clone(), new.name.clone()]);
+    // It has not heard of it yet.
+    world.wait(5.0);
+    world.ask();
+    assert_eq!(world.says(1), Some(at(HOME)));
+
+    world.browser.words = theirs;
+    let print = IDENTITIES[0].print();
+    world.browser.knows(new.clone(), print);
+    world.tell();
+    world.browser.address = at(CAFE);
+    world.ask();
+    assert_eq!(world.says(2), Some(at(CAFE)));
+    assert_eq!(
+        world.heard.last(),
+        Some(&Heard::Sound(sound(2))),
+        "the same keys"
+    );
+    assert_eq!(world.door.names().collect::<Vec<_>>(), [new.name.as_str()]);
+    let old = stun::question(
+        [1; 12],
+        (&old.name, &world.browser.words.name),
+        &old.password,
+        true,
+    );
+    world.sent.clear();
+    world.comes(at(HOME), &old).unwrap();
+    assert_eq!(world.sent, []);
+}
+
+/// Such as a page that was loaded anew in a call.
+#[test]
+fn another_certificate_means_other_keys() {
+    let mut world = World::ready();
+    let old = world.browser.seal(sound(1)).unwrap();
+    let mut browser = Browser::new(&IDENTITIES[2], at(CAFE), Words::new(&mut world.random));
+    let new = Words::new(&mut world.random);
+    world.door.restart(new.clone());
+    browser.knows(new, IDENTITIES[0].print());
+    world.browser = browser;
+    world.tell();
+    // Until then the old one can be heard.
+    assert_eq!(world.comes(at(HOME), &old), Ok(Got::Sound(172)));
+    world.ask();
+    assert_eq!(world.shake(), Ok(Got::Ready));
+    world.heard.clear();
+    assert_eq!(world.says(1), Some(at(CAFE)));
+    assert_eq!(world.heard, [Heard::Sound(sound(1))]);
+    assert_eq!(world.hears(at(CAFE), 1), Got::Sound(172));
+}
+
+#[test]
+fn a_wrong_certificate_ends_it() {
+    let mut world = World::unknown();
+    let words = world.browser.words.clone();
+    world.door.knows(words, IDENTITIES[2].print());
+    world.ask();
+    assert_eq!(world.shake(), Err(Failed::WrongCertificate));
+    assert!(!world.door.is_ready());
+}
+
+#[test]
+fn a_handshake_that_stops_is_repeated_and_then_ends() {
+    let mut world = World::new();
+    world.ask();
+    let mut out = Vec::new();
+    world.browser.due(world.now, &mut out).unwrap();
+    // The browser hears nothing of it.
+    let address = std::mem::replace(&mut world.browser.address, at(CAFE));
+    for packet in out {
+        assert_eq!(world.comes(address, &packet), Ok(Got::Nothing));
+    }
+    let first = world.sent.len();
+    let result = loop {
+        world.now = world.door.next_due().unwrap();
+        let mut out = Vec::new();
+        let done = world.door.due(world.now, &mut out);
+        world.goes(out).unwrap();
+        if done != Ok(Got::Nothing) {
+            break done;
+        }
+    };
+    assert_eq!(result, Err(Failed::Handshake));
+    assert!(world.sent.len() > first);
+    assert!(world.sent.iter().all(|(to, _)| *to == address));
+}
+
+#[test]
+fn words_are_as_the_rfc_wants_them() {
+    let mut random = Repeatable::new(3);
+    let words = Words::new(&mut random);
+    assert_eq!((words.name.len(), words.password.len()), (8, 24));
+    assert_ne!(words, Words::new(&mut random));
+    assert_eq!(
+        Words::read(&words.name, &words.password),
+        Some(words.clone())
+    );
+    let text = format!("{words:?}");
+    assert!(text.contains(&words.name) && !text.contains(&words.password));
+    let good = "a".repeat(22);
+    for (name, password) in [
+        ("abc", good.as_str()),
+        ("abcd", &good[1..]),
+        ("ab:d", &good),
+        ("ab d", &good),
+        ("abcd", "aaaaaaaaaaaaaaaaaaaaaa\r"),
+        (&"a".repeat(257), &good),
+        ("abcd", &"a".repeat(257)),
+    ] {
+        assert_eq!(Words::read(name, password), None, "{name}");
+    }
+    assert!(Words::read("ab+/", &good).is_some());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn nothing_breaks_it(
+        packets in proptest::collection::vec(
+            (any::<bool>(), proptest::collection::vec(any::<u8>(), 0..120)), 0..20,
+        ),
+    ) {
+        let mut world = World::ready();
+        for (is_home, packet) in packets {
+            let from = at(if is_home { HOME } else { CAFE });
+            let got = world.comes(from, &packet);
+            prop_assert_eq!(got, Ok(Got::Nothing));
+            prop_assert_eq!(world.door.addresses().count(), 1);
+        }
+        // It goes on all the same.
+        prop_assert_eq!(world.hears(at(HOME), 9), Got::Sound(172));
+        prop_assert_eq!(world.says(9), Some(at(HOME)));
+    }
+}
