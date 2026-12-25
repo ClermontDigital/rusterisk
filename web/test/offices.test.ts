@@ -2,8 +2,13 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-
-import type { Extension, Office } from "../src/api.ts";
+import { ApiError, type AuditEntry, type Extension, type Office } from "../src/api.ts";
+import { describe } from "../src/audit.ts";
+import { explain, explainWith } from "../src/errors.ts";
+import { meansForHelp, whatTheyShow } from "../src/help.ts";
+import { explainLines } from "../src/line-errors.ts";
+import { aboutNetworks } from "../src/offices.ts";
+import { REAL } from "./answers.ts";
 import { LINE, list } from "./line.ts";
 import {
   HEAD_OFFICE,
@@ -286,4 +291,59 @@ test("with one office nobody is asked where a phone stands", async () => {
   // It would be there by then, as in the test before this one.
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.ok(!page.says(WHERE));
+});
+
+test("what a real server answers about several offices is understood", async () => {
+  const page = open(
+    "/offices",
+    site([], {
+      "GET offices": () => REAL["GET offices, several"],
+      "GET extensions": () => REAL["GET extensions, one in another office"],
+    }),
+  );
+  await page.sees("Phones that call from 192.168.7.0/24 are here.");
+  assert.ok(page.says("1 desk phone is said to stand here."));
+  assert.ok(page.says("Nobody has said it of 102 Reception, d7."));
+
+  explainWith(explainLines);
+  const plain = (text: string) => words({ textContent: text } as Element);
+  const starts: Record<string, string> = {
+    office_without_area_code:
+      "Once there are several offices, each of them needs an area code. Office",
+    network_taken: "192.168.1.7 is a network of Office already, or a part of one.",
+    public_network: "203.0.113.7 is on the internet, and not inside an office.",
+    last_office: "This is the only office, so it has to stay.",
+    in_use:
+      "This is still needed: the line Sales is in it and a desk phone of extension 101 stands there.",
+  };
+  const networks = ["203.0.113.7", "192.168.1.7"];
+  const codes = [];
+  for (const { error } of REAL["errors about offices"]) {
+    const { code, message, ...details } = error;
+    codes.push(code);
+    const refused = new ApiError(code, message, 409, null, details);
+    if (code === "confirm_needed") {
+      const [said] = meansForHelp(refused).phones.map(whatTheyShow);
+      assert.match(
+        plain(said ?? ""),
+        /^Calls to 000 from 1 of the phones then show a number of North/,
+      );
+      continue;
+    }
+    const said = plain(await aboutNetworks(networks, Promise.reject(refused)).catch(explain));
+    assert.ok(said.startsWith(starts[code] ?? "?"), said);
+  }
+  assert.deepEqual(codes.sort(), ["confirm_needed", ...Object.keys(starts)].sort());
+
+  const record = REAL["audit entries of offices"] as AuditEntry[];
+  assert.deepEqual(
+    record
+      .map((entry) => describe(entry))
+      .map(({ text, notes }) => plain([text, ...notes].join(" "))),
+    [
+      "anna added the office North Area code: 03. Networks of the phones there: 192.168.7.0/24.",
+      "anna said where desk phones stand Desk phones: 101 (d1). " +
+        "Where they stand: nobody knew, now North.",
+    ],
+  );
 });

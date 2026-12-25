@@ -289,10 +289,12 @@ async fn about_several_offices() -> Answers {
         ("errors about offices", errors.into()),
         ("audit entries of offices", json!([new_office, new_place])),
     ];
-    // This one is not the first.
-    let id = id.as_u64().unwrap();
+    // This one is not the first. The record names the phone in the middle of a text.
+    let id = id.to_string();
+    let phone = format!("({})", phone.as_str().unwrap());
     for (_, answer) in &mut all {
-        let text = answer.to_string().replace(&id.to_string(), "2");
+        let text = answer.to_string().replace(&id, "2");
+        let text = text.replace(&phone, "(d1)");
         *answer = serde_json::from_str(&text).unwrap();
     }
     all
