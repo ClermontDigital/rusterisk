@@ -548,15 +548,27 @@ impl Village {
         assert_eq!(one, other);
     }
 
-    /// Every line has as many calls as it takes, and somebody dials 000.
-    fn help_gets_through(&mut self) {
-        self.all_are_there();
+    fn all_lines_are_busy(&mut self) {
         for (trunk, calls) in LINES {
             for _ in 0..calls {
                 self.comes_in(trunk, main_number(2).as_str(), Some("80"));
             }
         }
         self.settle();
+    }
+
+    /// Every line has as many calls as it takes, and somebody dials 000.
+    fn help_gets_through(&mut self) {
+        self.all_are_there();
+        self.all_lines_are_busy();
+        if self.bench.exchange.calls.len() < 4 {
+            // Calls for help have shown before that some line takes less, and for a while it is
+            // believed.
+            self.all_hang_up();
+            self.wait(limits::ROOM_KEPT.max(limits::ROOM_GUESSED_EVERY));
+            self.all_are_there();
+            self.all_lines_are_busy();
+        }
         assert!(self.bench.exchange.calls.len() >= 4, "{:?}", self.legs);
         self.dial_help(Caller::Device(device("101", 1)), Some("80"));
         let caller = urgent(self.last);

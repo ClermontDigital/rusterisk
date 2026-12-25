@@ -34,6 +34,9 @@ enum Stage {
     Waits,
     /// Sound makes our answer.
     Answers,
+    /// It is on its way to the caller. The network can lose it, and whoever does not have it yet
+    /// would miss the tone.
+    Reaches,
     /// The caller has it, and hears the greeting and the tone.
     Greets,
     /// The caller speaks.
@@ -43,12 +46,17 @@ enum Stage {
 impl Machine {
     /// Whoever calls is connected to it.
     pub fn has_answered(&self) -> bool {
-        matches!(self.stage, Stage::Greets | Stage::Listens)
+        matches!(self.stage, Stage::Reaches | Stage::Greets | Stage::Listens)
     }
 
     /// The next thing that sound makes for whoever calls is for this one.
     pub fn waits_for_reply(&self) -> bool {
         matches!(self.stage, Stage::Waits | Stage::Answers)
+    }
+
+    /// Nobody hears it yet.
+    pub fn waits_for_caller(&self) -> bool {
+        self.stage == Stage::Reaches
     }
 }
 
@@ -104,8 +112,7 @@ impl Call {
     fn answers(&mut self, office: &mut Office) -> Outcome {
         if self.has_answer {
             // Somebody has transferred the call to these messages.
-            self.plays_greeting(office);
-            return self.greets(office);
+            return self.reaches(office);
         }
         match mem::replace(&mut self.reply, Reply::Asked) {
             Reply::Offer(sdp) => return self.takes(sdp, office),
@@ -129,8 +136,6 @@ impl Call {
 
     fn takes(&mut self, sdp: Sdp, office: &mut Office) -> Outcome {
         let leg = self.caller.leg.id;
-        // In this order, or the greeting could begin too late.
-        self.plays_greeting(office);
         office.signal(SignalOrder::Answer {
             leg,
             shown: None,
@@ -142,19 +147,26 @@ impl Call {
         }
         self.has_answer = true;
         self.record.stops_ringing(office.now);
-        self.greets(office)
+        self.reaches(office)
     }
 
-    fn plays_greeting(&mut self, office: &mut Office) {
-        let leg = self.caller.leg.id;
-        office.sound(SoundOrder::TakeMessage { leg });
-        self.caller.has_heard_enough();
-    }
-
-    fn greets(&mut self, office: &mut Office) -> Outcome {
-        // No greeting is as long as that.
-        self.is_at(Stage::Greets, ROUND_TIME, office);
+    fn reaches(&mut self, office: &mut Office) -> Outcome {
+        // Signalling gives up much sooner if the answer never gets there.
+        self.is_at(Stage::Reaches, ROUND_TIME, office);
+        if self.is_reached {
+            self.greets(office);
+        }
         self.agree(office)
+    }
+
+    pub(super) fn greets(&mut self, office: &mut Office) {
+        if self.stage() == Some(Stage::Reaches) {
+            let leg = self.caller.leg.id;
+            office.sound(SoundOrder::TakeMessage { leg });
+            self.caller.has_heard_enough();
+            // No greeting is as long as that.
+            self.is_at(Stage::Greets, ROUND_TIME, office);
+        }
     }
 
     /// The tone is over.
@@ -194,7 +206,7 @@ impl Call {
             }
             // Sound has never said whether it can do this.
             Stage::Waits | Stage::Answers => Err(Cause::Broken),
-            Stage::Greets | Stage::Listens => Err(self.unanswered),
+            Stage::Reaches | Stage::Greets | Stage::Listens => Err(self.unanswered),
         })
     }
 }

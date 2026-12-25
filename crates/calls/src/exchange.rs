@@ -671,13 +671,7 @@ impl Exchange {
             SignalEvent::Transfer { leg, to, joining } => {
                 self.transfer(now, leg, &to, joining, out);
             }
-            // Each phone says this after our answer, and only of a line does anything wait for it.
-            SignalEvent::Confirmed { leg } => {
-                let known = self.legs.get(&leg);
-                if known.is_some_and(|known| !known.is_confirmed) {
-                    self.leg(now, leg, out, |call, office| call.confirmed(leg, office));
-                }
-            }
+            SignalEvent::Confirmed { leg } => self.is_reached(now, leg, false, out),
             SignalEvent::Asked { .. } => {}
         }
     }
@@ -799,9 +793,8 @@ impl Exchange {
                     Ok(())
                 });
             }
-            SoundEvent::Unlisted { .. }
-            | SoundEvent::FirstSound { .. }
-            | SoundEvent::Ready { .. } => {}
+            SoundEvent::FirstSound { leg } => self.is_reached(now, leg, true, out),
+            SoundEvent::Unlisted { .. } | SoundEvent::Ready { .. } => {}
         }
     }
 
@@ -1747,6 +1740,15 @@ impl Exchange {
         let n = self.legs.get(&leg).map(|known| known.call);
         if let Some(call) = n.and_then(|n| self.take_out::<Call>(n)) {
             self.step(now, call, out, event);
+        }
+    }
+
+    /// Each phone gets our answer, and hardly ever does a call wait for that.
+    fn is_reached(&mut self, now: Duration, leg: LegId, by_sound: bool, out: &mut Vec<Output>) {
+        let n = self.legs.get(&leg).map(|known| known.call);
+        let call = n.and_then(|n| self.calls.get_mut(&n));
+        if call.is_some_and(|call| call.is_reached(leg, by_sound)) {
+            self.leg(now, leg, out, |call, office| call.confirmed(leg, office));
         }
     }
 
