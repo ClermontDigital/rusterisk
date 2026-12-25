@@ -112,6 +112,9 @@ release holds them.
 10. **The test** takes the last *published* image, with the scripts and the `compose.yaml` *as they
     were published with it*. It goes to the new image, back, and to the new one again. The scripts of
     the same commit would change together with the mistake.
+11. **The server and the engine of two neighbouring releases work together,** both ways round,
+    because the engine never goes back with the server. The test says so with one order that removes
+    a phone.
 
 **The engine** goes on in the folder of the one before it, whichever of the two is newer. `sites/`
 has a folder for each format. `journal-id`, `registrations.json`, `minutes.json` and what stands
