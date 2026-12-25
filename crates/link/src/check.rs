@@ -18,7 +18,8 @@ use std::{
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use types::{
-    DeviceKind, ExtensionId, ExtensionNumber, FullNumber, GroupId, OfficeId, ScheduleId, limits,
+    DeviceKind, ExtensionId, ExtensionNumber, FullNumber, GroupId, OfficeId, Private, ScheduleId,
+    limits, may_be_named,
 };
 
 use crate::{
@@ -514,6 +515,9 @@ impl Check<'_> {
             row,
             "The server has to be a host name or an IPv4 address.",
         );
+        if let Some(why) = leads_nowhere(trunk) {
+            self.need(false, row, why);
+        }
         self.need(
             trunk.domain.as_deref().is_none_or(is_host),
             row,
@@ -756,6 +760,26 @@ fn is_host(server: &str) -> bool {
                 .is_some_and(|last| !last.bytes().all(|b| b.is_ascii_digit()))
     };
     server.parse::<Ipv4Addr>().is_ok() || is_name()
+}
+
+/// Why this trunk would never have an address that counts, although its server is a host. No name
+/// may lead into a private network, because whoever answers for the name would choose the address.
+fn leads_nowhere(trunk: &Trunk) -> Option<&'static str> {
+    let Ok(address) = trunk.server.parse::<Ipv4Addr>() else {
+        let is_name = is_host(&trunk.server);
+        return (trunk.inside && is_name).then_some(
+            "The provider is reached through a network of our own. Write the address of its server, \
+             not a name.",
+        );
+    };
+    let may_be = |private| may_be_named(address.into(), &[], &[], private);
+    if !may_be(Private::Allowed) {
+        return Some("No provider can have the address of this server.");
+    }
+    (!trunk.inside && !may_be(Private::Refused)).then_some(
+        "The server has a private address, so its provider has to be reached through a network of our \
+         own.",
+    )
 }
 
 /// It is put between quotes and into addresses.
