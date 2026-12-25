@@ -526,10 +526,11 @@ fn an_app_can_have_more_than_one_connection_until_it_has_signed_in() {
     world.wait(24.0 * HOUR);
     world.nothing_went_out();
     let mut app = Far::new(APP, "the app's");
+    app.registers(&mut world);
+    app.phone.take_challenge(&world.got_one(FIRST, "401"));
+    // What it has signed with before is still good through the next connection.
     for at in [FIRST, SECOND] {
         app.at = at;
-        app.registers(&mut world);
-        app.phone.take_challenge(&world.got_one(at, "401"));
         app.registers(&mut world);
         world.got_one(at, "200");
         assert!(matches!(world.event(), SignalEvent::Registered { .. }));

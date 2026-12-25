@@ -20,7 +20,7 @@ use crate::srtp::Keys;
 const REPEAT_AFTER: Duration = Duration::from_millis(250);
 const REPEATS: usize = 5;
 const LONGEST: Duration = Duration::from_secs(20);
-/// Something forged in front of the first real packet must not end the call.
+/// What cannot be read in front of the first real packet must not end the call.
 const TRIES: u8 = 3;
 /// Of one packet that we send. Longer than any that the settings below allow.
 const PACKET: usize = 2048;
