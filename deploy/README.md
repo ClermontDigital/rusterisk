@@ -28,15 +28,76 @@ run with the real server and the real engine. "Installation, updates and backups
 [the contract](../docs/ARCHITECTURE.md) says what the scripts need of the server: the file that says
 that it is on trial, and the commands `calls`, `check-database` and `restored`.
 
+## The compose file
+
+`deploy/compose.yaml` is the compose file of an installation, and `deploy/example.env` names every
+line of the `.env` beside it. It has four services: `engine`, `phones`, `web` and `server`. The
+scripts change the image lines of `.env`, and never the compose file. Neither front publishes its
+port yet. **It is not for use yet,** and says so in its first line, until it has run with the real
+images.
+
+`deploy/compose.jq` is the list of what the file says: for each service its user, its network, its
+limits, its mounts and its settings. A key or a setting that the list does not name is a mistake,
+whatever it is, so nobody has to think of each one that must not be there. `deploy/try.sh` holds
+the file to the list as it is written. `deploy/real/run.sh compose` holds what Compose reads from
+it, and what Docker starts from it.
+
+The folders with data are no volumes of Docker. They lie below `/var/lib/rusterisk`, and systemd
+makes them from `machine/rusterisk.conf`. Docker makes none of them, so a folder that is missing
+stops its service. At the next start of the machine systemd makes an empty one. A server whose
+data is lost then says `other_database`, and changes no phone.
+
+Only `compose.yaml` and `.env` count. `.env` names the compose file, so Compose reads no second
+file that lies beside it, and the scripts take no setting and nothing about Compose from the shell.
+Each bridge has a fixed network that no phone is on.
+
+The four keys of the server are files in `/etc/rusterisk` from the first day, with owner 10001 and
+mode 0400, and empty until they are used. The server reads one only when `.env` names its place.
+So the compose file is the same on every machine, and a new one takes its place whole.
+
+## The files of the machine
+
+Four files in `deploy/machine/` set up the machine itself. They are not for use yet either: none
+of them has run on the machine of an installation.
+
+| File | Lies in | Does |
+|---|---|---|
+| `rusterisk.conf` | `/etc/tmpfiles.d` | At every start of the machine, systemd makes the folders of an installation and the files of the keys if they are missing, and puts their owners and modes right. It never changes what is in a file. What lies in `copies` goes after a week |
+| `rusterisk-machine.service` | `/etc/systemd/system` | Runs `machine-id` before Docker starts, with no network and no way to write but below `/run`. If it fails, Docker starts all the same |
+| `machine-id` | `/etc/rusterisk` | Writes the ID that the machine has in its firmware to `/run/rusterisk/machine`, where the server reads it, or `none` on a machine that has no such ID. An ID of nothing but `0`, `F` and hyphens is printed on more than one machine of its kind, so it counts as `none` too. If the ID is there and cannot be read, it writes nothing |
+| `daemon.json` | `/etc/docker` | Containers go on while Docker itself starts again |
+
+`try.sh` holds the file for tmpfiles to the compose file: every folder and every key that the
+compose file takes from the machine is in it, with the user that the compose file gives the
+service. It runs `machine-id` on a file and a folder of its own.
+
+## The guide
+
+[GUIDE.md](GUIDE.md) leads a person who has never seen the project from a new machine in Google
+Cloud to an installation, and then through the work of every month. Each step says what to type
+and what shows that it worked. It is not for use yet and says so in its first lines: nobody has
+gone through it on a machine. What is not built yet is marked `Planned:` there and is not done
+today. Its last part has all of that, with one list of where the other parts name it.
+
+`try.sh` holds the guide to the files beside it. The folders and keys that it shows have the owners
+and modes of the file for tmpfiles. Every file of `deploy/` that it installs is there. Every line
+of `.env` that it names is in `example.env`, and it shows as many lines with a value as the two
+files give. It starts no service together with another, each start takes the lock of the scripts,
+and so does each time that it starts the server again. Every link inside it leads to a heading
+that it has. The list in its last part names every step that is marked as planned, and no other.
+Every sentence of a script that it shows is one that a script says. These checks count the links
+and the sentences, so one more of either needs its number in `try.sh`.
+
 ## Trying them
 
     deploy/try.sh           every way through the three scripts
     deploy/try.sh breaks    takes each rule out once, in a copy, and expects the checks to notice
     deploy/try.sh breaks replace 1/2    the same for the rules of one file, and for a share of them
 
-`try.sh` needs bash and nothing else. It puts stand-ins for `docker`, `flock`, `sync`, `ln`, `cp` and
-`sleep` in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is
-written. It stops each script after every line as a power cut would, lets each command fail, stops
+`try.sh` needs bash and ruby, and jq for the compose file. Ruby reads that file, and it gives a script a terminal of
+its own, so that a question stands on a screen. It puts stand-ins for `docker`, `flock`, `sync`, `ln`, `cp` and `sleep`
+in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is written.
+It stops each script after every line as a power cut would, lets each command fail, stops
 it by hand at every `sync`, and then goes the way that the script names. A line that begins with
 `WRONG` means that this way did not lead to a good end.
 
@@ -45,7 +106,7 @@ authors expect of `docker`.
 
 ## With the real docker
 
-    sudo deploy/real/run.sh update-server|back-server|replace|docker
+    sudo deploy/real/run.sh update-server|back-server|replace|docker|compose
 
 **Only on a machine that is thrown away afterwards.** It writes `/etc/rusterisk`,
 `/var/lib/rusterisk` and `/var/lib/rusterisk-told`, takes port 80, removes containers and restarts Docker. So it refuses
@@ -56,7 +117,7 @@ disk: only a file system of its own that holds 1 MiB at most, and with no more t
 holds all of this.
 
 There the three scripts run as they are, as root, with the real `docker`. The images are stand-ins,
-and so is the compose file: three services without a network, `server`, `engine` and `phones`, each
+and in the first four parts so is the compose file: three services without a network, `server`, `engine` and `phones`, each
 with the health check of the server's image, and none of them waits for another. The run builds
 the images from `deploy/real/`: a small program that keeps a text file where the server has its
 database, and that answers `calls` and `check-database` as the run tells it. They come from a registry of the run's own, because the
@@ -70,6 +131,15 @@ that the script or the guide names, at once where a person would type at once. A
 typed while the first one waits for Docker, and while it waits for a yes. The part `docker`
 looks at what Docker itself does at the places where the scripts count on it, and prints one line
 for each.
+
+The part `compose` takes the compose file of an installation as it is, with the same stand-in
+images. The folders and the files of the keys it lets systemd make from the file for
+tmpfiles, and it starts the unit that writes the ID of the machine. It holds what Compose reads from that file to the list, looks at each container that Docker
+has made from it, takes a folder and the file of a key away to see that Docker makes neither, and
+runs each of the three scripts once. It puts a small network of its own beside the machine, with a
+listener in it, and looks which container gets an answer from there: the server does, and a front
+does not. That network has names of its own. If one of them is there already, the look ends
+there, and it takes away only what it has made, after a stop as well.
 
 `replace` waits 12 s before it looks once more at what it has started. The run lets these 12 s
 pass at once (`deploy/real/quick/sleep`), except in the cases that are about that wait.

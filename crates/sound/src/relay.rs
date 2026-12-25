@@ -72,6 +72,11 @@ impl Sound {
         }
     }
 
+    /// How many legs of this lane can be open at once with these ports.
+    pub fn room(ports: &[u16], lane: Lane) -> usize {
+        Ports::new(ports).room(lane)
+    }
+
     /// Our address outside is another one now. Legs that are open keep the one that they have named.
     pub fn public(&mut self, address: Option<IpAddr>) {
         self.settings.public = address;
@@ -140,9 +145,7 @@ impl Sound {
                 });
             }
             SoundOrder::MakeAnswer { leg, id, like } => {
-                self.round(leg, id, like, out, |leg, like| {
-                    leg.make_answer(id, like).map(Some)
-                });
+                self.round(leg, id, like, out, |leg, like| leg.make_answer(id, like));
             }
             SoundOrder::TakeOffer { leg, id, sdp } => {
                 self.round(leg, id, None, out, |leg, _| {
@@ -231,14 +234,11 @@ impl Sound {
     }
 
     fn open(&mut self, now: Now, id: LegId, signed_in_from: IpAddr, out: &mut Out) {
-        let most = match id.lane {
-            Lane::Emergency => EMERGENCY_LEGS,
-            Lane::Ordinary => self.ports.ordinary,
-        };
         if self.ports.legs().any(|leg| leg == id) {
             return self.refuse(id, "it is open already", out);
         }
-        if self.ports.legs().filter(|leg| leg.lane == id.lane).count() >= most {
+        let as_urgent = self.ports.legs().filter(|leg| leg.lane == id.lane);
+        if as_urgent.count() >= self.ports.room(id.lane) {
             return self.fail(id, "there are too many", out);
         }
         let Some(port) = self.ports.take(id, now.since_start) else {
@@ -296,7 +296,7 @@ impl Sound {
             let done = work(leg, like.as_deref());
             let has_failed = matches!(done, Err(Problem::Unusable(_) | Problem::NoNews));
             if has_failed && !is_agreed {
-                leg.withdraw(id);
+                leg.give_up(id);
             }
             leg.follow();
             (done, leg.turned())
@@ -306,7 +306,7 @@ impl Sound {
             // that has failed.
             let stays = self.step(leg, None, out, |leg, _, _| {
                 if !is_agreed {
-                    leg.withdraw(id);
+                    leg.give_up(id);
                 }
                 leg.follow();
             });
@@ -448,8 +448,6 @@ struct Ports {
     free: VecDeque<u16>,
     /// With the time when the leg was opened.
     used: HashMap<u16, (LegId, Duration)>,
-    /// So many legs of ordinary calls can have one. The others are for emergency calls.
-    ordinary: usize,
 }
 
 impl Ports {
@@ -460,15 +458,20 @@ impl Ports {
             .filter(|port| *port != 0 && port % 2 == 0);
         // Each of them once.
         let ports: BTreeSet<u16> = even.collect();
-        let ordinary = match ports.len().saturating_sub(EMERGENCY_LEGS) {
-            // Only tests have so few. There, all calls share them.
-            0 => ports.len(),
-            others => others.min(LEGS),
-        };
         Self {
             free: ports.into_iter().collect(),
             used: HashMap::new(),
-            ordinary,
+        }
+    }
+
+    /// So many legs of this lane can have one. What ordinary calls leave is for emergency calls.
+    fn room(&self, lane: Lane) -> usize {
+        let all = self.free.len().saturating_add(self.used.len());
+        match (lane, all.saturating_sub(EMERGENCY_LEGS)) {
+            (Lane::Emergency, _) => all.min(EMERGENCY_LEGS),
+            // Only tests have so few. There, all calls share them.
+            (Lane::Ordinary, 0) => all,
+            (Lane::Ordinary, others) => others.min(LEGS),
         }
     }
 

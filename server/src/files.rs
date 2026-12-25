@@ -7,6 +7,8 @@ use std::{
     path::Path,
 };
 
+use rustix::fs::{Mode, OFlags};
+
 use crate::{random, types::is_lower_hex};
 
 /// Makes the directory if it is missing. An existing one is left as it is.
@@ -69,6 +71,25 @@ pub fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     }
     let mut contents = Vec::new();
     File::open(path)?.take(limit).read_to_end(&mut contents)?;
+    Ok(contents)
+}
+
+/// Reads what another program has written, and what can be anything. A link is not followed, nothing
+/// waits for a pipe, and a file that is too long is not read at all.
+pub fn read_foreign(path: &Path, longest: usize) -> io::Result<Vec<u8>> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(rustix::fs::open(path, flags, Mode::empty())?);
+    let longest = u64::try_from(longest).unwrap_or(u64::MAX);
+    let about = file.metadata()?;
+    if !about.is_file() || about.len() > longest {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "this is not a regular file of a normal size",
+        ));
+    }
+    let mut contents = Vec::new();
+    // It may grow meanwhile.
+    file.take(longest).read_to_end(&mut contents)?;
     Ok(contents)
 }
 
@@ -205,6 +226,26 @@ mod tests {
             fs::write(&path, text).unwrap();
             assert!(load_or_create_secret(&path).is_err());
         }
+    }
+
+    #[test]
+    fn what_another_program_wrote_is_read_with_care() {
+        let dir = tempfile::tempdir().unwrap();
+        let [file, link, pipe] = ["file", "link", "pipe"].map(|name| dir.path().join(name));
+        fs::write(&file, "0123456789").unwrap();
+        assert_eq!(read_foreign(&file, 10).unwrap(), b"0123456789");
+        assert!(
+            read_foreign(&file, 9).is_err(),
+            "half of it is worth nothing"
+        );
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        for path in [link.as_path(), &pipe, dir.path()] {
+            assert!(read_foreign(path, 4096).is_err(), "{}", path.display());
+        }
+        let missing = read_foreign(&dir.path().join("missing"), 10);
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     /// Opening a pipe that nobody writes to would wait for ever.

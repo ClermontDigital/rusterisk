@@ -299,7 +299,7 @@ impl Sip {
                     );
                 }
             }
-            SignalOrder::Answer { leg, sdp } => {
+            SignalOrder::Answer { leg, sdp, .. } => {
                 let Some(it) = self.legs.get_mut(&leg) else {
                     return;
                 };
@@ -369,7 +369,12 @@ pub struct SoundLeg {
     before: Option<Heard>,
     /// The one before that. It counts again if the phone did not get our last answer.
     earlier: Option<Heard>,
+    /// The offer that nobody could use. An answer to it can be ordered before the exchange knows.
+    refused: Option<OfferId>,
     pub joined: Option<LegId>,
+    /// It has to play something, and has said that this can begin.
+    plays: bool,
+    is_ready: bool,
 }
 
 #[derive(Debug)]
@@ -501,6 +506,24 @@ impl Sound {
 
     /// Says whether it could do that.
     pub fn does(&mut self, order: SoundOrder) -> bool {
+        let leg = order.leg();
+        let is_good = self.carry_out(order);
+        if let Some(leg) = leg
+            && let Some(it) = self.legs.get_mut(&leg)
+            && it.plays
+            && !it.has_failed
+        {
+            // A phone hears nothing before both have agreed.
+            let has_agreed = it.has_agreed();
+            let was_ready = std::mem::replace(&mut it.is_ready, has_agreed);
+            if it.is_ready && !was_ready {
+                self.says[lane(leg)].push_back(SoundEvent::Ready { leg });
+            }
+        }
+        is_good
+    }
+
+    fn carry_out(&mut self, order: SoundOrder) -> bool {
         let (leg, id, done) = match order {
             SoundOrder::Open { leg, .. } => {
                 assert!(self.legs.insert(leg, SoundLeg::default()).is_none());
@@ -533,6 +556,13 @@ impl Sound {
             }
             SoundOrder::Withdraw { leg, id } => {
                 self.legs.get_mut(&leg).unwrap().withdraw(id);
+                return true;
+            }
+            SoundOrder::Play { leg, .. } => {
+                self.legs.get_mut(&leg).unwrap().plays = true;
+                return true;
+            }
+            SoundOrder::MakeAnswer { leg, id, .. } if self.legs[&leg].refused == Some(id) => {
                 return true;
             }
             order => {
@@ -596,6 +626,7 @@ impl Sound {
                 let it = self.legs.get_mut(&leg).unwrap();
                 let round = it.begin(id, Side::Them);
                 if is_useless(&sdp) {
+                    it.refused = Some(id);
                     return Err(Some(Unusable::Malformed));
                 }
                 round.theirs = Some(sdp);

@@ -1,4 +1,5 @@
 # For development on one machine: the engine alone, with a site from a file.
+# The compose file of an installation is deploy/compose.yaml.
 #
 #   RUSTERISK_SITE_FILE=/path/to/site.json docker compose up --build
 #

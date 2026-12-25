@@ -1,12 +1,10 @@
 //! What happens to a call, by who calls and what they dialled. The order of the rules is here, and
 //! the site only fills it in.
 
-use std::net::IpAddr;
-
 use link::{Device, Extension, Site, Target};
 use types::{
     Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, GivenName, OfficeId, Shown,
-    WayIn,
+    WayIn, Where,
 };
 
 /// A call that is not for help. Only `emergency` makes one, so nobody can forget to ask it first.
@@ -52,6 +50,35 @@ pub fn emergency<'a>(
         Caller::Trunk(_) => None,
     };
     number.ok_or(Ordinary { from, dialled })
+}
+
+/// Whether a voice is of any use to whoever calls for help. An app hands the call over to the phone
+/// that it runs on, and whoever dials 106 has a text phone. So those hear at once that there is no
+/// line. A device that is not in the site any more counts as a desk phone.
+pub fn can_hear(site: &Site, from: &Caller, number: EmergencyNumber) -> bool {
+    let kind = match from {
+        Caller::Device(id) => owner(site, id).map(|(_, device)| device.kind),
+        Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => None,
+    };
+    let is_desk = match kind {
+        Some(DeviceKind::Desk) | None => true,
+        Some(DeviceKind::App | DeviceKind::Browser) => false,
+    };
+    is_desk && number.to_send() != "106"
+}
+
+/// What a phone shows while whoever calls for help hears that there is no line. Without that it
+/// shows the number and a clock, and somebody else in the room can believe that help is on its way.
+///
+/// `None` if there is a line. Once a line can answer such a call, the words have to go away again,
+/// and nobody knows of any phone whether they do. `None` as well if the engine has no site yet,
+/// because there may be a line that it does not know. Every site has an office.
+pub fn not_connected(site: &Site, number: EmergencyNumber) -> Option<Shown> {
+    let is_known = !site.offices.is_empty();
+    (is_known && site.trunks.is_empty()).then(|| Shown {
+        number: Some(number.dialled().into()),
+        name: Some("NOT CONNECTED".into()),
+    })
 }
 
 /// The error is why nobody rings.
@@ -116,8 +143,9 @@ fn fault(_: &Dialled) -> Option<Step> {
 /// Where someone calls from: the office whose network it is, or else the one of their phone, or else
 /// the first one. `None`: the site has none.
 ///
-/// Over TLS anybody can come from any address, so there only the name says it that was given.
-pub fn office(site: &Site, from: &Caller, address: IpAddr) -> Option<OfficeId> {
+/// Over TLS anybody can come from any address. So there only the phone says it, or for somebody who
+/// has not signed in the name that was given.
+pub fn office(site: &Site, from: &Caller, address: Where) -> Option<OfficeId> {
     let here = || site.office_at(address);
     let office = match from {
         Caller::Device(id) => here().or_else(|| {

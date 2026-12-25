@@ -13,7 +13,7 @@ use sip::{Home, Path};
 use tempfile::TempDir;
 use types::{
     Caller, Cause, DeviceId, Dialled, Gone, Lane, LegId, Now, Repeatable, SignalEvent, SignalOrder,
-    SoundEvent, SoundOrder, WayIn,
+    SoundEvent, SoundOrder, WayIn, Where,
 };
 
 use super::*;
@@ -81,7 +81,7 @@ impl Signalling for StandIn {
                 leg,
                 record: record(),
                 from: Caller::Stranger(WayIn::LocalNetwork),
-                address: HERE.into(),
+                address: Where::Direct(HERE.into()),
                 is_at_home: false,
                 dialled: Dialled::parse(STALL).unwrap(),
                 unknown: None,
@@ -103,6 +103,10 @@ impl Signalling for StandIn {
         None
     }
 
+    fn not_heard(&mut self, _: Now, _: SignalEvent, _: &mut sip::Out) {}
+
+    fn tell_all(&mut self, _: Now, _: &mut sip::Out) {}
+
     fn site(&mut self, _: Now, _: Arc<Site>, _: ComesFrom, _: &mut sip::Out) {}
 
     fn phones(&self, _: Now) -> Vec<::link::PhoneStatus> {
@@ -115,7 +119,7 @@ impl Signalling for StandIn {
 
     fn restore(&mut self, _: Now, _: Places, _: &mut sip::Out) {}
 
-    fn is_at_home(&self, _: &DeviceId, _: IpAddr) -> bool {
+    fn is_at_home(&self, _: &DeviceId, _: Where) -> bool {
         false
     }
 
@@ -222,6 +226,7 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
             site: None,
             settings: Vec::new(),
             is_shut: false,
+            without_sign_in: Vec::new(),
         },
         before: Before::default(),
         early: Vec::new(),
@@ -705,7 +710,7 @@ fn a_start_that_ends_at_a_port_does_not_count() {
     kept.uses(Duration::ZERO, test_support::sent(Arc::clone(&site)));
     let home = Home {
         device: site.extensions[0].devices[0].id.clone(),
-        address: HERE.into(),
+        address: Where::Direct(HERE.into()),
         missing: Duration::ZERO,
     };
     let places = Places {

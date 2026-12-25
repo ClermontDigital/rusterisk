@@ -23,7 +23,7 @@ use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, DigestSum, DisplayName,
     ExtensionId, ExtensionNumber, Lane, LegId, Maker, Net, Now, OfferId, REALM, RecordId,
     Registration, Rejection, Repeatable, Sdp, Shown, Side, SignalEvent, SignalOrder, SipDigest,
-    Timestamp,
+    Timestamp, Where,
 };
 
 #[derive(Clone, Copy)]
@@ -524,7 +524,14 @@ impl World {
                 leg,
                 early: Some(sdp),
             },
-            3 | 4 => SignalOrder::Answer { leg, sdp },
+            3 | 4 => SignalOrder::Answer {
+                leg,
+                shown: (what == 4).then(|| Shown {
+                    number: Some("000".into()),
+                    name: Some("NOT CONNECTED".into()),
+                }),
+                sdp,
+            },
             5 => SignalOrder::Offer { leg, id, sdp },
             6 => SignalOrder::Accept { leg, id, sdp },
             7 => SignalOrder::Reject {
@@ -590,7 +597,11 @@ impl World {
                 assert_eq!(self.sip.registrations(self.moment()), kept);
                 let phones = self.sip.phones(self.moment());
                 assert_eq!(phones.len(), kept.len());
-                assert!(phones.iter().all(|it| local().contains(it.address)));
+                assert!(
+                    phones
+                        .iter()
+                        .all(|it| matches!(it.address, Where::Direct(at) if local().contains(at)))
+                );
             }
             _ => {
                 self.check(Lane::Ordinary);

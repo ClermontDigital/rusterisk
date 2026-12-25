@@ -21,6 +21,7 @@ use link::{
     PROTOCOL, PhoneStatus, Reader, Site, Trunk, Unreadable,
 };
 use rustix::time::{ClockId, clock_gettime};
+use sip::names_an_office;
 use thiserror::Error;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -32,12 +33,13 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    DeviceId, DeviceKind, ExtensionNumber, JournalId, Lane, LegId, OfficeId, Timestamp,
-    limits::{ALIVE_EVERY, SILENT_AFTER},
+    DeviceId, DeviceKind, DisplayName, ExtensionNumber, JournalId, Lane, LegId, Net, OfficeId,
+    Timestamp,
+    limits::{ALIVE_EVERY, CALLS_PER_TRUNK_WITHOUT_WARNING, SILENT_AFTER},
 };
 
 use crate::{
-    complaints::{Complaints, Discreet, first_names},
+    complaints::{Complaints, Discreet, first_few, first_names},
     disk::{self, Disk},
     journal::{self, Each, Journal},
     kept::{Chosen, has_phones},
@@ -60,6 +62,8 @@ const TAKES_APPS: bool = false;
 /// So many characters of a warning are told. The server shows no more, and a message has to have
 /// room for all of them.
 pub const WARNING_CHARACTERS: usize = 200;
+/// A warning has room for so many names of lines.
+const LINES_NAMED: usize = 2;
 /// The exchange and the network each say when they use a new site.
 const USERS_OF_A_SITE: usize = 2;
 
@@ -115,6 +119,8 @@ pub struct Link {
     pub settings: Vec<Box<str>>,
     /// See `Settings::is_shut`.
     pub is_shut: bool,
+    /// See `Settings::without_sign_in`.
+    pub without_sign_in: Vec<Net>,
 }
 
 pub struct LinkThread {
@@ -135,6 +141,7 @@ impl LinkThread {
             site,
             settings,
             is_shut,
+            without_sign_in,
         } = self.link;
         let door = Door {
             path,
@@ -148,6 +155,7 @@ impl LinkThread {
                 site: Mutex::new(site),
                 settings,
                 is_shut,
+                without_sign_in,
                 to_exchange: self.to_exchange,
                 memory: self.memory,
                 disk: self.disk,
@@ -297,6 +305,7 @@ struct Desk {
     /// What is wrong with them.
     settings: Vec<Box<str>>,
     is_shut: bool,
+    without_sign_in: Vec<Net>,
     to_exchange: Sender<Task>,
     memory: Memory,
     disk: Disk,
@@ -626,6 +635,7 @@ impl Desk {
             journal: self.journal.report(now),
             settings: &self.settings,
             is_shut: self.is_shut,
+            without_sign_in: &self.without_sign_in,
             now,
         };
         let warnings = facts.warnings();
@@ -659,6 +669,7 @@ struct Facts<'a> {
     journal: journal::Report,
     settings: &'a [Box<str>],
     is_shut: bool,
+    without_sign_in: &'a [Net],
     now: Timestamp,
 }
 
@@ -686,13 +697,20 @@ impl Facts<'_> {
         let renumbered = first_names(renumbered);
         let without_office = self.site.map(|site| without_office(site, self.phones));
         let without_office = first_names(without_office.unwrap_or_default());
+        let small_lines = self.site.map(small_lines).unwrap_or_default();
+        let small_lines = first_few(LINES_NAMED, small_lines);
+        let wide_lines = self.site.map(|site| wide_lines(site, self.without_sign_in));
+        let wide_lines = first_few(LINES_NAMED, wide_lines.unwrap_or_default());
+        let lost = lost(&journal.lost);
         let more = [
             (failures > 0).then(|| format!("{HAS_FAILED} {failures}")),
             disk.failed_with.map(|it| format!("{SET_ASIDE} {it}")),
             breaks.map(|it| format!("{BREAKS_A_RULE} {it}")),
-            (journal.lost > 0).then(|| format!("{JOURNAL_WAS_FULL} {}", journal.lost)),
+            (!lost.is_empty()).then(|| format!("{JOURNAL_WAS_FULL} {lost}")),
             (!renumbered.is_empty()).then(|| format!("{RENUMBERED} {renumbered}")),
             (!without_office.is_empty()).then(|| format!("{WITHOUT_OFFICE} {without_office}")),
+            (!small_lines.is_empty()).then(|| format!("{SMALL_LINES} {small_lines}")),
+            (!wide_lines.is_empty()).then(|| format!("{WIDE_LINES} {wide_lines}")),
         ];
         let texts = texts.into_iter().flatten().map(shortened);
         let more = more.iter().flatten().map(|it| shortened(it));
@@ -712,6 +730,35 @@ fn without_office<'a>(site: &'a Site, phones: &[PhoneStatus]) -> Vec<&'a Extensi
     let extensions = site.extensions.iter();
     let their = extensions.filter(|it| it.devices.iter().any(|phone| phones.contains(&phone.id)));
     their.map(|it| &it.number).collect()
+}
+
+/// The lines for calls to emergency services that have no room for a third one.
+fn small_lines(site: &Site) -> Vec<&DisplayName> {
+    let has_route = |line: &&Trunk| site.emergency.iter().any(|it| it.trunk == line.id);
+    let lines = site.trunks.iter().filter(has_route);
+    let small = lines.filter(|line| line.calls < CALLS_PER_TRUNK_WITHOUT_WARNING);
+    small.map(|line| &line.name).collect()
+}
+
+/// The lines that name so many addresses of these networks that none of them counts as theirs.
+fn wide_lines<'a>(site: &'a Site, networks: &[Net]) -> Vec<&'a DisplayName> {
+    let lines = site.trunks.iter();
+    let wide = lines.filter(|line| names_an_office(&line.networks, networks));
+    wide.map(|line| &line.name).collect()
+}
+
+/// How many entries are lost of which store, the worst first.
+fn lost(entries: &Each<u64>) -> String {
+    let stores = [
+        (entries.emergency, "000"),
+        (entries.lines, "lines"),
+        (entries.calls, "calls"),
+    ];
+    let some = stores.into_iter().filter(|(count, _)| *count > 0);
+    let named: Vec<_> = some
+        .map(|(count, about)| format!("{count} about {about}"))
+        .collect();
+    named.join(", ")
 }
 
 /// What a call to emergency services would find. No trunk can be called yet.
@@ -791,6 +838,14 @@ const RENUMBERED: &str = "Until the server sends its site, somebody else than be
 const WITHOUT_OFFICE: &str = "Nobody knows in which office these have a desk phone, so a call for \
      help may show the wrong address:";
 
+/// Of 3, `CALLS_PER_TRUNK_WITHOUT_WARNING`.
+const SMALL_LINES: &str = "Two calls to 000 can fill these lines, as they carry fewer than 3 at \
+     once. Ask their providers for more:";
+
+/// Of 4, `LOCAL_ADDRESSES_PER_TRUNK`.
+const WIDE_LINES: &str = "These lines name more than 4 local addresses, so for 000 all count as \
+     phones. Name only the provider's:";
+
 const HAS_FAILED: &str =
     "The engine has ended without being asked to. So often in the last 24 hours:";
 
@@ -800,8 +855,8 @@ const SET_ASIDE: &str =
 /// Another release has kept it, and had other rules.
 const BREAKS_A_RULE: &str = "The site that the engine has kept breaks a rule:";
 
-const JOURNAL_WAS_FULL: &str =
-    "The server was away for so long that the journal had no room. So many entries are lost:";
+const JOURNAL_WAS_FULL: &str = "The server was away for so long that the journal had no room. At \
+     most so many entries are lost:";
 
 const SERVER_IS_WRONG: &str = "The server says that it has entries of the journal that the engine \
      has never made. So it gets none of them.";

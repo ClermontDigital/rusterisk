@@ -12,7 +12,7 @@ use std::{
 };
 
 use ::types::{
-    CallId, DeviceId, ExtensionId, JournalId, PhoneModel, Timestamp,
+    CallId, DeviceId, ExtensionId, JournalId, PhoneModel, Timestamp, Where,
     limits::{BROKEN_ROWS_TOLD, SILENT_AFTER},
 };
 use link::{
@@ -134,7 +134,7 @@ struct State {
     set_aside: Option<u64>,
     legs: u16,
     emergency_legs: u16,
-    signed_in: Vec<DeviceId>,
+    signed_in: Vec<PhoneStatus>,
     journal: Journal,
     /// Every order to apply a site, whatever came of it.
     asked: Vec<(Site, Allow)>,
@@ -276,13 +276,22 @@ impl FakeEngine {
     }
 
     pub fn has_signed_in(&self, phones: &[DeviceId]) {
-        lock(&self.shared.state).signed_in = phones.into();
+        self.has_phones(phones.iter().map(phone).collect());
+    }
+
+    /// These are signed in, each where it says.
+    pub fn has_phones(&self, phones: Vec<PhoneStatus>) {
+        lock(&self.shared.state).signed_in = phones;
     }
 
     pub fn writes(&self, store: Store, entry: Entry) {
+        self.writes_at(Timestamp::UNIX_EPOCH, store, entry);
+    }
+
+    /// The same if its clock says this.
+    pub fn writes_at(&self, at: Timestamp, store: Store, entry: Entry) {
         let journal = &mut lock(&self.shared.state).journal;
         let seq = journal.next(store);
-        let at = Timestamp::UNIX_EPOCH;
         let message = link::write(&Event::Journal {
             store,
             seq,
@@ -688,7 +697,7 @@ impl State {
             emergency_legs: self.emergency_legs,
             memory_kb: 40_000,
             processor_ms: 1_500,
-            phones: self.signed_in.iter().map(phone).collect(),
+            phones: self.signed_in.clone(),
             lines: Vec::new(),
             offices: offices
                 .map(|office| OfficeStatus {
@@ -781,10 +790,9 @@ impl State {
 pub fn phone(device: &DeviceId) -> PhoneStatus {
     PhoneStatus {
         device: device.clone(),
-        address: [203, 0, 113, 9].into(),
+        address: Where::Direct([203, 0, 113, 9].into()),
         also_at: None,
         since: Timestamp::UNIX_EPOCH,
-        encrypted: false,
         model: PhoneModel::of("Desk phone 5"),
         replies: Some(true),
     }

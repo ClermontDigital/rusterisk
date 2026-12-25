@@ -1,11 +1,11 @@
 //! What the journal is told about a call.
 
-use std::{net::IpAddr, time::Duration};
+use std::time::Duration;
 
 use link::{Entry, Party, Tried};
-use types::{Caller, Cause, Dialled, ExtensionId, OfficeId, RecordId, Timestamp, TrunkId};
+use types::{Caller, Cause, Dialled, ExtensionId, OfficeId, RecordId, Timestamp, TrunkId, Where};
 
-pub use crowd::Crowd;
+pub use crowd::{Crowd, Whose, Written};
 
 mod crowd;
 
@@ -19,12 +19,14 @@ pub struct Earlier {
 }
 
 /// Apart from the call, so that it can still be written down when the call has broken.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Record {
     /// What the exchange knows the call by.
     pub n: u64,
     /// What everyone else knows it by.
     pub id: RecordId,
+    /// Those have a journal of their own, and what is in there was written at the beginning.
+    pub is_for_help: bool,
     began: Duration,
     answered: Option<Duration>,
 }
@@ -34,8 +36,17 @@ impl Record {
         Self {
             n,
             id,
+            is_for_help: false,
             began,
             answered: None,
+        }
+    }
+
+    /// Of a call to emergency services.
+    pub fn of_help(n: u64, id: RecordId, began: Duration) -> Self {
+        Self {
+            is_for_help: true,
+            ..Self::new(n, id, began)
         }
     }
 
@@ -64,13 +75,23 @@ impl Record {
         }
     }
 
-    pub fn ended(&self, now: Duration, why: Cause) -> Entry {
+    pub fn ended(&self, now: Duration, why: Cause) -> Option<Entry> {
         let rang_until = self.answered.unwrap_or(now);
-        Entry::Ended {
+        (!self.is_for_help).then(|| Entry::Ended {
             record: self.id,
             rang: seconds(self.began, rang_until),
             talked: seconds(rang_until, now),
             why,
+        })
+    }
+
+    /// Why the call ends when something of ours has broken. A phone that has called for help hears
+    /// the same as when there is no line, or it would send us nothing for a while.
+    pub fn broken(&self) -> Cause {
+        if self.is_for_help {
+            Cause::NoTrunk
+        } else {
+            Cause::Broken
         }
     }
 }
@@ -83,14 +104,30 @@ pub struct Attempt {
     pub heard: Duration,
     pub record: RecordId,
     pub by: Caller,
-    pub address: IpAddr,
+    pub address: Where,
     pub dialled: Dialled,
     pub office: Option<OfficeId>,
     pub tried: Option<Tried>,
     pub connected: bool,
-    /// Calls without an entry that this one speaks for, and how many of them had reached a line.
-    pub more: u32,
-    pub more_tried: u32,
+    pub left_out: LeftOut,
+}
+
+/// Earlier calls that this entry speaks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Those that have no entry, and how many of them had reached a line.
+    pub calls: u32,
+    pub tried: u32,
+    /// Those that were answered, and have no entry that says so. They can have one for their line.
+    pub connected: u32,
+}
+
+impl LeftOut {
+    fn add(&mut self, others: Self) {
+        self.calls = self.calls.saturating_add(others.calls);
+        self.tried = self.tried.saturating_add(others.tried);
+        self.connected = self.connected.saturating_add(others.connected);
+    }
 }
 
 impl Attempt {
@@ -99,7 +136,7 @@ impl Attempt {
         now: Duration,
         record: RecordId,
         by: Caller,
-        address: IpAddr,
+        address: Where,
         dialled: Dialled,
     ) -> Self {
         Self {
@@ -111,8 +148,20 @@ impl Attempt {
             office: None,
             tried: None,
             connected: false,
-            more: 0,
-            more_tried: 0,
+            left_out: LeftOut::default(),
+        }
+    }
+
+    /// Whether this entry says what is new here.
+    pub fn is_in(&self, entry: &Entry) -> bool {
+        match entry {
+            Entry::Emergency {
+                record,
+                tried,
+                connected,
+                ..
+            } => (*record, tried, *connected) == (self.record, &self.tried, self.connected),
+            _ => false,
         }
     }
 
@@ -130,8 +179,9 @@ impl Attempt {
             office: self.office,
             tried: self.tried,
             connected: self.connected,
-            more: self.more,
-            more_tried: self.more_tried,
+            more: self.left_out.calls,
+            more_tried: self.left_out.tried,
+            more_connected: self.left_out.connected,
             waited: seconds(self.heard, now),
         }
     }

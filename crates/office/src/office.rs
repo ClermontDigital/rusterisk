@@ -13,7 +13,7 @@ use sound::Sound;
 use types::{
     Caller, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber, Lane,
     LegId, Maker, Net, Now, OfficeId, Random, Repeatable, Secret, SignalOrder, SipDigest,
-    SoundKind, SoundOrder, Timestamp,
+    SoundKind, SoundOrder, Timestamp, Where,
 };
 
 use crate::{
@@ -114,7 +114,7 @@ impl Engine {
         let site = &self.site;
         (
             Sip::new(self.sip.clone(), site.clone(), random()),
-            Exchange::new(calls::Settings::default(), site.clone(), random()),
+            Exchange::new(calls::Settings::default(), site.clone(), random()).with_sentence(true),
             Sound::new(self.sound.clone(), random()),
         )
     }
@@ -346,13 +346,25 @@ impl Office {
     pub fn is_at_home(&self, phone: PhoneId) -> bool {
         let phone = self.phone(phone);
         let device = DeviceId::parse(&phone.user).expect("the name of a device");
-        self.sip.is_at_home(&device, phone.address.ip())
+        self.sip
+            .is_at_home(&device, Where::Direct(phone.address.ip()))
     }
 
     /// Returns which call of this phone it is.
     pub fn dial(&mut self, phone: PhoneId, number: &str) -> usize {
         self.say(format_args!("phone {phone} dials {number}"));
         self.do_with(phone, |phone, now| phone.dial(now, number))
+    }
+
+    /// Calls emergency services with this SIP address, however a phone may write it. No line can take
+    /// that, so all that the phone hears comes from the engine.
+    pub fn call_for_help(&mut self, phone: PhoneId, uri: &str) {
+        self.say(format_args!("phone {phone} calls {uri} for help"));
+        self.do_with(phone, |phone, now| {
+            let call = phone.dial_address(now, uri.into());
+            let call = phone.calls.get_mut(call).expect("the call that it makes");
+            call.is_for_help = true;
+        });
     }
 
     pub fn answer(&mut self, phone: PhoneId) {
@@ -443,6 +455,13 @@ impl Office {
         let heard = self
             .call(listener)
             .and_then(|call| call.ear.heard.get(&who));
+        heard.map_or(0, |heard| heard.packets)
+    }
+
+    /// How many packets it has heard from the engine itself in its last call.
+    pub fn heard_recording(&self, listener: PhoneId) -> u32 {
+        let call = self.call(listener);
+        let heard = call.and_then(|call| call.ear.recording.as_ref());
         heard.map_or(0, |heard| heard.packets)
     }
 

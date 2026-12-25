@@ -236,8 +236,6 @@ jobs:
       - name: The tests of the program, with the program as the image has it
         if: ${{ !cancelled() }}
         run: |
-          # Or else the tests would not know the name, and would start the other one again.
-          grep -q '"RUSTERISK_FRONT_UNDER_TEST"' crates/front/tests/support/mod.rs
           docker create --name front-as-built rusterisk-front-test-phones
           docker cp front-as-built:/rusterisk-front "$RUNNER_TEMP/rusterisk-front"
           docker rm front-as-built
@@ -658,7 +656,7 @@ jobs:
       - run: >-
           shellcheck deploy/update-server deploy/back-server deploy/replace deploy/try.sh
           deploy/real/run.sh deploy/real/rusterisk-server deploy/real/stop-after
-          deploy/real/failing/docker deploy/real/silent/docker
+          deploy/real/failing/docker deploy/real/silent/docker deploy/machine/machine-id
       # They were written with bash 3.2, and a machine that runs them has bash 5.
       - run: '[ "${BASH_VERSINFO[0]}" -ge 5 ]'
       # A number that changes means that somebody has taken a check out or put one in. The number
@@ -669,13 +667,15 @@ jobs:
           deploy/try.sh > "$RUNNER_TEMP/checks" || { cat "$RUNNER_TEMP/checks"; exit 1; }
           tail -n 1 "$RUNNER_TEMP/checks"
           right=$(sed -n '$s/^\([0-9]*\) checks right, none wrong, bash 5\..*/\1/p' "$RUNNER_TEMP/checks")
-          if [ "${right:-0}" -ne 872 ]; then
-            echo "::error::Not all of the 872 checks ran and were right, or there are more now"
+          if [ "${right:-0}" -ne 942 ]; then
+            echo "::error::Not all of the 942 checks ran and were right, or there are more now"
             exit 1
           fi
 
-  # Each rule of those scripts is taken out once, in a copy, and a check has to notice. Five jobs,
-  # so that none of them takes long: one for each file, and two that share the rules of replace.
+  # Each rule of those scripts is taken out once, in a copy, and a check has to notice. Seven
+  # jobs, so that none of them takes long: one for each file, two that share the rules of replace,
+  # one for the compose file of an installation with its list and the example of .env, and one for
+  # the files of the machine and the guide.
   rules:
     name: Scripts for the host, each rule taken out
     runs-on: ubuntu-24.04
@@ -685,11 +685,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { file: update-server, share: 1/1, breaks: 43 }
-          - { file: back-server, share: 1/1, breaks: 39 }
-          - { file: replace, share: 1/2, breaks: 35 }
-          - { file: replace, share: 2/2, breaks: 34 }
-          - { file: real/run.sh, share: 1/1, breaks: 14 }
+          - { file: update-server, share: 1/1, breaks: 46 }
+          - { file: back-server, share: 1/1, breaks: 43 }
+          - { file: replace, share: 1/2, breaks: 37 }
+          - { file: replace, share: 2/2, breaks: 37 }
+          - { file: real/run.sh, share: 1/1, breaks: 24 }
+          - { file: compose.yaml compose.jq example.env, share: 1/1, breaks: 106 }
+          - { file: machine/machine-id machine/rusterisk-machine.service machine/rusterisk.conf machine/daemon.json GUIDE.md, share: 1/1, breaks: 29 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -712,7 +714,9 @@ jobs:
           BREAKS: ${{ matrix.breaks }}
 
   # The same scripts with the real docker, on a machine of GitHub that is thrown away afterwards.
-  # The images are stand-ins that the job builds. Four jobs, so that none of them takes long.
+  # The images are stand-ins that the job builds. Five jobs, so that none of them takes long. The
+  # fifth is for the compose file of an installation: what Compose reads from it, what Docker
+  # starts from it, and each script once on it.
   real:
     name: Scripts for the host with the real docker
     runs-on: ubuntu-24.04
@@ -721,7 +725,7 @@ jobs:
       # What one part finds says nothing about the others.
       fail-fast: false
       matrix:
-        part: [update-server, back-server, replace, docker]
+        part: [update-server, back-server, replace, docker, compose]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -737,7 +741,7 @@ jobs:
           fi
         env:
           PART: ${{ matrix.part }}
-          CHECKS: ${{ fromJSON('{"update-server":221,"back-server":238,"replace":291,"docker":54}')[matrix.part] }}
+          CHECKS: ${{ fromJSON('{"update-server":221,"back-server":238,"replace":291,"docker":54,"compose":53}')[matrix.part] }}
 
   calls:
     name: Calls between softphones

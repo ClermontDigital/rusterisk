@@ -4,7 +4,7 @@
 
 use std::net::IpAddr;
 
-use types::{Caller, DeviceId, GivenName, WayIn};
+use types::{Caller, DeviceId, GivenName, WayIn, Where};
 
 /// With whom a call for help counts. That stays so to its end, wherever its phone signs in
 /// meanwhile.
@@ -18,11 +18,11 @@ pub enum Whose {
 
 impl Whose {
     /// `None` for a trunk. Nobody there calls us for help.
-    pub fn new(caller: &Caller, address: IpAddr, is_at_home: bool) -> Option<Self> {
+    pub fn new(caller: &Caller, address: Where, is_at_home: bool) -> Option<Self> {
         match caller {
             Caller::Device(device) if is_at_home => Some(Self::Home(device.clone())),
             Caller::Device(device) => Some(Self::Elsewhere(device.clone())),
-            Caller::Stranger(WayIn::LocalNetwork) => Some(Self::Local(address.to_canonical())),
+            Caller::Stranger(WayIn::LocalNetwork) => Some(Self::Local(address.ip().to_canonical())),
             Caller::Stranger(WayIn::Tls(given)) => Some(Self::Tls(given.clone())),
             Caller::Trunk(_) => None,
         }

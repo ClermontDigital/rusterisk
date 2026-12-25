@@ -28,6 +28,7 @@ struct State {
     fails: Range<usize>,
     panics: bool,
     panics_at: Option<String>,
+    hides_names: bool,
     /// For all files together.
     room: usize,
     meanwhile: Option<Box<dyn FnMut() + Send>>,
@@ -44,6 +45,7 @@ impl Default for State {
             fails: 0..0,
             panics: false,
             panics_at: None,
+            hides_names: false,
             room: usize::MAX,
             meanwhile: None,
         }
@@ -175,6 +177,11 @@ impl MadeUp {
         self.state().panics_at = Some(path.into());
     }
 
+    /// From now on, nobody can say which files there are.
+    pub fn hide_names(&self) {
+        self.state().hides_names = true;
+    }
+
     /// How many steps there were.
     pub fn steps(&self) -> usize {
         self.state().steps
@@ -272,6 +279,9 @@ impl Files for MadeUp {
 
     fn names(&self, folder: &str) -> io::Result<Vec<String>> {
         let state = self.state();
+        if state.hides_names {
+            return Err(io::Error::other("it does not say"));
+        }
         let inside = state.names.keys().filter(|path| parent(path) == folder);
         let name = |path: &String| path.rsplit('/').next().unwrap().to_owned();
         Ok(inside.map(name).collect())

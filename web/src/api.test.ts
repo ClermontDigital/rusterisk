@@ -54,7 +54,7 @@ test("what the page asks by itself is marked, so that it does not keep a session
   assert.equal(await marked(() => api.status(true)), true);
   assert.equal(await marked(() => api.extensions(true)), true);
   assert.equal(await marked(() => api.accounts(true)), true);
-  assert.equal(await marked(() => api.audit(null, true)), true);
+  assert.equal(await marked(() => api.audit(null, null, true)), true);
   assert.equal(await marked(() => api.status(false)), false);
   assert.equal(await marked(() => api.extensions(false)), false);
   assert.equal(await marked(() => api.addExtension("101", "Front desk")), false);
@@ -105,6 +105,35 @@ test("the server's time is learned from every answer", async () => {
   answer(200, "[]", { Date: new Date(Date.now() + 600_000).toUTCString() });
   await api.accounts(false);
   assert.ok(Math.abs(serverIsAhead() - 600_000) < 2_000);
+});
+
+test("an answer from before a laptop slept says nothing about the server's time", async (t) => {
+  const began = Date.now();
+  let now = began;
+  t.mock.method(Date, "now", () => now);
+  /** The server's clock is right, and this one jumps while the answer is on its way. */
+  const askAndJump = async (by: number) => {
+    globalThis.fetch = async () => {
+      const written = new Date(now).toUTCString();
+      now += by;
+      return new Response("[]", { headers: { Date: written } });
+    };
+    await api.accounts(false);
+  };
+  await askAndJump(0);
+  assert.ok(Math.abs(serverIsAhead()) <= 500);
+  for (const by of [3_600_000, 10_001, -3_600_000, -2_000]) {
+    await askAndJump(by);
+    assert.ok(Math.abs(serverIsAhead()) <= 500, `after a jump of ${by} ms`);
+  }
+  // A slow answer still counts, or a slow network would leave a wrong clock wrong.
+  now = began - 600_000;
+  globalThis.fetch = async () => {
+    now += 10_000;
+    return new Response("[]", { headers: { Date: new Date(began).toUTCString() } });
+  };
+  await api.accounts(false);
+  assert.ok(Math.abs(serverIsAhead() - 595_000) <= 500);
 });
 
 test("no answer is an error of its own", async () => {
@@ -229,7 +258,7 @@ test("a lost change is known again only when what shows it was loaded", async ()
   const others = [
     () => api.status(true),
     () => api.accounts(true),
-    () => api.audit(null, true),
+    () => api.audit(null, null, true),
     () => api.extensionsUnseen(signal),
     () => api.recording("v1", signal),
   ];
