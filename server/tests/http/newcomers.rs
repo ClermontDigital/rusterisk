@@ -82,8 +82,8 @@ async fn a_phone_that_can_call_outside_needs_the_password_and_a_code() {
     assert_eq!(list(&test, &mut alice).await, before);
     let mut wrong = json!({"confirm": alice.confirm()});
     wrong["confirm"]["password"] = json!("not the password");
-    let refused = alice.call(&test, "POST", &of("102", "devices"), wrong);
-    let refused = refused.await;
+    let path = of("102", "devices");
+    let refused = alice.call(&test, "POST", &path, wrong).await;
     assert_eq!(
         (refused.status, refused.error().as_str()),
         (403, "confirm_failed")
