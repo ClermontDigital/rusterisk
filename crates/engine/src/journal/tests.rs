@@ -624,14 +624,18 @@ fn a_store_that_is_full_loses_its_oldest_and_counts_them() {
     );
     // With the news of the start.
     let lost = 12_401 - JOURNAL_ENTRIES;
-    let report = open(&world.book).report(at(0));
-    assert_eq!(report.lost, lost as u64);
+    let of_calls = |calls| Each {
+        calls,
+        ..Each::default()
+    };
+    assert_eq!(world.report().lost, of_calls(lost as u64));
     let a_day_later = at(24 * 60 * 60);
-    assert_eq!(open(&world.book).report(a_day_later).lost, 0);
+    let later = open(&world.book).report(a_day_later);
+    assert_eq!(later.lost, of_calls(0));
     // The next run still says so. The news of its start has pushed out one more.
     world.shelf.end(&world.book, world.now);
     world.restart();
-    assert_eq!(open(&world.book).report(at(0)).lost, lost as u64 + 1);
+    assert_eq!(world.report().lost, of_calls(lost as u64 + 1));
     world.talk_to_the_end();
     // The first one that was lost was the news of the first start.
     world.made.calls.drain(..lost);
@@ -639,8 +643,8 @@ fn a_store_that_is_full_loses_its_oldest_and_counts_them() {
 
     // The next loss begins another count.
     let mut book = open(&world.book);
-    book.count_loss(a_day_later);
-    assert_eq!(book.report(a_day_later).lost, 1);
+    book.count_loss(CALLS, a_day_later);
+    assert_eq!(book.report(a_day_later).lost, of_calls(1));
 }
 
 #[test]
@@ -714,6 +718,27 @@ fn a_call_for_help_goes_to_the_disk_although_the_server_has_it() {
     assert_eq!(stores.emergency.unseen.len(), 1);
     // Of the other store, there is only the news of both starts.
     assert_eq!(stores.lines.unseen.len(), 2);
+}
+
+/// The disk gets its next try only 10 seconds after something has failed. Whoever calls for help does
+/// not wait for that.
+#[test]
+fn a_call_for_help_is_on_the_disk_within_a_second_although_something_else_has_failed() {
+    let mut world = World::new();
+    world.catch_up();
+    world.files.fail(0..1);
+    world.add(CALLS, 1);
+    world.catch_up();
+    assert!(world.shelf.next_due().is_some());
+    for store in STORES {
+        world.add(store, 1);
+    }
+    world.now += Duration::from_secs(1);
+    world.shelf.catch_up(&world.book, world.now);
+    world.power_cut(&mut Repeatable::new(1));
+    let unseen = |store| open(&world.book).stores.get(store).unseen.len();
+    // Of the others, there is only the news of both starts.
+    assert_eq!(STORES.map(unseen), [1, 2, 2]);
 }
 
 /// Random starts, crashes, power cuts and servers that hang up. In every second world, the disk
