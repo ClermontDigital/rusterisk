@@ -116,7 +116,7 @@ release holds them.
 **The engine** goes on in the folder of the one before it, whichever of the two is newer. `sites/`
 has a folder for each format. `journal-id`, `registrations.json`, `minutes.json` and what stands
 around each entry of the journal only ever get new fields, and an engine passes over those that it
-does not know. The entries themselves only the server reads. `devices.json` is the exception: an
-engine refuses one with a field that it does not know. So after going back over a release that has
-added one, no phone can sign in until the server has sent its site. The journal never goes back, so
-no number is given twice.
+does not know. An entry can have a form that is new as a whole. Whoever cannot read one passes over
+it and goes on with the next. `devices.json` is the exception: an engine refuses one with a field
+that it does not know. So after going back over a release that has added one, no phone can sign in
+until the server has sent its site. The journal never goes back, so no number is given twice.
