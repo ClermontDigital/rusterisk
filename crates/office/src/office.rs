@@ -686,7 +686,7 @@ impl Office {
     }
 
     /// The engine says this through a connection.
-    fn to_page(&mut self, connection: u64, bytes: Vec<u8>) {
+    fn page_gets(&mut self, connection: u64, bytes: Vec<u8>) {
         let message = Message::read_any(&bytes);
         if let Ok(message) = &message {
             self.referee.engine_sends(message);
@@ -1293,7 +1293,7 @@ impl Office {
                         self.to_lines.push((remote, bytes));
                     }
                 }
-                Path::App { connection } => self.to_page(connection, bytes),
+                Path::App { connection } => self.page_gets(connection, bytes),
             }
         }
         for event in out.events {
