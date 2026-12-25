@@ -958,6 +958,10 @@ impl Sip {
         let Some((device, remote)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
+        // That a phone is back is said only once, so it is said also if its call breaks.
+        if let Some(begun) = &mut self.begun {
+            begun.events = out.events.len();
+        }
         let address = remote.ip();
         self.homes.saw(now, &device, address, None);
         // Far more than a person can dial.

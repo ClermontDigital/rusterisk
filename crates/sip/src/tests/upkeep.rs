@@ -287,7 +287,7 @@ fn a_leg_that_only_one_side_knows() {
 // Faults of our own.
 
 /// Does something that breaks, and gives what is in `out` afterwards.
-fn breaks(world: &mut World, mut out: Out, act: impl FnOnce(&mut Sip, Now, &mut Out)) -> Out {
+pub fn breaks(world: &mut World, mut out: Out, act: impl FnOnce(&mut Sip, Now, &mut Out)) -> Out {
     let now = Now {
         since_start: world.now,
         wall: Timestamp::UNIX_EPOCH,
@@ -715,14 +715,17 @@ fn a_fault_while_a_call_for_help_ends_does_not_keep_it() {
     }
 }
 
+/// With this, nothing can begin.
+pub struct Broken;
+
+impl Random for Broken {
+    fn fill(&mut self, _: &mut [u8]) {
+        panic!("it is broken");
+    }
+}
+
 #[test]
 fn a_fault_before_there_is_a_leg() {
-    struct Broken;
-    impl Random for Broken {
-        fn fill(&mut self, _: &mut [u8]) {
-            panic!("it is broken");
-        }
-    }
     let mut world = World::new();
     let contact = Phone::ben().register(&mut world);
     let mut anna = Phone::anna();
