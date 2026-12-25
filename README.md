@@ -13,7 +13,7 @@ Desk phones, a mobile app, lines to the outside, voicemail by email, and web pag
 | Call engine | Phones sign in, call each other, talk and hang up. An extension can have several phones, and the first that answers has the call. Groups ring all their members, and a call that nobody takes goes on to a colleague or a group. The web pages cannot set that yet. A phone can put a call on hold, and the other one hears music |
 | How much the engine withstands | Hostile messages, lost packets, too much to do, and faults of its own: one that breaks a call ends that call and no other. Tested with 100 calls at once |
 | Voicemail | A call that nobody takes can end in a message, after a tone. People listen to it on the web pages, or get it by mail. There is no greeting yet |
-| Transfer, lines to the outside, emergency calls, desk phones outside the office | Designed, not built yet |
+| Lines to the outside, emergency calls, desk phones outside the office | Designed, not built yet |
 | Server: accounts, extensions, pairing, mail, pushes | Works with the new engine, and both are tested together. Pushes are tested against a stand-in for the engine, which does not ask for them yet |
 | The program in front, which encrypts the web pages and the connections of desk phones outside the office | Built, and tested by itself with stand-ins for the engine and the server behind it. Only the compose file for an installation starts it, and that is not for use yet |
 | Web pages | Work, and are tested without a server |
