@@ -17,7 +17,8 @@ pub use self::{
     sign_in::{Around, LineLook, Upkeep},
 };
 use crate::{
-    Path, Settings, caller, complaints::Complaints, escaped, message::SIP_PORT, pace::Pace,
+    Path, Settings, caller, complaints::Complaints, dialog::Us, escaped, message::SIP_PORT,
+    pace::Pace,
 };
 
 /// Which of our two addresses somebody knows.
@@ -31,17 +32,17 @@ pub enum Reach {
 
 impl Settings {
     /// Our address, as we write it to somebody at the other end of this path.
-    pub(crate) fn us(&self, reach: Reach, path: Path) -> SocketAddr {
-        let public = self.public.filter(|_| reach == Reach::Outside);
+    pub(crate) fn us(&self, reach: Reach, path: Path) -> Us {
         let port = match path {
             Path::Udp { socket, .. } => port(socket),
-            Path::App { .. } => None,
+            Path::App { .. } => return Us::Connected,
         };
+        let public = self.public.filter(|_| reach == Reach::Outside);
         let (address, port) = (
             public.unwrap_or(self.office.ip()),
             port.unwrap_or(self.office.port()),
         );
-        SocketAddr::new(address, port)
+        Us::At(SocketAddr::new(address, port))
     }
 }
 

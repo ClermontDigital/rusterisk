@@ -15,7 +15,7 @@ use types::{DeviceId, Random};
 use crate::{
     Out, Path,
     complaints::{Complaints, short},
-    dialog::{Dialog, branch},
+    dialog::{Dialog, Us, branch},
     message::{Method, Response},
     transaction::RequestSent,
 };
@@ -214,8 +214,9 @@ impl Asking {
         self.next = now.saturating_add(EVERY);
         self.count = self.count.saturating_add(1);
         let branch = branch(&self.tag, self.count);
-        let dialog = Dialog::outside(&self.tag, uri, self.count, office);
-        let request = dialog.question(&branch, office).finish(None);
+        let us = Us::At(office);
+        let dialog = Dialog::outside(&self.tag, uri, self.count, us);
+        let request = dialog.question(&branch, us).finish(None);
         let open = RequestSent::new(now, branch.into(), Method::Options, path, request, out);
         self.open = Some(open);
     }

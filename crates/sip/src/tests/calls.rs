@@ -585,7 +585,7 @@ fn who_is_called_again_after_a_100() {
         let mut out = Out::default();
         let mut context = Context {
             now: Duration::ZERO,
-            us: OFFICE.parse().unwrap(),
+            us: Us::At(OFFICE.parse().unwrap()),
             random: &mut Repeatable::new(1),
             out: &mut out,
         };
@@ -1698,7 +1698,7 @@ fn ends_a_call(world: &mut World, id: LegId, peer: types::Caller) {
     let mut out = Out::default();
     let mut context = Context {
         now: world.now,
-        us: OFFICE.parse().unwrap(),
+        us: Us::At(OFFICE.parse().unwrap()),
         random: &mut Repeatable::new(1),
         out: &mut out,
     };

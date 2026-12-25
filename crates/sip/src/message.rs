@@ -9,7 +9,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
 };
 
-use types::{Dialled, Sdp, limits, without_percent};
+use types::{DeviceId, Dialled, Sdp, limits, without_percent};
 
 /// How many values `Via` and `Record-Route` can have. Each one is a machine on the way, and in an
 /// office there is hardly ever one.
@@ -314,6 +314,11 @@ impl fmt::Debug for Request {
 }
 
 impl Request {
+    /// Whose name stands in `From`. Nobody has proved it yet.
+    pub fn sender(&self) -> Option<DeviceId> {
+        device(&self.from)
+    }
+
     /// Where the phone wants the later requests of the call to be addressed to. The error says why
     /// that cannot be done.
     pub fn contact(&self) -> Result<&str, &'static str> {
@@ -1089,6 +1094,12 @@ impl<'a> Address<'a> {
     pub fn param(&self, name: &str) -> Option<&'a str> {
         param(&self.params, name)
     }
+}
+
+/// The device whose name stands in a `From` or a `To`.
+pub fn device(address: &str) -> Option<DeviceId> {
+    let uri = Uri::read(Address::read(address)?.uri)?;
+    DeviceId::parse(uri.user.as_deref()?).ok()
 }
 
 /// Some phones write a semicolon with nothing behind it. That says nothing, so it is skipped.

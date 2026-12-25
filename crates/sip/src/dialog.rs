@@ -1,11 +1,49 @@
 //! What the two ends of a call know of each other, as in section 12 of RFC 3261.
 
-use std::{net::SocketAddr, time::Duration};
+use std::{fmt, net::SocketAddr, time::Duration};
 
-use crate::{
-    host,
-    message::{Draft, Method, Response},
-};
+use crate::message::{Draft, Method, Response};
+
+/// The name that we have for whoever is connected to us. Nobody can look it up, and nobody has to:
+/// all that belongs to a call goes through the connection (RFC 7118, 5). So an app or a page never
+/// hears which address we have in the office.
+const NAME_ON_CONNECTIONS: &str = "rusterisk.invalid";
+
+/// Our address, as the other end knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Us {
+    At(SocketAddr),
+    /// At the other end of its connection.
+    Connected,
+}
+
+impl Us {
+    /// Without a port.
+    pub fn host(self) -> String {
+        match self {
+            Self::At(SocketAddr::V4(address)) => address.ip().to_string(),
+            Self::At(SocketAddr::V6(address)) => format!("[{}]", address.ip()),
+            Self::Connected => NAME_ON_CONNECTIONS.into(),
+        }
+    }
+
+    /// By which way our requests go, as it stands in `Via`.
+    fn way(self) -> &'static str {
+        match self {
+            Self::At(_) => "UDP",
+            Self::Connected => "WSS",
+        }
+    }
+}
+
+impl fmt::Display for Us {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::At(address) => address.fmt(f),
+            Self::Connected => f.write_str(NAME_ON_CONNECTIONS),
+        }
+    }
+}
 
 /// How we write to the other end of a call.
 #[derive(Debug, Clone)]
@@ -41,8 +79,8 @@ pub struct Ack {
 impl Dialog {
     /// For a question to somebody outside of every call. `name` stands in it for us, and nothing
     /// else may have it.
-    pub fn outside(name: &str, uri: &str, cseq: u32, us: SocketAddr) -> Self {
-        let host = host(us);
+    pub fn outside(name: &str, uri: &str, cseq: u32, us: Us) -> Self {
+        let host = us.host();
         Self {
             call_id: format!("{name}@{host}").into(),
             ours: format!("<sip:rusterisk@{host}>;tag={name}").into(),
@@ -56,7 +94,7 @@ impl Dialog {
     }
 
     /// Whether somebody is there. For one outside of every call (RFC 3261, 11.1).
-    pub fn question(&self, branch: &str, us: SocketAddr) -> Draft {
+    pub fn question(&self, branch: &str, us: Us) -> Draft {
         self.draft(&Method::Options, branch, self.cseq, us)
             .header("Contact", contact(us))
             .header("Accept", "application/sdp")
@@ -72,8 +110,8 @@ impl Dialog {
     }
 
     /// `us`: our address, as the other end knows it.
-    pub fn draft(&self, method: &Method, branch: &str, cseq: u32, us: SocketAddr) -> Draft {
-        let via = format_args!("SIP/2.0/UDP {us};rport;branch={branch}");
+    pub fn draft(&self, method: &Method, branch: &str, cseq: u32, us: Us) -> Draft {
+        let via = format_args!("SIP/2.0/{} {us};rport;branch={branch}", us.way());
         let mut draft = Draft::request(method, &self.target).header("Via", via);
         for route in &self.routes {
             draft = draft.header("Route", route);
@@ -130,6 +168,9 @@ pub fn tag_of_branch(branch: &str) -> Option<&str> {
 }
 
 /// Where the other end sends the later requests of a call.
-pub fn contact(us: SocketAddr) -> String {
-    format!("<sip:rusterisk@{us}>")
+pub fn contact(us: Us) -> String {
+    match us {
+        Us::At(_) => format!("<sip:rusterisk@{us}>"),
+        Us::Connected => format!("<sip:rusterisk@{us};transport=ws>"),
+    }
 }
