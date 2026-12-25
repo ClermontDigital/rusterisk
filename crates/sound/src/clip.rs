@@ -57,6 +57,10 @@ pub fn prepare() {
     LazyLock::force(&RINGING);
 }
 
+pub fn silence(time: Duration) -> Vec<u8> {
+    vec![SILENCE; bytes(time)]
+}
+
 /// How many bytes of G.711 are heard in this time.
 pub fn bytes(time: Duration) -> usize {
     ticks(time) as usize
