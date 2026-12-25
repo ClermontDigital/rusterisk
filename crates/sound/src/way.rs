@@ -56,6 +56,14 @@ impl Peer {
         }
     }
 
+    /// Whether somebody has written down that it can be there. For a phone nobody has to.
+    pub fn is_listed(&self, address: IpAddr) -> bool {
+        match self {
+            Self::Desk { .. } => true,
+            Self::Line { networks, .. } => is_in(networks, address),
+        }
+    }
+
     /// Whether this can stand in an SDP as its address. A phone can write anything.
     ///
     /// With 0.0.0.0 a line puts the call on hold, so it has to be up. In a call to 000 it can also
