@@ -1,6 +1,7 @@
 # Needs a nightly compiler and cargo-fuzz:
 # cargo +nightly fuzz run --fuzz-dir crates/preface/fuzz line
 # cargo +nightly fuzz run --fuzz-dir crates/preface/fuzz problem
+# cargo +nightly fuzz run --fuzz-dir crates/preface/fuzz app
 [package]
 name = "preface-fuzz"
 description = "Looks for bytes that crates/preface cannot take"
@@ -29,6 +30,13 @@ bench = false
 [[bin]]
 name = "problem"
 path = "fuzz_targets/problem.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "app"
+path = "fuzz_targets/app.rs"
 test = false
 doc = false
 bench = false

@@ -1,0 +1,21 @@
+[package]
+name = "webs"
+description = "What goes through a WebSocket, as the side that was called has it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The side of a browser, for the tests of others.
+testing = []
+
+[dependencies]
+preface = { path = "../preface" }
+
+[dev-dependencies]
+proptest.workspace = true
