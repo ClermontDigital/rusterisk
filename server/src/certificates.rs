@@ -264,9 +264,12 @@ mod tests {
 
     use super::*;
     use crate::{
-        db::{Caller, NewDevice},
+        db::{Caller, NewDevice, NewMobile},
         test_log::capture,
-        types::{DisplayName, SipDigest, new_device_id, new_password},
+        types::{
+            ConnectionKey, DeviceName, DisplayName, Platform, SecretHash, SipDigest, new_device_id,
+            new_password,
+        },
     };
 
     /// 24 December 2026.
@@ -323,6 +326,27 @@ mod tests {
             let (by, number) = (Caller::admin(), ExtensionNumber::parse(number).unwrap());
             let added = self.db.create_extension(&by, &number, &name, desk);
             added.await.unwrap();
+            username
+        }
+
+        async fn add_app(&self, number: &str) -> DeviceId {
+            let (by, number) = (Caller::admin(), ExtensionNumber::parse(number).unwrap());
+            let username = new_device_id();
+            let code = SecretHash::of("code");
+            let later = SystemTime::now() + Duration::from_secs(600);
+            let offered = self.db.create_pairing_code(&by, &number, &code, later);
+            offered.await.unwrap();
+            let app = NewMobile {
+                device: NewDevice {
+                    username: &username,
+                    digest: &SipDigest::new(&username, &new_password()),
+                },
+                name: &DeviceName::parse("Phone").unwrap(),
+                platform: Platform::Ios,
+                token_hash: &SecretHash::of(username.as_str()),
+                connection_key: ConnectionKey::generate().hash(),
+            };
+            self.db.pair(&by, &code, app).await.unwrap();
             username
         }
     }
@@ -490,6 +514,18 @@ mod tests {
         now += 1;
         site.says(Front::Phones, refused(now));
         assert_eq!(site.finds_at(now, Some(&[])).await, []);
+    }
+
+    /// Whoever goes home takes it along.
+    #[tokio::test]
+    async fn an_app_that_is_gone_is_no_sign() {
+        let mut site = Site::new().await;
+        let desk = site.add_desk_phone("101").await;
+        let app = site.add_app("101").await;
+        site.finds_at(NOW - 1_000, Some(&[&desk, &app])).await;
+        site.finds_at(NOW - 999, Some(&[&desk])).await;
+        site.says(Front::Phones, format!("phone_unknown_root 1 {NOW}\n"));
+        assert_eq!(site.finds_at(NOW, Some(&[&desk])).await, []);
     }
 
     #[tokio::test]

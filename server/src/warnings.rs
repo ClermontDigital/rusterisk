@@ -142,7 +142,7 @@ impl Warnings {
         loop {
             // First, so that a server which ends again and again does not mail each time.
             sleep(self.rules.look_every).await;
-            // Before anything that needs the disk.
+            // Without it no phone works, so it does not wait for the others.
             if let Some(gone) = self.engine_is_gone() {
                 self.tell(gone, &mut known).await;
             }
