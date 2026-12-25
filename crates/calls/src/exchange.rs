@@ -8,8 +8,8 @@ use std::{
 use link::{Entry, Event, Site, Store};
 use types::{
     Caller, Cause, ContactState, DeviceId, DeviceKind, Dialled, Lane, LegId, Now, OfferId, Random,
-    RecordId, Rejection, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, Timestamp,
-    WayIn, limits,
+    RecordId, Rejection, SignalEvent, SignalOrder, SipDigest, SoundEvent, SoundOrder, WayIn,
+    limits,
 };
 
 use crate::{
@@ -17,7 +17,7 @@ use crate::{
     complaints::Complaints,
     leg::{End, Leg, Office, Place},
     plan::{OrdinaryPlan, emergency, office, owner, plan},
-    record::{Attempt, Crowd, Record},
+    record::{Attempt, Crowd, Earlier, Record},
     round::Party,
 };
 
@@ -58,15 +58,6 @@ pub enum Input {
     /// The program is about to end. Every call ends now, also one to emergency services, because a
     /// phone that knows it can dial again at once. No new call begins.
     Stop,
-}
-
-/// An entry about a call for help from before the start.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Earlier {
-    pub at: Timestamp,
-    pub entry: Entry,
-    /// Whether signalling says that its device is at home at its address.
-    pub is_at_home: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
