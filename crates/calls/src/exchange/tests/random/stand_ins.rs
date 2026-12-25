@@ -435,6 +435,8 @@ pub struct SoundLeg {
     is_ready: bool,
     /// Whoever called has our answer, which is said once.
     has_started: bool,
+    /// Whether the phone sends and hears, as the exchange was told last.
+    way: Option<(bool, bool)>,
 }
 
 #[derive(Debug)]
@@ -506,6 +508,28 @@ impl SoundLeg {
         }
     }
 
+    /// What the phone does with its sound by its last words that count. Now and then one holds the
+    /// call, in one of the two ways.
+    fn says_way(&self) -> Option<(bool, bool)> {
+        let theirs = self.agreed_last()?.theirs.as_ref()?;
+        let n = theirs
+            .as_str()
+            .rsplit(' ')
+            .next()
+            .and_then(|n| n.parse().ok());
+        Some(match n.unwrap_or(0) % 5_u32 {
+            1 => (true, false),
+            2 => (false, false),
+            _ => (true, true),
+        })
+    }
+
+    /// A line that speaks while it does not listen has its own music.
+    fn holds(&self) -> bool {
+        self.way
+            .is_some_and(|(sends, hears)| !hears && !(self.is_line && sends))
+    }
+
     /// What the phone has said last, agreed or not.
     fn can(&self) -> Option<String> {
         let mut rounds = self.round.iter().chain(&self.before);
@@ -548,9 +572,27 @@ pub struct Sound {
     pub legs: BTreeMap<LegId, SoundLeg>,
     pub says: Lanes<SoundEvent>,
     said: u32,
+    /// It tells the exchange who holds a call.
+    pub tells_who_holds: bool,
 }
 
 impl Sound {
+    /// Of two who talk, one hears music if the other one holds the call, and only then.
+    pub fn check_music(&self, call: &Call) {
+        if !call.is_joined() {
+            return;
+        }
+        let is_ordinary = call.lane() == Lane::Ordinary;
+        let legs: Vec<_> = call.parties().map(|it| &self.legs[&it.leg.id]).collect();
+        let [one, other] = legs[..] else {
+            panic!("{legs:?}");
+        };
+        for (one, other) in [(one, other), (other, one)] {
+            let hears_music = is_ordinary && other.holds() && !one.holds();
+            assert_eq!(one.plays, hears_music, "{one:?} {other:?}");
+        }
+    }
+
     pub fn fails(&mut self, leg: LegId) {
         let it = self.legs.get_mut(&leg).unwrap();
         if !it.has_failed {
@@ -568,6 +610,15 @@ impl Sound {
     pub fn does(&mut self, order: SoundOrder) -> bool {
         let leg = order.leg();
         let is_good = self.carry_out(order);
+        if let Some(leg) = leg.filter(|_| self.tells_who_holds)
+            && let Some(it) = self.legs.get_mut(&leg)
+            && !it.has_failed
+            && let Some(way) = it.says_way()
+            && it.way.replace(way).unwrap_or((true, true)) != way
+        {
+            let (sends, hears) = way;
+            self.says[lane(leg)].push_back(SoundEvent::Direction { leg, sends, hears });
+        }
         if let Some(leg) = leg
             && let Some(it) = self.legs.get_mut(&leg)
             && it.plays

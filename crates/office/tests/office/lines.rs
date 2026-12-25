@@ -419,7 +419,8 @@ fn wants(office: &mut Office, who: Who, change: Change) {
     office.run(2 * SECOND);
 }
 
-/// The other side hears nothing of it, apart from the silence, and hears everything again after it.
+/// The other side hears music, on whichever side of the line it is, and hears everything again after
+/// it.
 #[test]
 fn both_sides_can_hold_a_call_on_a_line() {
     for kind in KINDS {
@@ -432,19 +433,41 @@ fn both_sides_can_hold_a_call_on_a_line() {
                 Direction::NEITHER,
                 "{kind:?} {who:?}"
             );
-            let heard = office.heard(OUTSIDE, 0);
+            let other = if who == OUTSIDE {
+                Who::Phone(0)
+            } else {
+                OUTSIDE
+            };
+            let heard = |office: &Office| (office.heard(other, who), office.heard_recording(other));
+            let before = heard(&office);
             office.run(10 * SECOND);
-            if who == Who::Phone(0) {
-                let ear = &office.call(OUTSIDE).unwrap().ear;
-                assert_eq!(office.heard(OUTSIDE, 0), heard);
-                assert!(ear.silent > 300, "{} packets of silence", ear.silent);
-            }
+            let after = heard(&office);
+            assert_eq!(after.0, before.0);
+            let music = after.1 - before.1;
+            assert!((498..=502).contains(&music), "{music} packets of music");
             wants(&mut office, who, Change::GoOn);
             check_sound(&mut office, 0, OUTSIDE, Weather::Fine);
             assert_eq!(office.call(who).unwrap().later_offers, [200, 200]);
             close(office);
         }
     }
+}
+
+/// Somebody outside puts us on hold, and a company has music of its own. That is what we hear.
+#[test]
+fn the_music_of_somebody_outside_comes_through() {
+    let mut office = open(setup(Setup::default(), vec![provider(0, KINDS[0])]));
+    assert!(connect(&mut office, 0, MOBILE, OUTSIDE));
+    wants(&mut office, OUTSIDE, Change::Hold);
+    assert_eq!(office.call(OUTSIDE).unwrap().terms.way, Direction::SENDS);
+    let before = office.heard(0, OUTSIDE);
+    office.run(10 * SECOND);
+    let heard = office.heard(0, OUTSIDE) - before;
+    assert!((498..=502).contains(&heard), "{heard} packets");
+    assert_eq!(office.heard_recording(0), 0);
+    wants(&mut office, OUTSIDE, Change::GoOn);
+    check_sound(&mut office, 0, OUTSIDE, Weather::Fine);
+    close(office);
 }
 
 /// How the engine gets on with what providers do. Each of them takes the call in the end.

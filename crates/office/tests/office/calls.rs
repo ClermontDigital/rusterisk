@@ -956,7 +956,8 @@ fn two_calls_on_one_phone() {
     let heard = |office: &Office, listener: usize, call: usize, speaker: usize| {
         let ear = &office.phone(listener).calls[call].ear;
         let heard = ear.heard.get(&(speaker as u16));
-        heard.map_or(0, |heard| heard.packets)
+        let music = ear.recording.as_ref().map_or(0, |music| music.packets);
+        heard.map_or(0, |heard| heard.packets) + music
     };
     let hear = |office: &Office| {
         CALLS.map(|(call, other)| [heard(office, 0, call, other), heard(office, other, 0, 0)])
@@ -1005,7 +1006,7 @@ fn two_calls_on_one_phone() {
                 let hears = [0, 1].map(|call| office.phone(0).calls[call].terms.way.hears);
                 assert!(hears != [true, true], "both at once");
                 let after = hear(&office);
-                // On hold, the first phone does not listen, and the other one hears it all the same.
+                // On hold, the first phone does not listen, and the other one hears music.
                 for call in [0, 1] {
                     let heard = [0, 1].map(|who| after[call][who] - before[call][who]);
                     let expected = [hears[call], true];

@@ -671,6 +671,8 @@ impl Phone {
                         _ if call.ear.is_filled && talk::is_silence(packet) => {
                             call.ear.silence(codec, packet)
                         }
+                        // The tone before a message, or music while the other one holds the call.
+                        _ if !talk::is_said(packet) => call.ear.recording(now, codec, packet),
                         _ => call.ear.packet(now, codec, packet),
                     }
                 } else {

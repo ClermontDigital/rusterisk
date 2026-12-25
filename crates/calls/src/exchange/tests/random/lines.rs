@@ -327,6 +327,7 @@ impl Storm {
                 }
                 Output::Sound(order) => self.to_sound[index(order.lane())].push_back(order),
                 Output::Journal(..) | Output::Tell(_) => {}
+                Output::Message(order) => panic!("nobody keeps messages: {order:?}"),
             }
         }
         // The checks of the other lane are of no interest here.

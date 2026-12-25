@@ -798,9 +798,13 @@ impl Exchange {
             SoundEvent::Quiet { leg, .. } => {
                 self.leg(now, leg, out, |call, _| call.is_quiet());
             }
-            // For later stages.
+            SoundEvent::Direction { leg, sends, hears } => {
+                self.leg(now, leg, out, |call, office| {
+                    call.turned(leg, sends, hears, office);
+                    Ok(())
+                });
+            }
             SoundEvent::Unlisted { .. }
-            | SoundEvent::Direction { .. }
             | SoundEvent::FirstSound { .. }
             | SoundEvent::Ready { .. } => {}
         }

@@ -437,7 +437,6 @@ impl Referee {
             | SoundOrder::Silence { leg }
             | SoundOrder::TakeMessage { leg }
             | SoundOrder::Apart { leg }
-            | SoundOrder::TakeMessage { leg }
             | SoundOrder::Start { leg } => vec![*leg],
         };
         for leg in legs {

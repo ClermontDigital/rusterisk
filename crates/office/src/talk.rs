@@ -377,6 +377,10 @@ pub struct Heard {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recording {
     pub packets: u32,
+    /// How many milliseconds the last packet had.
+    pub length: u32,
+    /// Somebody was heard since then, and the numbers have gone on with that.
+    is_over: bool,
     source: u32,
     /// The first one that came.
     sequence: u16,
@@ -427,11 +431,16 @@ impl Ear {
         heard.length = blocks * BLOCK;
         heard.last = now;
         heard.left_out = (passed + blocks).saturating_sub(sent + 1);
+        // Where the engine plays something in between, its packets are counted as well.
+        let is_filled = self.is_filled || self.recording.is_some();
+        if let Some(recording) = &mut self.recording {
+            recording.is_over = true;
+        }
         let is_same = heard.source == source;
         let ahead = sequence.wrapping_sub(heard.sequence).cast_signed();
         if is_same && (heard.sequence, heard.timestamp) == (sequence, timestamp) {
             Ok(())
-        } else if self.is_filled && is_same && ahead.unsigned_abs() < MOST_FILLED {
+        } else if is_filled && is_same && ahead.unsigned_abs() < MOST_FILLED {
             (heard.sequence, heard.timestamp) = (sequence, timestamp);
             Ok(())
         } else {
@@ -452,21 +461,34 @@ impl Ear {
         }
     }
 
-    /// Something that the engine plays. What it is, `crates/sound` tests. Here it has to be one
-    /// stream that goes on with the time, also after the phone was on hold.
+    /// Something that the engine plays, such as music. What it is, `crates/sound` tests. Here it has
+    /// to be one stream that goes on with the time, also after the phone was on hold. If somebody
+    /// was heard in between, it is still from the same source.
     pub fn recording(&mut self, now: Duration, codec: u8, packet: &[u8]) -> Result<(), String> {
         let (sequence, timestamp, source, sound) = parts(codec, packet)?;
-        if sound.len() != SAMPLES as usize || is_of_a_phone(sound) {
+        let is_whole = !sound.is_empty() && sound.len().is_multiple_of(SAMPLES as usize);
+        if !is_whole || is_of_a_phone(sound) {
             return Err("nothing that the engine plays".into());
         }
-        let heard = self.recording.get_or_insert(Recording {
+        if self.heard.values().any(|heard| heard.source != source) {
+            return Err("what the engine plays has another source than the sound".into());
+        }
+        let new = Recording {
             packets: 0,
+            length: 0,
+            is_over: false,
             source,
             sequence,
             timestamp,
             at: now,
-        });
+        };
+        let heard = self.recording.get_or_insert(new.clone());
+        if heard.is_over && heard.source == source {
+            let packets = heard.packets;
+            *heard = Recording { packets, ..new };
+        }
         heard.packets += 1;
+        heard.length = sound.len() as u32 / SAMPLES * BLOCK;
         // Either can be below zero, because packets overtake each other.
         let number = i64::from(sequence.wrapping_sub(heard.sequence).cast_signed());
         let ticks = i64::from(timestamp.wrapping_sub(heard.timestamp).cast_signed());
@@ -658,6 +680,37 @@ mod tests {
             let why = ear.recording(now, ALAW, &of_a_phone).unwrap_err();
             assert_eq!(why, "nothing that the engine plays");
         }
+    }
+
+    /// On hold somebody hears music. All of it is one stream, whose numbers go on.
+    #[test]
+    fn music_in_the_middle_of_a_call() {
+        let (mut voice, mut ear) = (voice(), Ear::default());
+        let (mut now, mut music) = (Duration::ZERO, 0_u16);
+        for turn in 1..=3 {
+            for _ in 0..50 {
+                let (mut packet, _) = voice.due(now, false).unwrap();
+                now = voice.next;
+                let number = u16::from_be_bytes([packet[2], packet[3]]).wrapping_add(music);
+                packet[2..4].copy_from_slice(&number.to_be_bytes());
+                assert_eq!(ear.packet(now, ALAW, &packet), Ok(()));
+                // What comes next has the next number, and is of the same length.
+                let time = u32::from_be_bytes(*packet[4..].first_chunk().unwrap());
+                let mut next = packet.clone();
+                next[2..4].copy_from_slice(&number.wrapping_add(1).to_be_bytes());
+                next[4..8].copy_from_slice(&time.wrapping_add(SAMPLES).to_be_bytes());
+                next[12..].fill(0x35);
+                if voice.sent % 50 == 0 {
+                    music += 1;
+                    assert_eq!(ear.recording(now + EVERY, ALAW, &next), Ok(()));
+                    next[8] ^= 1;
+                    assert!(ear.recording(now + EVERY, ALAW, &next).is_err());
+                }
+            }
+            assert_eq!(ear.recording.as_ref().unwrap().packets, turn);
+            assert_eq!(ear.recording.as_ref().unwrap().length, BLOCK);
+        }
+        assert_eq!(ear.heard[&7].packets, 150);
     }
 
     /// The time goes on as before, and so do the numbers.

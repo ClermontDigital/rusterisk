@@ -760,7 +760,7 @@ Nothing in this part is done today. **Planned:** marks where the parts above com
 | Not built yet | Named in |
 |---|---|
 | A release job that publishes the images, and whose page names their digests and their commit | 4.4, 5.2, 6, 8.1, 8.5 |
-| Lines to a provider, calls in apps and browsers, voicemail | 2, 5.2, 9, 10, 11 |
+| Lines to a provider, calls in apps and browsers | 2, 5.2, 9, 10, 11 |
 | The lines for 443 and 5061 in the compose file. Until then nothing answers on these two | 3.3, 7, 11 |
 | The front for desk phones on 5061, with its name | 3.3, 5.2, 6, 8.4, 9, 11 |
 | Certificates, from a program of ours or by hand | 3.4, 6, 9 |

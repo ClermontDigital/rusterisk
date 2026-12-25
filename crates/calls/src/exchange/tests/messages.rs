@@ -370,13 +370,15 @@ fn rounds_during_a_message() {
         sdp: sdp("ours"),
     });
     assert_eq!(bench.ours(A, id), [accept]);
+    // There is nobody who could hear music.
+    assert_eq!(bench.turns(A, true, false), []);
     assert_eq!(bench.wait(10), []);
 
     // One that is of no use changes nothing.
     let id = OfferId { n: 2, ..T0 };
     let sdp = Some(sdp("nonsense"));
     assert_eq!(bench.signal(SignalEvent::Offered { leg, id, sdp }).len(), 2);
-    let why = Unusable::NoCodec;
+    let why = Unusable::NoCommonCodec;
     let out = bench.sound(SoundEvent::Unusable { leg, id, why });
     let why = Rejection::NotAcceptable;
     assert_eq!(out, [Output::Signal(SignalOrder::Reject { leg, id, why })]);

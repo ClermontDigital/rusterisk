@@ -19,6 +19,7 @@ mod emergency;
 mod faults;
 mod lines;
 mod messages;
+mod music;
 mod outside;
 mod passed_on;
 mod places;

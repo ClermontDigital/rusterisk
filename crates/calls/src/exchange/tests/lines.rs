@@ -1097,6 +1097,8 @@ fn both_ends_can_agree_again() {
         let out = bench.sound(SoundEvent::NoNews { leg, id });
         assert_eq!(out.len(), 1);
         assert_eq!(bench.ours(from, OfferId { n: 1, ..T0 }).len(), 1);
+        // In a call for help nobody hears music in place of the other one.
+        assert_eq!(bench.turns(from, false, false), []);
     }
     bench.ends_with(ONE);
 }
