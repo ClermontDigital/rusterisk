@@ -16,7 +16,7 @@ use types::{
 use crate::{
     clip::{self, Playing},
     complaints::Complaints,
-    leg::{Leg, Packet, Problem, Stray, Task},
+    leg::{Leg, Packet, Problem, Recorded, Stray, Taken, Task},
     rtcp,
     sdp::Direction,
     way::Peer,
@@ -58,6 +58,8 @@ pub struct Out {
     /// The port to send from, where to, and what.
     pub packets: Vec<Packet>,
     pub events: Vec<SoundEvent>,
+    /// For whoever writes messages down.
+    pub recorded: Vec<Recorded>,
 }
 
 /// Every phone that is in a call, and the way between them.
@@ -148,10 +150,17 @@ impl Sound {
         let other = self.legs.get(&leg).and_then(|leg| leg.joined);
         self.step(leg, other, out, |leg, other, out| {
             let was_quiet = leg.is_quiet;
-            if let Some(frame) = leg.take(now, from, packet)
-                && let Some(other) = other
-            {
-                out.packets.extend(other.send(now, &frame, packet));
+            if let Some(frame) = leg.take(now, from, packet) {
+                match leg.records(now, &frame, packet) {
+                    Some(Taken::Sound(recorded)) => out.recorded.push(recorded),
+                    Some(Taken::Key(digit)) => {
+                        out.events.push(SoundEvent::Digit { leg: leg.id, digit });
+                    }
+                    None => {}
+                }
+                if let Some(other) = other {
+                    out.packets.extend(other.send(now, &frame, packet));
+                }
             }
             if was_quiet && !leg.is_quiet {
                 out.events.push(SoundEvent::FirstSound { leg: leg.id });
@@ -235,6 +244,14 @@ impl Sound {
             },
             SoundOrder::Silence { leg } => {
                 self.step(leg, None, out, |leg, _, _| leg.stop_playing());
+            }
+            SoundOrder::TakeMessage { leg } => {
+                let is_alone = self.legs.get(&leg).is_none_or(|leg| leg.joined.is_none());
+                if is_alone && leg.lane == Lane::Ordinary {
+                    self.step(leg, None, out, |leg, _, _| leg.takes_message());
+                } else {
+                    self.refuse(leg, "nobody can leave a message there", out);
+                }
             }
             SoundOrder::Start { leg } => {
                 self.step(leg, None, out, |leg, _, _| leg.starts());
@@ -537,11 +554,13 @@ impl Sound {
         let mut legs = timers.iter().flatten().map(|(_, leg)| *leg);
         let is_emergency = legs.any(|leg| leg.lane == Lane::Emergency);
         let (packets, events) = (out.packets.len(), out.events.len());
+        let recorded = out.recorded.len();
         let work = || work(&mut leg, other.as_deref_mut(), out);
         let result = catch_unwind(AssertUnwindSafe(work)).ok();
         if result.is_none() {
             out.packets.truncate(packets);
             out.events.truncate(events);
+            out.recorded.truncate(recorded);
         }
         if result.is_some() || is_emergency {
             let legs = [Some(leg), other].into_iter().flatten();
