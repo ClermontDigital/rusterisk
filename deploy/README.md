@@ -8,14 +8,17 @@ lie in `/etc/rusterisk` beside `compose.yaml` and `.env`, and root types them.
     ./back-server restore              the same, after the pages were open
     ./replace engine|phones|web|certificates NAME@sha256:...
 
-Each stops at the first line that fails, says which line that was, and what to type next. An image
+Each stops at the first line that fails, says which line that was, and what to type next. Each asks
+Docker first whether `compose.yaml` and `.env` are right, before it asks or stops anything. An image
 is always a name with its digest, without a port in the name. Each waits until Docker calls the new
 container healthy, and then asks Docker itself whether it is. So the images of the server, `engine`,
 `phones` and `web` need a health check.
 
 Only one of the three works at a time. Each takes a lock on the folder `/etc/rusterisk` (`flock`),
 and one that finds it taken says so and ends. A script that waits for a yes holds up no other one:
-it gives the lock back for that time, and looks again after the yes at what it has read before.
+it gives the lock back for that time, and looks again after the yes at what it has read before. It
+waits for the yes for 5 minutes. Whatever else starts a container of this installation by itself
+has to take the same lock, and wait for it.
 
 After `./back-server`, links in mails that were sent during the trial never work, and voicemail
 messages of the last 3 days that nobody has heard are mailed again.
@@ -25,14 +28,42 @@ run with the real server and the real engine. "Installation, updates and backups
 [the contract](../docs/ARCHITECTURE.md) says what the scripts need of the server: the file that says
 that it is on trial, and the commands `calls`, `check-database` and `restored`.
 
+## The compose file
+
+`deploy/compose.yaml` is the compose file of an installation, and `deploy/example.env` names every
+line of the `.env` beside it. It has four services: `engine`, `phones`, `web` and `server`. The
+scripts change the image lines of `.env`, and never the compose file. Neither front publishes its
+port yet. **It is not for use yet,** and says so in its first line, until it has run with the real
+images.
+
+`deploy/compose.jq` is the list of what the file says: for each service its user, its network, its
+limits, its mounts and its settings. A key or a setting that the list does not name is a mistake,
+whatever it is, so nobody has to think of each one that must not be there. `deploy/try.sh` holds
+the file to the list as it is written. `deploy/real/run.sh compose` holds what Compose reads from
+it, and what Docker starts from it.
+
+The folders with data are no volumes of Docker. They lie below `/var/lib/rusterisk`, and a person
+makes them before the first start. Docker makes none of them, so a folder that is missing stops
+its service, and no empty one takes its place.
+
+Only `compose.yaml` and `.env` count. `.env` names the compose file, so Compose reads no second
+file that lies beside it, and the scripts take no setting and nothing about Compose from the shell.
+Each bridge has a fixed network that no phone is on.
+
+The four keys of the server are files in `/etc/rusterisk` from the first day, with owner 10001 and
+mode 0400, and empty until they are used. The server reads one only when `.env` names its place.
+So the compose file is the same on every machine, and a new one takes its place whole.
+
 ## Trying them
 
     deploy/try.sh           every way through the three scripts
     deploy/try.sh breaks    takes each rule out once, in a copy, and expects the checks to notice
+    deploy/try.sh breaks replace 1/2    the same for the rules of one file, and for a share of them
 
-`try.sh` needs bash and nothing else. It puts stand-ins for `docker`, `flock`, `sync`, `ln`, `cp` and
-`sleep` in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is
-written. It stops each script after every line as a power cut would, lets each command fail, stops
+`try.sh` needs bash and ruby, and jq for the compose file. Ruby reads that file, and it gives a script a terminal of
+its own, so that a question stands on a screen. It puts stand-ins for `docker`, `flock`, `sync`, `ln`, `cp` and `sleep`
+in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is written.
+It stops each script after every line as a power cut would, lets each command fail, stops
 it by hand at every `sync`, and then goes the way that the script names. A line that begins with
 `WRONG` means that this way did not lead to a good end.
 
@@ -41,7 +72,7 @@ authors expect of `docker`.
 
 ## With the real docker
 
-    sudo deploy/real/run.sh update-server|back-server|replace|docker
+    sudo deploy/real/run.sh update-server|back-server|replace|docker|compose
 
 **Only on a machine that is thrown away afterwards.** It writes `/etc/rusterisk`,
 `/var/lib/rusterisk` and `/var/lib/rusterisk-told`, takes port 80, removes containers and restarts Docker. So it refuses
@@ -52,7 +83,7 @@ disk: only a file system of its own that holds 1 MiB at most, and with no more t
 holds all of this.
 
 There the three scripts run as they are, as root, with the real `docker`. The images are stand-ins,
-and so is the compose file: three services without a network, `server`, `engine` and `phones`, each
+and in the first four parts so is the compose file: three services without a network, `server`, `engine` and `phones`, each
 with the health check of the server's image, and none of them waits for another. The run builds
 the images from `deploy/real/`: a small program that keeps a text file where the server has its
 database, and that answers `calls` and `check-database` as the run tells it. They come from a registry of the run's own, because the
@@ -66,6 +97,14 @@ that the script or the guide names, at once where a person would type at once. A
 typed while the first one waits for Docker, and while it waits for a yes. The part `docker`
 looks at what Docker itself does at the places where the scripts count on it, and prints one line
 for each.
+
+The part `compose` takes the compose file of an installation as it is, with the same stand-in
+images. It holds what Compose reads from that file to the list, looks at each container that Docker
+has made from it, takes a folder and the file of a key away to see that Docker makes neither, and
+runs each of the three scripts once. It puts a small network of its own beside the machine, with a
+listener in it, and looks which container gets an answer from there: the server does, and a front
+does not. That network has names of its own. If one of them is there already, the look ends
+there, and it takes away only what it has made, after a stop as well.
 
 `replace` waits 12 s before it looks once more at what it has started. The run lets these 12 s
 pass at once (`deploy/real/quick/sleep`), except in the cases that are about that wait.

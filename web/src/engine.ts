@@ -1,6 +1,6 @@
 // What the status says about the call engine.
 
-import type { Problem, Status } from "./api.ts";
+import type { Problem, SecondPlace, Status } from "./api.ts";
 
 // The server gives these two reasons for a waiting change in words that begin so, and nothing else
 // in the status tells them apart. A test compares them with the server.
@@ -101,6 +101,8 @@ const isText = (value: unknown) => typeof value === "string";
 /** One that was removed. Nobody may know any more whose it was. */
 const isPhone = (one: { username: string; extension: string | null }) =>
   isText(one?.username) && (one.extension === null || isText(one.extension));
+const isSecondPlace = (one: SecondPlace) =>
+  [one?.username, one?.extension, one?.address, one?.also_at].every(isText);
 
 /**
  * Whether this page knows everything that the status says. The server may have been updated since
@@ -109,6 +111,7 @@ const isPhone = (one: { username: string; extension: string | null }) =>
 export function isUnderstood(status: Status): boolean {
   const { engine_trouble: trouble, engine_status: said, emergency, pending } = status;
   const { set_aside: aside, older_copy: older, removed_phones: removed } = status;
+  const places = status.second_places ?? [];
   return (
     ["connected", "unreachable"].includes(status.engine) &&
     (trouble === null || (isText(trouble?.kind) && isText(trouble.reason))) &&
@@ -131,6 +134,8 @@ export function isUnderstood(status: Status): boolean {
     (removed === null
       ? status.pending_changes
       : Array.isArray(removed) && removed.every(isPhone)) &&
+    Array.isArray(places) &&
+    places.every(isSecondPlace) &&
     ["ready", "failing"].includes(status.journal) &&
     [status.push?.apns, status.push?.fcm, status.mail].every((state) => SERVICE.includes(state)) &&
     ["ready", "full", "unreadable", "off"].includes(status.voicemail?.state) &&
