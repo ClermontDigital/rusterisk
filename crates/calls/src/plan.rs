@@ -75,18 +75,30 @@ pub fn can_hear(kind: DeviceKind, number: EmergencyNumber) -> bool {
     is_desk && number.to_send() != "106"
 }
 
-/// All lines, in the order of the site, for a call for help. `room` says what each has for it, and
-/// whether one of its calls can end for this one if it refuses all the same.
-pub fn lines(site: &Site, room: impl Fn(&Trunk) -> (Room, bool)) -> Vec<Line> {
+/// What a line has for a call for help. See `Line`.
+#[derive(Debug, Clone, Copy)]
+pub struct ForHelp {
+    pub room: Room,
+    pub can_guess: bool,
+    pub has_just_ended: bool,
+}
+
+/// All lines, in the order of the site, for a call for help.
+pub fn lines(site: &Site, has: impl Fn(&Trunk) -> ForHelp) -> Vec<Line> {
     let has_route = |trunk: TrunkId| site.emergency.iter().any(|route| route.trunk == trunk);
     let lines = site.trunks.iter().map(|trunk| {
-        let (room, can_guess) = room(trunk);
+        let ForHelp {
+            room,
+            can_guess,
+            has_just_ended,
+        } = has(trunk);
         Line {
             trunk: trunk.id,
             office: trunk.office,
             has_route: has_route(trunk.id),
             room,
             can_guess,
+            has_just_ended,
         }
     });
     lines.collect()

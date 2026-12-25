@@ -19,6 +19,7 @@ mod lines;
 mod places;
 mod random;
 mod reach;
+mod redials;
 mod room;
 mod rounds;
 mod ways;
@@ -484,6 +485,7 @@ fn one_call() {
             to: called,
             shown,
             call: Some(_),
+            may_be_help: false,
             sdp: offer,
         }),
     ] = &out[..]

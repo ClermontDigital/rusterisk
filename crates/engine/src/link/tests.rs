@@ -1028,11 +1028,16 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         calls: u16::MAX,
         minutes: u32::MAX,
         seen_at: Some(anywhere),
+        seen_port: Some(u16::MAX),
         unlisted: vec![anywhere; limits::STRANGE_THINGS_TOLD],
         unknown: vec![
             types::Dialled::parse(&"7".repeat(limits::DIALLED_CHARACTERS)).unwrap();
             limits::STRANGE_THINGS_TOLD
         ],
+        lacks_password: false,
+        signed_in_elsewhere: false,
+        held_back: false,
+        why_failed: Some("w".repeat(limits::WHY_FAILED_CHARACTERS).into()),
     };
     let lines = 0..u32::try_from(limits::TRUNKS).unwrap();
     let status = Event::Status(Box::new(EngineStatus {

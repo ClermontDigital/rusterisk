@@ -21,12 +21,12 @@ use link::Tried;
 use types::{
     Cause, Clip, Destination, EmergencyNumber, FullNumber, Gone, LegId, OfferId, Sdp, Shown,
     SignalEvent, SignalOrder, SoundEvent, SoundKind, SoundOrder, ToSend, TrunkId,
-    limits::{GIVE_UP_LINE, LINES_AT_ONCE, SENTENCE_READY_WITHIN, SENTENCE_TIME},
+    limits::{GIVE_UP_LINE, LINES_AT_ONCE, SENTENCE_AFTER, SENTENCE_READY_WITHIN, SENTENCE_TIME},
 };
 
 use crate::{
     call::{OURS, Outcome, cause_of},
-    help::{Caller, Line, News, Search, Step, Why},
+    help::{Caller, Line, News, Room, Search, Step, Why},
     leg::{End, Leg, Office},
     places::{Listener, Stage},
     reach::Reach,
@@ -44,6 +44,8 @@ pub struct About {
     pub shown: Option<Shown>,
     /// For whom the time counts in which the sentence is heard. `None`: nobody knows.
     pub whose: Option<Whose>,
+    /// Not before that, a line is tried or the sentence begins.
+    pub goes_out: Duration,
     /// What each entry about it says. This one is for a call that no line gets.
     pub entry: Attempt,
 }
@@ -66,8 +68,11 @@ pub struct Help {
     begins_by: Option<Duration>,
     /// Since when no line has a call of this one.
     idle_since: Duration,
-    /// `None`: it has broken, or has not begun.
+    /// Since when nothing rings, if nothing does.
+    quiet_since: Duration,
+    /// `None`: it has broken, or the call still waits.
     search: Option<Search>,
+    broken_at: Option<Duration>,
     /// Calls on lines, until one of them has the caller.
     tried: Vec<OnLine>,
     /// Of those that have answered, the one that the caller gets.
@@ -77,6 +82,8 @@ pub struct Help {
     reach: Reach,
     /// It ends because nobody could be reached any more.
     is_lost: bool,
+    has_heard_sentence: bool,
+    dial: Option<Dial>,
     /// Lines that have an entry.
     written: BTreeSet<TrunkId>,
     has_entry: bool,
@@ -131,6 +138,13 @@ pub struct Try {
     pub makes_room: bool,
 }
 
+/// What counts for the next call of the same caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dial {
+    HungUp,
+    Answered,
+}
+
 /// What the exchange has to do after a step.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -140,6 +154,7 @@ pub struct Report {
     pub hears_sentence: bool,
     pub has_caught: bool,
     pub is_lost: bool,
+    pub dial: Option<Dial>,
 }
 
 impl OnLine {
@@ -175,7 +190,10 @@ impl Help {
             record,
             reach,
             is_lost: false,
+            has_heard_sentence: false,
+            dial: None,
             idle_since: listener.since,
+            quiet_since: listener.since,
             listener,
             lines: Vec::new(),
             site_has_lines: false,
@@ -186,6 +204,7 @@ impl Help {
             tone: Tone::Nothing,
             begins_by: None,
             search: None,
+            broken_at: None,
             tried: Vec::new(),
             first: None,
             other: None,
@@ -199,19 +218,8 @@ impl Help {
     }
 
     pub fn begin(&mut self, sdp: Option<Sdp>, office: &mut Office) -> Outcome {
-        let caller = Caller {
-            office: self.about.entry.office,
-            hears_sentence: self.about.can_hear,
-            rang: None,
-        };
-        let (has_place, lines, now) = (self.listener.has_place, &self.lines, office.now);
-        let begun = office.catch(|| Search::begin(caller, has_place, lines, now));
-        let steps = if let Some((search, steps)) = begun {
-            self.search = Some(search);
-            steps
-        } else {
-            self.without_search(None)
-        };
+        self.listener.stage = Stage::Waits;
+        let steps = self.next(None, office);
         // Whoever is told no at once gets no place in sound.
         if !matches!(steps[..], [Step::Refuse(_)]) {
             self.caller.open(office);
@@ -247,6 +255,20 @@ impl Help {
 
     pub fn whose(&self) -> Option<&Whose> {
         self.about.whose.as_ref()
+    }
+
+    /// Whoever has called does not want this call any more. If a line had it by then, and nothing
+    /// has come of that, it counts.
+    pub fn hangs_up(&mut self) {
+        let is_called = self.tried.iter().any(|line| line.party.leg.in_signalling);
+        let has_answered = self.tried.iter().any(|line| line.answered.is_some());
+        if is_called && !has_answered && !self.has_heard_sentence {
+            self.dial = Some(Dial::HungUp);
+        }
+    }
+
+    fn waits(&self) -> bool {
+        self.listener.stage == Stage::Waits
     }
 
     pub fn hears_sentence(&self) -> bool {
@@ -285,6 +307,7 @@ impl Help {
             hears_sentence: !is_over && self.hears_sentence(),
             has_caught,
             is_lost: self.is_lost,
+            dial: self.dial.take(),
         }
     }
 
@@ -297,8 +320,11 @@ impl Help {
             self.caller.next_due(line),
             line.and_then(|line| line.next_due(Some(&self.caller))),
         ];
-        // Without a line and without a place, there is nothing to look for.
-        let can_look = !self.tried.is_empty() || (self.site_has_lines && self.listener.has_place);
+        // Without a line and without a place, there is nothing to look for. But that is for the
+        // search to say, until the caller hears it.
+        let can_look = !self.hears_sentence()
+            || !self.tried.is_empty()
+            || (self.site_has_lines && self.listener.has_place);
         let search = self.search.as_ref().filter(|_| can_look);
         let search = search.filter(|_| !self.is_joined());
         let answered = self.tried.iter().filter_map(|line| line.answered);
@@ -306,6 +332,7 @@ impl Help {
         let times = [
             self.begins_by,
             self.ends(),
+            self.waits().then_some(self.about.goes_out),
             search.and_then(Search::next_due),
             (!self.is_idle()).then(|| self.reach.asks_at()),
         ];
@@ -315,8 +342,23 @@ impl Help {
 
     /// Nobody hears the sentence for ever, and nobody else is cut off by the time.
     fn ends(&self) -> Option<Duration> {
-        let ends = self.idle_since.saturating_add(SENTENCE_TIME);
-        self.is_idle().then_some(ends)
+        if self.is_idle() {
+            return Some(self.idle_since.saturating_add(SENTENCE_TIME));
+        }
+        // Then nobody ends what is tried, and a call that never rings would go on for ever.
+        let broken_at = self
+            .broken_at
+            .filter(|_| !self.is_joined() && !self.rings())?;
+        Some(if self.about.can_hear {
+            let since = broken_at.max(self.quiet_since);
+            since.saturating_add(SENTENCE_TIME)
+        } else {
+            self.quiet_since.saturating_add(SENTENCE_AFTER)
+        })
+    }
+
+    fn rings(&self) -> bool {
+        self.tried.iter().any(|line| line.rings)
     }
 
     /// No line has a call of this one.
@@ -330,7 +372,8 @@ impl Help {
             return Err(Cause::NoTrunk);
         }
         if !self.is_idle() {
-            for leg in self.reach.asks(office.now) {
+            let hears_caller = self.caller.now().is_some();
+            for leg in self.reach.asks(hears_caller, office.now) {
                 office.signal(SignalOrder::Ask { leg });
             }
         }
@@ -361,6 +404,9 @@ impl Help {
         }
         match event {
             SignalEvent::Gone { why, .. } => {
+                if matches!(why, Gone::HungUp | Gone::Cancelled) {
+                    self.hangs_up();
+                }
                 self.caller.leg.in_signalling = false;
                 return Err(cause_of(why));
             }
@@ -483,6 +529,7 @@ impl Help {
             SoundEvent::Quiet { .. } => self.listener.falls_quiet(office.now),
             SoundEvent::FirstSound { .. } => self.listener.is_heard(),
             SoundEvent::Agreed { .. }
+            | SoundEvent::Unlisted { .. }
             | SoundEvent::Ready { .. }
             | SoundEvent::Direction { .. }
             | SoundEvent::Played { .. }
@@ -534,6 +581,13 @@ impl Help {
     /// Asks the search. If that breaks, the calls that the lines have go on, and no other one
     /// begins.
     fn next(&mut self, news: Option<(TrunkId, News)>, office: &mut Office) -> Vec<Step> {
+        if self.waits() {
+            return if office.now < self.about.goes_out {
+                Vec::new()
+            } else {
+                self.begin_search(office)
+            };
+        }
         if let Some(mut search) = self.search.take() {
             let (lines, now) = (&self.lines, office.now);
             let answer = office.catch(|| {
@@ -547,8 +601,47 @@ impl Help {
                 self.search = Some(search);
                 return steps;
             }
+            self.broken_at = Some(now);
         }
         self.without_search(news)
+    }
+
+    fn begin_search(&mut self, office: &mut Office) -> Vec<Step> {
+        self.listener.stage = Stage::Tries;
+        self.quiet_since = office.now;
+        let caller = Caller {
+            office: self.about.entry.office,
+            hears_sentence: self.about.can_hear,
+            rang: None,
+        };
+        let (has_place, lines, now) = (self.listener.has_place, &self.lines, office.now);
+        let begun = office.catch(|| Search::begin(caller, has_place, lines, now));
+        if let Some((search, steps)) = begun {
+            self.search = Some(search);
+            return steps;
+        }
+        self.broken_at = Some(now);
+        let tries = self.first_lines().map(|trunk| Step::Try {
+            trunk,
+            makes_room: false,
+            why: Why::Fault,
+        });
+        let steps: Vec<_> = tries.collect();
+        if self.about.can_hear || steps.is_empty() {
+            return [steps, self.without_search(None)].concat();
+        }
+        steps
+    }
+
+    /// The lines to call if nobody can say which one is next. The right address still comes first,
+    /// but not before a line that has room.
+    fn first_lines(&self) -> impl Iterator<Item = TrunkId> {
+        let office = self.about.entry.office;
+        let is_other = |line: &Line| office.is_some_and(|office| office != line.office);
+        let mut lines = self.lines.clone();
+        lines.retain(|_| self.listener.has_place);
+        lines.sort_by_key(|line| (line.room != Room::Free, is_other(line), !line.has_route));
+        lines.into_iter().take(LINES_AT_ONCE).map(|line| line.trunk)
     }
 
     fn without_search(&self, news: Option<(TrunkId, News)>) -> Vec<Step> {
@@ -559,12 +652,13 @@ impl Help {
             let ends = others.map(|trunk| Step::End { trunk, why });
             return iter::once(Step::Connect(trunk)).chain(ends).collect();
         }
-        let step = if self.tried.iter().any(|line| line.rings) {
+        let step = if self.rings() {
             (self.tone != Tone::Ringing).then_some(Step::Ring)
         } else if self.about.can_hear {
             (!self.hears_sentence()).then_some(Step::Sentence(Why::Fault))
         } else {
-            Some(Step::Refuse(Why::Fault))
+            // What is tried can still ring, and `ends` says how long that may take.
+            self.tried.is_empty().then_some(Step::Refuse(Why::Fault))
         };
         step.into_iter().collect()
     }
@@ -588,8 +682,12 @@ impl Help {
 
     fn take_line(&mut self, trunk: TrunkId, now: Duration) -> Option<OnLine> {
         let n = self.tried.iter().position(|line| line.trunk == trunk)?;
+        let line = self.tried.remove(n);
         self.idle_since = now;
-        Some(self.tried.remove(n))
+        if line.rings {
+            self.quiet_since = now;
+        }
+        Some(line)
     }
 
     fn follow(&mut self, steps: Vec<Step>, office: &mut Office) -> Outcome {
@@ -693,6 +791,7 @@ impl Help {
                 name: None,
             },
             call: None,
+            may_be_help: false,
             sdp,
         });
         let tried = Tried {
@@ -732,7 +831,7 @@ impl Help {
             office.signal(SignalOrder::Progress { leg, early: None });
         }
         self.tone = Tone::Ringing;
-        self.listener.stage = Stage::Tries;
+        self.listener.stops_listening(office.now);
         self.begins_by = None;
     }
 
@@ -740,10 +839,9 @@ impl Help {
         let entry = self.last_entry();
         self.entries.extend(entry);
         self.has_entry = true;
+        self.has_heard_sentence = true;
         self.tone = Tone::Sentence;
-        self.listener.stage = Stage::Listens;
-        self.listener.since = office.now;
-        self.listener.heard_since = None;
+        self.listener.begins_to_listen(office.now);
         if !self.is_given() {
             self.begins_by = Some(office.now.saturating_add(SENTENCE_READY_WITHIN));
         }
@@ -847,11 +945,26 @@ impl Help {
         self.give(None, Some(b), office);
         line.party.has_agreed(OURS, line.tells);
         self.tone = Tone::Nothing;
+        self.dial = Some(Dial::Answered);
         self.listener.stage = Stage::Talks;
         self.begins_by = None;
         let shown = line.shown.clone();
         self.write(Tried { trunk, shown }, true, office.now);
         self.other = Some(line);
+    }
+
+    /// What counts of it when somebody else needs the place.
+    fn look_ahead(&mut self) {
+        let has_broken = self.broken_at.filter(|_| !self.tried.is_empty());
+        let (expects_until, has_round) = match &self.search {
+            Some(search) => (search.expects_until(), search.has_round()),
+            None => (
+                has_broken.map_or(Duration::ZERO, |at| at.saturating_add(SENTENCE_AFTER)),
+                false,
+            ),
+        };
+        self.listener.expects_until = expects_until;
+        self.listener.has_round = has_round && self.site_has_lines;
     }
 
     /// Does what can be done now.
@@ -886,6 +999,7 @@ impl Help {
             }
             while self.caller.go_on(None, office) {}
         }
+        self.look_ahead();
         Ok(())
     }
 }
