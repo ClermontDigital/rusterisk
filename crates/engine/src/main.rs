@@ -45,6 +45,7 @@ use crate::{
     exchange::{ExchangeThread, Rules, bell},
     files::{Folder, InUse},
     journal::{Book, Journal},
+    kept::Places,
     link::{DISK_IS_SLOW, Link, LinkThread, no_site, no_way_in},
     log::{Lines, Log},
     memory::{Memory, Meter, Used},
@@ -69,7 +70,7 @@ use tokio::{
 };
 use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
-use types::{DatabaseId, Registration, limits::SERVER_USER};
+use types::{DatabaseId, limits::SERVER_USER};
 
 /// How the program ends if nobody knows what it was asked for.
 const WRONG_USE: u8 = 2;
@@ -333,7 +334,7 @@ struct Engine<R, S, B> {
     socket: UdpSocket,
     ports: Ports,
     link: Link,
-    phones: Vec<Registration>,
+    phones: Places,
     disk: Disk,
     journal: Journal,
     used: Used,

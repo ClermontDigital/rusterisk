@@ -4,7 +4,7 @@ use std::{
 };
 
 use tempfile::TempDir;
-use types::Repeatable;
+use types::{Registration, Repeatable};
 
 use super::*;
 use crate::{
@@ -402,14 +402,15 @@ fn two_sites() -> MadeUp {
 
 const PHONES: &str = "registrations.json";
 
-fn phones(count: usize) -> Vec<Registration> {
+fn phones(count: usize) -> Places {
     let phone = Registration {
         device: types::DeviceId::parse("d0000000000000101").unwrap(),
         contact: "sip:phone@192.168.1.5".into(),
         address: ([192, 168, 1, 5], 5060).into(),
         seconds_left: 3000,
     };
-    vec![phone; count]
+    let (phones, homes) = (vec![phone; count], Vec::new());
+    Places { phones, homes }
 }
 
 fn now(seconds: u64) -> Now {
@@ -444,7 +445,7 @@ fn one_failure_after_the_other_leaves_out_more() {
     };
     for (n, expected) in starts.into_iter().enumerate() {
         let (kept, site) = start_on("this", &files);
-        let known = kept.read_phones(now(5).wall).len();
+        let known = kept.read_phones(now(5).wall).phones.len();
         assert_eq!(known, if n < 3 { 2 } else { 0 }, "{n}");
         assert_eq!(look((kept, site)), expected, "{n}");
         // Nothing more goes when it was the power.
@@ -1691,7 +1692,7 @@ fn whatever_the_server_sends_the_engine_goes_on() {
 /// where they were.
 #[test]
 fn an_engine_without_phones_does_not_forget_where_they_are() {
-    let known = |files: &MadeUp| start(&copy(files)).0.read_phones(now(5).wall).len();
+    let known = |files: &MadeUp| start(&copy(files)).0.read_phones(now(5).wall).phones.len();
     let with_two = |files: MadeUp| {
         let mut before = Phones::default();
         before.set(now(5), phones(2), false);
@@ -1739,7 +1740,7 @@ fn where_the_phones_are_is_written_when_the_disk_has_room_again() {
     assert_eq!(files.steps(), steps);
     files.fail(0..0);
     kept.due(at(15));
-    assert_eq!(start(&copy(&files)).0.read_phones(now(10).wall).len(), 2);
+    assert_eq!(start(&copy(&files)).0.read_phones(now(10).wall).phones.len(), 2);
 }
 
 /// The desk phone in each site.

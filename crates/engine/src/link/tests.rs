@@ -138,10 +138,11 @@ impl Bench {
     }
 
     /// The exchange and the network both use what the server has sent.
-    fn use_site(&self) -> Arc<Site> {
-        let Task::Site(site, use_it) = self.task() else {
+    fn use_site(&self, expected: ComesFrom) -> Arc<Site> {
+        let Task::Site(site, from, use_it) = self.task() else {
             panic!("not a site");
         };
+        assert_eq!(from, expected);
         for _ in 0..USERS_OF_A_SITE {
             use_it.try_send(()).unwrap();
         }
@@ -181,7 +182,7 @@ fn the_engine_greets_first_and_says_what_it_uses() {
     server.greet();
     assert!(matches!(bench.task(), Task::ServerHere(true)));
     server.say(&apply(Site { revision: 8, ..old }));
-    bench.use_site();
+    bench.use_site(ComesFrom::Server);
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
     // The next connection hears of the new one.
     drop(server);
@@ -302,7 +303,7 @@ fn a_site_is_applied_once_all_threads_use_it() {
     new.revision = 8;
     new.extensions[1].devices.clear();
     server.say(&apply(new.clone()));
-    let Task::Site(found, use_it) = bench.task() else {
+    let Task::Site(found, ComesFrom::Server, use_it) = bench.task() else {
         panic!("not a site");
     };
     assert_eq!(*found, new);
@@ -324,7 +325,7 @@ fn a_site_that_cannot_be_saved_is_used_all_the_same() {
     assert!(!bench.status(&mut server).saved);
     let mut apply_next = |revision, saved| {
         server.say(&apply(Site { revision, ..site() }));
-        assert_eq!(bench.use_site().revision, revision);
+        assert_eq!(bench.use_site(ComesFrom::Server).revision, revision);
         let mut heard = Vec::new();
         while !matches!(heard.last(), Some(Event::Applied { .. })) {
             heard.push(server.next().unwrap());
@@ -361,7 +362,7 @@ fn a_site_that_the_others_did_not_take_is_refused() {
             revision: 8,
             ..site()
         }));
-        let Task::Site(_, use_it) = bench.task() else {
+        let Task::Site(_, _, use_it) = bench.task() else {
             panic!("not a site");
         };
         for _ in 0..uses {
@@ -434,7 +435,7 @@ fn a_site_with_a_mistake_is_refused_by_this_thread_alone() {
         ..Allow::default()
     };
     server.say(&Order::Apply { site, allow });
-    bench.use_site();
+    bench.use_site(ComesFrom::Server);
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
 }
 
@@ -759,7 +760,7 @@ fn the_status_says_so_while_the_engine_knows_no_phones() {
         assert_eq!(*status.warnings, [NO_LIST.into()]);
     }
     server.say(&apply(site()));
-    bench.use_site();
+    bench.use_site(ComesFrom::Server);
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
     assert!(bench.status(&mut server).warnings.is_empty());
 }
@@ -1080,7 +1081,7 @@ fn a_server_that_has_too_much_gets_no_entries_and_everything_else() {
     let old = site();
     server.say(&apply(Site { revision: 8, ..old }));
     while !matches!(bench.task(), Task::ServerHere(true)) {}
-    bench.use_site();
+    bench.use_site(ComesFrom::Server);
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
     assert_eq!(
         *bench.status(&mut server).warnings,
@@ -1181,7 +1182,7 @@ fn no_order_counts_before_a_greeting_in_our_version() {
     let mut server = bench.server();
     server.greet();
     server.say(&apply(new));
-    bench.use_site();
+    bench.use_site(ComesFrom::Server);
     assert!(matches!(server.hear(), Some(Event::Applied { .. })));
 }
 
@@ -1248,7 +1249,7 @@ fn a_new_site_is_written_down_before_anyone_uses_it() {
     let mut server = bench.server();
     for (revision, is_taken) in [(8, true), (9, false)] {
         server.say(&apply(Site { revision, ..site() }));
-        let Task::Site(_, use_it) = bench.task() else {
+        let Task::Site(_, _, use_it) = bench.task() else {
             panic!("not a site");
         };
         assert_eq!(would_blame(), Some(revision));
@@ -1310,7 +1311,7 @@ fn with_only_a_small_site_it_tries_the_last_one_again_when_nobody_calls() {
         say.send(seen).unwrap();
         server.say(&Order::Alive);
     }
-    let again = bench.use_site();
+    let again = bench.use_site(ComesFrom::Disk);
     // Without its apps, it is not the one of the server.
     assert_eq!((again.revision, again.groups.len()), (0, 1));
     drop(server);
@@ -1400,7 +1401,7 @@ fn a_site_without_phones_waits_while_nobody_knows_what_is_on_the_disk() {
                 let answer = scope.spawn(|| server.hear());
                 while !answer.is_finished() {
                     match bench.tasks.next() {
-                        Some(Task::Site(_, use_it)) => {
+                        Some(Task::Site(_, _, use_it)) => {
                             for _ in 0..USERS_OF_A_SITE {
                                 use_it.try_send(()).unwrap();
                             }
@@ -1432,7 +1433,7 @@ fn a_site_is_applied_to_the_end_although_the_server_has_gone() {
     let mut server = bench.server();
     let revision = 8;
     server.say(&apply(Site { revision, ..site() }));
-    let Task::Site(_, use_it) = bench.task() else {
+    let Task::Site(_, _, use_it) = bench.task() else {
         panic!("not a site");
     };
     drop(server);
@@ -1508,14 +1509,14 @@ fn the_log_says_once_when_no_desk_phone_can_connect() {
             for kind in kinds {
                 let site = Arc::new(only(*kind));
                 let both_use_it = async {
-                    let Some(Task::Site(_, use_it)) = tasks.next() else {
+                    let Some(Task::Site(_, _, use_it)) = tasks.next() else {
                         panic!("not a site");
                     };
                     for _ in 0..USERS_OF_A_SITE {
                         use_it.try_send(()).unwrap();
                     }
                 };
-                let handed_over = async { tokio::join!(desk.hand_over(&site), both_use_it) };
+                let handed_over = async { tokio::join!(desk.hand_over(&site, ComesFrom::Server), both_use_it) };
                 assert!(runtime.block_on(handed_over).0);
             }
         });

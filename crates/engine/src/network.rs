@@ -20,14 +20,15 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    Cause, ContactId, DeviceId, Gone, Lane, LegId, Now, Registration, SignalEvent, SignalOrder,
+    Cause, ContactId, DeviceId, Gone, Lane, LegId, Now, SignalEvent, SignalOrder,
     limits::{self, SIP_BYTES_UDP},
 };
 
 use crate::{
     complaints::Complaints,
     disk::Disk,
-    link::Seen,
+    kept::Places,
+    link::{ComesFrom, Seen},
     queue::{Crowd, Full, Message, Receiver, Sender},
     watchdog::{self, Pulse},
     world::Clock,
@@ -46,7 +47,7 @@ pub const GOODBYE: Duration = Duration::from_secs(1);
 pub enum Order {
     Signal(SignalOrder),
     /// Says when it is in use.
-    Site(Arc<Site>, mpsc::Sender<()>),
+    Site(Arc<Site>, ComesFrom, mpsc::Sender<()>),
     /// Adds who has signed in and who may not, and passes it on.
     Look(Seen, oneshot::Sender<Seen>),
 }
@@ -78,15 +79,15 @@ impl Message for Order {
 pub trait Signalling: Send + 'static {
     fn received(&mut self, now: Now, path: Path, bytes: &[u8], out: &mut Out);
     fn order(&mut self, now: Now, order: SignalOrder, out: &mut Out);
-    fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out);
+    fn site(&mut self, now: Now, site: Arc<Site>, from: ComesFrom, out: &mut Out);
     fn due(&mut self, now: Now, out: &mut Out);
     fn next_due(&self) -> Option<Duration>;
     /// The phones that have signed in.
     fn phones(&self, now: Now) -> Vec<PhoneStatus>;
-    /// The same phones, with all that the next engine needs to call them.
-    fn registrations(&self, now: Now) -> Vec<Registration>;
+    /// All that the next engine needs, so that it can call the same phones and knows their homes.
+    fn places(&self, now: Now) -> Places;
     /// What an earlier engine has said about its phones.
-    fn restore(&mut self, now: Now, kept: Vec<Registration>, out: &mut Out);
+    fn restore(&mut self, now: Now, kept: Places, out: &mut Out);
     /// Who has sent something from where no phone can be, and how often.
     fn dropped(&self) -> Vec<(IpAddr, u32)>;
     /// How many legs there are, also those that only finish their last messages.
@@ -108,8 +109,11 @@ impl Signalling for Sip {
         Sip::order(self, now, order, out);
     }
 
-    fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
-        Sip::site(self, now, site, out);
+    fn site(&mut self, now: Now, site: Arc<Site>, from: ComesFrom, out: &mut Out) {
+        match from {
+            ComesFrom::Server => self.site_from_server(now, site, out),
+            ComesFrom::Disk => Sip::site(self, now, site, out),
+        }
     }
 
     fn due(&mut self, now: Now, out: &mut Out) {
@@ -124,12 +128,17 @@ impl Signalling for Sip {
         Sip::phones(self, now)
     }
 
-    fn registrations(&self, now: Now) -> Vec<Registration> {
-        Sip::registrations(self, now)
+    fn places(&self, now: Now) -> Places {
+        Places {
+            phones: self.registrations(now),
+            homes: self.homes(now),
+        }
     }
 
-    fn restore(&mut self, now: Now, kept: Vec<Registration>, out: &mut Out) {
-        Sip::restore(self, now, kept, out);
+    fn restore(&mut self, now: Now, kept: Places, out: &mut Out) {
+        // First, because a phone without a home gets the place where it is signed in.
+        self.restore_homes(now, kept.homes);
+        Sip::restore(self, now, kept.phones, out);
     }
 
     fn dropped(&self) -> Vec<(IpAddr, u32)> {
@@ -166,7 +175,7 @@ pub struct NetworkThread<S> {
     /// `GOODBYE`, except in tests.
     pub goodbye: Duration,
     /// Where the last engine has seen phones.
-    pub were_here: Vec<Registration>,
+    pub were_here: Places,
     pub disk: Disk,
     pub state: State,
 }
@@ -196,7 +205,7 @@ impl<S: Signalling> NetworkThread<S> {
         // One byte more than allowed, so that `Sip` sees which messages are too long.
         let mut bytes = vec![0; SIP_BYTES_UDP + 1];
         let were_here = mem::take(&mut self.were_here);
-        if !were_here.is_empty() {
+        if were_here != Places::default() {
             self.step(|signalling, now, out| signalling.restore(now, were_here, out));
         }
         while !self.orders.is_over() && !self.has_come(end) {
@@ -234,8 +243,13 @@ impl<S: Signalling> NetworkThread<S> {
     }
 
     fn tell_the_disk(&mut self) {
+        if let Some(homes) = self.disk.late_homes() {
+            let phones = Vec::new();
+            let late = Places { phones, homes };
+            self.step(|signalling, now, out| signalling.restore(now, late, out));
+        }
         let now = self.clock.now();
-        self.disk.phones(now, self.signalling.registrations(now));
+        self.disk.phones(now, self.signalling.places(now));
         self.state.told_disk = now.since_start;
     }
 
@@ -266,8 +280,8 @@ impl<S: Signalling> NetworkThread<S> {
             Order::Signal(order) => {
                 self.step(|signalling, now, out| signalling.order(now, order, out));
             }
-            Order::Site(site, use_it) => {
-                if self.step(|signalling, now, out| signalling.site(now, site, out)) {
+            Order::Site(site, from, use_it) => {
+                if self.step(|signalling, now, out| signalling.site(now, site, from, out)) {
                     // With a new password a phone has to go, and the next engine must not call it.
                     self.tell_the_disk();
                     // Nobody listens any more if the server has gone in the meantime.
@@ -475,7 +489,8 @@ struct Troubles {
 mod tests {
     use std::future::{pending, ready};
 
-    use types::{Caller, ContactState, Dialled};
+    use sip::Home;
+    use types::{Caller, ContactState, Dialled, Registration};
 
     use super::*;
     use crate::{
@@ -484,6 +499,7 @@ mod tests {
         kept::Kept,
         queue::queue,
         test_support::{Diary, HERE, LANES, LONG, hear, leg, phone, record, signed_in},
+        world::SystemRandom,
     };
 
     #[derive(Debug, PartialEq, Eq)]
@@ -495,9 +511,9 @@ mod tests {
         Recovered(usize, usize),
         Busy(bool),
         /// With its revision.
-        Site(u64),
-        /// How many phones.
-        Restored(usize),
+        Site(u64, ComesFrom),
+        /// How many phones, and how many homes.
+        Restored(usize, usize),
     }
 
     /// Answers each message with its length and an event, and then breaks if it began with `BROKEN`.
@@ -544,8 +560,8 @@ mod tests {
         }
 
         /// Breaks if it has a revision like `BROKEN`.
-        fn site(&mut self, _: Now, site: Arc<Site>, _: &mut Out) {
-            self.told.add(Told::Site(site.revision));
+        fn site(&mut self, _: Now, site: Arc<Site>, from: ComesFrom, _: &mut Out) {
+            self.told.add(Told::Site(site.revision, from));
             assert!(site.revision != u64::from(BROKEN), "on purpose");
         }
 
@@ -553,14 +569,18 @@ mod tests {
             vec![signed_in(device(1))]
         }
 
-        fn registrations(&self, _: Now) -> Vec<Registration> {
-            vec![was_here(1)]
+        fn places(&self, _: Now) -> Places {
+            Places {
+                phones: vec![was_here(1)],
+                homes: vec![home(1)],
+            }
         }
 
-        /// Breaks if there are two.
-        fn restore(&mut self, _: Now, kept: Vec<Registration>, _: &mut Out) {
-            self.told.add(Told::Restored(kept.len()));
-            assert!(kept.len() != 2, "on purpose");
+        /// Breaks if there are two phones.
+        fn restore(&mut self, _: Now, kept: Places, _: &mut Out) {
+            let (phones, homes) = (kept.phones.len(), kept.homes.len());
+            self.told.add(Told::Restored(phones, homes));
+            assert!(phones != 2, "on purpose");
         }
 
         fn dropped(&self) -> Vec<(IpAddr, u32)> {
@@ -628,6 +648,14 @@ mod tests {
         }
     }
 
+    fn home(n: u8) -> Home {
+        Home {
+            device: device(n),
+            address: [192, 168, 1, 5].into(),
+            missing: Duration::ZERO,
+        }
+    }
+
     struct Bench {
         told: Diary<Told>,
         address: SocketAddr,
@@ -670,7 +698,7 @@ mod tests {
             to_exchange,
             crowd,
             goodbye: Duration::from_millis(40),
-            were_here: Vec::new(),
+            were_here: Places::default(),
             disk,
             state: State::default(),
         };
@@ -738,16 +766,19 @@ mod tests {
     async fn phones_are_where_the_last_engine_has_seen_them() {
         // With two, it breaks. Then they have to sign in again, and everything else goes on.
         let pulse = Pulse::default();
-        for count in [1, 2] {
+        for (phones, homes) in [(1, 0), (0, 1), (2, 1)] {
             let (mut bench, orders) = bench(false).await;
-            bench.thread.were_here = vec![was_here(1); count];
+            bench.thread.were_here = Places {
+                phones: vec![was_here(1); phones],
+                homes: vec![home(1); homes],
+            };
             let orders = orders.unwrap();
             orders.send(order(Lane::Ordinary, 1)).unwrap();
             drop(orders);
             let run = bench.thread.run(pending(), &pulse);
             time::timeout(LONG, run).await.unwrap();
             let told = bench.told.take();
-            assert_eq!(told[0], Told::Restored(count));
+            assert_eq!(told[0], Told::Restored(phones, homes));
             assert_eq!(*told.last().unwrap(), Told::Order(1));
         }
     }
@@ -757,7 +788,9 @@ mod tests {
         let found = |files: &MadeUp| {
             let copy = files.power_cut(&mut types::Repeatable::new(1));
             let now = Clock::start().now().wall;
-            Kept::open_somewhere(copy).read_phones(now).len()
+            let Places { phones, homes } = Kept::open_somewhere(copy).read_phones(now);
+            assert_eq!(phones.len(), homes.len());
+            phones.len()
         };
         let pulse = Pulse::default();
         // At the end, whoever has asked for it.
@@ -789,7 +822,8 @@ mod tests {
         let (mut bench, _orders) = self::bench(false).await;
         let (use_it, _in_use) = mpsc::channel(1);
         let site = Arc::new(crate::test_support::site());
-        bench.thread.carry_out(Order::Site(site, use_it));
+        let order = Order::Site(site, ComesFrom::Server, use_it);
+        bench.thread.carry_out(order);
         drop(bench.thread);
         bench.disk.run();
         assert_eq!(found(&bench.files), 1);
@@ -1017,20 +1051,74 @@ mod tests {
     #[tokio::test]
     async fn a_new_site_is_in_use_before_it_says_so() {
         let (mut bench, _orders) = bench(false).await;
-        let mut use_site = |revision| {
+        let mut use_site = |revision, from| {
             let site = Site {
                 revision,
                 ..crate::test_support::site()
             };
             let (use_it, mut in_use) = mpsc::channel(1);
-            let order = Order::Site(Arc::new(site), use_it);
+            let order = Order::Site(Arc::new(site), from, use_it);
             bench.thread.carry_out(order);
-            assert_eq!(bench.told.take().first(), Some(&Told::Site(revision)));
+            let told = bench.told.take();
+            assert_eq!(told.first(), Some(&Told::Site(revision, from)));
             in_use.try_recv().is_ok()
         };
-        assert!(use_site(3));
+        assert!(use_site(3, ComesFrom::Server));
+        assert!(use_site(4, ComesFrom::Disk));
         // One that breaks something is not in use.
-        assert!(!use_site(BROKEN.into()));
+        assert!(!use_site(BROKEN.into(), ComesFrom::Server));
+    }
+
+    /// The disk was so slow that the engine has begun without them.
+    #[tokio::test]
+    async fn homes_that_come_late_come_before_the_next_word_to_the_disk() {
+        let (mut bench, _orders) = bench(false).await;
+        bench.thread.tell_the_disk();
+        assert_eq!(bench.told.take(), []);
+        bench.thread.disk.homes_come_late(vec![home(1); 3]);
+        for expected in [vec![Told::Restored(0, 3)], vec![]] {
+            bench.thread.tell_the_disk();
+            assert_eq!(bench.told.take(), expected);
+        }
+    }
+
+    /// The real one, with a phone that is signed in away from home.
+    #[test]
+    fn the_next_engine_knows_the_homes_and_ends_none_for_a_site_from_the_disk() {
+        let phone = DeviceId::parse("d3f9c2a81b7e4d605").unwrap();
+        let without = || Site {
+            extensions: Vec::new(),
+            groups: Vec::new(),
+            ..crate::test_support::site()
+        };
+        let settings = sip::Settings {
+            office: SocketAddr::from((HERE, 5060)),
+            public: None,
+            local: vec!["192.168.1.0/24".parse().unwrap()],
+            emergency_without_sign_in: true,
+        };
+        let (site, random) = (crate::test_support::site(), SystemRandom::new().unwrap());
+        let mut sip = Sip::new(settings, Arc::new(site), Box::new(random));
+        let (now, mut out) = (Clock::start().now(), Out::default());
+        let [there, at_home] = [[192, 168, 1, 5], [192, 168, 1, 9]].map(IpAddr::from);
+        let kept = Places {
+            phones: vec![Registration {
+                device: phone.clone(),
+                ..was_here(1)
+            }],
+            homes: vec![Home {
+                device: phone.clone(),
+                address: at_home,
+                missing: Duration::from_secs(7),
+            }],
+        };
+        Signalling::restore(&mut sip, now, kept.clone(), &mut out);
+        assert_eq!(sip.places(now), kept);
+        for (from, stays) in [(ComesFrom::Disk, true), (ComesFrom::Server, false)] {
+            Signalling::site(&mut sip, now, Arc::new(without()), from, &mut out);
+            assert!(!sip.is_at_home(&phone, there));
+            assert_eq!(sip.is_at_home(&phone, at_home), stays, "{from:?}");
+        }
     }
 
     #[tokio::test]

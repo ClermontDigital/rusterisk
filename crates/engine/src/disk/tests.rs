@@ -200,6 +200,53 @@ fn a_start_waits_only_for_a_while() {
     assert_eq!(found(&files), Some(1));
 }
 
+/// The network knows none before it has them, and what it says would take their place.
+#[test]
+fn homes_that_come_too_late_stay_until_somebody_has_them() {
+    let files = with_reserve();
+    let homes = vec![Home {
+        device: types::DeviceId::parse("d3f9c2a81b7e4d605").unwrap(),
+        address: [192, 168, 1, 5].into(),
+        missing: Duration::from_secs(7),
+    }];
+    let now = Clock::start().now();
+    let with_them = Places {
+        homes: homes.clone(),
+        ..Places::default()
+    };
+    let mut kept = Kept::open_somewhere(files.clone());
+    kept.uses(Duration::ZERO, sent(numbered(1)));
+    kept.set_phones(now, with_them);
+    kept.end(Duration::ZERO);
+
+    let hangs = files.hang();
+    let (disk, opening, at_start) = begin(Duration::from_millis(50));
+    let on_it = files.clone();
+    let thread = thread::spawn(|| opening.run(|| Ok(on_it), || RELEASE.into()));
+    let runtime = crate::new_runtime().unwrap();
+    let found = runtime.block_on(at_start.read(Clock::start(), true));
+    assert!(found.is_none());
+    // With a site from the server, it counts again where the phones are.
+    let (say, _answer) = oneshot::channel();
+    disk.want(|wanted| wanted.uses = Some((sent(numbered(2)), say)));
+    disk.phones(now, Places::default());
+    drop(hangs);
+    let known = || Kept::open_somewhere(files.clone()).read_phones(now.wall).homes;
+    wait_until(|| is_idle(&disk));
+    assert_eq!(known(), homes);
+    disk.phones(now, Places::default());
+    wait_until(|| is_idle(&disk));
+    assert_eq!(known(), homes);
+
+    assert_eq!(disk.late_homes(), Some(homes));
+    assert_eq!(disk.late_homes(), None);
+    disk.phones(now, Places::default());
+    wait_until(|| is_idle(&disk));
+    assert_eq!(known(), []);
+    drop(disk);
+    thread.join().unwrap().unwrap();
+}
+
 /// The engine has begun another one, and the next start still has to find this one.
 #[test]
 fn a_journal_that_was_read_too_late_stays_as_it_is() {
