@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use types::{GivenName, TrunkId, WayIn, limits};
+use types::{GivenName, OfferId, Rejection, Side, TrunkId, WayIn, limits};
 
 use super::*;
 use crate::{
@@ -480,7 +480,11 @@ fn whoever_has_not_signed_in_asks_twenty_times_a_second_in_a_call() {
             answer(&mut world, id);
             let ok = world.got_one(at, "200");
             world.send(at, &phone.within("ACK", &ok, ""));
-            assert_eq!(world.event(), SignalEvent::Confirmed { leg: id });
+            // It wanted our offer and has not answered it. Nobody acts on that here.
+            let (leg, by) = (id, Side::Them);
+            let (id, why) = (OfferId { by, n: 0 }, Rejection::NotAcceptable);
+            let rejected = SignalEvent::Rejected { leg, id, why };
+            world.events(&[SignalEvent::Confirmed { leg }, rejected]);
             ok
         });
         let ask = |world: &mut World, ok: &Got, method: &str, code: &str| {
