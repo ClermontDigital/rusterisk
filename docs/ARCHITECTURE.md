@@ -114,7 +114,7 @@ The sockets `engine.sock` and `web.sock` are in volumes of their own, in memory 
 | Thread | Owns |
 |---|---|
 | Network | The sockets for SIP, and `Sip` |
-| Apps | The connections of apps and pages, which the front for pages brings to `ws.sock`. Each has shown its key or its ticket before anything of it reaches the network thread, and one that is slow or silent holds up nobody else. **Planned:** the front does not bring any yet |
+| Apps | The connections of apps and pages, which the front for pages brings to `ws.sock`. Each has shown its key or its ticket before anything of it reaches the network thread, and one that is slow or silent holds up nobody else. **Planned:** no compose file gives both the volume for `ws.sock` yet |
 | Exchange | `Exchange`: every call and all the rules |
 | Sound | The sockets for sound, and `Sound` |
 | Link | The connection of the server. Reads and checks a whole site without holding up a call |
@@ -1155,7 +1155,7 @@ For a person on the machine, and for the scripts of an update. They run in the c
 
 ### The front
 
-`rusterisk-front` ends TLS and passes each connection to a Unix socket, `phones.sock` or `web.sock`, after one line that says who the client is. It reads neither SIP nor HTTP. For pages there is TLS 1.3 only. If the engine or the server is away, a new client waits up to 5 seconds for it. **Planned:** no installation runs one yet.
+`rusterisk-front` ends TLS and passes each connection to a Unix socket, `phones.sock` or `web.sock`, after one line that says who the client is. It reads no SIP, and of HTTP only the head of the one request with which an app or a page asks to be a phone. For pages there is TLS 1.3 only. If the engine or the server is away, a new client waits up to 5 seconds for it. On the port for pages that time begins when the client has said what it wants. **Planned:** no installation runs one yet.
 
 **Places.** When all are taken, a new connection gets one from the address that holds the most. On 5061 only a connection whose handshake has not ended gives way: after it, the engine decides who stays. Each address has only so many handshakes in store, and what comes beyond that is closed. A connection on which no byte passes either way for a minute is closed, for desk phones after two.
 
@@ -1170,6 +1170,10 @@ For a person on the machine, and for the scripts of an update. They run in the c
 A restart of a front resets its connections. **Planned:** Docker starts one that has ended again, and later each time if it ends within 10 seconds, up to a minute.
 
 **The first line** of each connection that it passes on says who the client is: `1 192.0.2.1 50000 1.3` and a line feed. That is the version of this form, an IPv4 address, a port and the version of TLS, `1.2` or `1.3`, in ASCII and in at most 64 bytes with the line feed. After it comes only what the client sends. `crates/preface` writes and reads it, and there is one way to write each line. The engine and the server believe it only from the user of the front, the server also from its own health check, and only for limits, for records and to show it. There is one thing more: the sound of a call to 000 without a key goes to that address, see "Sound". An address in it is never a local one, chooses no office and proves nobody.
+
+**Apps and pages that want to be phones** come to the port for pages and ask for `/ws`. The front looks at the first piece that a client sends there. If it begins with `GET /ws` and a space or a `?`, the front reads the head of that request, at most 8 KB of it and within 5 seconds, and nothing may come behind it. What is not how an app or a page asks gets `400`. A request that shows neither a key nor a ticket, or both, gets `401`, and a ticket without exactly one `Origin` gets `403`. The engine hears of none of these. For every other request the front connects to `ws.sock` and writes one line, `1 192.0.2.1 50000 1.3 app` and the key, or `1 192.0.2.1 50000 1.3 browser` with the `Origin` and the ticket. The engine answers `ok`, `401`, `403`, `429` or `503` and a line feed, and only after `ok` does the client get `101`. From then on the front passes bytes on both ways, as for everybody. Every other answer goes to the client as that status, with `Connection: close`. An engine that is away, that says nothing for 5 seconds or that says something else counts as `503`, with `Retry-After: 5`. Such a connection ends in the log with `turned_away`, or with `engine_away` when the engine could not be asked. Neither a key nor a ticket is ever in the log.
+
+Every other client on that port is for the server, also one whose first piece is too short to tell, and nothing is taken from it. The server is connected once a client has said something. So apps and pages are phones while the server is away, and a client that says nothing holds no connection to the server.
 
 **What it says about its certificate** is in a file with the name `problem`, which it writes and the server reads. It is in memory, in one volume for each front. The server has them read only, at `/problem/web` and `/problem/phones`. The server reads it every 15 seconds like something from a stranger: at most 4 KB, never through a link, and without trust in any number. If it cannot be read, the log says so once a day. A missing file is no problem, because a front that never ran has written none. If `/problem/web` itself is missing, the compose file lacks the line for it, and the log says so at each start. Mails go to `RUSTERISK_WARNING_MAIL`, each at most once a day:
 
