@@ -622,7 +622,8 @@ impl Sip {
     }
 
     /// Whether there is somebody at this address whom we know: a phone that is signed in, or the
-    /// other end of an open leg.
+    /// other end of an open leg. Of a line, that is only the server that was called, and not
+    /// another machine of the provider that speaks in the call.
     ///
     /// What asks a phone whether it is still there goes to such addresses too. Such a packet begins
     /// with `OPTIONS `, and no other does.
