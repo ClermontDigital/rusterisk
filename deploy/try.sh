@@ -236,7 +236,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'the guide shows another setting than the file for sysctl has' GUIDE.md 's/^It says `net.core.wmem_max = 1048576`\.$/It says `net.core.wmem_max = 524288`./'
   broken 'the guide installs a file that is not there' GUIDE.md 's/deploy\/machine\/rusterisk\.conf \/etc/deploy\/machine\/tmpfiles.conf \/etc/'
   broken 'the guide names a line that .env does not have' GUIDE.md 's/`RUSTERISK_TIMEZONE`/`RUSTERISK_ZONE`/'
-  broken 'the guide shows other lines of .env than it fills' GUIDE.md 's/^It shows 15 lines\./It shows 14 lines./'
+  broken 'the guide shows other lines of .env than it fills' GUIDE.md 's/^It shows 17 lines\./It shows 16 lines./'
   broken 'the guide starts a service together with what it needs' GUIDE.md 's/^    flock \/etc\/rusterisk docker compose up -d --no-deps engine$/    flock \/etc\/rusterisk docker compose up -d engine/'
   broken 'the guide starts a service without the lock of the scripts' GUIDE.md 's/^    flock \/etc\/rusterisk docker compose up -d --no-deps server$/    docker compose up -d --no-deps server/'
   broken 'the guide starts the server again without its 30 s' GUIDE.md 's/docker compose restart --no-deps -t 30 server/docker compose restart --no-deps server/'
