@@ -286,6 +286,95 @@ fn a_guess_ends_one_call_in_ten_minutes_whoever_dials() {
     assert_eq!(bench.dials(5, &from, 0).0, [(1009, Cause::MadeRoom)]);
 }
 
+/// The provider needs a moment to see that the last call is over. Until then it refuses the next
+/// one, although the line is free by our count.
+#[test]
+fn whoever_hangs_up_and_dials_again_finds_their_place() {
+    let caller = || Caller::Device(device("101", 1));
+    let next = urgent(2);
+    // The phone has hung up, and dials again so much later.
+    let dialled_again = |ordinary: u16, milliseconds: u64| {
+        let mut bench = Bench::busy(1, ordinary + 1, ordinary.into());
+        assert_eq!(bench.dials(1, &caller(), usize::MAX), (vec![], true));
+        bench.gone(HELP, Gone::HungUp);
+        bench.milliseconds(milliseconds);
+        bench.call_from(next, caller(), "000");
+        bench
+    };
+    let refuses = |bench: &mut Bench| {
+        let line = bench.line_of(next);
+        assert_eq!(called(&bench.ours(line, U0)), [1]);
+        bench.refuses(line, 486)
+    };
+    for ordinary in [0, 1] {
+        for refused in [1, 2] {
+            let mut bench = dialled_again(ordinary, 999);
+            for _ in 0..refused {
+                assert_eq!(refuses(&mut bench).len(), 1);
+                assert_eq!(bench.milliseconds(499), []);
+                assert_eq!(bench.milliseconds(1).len(), 2);
+            }
+            let line = bench.line_of(next);
+            assert_eq!(called(&bench.ours(line, U0)), [1]);
+            let progress = SignalOrder::Progress {
+                leg: next,
+                early: None,
+            };
+            assert_eq!(bench.signal(rings(line)), [Output::Signal(progress)]);
+            assert_eq!(bench.ordinary_calls(), usize::from(ordinary));
+        }
+
+        // It does not help, or was too long ago.
+        for (milliseconds, more) in [(999, 2), (2000, 0)] {
+            let mut bench = dialled_again(ordinary, milliseconds);
+            for _ in 0..more {
+                refuses(&mut bench);
+                bench.milliseconds(500);
+            }
+            let out = refuses(&mut bench);
+            assert_eq!(out.contains(&play(next)), ordinary == 0, "{milliseconds}");
+            let ended = [(1001, Cause::MadeRoom)];
+            assert_eq!(ends(&out), ended[..ordinary.into()], "{milliseconds}");
+        }
+    }
+}
+
+/// Only what we have ended can still be there. It does not matter whose call it was, or which round
+/// it is.
+#[test]
+fn a_line_that_has_ended_a_call_itself_does_not_count_it() {
+    let other = urgent(2);
+    for ends_itself in [false, true] {
+        let mut bench = Bench::busy(1, 2, 0);
+        bench.call_from(HELP, Caller::Device(device("101", 1)), "000");
+        let line = bench.line_of(HELP);
+        bench.ours(line, U0);
+        assert!(bench.refuses(line, 404).contains(&play(HELP)));
+        bench.ours(HELP, T0);
+        bench.ready(HELP);
+        bench.call_from(other, Caller::Device(device("102", 1)), "000");
+        let line = bench.line_of(other);
+        bench.ours(line, U0);
+        bench.signal(rings(line));
+        bench.wait(9);
+        if ends_itself {
+            bench.gone(line, Gone::HungUp);
+        }
+        bench.gone(other, Gone::Cancelled);
+        bench.wait(1);
+        for n in 1..=3 {
+            assert_eq!(bench.is_tried(HELP), n == 1 || !ends_itself, "{n}");
+            if bench.is_tried(HELP) {
+                let line = bench.line_of(HELP);
+                assert_eq!(called(&bench.ours(line, U0)), [1]);
+                bench.refuses(line, 486);
+            }
+            bench.milliseconds(500);
+        }
+        assert!(!bench.is_tried(HELP));
+    }
+}
+
 /// It is about the number or about our message, so room would not help.
 #[test]
 fn a_reply_that_does_not_speak_of_room_ends_nobodys_call() {
