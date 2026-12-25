@@ -694,6 +694,7 @@ impl Help {
                 name: None,
             },
             call: None,
+            may_be_help: false,
             sdp,
         });
         let tried = Tried {
