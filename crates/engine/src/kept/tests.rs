@@ -2375,7 +2375,7 @@ fn a_disk_that_names_no_machine_is_right_for_this_one_only_if_it_had_no_line() {
         let sites = files
             .all()
             .into_iter()
-            .filter(|it| it.starts_with("sites/"));
+            .filter(|it| it.starts_with("sites/") && it.ends_with(".json"));
         let sites: Vec<_> = sites.filter(|it| break_all || it != EMERGENCY).collect();
         sites.iter().for_each(|site| break_file(&files, site));
         let (mut kept, site) = start(&files);
