@@ -15,6 +15,7 @@ calls.workspace = true
 jiff.workspace = true
 link.workspace = true
 md-5.workspace = true
+sealed = { workspace = true, features = ["testing"] }
 sip.workspace = true
 sound.workspace = true
 types = { workspace = true, features = ["testing"] }

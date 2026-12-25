@@ -9,6 +9,7 @@ mod homes;
 mod lines;
 mod messages;
 mod odd;
+mod pages;
 mod rounds;
 mod small_site;
 mod strangers;
