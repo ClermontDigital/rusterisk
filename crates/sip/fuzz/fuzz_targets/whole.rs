@@ -18,7 +18,7 @@ use libfuzzer_sys::{
 };
 use link::{Device, Extension, NumberFormat, ShownIn, Site, Trunk, TrunkPassword, TrunkSignIn};
 use md5::{Digest, Md5};
-use sip::{Out, Path, Settings, Sip};
+use sip::{NewCalls, Out, Path, Settings, Sip};
 use types::{
     Cause, ContactId, DatabaseId, Destination, DeviceId, DeviceKind, Dialled, DigestSum,
     DisplayName, ExtensionId, ExtensionNumber, FullNumber, Lane, LegId, Maker, Net, Now, OfferId,
@@ -740,8 +740,11 @@ impl World {
 
     fn look_after(&mut self, input: &mut Unstructured<'_>) -> arbitrary::Result<()> {
         match input.int_in_range(0..=6u8)? {
-            0 => self.sip.busy(false),
-            1 => self.sip.busy(true),
+            0 => self.sip.take(NewCalls::All),
+            1 => {
+                let few = [NewCalls::CallsBack, NewCalls::OnlyForHelp];
+                self.sip.take(*input.choose(&few)?);
+            }
             6 => {
                 let last = *input.choose(&[None, Some(7u8), Some(8)])?;
                 let address = last.map(|last| [198, 51, 100, last].into());
