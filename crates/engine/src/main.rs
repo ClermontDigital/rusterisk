@@ -209,7 +209,9 @@ fn run(log: &Log) -> Result<(), EngineError> {
 /// For the log and for the status.
 fn warnings(settings: &Settings) -> impl Iterator<Item = Box<str>> {
     let about_settings = settings.warning();
-    about_settings.into_iter().chain(IS_FOR_TESTS.map(Box::from))
+    about_settings
+        .into_iter()
+        .chain(IS_FOR_TESTS.map(Box::from))
 }
 
 fn new_runtime() -> Result<Runtime, StartError> {
