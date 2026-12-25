@@ -436,6 +436,8 @@ fn a_second_engine_with_the_same_volume_ends_at_once() {
     assert_eq!(status.code(), Some(3));
     let said = String::from_utf8(stdout).unwrap();
     assert!(said.contains(&expected), "{said}");
+    // The first one still has the socket for its server.
+    UnixStream::connect(site.socket()).unwrap();
 
     let (is_well, said) = running.stop(Signal::TERM);
     assert!(is_well, "{said}");
