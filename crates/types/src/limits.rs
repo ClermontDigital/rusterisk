@@ -90,6 +90,7 @@ pub const EMERGENCY_UNREACHABLE: Duration = Duration::from_secs(10 * 60);
 /// What is left of a call after its end, to finish its messages.
 pub const ENDED_BYTES: usize = 4 * KB;
 pub const ENDED_TIME: Duration = Duration::from_secs(32);
+/// For calls for help, and as many again for all others.
 pub const ENDED_CALLS: usize = 500;
 
 // Calls to emergency services. Three are counted apart in all that follows: a device at its home,
