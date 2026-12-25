@@ -34,6 +34,7 @@ pub struct Arrival {
     pub record: RecordId,
     pub from: Caller,
     pub address: IpAddr,
+    pub is_at_home: bool,
     pub dialled: Dialled,
     pub shown: Option<Shown>,
     pub sdp: Option<Sdp>,

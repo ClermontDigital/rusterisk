@@ -5,7 +5,7 @@
 
 use std::{collections::VecDeque, io, sync::Mutex, time::Duration};
 
-use link::Store;
+use link::{Entry, Event, Store};
 use serde::{Deserialize, de::IgnoredAny};
 use tracing::{error, info, warn};
 use types::{FileSum, JournalId, Random, Timestamp, limits::JOURNAL_ENTRIES};
@@ -197,6 +197,16 @@ fn read_store(files: &impl Files, store: Store) -> (Vec<Part>, Vec<Page>, bool) 
     (parts, all, has_all)
 }
 
+/// What the exchange can read of these. An entry of a newer engine is only for the server.
+fn attempts(pages: &[Page]) -> Vec<(Timestamp, Entry)> {
+    let too_many = pages.len().saturating_sub(JOURNAL_ENTRIES);
+    let read = |page: &Page| match serde_json::from_slice(&page.json) {
+        Ok(Event::Journal { at, entry, .. }) => Some((at, entry)),
+        _ => None,
+    };
+    pages.iter().skip(too_many).filter_map(read).collect()
+}
+
 fn stays(store: Store, now: Duration) -> Duration {
     match store {
         Store::Emergency => now.saturating_add(EMERGENCY_STAYS),
@@ -235,6 +245,7 @@ impl<F: Files> Shelf<F> {
             lost: None,
             left: Left::default(),
         });
+        let attempts = attempts(&pages.emergency);
         let last = Each::new(|store| *found.get(store).max(saved.reserved.get(store)));
         let unseen = Each::new(|store| {
             let seen = *saved.seen.get(store);
@@ -258,6 +269,7 @@ impl<F: Files> Shelf<F> {
             last,
             reserved: saved.reserved,
             unseen,
+            attempts,
             lost: saved.lost,
             leaves_some: !has_all || (is_new && has_files),
             left: saved.left,
