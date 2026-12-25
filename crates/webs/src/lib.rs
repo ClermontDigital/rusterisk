@@ -27,6 +27,10 @@ pub mod code {
     pub const AGAINST_THE_RULES: u16 = 1002;
     pub const NO_TEXT: u16 = 1007;
     pub const TOO_LONG: u16 = 1009;
+    /// A page says that somebody has left it for good.
+    pub const LEFT: u16 = 4000;
+    /// Another page of the same person is the phone now. This one must not come back by itself.
+    pub const REPLACED: u16 = 4001;
 }
 
 /// Something that has come whole.

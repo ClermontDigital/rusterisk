@@ -12,7 +12,7 @@
 
 use std::fmt::{self, Debug, Formatter};
 
-use crate::{NoPreface, Preface, Tls, begin, parse_client};
+use crate::{NoPreface, Preface, begin, parse_client};
 
 /// With the line feed.
 pub const LONGEST: usize = 1024;
@@ -156,6 +156,7 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Tls;
 
     const KEY: &str = "6f0c6d1e2b3a4978";
 

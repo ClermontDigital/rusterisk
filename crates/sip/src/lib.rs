@@ -62,7 +62,6 @@ use crate::{
     lines::{Around, Beside, BesideCalls, Places, Reach, Upkeep},
     message::{
         ALLOW, ALLOW_PHONES, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response,
-        WRONG_CONTACT,
     },
     registrar::{Change, Registrar},
     transaction::{Key, Replies},
@@ -459,6 +458,22 @@ impl Sip {
             self.step_or(instead, now, leg, out, |leg, cx| {
                 leg.connection_ended(has_left, cx);
             });
+        }
+    }
+
+    /// An app has signed in here. Whatever connections it had before are of no use to it any more,
+    /// and one that is dead would be noticed only later. Of pages, the newest is the phone from its
+    /// beginning, and an older one can be in a call.
+    fn is_only_at(&mut self, now: Duration, device: &DeviceId, path: Path, out: &mut Out) {
+        let Path::App { connection } = path else {
+            return;
+        };
+        if self.auth.kind(device) != Some(DeviceKind::App) {
+            return;
+        }
+        for older in self.connections.older(device, connection) {
+            out.close.push((older, Closing::Over));
+            self.connection_ended(now, older, false, out);
         }
     }
 
@@ -1498,6 +1513,7 @@ impl Sip {
                     self.step(now, leg, out, |leg, _| leg.phone_is_at(path, was_at, anew));
                 }
                 self.legs.phone_is_at(&device, path, was_at, anew);
+                self.is_only_at(now, &device, path, out);
                 let address = address.ip();
                 out.events.push(SignalEvent::Registered {
                     device,

@@ -30,6 +30,11 @@ impl Clock {
         Self { start }
     }
 
+    /// For whoever counts from there by itself.
+    pub fn began(&self) -> Instant {
+        self.start
+    }
+
     pub fn now(&self) -> Now {
         Now {
             since_start: self.start.elapsed(),
