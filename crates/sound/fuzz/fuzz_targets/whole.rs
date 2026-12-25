@@ -1,7 +1,8 @@
 //! A whole `Sound` gets orders, packets and time, in any order, also those that do not fit.
 //!
 //! Beside it runs a short list of what has to be true: which legs there are, which port each of
-//! them has, who is joined with whom, and where a phone can be by what it has said.
+//! them has, who is joined with whom, where a phone or a line can be by what it has said, and when a
+//! line hears silence.
 
 #![no_main]
 
@@ -32,17 +33,34 @@ use crate::common::{Speaker, Stream};
 mod common;
 
 const OFFICE: &str = "192.168.1.10";
-/// Where phones sign in from.
-const PHONES: &[&str] = &["192.168.1.20", "192.168.1.30", "fd00::50"];
-/// Where packets come from, and what phones say about themselves. The last ones are elsewhere.
+const PHONES: &[Peer] = &[
+    Peer::Desk("192.168.1.20"),
+    Peer::Desk("192.168.1.30"),
+    Peer::Desk("fd00::50"),
+];
+/// Everybody who can be in a call.
+const PEERS: &[Peer] = &[
+    PHONES[0],
+    PHONES[1],
+    PHONES[2],
+    Peer::Line("203.0.113.0/24"),
+    // Somebody has written down more than is good.
+    Peer::Line("0.0.0.0/0"),
+];
+/// Where packets come from, and what phones and lines say about themselves.
 const PLACES: &[&str] = &[
     "192.168.1.20",
     "192.168.1.30",
     "192.168.1.40",
     "fd00::50",
-    "203.0.113.5",
+    PROVIDER,
+    "198.51.100.7",
+    // None of these is another machine.
+    OFFICE,
     "0.0.0.0",
 ];
+/// Where a line usually is.
+const PROVIDER: &str = "203.0.113.5";
 const PORTS: &[u16] = &[5004, 6000, 7000, 65_535];
 static LOCAL: LazyLock<[Net; 2]> =
     LazyLock::new(|| ["192.168.0.0/16", "fd00::/8"].map(|net| net.parse().unwrap()));
@@ -69,6 +87,14 @@ static TRACE: LazyLock<bool> = LazyLock::new(|| std::env::var_os("TRACE").is_som
 const NEW: Duration = Duration::from_secs(5);
 /// Reports come every 5 seconds, half of that more or less.
 const LONGEST_WAIT: Duration = Duration::from_millis(7_500);
+/// After this long without any packet a line hears silence.
+const GAP: Duration = Duration::from_secs(1);
+/// Packets of our own that are late by no more than this come all at once.
+const CATCH_UP: Duration = Duration::from_millis(100);
+/// No packet is shorter.
+const SHORTEST: Duration = Duration::from_millis(10);
+/// Silence in both kinds of G.711.
+const SILENCE: [u8; 2] = [0xd5, 0xfe];
 
 fuzz_target!(|bytes: &[u8]| {
     let mut input = Unstructured::new(bytes);
@@ -87,6 +113,50 @@ const fn leg(lane: Lane, n: u64) -> LegId {
 
 fn ip(text: &str) -> IpAddr {
     text.parse().unwrap()
+}
+
+/// Who is at the other end of a leg.
+#[derive(Debug, Clone, Copy)]
+enum Peer {
+    /// A phone that has signed in from here.
+    Desk(&'static str),
+    /// A line that has this network in its list.
+    Line(&'static str),
+}
+
+impl Peer {
+    /// Where its packets usually come from.
+    fn address(self) -> IpAddr {
+        match self {
+            Self::Desk(address) => ip(address),
+            Self::Line(_) => ip(PROVIDER),
+        }
+    }
+
+    fn is_line(self) -> bool {
+        matches!(self, Self::Line(_))
+    }
+
+    /// Whether we need no word of a line to know that it can be there.
+    fn is_listed(self, address: IpAddr) -> bool {
+        let Self::Line(network) = self else {
+            return false;
+        };
+        let network: Net = network.parse().unwrap();
+        network.contains(address) && !is_nobody(address)
+    }
+}
+
+/// Whether no line can ever be there.
+fn is_nobody(address: IpAddr) -> bool {
+    address == ip(OFFICE)
+        || address.is_unspecified()
+        || address.is_loopback()
+        || address.is_multicast()
+}
+
+fn is_local(address: IpAddr) -> bool {
+    LOCAL.iter().any(|net| net.contains(address))
 }
 
 /// A step of offer and answer.
@@ -150,14 +220,18 @@ struct Leg {
     opened: Duration,
     /// It has not failed. After that it has nothing but its port.
     lives: bool,
-    signed_in_from: IpAddr,
+    peer: Peer,
+    /// Every address that a line has named in a call for help, if we took it.
+    places: BTreeSet<IpAddr>,
+    /// Before that, a line hears no silence of ours.
+    silent_until: Duration,
     joined: Option<LegId>,
     /// The last one that the phone has named for its sound.
     last_port: u16,
     sends: bool,
     hears: bool,
     playing: Option<Playing>,
-    /// It has heard something of a clip since this was set back.
+    /// It has heard something of our own since this was set back.
     has_heard: bool,
     /// As the exchange knows it.
     is_quiet: bool,
@@ -186,18 +260,27 @@ struct Leg {
 }
 
 impl Leg {
-    /// Where it has signed in from, or a place on a local network that it has named in a round
-    /// that can count.
+    /// A phone is where it has signed in from, or in a place on a local network that it has named in
+    /// a round that can count.
+    ///
+    /// A line is where its list says. In a call for help it can also be where it has said, but not
+    /// where phones are. It is still there after it has named a place that does not count.
     fn is_at(&self, address: IpAddr) -> bool {
-        let is_local = LOCAL.iter().any(|net| net.contains(address));
+        if self.peer.is_line() {
+            let is_elsewhere = !is_local(address) && !is_nobody(address);
+            let is_named = is_elsewhere && self.places.contains(&address);
+            return self.peer.is_listed(address) || self.is_emergency && is_named;
+        }
         let mut rounds = self.last_two().iter();
         let is_named = rounds.any(|round| round.addresses.contains(&address));
-        address == self.signed_in_from || is_local && is_named
+        address == self.peer.address() || is_local(address) && is_named
     }
 
     /// What goes to the phone goes there. A place that it has only named must have sent something.
+    /// A line has to hear us at once.
     fn check_way(&self, came: &BTreeSet<(u16, IpAddr)>, to: SocketAddr) {
-        let is_proved = to.ip() == self.signed_in_from || came.contains(&(self.port, to.ip()));
+        let has_come = || came.contains(&(self.port, to.ip()));
+        let is_proved = self.peer.is_line() || to.ip() == self.peer.address() || has_come();
         assert!(
             self.is_at(to.ip()) && is_proved,
             "this goes elsewhere: {to}"
@@ -256,6 +339,19 @@ impl Leg {
 
     fn hears_a_clip(&self) -> bool {
         self.playing.as_ref().is_some_and(|it| it.is_ready)
+    }
+
+    /// Whether something of our own has to come for it if nothing else does.
+    fn hears_silence(&self) -> bool {
+        self.lives && self.hears && self.peer.is_line() && self.has_agreed()
+    }
+
+    /// Nobody talks to a line that hears it, and each packet is as long as the time to the next one.
+    fn check_silence(&mut self, now: Duration, packet: &[u8]) {
+        assert!(self.peer.is_line(), "nobody has asked for a clip");
+        assert!(now >= self.silent_until, "it hears two at once");
+        self.silent_until = self.silent_until.max(now.saturating_sub(CATCH_UP)) + SHORTEST;
+        assert!(packet[12..].iter().all(|byte| SILENCE.contains(byte)));
     }
 
     /// Whether it can hear a packet with this header.
@@ -333,7 +429,7 @@ impl World {
             came: BTreeSet::new(),
             crowd: 0,
         };
-        world.call(A, *input.choose(&[B, E])?, input)?;
+        world.call(A, *input.choose(&[B, E, F])?, input)?;
         Ok(world)
     }
 
@@ -347,7 +443,7 @@ impl World {
             4 => self.crowd(input)?,
             5 => self.call(leg, other, input)?,
             6 => self.close(leg),
-            7 => self.open(leg, input.choose(PHONES)?),
+            7 => self.open(leg, *input.choose(PEERS)?),
             8..=9 => self.join(leg, other),
             10..=16 => self.round(leg, other, input)?,
             17..=18 => self.talk_for_long(leg, input)?,
@@ -399,6 +495,9 @@ impl World {
         if self.legs.values().any(Leg::hears_a_clip) {
             // It has up to a hundred packets in a second, and one is like the other.
             millis = millis.min(1_000);
+        } else if self.legs.values().any(Leg::hears_silence) {
+            // The same, but this one can take a second until it begins.
+            millis = millis.min(2_000);
         }
         for leg in self.legs.values_mut() {
             leg.has_heard = false;
@@ -413,6 +512,9 @@ impl World {
         let mut legs = self.legs.values().filter(|leg| leg.lives && leg.hears);
         let is_silent = |leg: &Leg| leg.hears_a_clip() && !leg.has_heard;
         assert!(millis < 1_000 || !legs.any(is_silent), "no clip comes");
+        let mut lines = self.legs.values().filter(|leg| leg.hears_silence());
+        let is_forgotten = lines.any(|leg| !leg.has_heard);
+        assert!(millis <= 1_000 || !is_forgotten, "a line hears nothing");
         Ok(())
     }
 
@@ -472,13 +574,20 @@ impl World {
                     assert!(!playing.is_ready, "it was told already");
                     playing.is_ready = true;
                 }
+                SoundEvent::Agreed { leg, .. } => assert!(self.living(*leg).peer.is_line()),
+                SoundEvent::Unlisted { leg, address } => {
+                    let leg = self.living(*leg);
+                    assert!(leg.is_emergency && leg.peer.is_line());
+                    assert!(!leg.peer.is_listed(*address), "it is in the list");
+                    assert!(!is_local(*address) && !is_nobody(*address));
+                }
                 other => panic!("nobody has asked for {other:?}"),
             }
         }
         out.events
     }
 
-    fn open(&mut self, id: LegId, address: &str) {
+    fn open(&mut self, id: LegId, peer: Peer) {
         let most = match id.lane {
             Lane::Emergency => EMERGENCY_LEGS,
             Lane::Ordinary => LEGS,
@@ -495,8 +604,17 @@ impl World {
             true => self.free.pop_front(),
             false => None,
         };
-        let signed_in_from = ip(address);
-        let kind = SoundKind::Desk { signed_in_from };
+        let is_emergency = id.lane == Lane::Emergency;
+        let kind = match peer {
+            Peer::Desk(address) => SoundKind::Desk {
+                signed_in_from: ip(address),
+            },
+            Peer::Line(network) => SoundKind::Trunk {
+                networks: vec![network.parse().unwrap()],
+                emergency: is_emergency,
+                inside: false,
+            },
+        };
         let order = SoundOrder::Open {
             leg: id,
             kind,
@@ -511,11 +629,13 @@ impl World {
         };
         assert_eq!(events, [], "there is a port for {id:?}");
         let new = Leg {
-            is_emergency: id.lane == Lane::Emergency,
+            is_emergency,
             port,
             opened: self.now,
             lives: true,
-            signed_in_from,
+            peer,
+            places: BTreeSet::new(),
+            silent_until: Duration::ZERO,
             joined: None,
             last_port: 5004,
             sends: true,
@@ -687,11 +807,11 @@ impl World {
         Ok(())
     }
 
-    /// Two phones agree, if they say the right things.
+    /// Two of them agree, if they say the right things.
     fn call(&mut self, a: LegId, b: LegId, input: &mut Unstructured<'_>) -> Result<()> {
         for leg in [a, b] {
             self.close(leg);
-            self.open(leg, input.choose(PHONES)?);
+            self.open(leg, *input.choose(PEERS)?);
         }
         let [ours, theirs] = [Side::Us, Side::Them].map(|by| OfferId { by, n: 0 });
         self.negotiate(a, Verb::TakeOffer, theirs, None, input)?;
@@ -783,6 +903,9 @@ impl World {
         let known = self.legs.get(&leg);
         let fits = known.is_none_or(|leg| leg.fits(verb, id));
         let is_late = known.is_some_and(|leg| leg.useless == Some(id));
+        let is_line = known.is_some_and(|leg| leg.peer.is_line());
+        // The exchange has to hear whether it can use this.
+        let needs_word = is_line && lives && matches!(verb, Verb::TakeAnswer);
         let mut events = self.order(order);
         if is_late && matches!(verb, Verb::MakeAnswer) {
             assert_eq!(events, [], "nobody needs an answer in {id:?}");
@@ -797,13 +920,16 @@ impl World {
             assert_eq!(events, [told], "{verb:?} {id:?} does not fit");
             return Ok(());
         }
-        // These two can come as well, and are looked at in `order`.
+        // These can come as well, and are looked at in `order`.
         events.retain(|event| match event {
-            SoundEvent::Direction { leg: l, .. } | SoundEvent::Ready { leg: l } => *l != leg,
+            SoundEvent::Direction { leg: l, .. }
+            | SoundEvent::Ready { leg: l }
+            | SoundEvent::Unlisted { leg: l, .. } => *l != leg,
             _ => true,
         });
         let is_good = match events.as_slice() {
-            [] => !is_question,
+            [] => !is_question && !needs_word,
+            [SoundEvent::Agreed { leg: l, id: i }] => needs_word && (*l, *i) == (leg, id),
             [SoundEvent::Ours { leg: l, id: i, .. }] => is_question && (*l, *i) == (leg, id),
             [SoundEvent::NoNews { leg: l, id: i }] => {
                 let can_be = matches!(verb, Verb::MakeOffer) && id.by == Side::Us;
@@ -813,10 +939,16 @@ impl World {
             _ => false,
         };
         assert!(is_good, "{verb:?} {id:?} of {leg:?} gives {events:?}");
-        let has_failed = !matches!(events.as_slice(), [] | [SoundEvent::Ours { .. }]);
+        let has_failed = matches!(
+            events.as_slice(),
+            [SoundEvent::NoNews { .. } | SoundEvent::Unusable { .. }]
+        );
         let Some(leg) = self.legs.get_mut(&leg) else {
             return Ok(());
         };
+        if !has_failed {
+            leg.places.extend(&round.addresses);
+        }
         match verb {
             Verb::MakeOffer | Verb::TakeOffer => {
                 if let Some((open, _)) = leg.open {
@@ -841,7 +973,9 @@ impl World {
             }
             Verb::Withdraw => leg.end_round(id),
         }
-        if has_failed && leg.open.is_some() {
+        // Before anybody is there, a line can say what is of no use, and a good answer after that.
+        let can_come_again = needs_word && id.by == Side::Us && !leg.has_agreed();
+        if has_failed && leg.open.is_some() && !can_come_again {
             leg.end_round(id);
             leg.useless = matches!(verb, Verb::TakeOffer | Verb::MakeAnswer).then_some(id);
         }
@@ -854,7 +988,12 @@ impl World {
         round: &mut Round,
         input: &mut Unstructured<'_>,
     ) -> Result<Sdp> {
-        let address = *input.choose(PLACES)?;
+        // Only a few places are good for a line, and chance alone would find them too rarely.
+        let is_line = self.legs.get(&id).is_some_and(|leg| leg.peer.is_line());
+        let address = match is_line && input.arbitrary()? {
+            true => PROVIDER,
+            false => *input.choose(PLACES)?,
+        };
         let port = *input.choose(PORTS)?;
         let text = common::description(input, address, port)?;
         if *TRACE {
@@ -953,9 +1092,10 @@ impl World {
         assert_eq!(*our_port, listener.port, "it knows us by another port");
         listener.check_way(&self.came, *to);
         listener.stream.check(said, heard);
+        listener.silent_until = self.now + GAP;
     }
 
-    /// What nobody has said: reports, and clips from the port before them.
+    /// What nobody has said: reports, and clips and silence from the port before them.
     fn check_our_own(&mut self, out: &Out) {
         for (port, to, packet) in &out.packets {
             let mut legs = self.legs.values_mut();
@@ -965,7 +1105,9 @@ impl World {
             if port % 2 == 1 {
                 leg.stream.check_report(packet);
             } else {
-                assert!(leg.hears_a_clip(), "nobody has asked for a clip");
+                if !leg.hears_a_clip() {
+                    leg.check_silence(self.now, packet);
+                }
                 assert!(leg.has_agreed(), "it cannot know what this is");
                 leg.check_hears(packet);
                 leg.stream.check_clip(packet);
@@ -996,7 +1138,7 @@ impl World {
         let packet = Speaker::new(1).next_packet();
         for port in self.ports.clone() {
             for port in [port, port + 1] {
-                self.receive(port, SocketAddr::new(ip(PHONES[0]), 5004), &packet);
+                self.receive(port, SocketAddr::new(PHONES[0].address(), 5004), &packet);
             }
         }
         // Each port can be used again, and there is none beside them.
@@ -1012,13 +1154,13 @@ impl World {
     }
 }
 
-/// Where a phone would send from, or now and then another one.
+/// Where its packets should come from, or now and then another place.
 fn near(leg: &Leg, further: u16, input: &mut Unstructured<'_>) -> Result<SocketAddr> {
     if input.int_in_range(0..=7u8)? >= 6 {
         return place(input);
     }
     let port = leg.last_port.saturating_add(further);
-    Ok(SocketAddr::new(leg.signed_in_from, port))
+    Ok(SocketAddr::new(leg.peer.address(), port))
 }
 
 /// Anywhere at all.
