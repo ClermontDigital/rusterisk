@@ -20,6 +20,12 @@ const PREVIOUS: &str = "sites/1/previous.json";
 const EMERGENCY: &str = "sites/1/emergency.json";
 const DAY: u64 = 24 * 60 * 60;
 
+impl Kept<MadeUp> {
+    fn has_no_list(&self) -> bool {
+        self.in_use.as_ref().is_some_and(|it| it.has_no_list)
+    }
+}
+
 fn at(seconds: u64) -> Duration {
     Duration::from_secs(seconds)
 }
