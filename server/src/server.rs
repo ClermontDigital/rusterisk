@@ -253,6 +253,10 @@ impl Server {
             no_mail_without,
             most_minutes_a_day: config.most_minutes_a_day,
         };
+        let phones_at = {
+            let engine = engine.clone();
+            move || engine.phones_at()
+        };
         let service = Service {
             gate: gate.clone(),
             data_dir: data_dir.clone(),
@@ -261,7 +265,10 @@ impl Server {
             voicemail,
             mailer,
             caretaker,
-            db: db.clone().with_line_rules(line_rules),
+            db: db
+                .clone()
+                .with_line_rules(line_rules)
+                .with_phones_at(phones_at),
             engine,
             sign_in,
             web,

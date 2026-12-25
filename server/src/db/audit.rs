@@ -116,8 +116,12 @@ pub enum Action {
     TrySiteAgain,
     /// Whatever lets somebody in was taken out of an older copy.
     Restored,
+    AddOffice,
     ChangeOffice,
     RenameOffice,
+    RemoveOffice,
+    /// In which office they stand.
+    PlaceDeskPhones,
     AddLine,
     ChangeLine,
     /// Nobody has to confirm that.
@@ -172,8 +176,11 @@ impl Action {
             Self::DeleteVoicemail => "delete_voicemail",
             Self::TrySiteAgain => "try_site_again",
             Self::Restored => "restored",
+            Self::AddOffice => "add_office",
             Self::ChangeOffice => "change_office",
             Self::RenameOffice => "rename_office",
+            Self::RemoveOffice => "remove_office",
+            Self::PlaceDeskPhones => "place_desk_phones",
             Self::AddLine => "add_line",
             Self::ChangeLine => "change_line",
             Self::RenameLine => "rename_line",
@@ -207,7 +214,10 @@ impl Action {
     fn kind(self) -> &'static str {
         match self {
             Self::SignIn => SIGN_IN,
-            Self::ChangeOffice
+            Self::AddOffice
+            | Self::ChangeOffice
+            | Self::RemoveOffice
+            | Self::PlaceDeskPhones
             | Self::AddLine
             | Self::ChangeLine
             | Self::RemoveLine

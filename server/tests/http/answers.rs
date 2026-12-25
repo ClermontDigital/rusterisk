@@ -223,12 +223,79 @@ async fn about_offices() -> Answers {
     let list = good(list.await);
     let record = anna.call(&test, "GET", "/api/v1/audit", Value::Null);
     let record = good(record.await)["entries"][0].clone();
-    vec![
+    let several = about_several_offices().await;
+    let one = vec![
         ("GET offices", list),
         ("PATCH offices/1", changed),
         ("errors of offices/1", refused.into()),
         ("audit entry of offices/1", record),
-    ]
+    ];
+    one.into_iter().chain(several).collect()
+}
+
+/// A second office with a line and a phone of its own, and what is said before either changes.
+async fn about_several_offices() -> Answers {
+    let test = TestServer::with(with_lines).await;
+    for number in ["101", "102"] {
+        test.create(number).await;
+    }
+    let mut anna = Person::first(&test, "anna").await;
+    let mut errors = Vec::new();
+    let mut refused = async |anna: &mut Person, method: &str, path: &str, body: Value| {
+        let path = format!("/api/v1/{path}");
+        let answer = anna.call(&test, method, &path, body).await;
+        assert!(matches!(answer.status, 400 | 403 | 409), "{answer:?}");
+        errors.push(answer.json());
+    };
+    let north = json!({"name": "North", "area_code": "03", "networks": ["192.168.7.0/24"]});
+    refused(&mut anna, "POST", "offices", north.clone()).await;
+    confirmed(&test, &mut anna, "POST", LINES, first()).await;
+    let home = json!({"networks": ["192.168.1.0/24"]});
+    confirmed(&test, &mut anna, "PATCH", "/api/v1/offices/1", home).await;
+    let mut wrong = north.clone();
+    wrong["networks"] = json!(["10.0.0.0/24", "192.168.1.7"]);
+    refused(&mut anna, "POST", "offices", wrong.clone()).await;
+    wrong["networks"] = json!(["203.0.113.7"]);
+    refused(&mut anna, "POST", "offices", wrong).await;
+    refused(&mut anna, "DELETE", "offices/1", json!({})).await;
+    let added = confirmed(&test, &mut anna, "POST", "/api/v1/offices", north).await;
+    let new_office = newest_entry(&test, &mut anna).await;
+    let id = added["id"].clone();
+    let mut sales = first();
+    sales.as_object_mut().unwrap().remove("limits");
+    sales["name"] = json!("Sales");
+    sales["office"] = id.clone();
+    sales["main_number"] = json!("03 5550 0002");
+    confirmed(&test, &mut anna, "POST", LINES, sales).await;
+    let phones = read(&test, &mut anna, "extensions").await;
+    let phone = phones[0]["devices"][0]["username"].clone();
+    let body = json!({"office": id, "phones": [phone]});
+    refused(&mut anna, "PUT", "desk-phones/office", body.clone()).await;
+    let placed = confirmed(&test, &mut anna, "PUT", "/api/v1/desk-phones/office", body).await;
+    let new_place = newest_entry(&test, &mut anna).await;
+    let path = format!("offices/{id}");
+    refused(&mut anna, "DELETE", &path, json!({})).await;
+    let mut all = vec![
+        ("POST offices", added),
+        ("PUT desk-phones/office", placed),
+        (
+            "GET offices, several",
+            read(&test, &mut anna, "offices").await,
+        ),
+        (
+            "GET extensions, one in another office",
+            read(&test, &mut anna, "extensions").await,
+        ),
+        ("errors about offices", errors.into()),
+        ("audit entries of offices", json!([new_office, new_place])),
+    ];
+    // This one is not the first.
+    let id = id.as_u64().unwrap();
+    for (_, answer) in &mut all {
+        let text = answer.to_string().replace(&id.to_string(), "2");
+        *answer = serde_json::from_str(&text).unwrap();
+    }
+    all
 }
 
 /// One group, what it is told apart from, and why something about it is refused.

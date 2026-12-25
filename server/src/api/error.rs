@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ::types::OfficeId;
 use axum::{
     Json,
     http::{
@@ -25,7 +26,8 @@ use tracing::{error, warn};
 use super::{LINES_FOR_STRANGERS, limit::LogLimit};
 use crate::{
     db::{
-        Changed, DbError, Emergency, LineError, NoRoute, Place, Taken, Use, User, Why, WhyNoRoute,
+        Changed, DbError, Emergency, LineError, NoRoute, OfficeError, Place, Taken, Use, User, Why,
+        WhyNoRoute,
     },
     mail::MailTrouble,
     signin::passwords::HashError,
@@ -182,6 +184,42 @@ impl ApiError {
         "invalid_office",
         "There is no such office.",
     );
+    pub const OFFICES_FULL: Self = Self::new(
+        StatusCode::CONFLICT,
+        "offices_full",
+        "This site has as many offices as it can have. Remove one first.",
+    );
+    pub const LAST_OFFICE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "last_office",
+        "This is the only office, and a site has to have one.",
+    );
+    pub const OFFICE_WITHOUT_AREA_CODE: Self = Self::new(
+        StatusCode::CONFLICT,
+        "office_without_area_code",
+        "With several offices, each needs an area code. Without one, nobody knows where a number \
+         with eight digits is that somebody dials there.",
+    );
+    pub const PUBLIC_NETWORK: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "public_network",
+        "This is on the internet and not in an office. Phones are known by the address that they \
+         have in their own network, such as 192.168.1.0/24.",
+    );
+    pub const NETWORK_TAKEN: Self = Self::new(
+        StatusCode::CONFLICT,
+        "network_taken",
+        "Some of this network belongs to another office already.",
+    );
+    pub const INVALID_DESK_PHONE: Self = Self::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_phone",
+        "There is no such desk phone.",
+    );
+    pub const DESK_PHONE_TWICE: Self = Self {
+        message: "The request has this phone more than once.",
+        ..Self::INVALID_DESK_PHONE
+    };
     pub const INVALID_CALLBACK: Self = Self::new(
         StatusCode::BAD_REQUEST,
         "invalid_callback",
@@ -561,6 +599,7 @@ impl From<DbError> for ApiError {
             DbError::InUse(_) => Self::IN_USE,
             DbError::LastRoute { .. } => Self::LAST_ROUTE,
             DbError::Line(error) => refused_line(error).error,
+            DbError::Office(error) => refused_office(error).error,
             DbError::LastAccount => Self::LAST_ACCOUNT,
             DbError::NotLetIn => Self::UNAUTHORIZED,
             DbError::InvalidLink => Self::INVALID_LINK,
@@ -653,9 +692,20 @@ impl Detailed {
             let who = json!({ "extensions": extensions, "phones": phones });
             error = error.with("can_call_outside", who);
         }
-        if let Some(Emergency { lines, offices }) = &changed.emergency {
+        if let Some(Emergency {
+            lines,
+            offices,
+            phones,
+        }) = &changed.emergency
+        {
             let offices: Vec<_> = offices.iter().map(without_route).collect();
-            let what = json!({ "lines": lines, "offices": offices });
+            let phones = phones.iter().map(|(id, name, many)| {
+                let mut office = named(id.0, name);
+                office["phones"] = json!(many);
+                office
+            });
+            let phones: Vec<_> = phones.collect();
+            let what = json!({ "lines": lines, "offices": offices, "phones": phones });
             error = error.with("emergency", what);
         }
         error
@@ -724,6 +774,7 @@ impl From<DbError> for Detailed {
                 Self::from(ApiError::LAST_ROUTE).with("offices", offices.collect::<Vec<_>>())
             }
             DbError::Line(error) => refused_line(error),
+            DbError::Office(error) => refused_office(error),
             error => ApiError::from(error).into(),
         }
     }
@@ -772,6 +823,27 @@ fn refused_line(error: LineError) -> Detailed {
     }
 }
 
+/// The same for an office.
+fn refused_office(error: OfficeError) -> Detailed {
+    let of = |error: ApiError, id: OfficeId, name: &str| {
+        Detailed::from(error).with("office", named(id.0, name))
+    };
+    match error {
+        OfficeError::Full => ApiError::OFFICES_FULL.into(),
+        OfficeError::Last => ApiError::LAST_OFFICE.into(),
+        OfficeError::NoAreaCodeIn(id, name) => of(ApiError::OFFICE_WITHOUT_AREA_CODE, id, &name),
+        OfficeError::Nobody(place) => Detailed::from(ApiError::INVALID_NETWORK).at(place),
+        OfficeError::OnTheInternet(place) => Detailed::from(ApiError::PUBLIC_NETWORK).at(place),
+        OfficeError::NetworkTaken(place, id, name) => {
+            of(ApiError::NETWORK_TAKEN, id, &name).at(place)
+        }
+        OfficeError::NoSuchDeskPhone(place) => {
+            Detailed::from(ApiError::INVALID_DESK_PHONE).at(place)
+        }
+        OfficeError::PhoneTwice(place) => Detailed::from(ApiError::DESK_PHONE_TWICE).at(place),
+    }
+}
+
 fn named(id: u32, name: &str) -> Value {
     json!({ "id": id, "name": name })
 }
@@ -797,6 +869,8 @@ fn in_use_by(used: &Use) -> Value {
         Why::Line => "line",
         Why::MainNumber => "main_number",
         Why::Shown => "shown",
+        Why::Office => "office",
+        Why::DeskPhone => "desk_phone",
     };
     json!({ "kind": kind, "id": id, "name": used.name, "why": why })
 }

@@ -20,7 +20,11 @@ use crate::{
 fn desk() -> DeskPhone {
     let username = new_device_id();
     let digest = SipDigest::new(&username, &new_password());
-    DeskPhone { username, digest }
+    DeskPhone {
+        username,
+        digest,
+        office: None,
+    }
 }
 
 fn extension(it: &str, minutes_a_day: Option<Option<u32>>) -> Newcomer {

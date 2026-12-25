@@ -393,6 +393,8 @@ struct DeviceView {
     kind: &'static str,
     name: Option<String>,
     platform: Option<&'static str>,
+    /// Where a desk phone stands, if somebody has said it.
+    office: Option<u32>,
     created_at: String,
 }
 
@@ -418,6 +420,7 @@ impl From<&Device> for DeviceView {
             kind: kind_name(device.kind),
             name: device.name.as_ref().map(DeviceName::to_string),
             platform: device.platform.map(Platform::as_str),
+            office: device.office.map(|id| id.0),
             created_at: rfc3339(device.created_at),
         }
     }
@@ -440,6 +443,15 @@ pub struct CreateExtension {
     /// the extension calls nobody outside once there are limits for that.
     #[serde(default, deserialize_with = "even_null")]
     minutes_a_day: Option<Option<i64>>,
+    /// Where the desk phone stands, if somebody knows.
+    office: Option<u32>,
+}
+
+/// A desk phone needs no more than this.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddDeskPhone {
+    office: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -481,7 +493,7 @@ pub async fn create(
         let new = Newcomer::Extension {
             number: number.clone(),
             name: name.clone(),
-            desk: desk.phone(),
+            desk: desk.phone(fields.office),
             minutes_a_day,
         };
         asked.confirmation.let_in(&state, new).await?;
@@ -545,14 +557,14 @@ pub struct AddedDeskPhone {
 pub async fn add_desk_phone(
     State(state): State<AppState>,
     Path(number): Path<String>,
-    asked: AskedIfNeeded<NoFields>,
+    asked: AskedIfNeeded<AddDeskPhone>,
 ) -> Result<(StatusCode, Json<AddedDeskPhone>), Detailed> {
     let number = existing_number(&number)?;
     let desk = NewCredentials::generate();
     to_the_end(async move {
         let new = Newcomer::DeskPhone {
             number: number.clone(),
-            desk: desk.phone(),
+            desk: desk.phone(asked.fields.office),
         };
         asked.confirmation.let_in(&state, new).await?;
         let applied = state.engine.apply_to(&number, Some(&desk.username)).await;

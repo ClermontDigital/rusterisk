@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     db::{
-        Caller, Change, Extension, Limits, Line, LineChange, NewLine, NewSignIn, Number,
+        Caller, Change, Extension, Limits, Line, LineChange, Made, NewLine, NewSignIn, Number,
         NumberGoesTo, NumberTarget, Place, Provider, Stored, Word, are_calls, are_networks,
     },
     engine::Engine,
@@ -321,7 +321,9 @@ pub async fn create(
     let change = Change::AddLine(Box::new(asked.fields.check()?));
     to_the_end(async move {
         let made = asked.confirmation.save(&state, &change).await?;
-        let made = made.ok_or(ApiError::INTERNAL)?;
+        let Some(Made::Line(made)) = made else {
+            return Err(ApiError::INTERNAL.into());
+        };
         let added = AddedLine {
             id: made.id.0,
             our_port: made.our_port,
@@ -637,16 +639,21 @@ fn port(port: i64) -> Result<u16, Detailed> {
 }
 
 fn networks(networks: &[String]) -> Result<Vec<Net>, Detailed> {
-    let nets = networks.iter().enumerate().map(|(at, network)| {
-        let net: Result<Net, Invalid> = network.parse();
-        net.map_err(|invalid| Detailed::from(ApiError::from(invalid)).at(Place::at("networks", at)))
-    });
-    let nets = nets.collect::<Result<Vec<_>, _>>()?;
+    let nets = nets(networks)?;
     if are_networks(&nets) {
         Ok(nets)
     } else {
         Err(Detailed::field("networks", INVALID_NETWORKS))
     }
+}
+
+/// Each of them alone.
+pub fn nets(networks: &[String]) -> Result<Vec<Net>, Detailed> {
+    let nets = networks.iter().enumerate().map(|(at, network)| {
+        let net: Result<Net, Invalid> = network.parse();
+        net.map_err(|invalid| Detailed::from(ApiError::from(invalid)).at(Place::at("networks", at)))
+    });
+    nets.collect()
 }
 
 const INVALID_NETWORKS: Invalid = Invalid {

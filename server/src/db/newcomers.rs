@@ -3,15 +3,17 @@
 
 use std::time::SystemTime;
 
+use ::types::OfficeId;
 use sqlx::{Row, SqliteConnection};
 
 use super::{
     Action, DbError, NewDevice, Taken, add_device, already_exists,
-    changes::Changed,
+    changes::{Changed, What},
     found,
     groups::no_group_has,
     lines::Given,
     mail::add_notice,
+    offices::stands_in,
     outside::{Callers, Outside, change_outside},
     unix_seconds,
     voicemail::erase_mailbox_of,
@@ -56,14 +58,28 @@ pub enum Newcomer {
 pub struct DeskPhone {
     pub username: DeviceId,
     pub digest: SipDigest,
+    /// Where it stands, if somebody has said it.
+    pub office: Option<OfficeId>,
 }
 
 impl DeskPhone {
-    fn as_device(&self) -> NewDevice<'_> {
-        NewDevice {
+    async fn come(
+        &self,
+        connection: &mut SqliteConnection,
+        extension_id: &str,
+        changed: &mut Changed,
+    ) -> Result<(), DbError> {
+        let device = NewDevice {
             username: &self.username,
             digest: &self.digest,
+        };
+        add_device(connection, extension_id, &device, None).await?;
+        if let Some(office) = self.office {
+            let name = stands_in(connection, &self.username, office).await?;
+            changed.note(What::Office, None, Some(name));
         }
+        changed.device = Some(self.username.clone());
+        Ok(())
     }
 }
 
@@ -108,9 +124,8 @@ impl Newcomer {
             }
             Self::DeskPhone { number, desk } => {
                 let Known { id, name } = Known::read(connection, number).await?;
-                add_device(connection, &id, &desk.as_device(), None).await?;
                 let mut changed = Changed::of(Action::AddDeskPhone);
-                changed.device = Some(desk.username.clone());
+                desk.come(connection, &id, &mut changed).await?;
                 about(connection, changed, number, &id, name).await
             }
             Self::PairingCode {
@@ -170,7 +185,6 @@ async fn add_extension(
         DbError::AlreadyExists => DbError::Taken(Taken::ByExtension),
         other => other,
     })?;
-    add_device(connection, &id, &desk.as_device(), None).await?;
     let mut changed = match minutes_a_day {
         Some(minutes_a_day) => {
             let to = Outside {
@@ -183,7 +197,7 @@ async fn add_extension(
     };
     changed.action = Action::CreateExtension;
     changed.extension = Some((number.to_string(), name.to_string()));
-    changed.device = Some(desk.username.clone());
+    desk.come(connection, &id, &mut changed).await?;
     changed.needs_confirmation = changed.has_more_minutes;
     Ok(changed)
 }
@@ -318,6 +332,7 @@ impl From<NewDevice<'_>> for DeskPhone {
         Self {
             username: device.username.clone(),
             digest: device.digest.clone(),
+            office: None,
         }
     }
 }
