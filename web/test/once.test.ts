@@ -8,6 +8,7 @@ import { test } from "node:test";
 import {
   ANNA,
   FINE,
+  focusOn,
   held,
   hurry,
   NO_ANSWER,
@@ -121,6 +122,31 @@ test("what one person was shown is covered for the next, whoever that is", async
   assert.ok(!document.body.innerHTML.includes("first-code"));
   await page.click("Show it again");
   await page.sees("first-code");
+});
+
+test("whoever comes next can remove what is covered without seeing it", async () => {
+  let session: object = ANNA;
+  const answers = { "GET session": () => session, "POST accounts": () => INVITATION };
+  const page = open("/account", server(answers));
+  await page.click("Invite another person");
+  await page.confirm();
+  await page.click("Make a setup code");
+  await page.sees("the-setup-code");
+  session = { state: "signed_out" };
+  page.comeBack();
+  await page.sees(COVERED);
+  const isUnseen = () => !document.body.innerHTML.includes("the-setup-code");
+  await page.click("Remove it without showing it");
+  await page.sees("it cannot be shown again");
+  assert.ok(isUnseen() && asksFirst(), "nothing is removed yet");
+  await page.click("Keep it");
+  await page.sees(COVERED);
+  await page.click("Remove it without showing it");
+  await page.click("Remove it for good");
+  await until("it is gone", () => !page.dialog());
+  assert.ok(isUnseen() && !asksFirst());
+  await focusOn("H1");
+  assert.ok(page.has("Sign in"));
 });
 
 test("a desk phone's password waits as well", async () => {
