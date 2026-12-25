@@ -300,25 +300,42 @@ async fn accept(front: Arc<Front>, listener: TcpListener) {
     }
 }
 
-/// Looks after the threads until one that ends the front does not move on any more, and gives
-/// its name. Of one that waits for a disk the log says once that it stands still, and once that
-/// it goes on.
-fn watch(
-    mut ends: Watchdog,
-    mut says: Watchdog,
-    every: Duration,
-    queue: &steady::Log,
-) -> &'static str {
-    let mut stands = false;
+/// Whoever looks after the threads of a front.
+struct Watch {
+    /// A thread of these ends the front when it does not move on any more.
+    ends: Watchdog,
+    /// Of a thread of these the log only says that it stands still, and that it goes on.
+    says: Watchdog,
+    /// Whether the log has said that one of them stands still.
+    stands: bool,
+}
+
+impl Watch {
+    /// One look at all of them. Gives the name of a thread that ends the front, if one of
+    /// those does not move on any more. Of one that waits for a disk the log says once that it
+    /// stands still, and once that it goes on.
+    fn look(&mut self, queue: &steady::Log) -> Option<&'static str> {
+        if let Some(thread) = self.ends.look() {
+            return Some(thread);
+        }
+        let still = self.says.look().is_some();
+        if still != self.stands {
+            self.stands = still;
+            log::line(queue, if still { STANDS } else { GOES_ON });
+        }
+        None
+    }
+}
+
+/// Looks after the threads again and again, each time after a while, until one that ends the
+/// front does not move on any more. Gives its name.
+fn watch(ends: Watchdog, says: Watchdog, every: Duration, queue: &steady::Log) -> &'static str {
+    let stands = false;
+    let mut watch = Watch { ends, says, stands };
     loop {
         thread::sleep(every);
-        if let Some(thread) = ends.look() {
+        if let Some(thread) = watch.look(queue) {
             return thread;
-        }
-        let still = says.look().is_some();
-        if still != stands {
-            stands = still;
-            log::line(queue, if still { STANDS } else { GOES_ON });
         }
     }
 }
@@ -540,25 +557,19 @@ mod tests {
         let heard = Heard::reading();
         let (mut ends, mut says) = watchdogs();
         let (stands, moves) = (ends.watch(PASSING), says.watch(LOOKING));
+        let mut watch = Watch {
+            ends,
+            says,
+            stands: false,
+        };
         stands.beat();
-        moves.beat();
-        let over = Arc::new(AtomicBool::new(false));
-        let is_over = Arc::clone(&over);
-        let moving = thread::spawn(move || {
-            while !is_over.load(Ordering::Relaxed) {
-                moves.beat();
-                thread::sleep(Duration::from_millis(5));
-            }
-        });
-        let every = Duration::from_millis(50);
-        let began = Instant::now();
-        let named = watch(ends, says, every, &heard.queue);
-        let took = began.elapsed();
-        over.store(true, Ordering::Relaxed);
-        moving.join().unwrap();
-        assert_eq!(named, PASSING);
         // The first look sees that it has moved, and so many more see that it has not.
-        assert!(took >= every * (limits::LOOKS + 1), "{took:?}");
+        for _ in 0..limits::LOOKS {
+            moves.beat();
+            assert_eq!(watch.look(&heard.queue), None);
+        }
+        moves.beat();
+        assert_eq!(watch.look(&heard.queue), Some(PASSING));
         assert_eq!(heard.said(), "");
     }
 
@@ -570,27 +581,46 @@ mod tests {
         let heard = Heard::reading();
         let (mut ends, mut says) = watchdogs();
         let (passing, looking) = (ends.watch(PASSING), says.watch(LOOKING));
-        let every = Duration::from_millis(50);
-        let queue = heard.queue.clone();
-        let watching = thread::spawn(move || watch(ends, says, every, &queue));
+        let mut watch = Watch {
+            ends,
+            says,
+            stands: false,
+        };
         // For three times as many looks as a thread may stand still, each time.
-        let long = every * (3 * limits::LOOKS);
-        let goes_on = |looks_at_certificates: bool| {
-            let began = Instant::now();
-            while began.elapsed() < long {
+        let mut goes_on = |looks_at_certificates: bool| {
+            for _ in 0..3 * limits::LOOKS {
                 passing.beat();
                 if looks_at_certificates {
                     looking.beat();
                 }
-                thread::sleep(Duration::from_millis(5));
+                assert_eq!(watch.look(&heard.queue), None);
             }
         };
         goes_on(false);
         goes_on(true);
         goes_on(false);
         // Now the other thread stands still as well, and that is the end.
-        assert_eq!(watching.join().unwrap(), PASSING);
+        for _ in 1..limits::LOOKS {
+            assert_eq!(watch.look(&heard.queue), None);
+        }
+        assert_eq!(watch.look(&heard.queue), Some(PASSING));
         assert_eq!(lines(&heard.said()), [STANDS, GOES_ON, STANDS]);
+    }
+
+    /// The looks come one after the other, each after its time, until a thread hangs. Here
+    /// neither thread ever says that it is there.
+    #[test]
+    fn the_threads_are_looked_at_again_and_again_each_time_after_a_while() {
+        let heard = Heard::reading();
+        let (mut ends, mut says) = watchdogs();
+        let (_passing, _looking) = (ends.watch(PASSING), says.watch(LOOKING));
+        let every = Duration::from_millis(20);
+        let began = Instant::now();
+        assert_eq!(watch(ends, says, every, &heard.queue), PASSING);
+        let took = began.elapsed();
+        assert!(took >= every * limits::LOOKS, "{took:?}");
+        // The other one stood still for as long, less one look: nothing is said of it yet.
+        assert_eq!(heard.said(), "");
     }
 
     fn ends_by_a_fault(queue: &steady::Log) {
