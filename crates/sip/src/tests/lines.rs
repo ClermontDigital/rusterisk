@@ -371,6 +371,44 @@ fn a_line_that_replies_late_is_told_that_the_call_is_over() {
     }
 }
 
+/// Everybody can say that it rings as often as they like. It counts once, and again with another
+/// sound.
+#[test]
+fn the_exchange_hears_only_what_is_new_about_the_ringing() {
+    let mut calls = Vec::new();
+    for (leg, called) in [(urgent(1), help("000")), (leg(1), mobile())] {
+        let mut world = world(vec![line()]);
+        call_out(&mut world, leg, 1, called);
+        let invite = world.got_one(PROVIDER, "INVITE");
+        calls.push((world, leg, PROVIDER, invite));
+    }
+    let mut phones = World::new();
+    let (leg, invite) = ring_ben(&mut phones, 1);
+    calls.push((phones, leg, BEN_AT, invite));
+    for (mut world, leg, at, invite) in calls {
+        for (status, body, is_told) in [
+            ("100 Trying", "", false),
+            ("180 Ringing", "", true),
+            ("180 Ringing", "", false),
+            ("183 Session Progress", "", false),
+            ("183 Session Progress", ANSWER, true),
+            ("183 Session Progress", ANSWER, false),
+            ("180 Ringing", ANSWER, false),
+            ("180 Ringing", "", false),
+            ("183 Session Progress", ANSWER, false),
+            ("183 Session Progress", OFFER, true),
+            ("183 Session Progress", ANSWER, true),
+        ] {
+            world.send(at, &invite.reply(status, "p", body));
+            let early = (!body.is_empty()).then(|| sdp(body));
+            let told = is_told.then_some(SignalEvent::Rings { leg, early });
+            world.events(&Vec::from_iter(told));
+        }
+        world.send(at, &invite.reply("200 OK", "p", ""));
+        assert_eq!(world.event(), SignalEvent::Answered { leg, sdp: None });
+    }
+}
+
 // Which address of ours somebody is told.
 
 /// A call to somebody with everything that can happen in it, and all that we have written.
