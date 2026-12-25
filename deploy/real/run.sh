@@ -1335,12 +1335,12 @@ if [ "$part" = replace ]; then
 
   section 'A compose file that names an image of its own'
   fresh
-  printf 'services:\n  engine:\n    image: %s\n' "$E" > compose.override.yaml
+  sed -i "s|image: \${ENGINE_IMAGE}|image: $E|" compose.yaml
   swap yes engine "$F"
   want 'replace does not keep the name of an image that Docker has not started' "$? $(engine)" '1 yes e e'
   has 'it says so' "$W/out" 'Docker runs engine with another image. The compose file has to take the image from .env.'
   has 'and that the old one runs' "$W/out" 'The old one runs again.'
-  rm compose.override.yaml
+  install -m 0600 "$here/compose.yaml" compose.yaml
 
   section 'A new one that ends after 2 s'
   fresh
