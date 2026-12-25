@@ -1635,7 +1635,8 @@ impl Town {
         assert!(others.len() <= usize::from(has_broken), "{context}");
         for n in others.iter().filter(|n| !pairs.contains(n)) {
             assert_eq!(ends.get(n), Some(&Cause::Broken), "{context}");
-            // Two that could go on may not lose an emergency call because of a fault.
+            // Two that could go on may not lose an emergency call because of a fault. They cannot if
+            // one of them has not said yet where it listens.
             let told = out.iter().filter(|output| {
                 let Output::Signal(SignalOrder::End { leg, .. }) = output else {
                     return false;
@@ -1643,7 +1644,7 @@ impl Town {
                 let known = &self.ledger[leg];
                 known.call == *n && known.is_joined && leg.lane == Lane::Emergency
             });
-            assert!(told.count() < 2, "{context}");
+            assert!(told.count() < 2 || self.is_silent(*n), "{context}");
         }
         for (id, leg) in &mut self.ledger {
             if leg.in_sound && !leg.is_pair && pairs.contains(&leg.call) {

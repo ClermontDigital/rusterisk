@@ -788,6 +788,34 @@ fn nothing_ends_a_call_in_which_somebody_has_answered() {
     assert!(bench.is_empty());
 }
 
+/// Such a phone says where it listens only when it has our answer. If something breaks before that,
+/// the two would never hear each other, and nobody would say so.
+#[test]
+fn two_that_do_not_hear_each_other_yet_do_not_go_on_after_a_fault() {
+    for has_replied in [false, true] {
+        let mut bench = Bench::with_lines(1);
+        bench.call_without_offer(HELP);
+        bench.ours(ONE, U0);
+        assert_eq!(entries(&bench.takes(ONE)), [(Some(1), true)]);
+        assert!(bench.is_connected_with(ONE));
+        if has_replied {
+            let (leg, id, sdp) = (HELP, T0, sdp("their answer"));
+            bench.signal(SignalEvent::Accepted { leg, id, sdp });
+        }
+        bench.exchange.fuse = Some(0);
+        let out = bench.signal(rings(ONE));
+        assert_eq!(bench.exchange.caught(), 1);
+        if has_replied {
+            assert_eq!(bench.exchange.pairs.len(), 1);
+            continue;
+        }
+        let why = Cause::NoTrunk;
+        let expected = [end(HELP, why), close(HELP), end(ONE, why), close(ONE)];
+        assert_eq!(out, expected);
+        assert!(bench.is_empty());
+    }
+}
+
 /// To hold the call, or to use another codec, as with any other phone.
 #[test]
 fn both_ends_can_agree_again() {
