@@ -2,7 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use types::{OfferId, Presence, Random, Registration, Rejection, Side};
+use types::{OfferId, Presence, Random, Registration, Rejection, Side, limits};
 
 use super::*;
 
@@ -297,7 +297,7 @@ fn a_leg_that_only_one_side_knows() {
 // Faults of our own.
 
 /// Does something that breaks, and gives what is in `out` afterwards.
-fn breaks(world: &mut World, mut out: Out, act: impl FnOnce(&mut Sip, Now, &mut Out)) -> Out {
+pub fn breaks(world: &mut World, mut out: Out, act: impl FnOnce(&mut Sip, Now, &mut Out)) -> Out {
     let now = Now {
         since_start: world.now,
         wall: Timestamp::UNIX_EPOCH,
@@ -484,7 +484,7 @@ fn a_fault_before_a_call_for_help_is_answered() {
     breaks_and_ends(&mut world, leg, |sip, now, out| {
         sip.order(now, SignalOrder::Progress { leg, early: None }, out);
     });
-    world.got_one(ANNA_AT, "500");
+    world.got_one(ANNA_AT, "503");
 }
 
 /// Something that breaks every time must not go on for ever.
@@ -725,14 +725,17 @@ fn a_fault_while_a_call_for_help_ends_does_not_keep_it() {
     }
 }
 
+/// With this, nothing can begin.
+pub struct Broken;
+
+impl Random for Broken {
+    fn fill(&mut self, _: &mut [u8]) {
+        panic!("it is broken");
+    }
+}
+
 #[test]
 fn a_fault_before_there_is_a_leg() {
-    struct Broken;
-    impl Random for Broken {
-        fn fill(&mut self, _: &mut [u8]) {
-            panic!("it is broken");
-        }
-    }
     let mut world = World::new();
     let contact = Phone::ben().register(&mut world);
     let mut anna = Phone::anna();
@@ -806,8 +809,71 @@ fn a_call_for_help_that_breaks_at_once_is_told_all_the_same() {
     let [(_, reply)] = &out.packets[..] else {
         panic!("{out:?}");
     };
-    assert!(reply.starts_with(b"SIP/2.0 500 "));
+    assert!(reply.starts_with(b"SIP/2.0 503 "));
     world.no_leg_is_left();
+}
+
+/// Also when nobody knows yet who calls.
+#[test]
+fn a_call_that_breaks_during_the_sign_in_gets_a_reply() {
+    for (number, code) in [("102", "500"), ("000", "503")] {
+        let mut world = World::new();
+        let mut nobody = Phone::new(crate::auth::FAULTY_NAME, "any", ANNA_AT);
+        let uri = format!("sip:{number}@192.168.1.2");
+        let write = |phone: &mut Phone| {
+            let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
+            phone.request("INVITE", &uri, "<sip:x@y>", &more)
+        };
+        world.send(ANNA_AT, &write(&mut nobody));
+        nobody.take_challenge(&world.got_one(ANNA_AT, "401"));
+        let invite = write(&mut nobody);
+        let out = breaks(&mut world, Out::default(), |sip, now, out| {
+            sip.received(now, path(ANNA_AT), invite.as_bytes(), out);
+        });
+        assert_eq!(out.events, []);
+        let [(to, reply)] = &out.packets[..] else {
+            panic!("{out:?}");
+        };
+        assert_eq!(*to, path(ANNA_AT));
+        assert!(reply.starts_with(format!("SIP/2.0 {code} ").as_bytes()));
+        world.no_leg_is_left();
+    }
+}
+
+/// Not once more while everything is put right again, because nothing would be left then.
+#[test]
+fn a_fault_while_a_call_in_vain_is_counted_comes_once() {
+    let mut world = World::new();
+    let mut anna = Phone::anna();
+    for _ in 0..limits::EMERGENCY_LEGS_PER_DEVICE {
+        anna.invite(&mut world, "000");
+    }
+    world.packets.clear();
+    world.events.clear();
+    world.sip.dials.breaks = true;
+    let more = format!("Contact: <sip:a@b>\r\n{}", with_body(OFFER));
+    let invite = anna.request("INVITE", "sip:000@192.168.1.2", "<sip:000@a>", &more);
+    let lines = Lines::default();
+    let out = with_log(&lines, || {
+        breaks(&mut world, Out::default(), |sip, now, out| {
+            sip.received(now, path(ANNA_AT), invite.as_bytes(), out);
+        })
+    });
+    assert_eq!(out.events, []);
+    let [(_, reply)] = &out.packets[..] else {
+        panic!("{out:?}");
+    };
+    assert!(reply.starts_with(b"SIP/2.0 503 "));
+    // It is in the log all the same.
+    let lines = lines.lock().unwrap();
+    assert!(lines[0].contains("was not taken"), "{lines:?}");
+
+    world.sip.dials.breaks = false;
+    anna.invite(&mut world, "000");
+    world.got_one(ANNA_AT, "503");
+    let SignalEvent::InVain { count: 1, .. } = world.event() else {
+        panic!("nobody hears of it");
+    };
 }
 
 #[test]

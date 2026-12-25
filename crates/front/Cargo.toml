@@ -29,6 +29,8 @@ steady.workspace = true
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio = { version = "1.55", features = ["io-util", "net", "rt", "signal", "time"] }
 tokio-rustls = { version = "0.26", default-features = false }
+# Wipes the buffer that the file of a key was read into. `rustls` brings it in any case.
+zeroize = { version = "1", default-features = false }
 
 [dev-dependencies]
 # Makes the certificates of the tests, so that no key is ever kept in a file.

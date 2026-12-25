@@ -88,8 +88,9 @@ pub struct Report {
 struct State {
     wanted: Wanted,
     report: Report,
-    /// What the engine has begun without, because the disk was so slow.
-    late: Option<Before>,
+    /// What the engine has begun without, because the disk was so slow or there was no site. And
+    /// since when it waits.
+    late: Option<(Instant, Before)>,
     /// Since when the thread waits for the disk. `None`: it waits for something to do.
     busy_since: Option<Instant>,
     /// Nobody can want anything any more.
@@ -111,7 +112,7 @@ impl Shared {
     /// What the network has said until now, it has said without this.
     fn comes_late(&self, before: Before) {
         let mut state = self.state();
-        (state.late, state.wanted.phones) = (Some(before), None);
+        (state.late, state.wanted.phones) = (Some((Instant::now(), before)), None);
     }
 }
 
@@ -174,12 +175,14 @@ impl Disk {
         }
     }
 
-    /// What the disk has said only after the engine has begun.
+    /// What the disk has said only after the engine has begun, or before there was a site.
     pub fn late(&self) -> Option<Before> {
-        self.shared.state().late.take()
+        let (since, mut before) = self.shared.state().late.take()?;
+        before.places.go_on(since.elapsed());
+        Some(before)
     }
 
-    #[cfg(test)]
+    /// `late` gives it, to whoever asks once there is a site.
     pub fn comes_late(&self, before: Before) {
         self.shared.comes_late(before);
     }

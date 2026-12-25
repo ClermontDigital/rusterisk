@@ -6,12 +6,20 @@
 //! has to follow. Each phone only knows which words of the other one it has been told, and as long
 //! as those are not the newest ones, it is told again. Often they change nothing for it, as when
 //! the other one holds the call. Sound says so, and then nobody asks the phone.
+//!
+//! A phone that hears a recording has no other one. Then it gets its answers at once, and no offer.
 
 use std::time::Duration;
 
 use types::{OfferId, Rejection, Sdp, Side, SignalOrder, SoundOrder};
 
 use crate::leg::{End, Leg, Office};
+
+/// The offer in the first message of a phone that calls us.
+pub const THEIRS: OfferId = OfferId {
+    by: Side::Them,
+    n: 0,
+};
 
 /// A round that takes longer has failed. Signalling gives up earlier, except with a phone that
 /// keeps it waiting.
@@ -137,12 +145,13 @@ impl Party {
         self.words.is_none() && self.round.is_none()
     }
 
-    pub fn next_due(&self, other: &Self) -> Option<Duration> {
+    /// `other` is the other phone, here and below, if there is one.
+    pub fn next_due(&self, other: Option<&Self>) -> Option<Duration> {
         match &self.round {
             Some(round) => Some(round.until),
             // Its own offer comes first, and that waits for the other phone.
             None if self.waiting.is_some() => None,
-            None => (self.knows != other.now()).then_some(self.not_before),
+            None => (self.knows != now(other)).then_some(self.not_before),
         }
     }
 
@@ -159,13 +168,13 @@ impl Party {
     }
 
     /// Sound has made our offer or our answer.
-    pub fn ours(&mut self, other: &Self, id: OfferId, sdp: Sdp, office: &mut Office) {
+    pub fn ours(&mut self, other: Option<&Self>, id: OfferId, sdp: Sdp, office: &mut Office) {
         let leg = self.leg.id;
         let Some(round) = self.round.as_mut().filter(|round| round.id == id) else {
             return;
         };
         match (round.stage, id.by) {
-            (Stage::Offering, Side::Us) if self.waiting.is_some() || round.tells != other.now() => {
+            (Stage::Offering, Side::Us) if self.waiting.is_some() || round.tells != now(other) => {
                 // The phone has made an offer itself in the meantime, or the other phone has said
                 // something newer.
                 self.tried = round.tells;
@@ -274,25 +283,25 @@ impl Party {
 
     /// Does what can be done now. Says whether there was anything, because then more may be
     /// possible.
-    pub fn go_on(&mut self, other: &Self, office: &mut Office) -> bool {
+    pub fn go_on(&mut self, other: Option<&Self>, office: &mut Office) -> bool {
         let words = self.now();
-        let is_known = other.has_heard(words);
-        let is_behind = self.knows != other.now();
+        let is_known = other.is_none_or(|other| other.has_heard(words));
+        let is_behind = self.knows != now(other);
         let leg = self.leg.id;
         if let Some(round) = &mut self.round {
             let is_next = round.stage == Stage::Asked && is_known;
             if is_next {
                 round.stage = Stage::Answering;
-                round.tells = other.now();
+                round.tells = now(other);
                 office.sound(SoundOrder::MakeAnswer {
                     leg,
                     id: round.id,
-                    like: Some(other.leg.id),
+                    like: other.map(|other| other.leg.id),
                 });
             }
             return is_next;
         }
-        if !other.is_leading()
+        if !other.is_some_and(Self::is_leading)
             && let Some((id, sdp)) = self.waiting.take()
         {
             self.take(id, sdp, other, office);
@@ -301,7 +310,7 @@ impl Party {
         // While an offer of its own waits, ours cannot reach the phone. But sound has to look at
         // what the other one has said before that can get an answer, so it is asked all the same.
         let can_begin = match self.waiting {
-            Some(_) => self.tried != other.now(),
+            Some(_) => self.tried != now(other),
             None => self.not_before <= office.now,
         };
         if is_behind && can_begin {
@@ -314,7 +323,7 @@ impl Party {
     }
 
     /// Its turn has come.
-    fn take(&mut self, id: OfferId, sdp: Option<Sdp>, other: &Self, office: &mut Office) {
+    fn take(&mut self, id: OfferId, sdp: Option<Sdp>, other: Option<&Self>, office: &mut Office) {
         let Some(sdp) = sdp else {
             return self.offer(id, other, office);
         };
@@ -328,17 +337,17 @@ impl Party {
         office.sound(SoundOrder::TakeOffer { leg, id, sdp });
     }
 
-    fn offer(&mut self, id: OfferId, other: &Self, office: &mut Office) {
+    fn offer(&mut self, id: OfferId, other: Option<&Self>, office: &mut Office) {
         self.round = Some(Round {
             id,
             stage: Stage::Offering,
-            tells: other.now(),
+            tells: now(other),
             until: office.now.saturating_add(ROUND_TIME),
         });
         office.sound(SoundOrder::MakeOffer {
             leg: self.leg.id,
             id,
-            like: Some(other.leg.id),
+            like: other.map(|other| other.leg.id),
         });
     }
 
@@ -390,4 +399,9 @@ impl Party {
             self.told(round.tells);
         }
     }
+}
+
+/// What a phone says that may be there.
+fn now(party: Option<&Party>) -> Option<OfferId> {
+    party.and_then(Party::now)
 }

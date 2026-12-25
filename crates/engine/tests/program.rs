@@ -206,8 +206,8 @@ fn whatever_takes_a_site_refuses_such_a_line() {
             "sites/1/current.aside.json",
             "sites/1/previous.json",
             "sites/1/previous.aside.json",
-            "emergency.json",
-            "emergency.aside.json",
+            "sites/1/emergency.json",
+            "sites/1/emergency.aside.json",
         ] {
             refuses(file, because, &|| site.has_kept(file, json));
         }
@@ -431,11 +431,18 @@ fn a_second_engine_with_the_same_volume_ends_at_once() {
     let said = String::from_utf8(stdout).unwrap();
     let expected = format!("another engine uses {} already", site.data().display());
     assert!(said.contains(&expected), "{said}");
-    // Also if its ports are the same, as when somebody starts the same thing twice.
-    let Output { status, stdout, .. } = site.command().output().unwrap();
-    assert_eq!(status.code(), Some(3));
-    let said = String::from_utf8(stdout).unwrap();
-    assert!(said.contains(&expected), "{said}");
+    // It has the socket as well. With the same ports, somebody has started the same thing twice.
+    let mut with_its_socket = other.command();
+    with_its_socket.env("RUSTERISK_TEST_SOCKET", site.socket());
+    let expected = format!("another engine uses {} already", site.socket().display());
+    for mut third in [with_its_socket, site.command()] {
+        let Output { status, stdout, .. } = third.output().unwrap();
+        assert_eq!(status.code(), Some(3));
+        let said = String::from_utf8(stdout).unwrap();
+        assert!(said.contains(&expected), "{said}");
+    }
+    // It has not touched a folder of its own.
+    assert!(!other.data().join("lock").exists());
     // The first one still has the socket for its server.
     UnixStream::connect(site.socket()).unwrap();
 
@@ -499,7 +506,7 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
     let small = serde_json::to_string(&small.for_emergency()).unwrap();
     site.has_kept_whole(SITE.as_bytes());
     site.has_kept("sites/1/previous.json", older.as_bytes());
-    site.has_kept("emergency.json", small.as_bytes());
+    site.has_kept("sites/1/emergency.json", small.as_bytes());
     let phones = r#"{"written_at":"2026-01-01T00:00:00Z","phones":[]}"#;
     site.has_kept("registrations.json", phones.as_bytes());
     let mut command = site.command();
@@ -527,7 +534,7 @@ fn a_site_that_it_fails_with_does_not_keep_it_from_starting() {
     for file in [
         "sites/1/current.aside.json",
         "sites/1/previous.aside.json",
-        "emergency.aside.json",
+        "sites/1/emergency.aside.json",
         "devices.aside.json",
         "registrations.aside.json",
     ] {
