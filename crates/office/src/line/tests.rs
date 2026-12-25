@@ -110,8 +110,8 @@ impl World {
             &mut self.line.people.out,
         );
         let all = own.into_iter().chain(std::mem::take(people));
-        let replies = all.filter_map(|(_, _, bytes)| Message::read_any(&bytes).ok());
-        replies.last().expect("a reply")
+        let mut replies = all.filter_map(|(_, _, bytes)| Message::read_any(&bytes).ok());
+        replies.next_back().expect("a reply")
     }
 
     #[track_caller]
