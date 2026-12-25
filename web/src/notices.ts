@@ -73,8 +73,8 @@ export function mobilePlatforms(extensions: Extension[]): Set<Platform> {
   return new Set(platforms.filter((platform) => platform !== null));
 }
 
-/** Said in front of what is only known from before. */
-const BEFORE = "This was so when the server last answered, and may have changed.";
+/** Said once, in the first notice, about all others. Their titles alone would say it as a fact. */
+const BEFORE = "What stands below was so when the server last answered, and may have changed.";
 
 /**
  * `answers` is false when the server itself did not answer the last time, and `status` is then the
@@ -96,6 +96,7 @@ export function notices(
   }
   serious.push(...waiting(known, removals, zone));
   if (!answers) {
+    const others = serious.length === 0 ? "" : ` ${BEFORE}`;
     return [
       {
         id: "server",
@@ -104,13 +105,9 @@ export function notices(
         text:
           `${CANNOT_TELL} Changes may not be possible until this is over. This page keeps ` +
           "trying. If it goes on, check your network connection, and ask whoever runs the server " +
-          "to check that it is running and to look at its log.",
+          `to check that it is running and to look at its log.${others}`,
       },
-      ...serious.map((notice) => ({
-        ...notice,
-        text: `${BEFORE} ${notice.text}`,
-        canTryAgain: false,
-      })),
+      ...serious.map((notice) => ({ ...notice, canTryAgain: false })),
     ];
   }
   if (known === null) return status === null ? serious : [UNREADABLE, ...serious];
@@ -312,7 +309,10 @@ function olderCopy({ older_copy: older }: Status, zone?: string): Notice[] {
   ];
 }
 
-/** The engine knows best what it means, so these are its own words. */
+/**
+ * The engine knows best what it means, so these are its own words. One of them can be that no phone
+ * can call for help, and the title does not say so.
+ */
 function warnings({ engine_status: said }: Status): Notice[] {
   if (said === null || said.warnings.length === 0) return [];
   return [
@@ -321,6 +321,7 @@ function warnings({ engine_status: said }: Status): Notice[] {
       title: "The call engine warns",
       text: "Ask whoever runs the server to look at the log of the call engine.",
       items: said.warnings,
+      isUrgent: true,
     },
   ];
 }
@@ -384,10 +385,11 @@ function waiting(status: Status | null, removals: Removal[], zone?: string): Not
   return [
     {
       id: "pending",
-      title: since === null ? "Changes are waiting" : `Changes are waiting since ${since}`,
+      title:
+        since === null ? "Some changes do not work yet" : `Changes since ${since} do not work yet`,
       text:
-        "They are saved, but do not work yet, so a phone that was removed may still be able to " +
-        `sign in. ${why(status)}`,
+        "They are saved, but the call engine does not use them yet, so a phone that was removed " +
+        `may still be able to sign in. ${why(status)}`,
     },
   ];
 }
@@ -624,8 +626,8 @@ function secondPlaces({ second_places: places }: Status): Notice[] {
       id: "second-places",
       title:
         all.length === 1
-          ? "A desk phone signs in from two places"
-          : `${atLeast}${all.length} desk phones sign in from two places`,
+          ? "A desk phone signs in from two places. Are both yours?"
+          : `${atLeast}${all.length} desk phones sign in from two places. Are they all yours?`,
       text:
         "A password in two phones lets only one of them ring at a time. If both are yours, add a " +
         "desk phone for one of them, and enter the new username and password in it. This notice " +
