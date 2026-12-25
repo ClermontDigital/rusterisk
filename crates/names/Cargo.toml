@@ -1,0 +1,11 @@
+[package]
+name = "names"
+description = "One question to a name server, and what its answer says"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
