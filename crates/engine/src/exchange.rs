@@ -652,7 +652,7 @@ mod tests {
 
     /// Also not on `debug`. The journal has it.
     #[test]
-    fn no_line_of_the_log_has_the_whole_name_of_a_phone() {
+    fn no_line_about_a_call_has_the_whole_name_of_a_phone() {
         const PHONE: &str = "d3f9c2a81b7e4d605";
         let device = || DeviceId::parse(PHONE).unwrap();
         let line = Tried {
