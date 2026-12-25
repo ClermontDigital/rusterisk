@@ -26,6 +26,10 @@ export interface Notice {
   areRestless?: boolean;
   /** Whether it has the button that gives the call engine the last change again. */
   canTryAgain?: boolean;
+  /** Whether it is about help in an emergency. Nothing else is as bright, and it never folds. */
+  isAboutHelp?: boolean;
+  /** Whether it never folds for another reason. */
+  isUrgent?: boolean;
 }
 
 const WAKING = [
@@ -141,6 +145,7 @@ function otherOffice({ emergency }: Status): Notice[] {
         `No phone line of ${offices.length === 1 ? "office" : "offices"} ${names} answers. Calls ` +
         "to emergency services from there go out on a line of another office, and show its " +
         "address. Whoever calls has to say where they are.",
+      isAboutHelp: true,
     },
   ];
 }
@@ -165,6 +170,7 @@ function stillSignedIn(status: Status): Notice[] {
           ? `The phone ${username}. It is not known any more whose it was`
           : `Extension ${extension}: the phone ${username}`,
       ),
+      isUrgent: true,
     },
   ];
 }
