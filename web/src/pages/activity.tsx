@@ -54,8 +54,23 @@ export function ActivityPage() {
   );
 }
 
+interface OlderPage extends AuditPage {
+  /** The entry that stood last when this was asked for. */
+  after: number | null;
+}
+
+/** Whether each page goes on where the one before it ends. If not, there is a gap between them. */
+function areJoined(newest: AuditPage | null, older: OlderPage[]): boolean {
+  let last = newest?.entries.at(-1)?.id ?? null;
+  return older.every(({ after, entries }) => {
+    const isJoined = after === last;
+    last = entries.at(-1)?.id ?? last;
+    return isJoined;
+  });
+}
+
 function Entries({ only }: { only: Only }) {
-  const [older, setOlder] = useState<AuditPage[]>([]);
+  const [older, setOlder] = useState<OlderPage[]>([]);
   const newest = useCallback(
     (background: boolean, signal: AbortSignal) => api.audit(only, null, background, signal),
     [only],
@@ -63,12 +78,15 @@ function Entries({ only }: { only: Only }) {
   // With older entries below, newer ones on top would leave a gap between the two.
   const loaded = useLoad(newest, older.length === 0);
   const { data } = loaded;
+  // An answer can come after the list has begun again.
+  if (!areJoined(data, older)) setOlder([]);
 
   const entries = [data, ...older].flatMap((page) => page?.entries ?? []);
   const hasMore = (older.at(-1) ?? data)?.more ?? false;
   const loadOlder = useAction(async () => {
-    const page = await api.audit(only, entries.at(-1)?.id ?? null);
-    setOlder((older) => [...older, page]);
+    const after = entries.at(-1)?.id ?? null;
+    const page = await api.audit(only, after);
+    setOlder((older) => [...older, { ...page, after }]);
   });
   const showNewest = () => {
     setOlder([]);
@@ -124,11 +142,10 @@ function OutOfPlace({ calls }: { calls: AuditEntry[] }) {
   const days = sentenceList([...new Set(calls.map((call) => day(timeOf(call), now)))]);
   const text =
     calls.length === 1
-      ? "A call to an emergency number was written down later than entries that stand above it. " +
-        `Look under ${days}. Its time may be wrong, or it may have been saved late.`
-      : `${calls.length} calls to emergency numbers were written down later than entries that ` +
-        `stand above them. Look under ${days}. Their times may be wrong, or they may have been ` +
-        "saved late.";
+      ? `A new call to an emergency number may not be at the top. Look under ${days}. Its time ` +
+        "may be wrong, or it was saved late."
+      : `${calls.length} new calls to emergency numbers may not be at the top. Look under ` +
+        `${days}. Their times may be wrong, or they were saved late.`;
   return (
     <p className="once">
       <WarningIcon />

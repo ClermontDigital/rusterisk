@@ -553,6 +553,16 @@ async function run() {
     assert.equal(await address(), link);
   });
 
+  await step("the page Activity shows only the calls to emergency numbers", async () => {
+    await page.goto(`${SITE}/activity`);
+    await title("Activity");
+    await sees("added extension");
+    // The server has to know what this asks for, and here nobody has called one.
+    await page.getByLabel("Show only calls to emergency numbers").check();
+    await sees("There is no entry about a call to an emergency number.");
+    assert.equal(await page.getByText("added extension").count(), 0);
+  });
+
   await step("four notices on a narrow phone, light and dark", async () => {
     const height = 740;
     await page.setViewportSize({ width: 360, height });
