@@ -73,7 +73,7 @@ start() {
     --env RUSTERISK_TEST_DIRECTORY=https://pebble:14000/dir \
     --env RUSTERISK_TEST_ROOTS=/roots.pem \
     --volume "$work/roots.pem:/roots.pem:ro" \
-    --volume "$work/tls:/tls" \
+    --volume "$work/tls/web:/tls/web" \
     --volume "$work/certificates:/certificates" \
     --volume "$work/certificates-state:/certificates-state" \
     "$certificates" > "$work/started"
