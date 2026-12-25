@@ -223,6 +223,57 @@ fn the_place_stays_closed_until_ten_minutes_after_the_last_call_for_help() {
     assert!(bench.has_room(ONE));
 }
 
+/// The line is to be tried once more in a moment, and then there is none. Whoever has called hears
+/// so when that would have been, and not when nobody has been called for two minutes.
+#[test]
+fn if_the_last_line_goes_between_two_tries_the_caller_hears_so() {
+    for (kind, says) in [
+        (DeviceKind::Desk, play(HELP)),
+        (DeviceKind::App, end(HELP, Cause::NoTrunk)),
+    ] {
+        for goes_first in [false, true] {
+            for rings_elsewhere in [false, true] {
+                let mut bench = Bench::busy(2, 3, 3);
+                let mut site = Site::clone(&bench.exchange.site);
+                site.extensions[0].devices[0].kind = kind;
+                // Without a second line in the office, room is made on the first one.
+                site.trunks[1].office = OfficeId(2);
+                bench.handle(Input::Site(Arc::new(site.clone())));
+                site.trunks.clear();
+                site.emergency.clear();
+
+                bench.call_from(HELP, Caller::Device(device("101", 1)), "000");
+                let first = bench.line_of(HELP);
+                bench.ours(first, U0);
+                let mut other = None;
+                if rings_elsewhere {
+                    bench.wait(4);
+                    let line = bench.line_of(HELP);
+                    assert_eq!(called(&bench.ours(line, U0)), [2]);
+                    bench.signal(rings(line));
+                    other = Some(line);
+                }
+                if goes_first {
+                    bench.handle(Input::Site(Arc::new(site.clone())));
+                }
+                assert_eq!(bench.refuses(first, 486), [close(first)]);
+                if !goes_first {
+                    let out = bench.handle(Input::Site(Arc::new(site)));
+                    assert!(!out.contains(&says), "{out:?}");
+                }
+                if let Some(line) = other {
+                    let out = bench.refuses(line, 480);
+                    assert_eq!(out[0], close(line));
+                    assert!(!out.contains(&says), "{out:?}");
+                }
+                assert!(!bench.milliseconds(499).contains(&says));
+                let out = bench.milliseconds(1);
+                assert!(out.contains(&says), "{kind:?} {goes_first}: {out:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_place_in_use_counts_once() {
     let mut bench = Bench::busy(1, 3, 3);
