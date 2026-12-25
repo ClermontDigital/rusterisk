@@ -742,6 +742,28 @@ async fn routes_go_only_from_an_engine_that_uses_no_lines() {
     }
 }
 
+/// Not with a site that lacks it, and not with one that the engine would refuse. It goes on by
+/// itself once somebody has repaired the row.
+#[tokio::test]
+async fn with_an_office_that_is_broken_the_engine_gets_nothing() {
+    let setup = Setup::new().await;
+    let asked = setup.fake.asked().len();
+    setup.sql("UPDATE offices SET name = ''").await;
+    setup.store("102").await;
+    setup.engine.update();
+    setup.until_reason("because office 1 in the server's").await;
+    let problems = setup.engine.problems();
+    let rows: Vec<_> = problems.iter().map(|broken| &*broken.row).collect();
+    assert_eq!(rows, ["office 1"]);
+    assert_eq!(setup.fake.asked().len(), asked);
+    assert!(setup.engine.is_connected() && setup.engine.link_trouble().is_none());
+
+    setup.sql("UPDATE offices SET name = 'Office'").await;
+    setup.until_nothing_waits().await;
+    assert!(has(&setup.fake.site().unwrap(), "102"));
+    assert_eq!(setup.engine.problems(), []);
+}
+
 /// The change is in use, and the engine goes on trying to save it.
 #[tokio::test]
 async fn the_engine_says_whether_the_changes_are_saved() {

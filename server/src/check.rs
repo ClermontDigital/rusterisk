@@ -54,6 +54,8 @@ pub enum CheckError {
          The notes of this release say what to do"
     )]
     TooSlow(u64),
+    #[error("{row} is not right, and the call engine would get no changes after an update: {rule}")]
+    Unusable { row: String, rule: String },
     #[error("{0}")]
     Db(#[from] DbError),
 }
@@ -114,13 +116,20 @@ async fn check_within(
     Ok(text)
 }
 
-/// Gives the rows that are not right.
+/// Gives the rows that are left out because they are not right.
 async fn read_all(db: &Db) -> Result<Vec<Broken>, CheckError> {
     if let Some(damage) = db.damage().await? {
         return Err(CheckError::Damaged(damage));
     }
     db.accounts().await?;
-    Ok(site::left_out(db.extensions().await?))
+    let described = site::describe_any(db.stored().await?);
+    match described.unusable.into_iter().next() {
+        Some(Broken { row, rule }) => Err(CheckError::Unusable {
+            row: row.into(),
+            rule: rule.into(),
+        }),
+        None => Ok(described.left_out),
+    }
 }
 
 #[cfg(test)]
@@ -220,6 +229,22 @@ mod tests {
         let said = check(&config, "copy").await.unwrap();
         assert!(said.starts_with("copy is good."), "{said}");
         assert!(said.contains("\n- extension 101: "), "{said}");
+    }
+
+    /// After the update nothing at all would reach the call engine.
+    #[tokio::test]
+    async fn it_refuses_what_cannot_be_left_out() {
+        for (wrong, row) in [
+            ("UPDATE offices SET name = ''", "office 1"),
+            ("UPDATE offices SET id = -1", "office -1"),
+            ("DELETE FROM offices", "site"),
+        ] {
+            let (dir, config) = with_copy().await;
+            ask(&dir, wrong).await;
+            let error = check(&config, "copy").await.unwrap_err();
+            let is_it = matches!(&error, CheckError::Unusable { row: it, .. } if it == row);
+            assert!(is_it, "{wrong}: {error}");
+        }
     }
 
     /// Where nobody would look until they needed it.

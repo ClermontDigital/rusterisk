@@ -944,7 +944,7 @@ mod tests {
             .await
             .unwrap();
         db.end_session(&session.id).await.unwrap();
-        let before = db.extensions().await.unwrap().extensions;
+        let before = db.stored().await.unwrap().extensions;
         let count = db.audit(None, None, 100).await.unwrap().0.len();
         // There is an account now, so the admin token has ended as well.
         for by in [by, Caller::admin()] {
@@ -988,7 +988,7 @@ mod tests {
                 assert!(matches!(result, Err(DbError::NotLetIn)), "{what}: {by:?}");
             }
         }
-        assert_eq!(db.extensions().await.unwrap().extensions, before);
+        assert_eq!(db.stored().await.unwrap().extensions, before);
         assert_eq!(db.audit(None, None, 100).await.unwrap().0.len(), count);
     }
 
