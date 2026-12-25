@@ -309,7 +309,7 @@ impl Crowd {
         let now = clock(now);
         self.devices.retain(|id, device| {
             let groups = [&mut device.here, &mut device.elsewhere];
-            let is_calling = groups.iter().any(|group| !group.count.open.is_empty());
+            let is_calling = groups.iter().any(|group| group.count.is_calling());
             if is_calling || devices.contains(id) {
                 return true;
             }
@@ -431,7 +431,7 @@ impl<K: Ord + Clone> Strangers<K> {
     fn keep_only(&mut self, now: Duration, is_there: impl Fn(&K) -> bool, out: &mut Written) {
         let Self { single, all } = self;
         single.retain(|who, count| {
-            if !count.open.is_empty() || is_there(who) {
+            if count.is_calling() || is_there(who) {
                 return true;
             }
             count.pass_on(now, true, &mut all.count, out);
@@ -682,10 +682,15 @@ impl Count {
         Some(self.open.swap_remove(n))
     }
 
+    /// Whether one of these calls goes on, or somebody hears in it that there is no line.
+    fn is_calling(&self) -> bool {
+        !self.open.is_empty() || self.sentence.calls > 0
+    }
+
     /// Nobody has called from here for so long that somebody else can have the place.
     fn is_free(&self, now: Duration) -> bool {
-        let waits = !self.open.is_empty() || self.last_over.is_some();
-        !waits && now >= self.last_heard.saturating_add(RECORD_DAY)
+        let is_in_use = self.is_calling() || self.last_over.is_some();
+        !is_in_use && now >= self.last_heard.saturating_add(RECORD_DAY)
     }
 }
 
