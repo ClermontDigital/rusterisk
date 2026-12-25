@@ -131,7 +131,7 @@ mod tests {
     use Left::{Nothing, Without};
 
     /// Every table and every column, with the decision whether it lets somebody in.
-    const TABLES: [(&str, Left); 25] = [
+    const TABLES: [(&str, Left); 26] = [
         (
             "accounts",
             Without(
