@@ -456,8 +456,9 @@ impl Sip {
         self.homes.to_keep(now.since_start)
     }
 
-    /// This comes before `restore`. A phone that has no home among these gets the place where it was
-    /// signed in, so a file from before there were homes needs only that one.
+    /// These are the homes, also if they come late and a phone has signed in somewhere else by then.
+    /// One that is not among them gets the place that `restore` has for it, so a file from before
+    /// there were homes needs only that.
     pub fn restore_homes(&mut self, now: Now, kept: Vec<Home>) {
         for home in kept {
             let digest = self.auth.desk_phone(&home.device);
@@ -479,12 +480,7 @@ impl Sip {
             let is_ours = self.auth.is_phone(&device) && self.gate.is_local(address);
             let (now, random) = (now.since_start, &mut *self.random);
             if let Some(digest) = self.auth.desk_phone(&device).filter(|_| is_ours) {
-                let home = Home {
-                    device: device.clone(),
-                    address,
-                    missing: Duration::ZERO,
-                };
-                self.homes.restore(now, home, Some(digest));
+                self.homes.was_signed_in(now, &device, digest, address);
             }
             let contact = match is_ours {
                 true => self.registrar.restore(now, kept, random),
