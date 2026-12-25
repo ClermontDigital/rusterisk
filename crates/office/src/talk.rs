@@ -392,6 +392,13 @@ pub struct Ear {
 }
 
 impl Ear {
+    pub fn new(is_filled: bool) -> Self {
+        Self {
+            is_filled,
+            ..Self::default()
+        }
+    }
+
     pub fn packet(&mut self, now: Duration, codec: u8, packet: &[u8]) -> Result<(), String> {
         let (sequence, timestamp, source, sound) = parts(codec, packet)?;
         let content = read_packet(codec, sound);
