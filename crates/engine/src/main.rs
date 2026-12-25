@@ -12,6 +12,7 @@ mod complaints;
 mod disk;
 mod exchange;
 mod files;
+mod health;
 mod journal;
 mod kept;
 mod link;
@@ -28,10 +29,11 @@ mod watchdog;
 mod world;
 
 use std::{
+    env,
     io::{self, Write},
     mem,
     net::{self, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
     thread,
@@ -50,7 +52,7 @@ use crate::{
     queue::{Crowd, queue},
     settings::{Mark, Settings, StartError, mark},
     sound::{Bridge, Ports, SoundThread},
-    watchdog::{LOOK_EVERY, LOOKS, Pulse, Watchdog},
+    watchdog::{EXCHANGE, LINK, LOOK_EVERY, LOOKS, NETWORK, Pulse, SOUND, Watchdog},
     world::{Clock, SystemRandom},
 };
 use ::link::Site;
@@ -69,7 +71,9 @@ use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 use types::{DatabaseId, Registration, limits::SERVER_USER};
 
-/// How the program ends if another engine has the same volume.
+/// How the program ends if nobody knows what it was asked for.
+const WRONG_USE: u8 = 2;
+/// How it ends if another engine has the same volume.
 const OTHER_ENGINE: u8 = 3;
 
 /// For the last lines. If nobody reads them, the engine ends all the same.
@@ -85,7 +89,22 @@ impl Drop for LastLines<'_> {
 }
 
 fn main() -> ExitCode {
-    with_log(io::stdout(), run)
+    // Before anything is read or opened, so that no word can start a second engine.
+    let asked: Vec<_> = env::args_os().skip(1).collect();
+    match asked.as_slice() {
+        [] => with_log(io::stdout(), run),
+        [word] if word == "healthcheck" => match health::check(Path::new("/proc")) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(why) => {
+                eprintln!("{why}");
+                ExitCode::FAILURE
+            }
+        },
+        _ => {
+            eprintln!("usage: rusterisk-engine [healthcheck]");
+            WRONG_USE.into()
+        }
+    }
 }
 
 fn with_log(
@@ -355,7 +374,7 @@ impl Engine<Exchange, Sip, Sound> {
         if let Some(warning) = about_networks {
             warn!("{warning}");
         }
-        let is_shut = settings.local.is_empty();
+        let is_shut = settings.is_shut();
         if let Some(warning) = no_way_in(is_shut, Some(site.as_ref())) {
             warn!("{warning}");
         }
@@ -478,16 +497,16 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             used: self.used,
         };
         let link_runtime = new_runtime()?;
-        threads.start("exchange", move |pulse| {
+        threads.start(EXCHANGE, move |pulse| {
             let _keep_link: oneshot::Sender<()> = keep_link;
             exchange.run(pulse)
         })?;
-        threads.start("link", move |pulse| {
+        threads.start(LINK, move |pulse| {
             link.run(&link_runtime, end_link, pulse);
             Ok(())
         })?;
-        threads.start("sound", move |pulse| sound.run(pulse))?;
-        threads.start("network", move |pulse| {
+        threads.start(SOUND, move |pulse| sound.run(pulse))?;
+        threads.start(NETWORK, move |pulse| {
             // If nobody can ask any more, that counts as asking.
             let stopped = async { stopped.await.unwrap_or_default() };
             runtime.block_on(network.run(stopped, pulse));

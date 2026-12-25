@@ -649,6 +649,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "front"
+version = "0.1.0"
+dependencies = [
+ "preface",
+ "rcgen",
+ "rustix",
+ "rustls",
+ "steady",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1376,7 +1390,6 @@ dependencies = [
  "jiff",
  "link",
  "md-5 0.11.0",
- "proptest",
  "sip",
  "sound",
  "types",
@@ -1754,7 +1767,6 @@ dependencies = [
  "lettre",
  "link",
  "preface",
- "proptest",
  "rcgen",
  "rustix",
  "rustls",
