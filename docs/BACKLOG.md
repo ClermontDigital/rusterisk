@@ -18,7 +18,6 @@ Rusterisk is not ready for production. An office also needs these:
   - Say that a phone line which answers is not yet proven to reach emergency services. Nobody should be told to try it by calling 000.
   - Name offices by their name, not by their number, and say who has to repair it.
   - Check whether the leg of a line is in `legs` and `emergency_legs`. The dialog before the last change is tried again calls each of them a phone.
-  - Give the yellow band with these words the warning icon that every notice has, and bolder or larger words. Today it looks like a notice about mail.
 
 ## Call engine
 
