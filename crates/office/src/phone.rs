@@ -1609,9 +1609,10 @@ impl Phone {
                 it.there = message.need("To").into();
                 it.target = address(message.need("Contact")).into();
                 let target = it.target.clone();
-                let offered = it.invite.body.clone();
+                // In the INVITE, the offer can be one part of several.
+                let offered = it.terms.ours.clone();
                 // Without an offer in our INVITE this is one, and the ACK has the answer (13.2.1).
-                let is_late = offered.is_empty();
+                let is_late = it.invite.body.is_empty();
                 let late = is_late.then(|| self.take_offer(now, call, &message.body));
                 let answer = match &late {
                     Some(Ok(answer)) => answer.clone(),

@@ -532,7 +532,8 @@ impl Exchange {
                 self.end_pair(now, leg, Cause::Broken, out);
             }
             // For later stages.
-            SoundEvent::Direction { .. }
+            SoundEvent::Agreed { .. }
+            | SoundEvent::Direction { .. }
             | SoundEvent::FirstSound { .. }
             | SoundEvent::Quiet { .. }
             | SoundEvent::Ready { .. }
