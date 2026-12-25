@@ -235,6 +235,17 @@ fn the_last_offer_of_the_phone_counts_and_until_then_what_was_agreed() {
     bench.hear_each_other(7200, 6000);
 }
 
+/// Whoever calls dials again. Only in a call for help is that too much to ask.
+#[test]
+fn in_an_ordinary_call_a_second_offer_in_an_open_round_ends_the_leg() {
+    let mut bench = Bench::new([10000, 10002]);
+    bench.call("8", "8");
+    let offer = |n| take_offer(A, their(n), &sdp(A_IP, 7000, "8"));
+    assert_eq!(bench.order(offer(1)), []);
+    bench.hear_each_other(5004, 6000);
+    assert_eq!(bench.order(offer(2)), [SoundEvent::Failed { leg: A }]);
+}
+
 /// There is no sound yet that could go on, and the exchange has to know.
 #[test]
 fn before_anything_is_agreed_such_an_order_ends_the_leg() {
