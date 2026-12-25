@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use link::{Trunk, TrunkPassword, TrunkSignIn};
-use types::{OfferId, Presence, Refusal, Rejection, Side, ToSend, TrunkId, TrunkState, limits};
+use types::{OfferId, Presence, Refusal, Rejection, Side, ToSend, TrunkState, limits};
 
 use super::{
     lines::{
