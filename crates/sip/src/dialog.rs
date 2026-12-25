@@ -15,7 +15,8 @@ pub struct Dialog {
     pub their_tag: Option<Box<str>>,
     /// The tag of who answered, if we called them.
     pub answer_tag: Option<Box<str>>,
-    /// Whom our requests name. They are sent to where the phone has signed in all the same.
+    /// Whom our requests name. They are sent to where the phone has signed in, or to the server of
+    /// the line, all the same.
     pub target: Box<str>,
     pub routes: Vec<Box<str>>,
     /// The number of our last request.
@@ -44,8 +45,9 @@ impl Dialog {
         texts.chain(routes).sum()
     }
 
-    pub fn draft(&self, method: &Method, branch: &str, cseq: u32, office: SocketAddr) -> Draft {
-        let via = format_args!("SIP/2.0/UDP {office};rport;branch={branch}");
+    /// `us`: our address, as the other end knows it.
+    pub fn draft(&self, method: &Method, branch: &str, cseq: u32, us: SocketAddr) -> Draft {
+        let via = format_args!("SIP/2.0/UDP {us};rport;branch={branch}");
         let mut draft = Draft::request(method, &self.target).header("Via", via);
         for route in &self.routes {
             draft = draft.header("Route", route);
@@ -101,7 +103,7 @@ pub fn tag_of_branch(branch: &str) -> Option<&str> {
     Some(tag)
 }
 
-/// Where phones send the later requests of a call.
-pub fn contact(office: SocketAddr) -> String {
-    format!("<sip:rusterisk@{office}>")
+/// Where the other end sends the later requests of a call.
+pub fn contact(us: SocketAddr) -> String {
+    format!("<sip:rusterisk@{us}>")
 }

@@ -339,6 +339,11 @@ pub const LOCAL_NETWORK_BITS: u8 = 8;
 pub const CALLS_PER_TRUNK: u16 = 100;
 /// A line that carries fewer gets a warning.
 pub const CALLS_PER_TRUNK_WITHOUT_WARNING: u16 = 3;
+/// Of our own requests to a line. Some networks lose a packet that is much longer. One that calls
+/// for help goes out however long it is.
+pub const LINE_REQUEST_BYTES: usize = 1_300;
+/// What is kept free in it for our answer to a challenge of the provider.
+pub const SIGNATURE_BYTES: usize = 300;
 pub const OFFICES: usize = 10;
 pub const NETWORKS_PER_OFFICE: usize = 50;
 /// Of the public network.

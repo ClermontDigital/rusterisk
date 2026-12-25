@@ -22,7 +22,7 @@ const LONGEST_CONTACT: usize = 512;
 pub const WRONG_CONTACT: &str = "a mistake in its Contact";
 
 /// Where someone listens who names no port.
-const SIP_PORT: u16 = 5060;
+pub const SIP_PORT: u16 = 5060;
 
 /// How many seconds a phone should wait before it asks again for what we cannot do just now.
 const RETRY_AFTER: u32 = 2;
