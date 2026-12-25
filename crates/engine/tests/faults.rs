@@ -84,7 +84,13 @@ fn whoever_calls_for_help_in_vain_can_hear_notes() {
     let running = Running::start_with(command.env("RUSTERISK_TEST_SENTENCE", "notes"));
     let mut phone = phone(&site, "101");
     let mut call = phone.call("000");
+    // It is told what to show in both of them, because phones differ in where they read it.
+    let rings = phone.expect("SIP/2.0 180");
     let answer = phone.expect("SIP/2.0 200");
+    for message in [&rings, &answer] {
+        let shown = message.header("p-asserted-identity");
+        assert!(shown.contains("NOT CONNECTED"), "{shown}");
+    }
     phone.confirm(&mut call, &answer);
     // There is silence for half a second first, and all of it has one value.
     let has_a_note = |_: &usize| {
