@@ -149,8 +149,10 @@ impl Help {
             }
             SoundEvent::Quiet { .. } => self.listener.is_quiet = true,
             SoundEvent::FirstSound { .. } => self.listener.is_quiet = false,
-            SoundEvent::Direction { .. } | SoundEvent::Played { .. } | SoundEvent::Digit { .. } => {
-            }
+            SoundEvent::Agreed { .. }
+            | SoundEvent::Direction { .. }
+            | SoundEvent::Played { .. }
+            | SoundEvent::Digit { .. } => {}
         }
         self.answer(office);
         self.go_on(office)

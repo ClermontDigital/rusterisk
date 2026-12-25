@@ -108,6 +108,13 @@ pub enum SoundEvent {
         id: OfferId,
         why: Unusable,
     },
+    /// What a line has answered can be used. Each `TakeAnswer` for the leg of a line gives this or
+    /// `Unusable`, in the order in which they were sent, unless the leg fails. No other leg gives
+    /// it.
+    Agreed {
+        leg: LegId,
+        id: OfferId,
+    },
     Failed {
         leg: LegId,
     },
