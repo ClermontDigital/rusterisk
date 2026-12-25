@@ -80,7 +80,7 @@ impl Renewal<'_> {
             "orders a certificate for {name}, because {why}"
         ));
 
-        let ordered = timeout(limits::ORDER, self.order()).await;
+        let ordered = timeout(self.authority.patience.order, self.order()).await;
         let after = (self.clock)();
         match ordered.unwrap_or(Err(Failed::Late)) {
             Ok(life) => {

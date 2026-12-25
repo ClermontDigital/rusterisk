@@ -13,6 +13,7 @@ mod stand_in;
 use std::{
     fs,
     io::Read,
+    os::unix::fs::PermissionsExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
     thread::{self, JoinHandle},
@@ -60,8 +61,11 @@ impl Site {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_rusterisk-certificates"));
+        // The system can take rights away from every new file, and the front has to read one.
+        let mut command = Command::new("/bin/sh");
         command
+            .args(["-c", "umask 077 && exec \"$0\""])
+            .arg(env!("CARGO_BIN_EXE_rusterisk-certificates"))
             .env_clear()
             .env("RUSTERISK_NAME", NAME)
             .env("RUSTERISK_TEST_DIRECTORY", &self.authority.directory)
@@ -147,6 +151,10 @@ fn it_orders_a_certificate_and_ends_when_it_is_asked_to() {
     assert!(said.contains("only for tests"), "{said}");
     assert!(said.ends_with(" ends\n"), "{said}");
     assert!(!site.path(PROOF).exists());
+    for (name, mode) in [(CURRENT, 0o640), (STATE, 0o644)] {
+        let about = fs::metadata(site.path(name)).unwrap();
+        assert_eq!(about.permissions().mode() & 0o7777, mode, "{name}");
+    }
     // The front looks once a second, so the proof was there for two of its looks.
     let ages = site.authority.seen().ages.clone();
     assert!(
