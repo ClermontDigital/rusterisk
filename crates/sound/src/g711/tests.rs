@@ -9,7 +9,8 @@ fn step(codec: Codec, byte: u8) -> u8 {
 }
 
 /// How loud it is, from Tables 1 and 2. The loudest sound is 3.14 dB above the test tone in A-law
-/// and 3.17 dB in µ-law, so the numbers of the two are not of the same size.
+/// and 3.17 dB in µ-law, so the numbers of the two are not of the same size. The exponents are these
+/// two through 20.
 fn loudness(codec: Codec, byte: u8) -> f64 {
     let (segment, step) = match codec {
         Codec::Pcma => ((byte ^ 0x55) >> 4 & 7, (byte ^ 0x55) & 15),
@@ -22,9 +23,9 @@ fn loudness(codec: Codec, byte: u8) -> f64 {
                 0 => middle + 1,
                 _ => (middle + 33) << (segment - 1),
             };
-            f64::from(size) / 4096.0 * 10_f64.powf(3.14 / 20.0)
+            f64::from(size) / 4096.0 * 10_f64.powf(0.157)
         }
-        _ => f64::from(((middle + 33) << segment) - 33) / 8159.0 * 10_f64.powf(3.17 / 20.0),
+        _ => f64::from(((middle + 33) << segment) - 33) / 8159.0 * 10_f64.powf(0.1585),
     }
 }
 
