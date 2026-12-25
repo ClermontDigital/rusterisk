@@ -65,6 +65,12 @@ enum Act {
         leg: Index,
         does: Does,
     },
+    /// Somebody gives a call to a number, or to the other one of their calls.
+    Transfers {
+        leg: Index,
+        number: Index,
+        joining: Option<Index>,
+    },
     SoundFails {
         leg: Index,
     },
@@ -113,6 +119,9 @@ fn act() -> impl Strategy<Value = Act> {
         }),
         4 => index().prop_map(|leg| Act::Arrives { leg }),
         25 => (index(), does()).prop_map(|(leg, does)| Act::Touch { leg, does }),
+        8 => (index(), index(), prop::option::of(index())).prop_map(|(leg, number, joining)| {
+            Act::Transfers { leg, number, joining }
+        }),
         1 => index().prop_map(|leg| Act::SoundFails { leg }),
         3 => (index(), any::<bool>())
             .prop_map(|(phone, is_there)| Act::Registers { phone, is_there }),
@@ -235,6 +244,18 @@ impl Village {
             Act::Touch { leg, does } => {
                 if let Some(leg) = self.one_of_sip(leg) {
                     self.sip.touch(leg, does);
+                }
+            }
+            Act::Transfers {
+                leg,
+                number,
+                joining,
+            } => {
+                if let Some(leg) = self.one_of_sip(leg) {
+                    let exchange = &self.bench.exchange;
+                    let joining = joining.and_then(|which| another_of(exchange, leg, which));
+                    let number = number.get::<&str>(&DIALLED);
+                    self.sip.transfer(leg, number, joining);
                 }
             }
             Act::SoundFails { leg } => {
@@ -436,6 +457,9 @@ impl Village {
             Output::Journal(Store::Calls, Entry::Ended { record, .. }) => {
                 assert!(self.journal.remove(&record));
             }
+            Output::Journal(Store::Calls, Entry::Joined { record, into }) => {
+                assert!(self.journal.remove(&record) && self.journal.contains(&into));
+            }
             Output::Journal(..) | Output::Tell(_) => {}
             Output::Message(order) => panic!("nobody keeps messages: {order:?}"),
         }
@@ -466,6 +490,8 @@ impl Village {
 
     fn all_hang_up(&mut self) {
         self.settle();
+        let transfers = &self.sip.transfers;
+        assert!(transfers.is_empty(), "nobody has answered {transfers:?}");
         while !self.sip.legs.is_empty() {
             let legs: Vec<_> = self.sip.legs.keys().copied().collect();
             for leg in legs {
@@ -478,15 +504,54 @@ impl Village {
         assert!(self.journal.is_empty() && self.uses.is_empty());
     }
 
-    /// Every line has as many calls as it takes, and somebody dials 000.
-    fn help_gets_through(&mut self) {
+    fn all_are_there(&mut self) {
         self.site(0);
         for (extension, n) in &PHONES[..6] {
             self.registers(extension, *n, true);
         }
-        for (trunk, calls) in LINES {
+        for (trunk, _) in LINES {
             let state = TrunkState::Ready;
             self.step(Input::Signal(SignalEvent::Trunk { trunk, state }));
+        }
+    }
+
+    /// 101 calls 102, who gives the call to somebody outside. Those two talk, with sound that both
+    /// can use.
+    fn a_call_is_given_away(&mut self, [caller, first, second]: [&'static str; 3]) {
+        self.all_are_there();
+        self.last += 1;
+        let (leg, from) = (theirs(self.last), Caller::Device(device("101", 1)));
+        let number = Dialled::parse("102").unwrap();
+        self.sip.call(leg, from, number, Some(caller));
+        self.settle();
+        let mut legs = self.sip.legs.iter();
+        let phone = legs.find(|(_, it)| it.state == State::IsCalled);
+        let phone = *phone.expect("nobody rings").0;
+        self.sip.touch(phone, Does::Answer { can: Some(first) });
+        self.settle();
+        self.sip.transfer(phone, "0491570156", None);
+        self.settle();
+        let line = self.bench.line_for(leg).expect("no line is tried");
+        self.sip.touch(line, Does::Answer { can: Some(second) });
+        self.settle();
+        for (leg, can) in [(leg, caller), (line, second)].repeat(3) {
+            self.sip.reply(leg, Reply::Yes { can, all: true });
+            self.settle();
+        }
+        assert_eq!(self.sound.legs[&leg].joined, Some(line));
+        let [one, other] = [leg, line].map(|leg| {
+            let (sip, sound) = (&self.sip.legs[&leg], &self.sound.legs[&leg]);
+            assert!(sip.round.is_none(), "{sip:?}");
+            assert_eq!(sip.agreed, sound.agreed(), "{leg:?}");
+            speaks(&sound.agreed().unwrap())
+        });
+        assert_eq!(one, other);
+    }
+
+    /// Every line has as many calls as it takes, and somebody dials 000.
+    fn help_gets_through(&mut self) {
+        self.all_are_there();
+        for (trunk, calls) in LINES {
             for _ in 0..calls {
                 self.comes_in(trunk, main_number(2).as_str(), Some("80"));
             }
@@ -516,12 +581,21 @@ proptest! {
     #[test]
     fn whatever_happens_on_the_lines_everything_ends_and_help_gets_through(
         acts in prop::collection::vec(act(), 1..200),
+        can in prop::sample::select(vec![
+            ["80", "80", "80"],
+            ["80", "8", "80"],
+            ["80", "0", "8"],
+            ["809", "9", "08"],
+            ["08", "80", "80"],
+        ]),
     ) {
         let mut village = Village::new();
         for act in acts {
             village.act(act);
         }
         village.bench.exchange.fuse = None;
+        village.all_hang_up();
+        village.a_call_is_given_away(can);
         village.all_hang_up();
         village.help_gets_through();
         village.all_hang_up();

@@ -20,6 +20,7 @@ mod rounds;
 mod signed;
 mod signing_in;
 mod strangers;
+mod transfer;
 mod unread;
 mod upkeep;
 mod whereabouts;

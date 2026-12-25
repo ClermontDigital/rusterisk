@@ -201,6 +201,140 @@ proptest! {
             prop_assert!(parts.iter().all(|part| text.contains(part)));
         }
     }
+
+    #[test]
+    fn any_text_as_a_call_to_be_joined(text in "[ -~]{0,20}(;(to|from)-tag=[ -~]{0,6}){0,3}") {
+        if let Ok(Some(name)) = Replaces::among(&format!("Replaces={text}")) {
+            for part in [&name.call_id, &name.to_tag, &name.from_tag] {
+                prop_assert!(!part.is_empty());
+                prop_assert!(part.bytes().all(|byte| byte.is_ascii_graphic()), "{:?}", part);
+            }
+        }
+    }
+}
+
+/// What a `REFER` with these headers asks for.
+fn refer(headers: &str) -> Result<Refer, Bad> {
+    let text = format!(
+        "REFER sip:a SIP/2.0\r\nVia: SIP/2.0/UDP a\r\nFrom: <sip:a>;tag=1\r\nTo: <sip:a>;tag=2\r\n\
+         Call-ID: 1\r\nCSeq: 1 REFER\r\n{headers}\r\n"
+    );
+    match parse(text.as_bytes(), None) {
+        Ok(Parsed::Request(request)) => request.refer(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn where_a_call_is_to_go() {
+    let number = |text: &str| Dialled::parse(text);
+    for (value, expected) in [
+        ("<sip:103@192.168.1.2>", number("103")),
+        ("sip:103@192.168.1.2", number("103")),
+        (
+            "\"103, <104>; x\" <sip:103@a;user=phone>;x=y",
+            number("103"),
+        ),
+        (
+            "<sips:103;phone-context=a@b:5061;transport=udp>",
+            number("103"),
+        ),
+        ("<tel:+61-491-570-156>", number("+61491570156")),
+        ("<sip:%2B61491570156@a>", number("+61491570156")),
+        ("<sip:103@a?Subject=x&X-Replaces=1>", number("103")),
+        ("sip:103@a;method=INVITE?Subject=x", number("103")),
+        ("<urn:service:sos>", number("000")),
+        // Whoever that is, nobody can dial it.
+        ("<sip:anna@a>", None),
+        ("<sip:a>", None),
+        ("<sip:1a3@a>", None),
+    ] {
+        for name in ["Refer-To", "r"] {
+            let refer = refer(&format!("{name}: {value}\r\n")).expect(value);
+            assert_eq!(refer.to, expected, "{value}");
+            assert_eq!((refer.replaces, refer.wants_news), (None, true), "{value}");
+        }
+    }
+    let long = |length: usize| format!("Refer-To: <sip:103@{}>\r\n", "a".repeat(length));
+    let room = LONGEST_REFER - "<sip:103@>".len();
+    assert!(refer(&long(room)).is_ok());
+    assert_eq!(refer(&long(room + 1)), Err(Bad));
+    for bad in [
+        "",
+        "Refer-To:\r\n",
+        "Refer-To: 103\r\n",
+        "Refer-To: <103>\r\n",
+        "Refer-To: <sip:103@a\r\n",
+        "Refer-To: \"a <sip:103@a>\r\n",
+        "Refer-To: <sip:103@a b>\r\n",
+        "Refer-To: <sip:103@a@b>\r\n",
+        "Refer-To: <mailto:103@a>\r\n",
+        "Refer-To: <sip:103@a>, <sip:104@a>\r\n",
+        "Refer-To: <sip:103@a>\r\nr: <sip:103@a>\r\n",
+    ] {
+        assert_eq!(refer(bad), Err(Bad), "{bad}");
+    }
+}
+
+#[test]
+fn which_call_is_to_be_joined() {
+    let named = |headers: &str| refer(&format!("Refer-To: <sip:103@a?{headers}>\r\n"));
+    let expected = Replaces {
+        call_id: "7@b:5060".into(),
+        to_tag: "ours".into(),
+        from_tag: "theirs".into(),
+    };
+    for good in [
+        "Replaces=7%40b%3A5060%3Bto-tag%3Dours%3Bfrom-tag%3Dtheirs",
+        "replaces=7%40b%3a5060%3bfrom-tag%3dtheirs%3bto-tag%3dours",
+        // Whatever else is in there is for a call that the phone would make by itself.
+        "Subject=a%0D%0A&Replaces=7%40b%3A5060%3B%20to-tag%3Dours%3Bfrom-tag%3Dtheirs%3Bearly-only",
+        "Replaces=7@b:5060;to-tag=ours;from-tag=theirs",
+        "Replaces=%37@b:5060;TO-TAG=ours;From-Tag=%74heirs&",
+    ] {
+        assert_eq!(
+            named(good).unwrap().replaces.as_ref(),
+            Some(&expected),
+            "{good}"
+        );
+    }
+    // Without brackets, too.
+    let bare = "Refer-To: sip:103@a?Replaces=7@b:5060;to-tag=ours;from-tag=theirs\r\n";
+    assert_eq!(refer(bare).unwrap().replaces.as_ref(), Some(&expected));
+    for bad in [
+        "Replaces=",
+        "Replaces=7",
+        "Replaces=7;to-tag=a",
+        "Replaces=7;from-tag=a",
+        "Replaces=7;to-tag=;from-tag=b",
+        "Replaces=7;to-tag;from-tag=b",
+        "Replaces=;to-tag=a;from-tag=b",
+        "Replaces=7%0D%0A;to-tag=a;from-tag=b",
+        "Replaces=7%208;to-tag=a;from-tag=b",
+        "Replaces=7;to-tag=a%0D%0AEvil:1;from-tag=b",
+        "Replaces=7;to-tag=a%2;from-tag=b",
+        "Replaces=7;to-tag=a%+2;from-tag=b",
+        "Replaces=7;to-tag=a%;from-tag=b",
+        "Replaces=7%FF;to-tag=a;from-tag=b",
+        "Replaces=7;to-tag=a;from-tag=b&Replaces=7;to-tag=a;from-tag=b",
+    ] {
+        assert_eq!(named(bad), Err(Bad), "{bad}");
+    }
+}
+
+#[test]
+fn who_wants_to_hear_of_a_transfer() {
+    for (line, expected) in [
+        ("", true),
+        ("Refer-Sub: true\r\n", true),
+        ("Refer-Sub: false\r\n", false),
+        ("refer-sub: False ; a=b\r\n", false),
+        ("Refer-Sub: falsely\r\n", true),
+        ("Refer-Sub:\r\n", true),
+    ] {
+        let refer = refer(&format!("Refer-To: <sip:103@a>\r\n{line}")).unwrap();
+        assert_eq!(refer.wants_news, expected, "{line}");
+    }
 }
 
 #[test]

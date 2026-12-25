@@ -391,12 +391,20 @@ fn the_hours_are_a_step_on_the_way() {
 /// in silence.
 #[test]
 fn what_cannot_be_done_yet_ends_the_call() {
-    for target in [
-        Target::Say(Prompt::Closed),
-        Target::Messages(id_of("102")),
-        by_hours(1, Target::Say(Prompt::Closed), to_extension("103")),
-        outside(None),
-        outside(Some(Target::Say(Prompt::NotInUse))),
+    let nobody = Cause::Offline;
+    for (target, why) in [
+        (Target::Say(Prompt::Closed), nobody),
+        (Target::Messages(id_of("102")), nobody),
+        (
+            by_hours(1, Target::Say(Prompt::Closed), to_extension("103")),
+            nobody,
+        ),
+        (outside(None), nobody),
+        // Nobody was rung, so that is all there is to say.
+        (
+            outside(Some(Target::Say(Prompt::NotInUse))),
+            Cause::NotFound,
+        ),
     ] {
         let mut bench = with(|site| {
             find(site, "102").then = Some(target.clone());
@@ -406,7 +414,7 @@ fn what_cannot_be_done_yet_ends_the_call() {
         assert_eq!(end_of_wait(&mut bench, 30), Cause::NoAnswer, "{target:?}");
         let mut bench = with(|site| find(site, "104").then = Some(target));
         let out = bench.call("104");
-        assert_eq!(end_of(&bench, &out), Cause::Offline);
+        assert_eq!(end_of(&bench, &out), why);
     }
 }
 

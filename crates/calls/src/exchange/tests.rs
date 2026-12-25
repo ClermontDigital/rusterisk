@@ -28,6 +28,7 @@ mod reach;
 mod redials;
 mod room;
 mod rounds;
+mod transfer;
 mod uses;
 mod ways;
 
@@ -206,8 +207,10 @@ fn new_exchange() -> Exchange {
 struct Bench {
     exchange: Exchange,
     now: Duration,
-    /// What the journal says about who has answered which call.
+    /// What the journal says about who has answered which call. After a transfer, somebody else has.
     answered: BTreeMap<RecordId, link::Party>,
+    /// Which call was transferred, and by whom.
+    transferred: Vec<(RecordId, link::Party)>,
     /// Ends of calls for help that signalling has to ask whether they are there.
     asked: Vec<LegId>,
     /// What the journal says about uses of lines.
@@ -235,6 +238,7 @@ impl Bench {
             exchange: new_exchange().with_sentence(true),
             now: Duration::from_secs(1000),
             answered: BTreeMap::new(),
+            transferred: Vec::new(),
             asked: Vec::new(),
             uses: Vec::new(),
             expects_help: false,
@@ -290,9 +294,20 @@ impl Bench {
             )
         };
         for output in out.extract_if(.., is_answer) {
-            if let Output::Journal(_, Entry::Answered { record, by, .. }) = output {
-                assert_eq!(self.answered.insert(record, by), None);
-            }
+            let Output::Journal(
+                _,
+                Entry::Answered {
+                    record,
+                    by,
+                    instead_of,
+                },
+            ) = output
+            else {
+                continue;
+            };
+            let had_answer = self.answered.insert(record, by).is_some();
+            assert_eq!(had_answer, instead_of.is_some(), "{instead_of:?}");
+            self.transferred.extend(instead_of.map(|by| (record, by)));
         }
         out.retain(|output| match output {
             Output::Signal(SignalOrder::Ask { leg }) => {
@@ -1772,20 +1787,6 @@ fn what_comes_twice_or_for_the_wrong_leg_changes_nothing() {
     bench.answer(B);
     assert_eq!(bench.ours(A, U0), []);
     assert_eq!(bench.ours(A, T0).len(), 2);
-}
-
-#[test]
-fn what_a_phone_cannot_have_yet_does_not_disturb_its_call() {
-    let mut bench = Bench::talking();
-    let out = bench.signal(SignalEvent::Transfer {
-        leg: B,
-        to: Dialled::parse("103").unwrap(),
-        joining: None,
-    });
-    let result = Err(Cause::NotAllowed);
-    let refused = Output::Signal(SignalOrder::TransferResult { leg: B, result });
-    assert_eq!(out, [refused]);
-    assert_eq!(bench.exchange.legs.len(), 2);
 }
 
 #[test]

@@ -96,6 +96,13 @@ pub const RINGS_WITHIN: Duration = Duration::from_secs(15);
 pub const PHONE_RINGS_AT_MOST: Duration =
     Duration::from_secs(RINGS_WITHIN.as_secs() + *RING_SECONDS.end() as u64 + 5);
 pub const CALLS_STARTED_PER_DEVICE: usize = 4;
+/// So long the phone rings that has transferred a call which nobody takes.
+pub const COMES_BACK_RINGS: Duration = Duration::from_secs(30);
+/// A phone that wants to transfer a call has a reply after this long at the latest. It waits longer
+/// than that by itself.
+pub const TRANSFER_REPLY_WITHIN: Duration = Duration::from_secs(5);
+/// So long the end of its call waits until the phone knows that the transfer is done.
+pub const TRANSFER_END_WAITS: Duration = Duration::from_secs(1);
 /// A call to emergency services can be longer as long as sound or reports (RTCP) come from one of its
 /// ends.
 pub const LONGEST_CALL: Duration = Duration::from_secs(4 * 60 * 60);
@@ -318,6 +325,9 @@ pub const DEVICES_KEPT_PER_LINE: usize = PHONES_PER_CALL;
 // Calls to the outside.
 
 pub const OUTSIDE_CALLS_PER_DEVICE: usize = 2;
+/// Beside those, so many calls can go on that a phone has transferred and that somebody in the
+/// office pays for. Without an end, a phone in the wrong hands could open one after the other.
+pub const OUTSIDE_TRANSFERS_PER_DEVICE: usize = 4;
 /// Without a reply of any kind for this long, a line counts as given up. Not measured, a provider
 /// decides.
 pub const GIVE_UP_LINE: Duration = Duration::from_secs(4);
@@ -594,7 +604,7 @@ mod tests {
     #[test]
     fn no_phone_stops_ringing_before_its_time() {
         let site_says = Duration::from_secs((*RING_SECONDS.end()).into());
-        for rings in [site_says, OUTSIDE_RINGS, CALL_BACK_RINGS] {
+        for rings in [site_says, OUTSIDE_RINGS, CALL_BACK_RINGS, COMES_BACK_RINGS] {
             assert!(RINGS_WITHIN + rings < PHONE_RINGS_AT_MOST, "{rings:?}");
         }
     }
@@ -653,6 +663,7 @@ mod tests {
                 "LONGEST",
                 "LONGEST_CONTACT",
                 "LONGEST_GAP",
+                "LONGEST_REFER",
                 "MOST_ACKS",
                 "MOST_ADDRESSES",
                 "MOST_ANSWERS",

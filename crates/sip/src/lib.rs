@@ -54,11 +54,12 @@ use crate::{
     gate::{Dropped, For, Gate},
     home::Homes,
     leg::Whom,
-    leg::{Context, Leg, NewCall, Party},
+    leg::{Context, Leg, NewCall, Party, Wish as Transfer},
     legs::Legs,
     lines::{Around, Beside, BesideCalls, Places, Reach, Upkeep},
     message::{
-        ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response, WRONG_CONTACT,
+        ALLOW, ALLOW_PHONES, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response,
+        WRONG_CONTACT,
     },
     registrar::{Change, Registrar},
     transaction::{Key, Replies},
@@ -604,9 +605,8 @@ impl Sip {
             SignalOrder::Reject { leg, id, why } => {
                 self.step(now, leg, out, |leg, cx| leg.reject(id, why, cx));
             }
-            SignalOrder::TransferResult { leg, .. } => {
-                error!(?leg, "an order that cannot be carried out yet");
-                self.step_or(None, now, leg, out, |leg, cx| leg.fail(cx));
+            SignalOrder::TransferResult { leg, result } => {
+                self.step(now, leg, out, |leg, cx| leg.transferred(result, cx));
             }
             SignalOrder::Ask { leg } => {
                 // If it breaks, that says nothing about the phone.
@@ -1053,7 +1053,11 @@ impl Sip {
                 None => self.reply(200, path, request, out),
             },
             Method::Bye => self.reply(481, path, request, out),
-            Method::Other(_) => self.reply(405, path, request, out),
+            // Without a call there is nothing to transfer.
+            Method::Refer if !path.is_of_a_line() => self.reply(403, path, request, out),
+            Method::Refer | Method::Notify | Method::Other(_) => {
+                self.reply(405, path, request, out);
+            }
         }
     }
 
@@ -1061,7 +1065,11 @@ impl Sip {
     fn reply(&self, code: u16, path: Path, request: &Request, out: &mut Out) {
         let mut draft = request.echo.reply(code, &self.auth.tag(&request.echo));
         if matches!(code, 200 | 405) {
-            draft = draft.header("Allow", ALLOW);
+            let allow = match path.is_of_a_line() {
+                true => ALLOW,
+                false => ALLOW_PHONES,
+            };
+            draft = draft.header("Allow", allow);
         }
         reply_to_stranger(path, &request.echo, draft, out);
     }
@@ -1118,14 +1126,20 @@ impl Sip {
             Lane::Emergency => Wish::InCallForHelp,
         };
         let may_ask = request.method == Method::Bye
-            || match peer {
-                Caller::Device(device) => self.auth.may_ask(now, &device, wish),
+            || match &peer {
+                Caller::Device(device) => self.auth.may_ask(now, device, wish),
                 Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => {
                     self.legs.may_ask(now, id)
                 }
             };
         if !may_ask {
             self.reply(not_now, path, request, out);
+            return;
+        }
+        if let (Method::Refer, Lane::Ordinary, Caller::Device(device)) =
+            (&request.method, id.lane, &peer)
+        {
+            self.refer(now, path, (id, device), request, out);
             return;
         }
         let request = &*as_wanted(request, id.lane);
@@ -1138,6 +1152,74 @@ impl Sip {
         self.step_or(instead, now, id, out, |leg, cx| {
             leg.request(path, request, cx);
         });
+    }
+
+    /// A phone wants to give its call to somebody else. That can cost money like a call that it
+    /// begins, so it has to be signed like one.
+    fn refer(
+        &mut self,
+        now: Duration,
+        path: Path,
+        (id, device): (LegId, &DeviceId),
+        request: &Request,
+        out: &mut Out,
+    ) {
+        let leg = self.legs.get(id);
+        if leg.is_some_and(|leg| leg.has_referred_with(&Key::new(request, path))) {
+            self.step(now, id, out, |leg, cx| leg.refer_came_again(path, cx));
+            return;
+        }
+        if !leg.is_some_and(Leg::is_open) {
+            self.reply(481, path, request, out);
+            return;
+        }
+        let Some((sender, _)) = self.sign_in(now, path, request, false, out) else {
+            return;
+        };
+        let transfer = match sender {
+            Sender::Device(sender) if sender == *device => {
+                self.transfer(now, path, (id, device), request)
+            }
+            Sender::Device(_) | Sender::Stranger(_) => Err(403),
+        };
+        // As for `ACK`: whoever goes on with this one knows what we have said to the other one.
+        if let Ok(Transfer {
+            joining: Some(other),
+            ..
+        }) = transfer
+        {
+            self.step(now, other, out, |leg, cx| {
+                leg.knows_our_answer(cx);
+            });
+        }
+        self.step(now, id, out, |leg, cx| {
+            leg.refer(path, request, transfer, cx);
+        });
+    }
+
+    /// The error is the code of the reply.
+    fn transfer(
+        &mut self,
+        now: Duration,
+        path: Path,
+        (id, device): (LegId, &DeviceId),
+        request: &Request,
+    ) -> Result<Transfer, u16> {
+        let refer = request.refer().map_err(|Bad| {
+            self.unreadable(now, path, "a mistake in its Refer-To");
+            400u16
+        })?;
+        // Only another call of the same phone, or it could listen to any that it knows the name of.
+        let is_its = |leg: &&Leg| leg.id != id && leg.device() == Some(device);
+        let joining = match &refer.replaces {
+            Some(name) => Some(self.legs.named(name).filter(is_its).ok_or(403u16)?.id),
+            None => None,
+        };
+        Ok(Transfer {
+            to: refer.to.ok_or(403u16)?,
+            joining,
+            wants_news: refer.wants_news,
+        })
     }
 
     fn ack(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {

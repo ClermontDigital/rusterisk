@@ -1233,7 +1233,7 @@ fn a_request_that_we_do_not_know() {
     let refused = world.got_one(ANNA_AT, "405");
     assert_eq!(
         refused.header("Allow"),
-        "INVITE, ACK, CANCEL, BYE, OPTIONS, REGISTER"
+        "INVITE, ACK, CANCEL, BYE, OPTIONS, REGISTER, REFER"
     );
     world.no_event();
     world.send(ANNA_AT, &caller.within("BYE", &ok, ""));

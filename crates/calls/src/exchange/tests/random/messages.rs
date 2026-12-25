@@ -21,6 +21,12 @@ enum Act {
         leg: Index,
         does: Does,
     },
+    /// Somebody gives a call to a number, or to the other one of their calls.
+    Transfers {
+        leg: Index,
+        number: Index,
+        joining: Option<Index>,
+    },
     /// Whoever keeps the messages comes to the next order, and says this if it is a question.
     Keeps {
         says: Option<bool>,
@@ -66,6 +72,9 @@ fn act() -> impl Strategy<Value = Act> {
         6 => (index(), index(), some())
             .prop_map(|(who, number, can)| Act::Dial { who, number, can }),
         15 => (index(), does()).prop_map(|(leg, does)| Act::Touch { leg, does }),
+        6 => (index(), index(), prop::option::of(index())).prop_map(|(leg, number, joining)| {
+            Act::Transfers { leg, number, joining }
+        }),
         8 => says.prop_map(|says| Act::Keeps { says }),
         1 => index().prop_map(|leg| Act::IsStuck { leg }),
         10 => (index(), index()).prop_map(|(leg, what)| Act::Hears { leg, what }),
@@ -161,6 +170,19 @@ impl House {
                 let legs: Vec<_> = self.sip.legs.keys().copied().collect();
                 if !legs.is_empty() {
                     self.sip.touch(*leg.get(&legs), does);
+                }
+            }
+            Act::Transfers {
+                leg,
+                number,
+                joining,
+            } => {
+                let legs: Vec<_> = self.sip.legs.keys().copied().collect();
+                if !legs.is_empty() {
+                    let (leg, exchange) = (*leg.get(&legs), &self.bench.exchange);
+                    let joining = joining.and_then(|which| another_of(exchange, leg, which));
+                    self.sip
+                        .transfer(leg, number.get::<&str>(&DIALLED), joining);
                 }
             }
             Act::Keeps { says } => {
@@ -392,6 +414,9 @@ impl House {
             Output::Journal(Store::Calls, entry) => match entry {
                 Entry::Began { record, .. } => assert!(self.journal.insert(record)),
                 Entry::Ended { record, .. } => assert!(self.journal.remove(&record)),
+                Entry::Joined { record, into } => {
+                    assert!(self.journal.remove(&record) && self.journal.contains(&into));
+                }
                 Entry::MessageLeft { .. } => self.left += 1,
                 _ => {}
             },
@@ -401,6 +426,8 @@ impl House {
 
     fn all_hang_up(&mut self) {
         self.settle();
+        let transfers = &self.sip.transfers;
+        assert!(transfers.is_empty(), "nobody has answered {transfers:?}");
         while !self.sip.legs.is_empty() {
             let legs: Vec<_> = self.sip.legs.keys().copied().collect();
             for leg in legs {
