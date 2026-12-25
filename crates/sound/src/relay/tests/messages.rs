@@ -147,6 +147,22 @@ fn a_key_counts_once_each_time_that_it_is_pressed() {
     assert_eq!(pressed, b"55#0");
 }
 
+/// Some phones send nothing at all until then.
+#[test]
+fn whoever_begins_with_a_key_is_heard_first() {
+    let mut bench = after_the_tone("8 101");
+    let (now, from) = (bench.now(), A_AT.parse().unwrap());
+    let mut packet = rtp(101, 1, 0, 1, &[5, 10, 0, 160]);
+    let sound = &mut bench.sound;
+    sound.received(now, 10000, from, &mut packet, &mut bench.out);
+    let digit = SoundEvent::Digit {
+        leg: A,
+        digit: b'5',
+    };
+    let first = SoundEvent::FirstSound { leg: A };
+    assert_eq!(std::mem::take(&mut bench.out.events), [first, digit]);
+}
+
 /// In a call, keys are for the other phone and nobody else learns of them.
 #[test]
 fn without_a_message_nothing_is_recorded() {
