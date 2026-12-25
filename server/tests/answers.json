@@ -5,6 +5,9 @@
   "DELETE extensions/101": {
     "applied": true
   },
+  "DELETE groups/1": {
+    "applied": true
+  },
   "GET accounts": [
     {
       "created_at": "2026-01-31T09:30:00Z",
@@ -24,6 +27,8 @@
         "clock_wrong": false,
         "device": null,
         "extension": null,
+        "group": null,
+        "group_id": null,
         "id": 6,
         "number": null,
         "office": null,
@@ -49,6 +54,8 @@
         "clock_wrong": true,
         "device": null,
         "extension": null,
+        "group": null,
+        "group_id": null,
         "id": 5,
         "number": "000",
         "office": null,
@@ -74,6 +81,8 @@
         "clock_wrong": false,
         "device": null,
         "extension": null,
+        "group": null,
+        "group_id": null,
         "id": 4,
         "number": "000",
         "office": null,
@@ -99,6 +108,8 @@
         "clock_wrong": false,
         "device": "d1",
         "extension": "101",
+        "group": null,
+        "group_id": null,
         "id": 3,
         "number": "000",
         "office": null,
@@ -124,6 +135,8 @@
         "clock_wrong": false,
         "device": "d1",
         "extension": "101",
+        "group": null,
+        "group_id": null,
         "id": 2,
         "number": "000",
         "office": null,
@@ -144,6 +157,8 @@
         "clock_wrong": false,
         "device": "d1",
         "extension": "101",
+        "group": null,
+        "group_id": null,
         "id": 1,
         "number": null,
         "office": null,
@@ -177,7 +192,46 @@
       ],
       "name": "Reception",
       "nearly_full": false,
-      "number": "101"
+      "next": null,
+      "number": "101",
+      "seconds": 30
+    }
+  ],
+  "GET extensions, one goes to a group": [
+    {
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "platform": null,
+          "username": "d4"
+        }
+      ],
+      "name": "Reception",
+      "nearly_full": false,
+      "next": {
+        "group": 1,
+        "kind": "group"
+      },
+      "number": "101",
+      "seconds": 25
+    },
+    {
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "platform": null,
+          "username": "d5"
+        }
+      ],
+      "name": "Reception",
+      "nearly_full": false,
+      "next": null,
+      "number": "102",
+      "seconds": 30
     }
   ],
   "GET extensions/101/voicemail": {
@@ -202,6 +256,22 @@
     "nearly_full": false,
     "on": true
   },
+  "GET groups": [
+    {
+      "id": 1,
+      "members": [
+        "101",
+        "102"
+      ],
+      "name": "Orders",
+      "next": {
+        "extension": "102",
+        "kind": "extension"
+      },
+      "number": "600",
+      "seconds": 20
+    }
+  ],
   "GET offices": [
     {
       "area_code": "07",
@@ -981,11 +1051,11 @@
       "removed_phones": [
         {
           "extension": "102",
-          "username": "d4"
+          "username": "d6"
         },
         {
           "extension": null,
-          "username": "d5"
+          "username": "d7"
         }
       ],
       "second_places": [],
@@ -1045,19 +1115,19 @@
           "address": "203.0.113.9",
           "also_at": "198.51.100.7",
           "extension": "101",
-          "username": "d6"
+          "username": "d8"
         },
         {
           "address": "198.51.100.7",
           "also_at": "203.0.113.9",
           "extension": "102",
-          "username": "d7"
+          "username": "d9"
         },
         {
           "address": "192.0.2.20",
           "also_at": "2001:db8::7",
           "extension": "103",
-          "username": "d8"
+          "username": "d10"
         }
       ],
       "set_aside": null,
@@ -1299,6 +1369,9 @@
   "PATCH extensions/101/voicemail": {
     "applied": true
   },
+  "PATCH groups/1": {
+    "applied": true
+  },
   "PATCH offices/1": {
     "applied": true,
     "lines": "not_used_yet"
@@ -1344,7 +1417,7 @@
     "device": {
       "password": "secret",
       "realm": "rusterisk",
-      "username": "d9"
+      "username": "d11"
     }
   },
   "POST extensions/101/new-person": {
@@ -1353,6 +1426,35 @@
   "POST extensions/101/pairing": {
     "code": "secret",
     "expires_at": "2026-01-31T09:30:00Z"
+  },
+  "POST groups": {
+    "applied": true,
+    "id": 1
+  },
+  "PUT extensions/101/unanswered": {
+    "applied": true
+  },
+  "audit entry of groups/1": {
+    "account": null,
+    "action": "remove_group",
+    "address": "127.0.0.1",
+    "at": "2026-01-31T09:30:00Z",
+    "call": null,
+    "changes": null,
+    "clock_wrong": false,
+    "device": null,
+    "extension": null,
+    "group": "Orders",
+    "group_id": 1,
+    "id": 7,
+    "number": null,
+    "office": null,
+    "office_id": null,
+    "refused": false,
+    "who": {
+      "kind": "admin-token",
+      "name": null
+    }
   },
   "audit entry of offices/1": {
     "account": null,
@@ -1370,6 +1472,8 @@
     "clock_wrong": false,
     "device": null,
     "extension": null,
+    "group": null,
+    "group_id": null,
     "id": 2,
     "number": null,
     "office": "Office",
@@ -1386,6 +1490,74 @@
       "message": "There is no such thing here."
     }
   },
+  "errors about groups": [
+    {
+      "error": {
+        "code": "name_exists",
+        "field": "name",
+        "message": "There already is a group with this name."
+      }
+    },
+    {
+      "error": {
+        "at": 1,
+        "code": "invalid_member",
+        "field": "members",
+        "message": "Each member of a group is the number of an extension."
+      }
+    },
+    {
+      "error": {
+        "code": "invalid_seconds",
+        "field": "seconds",
+        "message": "Phones ring for 5 to 120 seconds."
+      }
+    },
+    {
+      "error": {
+        "code": "breaks_rule",
+        "message": "The call engine would refuse this, so nothing was changed.",
+        "row": "then of group Orders",
+        "rule": "A call can take at most 5 steps, and cannot come back to where it was."
+      }
+    },
+    {
+      "error": {
+        "code": "in_use",
+        "message": "Something else still needs this. Change that first.",
+        "more": 0,
+        "used_by": [
+          {
+            "id": "101",
+            "kind": "extension",
+            "name": "Reception",
+            "why": "next"
+          }
+        ]
+      }
+    },
+    {
+      "error": {
+        "code": "in_use",
+        "message": "Something else still needs this. Change that first.",
+        "more": 0,
+        "used_by": [
+          {
+            "id": 1,
+            "kind": "group",
+            "name": "Orders",
+            "why": "member"
+          },
+          {
+            "id": 1,
+            "kind": "group",
+            "name": "Orders",
+            "why": "next"
+          }
+        ]
+      }
+    }
+  ],
   "errors of offices/1": [
     {
       "error": {

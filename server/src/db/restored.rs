@@ -256,7 +256,7 @@ mod tests {
             "site",
             Without(
                 &["content", "older_since"],
-                &["one", "database", "revision"],
+                &["one", "database", "revision", "last_group"],
             ),
         ),
         ("steady_clock", Without(&[], &["one", "seconds", "wall"])),

@@ -12,6 +12,8 @@ import { ANNA, FINE, focusOn, open, Refused, server, until, words } from "./page
 type Name = keyof (typeof REAL)["GET status"];
 
 const real = (name: Name) => REAL["GET status"][name] as Status;
+/** The names of phones count all that the server's answers have, so a new answer moves them. */
+const second = (place: number) => real("second_places").second_places?.[place]?.username;
 const removed = (place: number) => real("previous").removed_phones?.[place]?.username;
 
 const NONE = "These phones cannot call emergency services.";
@@ -23,8 +25,8 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
     ids: ["second-places"],
     says: [
       "3 desk phones sign in from two places",
-      "2 phones, all from the network addresses 198.51.100.7 and 203.0.113.9: d6 of extension 101",
-      "The phone d8 of extension 103, from the network addresses 192.0.2.20 and 2001:db8::7",
+      `2 phones, all from the network addresses 198.51.100.7 and 203.0.113.9: ${second(0)} of extension 101`,
+      `The phone ${second(2)} of extension 103, from the network addresses 192.0.2.20 and 2001:db8::7`,
     ],
   },
   busy: {
