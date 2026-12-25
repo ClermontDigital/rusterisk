@@ -76,8 +76,8 @@ async fn an_area_code_is_changed_with_a_confirmation() {
     test.engine.stop();
     until(async || {
         let body = json!({"area_code": "02", "confirm": alice.confirm()});
-        let changed = alice.browser.clone().call(&test, "PATCH", HOME, body);
-        let changed = changed.await;
+        let mut browser = alice.browser.clone();
+        let changed = browser.call(&test, "PATCH", HOME, body).await;
         wait_for_the_next_code(&test).await;
         changed.json() == json!({"applied": false, "lines": null})
     })
