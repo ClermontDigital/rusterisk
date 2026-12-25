@@ -849,8 +849,8 @@ fn page_is_here(world: &mut World) -> ContactId {
         registrar, random, ..
     } = &mut world.sip;
     let change = registrar.register(world.now, &device, PAGE_AT, &request, &mut **random);
-    let (same_phone, anew) = (false, false);
-    assert_eq!(change, Ok(Change::Here { same_phone, anew }));
+    let (was_at, anew) = (None, false);
+    assert_eq!(change, Ok(Change::Here { was_at, anew }));
     registrar.find(&device).unwrap().id
 }
 
