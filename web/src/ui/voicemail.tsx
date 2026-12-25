@@ -64,18 +64,18 @@ export function VoicemailOf({ extension, loaded }: Props) {
     site.refreshStatus();
     reload();
   };
-  // The call engine may not be able to take any. Until it can, a switch is only a wish.
+  // The call engine may not be able to take any now. Until it can, a switch is only a wish.
   const state = site.status?.voicemail?.state;
   const isOff = state === "off";
   const canLeave = isOff
-    ? "Callers can leave a message when nobody answers, once the call engine takes messages."
+    ? "Callers can leave a message when nobody answers, once the call engine can take messages."
     : "Callers can leave a message when nobody answers.";
   const switchOn = useAction(() =>
     change(
       "taking",
       { on: true },
       isOff
-        ? "Callers can leave a message once the call engine takes messages."
+        ? "Callers can leave a message once the call engine can take messages."
         : state === undefined
           ? `Taking messages is switched on. ${NOT_KNOWN}`
           : "Callers can leave a message from now on.",
@@ -113,8 +113,8 @@ export function VoicemailOf({ extension, loaded }: Props) {
         <p className="once">
           <WarningIcon />
           <span>
-            The call engine does not take messages yet, so callers cannot leave any. What you set
-            here counts once it does.
+            The call engine cannot take messages now, so callers cannot leave any. What you set here
+            counts once it can.
           </span>
         </p>
       )}

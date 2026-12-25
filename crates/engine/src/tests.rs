@@ -281,6 +281,7 @@ fn open(stand_in: StandIn, clock: Clock, used: Used) -> (TempDir, Threads, Runti
         used,
         lookout: lookout(clock),
         own: vec![HERE.into()],
+        voicemail: (folder.path().join("voicemail"), u64::MAX),
     };
     (folder, threads, runtime, engine)
 }

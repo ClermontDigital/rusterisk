@@ -23,6 +23,7 @@ use crate::{
     memory::Memory,
     network,
     queue::{Full, Message, Receiver, Sender},
+    voicemail::Voicemail,
     watchdog::{self, Pulse},
     world::Clock,
 };
@@ -110,12 +111,14 @@ pub struct ExchangeThread<R> {
     pub from_network: Receiver<Input>,
     pub from_sound: Receiver<Input>,
     pub from_link: Receiver<Task>,
+    pub from_voicemail: Receiver<Input>,
     pub to_network: Sender<network::Order>,
     pub to_sound: Sender<SoundOrder>,
     pub memory: Memory,
     pub journal: Journal,
     pub disk: Disk,
     pub hours: Hours,
+    pub voicemail: Voicemail,
 }
 
 impl<R: Rules> ExchangeThread<R> {
@@ -143,7 +146,8 @@ impl<R: Rules> ExchangeThread<R> {
             let input = self.next_input(sound_first);
             sound_first = !sound_first;
             let task = self.from_link.next();
-            let is_idle = input.is_none() && task.is_none() && !is_due;
+            let about_message = self.from_voicemail.next();
+            let is_idle = input.is_none() && task.is_none() && about_message.is_none() && !is_due;
             let stops = input == Some(Input::Stop);
             if let Some(input) = input {
                 #[cfg(any(test, feature = "faults"))]
@@ -156,6 +160,9 @@ impl<R: Rules> ExchangeThread<R> {
             }
             if let Some(task) = task {
                 self.work_on(task, &mut out);
+            }
+            if let Some(about_message) = about_message {
+                self.rules.handle(self.clock.now(), about_message, &mut out);
             }
             self.carry_out(&mut out, &mut lost);
             let now = self.clock.now().since_start;
@@ -277,6 +284,10 @@ impl<R: Rules> ExchangeThread<R> {
                 // To this, the rules answer with the end for both others.
                 Some(Input::Sound(SoundEvent::Failed { leg }))
             }
+            Output::Message(order) => {
+                self.voicemail.order(order);
+                None
+            }
             Output::Journal(store, entry) => {
                 if !tell_of_help(&entry) {
                     // Whom somebody has called is nobody's business who only reads the log.
@@ -363,6 +374,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::voicemail;
     use crate::{
         disk,
         files::made_up::MadeUp,
@@ -504,12 +516,14 @@ mod tests {
                 from_network,
                 from_sound,
                 from_link,
+                from_voicemail: queue(&crowd, || {}).1,
                 to_network,
                 to_sound,
                 memory: Memory::default(),
                 journal: test_support::journal(&disk::begin(Duration::ZERO).0),
                 disk: disk::begin(Duration::ZERO).0,
                 hours: Hours::of(None),
+                voicemail: voicemail::begin().0,
             };
             let bench = Self {
                 thread,

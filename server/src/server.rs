@@ -33,7 +33,7 @@ use crate::{
     shut::{CannotOpen, Gate},
     signin::{self, SignIn},
     site::Facts,
-    voicemail::{Keeper, NotYet, Voicemail, keep_running},
+    voicemail::{Keeper, Voicemail, keep_running},
     wake::{self, Calls},
     warnings::Warnings,
 };
@@ -122,19 +122,20 @@ impl Server {
         // what the settings promise.
         let zone = config.voicemail.zone.iana_name().unwrap_or("UTC");
         let caretaker = Caretaker::of(&config);
+        let voicemail = Arc::new(Voicemail::new(config.voicemail.clone()));
         let settings = EngineSettings {
             socket: config.engine_socket.clone(),
             user: SERVER_USER,
             facts: Facts {
                 zone: zone.into(),
                 reach: push.reach(),
-                has_voicemail: config.voicemail.is_available,
                 uses_lines: false,
                 most_minutes_a_day: config.most_minutes_a_day,
             },
             start_empty: config.start_empty,
             caretaker: caretaker.clone(),
             gate: gate.clone(),
+            messages: voicemail.clone(),
         };
         let (engine, wakes, engine_task) =
             Engine::start(db.clone(), settings, config.timing.engine.clone());
@@ -158,7 +159,6 @@ impl Server {
             pusher.clone(),
         ));
 
-        let voicemail = Arc::new(Voicemail::new(config.voicemail.clone()));
         let due = Arc::new(Notify::new());
         let mailer = Arc::new(Mailer::new(
             &config.mail,
@@ -225,22 +225,22 @@ impl Server {
         };
         let warn = keep_running("warnings", START_AGAIN_AFTER, warn);
         side_parts.push(tokio::spawn(warn));
-        if config.voicemail.is_available {
-            let (voicemail, db) = (voicemail.clone(), db.clone());
+        let keep = {
+            let (voicemail, db, engine) = (voicemail.clone(), db.clone(), engine.clone());
             let timing = config.timing.voicemail.clone();
-            let keep = move || {
+            move || {
                 let keeper = Keeper {
                     voicemail: voicemail.clone(),
                     db: db.clone(),
-                    engine: Arc::new(NotYet),
+                    engine: Arc::new(engine.clone()),
                     mail: due.clone(),
                     timing: timing.clone(),
                 };
                 keeper.run()
-            };
-            let keep = keep_running("voicemail", START_AGAIN_AFTER, keep);
-            side_parts.push(tokio::spawn(keep));
-        }
+            }
+        };
+        let keep = keep_running("voicemail", START_AGAIN_AFTER, keep);
+        side_parts.push(tokio::spawn(keep));
 
         let mut no_mail_without = Vec::new();
         if caretaker.is_none() {
@@ -435,7 +435,6 @@ mod tests {
             data_dir: dir.join("data"),
             engine_socket: dir.join("engine.sock"),
             voicemail: VoicemailRules {
-                is_available: true,
                 dir: dir.join("voicemail"),
                 ..VoicemailRules::default()
             },

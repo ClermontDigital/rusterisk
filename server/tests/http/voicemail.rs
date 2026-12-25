@@ -1,8 +1,9 @@
-//! Messages from the files of the call engine to the people they are for. The engine has no order
-//! yet to change them, so what someone wants stays wanted.
+//! Messages from the files of the call engine to the people they are for, and what these want back
+//! to the engine.
 
 use std::fs;
 
+use link::Order;
 use rusterisk_server::{mail::MailSettings, types::MailAddress};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -101,10 +102,12 @@ async fn a_message_is_heard_and_deleted_on_a_phone() {
     // Another one shows that the files have been looked at since.
     test.leave("101", &Message::new(2, 1)).await;
     assert_eq!(messages(&test, &token).await.len(), 1);
-    // Only the engine changes files.
+    // Only the engine changes files, and it has heard of both.
     let sheet = test.folder("101").join(format!("{}.json", message.id));
-    let sheet = fs::read_to_string(sheet).unwrap();
-    assert_eq!(sheet, message.sheet.to_string());
+    until(async || !sheet.exists()).await;
+    let changes = test.engine.changes();
+    assert!(matches!(changes.first(), Some(Order::MarkHeard { .. })));
+    assert!(matches!(changes.last(), Some(Order::DeleteMessage { .. })));
     let expected = ["play", "mark", "delete"].map(|what| format!("{what}_voicemail device"));
     assert_eq!(record(&test).await, expected);
 }
@@ -134,18 +137,48 @@ async fn what_has_happened_to_the_files_is_seen() {
     assert!(record(&test).await.is_empty());
 }
 
-/// As it is until the engine can take messages.
+/// It is from before it could, or cannot use its folder.
 #[tokio::test]
-async fn an_engine_that_takes_no_messages_is_not_told_to() {
-    let test = TestServer::with(|config| config.voicemail.is_available = false).await;
+async fn an_engine_that_takes_no_messages_is_asked_later() {
+    let test = TestServer::start().await;
     let token = with_phone(&test).await;
-    assert_eq!(state(&test).await, "off");
-    assert!(!test.extension("101").unwrap().takes_messages);
-    assert!(messages(&test, &token).await.is_empty());
-    // Settings can be made even so.
+    let message = Message::new(1, 5);
+    test.leave("101", &message).await;
+    test.engine.takes_messages(false);
+    until(async || state(&test).await == "off").await;
+    // Settings can be made even so, and what is there can be heard and marked.
     let path = "/api/v1/extensions/101/voicemail";
     let change = json!({"mail_to": "sam@office.example"});
     assert!(test.admin("PATCH", path, change).await.applied());
+    assert_eq!(mark(&test, &token, &message).await, 204);
+    assert_eq!(messages(&test, &token).await[0]["heard"], true);
+    assert_eq!(test.engine.changes(), []);
+
+    test.engine.takes_messages(true);
+    until(async || !test.engine.changes().is_empty()).await;
+    assert_eq!(state(&test).await, "ready");
+}
+
+/// What the person wants holds here at once, and in the files as soon as the engine can do it.
+#[tokio::test]
+async fn a_message_that_the_engine_cannot_delete_yet_is_gone_for_the_person() {
+    let test = TestServer::start().await;
+    let token = with_phone(&test).await;
+    let message = Message::new(1, 5);
+    test.leave("101", &message).await;
+    test.engine.keeps_messages(true);
+    let path = format!("{LIST}/{}", message.id);
+    let deleted = test.call("DELETE", &path, &token, Value::Null).await;
+    assert_eq!(deleted.status, 204);
+    // It is asked again and again.
+    until(async || test.engine.changes().len() > 2).await;
+    let sheet = test.folder("101").join(format!("{}.json", message.id));
+    assert!(sheet.exists());
+    assert!(messages(&test, &token).await.is_empty());
+
+    test.engine.keeps_messages(false);
+    until(async || !sheet.exists()).await;
+    assert!(messages(&test, &token).await.is_empty());
 }
 
 /// A volume that is gone, and one that is empty.

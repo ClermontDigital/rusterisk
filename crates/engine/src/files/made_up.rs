@@ -311,6 +311,23 @@ impl Files for MadeUp {
         step
     }
 
+    fn write_over(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+        let mut state = self.state();
+        state.step()?;
+        let content = state.content(path)?;
+        content.bytes[..bytes.len()].copy_from_slice(bytes);
+        // Nobody knows what is there until it is saved again.
+        content.kept.clear();
+        Ok(())
+    }
+
+    fn size(&self, path: &str) -> io::Result<Option<u64>> {
+        match self.state().content(path) {
+            Ok(content) => Ok(Some(content.bytes.len() as u64)),
+            Err(_) => Ok(None),
+        }
+    }
+
     fn save(&self, path: &str) -> io::Result<()> {
         let mut state = self.state();
         let step = state.step();
@@ -363,5 +380,22 @@ impl Files for MadeUp {
             true => Ok(()),
             false => state.add(path, Node::Folder),
         }
+    }
+
+    fn remove_folder(&self, path: &str) -> io::Result<()> {
+        let mut state = self.state();
+        state.step()?;
+        if state.names.keys().any(|it| parent(it) == path) {
+            return Err(io::ErrorKind::DirectoryNotEmpty.into());
+        }
+        if state.has_folder(path) {
+            state.change(Change::Remove(path.into()));
+        }
+        Ok(())
+    }
+
+    fn free(&self) -> io::Result<u64> {
+        let state = self.state();
+        Ok(state.room.saturating_sub(state.used()) as u64)
     }
 }

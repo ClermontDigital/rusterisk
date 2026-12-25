@@ -177,6 +177,11 @@ impl Boxes {
         self.open.remove(&leg)
     }
 
+    /// For whom the message is that somebody is leaving there.
+    pub fn speaks_to(&self, leg: LegId) -> Option<ExtensionId> {
+        self.open.get(&leg).map(|asks| asks.extension)
+    }
+
     /// It is on the disk.
     pub fn left(&mut self, now: Duration, asks: Asks, id: MessageId, bytes: u64) {
         let until = now.saturating_add(MESSAGES_PER_CALLER_WITHIN);

@@ -35,7 +35,7 @@ use tokio::{
 use tracing::{error, info, warn};
 use types::{
     DeviceId, DeviceKind, DisplayName, ExtensionNumber, JournalId, Lane, LegId, Net, OfficeId,
-    Timestamp, TrunkId, TrunkState,
+    RequestId, Timestamp, TrunkId, TrunkState,
     limits::{ALIVE_EVERY, CALLS_PER_TRUNK_WITHOUT_WARNING, SILENT_AFTER, STRANGE_THINGS_TOLD},
 };
 
@@ -46,6 +46,7 @@ use crate::{
     kept::{Chosen, has_phones},
     memory::{self, Level, Memory},
     queue::{Message, Sender},
+    voicemail::{self, Voicemail},
     watchdog::{self, Pulse},
     world::{self, Clock},
 };
@@ -143,6 +144,7 @@ pub struct LinkThread {
     pub memory: Memory,
     pub disk: Disk,
     pub journal: Journal,
+    pub voicemail: Voicemail,
 }
 
 impl LinkThread {
@@ -176,6 +178,7 @@ impl LinkThread {
                 to_exchange: self.to_exchange,
                 memory: self.memory,
                 disk: self.disk,
+                voicemail: self.voicemail,
                 changing: tokio::sync::Mutex::default(),
             }),
         };
@@ -328,6 +331,7 @@ struct Desk {
     to_exchange: Sender<Task>,
     memory: Memory,
     disk: Disk,
+    voicemail: Voicemail,
     /// Held while the other threads get a site, so that there is one at a time.
     changing: tokio::sync::Mutex<()>,
 }
@@ -534,6 +538,26 @@ impl Desk {
                 Some(applied.await.map_err(io::Error::from)?)
             }
             Ok(Order::Status) => self.status().await,
+            Ok(Order::MarkHeard {
+                request,
+                extension,
+                message,
+            }) => {
+                let change = voicemail::Change::Heard(extension, message);
+                Some(self.change_voicemail(request, change).await)
+            }
+            Ok(Order::DeleteMessage {
+                request,
+                extension,
+                message,
+            }) => {
+                let change = voicemail::Change::Delete(extension, message);
+                Some(self.change_voicemail(request, change).await)
+            }
+            Ok(Order::EraseMessages { request, extension }) => {
+                let change = voicemail::Change::Erase(extension);
+                Some(self.change_voicemail(request, change).await)
+            }
             Ok(Order::Ticket { request, .. }) => Some(Event::Done {
                 request,
                 failed: Some(NO_BROWSERS.into()),
@@ -549,6 +573,11 @@ impl Desk {
             Err(Unreadable::Entry { .. }) => None,
         };
         Ok(answer)
+    }
+
+    async fn change_voicemail(&self, request: RequestId, change: voicemail::Change) -> Event {
+        let failed = self.voicemail.change(change).await.err();
+        Event::Done { request, failed }
     }
 
     async fn apply(&self, mut site: Site, allow: Allow) -> Event {
@@ -684,6 +713,7 @@ impl Desk {
             revision: site.map_or(0, |site| site.revision),
             saved,
             takes_apps: TAKES_APPS,
+            takes_messages: self.voicemail.takes_messages(),
             legs: seen.legs.try_into().unwrap_or(u16::MAX),
             emergency_legs: seen.emergency_legs.try_into().unwrap_or(u16::MAX),
             memory_kb: used_kb(),

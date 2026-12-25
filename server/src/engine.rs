@@ -16,7 +16,8 @@ use std::{
 
 use ::types::{DatabaseId, JournalId, Where, limits};
 use link::{
-    Allow, Broken, EngineStatus, Event, FrameError, LineStatus, Order, PROTOCOL, Reader, Unreadable,
+    Allow, Broken, EngineStatus, Entry, Event, FrameError, LineStatus, Order, PROTOCOL, Reader,
+    Unreadable,
 };
 use thiserror::Error;
 use tokio::{
@@ -43,17 +44,20 @@ use crate::{
     shut::{Gate, NO_FOLDER, Trial, Waits},
     site::{Facts, Names, describe, format_for},
     types::{DeviceId, DeviceKind, ExtensionNumber},
+    voicemail::Voicemail,
     wake::WakeEvent,
 };
 
 mod aside;
 mod heard;
 mod journal;
+mod wishes;
 
 pub use self::aside::{InUse, SetAside, Told};
 use self::{
     aside::{Relapses, Untold},
     journal::Incoming,
+    wishes::{Wish, wishes},
 };
 
 /// More than can ring at once.
@@ -82,6 +86,8 @@ pub struct EngineTiming {
     pub silent_after: Duration,
     /// For the answer to a new site.
     pub answer_within: Duration,
+    /// For the word that something about a message is done.
+    pub done_within: Duration,
     /// How often the engine is asked how it is.
     pub ask_every: Duration,
     /// After running for so long with a site, the engine has not failed with it.
@@ -107,6 +113,7 @@ impl Default for EngineTiming {
             alive_every: limits::ALIVE_EVERY,
             silent_after: limits::SILENT_AFTER,
             answer_within: Duration::from_secs(10),
+            done_within: wishes::DONE_WITHIN,
             ask_every: Duration::from_secs(10),
             settled_after: Duration::from_secs(60),
             relapse_first: Duration::from_secs(10 * 60),
@@ -439,7 +446,7 @@ pub struct Legs {
 }
 
 /// Where the engine is, and what it is told besides what is in the database.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EngineSettings {
     pub socket: PathBuf,
     /// Whom the engine lets in: `limits::SERVER_USER`, except in tests.
@@ -450,6 +457,8 @@ pub struct EngineSettings {
     /// Who gets a mail when phones do not work as they should.
     pub caretaker: Option<Caretaker>,
     pub gate: Gate,
+    /// Told when a caller has left a message.
+    pub messages: Arc<Voicemail>,
 }
 
 /// Asks for changes to be applied. All copies talk to the same loop.
@@ -458,7 +467,9 @@ pub struct Engine {
     progress: Arc<watch::Sender<Progress>>,
     /// Somebody wants to know now how things are.
     look: Arc<Notify>,
+    wishes: mpsc::Sender<Wish>,
     wait: Duration,
+    done_within: Duration,
     zone: Box<str>,
 }
 
@@ -476,9 +487,12 @@ impl Engine {
     ) -> (Self, mpsc::Receiver<WakeEvent>, JoinHandle<()>) {
         let progress = Arc::new(watch::Sender::new(Progress::new(settings.facts.reach)));
         let look = Arc::<Notify>::default();
+        let (wish, wishes) = wishes();
         let engine = Self {
             progress: progress.clone(),
             look: look.clone(),
+            wishes: wish,
+            done_within: timing.done_within,
             wait: timing.wait,
             zone: settings.facts.zone.clone(),
         };
@@ -490,6 +504,7 @@ impl Engine {
             timing,
             progress,
             look,
+            wishes,
             wakes,
             tried_at: Instant::now(),
             in_use: None,
@@ -617,6 +632,13 @@ impl Engine {
         self.progress.borrow().uses_lines
     }
 
+    /// Whether callers can leave messages. `None` while nobody knows.
+    pub fn takes_messages(&self) -> Option<bool> {
+        let progress = self.progress.borrow();
+        let status = progress.status.as_ref();
+        status.map(|(status, _)| status.takes_messages)
+    }
+
     /// What the engine says about itself, unless it is gone or was not asked yet.
     pub fn status(&self) -> Option<Box<EngineStatus>> {
         let progress = self.progress.borrow();
@@ -707,7 +729,9 @@ impl Engine {
         Self {
             progress: Arc::new(watch::Sender::new(Progress::new(Reach::default()))),
             look: Arc::default(),
+            wishes: wishes().0,
             wait: Duration::ZERO,
+            done_within: Duration::ZERO,
             zone: "UTC".into(),
         }
     }
@@ -754,6 +778,7 @@ impl Engine {
             revision: 1,
             saved: true,
             takes_apps: false,
+            takes_messages: false,
             legs: 0,
             emergency_legs: 0,
             memory_kb: 0,
@@ -781,6 +806,7 @@ struct Worker {
     timing: EngineTiming,
     progress: Arc<watch::Sender<Progress>>,
     look: Arc<Notify>,
+    wishes: mpsc::Receiver<Wish>,
     wakes: mpsc::Sender<WakeEvent>,
     backoff: Backoff,
     /// When the last try to give the engine everything began.
@@ -856,6 +882,8 @@ struct Connection {
     heard: Instant,
     /// The engine answers one site before it gets the next, so they cannot pile up.
     asked: Option<Asked>,
+    /// The same for what somebody wants done with a message.
+    wishes: wishes::Asked,
 }
 
 impl Connection {
@@ -873,6 +901,7 @@ impl Connection {
             asked_status: None,
             heard: now,
             asked: None,
+            wishes: wishes::Asked::default(),
         }
     }
 
@@ -1075,6 +1104,14 @@ impl Worker {
                     connection.ask.reset_immediately();
                     continue;
                 }
+                Some(wish) = self.wishes.recv(),
+                    if connection.wishes.is_free() && !connection.wire.is_writing() =>
+                {
+                    if let Some(order) = connection.wishes.ask(wish) {
+                        connection.wire.send(&order)?;
+                    }
+                    continue;
+                }
                 () = until(self.journal_rests) => return Err(Trouble::JournalNotSaved),
                 message = connection.wire.next() => message?,
                 () = sleep_until(connection.heard + self.timing.silent_after) => {
@@ -1086,9 +1123,17 @@ impl Worker {
                 _ = changes.wait_for(|progress| progress.wanted > sent), if is_free => continue,
             };
             connection.heard = Instant::now();
+            let is_left = |entry: &Entry| matches!(entry, Entry::MessageLeft { .. });
+            if matches!(&message, Ok(Event::Journal { entry, .. }) if is_left(entry)) {
+                self.settings.messages.look_soon();
+            }
             let Some(message) = incoming.add(message, self.journal_rests.is_some()) else {
                 continue;
             };
+            if let Ok(Event::Done { request, failed }) = message {
+                connection.wishes.done(request, failed);
+                continue;
+            }
             let uses = match &message {
                 Ok(Event::Status(status)) => Some((status.revision, status.saved)),
                 _ => None,

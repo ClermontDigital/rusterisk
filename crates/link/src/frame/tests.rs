@@ -3,8 +3,8 @@ use std::{fmt::Debug, net::IpAddr};
 use proptest::prelude::*;
 use types::{
     CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionId, ExtensionNumber, FullNumber,
-    GivenName, JournalId, KeyHash, OfficeId, PhoneModel, RecordId, Repeatable, RequestId, TrunkId,
-    TrunkState, UseId, WayIn, Where, limits,
+    GivenName, JournalId, KeyHash, MessageId, OfficeId, PhoneModel, RecordId, Repeatable,
+    RequestId, TrunkId, TrunkState, UseId, WayIn, Where, limits,
 };
 
 use super::*;
@@ -61,6 +61,10 @@ fn record() -> RecordId {
     RecordId::parse("00112233445566778899aabbccddeeff").unwrap()
 }
 
+fn message() -> MessageId {
+    MessageId::generate(&mut Repeatable::new(8))
+}
+
 fn ours() -> FullNumber {
     FullNumber::parse("+61733334444").unwrap()
 }
@@ -102,6 +106,20 @@ fn orders() -> Vec<Order> {
             request: RequestId(2),
             device: device(),
             hash: KeyHash::of("example-ticket"),
+        },
+        Order::MarkHeard {
+            request: RequestId(3),
+            extension: extension(),
+            message: message(),
+        },
+        Order::DeleteMessage {
+            request: RequestId(4),
+            extension: extension(),
+            message: message(),
+        },
+        Order::EraseMessages {
+            request: RequestId(5),
+            extension: extension(),
         },
     ]
 }
@@ -169,6 +187,12 @@ fn entries() -> Vec<Entry> {
             record: record(),
             by: line(None),
             instead_of: Some(phone),
+        },
+        Entry::MessageLeft {
+            record: record(),
+            extension: extension(),
+            message: message(),
+            seconds: 180,
         },
         Entry::Joined {
             record: record(),
@@ -310,6 +334,7 @@ fn status(phones: usize) -> EngineStatus {
         revision: 7,
         saved: true,
         takes_apps: true,
+        takes_messages: true,
         legs: 2,
         emergency_legs: 0,
         memory_kb: 40_000,
@@ -800,10 +825,11 @@ fn an_older_hello_is_understood() {
 #[test]
 fn an_older_and_a_newer_status_are_understood() {
     let json = serde_json::to_string(&status(0)).unwrap();
-    let older = json.replace(r#","takes_apps":true"#, "");
+    let older = json.replace(r#","takes_apps":true,"takes_messages":true"#, "");
     assert_ne!(older, json);
     let expected = EngineStatus {
         takes_apps: false,
+        takes_messages: false,
         ..status(0)
     };
     let read = |json: &str| serde_json::from_str::<EngineStatus>(json).unwrap();

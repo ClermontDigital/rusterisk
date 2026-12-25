@@ -21,6 +21,7 @@ use crate::{
     complaints::Complaints,
     queue::{Full, Message, Receiver, Sender},
     settings::{Mark, StartError, mark, open_port},
+    voicemail::Voicemail,
     watchdog::{self, Pulse},
     world::Clock,
 };
@@ -121,6 +122,7 @@ pub struct SoundThread<B> {
     pub orders: Receiver<SoundOrder>,
     pub to_exchange: Sender<Input>,
     pub addresses: watch::Receiver<Addresses>,
+    pub voicemail: Voicemail,
 }
 
 impl<B: Bridge> SoundThread<B> {
@@ -206,6 +208,7 @@ impl<B: Bridge> SoundThread<B> {
                 warn!(unsaid, port, %error, "sound could not be sent");
             }
         }
+        self.voicemail.sound(out.recorded.drain(..));
         for event in out.events.drain(..) {
             let Err(Full(event)) = self.to_exchange.send(Input::Sound(event)) else {
                 continue;
@@ -238,6 +241,7 @@ mod tests {
     use types::Lane;
 
     use super::*;
+    use crate::voicemail;
     use crate::{
         queue::{Crowd, queue},
         test_support::{Diary, HERE, LANES, free_ports, hear, leg, phone},
@@ -342,6 +346,7 @@ mod tests {
             orders,
             to_exchange,
             addresses,
+            voicemail: voicemail::begin().0,
         };
         Bench {
             told,

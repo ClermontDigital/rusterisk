@@ -108,6 +108,7 @@ fn bench_of(
         memory: memory.clone(),
         disk,
         journal: journal.clone(),
+        voicemail: voicemail::begin().0,
     };
     let (end, ended) = oneshot::channel();
     let link_thread = thread::spawn(move || {
@@ -644,6 +645,7 @@ fn the_status_says_how_things_are() {
                 revision,
                 saved: false,
                 takes_apps: false,
+                takes_messages: false,
                 legs: 4,
                 emergency_legs: 2,
                 memory_kb: status.memory_kb,
@@ -1222,6 +1224,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
         revision: u64::MAX,
         saved: false,
         takes_apps: false,
+        takes_messages: false,
         legs: u16::MAX,
         emergency_legs: u16::MAX,
         memory_kb: u32::MAX,
@@ -1806,6 +1809,7 @@ fn desk(is_shut: bool) -> (Arc<Desk>, Receiver<Task>, impl Sized) {
         to_exchange,
         memory: Memory::default(),
         disk,
+        voicemail: voicemail::begin().0,
         changing: tokio::sync::Mutex::default(),
     };
     (Arc::new(desk), tasks, thread)

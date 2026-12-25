@@ -850,6 +850,13 @@ test("an extension that the server cannot name is not shown by its ID", () => {
 });
 
 test("voicemail that takes no messages says why and what to do", () => {
+  const off: Status = { ...FINE, voicemail: { state: "off", bytes: 0, limit: 1 } };
+  const [folder] = notices(off, true, [], NONE);
+  assert.equal(folder?.title, "Callers cannot leave messages");
+  assert.match(
+    folder?.text ?? "",
+    /cannot use its folder .* log of the call engine\. This does not/,
+  );
   const limit = 2_000_000_000;
   const full = (bytes: number): Status => ({ ...FINE, voicemail: { state: "full", bytes, limit } });
   const [messages] = notices(full(limit), true, [], NONE);

@@ -620,6 +620,16 @@ function waking({ push }: Status, paired: ReadonlySet<Platform>): Notice[] {
 /** Email that nobody has set up is only of interest where an extension has an address for it. */
 function voicemail({ mail, voicemail: { state, bytes, limit } }: Status): Notice[] {
   const list: Notice[] = [];
+  if (state === "off") {
+    list.push({
+      id: "voicemail-off",
+      title: "Callers cannot leave messages",
+      text:
+        "The call engine cannot use its folder for voicemail. Ask whoever runs the server to look " +
+        "for the reason in the log of the call engine. This does not affect calls that someone " +
+        "answers.",
+    });
+  }
   if (state === "full") {
     const space = Math.round(limit / 1_000_000).toLocaleString();
     list.push({

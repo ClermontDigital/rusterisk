@@ -22,6 +22,7 @@ calls.workspace = true
 getrandom.workspace = true
 jiff.workspace = true
 link.workspace = true
+messages.workspace = true
 mio.workspace = true
 names.workspace = true
 rustix = { workspace = true, features = ["event"] }

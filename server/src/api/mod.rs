@@ -679,13 +679,13 @@ mod tests {
                     apns: true,
                     fcm: true,
                 },
-                has_voicemail: true,
                 uses_lines: false,
                 most_minutes_a_day: None,
             },
             start_empty: false,
             caretaker: None,
             gate: Gate::for_tests(dir, None),
+            messages: Arc::new(Voicemail::new(VoicemailRules::default())),
         };
         let timing = EngineTiming {
             retry_first: Duration::from_millis(10),

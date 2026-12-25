@@ -399,6 +399,8 @@ pub const APP_ADDRESSES_PER_LEG: usize = 20;
 // Voicemail.
 
 pub const LONGEST_MESSAGE: Duration = Duration::from_secs(3 * 60);
+/// Whoever says less has hung up at the tone, and nobody wants to hear that.
+pub const SHORTEST_MESSAGE: Duration = Duration::from_secs(2);
 /// So long a caller waits to hear whether there is room for a message. Then the call ends as if
 /// nobody took any. Not measured, the disk decides.
 pub const MESSAGES_REPLY_WITHIN: Duration = Duration::from_secs(2);
