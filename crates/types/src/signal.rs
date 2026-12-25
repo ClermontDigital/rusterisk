@@ -111,7 +111,7 @@ pub enum Destination {
     },
 }
 
-/// Who is calling, as the other phone shows it. `None`: hidden. For a trunk, `number` is a
+/// Who is at the other end, as a phone shows it. `None`: hidden. For a trunk, `number` is a
 /// `FullNumber`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
@@ -279,6 +279,8 @@ pub enum SignalOrder {
     },
     Answer {
         leg: LegId,
+        /// What the phone is to show in place of what it has dialled. `None`: nothing is said of it.
+        shown: Option<Shown>,
         sdp: Sdp,
     },
     /// Picks the message by itself. The leg does not exist any more after this.
