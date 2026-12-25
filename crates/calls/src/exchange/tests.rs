@@ -18,6 +18,7 @@ mod faults;
 mod lines;
 mod places;
 mod random;
+mod room;
 mod rounds;
 mod ways;
 
