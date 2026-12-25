@@ -1561,7 +1561,10 @@ fn the_status_names_the_lines_with_the_addresses_of_an_office() {
     // The server hears of it as well.
     let bench = bench(own_user(), Some(with_three_lines([100; 3], two)));
     let warnings = bench.status(&mut bench.server()).warnings;
-    assert!(warnings.contains(&told("Line 1, Line 3")[0]), "{warnings:?}");
+    assert!(
+        warnings.contains(&told("Line 1, Line 3")[0]),
+        "{warnings:?}"
+    );
 }
 
 fn only(kind: DeviceKind) -> Site {
