@@ -28,7 +28,7 @@ use crate::{
     engine::{Engine, EngineSettings},
     files,
     http::{self, listener::Socket},
-    mail::{Caretaker, Mailer, Receivers},
+    mail::{Caretaker, MailState, Mailer, Receivers},
     push::{Network, PushSettings, Pusher},
     shut::{CannotOpen, Gate},
     signin::SignIn,
@@ -174,11 +174,12 @@ impl Server {
         };
         let mut side_parts = vec![tokio::spawn(keep_running("mail", START_AGAIN_AFTER, send))];
         certificates::say(&config);
+        let nobody = "so nobody gets a mail when phones do not work";
         if caretaker.is_none() {
-            warn!(
-                "RUSTERISK_WARNING_MAIL is missing or not valid, so nobody gets a mail when phones \
-                 do not work"
-            );
+            warn!("RUSTERISK_WARNING_MAIL is missing or not valid, {nobody}");
+        }
+        if mailer.state() == MailState::NotConfigured {
+            warn!("RUSTERISK_SMTP_SERVER is missing, {nobody}");
         }
         if let Some(caretaker) = caretaker.clone() {
             let (engine, mailer) = (engine.clone(), mailer.clone());
@@ -561,21 +562,32 @@ mod tests {
 
     #[tokio::test]
     async fn the_log_says_when_nobody_gets_a_mail() {
-        let says = "RUSTERISK_WARNING_MAIL is missing or not valid";
-        let no_folder = "there is no folder";
-        for (has_address, count) in [(false, 1), (true, 0)] {
+        const FOLDER: &str = "there is no folder";
+        const ADDRESS: &str = "RUSTERISK_WARNING_MAIL is missing or not valid";
+        const SERVER: &str = "RUSTERISK_SMTP_SERVER is missing";
+        let mails = FakeServer::start().await;
+        for missing in [None, Some(FOLDER), Some(ADDRESS), Some(SERVER)] {
             let (logged, _guard) = capture(tracing::Level::WARN);
             let dir = tempfile::tempdir().unwrap();
-            if has_address {
+            let mut config = config_with_mail(dir.path(), &mails, Duration::from_secs(60));
+            let warnings = config.mail.warnings.clone();
+            match missing {
+                Some(ADDRESS) => config.mail.warnings = None,
+                Some(SERVER) => {
+                    config.mail = MailSettings {
+                        warnings,
+                        ..MailSettings::default()
+                    }
+                }
+                _ => {}
+            }
+            if missing != Some(FOLDER) {
                 fs::create_dir_all(dir.path().join("problem/web")).unwrap();
             }
-            let mut config = config(dir.path());
-            if has_address {
-                config.mail.warnings = MailAddress::parse("sam@office.example").ok();
-            }
             Server::start(config).await.unwrap().shutdown().await;
-            for line in [says, no_folder] {
-                assert_eq!(logged.text().matches(line).count(), count, "{line}");
+            for line in [FOLDER, ADDRESS, SERVER] {
+                let is_there = logged.text().contains(line);
+                assert_eq!(is_there, missing == Some(line), "{line}");
             }
         }
     }
