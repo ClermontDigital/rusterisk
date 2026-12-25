@@ -102,7 +102,7 @@ fn is_called(world: &mut World, at: &str) -> LegId {
     else {
         panic!("{event:?}");
     };
-    assert_eq!(*address, path(at).remote().unwrap().ip());
+    assert_eq!(*address, direct(at));
     assert_eq!((leg.lane, dialled.as_str()), (Lane::Emergency, "000"));
     *leg
 }
@@ -287,7 +287,7 @@ fn the_owner_can_say_that_only_phones_that_have_signed_in_call_for_help() {
             else {
                 panic!("{event:?}");
             };
-            assert_eq!(address.to_string(), "192.168.1.11");
+            assert_eq!(*address, direct("192.168.1.11"));
         }
         Phone::ben().invite(&mut world, "000");
         world.got_one(BEN_AT, "100");
