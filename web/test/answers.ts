@@ -121,6 +121,11 @@ interface Answers {
   "GET lines, nobody can be rung": Written<LineList>;
   "GET lines, one without a route": Written<LineList>;
   "GET limits": Written<Limits>;
+  "PUT extensions/101/outside": Written<LinesApplied>;
+  "GET extensions, one shows a number": Written<Extension[]>;
+  "GET numbers, one is shown": Written<OurNumber[]>;
+  "audit entries of calls to the outside": Written<AuditEntry[]>;
+  "errors about calls to the outside": { error: { code: string; message: string } & Details }[];
   "GET offices, one with a line": Written<Office[]>;
   "audit entry of lines/1": Written<AuditEntry>;
   "audit entry of lines/1, which signs in now": Written<AuditEntry>;

@@ -76,6 +76,11 @@ interface Props {
   busy: string;
 }
 
+/** Why a new phone needs a confirmation. Without a line that costs money, it needs none. */
+export function CanCallOutside({ number }: { number: string }) {
+  return <p>People outside can be called from {number}, and that can cost money.</p>;
+}
+
 /** The second step, over the form of the first, which stays as it is. */
 export function ConfirmStep({ steps, title, children, act, busy }: Props) {
   const site = useSite();

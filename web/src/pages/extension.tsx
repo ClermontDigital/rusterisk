@@ -8,6 +8,7 @@ import { afterRinging, targetName } from "../groups.ts";
 import { leadingTo } from "../our-numbers.ts";
 import { useSite } from "../site.ts";
 import { date, dateAndTime } from "../time.ts";
+import { CanCallOutside, ConfirmStep, useTwoSteps } from "../ui/confirm.tsx";
 import { CloseButton, Dialog } from "../ui/dialog.tsx";
 import {
   CALLS_END,
@@ -16,7 +17,6 @@ import {
   RenameExtension,
 } from "../ui/extension-dialogs.tsx";
 import { Button, FormError, LoadState, Submit } from "../ui/form.tsx";
-import { ChangeUnanswered } from "../ui/group-dialogs.tsx";
 import { useAction, useLoad } from "../ui/hooks.ts";
 import { WarningIcon } from "../ui/icons.tsx";
 import { later, PartNotLoaded } from "../ui/later.tsx";
@@ -24,6 +24,7 @@ import { closeAndFocusTitle, Link, navigate, PageTitle } from "../ui/navigation.
 import { NewPerson } from "../ui/new-person-dialog.tsx";
 import { useOnce } from "../ui/once.tsx";
 import { PairDialog } from "../ui/pair-dialog.tsx";
+import { ChangeUnanswered } from "../ui/unanswered.tsx";
 import { VoicemailOf } from "../ui/voicemail.tsx";
 
 type Open =
@@ -50,8 +51,9 @@ export function ExtensionPage({ number }: { number: string }) {
   const [open, setOpen] = useState<Open | null>(null);
   const close = () => setOpen(null);
   const once = useOnce();
-  const addDeskPhone = useAction(async () => {
-    const phone = await ifUnanswered("phone_unanswered", api.addDeskPhone(number));
+  const adding = useTwoSteps(async (confirm) => {
+    const phone = await ifUnanswered("phone_unanswered", api.addDeskPhone(number, confirm));
+    adding.back();
     once.show(`Set up a desk phone for ${number}`, (close) => (
       <NewPhoneLogin
         number={number}
@@ -65,6 +67,7 @@ export function ExtensionPage({ number }: { number: string }) {
     site.refreshStatus();
     reload();
   });
+  const addDeskPhone = adding.first;
 
   const extension = data?.find((extension) => extension.number === number);
   if (extension === undefined) {
@@ -127,6 +130,14 @@ export function ExtensionPage({ number }: { number: string }) {
         </Button>
         <Button onClick={() => setOpen({ dialog: "pair" })}>Pair a mobile phone</Button>
       </div>
+      <ConfirmStep
+        steps={adding}
+        title={`Add a desk phone to ${number}?`}
+        act="Add a desk phone"
+        busy="Adding"
+      >
+        <CanCallOutside number={number} />
+      </ConfirmStep>
       {!APPS.canConnect && <p className="hint">Mobile phones cannot take calls yet.</p>}
 
       {(leading !== null || numbers.error !== null) && (
