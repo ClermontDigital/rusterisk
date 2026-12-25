@@ -222,6 +222,28 @@ fn the_place_stays_closed_until_ten_minutes_after_the_last_call_for_help() {
     assert!(bench.has_room(ONE));
 }
 
+#[test]
+fn a_place_in_use_counts_once() {
+    let mut bench = Bench::busy(1, 3, 3);
+    bench.dials(1, &Caller::Device(device("101", 1)), 3);
+    assert!(!bench.has_room(ONE));
+    bench.gone(theirs(1001), Gone::HungUp);
+    assert!(bench.has_room(ONE));
+}
+
+/// Also if the site has allowed fewer calls since.
+#[test]
+fn whoever_takes_the_place_ends_nobodys_call() {
+    let caller = Caller::Device(device("101", 1));
+    let mut bench = Bench::busy(1, 3, 3);
+    bench.dials(1, &caller, 3);
+    bench.gone(urgent(1), Gone::HungUp);
+    let mut site = Site::clone(&bench.exchange.site);
+    site.trunks[0].calls = 2;
+    bench.handle(Input::Site(Arc::new(site)));
+    assert_eq!(bench.dials(2, &caller, 3), (vec![], true));
+}
+
 /// The two talk on without us, and the line has their call as long as they do.
 #[test]
 fn a_call_that_has_broken_keeps_its_place() {
@@ -245,7 +267,7 @@ fn a_call_that_has_broken_keeps_its_place() {
 /// Or else, with a provider that refuses everything, each phone that dials would end another call.
 #[test]
 fn a_guess_ends_one_call_in_ten_minutes_whoever_dials() {
-    let mut bench = Bench::busy(1, 20, 10);
+    let mut bench = Bench::busy(1, 11, 10);
     let mut ended = Vec::new();
     let phones = [("101", 1), ("103", 1), ("103", 2), ("911", 1)];
     for (n, (extension, phone)) in (1..).zip(phones) {
