@@ -248,7 +248,9 @@ impl<S: Signalling> NetworkThread<S> {
             tokio::select! {
                 biased;
                 () = &mut stop, if end.is_none() => {
-                    // Without calls, the exchange ends at once and hears nothing more.
+                    // What phones have said until now comes first: without calls, the exchange ends
+                    // at once and hears nothing more.
+                    self.read(&mut bytes);
                     self.step(S::tell_all);
                     // If there is no room for it, the exchange hangs and cannot end calls anyway.
                     let _ = self.to_exchange.send(Input::Stop);
@@ -416,6 +418,10 @@ impl<S: Signalling> NetworkThread<S> {
 
     fn read(&mut self, bytes: &mut [u8]) {
         for _ in 0..PACKETS_IN_A_ROW {
+            // Whoever calls now is for the next engine: the phone repeats what nobody has read.
+            if self.to_exchange.is_over() {
+                return;
+            }
             self.look_at_the_crowd();
             match receive(&self.socket, bytes) {
                 Ok((length, remote)) => {
@@ -585,7 +591,11 @@ struct Troubles {
 
 #[cfg(test)]
 mod tests {
-    use std::future::{pending, ready};
+    use std::{
+        future::{pending, ready},
+        os::fd::AsFd,
+        time::Instant,
+    };
 
     use sip::Home;
     use types::{ContactState, Dialled, DigestSum, Registration, SipDigest, Timestamp, WayIn};
@@ -663,6 +673,10 @@ mod tests {
             }
             let answer = bytes.len().to_string();
             out.packets.push((path, answer.into()));
+            if bytes == b"000" {
+                let call = calls(leg(Lane::Emergency, 1), STRANGER, false);
+                out.events.push(call);
+            }
             let (leg, why) = (leg(Lane::Ordinary, 1), Gone::HungUp);
             out.events.push(SignalEvent::Gone { leg, why });
             if let Some(orders) = self.order_itself.take() {
@@ -1058,22 +1072,49 @@ mod tests {
         assert_eq!(bench.told.take(), expected);
     }
 
+    /// Until a packet is there. It stays there, and the runtime does not hear of it.
+    fn wait_for_a_packet(socket: impl AsFd) {
+        let start = Instant::now();
+        while recvfrom(&socket, &mut [0; 1], RecvFlags::PEEK).is_err() {
+            assert!(start.elapsed() < LONG, "it does not come");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     #[tokio::test]
     async fn what_phones_have_said_before_the_stop_is_still_heard() {
         let pulse = Pulse::default();
         let (bench, orders) = bench(false).await;
         let (phone, remote) = phone();
+        let socket = bench.thread.socket.as_fd().try_clone_to_owned().unwrap();
         // As when the thread was busy: the runtime has not looked since this came, and the exchange
         // ends at once.
         let stop = async {
-            phone.send_to(b"x", bench.address).unwrap();
-            std::thread::sleep(Duration::from_millis(10));
+            phone.send_to(b"000", bench.address).unwrap();
+            wait_for_a_packet(&socket);
             drop(orders);
         };
         let run = bench.thread.run(stop, &pulse);
         time::timeout(LONG, run).await.unwrap();
         let path = Path::Udp { socket: 0, remote };
-        assert_eq!(bench.told.take(), [Told::Received(path, 1)]);
+        assert_eq!(bench.told.take(), [Told::Received(path, 3)]);
+        // In this order, or the exchange could have ended before the call.
+        let call = calls(leg(Lane::Emergency, 1), STRANGER, false);
+        let urgent = std::iter::from_fn(|| bench.events.next_urgent());
+        assert!(urgent.eq([Input::Signal(call), Input::Stop]));
+    }
+
+    #[tokio::test]
+    async fn once_the_exchange_has_ended_calls_are_left_for_the_next_engine() {
+        let pulse = Pulse::default();
+        let (bench, _orders) = bench(false).await;
+        let (phone, _) = phone();
+        phone.send_to(b"000", bench.address).unwrap();
+        wait_for_a_packet(&bench.thread.socket);
+        drop(bench.events);
+        let run = bench.thread.run(ready(()), &pulse);
+        time::timeout(LONG, run).await.unwrap();
+        assert_eq!(bench.told.take(), []);
     }
 
     #[tokio::test]
