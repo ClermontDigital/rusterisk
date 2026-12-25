@@ -587,7 +587,7 @@ mod tests {
             let at = listener.local_addr().unwrap();
             let phone = thread::spawn(move || {
                 let mut tcp = TcpStream::connect(at).unwrap();
-                let name = ServerName::try_from(testing::NAME).unwrap();
+                let name = ServerName::try_from(testing::PHONES_NAME).unwrap();
                 let config = Arc::new(health::config().unwrap());
                 let mut client = ClientConnection::new(config, name).unwrap();
                 let mut tls = Stream::new(&mut client, &mut tcp);
@@ -643,7 +643,7 @@ mod tests {
             let (said, has_said) = std::sync::mpsc::channel();
             let phone = thread::spawn(move || {
                 let mut tcp = TcpStream::connect(at).unwrap();
-                let name = ServerName::try_from(testing::NAME).unwrap();
+                let name = ServerName::try_from(testing::PHONES_NAME).unwrap();
                 let config = Arc::new(health::config().unwrap());
                 let mut client = ClientConnection::new(config, name).unwrap();
                 let mut tls = Stream::new(&mut client, &mut tcp);
