@@ -118,6 +118,7 @@ impl From<rcgen::Error> for Failed {
 /// For how long an order waits for others. Only a test has other times than [`limits`].
 #[derive(Debug, Clone, Copy)]
 pub struct Patience {
+    pub order: Duration,
     pub question: Duration,
     pub shown: Duration,
     pub again: Duration,
@@ -127,6 +128,7 @@ pub struct Patience {
 impl Default for Patience {
     fn default() -> Self {
         Self {
+            order: limits::ORDER,
             question: limits::QUESTION,
             shown: limits::SHOWN,
             again: limits::AGAIN,
