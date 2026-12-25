@@ -959,3 +959,33 @@ fn after_a_100_only_a_call_for_help_goes_out_again_on_a_line() {
         assert_eq!(world.repeats(30.0, PROVIDER), []);
     }
 }
+
+/// It may still send the sound of whoever has answered.
+#[test]
+fn a_provider_that_has_forgotten_a_call_for_help_does_not_end_it() {
+    for (leg, called) in [(urgent(1), help("000")), (leg(1), mobile())] {
+        let mut world = world(vec![line()]);
+        call_out(&mut world, leg, 1, called);
+        let invite = world.got_one(PROVIDER, "INVITE");
+        world.send(PROVIDER, &invite.reply("200 OK", "p", ANSWER));
+        world.got_one(PROVIDER, "ACK");
+        world.events.clear();
+        let id = OfferId { by: Side::Us, n: 1 };
+        let sdp = sdp(OFFER);
+        world.order(SignalOrder::Offer { leg, id, sdp });
+        let invite = world.got_one(PROVIDER, "INVITE");
+        world.send(PROVIDER, &invite.reply("481 Gone", "", ""));
+        if leg.lane == Lane::Ordinary {
+            world.got_all(PROVIDER, &["ACK", "BYE"]);
+            assert_eq!(world.event(), gone(leg, Gone::Lost));
+            continue;
+        }
+        world.got_one(PROVIDER, "ACK");
+        let why = types::Rejection::NoReply;
+        assert_eq!(world.event(), SignalEvent::Rejected { leg, id, why });
+        world.wait(300.0);
+        world.nothing_went_out();
+        world.no_event();
+        assert_eq!(world.sip.open(), [leg]);
+    }
+}

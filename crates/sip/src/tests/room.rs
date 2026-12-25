@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use types::{GivenName, OfferId, Rejection, Side, TrunkId, WayIn, limits};
+use types::{GivenName, OfferId, Presence, Rejection, Side, TrunkId, WayIn, limits};
 
 use super::{registering::with_a_trunk, *};
 use crate::{
@@ -453,6 +453,66 @@ fn only_a_call_for_help_with_a_good_signature_is_counted() {
     assert_ne!(counts(&world), nobody);
 }
 
+/// A call for help that is connected, as if this one had made it. With our yes.
+fn talks(world: &mut World, n: usize, peer: &types::Caller, at: &str) -> (Caller, Got) {
+    is_calling(world, n, None);
+    let id = LegId {
+        lane: Lane::Emergency,
+        ..leg(u64::try_from(n).unwrap())
+    };
+    let mut leg = world.sip.legs.take(id).unwrap();
+    leg.peer = peer.clone();
+    leg.path = path(at);
+    world.sip.legs.put(world.now, leg);
+    let phone = Caller {
+        phone: Phone::anna(),
+        invite: String::new(),
+        leg: id,
+    };
+    answer(world, id);
+    let ok = world.got_one(at, "200");
+    world.send(at, &phone.within("ACK", &ok, ""));
+    // It wanted our offer and has not answered it. Nobody acts on that here.
+    let (leg, by) = (id, Side::Them);
+    let (id, why) = (OfferId { by, n: 0 }, Rejection::NotAcceptable);
+    let rejected = SignalEvent::Rejected { leg, id, why };
+    world.events(&[SignalEvent::Confirmed { leg }, rejected]);
+    (phone, ok)
+}
+
+/// Nobody can see whether the phone of a stranger has begun anew.
+#[test]
+fn only_a_stranger_is_gone_with_a_481_alone() {
+    use types::Caller::{Device, Stranger, Trunk};
+    let phone = "192.168.1.77:5060";
+    let anna = DeviceId::parse(ANNA).unwrap();
+    for (peer, at, presence) in [
+        (Stranger(WayIn::LocalNetwork), phone, Presence::Gone),
+        (
+            Stranger(WayIn::Tls(GivenName::new(anna.clone()))),
+            phone,
+            Presence::Gone,
+        ),
+        (Device(anna), phone, Presence::Replied),
+        (Trunk(TrunkId(1)), "1/192.168.1.77:5060", Presence::Replied),
+    ] {
+        let mut world = World::with(with_a_trunk("192.168.1.77"));
+        let (Caller { leg, .. }, _) = talks(&mut world, 1, &peer, at);
+        world.order(SignalOrder::Ask { leg });
+        let question = world.got_one(at, "OPTIONS");
+        world.send(at, &question.reply("481 Unknown", "", ""));
+        let asked = SignalEvent::Asked {
+            leg,
+            phone: presence,
+        };
+        assert_eq!(world.event(), asked, "{peer:?}");
+        // That alone ends no call.
+        world.nothing_went_out();
+        world.no_event();
+        assert_eq!(world.sip.open(), [leg]);
+    }
+}
+
 #[test]
 fn whoever_is_no_device_asks_twenty_times_a_second_in_each_call() {
     use types::Caller::{Stranger, Trunk};
@@ -464,32 +524,8 @@ fn whoever_is_no_device_asks_twenty_times_a_second_in_each_call() {
         (Trunk(TrunkId(1)), "1/192.168.1.77:5060"),
     ] {
         let mut world = World::with(with_a_trunk("192.168.1.77"));
-        let phone = Caller {
-            phone: Phone::anna(),
-            invite: String::new(),
-            leg: leg(1),
-        };
-        let calls = [1, 2].map(|n| {
-            is_calling(&mut world, n, None);
-            let id = LegId {
-                lane: Lane::Emergency,
-                ..leg(u64::try_from(n).unwrap())
-            };
-            let mut leg = world.sip.legs.take(id).unwrap();
-            leg.peer = peer.clone();
-            leg.path = path(at);
-            world.sip.legs.put(world.now, leg);
-            answer(&mut world, id);
-            let ok = world.got_one(at, "200");
-            world.send(at, &phone.within("ACK", &ok, ""));
-            // It wanted our offer and has not answered it. Nobody acts on that here.
-            let (leg, by) = (id, Side::Them);
-            let (id, why) = (OfferId { by, n: 0 }, Rejection::NotAcceptable);
-            let rejected = SignalEvent::Rejected { leg, id, why };
-            world.events(&[SignalEvent::Confirmed { leg }, rejected]);
-            ok
-        });
-        let ask = |world: &mut World, ok: &Got, method: &str, code: &str| {
+        let calls = [1, 2].map(|n| talks(&mut world, n, &peer, at));
+        let ask = |world: &mut World, (phone, ok): &(Caller, Got), method: &str, code: &str| {
             world.packets.clear();
             world.send(at, &phone.within(method, ok, ""));
             world.got_one(at, code);
