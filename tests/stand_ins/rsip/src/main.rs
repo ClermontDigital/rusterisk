@@ -1,10 +1,11 @@
 //! A phone that sends back all sound that it hears. It answers every call, and does what it is told
 //! on its standard input:
 //!
-//!     call 101 | hold | resume | only 0 | speak | hang up | heard
+//!     call 101 | hold | resume | only 0 | packets 40 | speak | hang up | heard
 //!
-//! `only` offers this codec and no other one. After `speak`, it sends sound of its own until the end
-//! of the call, and not what it hears.
+//! `only` offers this codec and no other one. `packets` asks for packets of so many milliseconds,
+//! and its own stay as they are. After `speak`, it sends sound of its own until the end of the call,
+//! and not what it hears.
 //!
 //! On its standard output it says what happens, one line each: `signed in`, `talking`, `refused 486`,
 //! `changed 200 8 0`, `other side sendonly 8 0`, `speaking`, `heard 150 0`, `ended`. The numbers
@@ -157,9 +158,18 @@ impl Phone {
         match order.split_once(' ') {
             Some(("call", number)) => self.dial(number).await,
             Some(("hang", "up")) => Ok(self.dialog()?.bye().await?),
-            Some(("only", codec)) => self.change("sendrecv", &[codec.parse()?]).await,
-            None if order == "hold" => self.change("sendonly", &CODECS).await,
-            None if order == "resume" => self.change("sendrecv", &CODECS).await,
+            Some(("only", codec)) => {
+                let offer = self.describe("sendrecv", &[codec.parse()?])?;
+                self.change(offer).await
+            }
+            Some(("packets", length)) => {
+                let length: u8 = length.parse()?;
+                let mut offer = self.describe("sendrecv", &CODECS)?;
+                offer.extend(format!("a=ptime:{length}\r\n").bytes());
+                self.change(offer).await
+            }
+            None if order == "hold" => self.change(self.describe("sendonly", &CODECS)?).await,
+            None if order == "resume" => self.change(self.describe("sendrecv", &CODECS)?).await,
             None if order == "speak" => {
                 self.call().speaks = true;
                 say("speaking");
@@ -203,8 +213,7 @@ impl Phone {
     }
 
     /// Offers something new during the call.
-    async fn change(&self, way: &str, codecs: &[u8]) -> Result<()> {
-        let offer = self.describe(way, codecs)?;
+    async fn change(&self, offer: Vec<u8>) -> Result<()> {
         let headers = Some(vec![content_type()]);
         let reply = self.dialog()?.reinvite(headers, Some(offer)).await?;
         let code = reply.as_ref().map_or(0, |reply| reply.status_code.code());
