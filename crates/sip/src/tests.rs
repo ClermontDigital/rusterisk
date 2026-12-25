@@ -24,7 +24,7 @@ mod upkeep;
 mod whereabouts;
 
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fmt::Debug,
     net::IpAddr,
     sync::{Arc, Mutex, Once},
@@ -206,6 +206,8 @@ struct World {
     there: BTreeSet<IpAddr>,
     /// What was heard of each line, and when. Only the tests that are about it look at this.
     states: Vec<(Duration, TrunkId, TrunkState)>,
+    /// The last of those for each line that is still the same one.
+    told: BTreeMap<TrunkId, TrunkState>,
     /// When a small packet went to a line, which only keeps a way open.
     small: Vec<(Duration, Path)>,
     /// What `Sip::gone` has said so far.
@@ -241,6 +243,7 @@ impl World {
             seen: BTreeSet::new(),
             there: BTreeSet::new(),
             states: Vec::new(),
+            told: BTreeMap::new(),
             small: Vec::new(),
             gone: Vec::new(),
         };
@@ -291,6 +294,13 @@ impl World {
         }
         for event in out.events {
             self.hears(event);
+        }
+        // A line that is somebody else now begins anew, and what the status says was told.
+        let lines = self.sip.lines();
+        self.told
+            .retain(|line, _| lines.iter().any(|look| look.line == *line));
+        for look in lines {
+            assert_eq!(self.told.get(&look.line), Some(&look.state), "{look:?}");
         }
         let begun = self.sip.begun.as_ref();
         assert!(begun.is_none_or(|begun| begun.spare.is_none()));
@@ -347,9 +357,8 @@ impl World {
                 assert_eq!(address.is_encrypted(), is_over_tls, "{from:?} {address:?}");
             }
             SignalEvent::Trunk { trunk, state } => {
-                let before = self.states.iter().rfind(|(_, line, _)| line == trunk);
-                let is_new = before.is_none_or(|(_, _, before)| before != state);
-                assert!(is_new, "{trunk:?} was {state:?} already");
+                let before = self.told.insert(*trunk, *state);
+                assert_ne!(before, Some(*state), "{trunk:?} was that already");
                 self.states.push((self.now, *trunk, *state));
                 return;
             }
