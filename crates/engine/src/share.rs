@@ -294,7 +294,10 @@ mod tests {
     /// The last two of these three minutes are a flood, and only what is for known phones leaves.
     #[test]
     fn during_a_flood_a_phone_still_replies_to_our_questions() {
-        let mut sip = new_sip(Arc::new(site()));
+        // What goes to a line is not for a phone, and leaves by another port.
+        let mut site = site();
+        site.trunks.clear();
+        let mut sip = new_sip(Arc::new(site));
         let (mut shares, mut out) = (Shares::default(), Out::default());
         let at = |since_start| Now {
             since_start,
