@@ -90,6 +90,10 @@ impl DbError {
         match self {
             Self::NotFound
             | Self::AlreadyExists
+            | Self::Taken(_)
+            | Self::NoSuchMember(_)
+            | Self::NoSuchTarget
+            | Self::InUse(_)
             | Self::TooManyDevices
             | Self::LastAccount
             | Self::BreaksRule(_) => true,

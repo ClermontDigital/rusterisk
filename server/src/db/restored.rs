@@ -126,7 +126,7 @@ mod tests {
     use Left::{Nothing, Without};
 
     /// Every table and every column, with the decision whether it lets somebody in.
-    const TABLES: [(&str, Left); 20] = [
+    const TABLES: [(&str, Left); 22] = [
         (
             "accounts",
             Without(
@@ -158,6 +158,8 @@ mod tests {
                     "account",
                     "office",
                     "office_id",
+                    "group_name",
+                    "group_id",
                     "changes",
                     "number",
                     "called_at",
@@ -206,6 +208,27 @@ mod tests {
                     "mail_confirmed",
                     "mail_recording",
                     "mail_link",
+                    "seconds",
+                    "then_extension",
+                    "then_group",
+                ],
+            ),
+        ),
+        (
+            "group_members",
+            Without(&[], &["group_id", "extension_id", "place"]),
+        ),
+        (
+            "groups",
+            Without(
+                &[],
+                &[
+                    "id",
+                    "name",
+                    "number",
+                    "seconds",
+                    "then_extension",
+                    "then_group",
                 ],
             ),
         ),

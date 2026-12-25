@@ -2,13 +2,13 @@ use std::time::SystemTime;
 
 use ::types::{
     DeviceKind,
-    limits::{DEVICES, DEVICES_PER_EXTENSION, EXTENSIONS},
+    limits::{DEVICES, DEVICES_PER_EXTENSION, EXTENSIONS, GROUPS, MEMBERS_PER_GROUP},
 };
-use link::Group;
+use link::Group as Told;
 
 use super::*;
 use crate::{
-    types::{ConnectionKey, DeviceId, SipDigest, new_device_id, new_password},
+    types::{ConnectionKey, DeviceId, RingSeconds, SipDigest, new_device_id, new_password},
     voicemail::office::extension_id,
 };
 
@@ -52,6 +52,20 @@ fn extension(n: u32, devices: Vec<Device>) -> Extension {
         devices,
         takes_messages: true,
         nearly_full: false,
+        seconds: RingSeconds::default(),
+        then: None,
+    }
+}
+
+/// With 20 seconds, no number, and these extensions.
+fn group(id: u32, name: &str, members: &[u32]) -> Group {
+    Group {
+        id: GroupId(id),
+        name: DisplayName::parse(name).unwrap(),
+        number: None,
+        members: members.iter().copied().map(extension_id).collect(),
+        seconds: RingSeconds::parse(20).unwrap(),
+        then: None,
     }
 }
 
@@ -229,7 +243,7 @@ fn where_calls_go_that_nobody_takes_is_left_out_alone() {
     let office = stored(vec![phones(101), phones(102), phones(103)]);
     let mut described = describe(database(), office, &facts());
     let [first, second, third] = [101, 102, 103].map(extension_id);
-    let group = |n, then| Group {
+    let group = |n, then| Told {
         id: GroupId(n),
         number: None,
         name: DisplayName::parse("Sales").unwrap(),
@@ -275,7 +289,10 @@ fn where_calls_go_that_nobody_takes_is_left_out_alone() {
 
 #[test]
 fn people_see_numbers_in_place_of_ids() {
-    let office = stored(vec![extension(101, Vec::new())]);
+    let office = Stored {
+        groups: vec![group(5, "Sales", &[101])],
+        ..stored(vec![extension(101, Vec::new())])
+    };
     let names = describe(database(), office, &facts()).names;
     let name = |row: String| names.name(refusal(&row)).row;
     let (known, unknown) = (extension_id(101), extension_id(102));
@@ -284,10 +301,15 @@ fn people_see_numbers_in_place_of_ids() {
     let expected = "then of extension 101";
     assert_eq!(*name(format!("then of extension {known}")), *expected);
     assert_eq!(*name("office 1".into()), *"office Office");
+    assert_eq!(*name("group 5".into()), *"group Sales");
+    assert_eq!(*name("then of group 5".into()), *"then of group Sales");
     for same in [
         format!("extension {unknown}"),
         format!("office {known}"),
         "office 2".into(),
+        "office 5".into(),
+        "group 1".into(),
+        format!("group {known}"),
         "trunk 1".into(),
         "device d3f9c2a81b7e4d605".into(),
         "then of group 101".into(),
@@ -370,6 +392,11 @@ fn what_is_too_much_is_left_out() {
 #[test]
 fn a_change_is_checked_as_the_engine_would() {
     let fine = stored(vec![extension(101, vec![device(DeviceKind::App)])]);
+    let broken = |stored| {
+        let (broken, names) = broken(stored);
+        let broken = broken.into_iter().map(|row| names.name(row));
+        broken.collect::<Vec<_>>()
+    };
     assert_eq!(broken(fine), []);
     let phone = device(DeviceKind::Desk);
     let twice = stored(vec![
@@ -383,6 +410,132 @@ fn a_change_is_checked_as_the_engine_would() {
     };
     let twice = stored(vec![extension(101, Vec::new()), same_number]);
     assert_eq!(rows(&broken(twice)), ["extension 101"]);
+    let same_number = Group {
+        number: ExtensionNumber::parse("101").ok(),
+        ..group(5, "Sales", &[101])
+    };
+    let twice = Stored {
+        groups: vec![same_number],
+        ..stored(vec![extension(101, Vec::new())])
+    };
+    assert_eq!(rows(&broken(twice)), ["group Sales"]);
+}
+
+#[test]
+fn the_engine_is_told_who_rings_together_and_where_calls_go() {
+    let mut first = extension(101, Vec::new());
+    first.seconds = RingSeconds::parse(15).unwrap();
+    first.then = Some(Then::Group(GroupId(5)));
+    let sales = Group {
+        number: ExtensionNumber::parse("200").ok(),
+        then: Some(Then::Extension(extension_id(103))),
+        ..group(5, "Sales", &[103, 102])
+    };
+    let office = Stored {
+        groups: vec![sales, group(9, "Support", &[102])],
+        ..stored(vec![
+            first,
+            extension(102, Vec::new()),
+            extension(103, Vec::new()),
+        ])
+    };
+    let described = describe(database(), office, &facts());
+    assert_eq!((described.left_out, described.unusable), (vec![], vec![]));
+    let site = described.site;
+    let then = Some(Target::Group(GroupId(5)));
+    assert_eq!(
+        (site.extensions[0].seconds, &site.extensions[0].then),
+        (15, &then)
+    );
+    let [second, third] = [102, 103].map(extension_id);
+    let told = |id, number, name, members, then| Told {
+        id: GroupId(id),
+        number,
+        name: DisplayName::parse(name).unwrap(),
+        members,
+        seconds: 20,
+        then,
+    };
+    let expected = [
+        told(
+            5,
+            ExtensionNumber::parse("200").ok(),
+            "Sales",
+            vec![third, second],
+            Some(Target::Extension(third)),
+        ),
+        told(9, None, "Support", vec![second], None),
+    ];
+    assert_eq!(site.groups, expected);
+}
+
+/// The calls to a number go to a group. They must still ring somewhere when one phone in it cannot
+/// be used.
+#[test]
+fn a_group_goes_only_with_its_last_member() {
+    let groups = vec![
+        group(1, "Both", &[101, 102]),
+        group(2, "Only the first", &[101]),
+        group(3, "Only the second", &[102]),
+        group(4, "Another one", &[102]),
+    ];
+    let mut second = extension(102, Vec::new());
+    second.then = Some(Then::Group(GroupId(2)));
+    let office = Stored {
+        groups,
+        ..stored(vec![extension(101, Vec::new()), second])
+    };
+    let mut described = describe(database(), office, &facts());
+    assert_eq!(described.left_out, []);
+    let refused = [
+        refusal(&format!("extension {}", extension_id(101))),
+        // Nothing is wrong with who is in it, so there is only the group itself to leave out.
+        refusal("group 4"),
+        // There is no such one.
+        refusal("group 6"),
+        refusal("group Both"),
+    ];
+    described.leave_out(&refused);
+    let site = &described.site;
+    assert_eq!(check(site), Ok(()));
+    let left = site.groups.iter();
+    let left = left.map(|it| (it.name.as_str(), &*it.members));
+    let second = [extension_id(102)];
+    let expected = [("Both", &second[..]), ("Only the second", &second[..])];
+    assert_eq!(left.collect::<Vec<_>>(), expected);
+    assert_eq!(site.extensions[0].then, None);
+    let expected = [
+        "extension 101",
+        "group Another one",
+        "group Both",
+        "group Only the first",
+        "then of extension 102",
+    ];
+    let mut left_out = rows(&described.left_out);
+    left_out.sort_unstable();
+    assert_eq!(left_out, expected);
+}
+
+/// Only an older release can have stored more.
+#[test]
+fn groups_that_are_too_many_or_too_large_are_shortened() {
+    let members: Vec<u32> = (100..101 + u32::try_from(MEMBERS_PER_GROUP).unwrap()).collect();
+    let extensions = members.iter().map(|n| extension(*n, Vec::new()));
+    let mut groups = vec![group(1, "Everybody", &members)];
+    let many = u32::try_from(GROUPS).unwrap();
+    groups.extend((2..=many + 1).map(|id| group(id, &format!("Group {id}"), &[100])));
+    let office = Stored {
+        groups,
+        ..stored(extensions.collect())
+    };
+    let described = describe(database(), office, &facts());
+    let site = &described.site;
+    assert_eq!(check(site), Ok(()));
+    assert_eq!(site.groups.len(), GROUPS);
+    assert_eq!(site.groups[0].members.len(), MEMBERS_PER_GROUP);
+    assert_eq!(site.groups[0].members[0], extension_id(100));
+    let last = format!("group Group {}", many + 1);
+    assert_eq!(rows(&described.left_out), [&*last, "group Everybody"]);
 }
 
 #[test]
