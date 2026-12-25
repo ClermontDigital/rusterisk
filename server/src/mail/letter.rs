@@ -532,7 +532,9 @@ impl Caretaker {
             }
             let (from, to) = (one(&field.from), one(&field.to));
             match changed.action {
-                Action::AddLine | Action::AddNumbers => format!("- {what}: {to}\n"),
+                Action::AddLine | Action::AddNumbers | Action::CreateExtension => {
+                    format!("- {what}: {to}\n")
+                }
                 Action::RemoveLine | Action::RemoveNumbers => format!("- {what}: {from}\n"),
                 _ => format!("- {what}: {to}. Before: {from}\n"),
             }
@@ -545,8 +547,15 @@ impl Caretaker {
             Action::RemoveLine | Action::RemoveNumbers => "This is gone:",
             Action::AddNumbers => "These are new:",
             Action::ChangeNumbers => "This is about:",
+            action if action.is_about_a_newcomer() => {
+                "This extension has minutes for calls to the outside."
+            }
             _ => "This is new:",
         };
+        let mut list = numbers + &fields;
+        if !list.is_empty() {
+            list.push('\n');
+        }
         // People can have given it any name.
         let which = match (&changed.line, changed.action) {
             (Some(line), Action::ChangeLine) => format!(
@@ -573,8 +582,7 @@ impl Caretaker {
         let emergency = about_emergency(changed);
         let mut text = format!(
             "The account {by} has {what} on {now}, from the address {address}. {introduced}\n\n\
-             {numbers}{fields}\n\
-             {which}{emergency}{who}\
+             {list}{which}{emergency}{who}\
              It was confirmed with the password and a code. If you did not expect this, ask the \
              person with this account. If it was not them, somebody else can sign in as them. Then \
              somebody on the machine runs the command \"rusterisk-server reset-account {by}\", \
@@ -665,6 +673,8 @@ fn what_changed(changed: &Changed) -> (String, String) {
 fn what_was_done(changed: &Changed) -> (String, String) {
     let line = changed.line.as_ref().map_or("", |line| &line.name);
     let office = changed.office.as_ref().map_or("", |(_, name)| name);
+    let extension = changed.extension.as_ref();
+    let extension = extension.map_or_else(String::new, |(number, name)| format!("{number} {name}"));
     let is_new = |what| changed.fields.iter().any(|field| field.what == what);
     let is_more = |what| {
         let minutes = |value: &Option<String>| value.as_ref()?.parse::<u32>().ok();
@@ -714,17 +724,34 @@ fn what_was_done(changed: &Changed) -> (String, String) {
             )
         }
         Action::ChangeOutside => {
-            let (number, name) = changed.extension.clone().unwrap_or_default();
             let subject = if changed.can_call_outside.is_some() {
-                format!("An extension can call outside now: {number} {name}")
+                format!("An extension can call outside now: {extension}")
             } else if changed.has_more_minutes {
-                format!("An extension can call outside for longer: {number} {name}")
+                format!("An extension can call outside for longer: {extension}")
             } else {
-                format!("Calls of an extension to the outside were changed: {number} {name}")
+                format!("Calls of an extension to the outside were changed: {extension}")
             };
-            let what = format!("changed how the extension {number} {name} calls outside");
+            let what = format!("changed how the extension {extension} calls outside");
             (subject, what)
         }
+        Action::CreateExtension => (
+            format!("An extension was added that can call outside: {extension}"),
+            format!("added the extension {extension} with a desk phone"),
+        ),
+        Action::AddDeskPhone => (
+            format!("A phone was added that can call outside: {extension}"),
+            format!("added a desk phone to the extension {extension}"),
+        ),
+        Action::OfferPairing => (
+            format!("Somebody can pair a phone that can call outside: {extension}"),
+            format!(
+                "made a code with which one phone can be paired with the extension {extension}"
+            ),
+        ),
+        Action::NewPerson => (
+            format!("An extension that can call outside has a new person: {extension}"),
+            format!("given an extension to a new person: {extension}"),
+        ),
         Action::AddNumbers => (
             format!("Phone numbers were added: {line}"),
             format!("added phone numbers to the phone line {line}"),

@@ -48,7 +48,7 @@ use self::{
 };
 use crate::{
     calls::{self, Answer},
-    db::{Db, NewDevice, Refusal},
+    db::{Db, DeskPhone, NewDevice, Refusal},
     engine::Engine,
     mail::{Caretaker, Mailer},
     push::Pusher,
@@ -135,7 +135,8 @@ pub fn router(service: Arc<Service>, longest_request: Duration) -> Router {
 
 fn routes() -> Routes {
     use Access::{
-        Admin, AdminIfAllowed, Anyone, Confirmed, Device, MailLink, Own, PairingCode, SetupCode,
+        Admin, AdminIfAllowed, Anyone, Confirmed, ConfirmedIfOutside, Device, MailLink, Own,
+        PairingCode, SetupCode,
     };
     Routes::default()
         .add(Anyone, Method::GET, "/healthz", healthz)
@@ -148,7 +149,12 @@ fn routes() -> Routes {
             admin::try_site_again,
         )
         .add(Admin, Method::GET, "/api/v1/extensions", admin::list)
-        .add(Admin, Method::POST, "/api/v1/extensions", admin::create)
+        .add(
+            ConfirmedIfOutside,
+            Method::POST,
+            "/api/v1/extensions",
+            admin::create,
+        )
         .add(
             Admin,
             Method::DELETE,
@@ -162,13 +168,13 @@ fn routes() -> Routes {
             admin::rename,
         )
         .add(
-            Admin,
+            ConfirmedIfOutside,
             Method::POST,
             "/api/v1/extensions/{number}/devices",
             admin::add_desk_phone,
         )
         .add(
-            Admin,
+            ConfirmedIfOutside,
             Method::POST,
             "/api/v1/extensions/{number}/pairing",
             admin::start_pairing,
@@ -186,7 +192,7 @@ fn routes() -> Routes {
             admin::revoke_device,
         )
         .add(
-            Admin,
+            ConfirmedIfOutside,
             Method::POST,
             "/api/v1/extensions/{number}/new-person",
             voicemail::new_person,
@@ -530,6 +536,15 @@ impl NewCredentials {
             username,
             password,
             digest,
+        }
+    }
+}
+
+impl NewCredentials {
+    fn phone(&self) -> DeskPhone {
+        DeskPhone {
+            username: self.username.clone(),
+            digest: self.digest.clone(),
         }
     }
 }

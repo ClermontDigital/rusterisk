@@ -194,9 +194,16 @@ impl Action {
         }
     }
 
+    /// Somebody gets a phone, or an extension.
+    pub fn is_about_a_newcomer(self) -> bool {
+        matches!(
+            self,
+            Self::CreateExtension | Self::AddDeskPhone | Self::OfferPairing | Self::NewPerson
+        )
+    }
+
     /// People sign in and listen to messages every day, and that must not push out what they
-    /// changed. Whatever needs a confirmation is counted apart too, because somebody could make many
-    /// changes without one to hide it.
+    /// changed. Whatever always needs a confirmation is counted apart too, see `record_changed`.
     fn kind(self) -> &'static str {
         match self {
             Self::SignIn => SIGN_IN,
@@ -545,7 +552,8 @@ impl Db {
         self.write(connection, &entry).await
     }
 
-    /// The same for what somebody has confirmed.
+    /// The same for what can need a confirmation. Whatever has needed one is counted apart, because
+    /// somebody could make many changes without one to hide it.
     pub(super) async fn record_changed(
         &self,
         connection: &mut SqliteConnection,
@@ -554,11 +562,16 @@ impl Db {
     ) -> Result<(), DbError> {
         let numbers = changed.some_numbers();
         let entry = Entry {
-            kind: changed.action.kind(),
+            kind: if changed.needs_confirmation {
+                LINE
+            } else {
+                changed.action.kind()
+            },
             action: changed.action.as_str(),
             who: by.who.kind_and_name(),
             address: Some(by.address),
             extension: changed.extension.as_ref().map(|(number, _)| &**number),
+            device: changed.device.as_ref().map(DeviceId::as_str),
             line: changed.line.as_ref().map(|line| (line.id, &*line.name)),
             office: changed.office.as_ref().map(|(id, name)| (*id, &**name)),
             changed: Some(changed),
@@ -777,7 +790,7 @@ impl Db {
             entry.kind == EMERGENCY,
             entry.action.starts_with("emergency_")
         );
-        let changes = entry.changed.map(Changed::to_json);
+        let changes = entry.changed.and_then(Changed::to_json);
         sqlx::query(
             "INSERT INTO audit (at, kind, action, who_kind, who_name, address, extension, \
                                 device, account, office, office_id, group_name, group_id, line, \

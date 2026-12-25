@@ -28,7 +28,7 @@ use super::{
 use crate::{
     config::MOST_MINUTES,
     signin::vault::{SealedPassword, Vault},
-    types::{AreaCode, DisplayName, ExtensionId, ExtensionNumber, Host, LineUser},
+    types::{AreaCode, DisplayName, ExtensionId, ExtensionNumber, Host, LineUser, SecretHash},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,6 +229,8 @@ impl LineRules {
 pub(super) struct Given<'a> {
     pub rules: &'a LineRules,
     pub vault: Option<&'a Vault>,
+    /// Of whoever makes it.
+    pub session: Option<&'a SecretHash>,
     pub now: SystemTime,
 }
 
@@ -432,10 +434,11 @@ impl LineChange {
 }
 
 impl Db {
-    pub(super) fn given(&self, now: SystemTime) -> Given<'_> {
+    pub(super) fn given<'a>(&'a self, by: &'a Caller, now: SystemTime) -> Given<'a> {
         Given {
             rules: &self.rules,
             vault: self.vault(),
+            session: by.session.as_ref(),
             now,
         }
     }
