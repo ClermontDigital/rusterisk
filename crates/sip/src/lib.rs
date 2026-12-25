@@ -35,7 +35,7 @@ use types::{
     SignalOrder, limits,
 };
 
-pub use crate::home::Home;
+pub use crate::{gate::names_an_office, home::Home};
 use crate::{
     asking::Outside,
     auth::{Auth, NotSignedIn, Wish},
@@ -164,8 +164,10 @@ pub struct Sip {
 
 impl Sip {
     pub fn new(settings: Settings, site: Arc<Site>, mut random: Box<dyn Random>) -> Self {
+        let mut gate = Gate::new(settings.local.clone());
+        gate.set_trunks(site.trunks.iter().map(|trunk| &*trunk.networks));
         Self {
-            gate: Gate::new(settings.local.clone()),
+            gate,
             auth: Auth::new(&site, &mut *random),
             registrar: Registrar::default(),
             homes: Homes::default(),
@@ -383,6 +385,8 @@ impl Sip {
     pub fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
         self.begin(out);
         let devices = self.auth.set_site(&site);
+        let trunks = site.trunks.iter().map(|trunk| &*trunk.networks);
+        self.gate.set_trunks(trunks);
         self.homes.set_site(false, |device| self.auth.desk_phone(device));
         for (device, path) in self.registrar.sign_out(&devices) {
             self.homes.signed_out(&device);
