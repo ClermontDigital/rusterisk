@@ -16,19 +16,21 @@ use std::{
 use link::{Broken, DeskPhones, FORMAT, KeptSite, Renumbered, Site};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
-use types::{FileSum, Now, Registration, Timestamp, limits};
+use types::{FileSum, Now, Timestamp, limits};
 
 use self::{
     phones::Phones,
     record::{LeavesOut, Named, Record, Trying},
 };
 use crate::{
-    complaints::first_names,
+    complaints::{Discreet, first_names},
     files::{self, Files},
 };
 
 mod phones;
 mod record;
+
+pub use self::phones::Places;
 
 /// A site is good once the engine has run with it for this long.
 const GOOD_AFTER: Duration = Duration::from_secs(60);
@@ -526,7 +528,7 @@ impl<F: Files> Kept<F> {
             if let Some(rule) = &breaks {
                 warn!(
                     file = path,
-                    %rule,
+                    rule = %Discreet(rule),
                     "a site on the disk breaks a rule, and is used all the same"
                 );
             }
@@ -748,15 +750,15 @@ impl<F: Files> Kept<F> {
     }
 
     /// Where the last engine has seen phones.
-    pub fn read_phones(&self, now: Timestamp) -> Vec<Registration> {
+    pub fn read_phones(&self, now: Timestamp) -> Places {
         Phones::read(&self.files, now).unwrap_or_else(|error| {
             warn!(%error, "nobody knows where the phones are, so they have to sign in again");
-            Vec::new()
+            Places::default()
         })
     }
 
     /// Where the phones are now.
-    pub fn set_phones(&mut self, now: Now, phones: Vec<Registration>) {
+    pub fn set_phones(&mut self, now: Now, phones: Places) {
         if self.has_phones {
             self.phones.set(now, phones, self.is_ending);
         }
