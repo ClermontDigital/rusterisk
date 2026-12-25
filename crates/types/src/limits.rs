@@ -42,7 +42,8 @@ pub const TICKET_TIME: Duration = MINUTE;
 
 pub const PASSWORD_CHARACTERS: usize = 32;
 pub const CHALLENGE_TIME: Duration = Duration::from_secs(5 * 60);
-/// How many challenges are remembered for each device, with their counters.
+/// How many challenges are remembered for each device, and for each stranger who calls for help,
+/// with their counters.
 pub const CHALLENGES_PER_DEVICE: usize = 8;
 /// After this many failures within `FAILURES_WITHIN`, a device gets one answer in `FAILED_WAIT` at
 /// that address.
@@ -128,7 +129,7 @@ pub const DIALS_PER_SECOND_OF_STRANGER: usize = 2;
 /// How many strangers are counted one by one, on local networks and over TLS each. The exchange and
 /// signalling both have such a table. If it is full, whoever has a place keeps it, a new one counts
 /// only together with all others, and nobody loses a call. Estimated, not measured: about 0.7 KB
-/// for each in the exchange, and 0.3 in signalling. That is 2 MB when all these tables are full.
+/// for each in the exchange, and 0.5 in signalling. That is 2.5 MB when all these tables are full.
 pub const STRANGERS_COUNTED: usize = DEVICES;
 /// How often the exchange hears of calls that could not be taken: for a device, twice, for each
 /// stranger with a place in the table, and once for all strangers together.
