@@ -15,6 +15,7 @@ use types::{
 
 use super::*;
 
+mod crowd;
 mod faults;
 mod random;
 mod rounds;
@@ -947,20 +948,22 @@ fn emergency_numbers_come_first() {
     let forms = types::EMERGENCY_NUMBERS
         .map(|number| ["", "#"].map(|key| ["", "+61"].map(|code| format!("{code}{number}{key}"))));
     let is_for_help = |it: &Output| matches!(it, Output::Journal(Store::Emergency, _));
-    for mut bench in [Bench::empty(), Bench::new()] {
+    for bench in [Bench::empty, Bench::new] {
         for form in forms.as_flattened().as_flattened() {
             // A call on a line goes where every other one for a number that is not ours goes.
+            let mut on_line = bench();
             for lane in [Lane::Ordinary, Lane::Emergency] {
                 let mut comes_in = |number| {
                     let line = Caller::Trunk(TrunkId(1));
-                    let out = bench.call_from(LegId { lane, ..A }, line, number);
+                    let out = on_line.call_from(LegId { lane, ..A }, line, number);
                     assert!(!out.iter().any(is_for_help), "{number}: {out:?}");
                     orders(out)
                 };
                 assert_eq!(comes_in(form), comes_in("0733334444"), "{form}");
-                assert!(bench.is_empty());
+                assert!(on_line.is_empty());
             }
             for from in &callers {
+                let mut bench = bench();
                 let entry = Entry::Emergency {
                     record: record_of(leg),
                     by: from.clone(),
@@ -971,6 +974,7 @@ fn emergency_numbers_come_first() {
                     connected: false,
                     more: 0,
                     more_tried: 0,
+                    waited: 0,
                 };
                 let expected = [
                     end(leg, Cause::NoTrunk),
@@ -1056,6 +1060,87 @@ fn the_journal_says_from_which_office_someone_has_called_for_help() {
     bench.handle(Input::Site(Arc::new(empty)));
     let office = office_of_help(&mut bench, Caller::Stranger, elsewhere);
     assert_eq!(office, None);
+}
+
+/// Signalling could not take so many calls, of which it describes one.
+fn in_vain(from: &Caller, number: &str, count: u32) -> SignalEvent {
+    SignalEvent::InVain {
+        record: record_of(A),
+        from: from.clone(),
+        address: place("101", 1).address,
+        dialled: Dialled::parse(number).unwrap(),
+        count,
+    }
+}
+
+#[test]
+fn a_call_for_help_that_was_not_taken_has_its_entry_and_nothing_else() {
+    let phone = Caller::Device(device("101", 1));
+    let line = Caller::Trunk(TrunkId(1));
+    for has_stopped in [false, true] {
+        let bench = || {
+            let mut bench = Bench::new();
+            if has_stopped {
+                assert_eq!(bench.handle(Input::Stop), []);
+            }
+            bench
+        };
+        for from in [&phone, &Caller::Stranger] {
+            for (count, more) in [(1, 0), (7, 6), (0, 0), (u32::MAX, u32::MAX - 1)] {
+                let mut bench = bench();
+                let entry = Entry::Emergency {
+                    record: record_of(A),
+                    by: from.clone(),
+                    address: place("101", 1).address,
+                    dialled: Dialled::parse("000").unwrap(),
+                    office: Some(OfficeId(1)),
+                    tried: None,
+                    connected: false,
+                    more,
+                    more_tried: 0,
+                    waited: 0,
+                };
+                let out = bench.signal(in_vain(from, "000", count));
+                assert_eq!(out, [Output::Journal(Store::Emergency, entry)]);
+                assert!(bench.is_empty());
+            }
+        }
+        // Signalling says this only of phones, and only of calls for help.
+        for (from, number) in [(&line, "000"), (&phone, "102")] {
+            assert_eq!(bench().signal(in_vain(from, number, 1)), []);
+        }
+    }
+}
+
+/// However many there are, whoever is in a call notices nothing.
+#[test]
+fn calls_for_help_that_were_not_taken_change_no_call() {
+    let state = |bench: &Bench| {
+        let Exchange {
+            calls,
+            legs,
+            timers,
+            last_call,
+            last_leg,
+            ..
+        } = &bench.exchange;
+        format!("{calls:?} {legs:?} {timers:?} {last_call} {last_leg}")
+    };
+    for mut bench in [Bench::talking(), faults::emergency()] {
+        let before = state(&bench);
+        for from in [Caller::Device(device("101", 1)), Caller::Stranger] {
+            for _ in 0..1000 {
+                let out = bench.signal(in_vain(&from, "000", 7));
+                assert_eq!(orders(out), []);
+            }
+        }
+        assert_eq!(state(&bench), before);
+        let mut legs = bench.exchange.legs.keys().copied();
+        let caller = legs.find(|leg| leg.maker == Maker::Signalling);
+        let out = bench.gone(caller.unwrap(), Gone::HungUp);
+        assert_eq!(orders(out).len(), 3);
+        assert!(bench.is_empty());
+    }
 }
 
 /// Three offices. 102 shows the number of the only trunk, which belongs to the third one.
@@ -1630,15 +1715,8 @@ fn news_for_later_stages_disturbs_no_call() {
     let mut bench = Bench::talking();
     let asked = [Presence::Replied, Presence::Gone, Presence::Mute];
     let asked = asked.map(|phone| SignalEvent::Asked { leg: B, phone });
-    let in_vain = SignalEvent::InVain {
-        record: record_of(A),
-        from: Caller::Stranger,
-        address: IpAddr::from([192, 168, 1, 11]),
-        dialled: Dialled::parse("000").unwrap(),
-        count: 7,
-    };
     let trying = SignalEvent::Trying { leg: B };
-    for event in asked.into_iter().chain([trying, in_vain]) {
+    for event in asked.into_iter().chain([trying]) {
         assert_eq!(bench.signal(event), []);
     }
     assert_eq!(bench.exchange.legs.len(), 2);
@@ -1679,23 +1757,18 @@ fn with_log<T>(lines: &Arc<AtomicUsize>, run: impl FnOnce() -> T) -> T {
     tracing::subscriber::with_default(Log(Arc::clone(lines)), run)
 }
 
-/// The log has room for only so much. A phone that dials 000 again and again must not push out what
-/// else is in it.
+/// The engine has a line for each entry that it writes, and that is enough. A phone that dials 000
+/// again and again must not push out what else is in the log.
 #[test]
-fn emergency_calls_do_not_fill_the_log() {
+fn the_exchange_itself_says_nothing_about_calls_for_help() {
     let lines = Arc::new(AtomicUsize::new(0));
     with_log(&lines, || {
         let mut bench = Bench::new();
-        let mut dial = |n, pause| {
-            bench.now += Duration::from_millis(pause);
+        for n in 1..=1000 {
             let out = bench.call_from(theirs(n), Caller::Device(device("101", 1)), "000");
-            assert!(matches!(out[1], Output::Journal(Store::Emergency, _)));
-            (lines.load(Ordering::Relaxed), bench.exchange.unsaid)
-        };
-        assert_eq!(dial(0, 0), (1, 0));
-        for n in 1..1000 {
-            assert_eq!(dial(n, 10), (1, n));
+            assert_eq!(out[0], end(theirs(n), Cause::NoTrunk));
+            bench.wait(1);
         }
-        assert_eq!(dial(1000, 10), (2, 0));
     });
+    assert_eq!(lines.load(Ordering::Relaxed), 0);
 }

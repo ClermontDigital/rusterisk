@@ -219,12 +219,14 @@ pub const MORE_ROUNDS_EVERY: Duration = Duration::from_secs(10);
 /// attempt. It never ends a line that rings.
 pub const SENTENCE_TIME: Duration = Duration::from_secs(2 * 60);
 
-// What is written down about such calls.
+// What is written down about such calls. For that, the exchange keeps up to 4 KB of each device, so
+// 4 MB if all of them have called from two places and on every line. Estimated, not measured.
 
-/// How many calls within `RECORD_WITHIN` are written whole: of those that no line has got, of those
-/// that a line has got, and of all strangers. One call can have several entries.
-pub const RECORD_WHOLE: usize = 5;
-pub const RECORD_WHOLE_ON_LINE: usize = 20;
+/// How many calls within `RECORD_WITHIN` are written whole: of a device, of an address from which
+/// strangers call, and of all strangers. One call can have several entries.
+pub const RECORD_WHOLE_OF_DEVICE: usize = 20;
+/// So few that a handful of addresses does not use up what all strangers have together.
+pub const RECORD_WHOLE_OF_ADDRESS: usize = 5;
 pub const RECORD_WHOLE_OF_STRANGERS: usize = 50;
 pub const RECORD_WITHIN: Duration = Duration::from_secs(10 * 60);
 /// After those, there is one in this time, and it says how many there were in between.
@@ -463,8 +465,8 @@ mod tests {
     #[test]
     fn a_day_of_dialling_stays_a_short_record() {
         let steps = [
-            RECORD_WHOLE,
-            RECORD_WHOLE_ON_LINE,
+            RECORD_WHOLE_OF_ADDRESS,
+            RECORD_WHOLE_OF_DEVICE,
             RECORD_WHOLE_OF_STRANGERS,
             RECORD_MOST,
             RECORD_A_DAY,
@@ -472,6 +474,7 @@ mod tests {
         assert!(steps.is_sorted_by(|a, b| a < b), "{steps:?}");
         let later = RECORD_DAY.as_secs() / RECORD_SELDOM.as_secs();
         assert!(RECORD_A_DAY as u64 + later <= 350);
+        assert!(RECORD_WHOLE_OF_STRANGERS / RECORD_WHOLE_OF_ADDRESS >= 10);
     }
 
     #[test]
@@ -489,10 +492,7 @@ mod tests {
     /// What a protocol says, or what matters to nobody outside the file. Everything else belongs in
     /// this one.
     const OF_THEIR_OWN: [(&str, &[&str]); 4] = [
-        (
-            "calls",
-            &["CHECK_EVERY", "COMPLAIN_EVERY", "ROUND_TIME", "TRIES"],
-        ),
+        ("calls", &["CHECK_EVERY", "ROUND_TIME", "TRIES"]),
         (
             "sip",
             &[
