@@ -179,9 +179,6 @@ impl Registrar {
                         Some(old.and_then(|old| old.asking).unwrap_or_else(new))
                     }
                 };
-                if let Some(said) = self.said.get_mut(device) {
-                    said.back(device, path);
-                }
                 let contact = Contact {
                     id,
                     uri,
@@ -415,8 +412,12 @@ impl Registrar {
         device.is_some_and(|device| self.is_there(&device, path, replied, out))
     }
 
-    /// The phone has signed something.
+    /// The phone has signed something, or has answered a call. If it is signed out by now, or is at
+    /// another address, what is known of its silence is over as well.
     pub fn heard(&mut self, now: Duration, device: &DeviceId, path: Path, out: &mut Out) {
+        if let Some(said) = self.said.get_mut(device) {
+            said.back(device, path);
+        }
         self.is_there(device, path, |asking| asking.heard(now), out);
     }
 

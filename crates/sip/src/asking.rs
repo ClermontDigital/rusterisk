@@ -244,7 +244,7 @@ pub struct Said {
     /// Its last line about an outage was not that the phone is back.
     is_gone: bool,
     is_mute: bool,
-    /// Where it has stopped replying. That counts until it is heard again, or signs in anywhere.
+    /// Where it has stopped replying. That counts until it is heard again, anywhere.
     silent_at: Option<Path>,
 }
 

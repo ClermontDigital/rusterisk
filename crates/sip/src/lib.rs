@@ -902,8 +902,15 @@ impl Sip {
     fn response(&mut self, now: Duration, path: Path, response: &Response, out: &mut Out) {
         let leg = tag_of_branch(&response.branch).and_then(|tag| self.legs.by_tag(tag));
         let leg = leg.filter(|leg| self.is_from_phone(leg, path));
-        if let Some(id) = leg.map(|leg| leg.id) {
+        if let Some(leg) = leg {
+            let is_yes = (200..300).contains(&response.code);
+            let answers = is_yes && response.method == Method::Invite;
+            let (id, device) = (leg.id, leg.device().filter(|_| answers).cloned());
             self.step(now, id, out, |leg, cx| leg.response(response, cx));
+            // Emergency services can call back a phone that was silent. If it answers, it is there.
+            if let Some(device) = device {
+                self.registrar.heard(now, &device, path, out);
+            }
         } else if !self.registrar.replied(now, path, response, out) {
             debug!(?path, "dropped a response that nobody waits for");
         }
