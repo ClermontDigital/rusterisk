@@ -79,9 +79,9 @@ pub enum Event {
         /// after it has run for a minute, also when either of the two programs starts again.
         set_aside: Option<u64>,
         journal: JournalId,
-        /// Whether it makes and takes calls on trunks. An engine that says nothing about it does
-        /// not. This is about the program and not about any trunk, so it stays the same as long as
-        /// the engine runs. How each trunk is comes in `EngineStatus`.
+        /// Whether it can make and take calls on every trunk that `check` accepts. An engine that
+        /// says nothing about it cannot. This is about the program and not about any trunk, so it
+        /// stays the same as long as the engine runs. How each trunk is comes in `EngineStatus`.
         #[serde(default)]
         uses_lines: bool,
     },
