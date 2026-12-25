@@ -168,6 +168,8 @@ test("the pages can show every real answer", async () => {
       "An unknown phone called 000. No phone line was tried",
       "Somebody called an emergency number. The server could not read who it was",
       "The time shown is when this was written down. The call can have been earlier.",
+      "At least 1 call from this phone was answered and has no entry that says so.",
+      "It is not known when this was, because the clock was wrong then or is wrong now.",
     ],
   ];
   for (const [path, ...texts] of pages) {
