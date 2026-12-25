@@ -7,7 +7,7 @@ use sealed::{
     browser::{self, Browser},
 };
 
-use types::limits::{CUT_OFF_FOR, QUIET_BEFORE_ASKING};
+use types::limits::{CHECKS_AGAIN, CUT_OFF_FOR, QUIET_BEFORE_ASKING};
 
 use super::*;
 
@@ -296,6 +296,63 @@ fn a_tone_waits_for_the_keys() {
     assert_eq!(events, []);
     assert_eq!(bench.listen(PACKET * 10), []);
     assert_eq!(bench.connects(&mut page), [SoundEvent::Ready { leg: A }]);
+    for _ in 0..10 {
+        bench.now = bench.sound.next_due().unwrap();
+        let now = bench.now();
+        bench.sound.due(now, &mut bench.out);
+        bench.carry(&mut [&mut page]);
+    }
+    assert!(page.hears().len() >= 9);
+}
+
+/// And until the page has shown that it is where it says. Keys alone are not enough: before that,
+/// hardly anything goes to its address, so the tone would be played to nobody.
+#[test]
+fn a_tone_waits_until_somebody_is_there() {
+    let mut bench = Bench::with_apps([10000]);
+    let mut page = Page::new(1, HOME);
+    bench.open_app(A, Some(HOME));
+    bench.take_offer(A, &page.sdp("actpass"));
+    let answer = bench.ours(A, THEIRS, None);
+    page.reads(&answer);
+    let (clips, repeat) = (vec![Clip::Ringing], true);
+    let events = bench.order(SoundOrder::Play {
+        leg: A,
+        clips,
+        repeat,
+    });
+    assert_eq!(events, []);
+
+    // It asks, and our answer reaches it. Our own question gets lost on the way, each time.
+    let question = page.browser.ask();
+    bench.page_sends(page.at(), question);
+    let ours_get_lost = |bench: &mut Bench| {
+        let is_ours = |packet: &[u8]| stun::is_stun(packet) && !sealed::is_answer(packet);
+        bench.out.packets.retain(|(_, _, packet)| !is_ours(packet));
+    };
+    ours_get_lost(&mut bench);
+    assert_eq!(bench.carry(&mut [&mut page]), []);
+    // Both get their keys all the same.
+    let mut out = Vec::new();
+    page.browser.due(bench.now, &mut out).unwrap();
+    for packet in out {
+        bench.page_sends(page.at(), packet);
+    }
+    assert_eq!(bench.carry(&mut [&mut page]), []);
+    assert!(page.browser.is_ready());
+    // Our question goes again and again, and no answer comes.
+    for _ in 0..CHECKS_AGAIN {
+        bench.now = bench.sound.next_due().unwrap();
+        let now = bench.now();
+        bench.sound.due(now, &mut bench.out);
+        ours_get_lost(&mut bench);
+        let events = bench.carry(&mut [&mut page]);
+        assert!(!events.contains(&SoundEvent::Ready { leg: A }));
+    }
+    assert_eq!(page.hears(), Vec::<Vec<u8>>::new());
+
+    // It asks again, as a browser does, and this time it hears our question and answers it.
+    assert_eq!(bench.finds(&mut page), [SoundEvent::Ready { leg: A }]);
     for _ in 0..10 {
         bench.now = bench.sound.next_due().unwrap();
         let now = bench.now();
