@@ -21,12 +21,12 @@ use link::Tried;
 use types::{
     Cause, Clip, Destination, EmergencyNumber, FullNumber, Gone, LegId, OfferId, Sdp, Shown,
     SignalEvent, SignalOrder, SoundEvent, SoundKind, SoundOrder, ToSend, TrunkId,
-    limits::{GIVE_UP_LINE, LINES_AT_ONCE, SENTENCE_READY_WITHIN, SENTENCE_TIME},
+    limits::{GIVE_UP_LINE, LINES_AT_ONCE, SENTENCE_AFTER, SENTENCE_READY_WITHIN, SENTENCE_TIME},
 };
 
 use crate::{
     call::{OURS, Outcome, cause_of},
-    help::{Caller, Line, News, Search, Step, Why},
+    help::{Caller, Line, News, Room, Search, Step, Why},
     leg::{End, Leg, Office},
     places::{Listener, Stage},
     reach::Reach,
@@ -68,8 +68,11 @@ pub struct Help {
     begins_by: Option<Duration>,
     /// Since when no line has a call of this one.
     idle_since: Duration,
+    /// Since when nothing rings, if nothing does.
+    quiet_since: Duration,
     /// `None`: it has broken, or the call still waits.
     search: Option<Search>,
+    broken_at: Option<Duration>,
     /// Calls on lines, until one of them has the caller.
     tried: Vec<OnLine>,
     /// Of those that have answered, the one that the caller gets.
@@ -190,6 +193,7 @@ impl Help {
             has_heard_sentence: false,
             dial: None,
             idle_since: listener.since,
+            quiet_since: listener.since,
             listener,
             lines: Vec::new(),
             site_has_lines: false,
@@ -200,6 +204,7 @@ impl Help {
             tone: Tone::Nothing,
             begins_by: None,
             search: None,
+            broken_at: None,
             tried: Vec::new(),
             first: None,
             other: None,
@@ -334,8 +339,23 @@ impl Help {
 
     /// Nobody hears the sentence for ever, and nobody else is cut off by the time.
     fn ends(&self) -> Option<Duration> {
-        let ends = self.idle_since.saturating_add(SENTENCE_TIME);
-        self.is_idle().then_some(ends)
+        if self.is_idle() {
+            return Some(self.idle_since.saturating_add(SENTENCE_TIME));
+        }
+        // Then nobody ends what is tried, and a call that never rings would go on for ever.
+        let broken_at = self
+            .broken_at
+            .filter(|_| !self.is_joined() && !self.rings())?;
+        Some(if self.about.can_hear {
+            let since = broken_at.max(self.quiet_since);
+            since.saturating_add(SENTENCE_TIME)
+        } else {
+            self.quiet_since.saturating_add(SENTENCE_AFTER)
+        })
+    }
+
+    fn rings(&self) -> bool {
+        self.tried.iter().any(|line| line.rings)
     }
 
     /// No line has a call of this one.
@@ -576,12 +596,14 @@ impl Help {
                 self.search = Some(search);
                 return steps;
             }
+            self.broken_at = Some(now);
         }
         self.without_search(news)
     }
 
     fn begin_search(&mut self, office: &mut Office) -> Vec<Step> {
         self.listener.stage = Stage::Tries;
+        self.quiet_since = office.now;
         let caller = Caller {
             office: self.about.entry.office,
             hears_sentence: self.about.can_hear,
@@ -589,11 +611,32 @@ impl Help {
         };
         let (has_place, lines, now) = (self.listener.has_place, &self.lines, office.now);
         let begun = office.catch(|| Search::begin(caller, has_place, lines, now));
-        let Some((search, steps)) = begun else {
-            return self.without_search(None);
-        };
-        self.search = Some(search);
+        if let Some((search, steps)) = begun {
+            self.search = Some(search);
+            return steps;
+        }
+        self.broken_at = Some(now);
+        let tries = self.first_lines().map(|trunk| Step::Try {
+            trunk,
+            makes_room: false,
+            why: Why::Fault,
+        });
+        let steps: Vec<_> = tries.collect();
+        if self.about.can_hear || steps.is_empty() {
+            return [steps, self.without_search(None)].concat();
+        }
         steps
+    }
+
+    /// The lines to call if nobody can say which one is next. The right address still comes first,
+    /// but not before a line that has room.
+    fn first_lines(&self) -> impl Iterator<Item = TrunkId> {
+        let office = self.about.entry.office;
+        let is_other = |line: &Line| office.is_some_and(|office| office != line.office);
+        let mut lines = self.lines.clone();
+        lines.retain(|_| self.listener.has_place);
+        lines.sort_by_key(|line| (line.room != Room::Free, is_other(line), !line.has_route));
+        lines.into_iter().take(LINES_AT_ONCE).map(|line| line.trunk)
     }
 
     fn without_search(&self, news: Option<(TrunkId, News)>) -> Vec<Step> {
@@ -604,12 +647,13 @@ impl Help {
             let ends = others.map(|trunk| Step::End { trunk, why });
             return iter::once(Step::Connect(trunk)).chain(ends).collect();
         }
-        let step = if self.tried.iter().any(|line| line.rings) {
+        let step = if self.rings() {
             (self.tone != Tone::Ringing).then_some(Step::Ring)
         } else if self.about.can_hear {
             (!self.hears_sentence()).then_some(Step::Sentence(Why::Fault))
         } else {
-            Some(Step::Refuse(Why::Fault))
+            // What is tried can still ring, and `ends` says how long that may take.
+            self.tried.is_empty().then_some(Step::Refuse(Why::Fault))
         };
         step.into_iter().collect()
     }
@@ -633,8 +677,12 @@ impl Help {
 
     fn take_line(&mut self, trunk: TrunkId, now: Duration) -> Option<OnLine> {
         let n = self.tried.iter().position(|line| line.trunk == trunk)?;
+        let line = self.tried.remove(n);
         self.idle_since = now;
-        Some(self.tried.remove(n))
+        if line.rings {
+            self.quiet_since = now;
+        }
+        Some(line)
     }
 
     fn follow(&mut self, steps: Vec<Step>, office: &mut Office) -> Outcome {

@@ -375,7 +375,9 @@ fn whatever_breaks_while_room_is_made_the_others_go_on() {
         let is_over = bench.exchange.help.is_empty();
         assert!(bench.ordinary_calls() >= 2, "{fuse}");
         assert!(!is_over || bench.ordinary_calls() == 3, "{fuse}");
-        assert_eq!(bench.exchange.calls_on(ONE).count(), 3, "{fuse}");
+        // If nobody can say how to make room, it is called without any.
+        let count = bench.exchange.calls_on(ONE).count();
+        assert!(count == 3 || (count == 4 && !is_over), "{fuse}");
         if is_over {
             told_no += 1;
         }
