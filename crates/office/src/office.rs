@@ -819,9 +819,9 @@ impl Office {
         } else if is_due(sound) {
             self.with_sound(|sound, now, out| sound.due(now, out));
         } else {
-            let mut phones = 0..self.phones.len();
-            let mut lines = self.lines.iter_mut();
-            if let Some(phone) = phones.find(|it| is_due(self.phones.get(*it)?.next_due())) {
+            let mut phones = self.phones.iter();
+            let mut lines = self.lines.iter();
+            if let Some(phone) = phones.position(|it| is_due(it.next_due())) {
                 self.do_with(phone, Phone::due);
             } else if let Some(line) = lines.position(|it| is_due(it.next_due())) {
                 self.do_with_line(line, Line::due);

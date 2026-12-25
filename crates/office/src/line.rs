@@ -267,7 +267,8 @@ impl Line {
     /// Somebody outside calls a number of the office. `from`: `+61491570156`, or `None` for one who
     /// hides it. Returns which call of these people it is.
     pub fn call_in(&mut self, now: Duration, from: Option<&str>, number: &str) -> usize {
-        let writes = |number: &str| write(self.moods.writes, number);
+        let format = self.moods.writes;
+        let writes = |number: &str| write(format, number);
         let ours = match (&self.terms.sign_in, &self.signed_in) {
             // It has nowhere to send the call to before that.
             (Some(it), None) if it.register => {
