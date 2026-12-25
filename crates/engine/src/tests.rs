@@ -12,7 +12,7 @@ use calls::{Input, Output};
 use sip::Path;
 use tempfile::TempDir;
 use types::{
-    Caller, Cause, Dialled, Gone, Lane, LegId, Now, Repeatable, SignalEvent, SignalOrder,
+    Caller, Cause, DeviceId, Dialled, Gone, Lane, LegId, Now, Repeatable, SignalEvent, SignalOrder,
     SoundEvent, SoundOrder,
 };
 
@@ -114,6 +114,10 @@ impl Signalling for StandIn {
     }
 
     fn restore(&mut self, _: Now, _: Places, _: &mut sip::Out) {}
+
+    fn is_at_home(&self, _: &DeviceId, _: IpAddr) -> bool {
+        false
+    }
 
     fn dropped(&self) -> Vec<(IpAddr, u32)> {
         Vec::new()

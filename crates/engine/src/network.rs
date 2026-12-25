@@ -277,7 +277,7 @@ impl<S: Signalling> NetworkThread<S> {
     }
 
     fn tell_the_disk(&mut self) {
-        // It is about the phones of a site, so it waits for the first one.
+        // It is about the phones of a site, and some of them are apps, so it waits for the first one.
         if self.has_site
             && let Some(late) = self.disk.late()
         {
@@ -1177,7 +1177,9 @@ mod tests {
                 let pulse = Pulse::default();
                 tokio::join!(bench.thread.run(pending(), &pulse), calls);
             }
-            assert_eq!(bench.told.take()[0], Told::Restored(1, 3));
+            // A phone can have a new password since then, and must not ring where it was.
+            let phones = usize::from(!is_late);
+            assert_eq!(bench.told.take()[0], Told::Restored(phones, 3));
             let events: Vec<_> = std::iter::from_fn(|| bench.events.next()).collect();
             assert_eq!(events[0], Input::Attempts(expected));
             assert_eq!(events.len(), if is_late { 1 } else { 2 });
@@ -1203,7 +1205,7 @@ mod tests {
         let comes = Told::Site(site.revision, ComesFrom::Disk);
         let order = Order::Site(site, ComesFrom::Disk, use_it);
         bench.thread.carry_out(order);
-        assert_eq!(bench.told.take(), [comes, Told::Restored(1, 1)]);
+        assert_eq!(bench.told.take(), [comes, Told::Restored(0, 1)]);
         assert_eq!(bench.events.next(), Some(Input::Attempts(expected)));
     }
 

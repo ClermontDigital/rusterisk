@@ -211,9 +211,15 @@ fn what_comes_too_late_stays_until_somebody_has_it() {
         missing: Duration::from_secs(7),
     }];
     let now = Clock::start().now();
+    let was_here = types::Registration {
+        device: homes[0].device.clone(),
+        contact: "sip:phone@192.168.1.5".into(),
+        address: ([192, 168, 1, 5], 5060).into(),
+        seconds_left: 60,
+    };
     let with_them = Places {
+        phones: vec![was_here],
         homes: homes.clone(),
-        ..Places::default()
     };
     let (journal, disk, thread) = with_journal(&files);
     journal.add(Store::Emergency, Entry::Started, now.wall);
@@ -245,6 +251,8 @@ fn what_comes_too_late_stays_until_somebody_has_it() {
 
     let late = disk.late().unwrap();
     assert_eq!(late.places.homes, homes);
+    // The phones sign in again, as whoever has their password now.
+    assert_eq!(late.places.phones, []);
     assert_eq!(late.attempts, [(now.wall, Entry::Started)]);
     assert_eq!(disk.late(), None);
     disk.phones(now, Places::default());
