@@ -1,6 +1,7 @@
 //! One phone in one call: what we have agreed on with it, what comes from it and what it hears.
 
 use std::{
+    mem,
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -55,8 +56,8 @@ struct Round {
     offer_by: Side,
     ours: Option<Ours>,
     theirs: Option<Theirs>,
-    /// The phone has answered a later offer, and nobody can use what it said. It goes by that all
-    /// the same, and no longer by this round.
+    /// The phone has answered again or a later offer, and nobody can use what it said. It goes by
+    /// that all the same, and no longer by this round.
     is_left: bool,
 }
 
@@ -135,6 +136,8 @@ pub struct Leg {
     said: Option<Sdp>,
     /// The lowest numbers that the next round of ours and the next one of theirs can have.
     next: (u32, u32),
+    /// The log has it that an offer came too early. Once is enough to look for the reason.
+    is_told: bool,
     /// The newest one.
     round: Option<Round>,
     /// The one that was agreed before it. It counts until the newest one is agreed too, and again
@@ -186,6 +189,7 @@ impl Leg {
             version: 1,
             said: None,
             next: (0, 0),
+            is_told: false,
             round: None,
             before: None,
             earlier: None,
@@ -248,10 +252,6 @@ impl Leg {
     pub fn play(&mut self, playing: Playing) {
         self.playing = Some(playing);
         self.is_ready = false;
-        // What both had agreed on can be gone. Then this one waits, and no part of it is lost.
-        if self.clip_format().is_none() {
-            self.play_at = None;
-        }
     }
 
     /// From here on it hears the other phone again.
@@ -259,9 +259,14 @@ impl Leg {
         (self.playing, self.play_at) = (None, None);
     }
 
-    /// Begins with the clip as soon as the phone can hear it, and says so once.
+    /// Begins with the clip as soon as the phone can hear it, and says so. If what both had agreed
+    /// on is gone, the clip waits where it is, and no part of it is lost.
     pub fn begins_to_play(&mut self, now: Duration) -> bool {
-        if self.is_ready || self.playing.is_none() || self.clip_format().is_none() {
+        if self.clip_format().is_none() {
+            (self.play_at, self.is_ready) = (None, false);
+            return false;
+        }
+        if self.is_ready || self.playing.is_none() {
             return false;
         }
         self.is_ready = true;
@@ -369,12 +374,17 @@ impl Leg {
         });
         match theirs {
             Ok(theirs) => {
-                round.theirs = Some(theirs);
+                (round.theirs, round.is_left) = (Some(theirs), false);
                 Ok(())
             }
             Err(why) => {
-                if let Some(before) = &mut self.before {
-                    before.is_left = true;
+                // This round stays if something has been agreed in it already.
+                let agreed = match round.is_agreed() {
+                    true => Some(round),
+                    false => self.before.as_mut(),
+                };
+                if let Some(agreed) = agreed {
+                    agreed.is_left = true;
                 }
                 Err(Problem::Unusable(why))
             }
@@ -384,6 +394,10 @@ impl Leg {
     /// Whether there is sound that goes on if nothing else is agreed.
     pub fn has_agreed(&self) -> bool {
         self.agreed().next().is_some()
+    }
+
+    pub fn has_agreed_in(&self, id: OfferId) -> bool {
+        self.agreed().any(|round| round.id == id)
     }
 
     fn agreed(&self) -> impl Iterator<Item = &Round> {
@@ -440,18 +454,30 @@ impl Leg {
         has_turned.then_some(direction)
     }
 
+    /// While one is open, no other can begin. But in a connected emergency call, the last thing
+    /// that the phone says counts, and what was agreed goes on until this is.
     fn begin(&mut self, id: OfferId, offer_by: Side) -> Result<&mut Round, Problem> {
+        let open = self.round.as_ref().filter(|last| !last.is_agreed());
+        let open = open.map(|round| round.id);
+        let is_kept = self.id.lane == Lane::Emergency && self.has_agreed();
+        let can_begin = open.is_none() || is_kept && id.by == Side::Them;
         let next = match id.by {
             Side::Us => &mut self.next.0,
             Side::Them => &mut self.next.1,
         };
-        let is_open = self.round.as_ref().is_some_and(|last| !last.is_agreed());
         // We never begin a round without an offer.
         let is_odd = id.by == Side::Us && offer_by == Side::Them;
-        if is_open || is_odd || id.n < *next {
+        if !can_begin || is_odd || id.n < *next {
             return Err(Problem::OutOfOrder);
         }
         *next = id.n.saturating_add(1);
+        if let Some(open) = open {
+            self.withdraw(open);
+            // Signalling refuses such an offer, so it is a mistake of ours that this one is here.
+            if !mem::replace(&mut self.is_told, true) {
+                tracing::error!(leg = ?self.id, "an offer took the place of an open round");
+            }
+        }
         self.earlier = self.before.take();
         self.before = self.round.take();
         Ok(self.round.insert(Round {
