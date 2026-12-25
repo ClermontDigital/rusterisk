@@ -435,6 +435,7 @@ impl Referee {
             | SoundOrder::Withdraw { leg, .. }
             | SoundOrder::Play { leg, .. }
             | SoundOrder::Silence { leg }
+            | SoundOrder::TakeMessage { leg }
             | SoundOrder::Apart { leg }
             | SoundOrder::Start { leg } => vec![*leg],
         };

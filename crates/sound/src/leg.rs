@@ -20,6 +20,7 @@ use crate::{
     rtcp,
     rtp::{Frame, HEADER, Header, Incoming, Outgoing},
     sdp::{self, Codec, Direction, Formats, Origin, Ours, Theirs},
+    taking::Taking,
     way::{Peer, Way},
 };
 
@@ -129,6 +130,25 @@ impl Stray {
     }
 }
 
+/// A part of a message that somebody leaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    pub leg: LegId,
+    /// Where it begins, in samples from the beginning of the message. They can come in any order,
+    /// and some may be missing.
+    pub at: u32,
+    /// In A-law, 8,000 samples a second.
+    pub sound: Vec<u8>,
+}
+
+/// What came of a packet from somebody who leaves a message.
+#[derive(Debug)]
+pub enum Taken {
+    Sound(Recorded),
+    /// The character on the key that was pressed.
+    Key(u8),
+}
+
 /// The port to send from, where to, and what.
 pub type Packet = (u16, SocketAddr, Vec<u8>);
 
@@ -143,6 +163,8 @@ pub struct Leg {
     /// When the next packet of the clip is due. `None` as long as it hears the other phone.
     play_at: Option<Duration>,
     playing: Option<Playing>,
+    /// Somebody leaves a message here.
+    taking: Option<Taking>,
     /// The exchange knows that this clip has begun.
     is_ready: bool,
     /// So many bytes of silence are still to come before the first clip.
@@ -216,6 +238,7 @@ impl Leg {
             report_at: now + rtcp::wait(u16::from_be_bytes(some(random))),
             play_at: None,
             playing: None,
+            taking: None,
             is_ready: false,
             silence: clip::first_silence(),
             fill_at: None,
@@ -267,6 +290,8 @@ impl Leg {
 
     pub fn join(&mut self, other: LegId) {
         self.joined = Some(other);
+        // What is said from here on is for the other one.
+        self.taking = None;
         self.outgoing.change_speaker();
     }
 
@@ -310,6 +335,12 @@ impl Leg {
         self.is_ready = false;
     }
 
+    /// Whoever is here hears what comes before a message, and then leaves one.
+    pub fn takes_message(&mut self) {
+        self.play(Playing::before_message());
+        self.taking = Some(Taking::default());
+    }
+
     /// From here on it hears the other phone again.
     pub fn stop_playing(&mut self) {
         (self.playing, self.play_at) = (None, None);
@@ -344,6 +375,9 @@ impl Leg {
             Some(sound) => (self.packet(due, sound), false),
             None => {
                 self.stop_playing();
+                if let Some(taking) = &mut self.taking {
+                    taking.begins(now);
+                }
                 (None, true)
             }
         }
@@ -798,6 +832,21 @@ impl Leg {
             codec,
             sound,
         })
+    }
+
+    /// What of a frame that lies in `packet` belongs in the message that is left here.
+    pub fn records(&mut self, now: Duration, frame: &Frame, packet: &[u8]) -> Option<Taken> {
+        let taking = self.taking.as_mut()?;
+        let sound = packet.get(frame.sound.clone())?;
+        if frame.codec == Codec::Digits {
+            return taking.key(frame, *sound.first()?).map(Taken::Key);
+        }
+        let converter = Converter::new(frame.codec, Codec::Pcma)?;
+        let at = taking.place(now, frame)?;
+        let mut sound = sound.to_vec();
+        converter.convert(&mut sound);
+        let leg = self.id;
+        Some(Taken::Sound(Recorded { leg, at, sound }))
     }
 
     fn is_too_much(&mut self, now: Duration) -> bool {

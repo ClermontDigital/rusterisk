@@ -12,6 +12,7 @@ mod faults;
 mod kinds;
 mod lines;
 mod log;
+mod messages;
 mod quiet;
 mod rounds;
 mod ways;
@@ -1114,7 +1115,7 @@ fn any_order() -> impl Strategy<Value = SoundOrder> {
     let formats = prop::sample::select(vec!["8", "0 8 101", "0", "101 8 0", "18"]);
     let more = vec!["", "a=sendonly\r\n", "m=video 1 RTP/AVP 9\r\n", "m="];
     let more = prop::sample::select(more);
-    (0..23u8, leg.clone(), leg, id, formats, more).prop_map(
+    (0..24u8, leg.clone(), leg, id, formats, more).prop_map(
         |(kind, leg, other, id, formats, more)| {
             let like = Some(other).filter(|_| kind % 2 == 0);
             let sdp = Sdp::new(self::sdp(A_IP, 5004, formats) + more).unwrap();
@@ -1137,6 +1138,7 @@ fn any_order() -> impl Strategy<Value = SoundOrder> {
                     repeat: kind == 20,
                 },
                 21 => SoundOrder::Silence { leg },
+                22 => SoundOrder::TakeMessage { leg },
                 _ => SoundOrder::Close { leg },
             }
         },
@@ -1193,6 +1195,9 @@ proptest! {
                 }
             }
             bench.out.events.clear();
+            for recorded in bench.out.recorded.drain(..) {
+                prop_assert!(bench.sound.legs[&recorded.leg].joined.is_none());
+            }
             for (port, to, _) in std::mem::take(&mut bench.out.packets) {
                 prop_assert_eq!(to.ip(), ip(A_IP));
                 prop_assert!((10000..10006).contains(&port));

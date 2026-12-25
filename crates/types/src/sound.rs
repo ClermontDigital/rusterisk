@@ -83,6 +83,12 @@ pub enum SoundOrder {
     Silence {
         leg: LegId,
     },
+    /// Somebody leaves a message. They hear the greeting and the tone, and then `Played` comes.
+    /// Everything that they say after that is given to whoever writes it down, and each key that
+    /// they press is a `Digit`. The leg has no other one, and is not one of a call for help.
+    TakeMessage {
+        leg: LegId,
+    },
     Apart {
         leg: LegId,
     },
@@ -147,7 +153,7 @@ pub enum SoundEvent {
     Played {
         leg: LegId,
     },
-    /// The character on the key, such as `b'5'` or `b'#'`.
+    /// The character on the key, such as `b'5'` or `b'#'`. Only from whoever leaves a message.
     Digit {
         leg: LegId,
         digit: u8,
@@ -177,4 +183,8 @@ pub enum Clip {
     NotInUse,
     /// The soft tone of `*99`, with which a phone finds out whether sound gets through.
     Check,
+    /// Nobody can take the call, and a message can be left after the tone.
+    LeaveMessage,
+    /// After it, a message begins.
+    Tone,
 }

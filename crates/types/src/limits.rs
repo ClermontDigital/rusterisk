@@ -674,6 +674,7 @@ mod tests {
         (
             "sound",
             &[
+                "AWAY",
                 "AWAY_FROM_TIME",
                 "CATCH_UP",
                 "CLOCK",
@@ -696,6 +697,8 @@ mod tests {
                 "SECONDS_BEFORE_1970",
                 "SENDER_REPORT",
                 "SURE",
+                "TONE",
+                "TONE_LENGTH",
                 "USUAL_LENGTH",
             ],
         ),
