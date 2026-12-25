@@ -1876,7 +1876,7 @@ if [ "$part" = compose ]; then
       .HostConfig.LogConfig.Type, (.HostConfig.LogConfig.Config | to_entries | sort_by(.key) | map("\(.key)=\(.value)")),
       (.HostConfig.Ulimits | map("\(.Name) \(.Soft) \(.Hard)")),
       (.Mounts | map("\(.Destination) \(if .Type == "volume" then .Name else .Source end) \(if .RW then "written" else "read" end)") | sort),
-      (.Config.Env | map(select(test("^RUSTERISK_(PHONES_)?NAME="))) | sort)]'
+      (.Config.Env | map(select(test("^RUSTERISK_(PHONES_)?NAME="))) | sort), (.HostConfig.Dns // [])]'
   }
   every='true,["ALL"],["no-new-privileges:true"],false'
   mb=1048576
@@ -1928,13 +1928,13 @@ if [ "$part" = compose ]; then
   echo "Docker: on this machine it can limit swap: $limits."
   want 'this machine can limit swap, so that the limit is seen' "$limits" true
   want 'the engine, as Docker has made it' "$(made engine)" \
-    "[\"10002:10002\",$every,$((512 * mb)),$((512 * mb)),64,0,0,-900,\"unless-stopped\",\"host\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\"],[\"core 0 0\"],[\"/run/engine rusterisk_run written\",\"/run/phones rusterisk_phones written\",\"/var/lib/engine /var/lib/rusterisk/engine written\"],[\"RUSTERISK_PHONES_NAME=phones.pbx.example\"]]"
+    "[\"10002:10002\",$every,$((512 * mb)),$((512 * mb)),64,0,0,-900,\"unless-stopped\",\"host\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\"],[\"core 0 0\"],[\"/run/engine rusterisk_run written\",\"/run/phones rusterisk_phones written\",\"/var/lib/engine /var/lib/rusterisk/engine written\"],[\"RUSTERISK_PHONES_NAME=phones.pbx.example\"],[]]"
   want 'the front for desk phones' "$(made phones)" \
-    "[\"10004:10004\",$every,$((128 * mb)),$((128 * mb)),64,1000000000,0,-900,\"unless-stopped\",\"rusterisk_phones\",0,\"json-file\",[\"max-file=5\",\"max-size=10m\"],[\"core 0 0\"],[\"/problem rusterisk_problem-phones written\",\"/run/phones rusterisk_phones read\",\"/tls /var/lib/rusterisk/tls/phones read\"],[\"RUSTERISK_PHONES_NAME=phones.pbx.example\"]]"
+    "[\"10004:10004\",$every,$((128 * mb)),$((128 * mb)),64,1000000000,0,-900,\"unless-stopped\",\"rusterisk_phones\",0,\"json-file\",[\"max-file=5\",\"max-size=10m\"],[\"core 0 0\"],[\"/problem rusterisk_problem-phones written\",\"/run/phones rusterisk_phones read\",\"/tls /var/lib/rusterisk/tls/phones read\"],[\"RUSTERISK_PHONES_NAME=phones.pbx.example\"],[\"127.0.0.1\"]]"
   want 'the front for pages' "$(made web)" \
-    "[\"10003:10003\",$every,$((128 * mb)),$((128 * mb)),64,1000000000,0,300,\"unless-stopped\",\"rusterisk_web\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\"],[\"core 0 0\"],[\"/problem rusterisk_problem-web written\",\"/run/web rusterisk_web read\",\"/tls /var/lib/rusterisk/tls/web read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"]]"
+    "[\"10003:10003\",$every,$((128 * mb)),$((128 * mb)),64,1000000000,0,300,\"unless-stopped\",\"rusterisk_web\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\"],[\"core 0 0\"],[\"/problem rusterisk_problem-web written\",\"/run/web rusterisk_web read\",\"/tls /var/lib/rusterisk/tls/web read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"],[\"127.0.0.1\"]]"
   want 'the server' "$(made server)" \
-    "[\"10001:10001\",$every,$((512 * mb)),$((512 * mb)),1024,1000000000,256,500,\"unless-stopped\",\"rusterisk_server\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\",\"mode=non-blocking\"],[\"core 0 0\"],[\"/certificates-state /var/lib/rusterisk/certificates-state read\",\"/data /var/lib/rusterisk/server written\",\"/problem/phones rusterisk_problem-phones read\",\"/problem/web rusterisk_problem-web read\",\"/run/engine rusterisk_run read\",\"/run/rusterisk /run/rusterisk read\",\"/run/secrets/apns-key /etc/rusterisk/apns-key.p8 read\",\"/run/secrets/fcm-key /etc/rusterisk/fcm-key.json read\",\"/run/secrets/smtp-ca /etc/rusterisk/smtp-ca.pem read\",\"/run/secrets/smtp-password /etc/rusterisk/smtp-password read\",\"/run/web rusterisk_web written\",\"/trial /var/lib/rusterisk/trial read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"]]"
+    "[\"10001:10001\",$every,$((512 * mb)),$((512 * mb)),1024,1000000000,256,500,\"unless-stopped\",\"rusterisk_server\",0,\"json-file\",[\"max-file=3\",\"max-size=10m\",\"mode=non-blocking\"],[\"core 0 0\"],[\"/certificates-state /var/lib/rusterisk/certificates-state read\",\"/data /var/lib/rusterisk/server written\",\"/problem/phones rusterisk_problem-phones read\",\"/problem/web rusterisk_problem-web read\",\"/run/engine rusterisk_run read\",\"/run/rusterisk /run/rusterisk read\",\"/run/secrets/apns-key /etc/rusterisk/apns-key.p8 read\",\"/run/secrets/fcm-key /etc/rusterisk/fcm-key.json read\",\"/run/secrets/smtp-ca /etc/rusterisk/smtp-ca.pem read\",\"/run/secrets/smtp-password /etc/rusterisk/smtp-password read\",\"/run/web rusterisk_web written\",\"/trial /var/lib/rusterisk/trial read\"],[\"RUSTERISK_NAME=pbx.example\",\"RUSTERISK_PHONES_NAME=phones.pbx.example\"],[]]"
   want 'no port of the machine leads to a front' \
     "$(docker ps --format '{{.Ports}}' --filter label=com.docker.compose.project=rusterisk | tr -d '\n')" ''
   # shellcheck disable=SC2016
