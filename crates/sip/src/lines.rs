@@ -1,13 +1,19 @@
 //! Calls to the outside, on a phone line: where one goes, and how the provider wants it to be
 //! written. `docs/ARCHITECTURE.md` has the table, see "How a line talks to its provider".
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::{
+    collections::BTreeMap,
+    net::{Ipv4Addr, SocketAddr},
+    time::Duration,
+};
 
 use link::{NumberFormat, ShownIn, Trunk};
 use tracing::info;
 use types::{FullNumber, Shown, ToSend, limits};
 
-use crate::{Path, Settings, caller, escaped, message::SIP_PORT};
+use crate::{
+    Path, Settings, caller, complaints::Complaints, escaped, message::SIP_PORT, pace::Pace,
+};
 
 /// Which of our two addresses somebody knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +79,51 @@ pub fn tell_who_waits(lines: &[Trunk]) {
     if !waits.is_empty() {
         let lines = waits.join(", ");
         info!(%lines, "no call can go out on these phone lines yet");
+    }
+}
+
+/// Requests on the ports of lines that belong to no call there. Each port counts by itself, so what
+/// one provider sends takes nothing from another.
+#[derive(Debug, Default)]
+pub struct BesideCalls(BTreeMap<u16, Port>);
+
+#[derive(Debug)]
+struct Port {
+    replies: Pace,
+    without_reply: Complaints,
+}
+
+impl Default for Port {
+    fn default() -> Self {
+        Self {
+            replies: Pace::default(),
+            without_reply: Complaints::every(limits::EMERGENCY_LOG_EVERY),
+        }
+    }
+}
+
+impl BesideCalls {
+    /// Whether one more gets a reply. No provider signs in with us, so a `REGISTER` never does.
+    pub fn may_reply(&mut self, now: Duration, path: Path, is_register: bool) -> bool {
+        let Path::Udp { socket, .. } = path else {
+            return true;
+        };
+        let Some(port) = port(socket) else {
+            return true;
+        };
+        let own = self.0.entry(port).or_default();
+        if !is_register && own.replies.take(now, limits::LINE_REPLIES_PER_SECOND) {
+            return true;
+        }
+        if let Some(unsaid) = own.without_reply.add(now) {
+            info!(
+                unsaid,
+                port,
+                "a request on a phone line gets no reply: it belongs to no call, and there are \
+                 too many, or somebody wants to sign in there"
+            );
+        }
+        false
     }
 }
 

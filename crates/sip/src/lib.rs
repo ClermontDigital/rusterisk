@@ -49,7 +49,7 @@ use crate::{
     home::Homes,
     leg::{Context, Leg, NewCall, Party},
     legs::Legs,
-    lines::Reach,
+    lines::{BesideCalls, Reach},
     message::{
         ALLOW, Bad, Content, Draft, Echo, Method, Name, Parsed, Request, Response, WRONG_CONTACT,
     },
@@ -185,6 +185,7 @@ pub struct Sip {
     strangers: Strangers,
     /// The same on the ports of phone lines.
     not_the_provider: Strangers,
+    beside_calls: BesideCalls,
     breaks: Complaints,
     cannot_call: Complaints,
     refuses_ordinary: bool,
@@ -215,6 +216,7 @@ impl Sip {
             not_taken: Complaints::every(limits::EMERGENCY_LOG_EVERY),
             strangers: Strangers::default(),
             not_the_provider: Strangers::default(),
+            beside_calls: BesideCalls::default(),
             breaks: Complaints::default(),
             cannot_call: Complaints::default(),
             refuses_ordinary: false,
@@ -301,7 +303,11 @@ impl Sip {
             }
             Ok(Parsed::Response(response)) => self.response(now, path, &response, out),
             Ok(Parsed::Refused { code, echo, why }) => {
-                if !self.cannot_read(now, path, why, bytes, out) && !is_only_for_calls {
+                let is_register = message.starts_with(b"REGISTER ");
+                if !self.cannot_read(now, path, why, bytes, out)
+                    && !is_only_for_calls
+                    && self.beside_calls.may_reply(now, path, is_register)
+                {
                     let draft = echo.reply(code, &self.auth.tag(&echo));
                     reply_to_stranger(path.for_replies(&echo), &echo, draft, out);
                 }
@@ -814,11 +820,12 @@ impl Sip {
     // What comes from phones, and from the other end of a line.
 
     fn request(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
-        let is_of_a_line = path.is_of_a_line();
+        if path.is_of_a_line() && !self.is_heard_on_a_line(now, path, request) {
+            return;
+        }
         match request.method {
-            // Phones sign in on another port, and nobody can call us on a line yet.
-            Method::Register if is_of_a_line => self.reply(403, path, request, out),
-            Method::Invite if is_of_a_line && request.to_tag.is_none() => {
+            // Nobody can call us on a line yet.
+            Method::Invite if path.is_of_a_line() && request.to_tag.is_none() => {
                 self.reply(480, path, request, out);
             }
             Method::Ack => self.ack(now, path, request, out),
@@ -854,6 +861,22 @@ impl Sip {
         let is_here = |place: Path| place.sender() == path.sender();
         let home = leg.device().and_then(|it| self.registrar.find(it));
         is_here(leg.path) || home.is_some_and(|home| is_here(home.path))
+    }
+
+    /// Whether we go on with a request that a provider sends. What is about a call that is here, or
+    /// has just ended, is always heard, and so is an `ACK`, because nobody replies to one. Phones
+    /// sign in on another port, whatever a `REGISTER` says that it is about.
+    fn is_heard_on_a_line(&mut self, now: Duration, path: Path, request: &Request) -> bool {
+        let is_always_heard = match request.method {
+            Method::Register => false,
+            Method::Ack => true,
+            _ => {
+                let invite = Key::new(request, path);
+                self.leg_of(path, request).is_some() || self.legs.by_invite(&invite).is_some()
+            }
+        };
+        let is_register = request.method == Method::Register;
+        is_always_heard || self.beside_calls.may_reply(now, path, is_register)
     }
 
     fn leg_of(&self, path: Path, request: &Request) -> Option<&Leg> {

@@ -822,7 +822,7 @@ fn strangers_on_the_port_of_a_line_have_their_own_place_in_the_log() {
 
 #[test]
 fn nobody_begins_a_call_on_a_line_and_nobody_signs_in_there() {
-    let codes = ["480", "480", "403", "200", "481"];
+    let codes = [Some("480"), Some("480"), None, Some("200"), Some("481")];
     let mut world = world(vec![line(), adapter()]);
     let mut phone = Phone::anna();
     phone.register(&mut world);
@@ -831,6 +831,10 @@ fn nobody_begins_a_call_on_a_line_and_nobody_signs_in_there() {
         with_log(&lines, || {
             for (message, code) in beginnings().iter().zip(codes) {
                 world.send(at, message);
+                let Some(code) = code else {
+                    world.nothing_went_out();
+                    continue;
+                };
                 let reply = world.got_one(at, code);
                 assert!(reply.all("WWW-Authenticate").is_empty(), "{}", reply.text);
             }
@@ -859,6 +863,94 @@ fn nobody_begins_a_call_on_a_line_and_nobody_signs_in_there() {
         assert!(!said.contains("emergency"), "{said}");
     }
     assert_eq!(world.phones().len(), 1);
+}
+
+/// The provider asks whether we are there, as fast as it can. That holds up no call, and no other
+/// line.
+#[test]
+fn what_belongs_to_no_call_gets_only_so_many_replies_on_a_line() {
+    let most = limits::LINE_REPLIES_PER_SECOND;
+    let mut world = world(vec![line(), adapter()]);
+    let ack = talks(&mut world);
+    let [.., question, _] = beginnings();
+    let unreadable = question.replacen("SIP/2.0", "SIP/3.0", 1);
+    let lines = Lines::default();
+    let ask = |world: &mut World, at: &str, message: &str, times: usize| {
+        with_log(&lines, || (0..times).for_each(|_| world.send(at, message)));
+        let packets = std::mem::take(&mut world.packets);
+        assert!(packets.iter().all(|(to, _)| *to == path(at)));
+        packets.len()
+    };
+    // Another machine of it has no more room of its own.
+    let other = "1/203.0.113.77:6000";
+    assert_eq!(ask(&mut world, PROVIDER, &question, 10), 10);
+    assert_eq!(ask(&mut world, other, &unreadable, 10), 10);
+    assert_eq!(ask(&mut world, PROVIDER, &question, 980), most - 20);
+    for message in [&question, &unreadable] {
+        assert_eq!(ask(&mut world, other, message, 1), 0);
+    }
+    assert_eq!(ask(&mut world, ADAPTER, &question, 1), 1);
+
+    // The call goes on, and what comes in it is not counted.
+    world.send(PROVIDER, &says(&ack, 1, "OPTIONS", ""));
+    world.got_one(PROVIDER, "200");
+    world.send(PROVIDER, &says(&ack, 2, "BYE", ""));
+    world.got_one(PROVIDER, "200");
+    assert_eq!(world.event(), gone(leg(1), Gone::HungUp));
+
+    world.wait(0.999);
+    assert_eq!(ask(&mut world, PROVIDER, &question, 1), 0);
+    world.wait(0.001);
+    assert_eq!(ask(&mut world, PROVIDER, &question, most + 1), most);
+    world.wait(58.999);
+    assert_eq!(ask(&mut world, PROVIDER, &question, most + 1), most);
+    let said = lines.lock().unwrap().join("\n");
+    assert_eq!(said.matches("gets no reply").count(), 1, "{said}");
+    world.wait(0.001);
+    assert_eq!(ask(&mut world, PROVIDER, &question, 1), 0);
+    let lines = lines.lock().unwrap();
+    let said = lines.iter().filter(|line| line.contains("gets no reply"));
+    let said: Vec<&String> = said.collect();
+    let [first, second] = said[..] else {
+        panic!("not two: {said:?}");
+    };
+    assert!(first.contains("unsaid=0 ") && first.contains("port=5062 "));
+    // 900 at first, 2 of the other machine, and each time one more.
+    assert!(second.contains("unsaid=904 "), "{second}");
+}
+
+/// No provider signs in with us, also not with something that looks like a part of a call.
+#[test]
+fn nobody_who_wants_to_sign_in_on_a_line_gets_a_reply() {
+    let mut world = world(vec![line()]);
+    let ack = talks(&mut world);
+    let mut phone = Phone::anna();
+    let contact = format!("Contact: <sip:a@{ANNA_AT}>\r\n");
+    let uri = format!("sip:{ANNA}@192.168.1.2");
+    let plain = phone.request("REGISTER", &uri, &format!("<{uri}>"), &contact);
+    phone.register(&mut world);
+    let signed = phone.request("REGISTER", &uri, &format!("<{uri}>"), &contact);
+    assert!(signed.contains("Authorization: "));
+    let lines = Lines::default();
+    with_log(&lines, || {
+        for message in [
+            plain.replacen("SIP/2.0", "SIP/3.0", 1),
+            plain,
+            signed,
+            says(&ack, 1, "REGISTER", ""),
+        ] {
+            world.send(PROVIDER, &message);
+            world.nothing_went_out();
+        }
+    });
+    world.no_event();
+    let phones = world.phones();
+    let [phone] = &phones[..] else {
+        panic!("not one: {phones:?}");
+    };
+    assert_eq!(phone.address, direct(ANNA_AT));
+    let said = lines.lock().unwrap().join("\n");
+    assert_eq!(said.matches("gets no reply").count(), 1, "{said}");
 }
 
 #[test]
