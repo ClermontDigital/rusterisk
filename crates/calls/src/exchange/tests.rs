@@ -15,6 +15,7 @@ use super::*;
 mod crowd;
 mod emergency;
 mod faults;
+mod places;
 mod random;
 mod rounds;
 mod ways;
