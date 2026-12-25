@@ -476,10 +476,7 @@ impl Phone {
             reason: None,
             changed: now,
             both_know_the_end: None,
-            ear: Ear {
-                is_filled: self.is_behind_provider,
-                ..Ear::default()
-            },
+            ear: Ear::new(self.is_behind_provider),
             is_for_help: false,
             can_reach_line: false,
             voice: None,
@@ -922,10 +919,7 @@ impl Phone {
             reason: None,
             changed: now,
             both_know_the_end: None,
-            ear: Ear {
-                is_filled: self.is_behind_provider,
-                ..Ear::default()
-            },
+            ear: Ear::new(self.is_behind_provider),
             is_for_help: false,
             can_reach_line: false,
             voice: None,
