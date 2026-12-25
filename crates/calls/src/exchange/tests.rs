@@ -178,6 +178,12 @@ fn someone(n: u64) -> Caller {
     Caller::Device(phones.nth(n).unwrap())
 }
 
+/// Nobody has told it yet that sound can say that there is no line.
+fn new_exchange() -> Exchange {
+    let random = Box::new(Repeatable::new(1));
+    Exchange::new(Settings::default(), Arc::new(site()), random)
+}
+
 struct Bench {
     exchange: Exchange,
     now: Duration,
@@ -198,9 +204,8 @@ impl Bench {
     }
 
     fn empty() -> Self {
-        let random = Box::new(Repeatable::new(1));
         let mut bench = Self {
-            exchange: Exchange::new(Settings::default(), Arc::new(site()), random),
+            exchange: new_exchange().with_sentence(true),
             now: Duration::from_secs(1000),
             answered: BTreeMap::new(),
         };

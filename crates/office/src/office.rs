@@ -114,7 +114,7 @@ impl Engine {
         let site = &self.site;
         (
             Sip::new(self.sip.clone(), site.clone(), random()),
-            Exchange::new(calls::Settings::default(), site.clone(), random()),
+            Exchange::new(calls::Settings::default(), site.clone(), random()).with_sentence(true),
             Sound::new(self.sound.clone(), random()),
         )
     }

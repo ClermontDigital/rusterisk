@@ -180,6 +180,29 @@ fn without_the_sentence_there_is_a_no_after_200_milliseconds() {
     }
 }
 
+/// Then a phone would show a call to 000 that is connected, and nobody would say anything in it.
+#[test]
+fn as_long_as_nobody_can_say_it_everybody_gets_a_no_at_once() {
+    for exchange in [new_exchange(), new_exchange().with_sentence(false)] {
+        let mut bench = Bench::empty();
+        bench.exchange = exchange;
+        bench.wait(0);
+        for (leg, has_offered) in [(HELP, true), (urgent(2), false)] {
+            let out = if has_offered {
+                bench.call_from(leg, caller(), "000")
+            } else {
+                bench.call_without_offer(leg)
+            };
+            assert_eq!(out[0], end(leg, Cause::NoTrunk));
+            assert!(
+                matches!(out[1..], [Output::Journal(Store::Emergency, _)]),
+                "{out:?}"
+            );
+            assert!(bench.is_empty());
+        }
+    }
+}
+
 /// An app hands the call over to the phone that it runs on.
 #[test]
 fn an_app_and_a_browser_get_a_no_at_once() {
