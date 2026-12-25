@@ -308,7 +308,14 @@ carry_out() {
       docker rm --force "$run-memory" "$run-crowd-"{1..4} "$run-newcomers-"{1..4} \
         "$run-passwords" "$run-busy-front" || true
       ;;
-    front) start_front "${@:2}" ;;
+    # Whether Docker asks it how it is. No other word gets from a test to Docker.
+    front)
+      case "${*:5}" in
+        "") start_front "${@:2:3}" ;;
+        unasked) start_front "${@:2:3}" --no-healthcheck ;;
+        *) echo "nobody knows such a front" && return 1 ;;
+      esac
+      ;;
     # The last line of a container that has to be running.
     last-word) docker exec "$run-$2" true && docker logs --tail 1 "$run-$2" ;;
     healthy) is_healthy "$2" ;;

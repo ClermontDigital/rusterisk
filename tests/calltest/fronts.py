@@ -133,7 +133,7 @@ def newcomers_at_once(office, again):
     host("server", f"RUSTERISK_URL=https://{NAME}")  # or nobody can sign in
     office.agree(again)
     asset, _ = the_largest(office)
-    host("front", "web", "busy-front", "web", "--no-healthcheck")
+    host("front", "web", "busy-front", "web", "unasked")
     host("clients", "crowd", str(CROWD), "busy-front", asset, "0")
     host("clients", "newcomers", str(CROWD), "busy-front", str(UNFINISHED // CROWD))
     try:
