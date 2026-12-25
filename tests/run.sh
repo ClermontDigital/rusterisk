@@ -304,7 +304,7 @@ carry_out() {
     clients) start_clients "${@:2}" ;;
     passwords) check_passwords ;;
     clients-go)
-      docker logs "$run-busy-front" >>"$scratch/server.log" 2>/dev/null || true
+      docker logs "$run-busy-front" >>"$scratch/server.log" 2>&1 || true
       docker rm --force "$run-memory" "$run-crowd-"{1..4} "$run-newcomers-"{1..4} \
         "$run-passwords" "$run-busy-front" || true
       ;;
