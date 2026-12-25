@@ -11,6 +11,7 @@ use types::{
 };
 
 use crate::{
+    back::Back,
     help::{Line, Room},
     leg::sound_of,
 };
@@ -31,6 +32,8 @@ pub struct OrdinaryPlan {
     /// Which of our numbers in the public network was called, if it was one.
     pub called: Option<OurNumber>,
     pub first: Step,
+    /// Emergency services may be calling back, and who rings before `first` then.
+    pub back: Option<Back>,
 }
 
 /// See `OutsideNumber`.
@@ -55,6 +58,8 @@ impl OurNumber {
 pub enum For {
     /// This number of ours was called.
     Number(FullNumber),
+    /// The same, perhaps by emergency services.
+    Help(FullNumber),
     /// A colleague calls, and this extension or group has a number outside in its `then`.
     Extension(ExtensionId),
     Group(GroupId),
@@ -73,6 +78,16 @@ pub enum OnTheWay {
 impl OrdinaryPlan {
     pub fn goes_out(&self) -> bool {
         matches!(self.first, Step::Outside(_))
+    }
+
+    /// Whoever calls may be from emergency services. Then sound also comes from where the site does
+    /// not say that it would.
+    pub fn may_be_help(mut self, back: Back) -> Self {
+        if let SoundKind::Trunk { emergency, .. } = &mut self.sound {
+            *emergency = true;
+        }
+        self.back = Some(back);
+        self
     }
 }
 
@@ -94,6 +109,8 @@ pub struct Outside {
     pub number: FullNumber,
     /// Whose minutes it uses up, besides those of the line.
     pub budgets: Vec<Budget>,
+    /// Those count, but however many are used up, it is called.
+    pub has_no_limit: bool,
     /// The lines that it can take, the best one first.
     pub ways: VecDeque<Way>,
 }
@@ -208,6 +225,7 @@ pub fn plan(
         None => outside(site, own, office(site, from, address), dialled)?,
     };
     Ok(OrdinaryPlan {
+        back: None,
         called,
         sound: sound_of(device.kind, address.ip()),
         shown: Shown {
@@ -301,6 +319,7 @@ fn opened(
     let outside = Outside {
         number,
         budgets,
+        has_no_limit: false,
         ways,
     };
     is_open.then_some(outside).ok_or(Cause::NotAllowed)
@@ -308,6 +327,9 @@ fn opened(
 
 /// The site passes a call on to this number. A colleague who has called a group pays for that
 /// themselves, because a group is nobody. `None`: it may not be called.
+///
+/// For emergency services who call back, nobody asks what may be called. Otherwise a limit that
+/// somebody sets in a hurry could cut off the way to whoever needs help.
 pub fn passed_on(
     site: &Site,
     number: &FullNumber,
@@ -318,16 +340,26 @@ pub fn passed_on(
         return None;
     }
     let mut extensions = site.extensions.iter();
+    let ways_for = |called: &FullNumber| {
+        let ours = site.numbers.iter().find(|it| it.number == *called)?;
+        let first = Way {
+            trunk: ours.trunk,
+            shown: called.clone(),
+        };
+        Some(in_order(site, Some(first)))
+    };
     let own = match whose {
         For::Number(called) => {
-            let ours = site.numbers.iter().find(|it| it.number == *called)?;
-            let first = Way {
-                trunk: ours.trunk,
-                shown: called.clone(),
-            };
-            let ways = in_order(site, Some(first));
             let pays = Budget::Diversion(called.clone());
-            return opened(site, number.clone(), pays, ways).ok();
+            return opened(site, number.clone(), pays, ways_for(called)?).ok();
+        }
+        For::Help(called) => {
+            return Some(Outside {
+                number: number.clone(),
+                budgets: vec![Budget::Site],
+                has_no_limit: true,
+                ways: ways_for(called)?,
+            });
         }
         For::Extension(id) => extensions.find(|it| it.id == *id)?,
         For::Group(_) => owner(site, caller?)?.0,
@@ -346,7 +378,6 @@ pub fn on_the_way(
     first: &Target,
     is_there: impl Fn(&DeviceId) -> bool,
 ) -> OnTheWay {
-    let extension = |id: ExtensionId| site.extensions.iter().find(|it| it.id == id);
     let mut has_phones = false;
     let mut next = Some(first);
     for _ in 0..limits::TARGET_STEPS {
@@ -354,14 +385,15 @@ pub fn on_the_way(
             break;
         };
         let (rings, then) = match target {
-            Target::Extension(id) => match extension(*id) {
+            Target::Extension(id) => match extension(site, *id) {
                 Some(it) if it.away => return OnTheWay::Somebody,
                 Some(it) => (vec![it], it.then.as_ref()),
                 None => (Vec::new(), None),
             },
             Target::Group(id) => match site.groups.iter().find(|it| it.id == *id) {
                 Some(group) => {
-                    let members = group.members.iter().filter_map(|id| extension(*id));
+                    let members = group.members.iter();
+                    let members = members.filter_map(|id| extension(site, *id));
                     let (away, others): (Vec<_>, Vec<_>) = members.partition(|it| it.away);
                     if !away.is_empty() && others.is_empty() {
                         if group.then.is_some() {
@@ -395,6 +427,73 @@ pub fn on_the_way(
         true => OnTheWay::Nobody,
         false => OnTheWay::NoPhones,
     }
+}
+
+/// All who can take a call from emergency services who call back, whoever matters most first: the
+/// phone that has dialled last, whom the site names for that, the other phones that have dialled,
+/// and then the phones of the number. Hours do not count, and nobody is `away`.
+pub fn for_a_call_back<'a>(
+    site: &'a Site,
+    closed: &BTreeSet<ScheduleId>,
+    back: &Back,
+    first: &Target,
+) -> Vec<(&'a Extension, &'a Device)> {
+    let mut dialled = back.phones.iter().filter_map(|id| owner(site, id));
+    let last = dialled.next();
+    let routes = site.emergency.iter().filter(|it| it.trunk == back.trunk);
+    let named = routes.filter_map(|route| extension(site, route.callback));
+    let of_number = leads_to(site, closed, first);
+    let all = last
+        .into_iter()
+        .chain(named.flat_map(phones_of))
+        .chain(dialled)
+        .chain(of_number.into_iter().flat_map(phones_of));
+    let mut seen = BTreeSet::new();
+    all.filter(|(_, device)| seen.insert(&device.id)).collect()
+}
+
+/// Everybody to whom this leads at any hour, those of the hour first. No `then` counts.
+fn leads_to<'a>(
+    site: &'a Site,
+    closed: &BTreeSet<ScheduleId>,
+    first: &Target,
+) -> Vec<&'a Extension> {
+    let mut found = Vec::new();
+    let mut ways = vec![(first, limits::TARGET_STEPS)];
+    while let Some((target, steps)) = ways.pop() {
+        match target {
+            Target::Extension(id) => found.extend(extension(site, *id)),
+            Target::Group(id) => {
+                let group = site.groups.iter().find(|it| it.id == *id);
+                let members = group.into_iter().flat_map(|group| &group.members);
+                found.extend(members.filter_map(|id| extension(site, *id)));
+            }
+            Target::ByHours {
+                schedule,
+                open,
+                closed: then,
+            } => {
+                // The last one that goes in is the next one that comes out.
+                let ways_on = match closed.contains(schedule) {
+                    true => [open, then],
+                    false => [then, open],
+                };
+                let steps = steps.checked_sub(1);
+                ways.extend(ways_on.into_iter().filter_map(|way| Some((&**way, steps?))));
+            }
+            Target::Outside { .. } | Target::Messages(_) | Target::Say(_) => {}
+        }
+    }
+    found
+}
+
+fn phones_of(extension: &Extension) -> impl Iterator<Item = (&Extension, &Device)> {
+    let devices = extension.devices.iter();
+    devices.map(move |device| (extension, device))
+}
+
+pub fn extension(site: &Site, id: ExtensionId) -> Option<&Extension> {
+    site.extensions.iter().find(|it| it.id == id)
 }
 
 fn with_main_number(line: &Trunk) -> Way {
@@ -459,6 +558,7 @@ fn from_outside(
         shown: shown_from_outside(number, shown),
         called: Some(OurNumber::new(number)),
         first: Step::To(number.target.clone()),
+        back: None,
     })
 }
 

@@ -7,14 +7,14 @@ use types::{Clip, ToSend};
 use super::{calls_out::open_site, lines::main_number, *};
 
 const MOBILE: &str = "+61491570156";
-const ON_LINE_1: &str = "+61491570156 on 1 as +61733334401";
+pub const ON_LINE_1: &str = "+61491570156 on 1 as +61733334401";
 const ON_LINE_2: &str = "+61491570156 on 2 as +61733334402";
 
 fn mobile() -> FullNumber {
     FullNumber::parse(MOBILE).unwrap()
 }
 
-fn person(number: &str) -> Target {
+pub fn person(number: &str) -> Target {
     Target::Extension(id_of(number))
 }
 
@@ -27,7 +27,7 @@ fn to_mobile(then: Option<Target>) -> Target {
 }
 
 /// So many lines, and the number of the first one goes there.
-fn site_for(target: Target, lines: u32) -> Site {
+pub fn site_for(target: Target, lines: u32) -> Site {
     let number = OutsideNumber {
         number: main_number(1),
         name: None,
@@ -41,7 +41,7 @@ fn site_for(target: Target, lines: u32) -> Site {
     }
 }
 
-fn change<'a>(site: &'a mut Site, number: &str) -> &'a mut Extension {
+pub fn change<'a>(site: &'a mut Site, number: &str) -> &'a mut Extension {
     let mut extensions = site.extensions.iter_mut();
     extensions.find(|it| it.number.as_str() == number).unwrap()
 }
@@ -52,7 +52,7 @@ fn diverted() -> Budget {
 
 impl Bench {
     /// The office has no internet, and only these phones are somewhere else.
-    fn offline(site: Site, but: &[&str]) -> Self {
+    pub fn offline(site: Site, but: &[&str]) -> Self {
         let mut bench = Self::for_calls_out(site);
         bench.exchange.places.clear();
         for extension in but {
@@ -62,7 +62,7 @@ impl Bench {
     }
 
     /// Somebody outside calls the number of the first line.
-    fn comes(&mut self, leg: LegId) -> Vec<Output> {
+    pub fn comes(&mut self, leg: LegId) -> Vec<Output> {
         self.signal(SignalEvent::Called {
             leg,
             record: record_of(leg),
@@ -78,18 +78,29 @@ impl Bench {
 
     /// Whoever is called now. Of a phone its extension, and of a number outside also the line and
     /// what it shows there.
-    fn goes_to(&mut self) -> Vec<String> {
+    pub fn goes_to(&mut self) -> Vec<String> {
         let known = self.exchange.legs.values().map(|known| &known.leg);
         let new = known.filter(|leg| leg.id.maker == Maker::Exchange && !leg.in_signalling);
         let new: Vec<_> = new.map(|leg| leg.id).collect();
         let mut called = Vec::new();
         for leg in new {
             let out = self.ours(leg, U0);
-            let [Output::Signal(SignalOrder::Call { to, shown, .. })] = &out[..] else {
+            let [
+                Output::Signal(SignalOrder::Call {
+                    to,
+                    shown,
+                    may_be_help,
+                    ..
+                }),
+            ] = &out[..]
+            else {
                 panic!("{out:?}");
             };
             called.push(match to {
-                Destination::Contact { device, .. } => device.as_str()[12..15].to_owned(),
+                Destination::Contact { device, .. } => {
+                    assert_eq!(*may_be_help, self.expects_help);
+                    device.as_str()[12..15].to_owned()
+                }
                 Destination::Trunk {
                     trunk,
                     number: ToSend::Number(number),
@@ -350,6 +361,7 @@ fn whoever_has_a_mobile_in_their_then_passes_calls_on() {
     assert_eq!(bench.goes_to(), ["102"]);
     bench.refuse(D, Refusal::Unavailable);
     assert_eq!(bench.goes_to(), ["103", "103", "103"]);
+    bench.gone(theirs(2), Gone::HungUp);
 
     // It rings there for 20 seconds, and then somebody else has a turn.
     bench.signal(rings(C));
