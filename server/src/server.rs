@@ -22,6 +22,7 @@ use crate::{
         limit::{AtOnce, Budget, LogLimit, RateLimit, Recent, RefusalLimit},
         web::WebFiles,
     },
+    certificates::{self, Fronts},
     config::Config,
     db::Db,
     engine::{Engine, EngineSettings},
@@ -172,6 +173,7 @@ impl Server {
             move || mailer.clone().run(receivers.clone())
         };
         let mut side_parts = vec![tokio::spawn(keep_running("mail", START_AGAIN_AFTER, send))];
+        certificates::say(&config);
         if caretaker.is_none() {
             warn!(
                 "RUSTERISK_WARNING_MAIL is missing or not valid, so nobody gets a mail when phones \
@@ -199,9 +201,10 @@ impl Server {
             let (engine, gate) = (engine.clone(), gate.clone());
             let (db, mailer) = (db.clone(), mailer.clone());
             let (caretaker, data_dir) = (caretaker.clone(), data_dir.clone());
-            let rules = config.warnings.clone();
+            let (problem_dir, rules) = (config.problem_dir.clone(), config.warnings.clone());
             move || {
                 let warnings = Warnings {
+                    fronts: Fronts::new(problem_dir.clone()),
                     engine: engine.clone(),
                     gate: gate.clone(),
                     db: db.clone(),
@@ -373,7 +376,11 @@ async fn wait_for_stop(mut stopped: watch::Receiver<bool>) {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path, time::Duration};
+    use std::{
+        fs,
+        path::Path,
+        time::{Duration, SystemTime},
+    };
 
     use link::{Entry, Store};
     use sqlx::{ConnectOptions, Connection, SqliteConnection, sqlite::SqliteConnectOptions};
@@ -408,6 +415,7 @@ mod tests {
             web_socket: dir.join("web.sock"),
             trial_dir: dir.join("trial"),
             machine_dir: dir.join("machine"),
+            problem_dir: dir.join("problem"),
             ..Config::default()
         }
     }
@@ -517,18 +525,56 @@ mod tests {
         server.shutdown().await;
     }
 
+    /// The front runs in another container, and only its file says when a certificate ends.
+    #[tokio::test]
+    async fn a_mail_says_that_a_certificate_ends_soon() {
+        let dir = tempfile::tempdir().unwrap();
+        let mails = FakeServer::start().await;
+        let config = Config {
+            warnings: WarningRules {
+                look_every: Duration::from_millis(10),
+                ..WarningRules::default()
+            },
+            ..config_with_mail(dir.path(), &mails, Duration::from_secs(60))
+        };
+        let _fake = FakeEngine::start(dir.path());
+        let folder = dir.path().join("problem/web");
+        fs::create_dir_all(&folder).unwrap();
+        let ends = SystemTime::now() + Duration::from_secs(13 * 24 * 60 * 60);
+        let ends = ends.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+        fs::write(
+            folder.join("problem"),
+            format!("ends 1 {}\n", ends.as_secs()),
+        )
+        .unwrap();
+        let server = Server::start(config).await.unwrap();
+        until(|| async { (!mails.received().is_empty()).then_some(()) }).await;
+        assert_eq!(
+            mails.subjects(),
+            ["The certificate for the web pages ends soon"]
+        );
+        assert_eq!(mails.received()[0].to, ["sam@office.example"]);
+        server.shutdown().await;
+    }
+
     #[tokio::test]
     async fn the_log_says_when_nobody_gets_a_mail() {
         let says = "RUSTERISK_WARNING_MAIL is missing or not valid";
+        let no_folder = "there is no folder";
         for (has_address, count) in [(false, 1), (true, 0)] {
             let (logged, _guard) = capture(tracing::Level::WARN);
             let dir = tempfile::tempdir().unwrap();
+            if has_address {
+                fs::create_dir_all(dir.path().join("problem/web")).unwrap();
+            }
             let mut config = config(dir.path());
             if has_address {
                 config.mail.warnings = MailAddress::parse("sam@office.example").ok();
             }
             Server::start(config).await.unwrap().shutdown().await;
-            assert_eq!(logged.text().matches(says).count(), count);
+            for line in [says, no_folder] {
+                assert_eq!(logged.text().matches(line).count(), count, "{line}");
+            }
         }
     }
 
