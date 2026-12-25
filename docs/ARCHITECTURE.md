@@ -120,9 +120,9 @@ One thread owns all calls, because a transfer, a group, a limit and "an emergenc
 
 **Queues.** Between two threads there are two queues, one for emergency calls and one for all others, and a leg stays in the one it began in. **Planned:** there is one exception. An end that makes room for a call to 000 goes into the queue for emergencies, and if it overtakes the beginning of its own call there, that call never goes out. Each queue keeps its own order and has a fixed size. The emergency queue overtakes the ordinary one, never the other way round, and there is no fixed order between the events of `sip` and those of `sound`. The last places of each queue are only for endings, so an ending always fits. When a queue is three quarters full, new ordinary calls get 503.
 
-**A panic ends one call.** The calls that a step concerns are taken out of the table before it runs and put back when it is done. If it fails, what it wanted to do is thrown away, and its legs are ended. The phones hear of that at once: one that is calling gets 500 (**Planned:** 503 without `Retry-After` if it calls 000), one that rings stops, and one in a call is hung up. A connected emergency call is the exception: it goes on as two legs with sound between them until one side hangs up. Numbers of calls are counted from the legs that exist, so they are right again at once.
+**A panic ends one call.** The calls that a step concerns are taken out of the table before it runs and put back when it is done. If it fails, what it wanted to do is thrown away, and its legs are ended. The phones hear of that at once: one that is calling gets 500, or 503 without `Retry-After` if it calls 000, one that rings stops, and one in a call is hung up. A connected emergency call is the exception: it goes on as two legs with sound between them until one side hangs up. Numbers of calls are counted from the legs that exist, so they are right again at once.
 
-**When a whole part fails or hangs,** the engine ends and starts again. Unless it is the network thread itself, each phone hears of it first, however young its call is: one that is calling gets 500 (**Planned:** 503 without `Retry-After` if it calls 000), one that rings stops, and one in a call gets a `BYE`. Only a phone whose first reply or `ACK` is still on its way in that moment hears nothing. What gets lost of that is repeated for up to a second. If the exchange hangs, there is no time for that, and it goes out once.
+**When a whole part fails or hangs,** the engine ends and starts again. Unless it is the network thread itself, each phone hears of it first, however young its call is: one that is calling gets 500, or 503 without `Retry-After` if it calls 000, one that rings stops, and one in a call gets a `BYE`. Only a phone whose first reply or `ACK` is still on its way in that moment hears nothing. What gets lost of that is repeated for up to a second. If the exchange hangs, there is no time for that, and it goes out once.
 
 **Memory.** Everything takes its share from a fixed budget before it exists. The engine also measures what it really uses. Above 300 MB there are no new recordings. Above 380 MB there are no new ordinary calls, and it restarts as soon as no call is up, though not within an hour of the last start. After half an hour of short memory, the ordinary calls that are still up end for it. It never ends an emergency call for that. The container ends at 512 MB.
 
@@ -689,6 +689,8 @@ Ports, legs and memory for 20 emergency calls are always kept free.
 | Transfer | Yes | No |
 
 60 legs are kept for these 20, three for each call.
+
+The limits for new calls in a second are there already for whoever is signed in. A call over them is in the record like every other one.
 
 A new call that is over its own limit takes the place of an older one of the same device and the same address, in this order:
 
