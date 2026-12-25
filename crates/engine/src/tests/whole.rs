@@ -21,6 +21,7 @@ use crate::{
     journal::Each,
     kept::Kept,
     settings::Place,
+    share::LITTLE_ROOM,
     test_support::{Server, sent},
 };
 
@@ -271,13 +272,14 @@ fn connect(caller: &mut Phone, other: &mut Phone) -> Dialog {
     call
 }
 
-/// The phones that have signed in, and what the status warns of.
+/// The phones that have signed in, and of how many things the status warns. Not of this machine.
 fn status(server: &mut Server) -> (Vec<String>, usize) {
     let status = ask(server);
     let phones = status.phones.iter().map(|phone| phone.device.to_string());
     let mut phones: Vec<_> = phones.collect();
     phones.sort();
-    (phones, status.warnings.len())
+    let warnings = status.warnings.iter().filter(|it| ***it != *LITTLE_ROOM);
+    (phones, warnings.count())
 }
 
 #[test]
@@ -733,6 +735,17 @@ fn it_says_when_a_setting_for_tests_was_left_behind() {
     let mut server = office.server().0;
     warns(&mut server, "Settings are used that are only for tests");
     drop(server);
+    office.close();
+}
+
+/// How much there is depends on the machine that runs this.
+#[test]
+fn it_says_when_the_system_gives_little_room_for_what_waits_to_leave() {
+    let expected = share::make_room(&Socket::bind((HERE, 0)).unwrap());
+    let office = Office::open(None);
+    let warnings = ask(&mut office.server().0).warnings;
+    let told = warnings.iter().any(|it| **it == *LITTLE_ROOM);
+    assert_eq!(told, expected.is_some(), "{warnings:?}");
     office.close();
 }
 

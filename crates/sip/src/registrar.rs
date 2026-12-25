@@ -1,7 +1,11 @@
 //! Where each phone is, as in section 10 of RFC 3261. A phone has one place, and a new one replaces
 //! it.
 
-use std::{collections::BTreeMap, net::SocketAddr, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 
 use link::PhoneStatus;
 use types::{
@@ -13,6 +17,7 @@ use crate::{
     Out, Path,
     asking::{Asking, News, Outside, Said, device_of_tag},
     dialog::tag_of_branch,
+    known::Known,
     message::{Address, Bad, Name, Request, Response, Uri, WRONG_CONTACT, read_place, seconds},
     transaction::GIVE_UP,
 };
@@ -109,6 +114,8 @@ enum Wish {
 #[derive(Debug, Default)]
 pub struct Registrar {
     contacts: BTreeMap<DeviceId, Contact>,
+    /// Where they are.
+    known: Known,
     /// Only of devices that the site has.
     said: BTreeMap<DeviceId, Said>,
     made: u64,
@@ -119,6 +126,30 @@ pub struct Registrar {
 impl Registrar {
     pub fn find(&self, device: &DeviceId) -> Option<&Contact> {
         self.contacts.get(device)
+    }
+
+    /// Whether a phone is signed in at this address.
+    pub fn knows(&self, address: IpAddr) -> bool {
+        self.known.has(address)
+    }
+
+    /// The addresses at which no phone is signed in any more since this was last asked.
+    pub fn gone(&mut self) -> BTreeSet<IpAddr> {
+        self.known.gone()
+    }
+
+    /// The device has no other place then.
+    fn put(&mut self, device: DeviceId, contact: Contact) {
+        self.known.comes(contact.path);
+        if let Some(old) = self.contacts.insert(device, contact) {
+            self.known.goes(old.path);
+        }
+    }
+
+    fn take(&mut self, device: &DeviceId) -> Option<Contact> {
+        let contact = self.contacts.remove(device)?;
+        self.known.goes(contact.path);
+        Some(contact)
     }
 
     /// The error is the code of the reply, and why. `device` has signed the request.
@@ -170,7 +201,7 @@ impl Registrar {
                 };
                 // Whoever has been asked before keeps its turn. At another address it may be
                 // another phone, which may not reply to questions.
-                let old = self.contacts.remove(device);
+                let old = self.take(device);
                 let old = old.filter(|old| old.path.sender() == path.sender());
                 let asking = match path {
                     Path::App { .. } => None,
@@ -192,7 +223,7 @@ impl Registrar {
                     cseq: request.cseq,
                     asking,
                 };
-                self.contacts.insert(device.clone(), contact);
+                self.put(device.clone(), contact);
                 Change::Here { was_at, anew }
             }
             // A phone that has moved can still take back where it was before.
@@ -282,13 +313,13 @@ impl Registrar {
             cseq: 0,
             asking: Some(Asking::new(&kept.device, now, random)),
         };
-        self.contacts.insert(kept.device, contact);
+        self.put(kept.device, contact);
         self.look_ahead();
         Some(id)
     }
 
     fn remove(&mut self, device: &DeviceId) -> Change {
-        match self.contacts.remove(device) {
+        match self.take(device) {
             Some(_) => Change::Gone,
             None => Change::Nothing,
         }
@@ -312,6 +343,9 @@ impl Registrar {
             }
             is_kept
         });
+        for (_, path) in &gone {
+            self.known.goes(*path);
+        }
         self.look_ahead();
         gone
     }
