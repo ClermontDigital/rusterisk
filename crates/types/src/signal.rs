@@ -8,16 +8,93 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CallId, ContactId, DeviceId, Dialled, FullNumber, Lane, LegId, OfferId, RecordId, Sdp, ToSend,
-    TrunkId,
+    CallId, ContactId, DeviceId, Dialled, DigestSum, FullNumber, Lane, LegId, OfferId, RecordId,
+    Sdp, ToSend, TrunkId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(from = "Written", into = "Written")]
 pub enum Caller {
     Device(DeviceId),
     /// Someone who has not signed in. They can call emergency services and nobody else.
-    Stranger,
+    Stranger(WayIn),
     Trunk(TrunkId),
+}
+
+/// How somebody who has not signed in has come to us.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WayIn {
+    /// Over UDP. What comes that way from anywhere else is dropped unread.
+    LocalNetwork,
+    /// Through the front for desk phones, from anywhere on the internet, with the name of a desk
+    /// phone of the site.
+    Tls(GivenName),
+}
+
+/// The name of a desk phone of the site that somebody has given and nobody has proved. It is there
+/// to count such callers one by one, because there are only as many names as phones, and to find
+/// the office of a call to 000. The call never counts for the phone of that name, and whoever shows
+/// it says "gave the name of", never "called".
+///
+/// A `DeviceId` is what a phone has that has signed in. So nothing turns this into one:
+///
+/// ```
+/// fn shown(given: &types::GivenName) -> &str {
+///     given.as_str()
+/// }
+/// ```
+///
+/// ```compile_fail,E0308
+/// fn phone(given: &types::GivenName) -> &types::DeviceId {
+///     given
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GivenName(DeviceId);
+
+impl GivenName {
+    /// `listed` is what stands in the list of desk phones, and not what was sent.
+    pub fn new(listed: DeviceId) -> Self {
+        Self(listed)
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+/// A `Caller` as the journal has it. There was only one way in at first, and its entries are on
+/// disks and in databases. So a stranger on a local network is written as then.
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "Caller")]
+enum Written {
+    Device(DeviceId),
+    Stranger,
+    StrangerOverTls(GivenName),
+    Trunk(TrunkId),
+}
+
+impl From<Written> for Caller {
+    fn from(written: Written) -> Self {
+        match written {
+            Written::Device(device) => Self::Device(device),
+            Written::Stranger => Self::Stranger(WayIn::LocalNetwork),
+            Written::StrangerOverTls(given) => Self::Stranger(WayIn::Tls(given)),
+            Written::Trunk(trunk) => Self::Trunk(trunk),
+        }
+    }
+}
+
+impl From<Caller> for Written {
+    fn from(caller: Caller) -> Self {
+        match caller {
+            Caller::Device(device) => Self::Device(device),
+            Caller::Stranger(WayIn::LocalNetwork) => Self::Stranger,
+            Caller::Stranger(WayIn::Tls(given)) => Self::StrangerOverTls(given),
+            Caller::Trunk(trunk) => Self::Trunk(trunk),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -306,4 +383,40 @@ pub struct Registration {
     pub contact: Box<str>,
     pub address: SocketAddr,
     pub seconds_left: u32,
+    /// The digest that the phone has signed in with. `None`: nobody has written it down, so this
+    /// place does not count.
+    pub signed_with: Option<DigestSum>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Entries with these words are on the disks of engines and in the databases of servers.
+    #[test]
+    fn who_calls_is_written_in_one_way_and_the_older_one_is_a_local_network() {
+        let device = DeviceId::parse("d3f9c2a81b7e4d605").unwrap();
+        let given = GivenName::new(device.clone());
+        assert_eq!(given.as_str(), device.as_str());
+        let over_tls = Caller::Stranger(WayIn::Tls(given));
+        for (caller, json) in [
+            (Caller::Device(device), r#"{"Device":"d3f9c2a81b7e4d605"}"#),
+            (Caller::Stranger(WayIn::LocalNetwork), r#""Stranger""#),
+            (over_tls, r#"{"StrangerOverTls":"d3f9c2a81b7e4d605"}"#),
+            (Caller::Trunk(TrunkId(1)), r#"{"Trunk":1}"#),
+        ] {
+            assert_eq!(serde_json::to_string(&caller).unwrap(), json);
+            assert_eq!(serde_json::from_str::<Caller>(json).unwrap(), caller);
+        }
+        // Over TLS there is always a name, and it has the form of ours.
+        for other in [
+            r#""StrangerOverTls""#,
+            r#"{"StrangerOverTls":null}"#,
+            r#"{"StrangerOverTls":"101"}"#,
+            r#"{"Stranger":"d3f9c2a81b7e4d605"}"#,
+            r#""stranger""#,
+        ] {
+            assert!(serde_json::from_str::<Caller>(other).is_err(), "{other}");
+        }
+    }
 }

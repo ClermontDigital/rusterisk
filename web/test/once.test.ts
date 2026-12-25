@@ -27,6 +27,7 @@ const NEW_PHONE = {
 };
 const SCAN = { enrolment: "e1", totp_secret: "ABCDEFGH", totp_url: "otpauth://totp/x?secret=ABCD" };
 const CODES = { recovery_codes: ["first-code", "second-code"] };
+const INVITATION = { setup_code: "the-setup-code", expires_at: "2026-02-01T09:30:00Z" };
 const SIGNED_OUT = new Refused(401, "unauthorized");
 
 async function addExtension(page: Page): Promise<void> {
@@ -34,6 +35,10 @@ async function addExtension(page: Page): Promise<void> {
   page.type("Name", "Kitchen");
   await page.click("Add extension");
 }
+
+const COVERED =
+  "This is covered because the person who was shown it may have gone. It is still here because " +
+  "the server cannot show it a second time.";
 
 /** Everything that someone could press by mistake, or that could happen by itself. */
 async function tryToLoseIt(page: Page): Promise<void> {
@@ -71,11 +76,51 @@ test("a new phone's password waits, through Cancel, Escape, Back and the end of 
 
   isIn = false;
   await tryToLoseIt(page);
+  await page.sees(COVERED);
   assert.ok(page.says("Name"), "the page to sign in is behind it");
-  assert.ok(page.says("You were signed out"));
-  assert.ok(page.says("the only password"));
+  assert.match(words(page.dialog()), /^Set up the phone for 102/);
+  assert.ok(!document.body.innerHTML.includes("the only password"), "someone else may be here");
+  assert.ok(asksFirst(), "the browser asks before the page goes");
+  await page.click("Show it again");
+  await page.sees("the only password");
+  await tryToLoseIt(page);
+  assert.ok(page.says("the only password"), "someone is reading it");
   await page.click("I have entered or saved them");
   await until("it is gone", () => !page.says("the only password"));
+});
+
+test("what one person was shown is covered for the next, whoever that is", async () => {
+  const states = [{ state: "signed_out" }, { ...ANNA, account: { name: "ben" } }];
+  for (const next of states) {
+    let session: object = ANNA;
+    const answers = { "GET session": () => session, "POST accounts": () => INVITATION };
+    const page = open("/account", server(answers));
+    await page.click("Invite another person");
+    await page.confirm();
+    await page.click("Make a setup code");
+    await page.sees("the-setup-code");
+    session = next;
+    page.comeBack();
+    await page.sees(COVERED);
+    assert.ok(!document.body.innerHTML.includes("the-setup-code"));
+    await page.click("Show it again");
+    await page.sees("the-setup-code");
+  }
+
+  // The session of a new account can end before this page has heard of it.
+  const answers = {
+    "GET session": () => ({ state: "signed_out" }),
+    "POST setup/start": () => SCAN,
+    "POST setup/finish": () => CODES,
+  };
+  const page = open("/setup", server(answers));
+  await setUp(page);
+  await page.sees("first-code");
+  page.comeBack();
+  await page.sees("Show it again");
+  assert.ok(!document.body.innerHTML.includes("first-code"));
+  await page.click("Show it again");
+  await page.sees("first-code");
 });
 
 test("a desk phone's password waits as well", async () => {
@@ -167,7 +212,7 @@ test("a new desk phone is ready only when the call engine takes it", async () =>
 });
 
 test("an invitation waits", async () => {
-  const making = held(() => ({ setup_code: "the-setup-code", expires_at: "2026-02-01T09:30:00Z" }));
+  const making = held(() => INVITATION);
   const page = open("/account", server({ "POST accounts": making.answer }));
   await page.click("Invite another person");
   await page.confirm();
@@ -294,7 +339,7 @@ test("recovery codes can be saved as a file, and printed", async (t) => {
   await until("it is let go", () => resolveObjectURL(saved?.address ?? "") === undefined);
 });
 
-const IN_CLIPBOARD = "It is in the clipboard until something else is copied.";
+const IN_CLIPBOARD = "It is in the clipboard at least until something else is copied.";
 
 test("only what was copied last is said to be in the clipboard", async (t) => {
   hurry(t);

@@ -6,7 +6,7 @@ use std::{
 };
 
 use calls::{Earlier, Exchange, Input, Output};
-use types::{Caller, Cause, Dialled, Gone, Lane, Now, Repeatable, Sdp, SignalEvent};
+use types::{Caller, Cause, Dialled, Gone, Lane, Now, Repeatable, Sdp, SignalEvent, WayIn};
 
 use super::{shelf::Shelf, *};
 use crate::{
@@ -76,7 +76,7 @@ fn the_exchange_soon_knows_as_many_calls_for_help_as_there_can_be() {
         entry: Entry::Emergency {
             record: types::RecordId::generate(&mut Repeatable::new(n.into())),
             by: match n < strangers {
-                true => Caller::Stranger,
+                true => Caller::Stranger(WayIn::LocalNetwork),
                 false => Caller::Device(device(n)),
             },
             address: Ipv4Addr::from_bits(Ipv4Addr::new(10, 0, 0, 0).to_bits() + n).into(),
@@ -112,7 +112,11 @@ fn the_next_engine_goes_on_counting_calls_for_help() {
     let phone = types::DeviceId::parse("d3f9c2a81b7e4d605").unwrap();
     let new_exchange = || {
         let site = Arc::new(test_support::site());
-        Exchange::new(calls::Settings::default(), site, Box::new(Repeatable::new(1)))
+        Exchange::new(
+            calls::Settings::default(),
+            site,
+            Box::new(Repeatable::new(1)),
+        )
     };
     let now = |seconds, since_start| Now {
         since_start: Duration::from_secs(since_start),

@@ -535,7 +535,7 @@ mod tests {
     use std::future::{pending, ready};
 
     use sip::Home;
-    use types::{ContactState, Dialled, Registration, Timestamp};
+    use types::{ContactState, Dialled, DigestSum, Registration, SipDigest, Timestamp, WayIn};
 
     use super::*;
     use crate::{
@@ -543,8 +543,10 @@ mod tests {
         files::made_up::MadeUp,
         kept::Kept,
         queue::queue,
-        test_support::{Diary, HERE, LANES, LONG, hear, leg, phone, record, signed_in},
-        world::SystemRandom,
+        test_support::{
+            Diary, HERE, LANES, LONG, desk_phone_was_here, hear, leg, new_sip, phone, record,
+            signed_in,
+        },
     };
 
     #[derive(Debug, PartialEq, Eq)]
@@ -697,6 +699,7 @@ mod tests {
             contact: "sip:phone@192.168.1.5".into(),
             address: ([192, 168, 1, 5], 5060).into(),
             seconds_left: 60,
+            signed_with: None,
         }
     }
 
@@ -715,7 +718,7 @@ mod tests {
         let from = [
             (Caller::Device(device(1)), [192, 168, 1, 5], true),
             (Caller::Device(device(1)), there, false),
-            (Caller::Stranger, there, false),
+            (Caller::Stranger(WayIn::LocalNetwork), there, false),
         ];
         from.map(|(by, address, is_at_home)| {
             let entry = Entry::Emergency {
@@ -1023,7 +1026,7 @@ mod tests {
             bench.says(SignalEvent::Called {
                 leg: called,
                 record: record(),
-                from: Caller::Stranger,
+                from: Caller::Stranger(WayIn::LocalNetwork),
                 address: HERE.into(),
                 is_at_home: false,
                 dialled: Dialled::parse("000").unwrap(),
@@ -1212,9 +1215,7 @@ mod tests {
                 let pulse = Pulse::default();
                 tokio::join!(bench.thread.run(pending(), &pulse), calls);
             }
-            // A phone can have a new password since then, and must not ring where it was.
-            let phones = usize::from(!is_late);
-            assert_eq!(bench.told.take()[0], Told::Restored(phones, 3));
+            assert_eq!(bench.told.take()[0], Told::Restored(1, 3));
             let events: Vec<_> = std::iter::from_fn(|| bench.events.next()).collect();
             assert_eq!(events[0], Input::Attempts(expected));
             assert_eq!(events.len(), if is_late { 1 } else { 2 });
@@ -1240,7 +1241,7 @@ mod tests {
         let comes = Told::Site(site.revision, ComesFrom::Disk);
         let order = Order::Site(site, ComesFrom::Disk, use_it);
         bench.thread.carry_out(order);
-        assert_eq!(bench.told.take(), [comes, Told::Restored(0, 1)]);
+        assert_eq!(bench.told.take(), [comes, Told::Restored(1, 1)]);
         assert_eq!(bench.events.next(), Some(Input::Attempts(expected)));
     }
 
@@ -1253,27 +1254,27 @@ mod tests {
             groups: Vec::new(),
             ..crate::test_support::site()
         };
-        let settings = sip::Settings {
-            office: SocketAddr::from((HERE, 5060)),
-            public: None,
-            local: vec!["192.168.1.0/24".parse().unwrap()],
-            emergency_without_sign_in: true,
-        };
-        let (site, random) = (crate::test_support::site(), SystemRandom::new().unwrap());
-        let mut sip = Sip::new(settings, Arc::new(site), Box::new(random));
+        let mut sip = new_sip(Arc::new(crate::test_support::site()));
         let (now, mut out) = (Clock::start().now(), Out::default());
         let [there, at_home] = [[192, 168, 1, 5], [192, 168, 1, 9]].map(IpAddr::from);
         let kept = Places {
-            phones: vec![Registration {
-                device: phone.clone(),
-                ..was_here(1)
-            }],
+            phones: vec![desk_phone_was_here()],
             homes: vec![Home {
                 device: phone.clone(),
                 address: at_home,
                 missing: Duration::from_secs(7),
             }],
         };
+        // The places are of an engine that did not write down with which password, or the phone has
+        // another one by now.
+        let digest = SipDigest::parse(&"0".repeat(32)).unwrap();
+        for signed_with in [None, Some(DigestSum::of(&digest))] {
+            let mut others = kept.clone();
+            others.phones[0].signed_with = signed_with;
+            Signalling::restore(&mut sip, now, others.clone(), &mut out);
+            others.phones.clear();
+            assert_eq!(sip.places(now), others);
+        }
         Signalling::restore(&mut sip, now, kept.clone(), &mut out);
         assert_eq!(sip.places(now), kept);
         for (from, stays) in [(ComesFrom::Disk, true), (ComesFrom::Server, false)] {
