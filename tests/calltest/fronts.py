@@ -1,6 +1,7 @@
 """What only the containers of the fronts can show: how much memory the kernel counts against each of
 them, and against the server, when every place is taken and nobody reads. That many newcomers at once
-all get an answer then. And that the front for desk phones is well while there is nobody behind it.
+all get an answer then. That clients wait for a server that is away. And that the front for desk
+phones is well while there is nobody behind it.
 """
 
 import collections
@@ -11,10 +12,11 @@ import socket
 import ssl
 import statistics
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from .certificates import AUTHORITY
 from .crowd import BURST, PLACES, UNFINISHED
-from .host import host
+from .host import host, kill, start, stop
 from .memory import SEEN
 from .office import NAME, Office
 from .results import WORK, Failed, check, wait_until
@@ -36,7 +38,8 @@ NEWCOMER_WAITS = 1  # seconds
 HEALTHY_WITHIN = 1  # second
 BURSTS = 20
 PHONES_NAME = "phones.pbx.example"  # as run.sh has it
-ENGINE_AWAY = 5  # seconds that a front waits for whoever is behind it
+AWAY = 5  # seconds that a front waits for whoever is behind it
+A_VISITOR_EACH = 0.25  # seconds
 # What the kernel counts for a container, in this order: the memory of its program, files that were
 # read, what waits in connections over TCP, and what else it holds. What waits in a Unix socket is in
 # the last one, and counts for whoever has sent it.
@@ -243,13 +246,74 @@ def wait_until_the_crowd_has(is_right, timeout, what):
     wait_until(has, timeout, f"the crowd to have {what}")
 
 
+def server_is_away(office, again):
+    """People go on coming, and the front holds them until the server is back, but not for ever."""
+    office.hang_up()
+    told = []
+    # Killed, for longer than anybody waits. Then stopped, and made anew.
+    for goes, comes_back, away in ((kill, start, AWAY + 1.5), (stop, host, 1)):
+        goes("server")
+        gone = time.monotonic()
+        visitors = int((away + 2) / A_VISITOR_EACH)
+        with ThreadPoolExecutor(visitors) as pool:
+            visits = pool.map(visit, [n * A_VISITOR_EACH for n in range(visitors)])
+            time.sleep(away)
+            comes_back("server")
+        office.agree(again)
+        told.append(who_waited(list(visits), gone, away > AWAY))
+    return "\n".join(told)
+
+
+def visit(after):
+    """Somebody comes after so many seconds, and wants the page. Returns when that was, how long it
+    took, and what came.
+    """
+    time.sleep(after)
+    visitor, came = Office(), time.monotonic()
+    visitor.patience = 2 * AWAY
+    try:
+        got, _ = visitor.ask("GET", "/")
+    except Exception as e:  # whatever it is, the test says so
+        got = repr(e)
+    took = time.monotonic() - came
+    visitor.hang_up()
+    return came, took, got
+
+
+def who_waited(visits, gone, some_too_long):
+    """Whether each had the page as soon as there was one, or was let go before that."""
+    pages = [came + took for came, took, got in visits if got == 200]
+    check(pages, f"nobody has had a page: {visits}")
+    back = min(pages)
+    let_go, waited = [], []
+    for came, took, got in visits:
+        if got != 200:
+            let_go.append(took)
+            # The front looks for the server ten times in a second.
+            right = AWAY - 1 < took < AWAY + 1 and came + took < back + 0.5
+        elif came < back:
+            waited.append(took)
+            right = took < AWAY + 1
+        else:
+            right = took < NEWCOMER_WAITS
+        check(right, f"the first page came {back - gone:.1f} s after the server had gone. Somebody "
+                     f"who came after {came - gone:.1f} s got {got}, and that took {took:.1f} s")
+    check(waited, "nobody has waited for the server")
+    if some_too_long:
+        check(let_go, "nobody was let go, and the server was away for so long")
+        check(max(waited) > AWAY - 2, f"nobody has waited for longer than {max(waited):.1f} s")
+    others = f", and {len(let_go)} were let go, the first after {min(let_go):.1f} s" if let_go else ""
+    return (f"the first page came {back - gone:.1f} s after the server had gone\n"
+            f"{len(waited)} waited for it, for {max(waited):.1f} s at most{others}")
+
+
 def phones_without_engine():
     """The program is there, and what it passes phones on to is not."""
     host("front", "phones", "phones-front", "desks")
     host("healthy", "phones-front")
     browser = ssl.create_default_context(cafile=AUTHORITY)
     browser.maximum_version = ssl.TLSVersion.TLSv1_2  # as an old phone
-    with socket.create_connection(("phones-front", 5061), timeout=2 * ENGINE_AWAY) as plain, \
+    with socket.create_connection(("phones-front", 5061), timeout=2 * AWAY) as plain, \
          browser.wrap_socket(plain, server_hostname=PHONES_NAME) as phone:
         started = time.monotonic()
         try:
@@ -260,6 +324,6 @@ def phones_without_engine():
             got = b""
         took = time.monotonic() - started
     check(not got, f"somebody has answered {got}")
-    check(ENGINE_AWAY - 1 < took < ENGINE_AWAY + 2, f"it was let go after {took:.1f} s")
+    check(AWAY - 1 < took < AWAY + 2, f"it was let go after {took:.1f} s")
     host("says", "phones-front", "engine_away")
     return f"a phone with TLS 1.2 was let go after {took:.1f} s"
