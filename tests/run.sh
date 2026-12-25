@@ -277,7 +277,8 @@ carry_out() {
     stop) docker stop --timeout 10 "$run-$2" ;;
     start) remember "$2" && docker start "$run-$2" ;;
     state)
-      docker inspect --format '{{.State.Running}} {{.State.ExitCode}} {{.RestartCount}}' "$run-$2"
+      docker inspect "$run-$2" --format \
+        '{{with .State}}{{.Running}} {{.ExitCode}} {{$.RestartCount}} {{.OOMKilled}} {{.StartedAt}}{{end}}'
       ;;
     # No desk phone is gone, and yes. There are no accounts here, so any name will do. The server
     # ends for this, sometimes before the command does, and then Docker calls that a failure. So
