@@ -933,6 +933,7 @@ dependencies = [
 name = "front"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "preface",
  "rcgen",
  "rustix",
@@ -941,6 +942,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "webs",
  "zeroize",
 ]
 

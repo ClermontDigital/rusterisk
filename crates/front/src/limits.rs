@@ -31,6 +31,10 @@ pub const LEAVERS: usize = 64;
 pub const AWAY: Duration = Duration::from_secs(5);
 /// Between two tries to reach it.
 pub const AWAY_PAUSE: Duration = Duration::from_millis(100);
+/// A request to be a phone has this long to arrive whole, from its first byte.
+pub const OPENING: Duration = Duration::from_secs(5);
+/// And its answer has this long to go out, whatever it is.
+pub const OPENING_ANSWER: Duration = Duration::from_secs(5);
 
 /// Places for connections whose handshake has not ended.
 pub const UNFINISHED: usize = 100;
