@@ -1,10 +1,12 @@
 //! What happens to a call, by who calls and what they dialled. The order of the rules is here, and
 //! the site only fills it in.
 
-use link::{Device, Extension, OutsideNumber, Site, Target, Trunk};
+use std::collections::VecDeque;
+
+use link::{Budget, Device, Extension, OutsideNumber, Site, Target, Trunk};
 use types::{
     Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, FullNumber, GivenName, OfficeId,
-    Shown, SoundKind, TrunkId, WayIn, Where,
+    Place, Shown, SoundKind, TrunkId, WayIn, Where,
 };
 
 use crate::{
@@ -28,15 +30,39 @@ pub struct OrdinaryPlan {
     pub first: Step,
 }
 
+impl OrdinaryPlan {
+    pub fn goes_out(&self) -> bool {
+        matches!(self.first, Step::Outside(_))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Step {
     To(Target),
+    Outside(Outside),
     /// Something breaks here, to see what a fault does.
     #[cfg(any(test, feature = "faults"))]
     Break,
     /// The same in `crates/sound`.
     #[cfg(any(test, feature = "faults"))]
     BreakSound,
+}
+
+/// A call to the public network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outside {
+    pub number: FullNumber,
+    /// Whose minutes it uses up, besides those of the line.
+    pub budgets: Vec<Budget>,
+    /// The lines that it can take, the best one first.
+    pub ways: VecDeque<Way>,
+}
+
+/// A line, and which of our numbers a call shows there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Way {
+    pub trunk: TrunkId,
+    pub shown: FullNumber,
 }
 
 /// For every phone, emergency numbers come before everything else, also before an extension with
@@ -137,14 +163,106 @@ pub fn plan(
     // It may have been removed since it signed in.
     let (own, device) = owner(site, id).ok_or(Cause::NotAllowed)?;
     let first = fault(dialled).or_else(|| inside(site, dialled).map(Step::To));
+    let first = match first {
+        Some(first) => first,
+        None => outside(site, own, office(site, from, address), dialled)?,
+    };
     Ok(OrdinaryPlan {
         sound: sound_of(device.kind, address.ip()),
         shown: Shown {
             number: Some(own.number.as_str().into()),
             name: Some(own.name.as_str().into()),
         },
-        first: first.ok_or(Cause::NotFound)?,
+        first,
     })
+}
+
+/// What somebody in this office has dialled, if it is a number of the public network and nobody in
+/// the site has it as well.
+fn full_number(site: &Site, office: Option<OfficeId>, dialled: &Dialled) -> Option<FullNumber> {
+    if inside(site, dialled).is_some() {
+        return None;
+    }
+    let mut offices = site.offices.iter();
+    let office = office.and_then(|id| offices.find(|office| office.id == id));
+    FullNumber::read(dialled, office.map_or("", |office| &office.area_code))
+}
+
+/// What the journal says was dialled. A number of the public network has one form there, however
+/// somebody has written it.
+pub fn written(site: &Site, call: Ordinary<'_>, address: Where) -> Dialled {
+    let Ordinary { from, dialled } = call;
+    let number = match from {
+        Caller::Device(_) => full_number(site, office(site, from, address), dialled),
+        Caller::Trunk(_) | Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => None,
+    };
+    let number = number.and_then(|number| Dialled::parse(number.as_str()));
+    number.unwrap_or_else(|| dialled.clone())
+}
+
+/// A colleague dials what nobody here has. The error is why the call does not go out.
+fn outside(
+    site: &Site,
+    own: &Extension,
+    office: Option<OfficeId>,
+    dialled: &Dialled,
+) -> Result<Step, Cause> {
+    let number = full_number(site, office, dialled).filter(|_| !site.trunks.is_empty());
+    let number = number.ok_or(Cause::NotFound)?;
+    // One of our own does not go out to come in again. That would take two places and cost money.
+    if let Some(ours) = site.numbers.iter().find(|it| it.number == number) {
+        return Ok(Step::To(ours.target.clone()));
+    }
+    let mut budgets = vec![Budget::Site, Budget::Extension(own.id)];
+    let is_open = match number.place() {
+        Place::Home(kind) => site.allowed.contains(&kind),
+        Place::Overseas(country) => {
+            budgets.push(Budget::Overseas);
+            let spending = site.spending.as_ref();
+            spending.is_some_and(|spending| spending.overseas.contains(&country))
+        }
+        Place::Closed => false,
+    };
+    if !is_open || own.minutes_a_day == Some(0) {
+        return Err(Cause::NotAllowed);
+    }
+    Ok(Step::Outside(Outside {
+        number,
+        budgets,
+        ways: ways(site, own, office),
+    }))
+}
+
+/// First the line of the number that this person shows, or else the first one of the office. After
+/// it come all others in the order of the site. There the call shows the main number, because a
+/// provider takes no number that is not on the line.
+fn ways(site: &Site, own: &Extension, office: Option<OfficeId>) -> VecDeque<Way> {
+    let main = |line: &Trunk| Way {
+        trunk: line.id,
+        shown: line.main_number.clone(),
+    };
+    let of_number = own.shows.as_ref().and_then(|shows| {
+        let number = site.numbers.iter().find(|it| it.number == *shows)?;
+        let line = site.trunks.iter().find(|it| it.id == number.trunk)?;
+        Some(Way {
+            trunk: line.id,
+            shown: shows.clone(),
+        })
+    });
+    let of_office = || {
+        let mut lines = site.trunks.iter();
+        let line = lines.find(|line| Some(line.office) == office);
+        line.or(site.trunks.first()).map(main)
+    };
+    let first = of_number.or_else(of_office);
+    let is_first = |way: &Way| first.as_ref().is_some_and(|it| it.trunk == way.trunk);
+    let others: Vec<_> = site
+        .trunks
+        .iter()
+        .map(main)
+        .filter(|it| !is_first(it))
+        .collect();
+    first.into_iter().chain(others).collect()
 }
 
 /// A call comes in on this line for one of our numbers. Which line that is does not matter, because

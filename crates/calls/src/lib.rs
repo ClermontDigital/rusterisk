@@ -9,7 +9,7 @@
 //! `places` says how many of those there can be, and whose. `help` says which line gets such a call,
 //! and when another one is tried as well, `room` keeps what was made for them on a full line, and
 //! `reach` knows whether anybody is still there. `redials` is about those who hang up on emergency
-//! services again and again.
+//! services again and again, and `minutes` about what calls to the outside use up.
 
 mod call;
 mod complaints;
@@ -17,6 +17,7 @@ mod emergency;
 mod exchange;
 mod help;
 mod leg;
+mod minutes;
 mod places;
 mod plan;
 mod reach;

@@ -315,7 +315,7 @@ pub enum Way {
 }
 
 /// What has a number of minutes to the outside that may be used up in 24 hours.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Budget {
     Site,
     Overseas,
