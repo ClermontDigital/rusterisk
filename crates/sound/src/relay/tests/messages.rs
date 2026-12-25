@@ -180,8 +180,12 @@ fn nobody_can_leave_one_in_a_call_or_in_one_for_help() {
     // Such a call goes on whatever the exchange gets wrong.
     assert_eq!(bench.order(SoundOrder::TakeMessage { leg }), []);
     assert_eq!(bench.listen(SECOND), []);
-    let packet = rtp(8, 1, 0, 1, &[1; 160]);
-    assert_eq!(says(&mut bench, &packet).0, []);
+    let mut packet = rtp(8, 1, 0, 1, &[1; 160]);
+    let (now, from) = (bench.now(), A_AT.parse().unwrap());
+    let sound = &mut bench.sound;
+    sound.received(now, 10000, from, &mut packet, &mut bench.out);
+    assert_eq!(bench.out.events, [SoundEvent::FirstSound { leg }]);
+    assert_eq!(bench.out.recorded, []);
 }
 
 /// Somebody takes the call after all, and talks to whoever has called.

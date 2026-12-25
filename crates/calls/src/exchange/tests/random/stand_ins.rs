@@ -624,7 +624,7 @@ impl Sound {
                 self.legs.get_mut(&leg).unwrap().withdraw(id);
                 return true;
             }
-            SoundOrder::Play { leg, .. } => {
+            SoundOrder::Play { leg, .. } | SoundOrder::TakeMessage { leg } => {
                 let it = self.legs.get_mut(&leg).unwrap();
                 it.plays = true;
                 it.is_ready = false;

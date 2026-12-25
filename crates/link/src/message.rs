@@ -8,8 +8,8 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 use types::{
     CallId, Caller, Cause, DatabaseId, DeviceId, Dialled, ExtensionId, ExtensionNumber, FullNumber,
-    GivenName, JournalId, KeyHash, OfficeId, PhoneModel, RecordId, RequestId, Timestamp, TrunkId,
-    TrunkState, UseId, WayIn, Where, limits,
+    GivenName, JournalId, KeyHash, MessageId, OfficeId, PhoneModel, RecordId, RequestId, Timestamp,
+    TrunkId, TrunkState, UseId, WayIn, Where, limits,
 };
 
 use crate::{Broken, Site};
@@ -151,6 +151,14 @@ pub enum Entry {
         by: Party,
         /// Who has left the call for that. `None` for the first answer.
         instead_of: Option<Party>,
+    },
+    /// Nobody has answered, and whoever called has left this message for the extension. Its files are
+    /// on the disk by now.
+    MessageLeft {
+        record: RecordId,
+        extension: ExtensionId,
+        message: MessageId,
+        seconds: u32,
     },
     /// The two calls of whoever has transferred are one now, and `into` is its name.
     Joined {
