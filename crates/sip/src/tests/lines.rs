@@ -1,7 +1,9 @@
 //! Calls out on a phone line.
 
 use link::{NumberFormat, ShownIn, Trunk, check, sample};
-use types::{CallId, Dialled, FullNumber, OfferId, Refusal, Side, ToSend, TrunkId, limits};
+use types::{
+    CallId, Dialled, FullNumber, OfferId, Presence, Refusal, Side, ToSend, TrunkId, limits,
+};
 
 use super::*;
 use crate::message::ALLOW;
@@ -987,5 +989,85 @@ fn a_provider_that_has_forgotten_a_call_for_help_does_not_end_it() {
         world.nothing_went_out();
         world.no_event();
         assert_eq!(world.sip.open(), [leg]);
+    }
+}
+
+/// A machine in front of the others can say no for ever, and know nothing of the call.
+#[test]
+fn of_a_line_only_a_yes_to_our_question_counts() {
+    for (leg, called) in [(urgent(1), help("000")), (leg(1), mobile())] {
+        let mut world = world(vec![line()]);
+        call_out(&mut world, leg, 1, called);
+        let invite = world.got_one(PROVIDER, "INVITE");
+        world.send(PROVIDER, &invite.reply("200 OK", "p", ANSWER));
+        world.got_one(PROVIDER, "ACK");
+        world.events.clear();
+        // Without a status, it says nothing.
+        let asks = |world: &mut World, status: Option<&str>, phone: Presence| {
+            world.order(SignalOrder::Ask { leg });
+            let question = world.got_one(PROVIDER, "OPTIONS");
+            match status {
+                Some(status) => world.send(PROVIDER, &question.reply(status, "", "")),
+                None => world.wait(33.0),
+            }
+            let asked = SignalEvent::Asked { leg, phone };
+            assert_eq!(world.event(), asked, "{leg:?}: {status:?}");
+            world.packets.clear();
+        };
+        let forgotten = match leg.lane {
+            Lane::Emergency => Presence::Gone,
+            Lane::Ordinary => Presence::Mute,
+        };
+        for silent in [Presence::Mute, Presence::Gone] {
+            for status in [
+                "302 Moved Temporarily",
+                "401 Unauthorized",
+                "404 Not Found",
+                "405 Method Not Allowed",
+                "407 Proxy Authentication Required",
+                "501 Not Implemented",
+                "503 Service Unavailable",
+                "603 Decline",
+            ] {
+                asks(&mut world, Some(status), Presence::Mute);
+            }
+            asks(&mut world, Some("481 Unknown"), forgotten);
+            asks(&mut world, None, silent);
+            asks(&mut world, Some("202 Accepted"), Presence::Replied);
+        }
+        // None of it ends a call.
+        world.wait(300.0);
+        world.nothing_went_out();
+        world.no_event();
+        assert_eq!(world.sip.open(), [leg]);
+    }
+}
+
+/// Or it reaches a machine that does not have the call.
+#[test]
+fn our_question_goes_the_way_that_the_provider_has_named() {
+    for (leg, called) in [(urgent(1), help("000")), (leg(1), mobile())] {
+        let mut world = world(vec![line()]);
+        call_out(&mut world, leg, 1, called);
+        let invite = world.got_one(PROVIDER, "INVITE");
+        let ok = invite.reply("200 OK", "p", ANSWER).replace(
+            &format!("Contact: <sip:ben@{BEN_AT}>"),
+            "Record-Route: <sip:203.0.113.10;lr;to=b>, <sip:203.0.113.20:5070;lr>\r\n\
+             Contact: <sip:call-7@203.0.113.30:5080;node=3>",
+        );
+        world.send(PROVIDER, &ok);
+        world.got_one(PROVIDER, "ACK");
+        world.events.clear();
+        for _ in 0..2 {
+            world.order(SignalOrder::Ask { leg });
+            let question = world.got_one(PROVIDER, "OPTIONS");
+            let start = "OPTIONS sip:call-7@203.0.113.30:5080;node=3 SIP/2.0";
+            assert_eq!(question.start(), start);
+            let routes = ["<sip:203.0.113.20:5070;lr>", "<sip:203.0.113.10;lr;to=b>"];
+            assert_eq!(question.all("Route"), routes);
+            assert_eq!(question.tag("To"), "p");
+            world.send(PROVIDER, &question.reply("200 OK", "", ""));
+            world.event();
+        }
     }
 }
