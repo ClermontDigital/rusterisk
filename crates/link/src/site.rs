@@ -1,14 +1,14 @@
 //! Everything the engine has to know about a site: who has which phone, the lines to the outside,
 //! and where a call goes.
 
-use std::{collections::HashSet, fmt, net::IpAddr};
+use std::{collections::HashSet, fmt};
 
 use jiff::civil::Date;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use types::{
     CountryCode, DatabaseId, DeviceId, DeviceKind, DisplayName, ExtensionId, ExtensionNumber,
     FullNumber, GroupId, KeyHash, Net, NumberKind, OfficeId, Origin, ScheduleId, Secret, SipDigest,
-    TrunkId,
+    TrunkId, Where,
 };
 
 use crate::{FORMAT, PhoneStatus};
@@ -21,9 +21,9 @@ pub struct Site {
     pub revision: u64,
     /// Such as `Australia/Brisbane`.
     pub zone: Box<str>,
-    /// The network that a phone calls from decides to which one it belongs. If none fits, it is the
-    /// one that the phone names, then the one of the number that its extension shows, or else the
-    /// first one.
+    /// The network that a phone calls from decides to which one it belongs. Over TLS there is no such
+    /// network. If none fits, it is the one that the phone names, then the one of the number that its
+    /// extension shows, or else the first one.
     pub offices: Vec<Office>,
     pub extensions: Vec<Extension>,
     /// Calls to the outside try them in this order.
@@ -362,8 +362,13 @@ impl Site {
         self.revision == 0 && self.extensions.iter().all(|it| it.devices.is_empty())
     }
 
-    /// The one whose network this address is in.
-    pub fn office_at(&self, address: IpAddr) -> Option<OfficeId> {
+    /// The one whose network this address is in. An address that the front says proves nothing, so
+    /// it is in no office, whatever it looks like and whoever comes from there.
+    pub fn office_at(&self, address: Where) -> Option<OfficeId> {
+        let address = match address {
+            Where::Direct(address) => address,
+            Where::Front(_) => return None,
+        };
         let has_it = |office: &&Office| office.networks.iter().any(|net| net.contains(address));
         self.offices.iter().find(has_it).map(|office| office.id)
     }

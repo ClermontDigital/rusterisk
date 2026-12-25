@@ -11,7 +11,7 @@ use std::{net::SocketAddr, time::Duration};
 
 use types::{
     Caller, Cause, DeviceId, Gone, Lane, LegId, Presence, Random, RecordId, Refusal, Rejection,
-    Sdp, Shown, SignalEvent, limits,
+    Sdp, Shown, SignalEvent, WayIn, limits,
 };
 
 use crate::{
@@ -188,7 +188,9 @@ impl Party {
     /// The name of the call, if the other end may know it.
     fn told(&self) -> Option<RecordId> {
         match self.peer {
-            Caller::Device(_) | Caller::Stranger(_) => Some(self.record),
+            Caller::Device(_) | Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => {
+                Some(self.record)
+            }
             Caller::Trunk(_) => None,
         }
     }
@@ -271,7 +273,7 @@ impl Leg {
     pub fn device(&self) -> Option<&DeviceId> {
         match &self.peer {
             Caller::Device(device) => Some(device),
-            Caller::Stranger(_) | Caller::Trunk(_) => None,
+            Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => None,
         }
     }
 

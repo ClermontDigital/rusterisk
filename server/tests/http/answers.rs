@@ -4,7 +4,7 @@
 use std::{cell::RefCell, fs, time::Duration};
 
 use ::types::{
-    Caller, DeviceId, Dialled, FullNumber, OfficeId, RecordId, Timestamp, TrunkId, WayIn,
+    Caller, DeviceId, Dialled, FullNumber, OfficeId, RecordId, Timestamp, TrunkId, WayIn, Where,
 };
 use link::{EmergencyState, EngineStatus, Entry, Event, OfficeStatus, Store, Tried};
 use rusterisk_server::{
@@ -207,7 +207,7 @@ async fn about_calls_for_help() -> Value {
         let call = Entry::Emergency {
             record: RecordId::parse(&"a".repeat(32)).unwrap(),
             by,
-            address: [192, 0, 2, 7].into(),
+            address: Where::Direct([192, 0, 2, 7].into()),
             dialled: Dialled::parse("000").unwrap(),
             office: Some(OfficeId(1)),
             tried,
@@ -403,7 +403,7 @@ async fn about_second_places() -> Value {
         ("103", "192.0.2.20", "2001:db8::7"),
     ] {
         let mut phone = fake_engine::phone(&username(&test.create(number).await));
-        phone.address = address.parse().unwrap();
+        phone.address = Where::Direct(address.parse().unwrap());
         phone.also_at = also_at.parse().ok();
         phones.push(phone);
     }

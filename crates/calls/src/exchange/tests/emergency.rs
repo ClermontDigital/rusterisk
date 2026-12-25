@@ -91,7 +91,7 @@ impl Bench {
             leg,
             record: record_of(leg),
             from: caller(),
-            address: place("101", 1).address,
+            address: Where::Direct(place("101", 1).address),
             is_at_home: true,
             dialled: Dialled::parse("000").unwrap(),
             unknown: None,
