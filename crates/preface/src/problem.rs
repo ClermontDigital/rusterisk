@@ -9,8 +9,9 @@
 //!
 //! Each line is a word, a count since that front started, and the Unix second of the last time.
 //! A word that is not there has not happened, or is not true now. The words stand in the order of
-//! [`Problems`], each at most once, and there is one way to write a file. `current_refused` says
-//! that the newest file is not what the front shows, whatever the reason.
+//! [`Problems`], each at most once, and there is one way to write a file. `current_refused` is
+//! there while `current.pem` exists and does not pass now, whatever the reason: then it is not
+//! what the front shows, or it is shown only because it was in use before it ended.
 //!
 //! Whoever reads it skips a word that it does not know, so that a later front can say more. It
 //! believes nothing else that is not in this form. Any stranger can make a phone's word count, so
@@ -42,11 +43,11 @@ pub struct Problems {
     /// The front has no certificate that it could use, and refuses every client. There only while
     /// that is so.
     pub no_certificate: Option<Entry>,
-    /// `current.pem` is there and is not what the front shows, so the front goes on with what it
-    /// had. The word stands for every reason: a chain that does not lead to a root that desk
-    /// phones know, a key or a name that does not fit, a file that cannot be read, and an
-    /// expired certificate that a front shows at its start because it has nothing better. The
-    /// log of the front has the reason. There only while that is so.
+    /// `current.pem` is there and does not pass now, whatever the reason. Then it is not what
+    /// the front shows, and the front goes on with what it had: its chain does not lead to a
+    /// root that desk phones know, its key or its name does not fit, or it cannot be read. Or it
+    /// is shown only because it was in use before it ended, or because a front had nothing
+    /// better at its start. The log of the front has the reason. There only while that is so.
     pub current_refused: Option<Entry>,
     /// Clients that refused our certificate because they do not know its root.
     pub phone_unknown_root: Option<Entry>,
