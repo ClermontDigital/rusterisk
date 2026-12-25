@@ -181,6 +181,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # So that the engine gets the buffer for sending that it asks for.
+      - run: sudo sysctl -w net.core.wmem_max=1048576
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
       # This feature adds numbers that make the engine fail on purpose when someone dials them.
       - run: cargo test --locked --package engine --features faults --test faults
@@ -277,6 +279,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # So that the engine gets the buffer for sending that it asks for.
+      - run: sudo sysctl -w net.core.wmem_max=1048576
       # Docker Hub sometimes refuses one of GitHub's machines for a moment.
       - run: |
           docker build --file server/Dockerfile --tag rusterisk-server . || {
@@ -520,6 +524,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # So that the engine gets the buffer for sending that it asks for.
+      - run: sudo sysctl -w net.core.wmem_max=1048576
       # They come with GitHub's machine, so one of them can be why this job fails all at once.
       - name: Which Chrome, Node and Docker this is
         run: |
@@ -751,6 +757,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # So that the engine gets the buffer for sending that it asks for.
+      - run: sudo sysctl -w net.core.wmem_max=1048576
       # First, because checks that let something bad pass would make the calls worthless.
       - run: tests/run.sh --selftest
       - run: tests/run.sh
@@ -776,6 +784,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # So that the engine gets the buffer for sending that it asks for.
+      - run: sudo sysctl -w net.core.wmem_max=1048576
       - run: tests/run.sh --server
 
   both:
@@ -787,6 +797,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # So that the engine gets the buffer for sending that it asks for.
+      - run: sudo sysctl -w net.core.wmem_max=1048576
       # Both wait most of the time. Together they build the images only once.
       - run: |
           tests/run.sh --disks > "$RUNNER_TEMP/disks" 2>&1 &
@@ -804,6 +816,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # So that the engine gets the buffer for sending that it asks for.
+      - run: sudo sysctl -w net.core.wmem_max=1048576
       - run: .github/quietly.sh 15 tests/run.sh --hostile
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() }}
@@ -820,6 +834,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # So that the engine gets the buffer for sending that it asks for.
+      - run: sudo sysctl -w net.core.wmem_max=1048576
       - run: tests/run.sh --faults
 
   stand_ins:
@@ -830,6 +846,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # So that the engine gets the buffer for sending that it asks for.
+      - run: sudo sysctl -w net.core.wmem_max=1048576
       - run: tests/run.sh --stand-ins
 
   fuzz:

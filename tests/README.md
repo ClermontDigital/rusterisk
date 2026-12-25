@@ -23,6 +23,9 @@ You need Docker, and nothing else. `run.sh` publishes nothing on your computer,
 and both scripts remove what they have started. The build stays in Docker's
 cache, so the next run is faster.
 
+Before `--both`, run `sudo sysctl -w net.core.wmem_max=1048576` on the Linux that
+Docker runs on, so that the engine gets the buffer for sending that it asks for.
+
 **Not everything can be tested yet.** `LATER` in `calltest/results.py` lists what
 the engine still has to learn. The summary names those tests as "later", and they
 never count as passed.
