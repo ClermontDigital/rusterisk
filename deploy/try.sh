@@ -234,7 +234,7 @@ if [ "${1:-}" = breaks ]; then
   broken 'the guide leaves a folder out of what it shows' GUIDE.md '/^    2750 10005 10004 tls\/phones$/d'
   broken 'the guide installs a file that is not there' GUIDE.md 's/deploy\/machine\/rusterisk\.conf \/etc/deploy\/machine\/tmpfiles.conf \/etc/'
   broken 'the guide names a line that .env does not have' GUIDE.md 's/`RUSTERISK_TIMEZONE`/`RUSTERISK_ZONE`/'
-  broken 'the guide counts other lines of .env than it fills' GUIDE.md 's/^It counts the lines that have a value: 15 /It counts the lines that have a value: 14 /'
+  broken 'the guide shows other lines of .env than it fills' GUIDE.md 's/^It shows 15 lines\./It shows 14 lines./'
   # The compose file of an installation: each rule of the list, once.
   y=compose.yaml; engine='/^  engine:$/,/^  phones:$/'; phones='/^  phones:$/,/^  web:$/'; web='/^  web:$/,/^  server:$/'; server='/^  server:$/,/^networks:$/'
   broken 'the compose file does not say that it is not for use yet' $y '1d'
@@ -576,7 +576,7 @@ want 'the guide says in its first lines that it is not for use yet' "$(sed -n 3p
 want 'the folders and keys that it shows have the owners and modes of the file for tmpfiles' "$(grep -E '^    [0-9]{3,4} [0-9]+ [0-9]+ ' "$g" | sed 's/^    //' | sort | tr '\n' '|')" "$(conf | awk '{ sub(/^0/, "", $3); gsub(/root/, "0"); p = $2; if (p == "/var/lib/rusterisk") p = "."; sub(/^\/var\/lib\/rusterisk\//, "", p); print $3, $4, $5, p }' | sort | tr '\n' '|')"
 want 'every file that it installs is beside it' "$(grep -o 'deploy/[a-z][a-z./-]*' "$g" | sed 's/[.]$//' | sort -u | while read -r it; do [ -e "$from/${it#deploy/}" ] || echo "$it"; done)" ''
 want 'every line of .env that it names is in the example' "$(grep -oE '`(RUSTERISK_[A-Z_]+|[A-Z]+_IMAGE|COMPOSE_FILE)`' "$g" | tr -d '`' | sort -u | while read -r it; do grep -q "^$it=" "$from/example.env" || echo "$it"; done)" ''
-want 'the lines of .env that have a value after it are as many as it says' "$(( $(sed -n '/^### 5.2 /,/^### 5.3 /p' "$g" | grep -E '^\| `' | grep -vE '\| (Nothing\.|Leave it as it is)' | grep -oE '`(RUSTERISK_[A-Z_]+|[A-Z]+_IMAGE)`' | sort -u | grep -c .) + $(grep -c '^[A-Z_]*=.' "$from/example.env") ))" "$(sed -n 's/^It counts the lines that have a value: \([0-9]*\) .*/\1/p' "$g")"
+want 'the lines of .env that have a value after it are as many as it says' "$(( $(sed -n '/^### 5.2 /,/^### 5.3 /p' "$g" | grep -E '^\| `' | grep -vE '\| (Nothing\.|Leave it as it is)' | grep -oE '`(RUSTERISK_[A-Z_]+|[A-Z]+_IMAGE)`' | sort -u | grep -c .) + $(grep -c '^[A-Z_]*=.' "$from/example.env") ))" "$(sed -n 's/^It shows \([0-9]*\) lines\..*/\1/p' "$g")"
 want 'it starts no service together with another, and takes the lock of the scripts for each start' "$(grep -c 'docker compose up' "$g") $(grep 'docker compose up' "$g" | grep -vcE 'flock /etc/rusterisk docker compose up -d --no-deps [a-z]+')" "$(grep -c 'docker compose up' "$g") 0"
 want 'update-server gives the server 30 s to end, each time' "$(grep -cE 'docker compose (stop|restart) ' "$from/update-server")" "$(grep -cE 'docker compose (stop -t 30|restart --no-deps -t 30) server' "$from/update-server")"
 
