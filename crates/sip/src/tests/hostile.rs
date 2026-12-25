@@ -241,7 +241,11 @@ impl Office {
             (6, Some(leg)) => self.world.order(SignalOrder::Progress { leg, early: None }),
             (7, Some(leg)) => {
                 let sdp = sdp(ANSWER);
-                self.world.order(SignalOrder::Answer { leg, sdp });
+                self.world.order(SignalOrder::Answer {
+                    leg,
+                    shown: None,
+                    sdp,
+                });
             }
             (8, Some(leg)) => {
                 self.made += 1;

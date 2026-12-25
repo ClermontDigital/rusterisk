@@ -195,6 +195,11 @@ impl<T: Message> Sender<T> {
         (self.wake)();
         Ok(())
     }
+
+    /// The receiver is gone, and nobody takes anything any more.
+    pub fn is_over(&self) -> bool {
+        lock(&self.lanes).receiver_is_gone
+    }
 }
 
 impl<T> Drop for Sender<T> {
@@ -333,7 +338,7 @@ impl Message for SoundEvent {
 
 #[cfg(test)]
 mod tests {
-    use types::{Caller, Dialled, Gone, OfferId, Side, WayIn};
+    use types::{Caller, Dialled, Gone, OfferId, Side, WayIn, Where};
 
     use super::*;
     use crate::{
@@ -422,7 +427,7 @@ mod tests {
             sender.send(Input::Signal(SignalEvent::InVain {
                 record: record(),
                 from: Caller::Stranger(WayIn::LocalNetwork),
-                address: HERE.into(),
+                address: Where::Direct(HERE.into()),
                 is_at_home: false,
                 dialled: Dialled::parse("000").unwrap(),
                 count: 1,
@@ -605,7 +610,14 @@ mod tests {
         assert!(!Input::Sound(SoundEvent::Ready { leg }).is_ending());
         assert!(!Input::Due.is_ending());
         let sdp = types::Sdp::new("").unwrap();
-        assert!(!SignalOrder::Answer { leg, sdp }.is_ending());
+        assert!(
+            !SignalOrder::Answer {
+                leg,
+                shown: None,
+                sdp
+            }
+            .is_ending()
+        );
         assert!(!SoundOrder::Silence { leg }.is_ending());
     }
 
@@ -676,9 +688,9 @@ mod tests {
     fn nothing_is_kept_for_a_receiver_that_is_gone() {
         let bench = bench();
         bench.fill(Lane::Ordinary);
-        assert!(bench.crowd.is_here());
+        assert!(bench.crowd.is_here() && !bench.sender.is_over());
         drop(bench.receiver);
-        assert!(!bench.crowd.is_here());
+        assert!(!bench.crowd.is_here() && bench.sender.is_over());
         for n in 0..=QUEUE_MESSAGES {
             assert_eq!(bench.sender.send(ready(Lane::Ordinary, n)), Ok(()));
         }

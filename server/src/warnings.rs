@@ -737,7 +737,7 @@ mod tests {
         let mut warnings = site.warnings(None, QUICK);
         let now = SystemTime::now();
         let mut both = [&encrypted.1, &open.1].map(phone);
-        both[0].encrypted = true;
+        both[0].address = ::types::Where::Front(both[0].address.ip());
         site.engine.has_phones(both.into());
         assert_eq!(warnings.look(now).await, []);
         site.engine.has_phones(Vec::new());
