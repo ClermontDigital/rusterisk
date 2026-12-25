@@ -191,7 +191,8 @@ pub struct Words {
     pub more: Vec<(&'static str, String)>,
 }
 
-/// `us`: the host that stands in our own addresses.
+/// `us`: the host that stands in our own addresses, unless the line signs in. Then the provider
+/// knows it by its name there, as in `REGISTER`.
 pub fn words(line: &Trunk, number: &ToSend, shown: &Shown, us: &str) -> Words {
     let written = |number: &FullNumber| written(line, number);
     let main_number = || written(&line.main_number);
@@ -205,9 +206,13 @@ pub fn words(line: &Trunk, number: &ToSend, shown: &Shown, us: &str) -> Words {
         }
     };
     let domain = line.domain.as_deref().unwrap_or(&line.server);
+    let (sign_in, host) = match &line.sign_in {
+        Some(sign_in) => (Some(&sign_in.user), domain),
+        None => (None, us),
+    };
     let address = shows
         .as_deref()
-        .map(|it| format!("<sip:{}@{us}>", escaped(it)));
+        .map(|it| format!("<sip:{}@{host}>", escaped(it)));
     let more = match (line.shown_in, address) {
         (_, None) => Some(("Privacy", "id".to_owned())),
         (ShownIn::AssertedIdentity, Some(address)) => Some(("P-Asserted-Identity", address)),
@@ -218,16 +223,14 @@ pub fn words(line: &Trunk, number: &ToSend, shown: &Shown, us: &str) -> Words {
         (ShownIn::From | ShownIn::Nowhere, Some(_)) => None,
     };
     // Some providers know a line by its name here, and look for the number elsewhere.
-    let own_name = line
-        .from_user
-        .as_deref()
-        .filter(|_| line.shown_in != ShownIn::From);
-    let user = shows.map(|number| own_name.map_or(number, str::to_owned));
+    let own_name = line.from_user.as_ref().or(sign_in);
+    let own_name = own_name.filter(|_| line.shown_in != ShownIn::From);
+    let user = shows.map(|number| own_name.map_or(number, |name| name.to_string()));
     // Whoever does not show a number shows no name.
     let name = shown.name.clone().filter(|_| user.is_some());
     let from = |name| {
         let number = user.as_deref().map(Into::into);
-        caller(&Shown { number, name }, us)
+        caller(&Shown { number, name }, host)
     };
     Words {
         target: at_provider(line, Some(&called)),
