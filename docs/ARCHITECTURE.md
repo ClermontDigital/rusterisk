@@ -607,7 +607,7 @@ Starting the engine again ends all calls. It can only help if it is `unreachable
 
 **Where a phone is.** The engine tells the server the address of each phone. For an app outside the office, that is where somebody lives. So this `address` is for administrators only: never for a connection of another system, not in an event, and not saved. The audit record has other addresses: the one that each recorded request came from, and the one in each entry about 000. It is for administrators only as well. The engine's journal in the database has the address in each such entry too, and nothing shows it.
 
-In a message, `left_at` is UTC, and `delete_on` is the day on which the message will be deleted, in the time zone of the site, such as `2027-03-24`. `number` is null when the caller hid it, and can be faked by a caller from outside. `name` is null unless one of our own phones called.
+In a message, `left_at` is UTC, and `delete_on` is the day on which the message will be deleted, in the time zone of the site, such as `2027-03-24`. `number` is written as people dial it here, such as `0491570157`. It is null when the caller hid it, and can be faked by a caller from outside. `name` is null unless one of our own phones called.
 
 ### Planned routes
 
@@ -1404,7 +1404,7 @@ The engine takes messages, and is the only one that writes or deletes them. Peop
 
 - A message is taken only when the way of the call leads to the messages of an extension that takes them, see "When nobody takes a call".
 - The engine first asks its thread for recordings whether there is room, and only then takes the call. So nobody pays for a call that no message can come from. If that says no, or nothing within 2 seconds, the call ends as it would without voicemail.
-- Whoever calls hears a tone, and what they say from its end on is kept. **Planned:** before it a greeting of our own, or the one of the person.
+- Whoever calls hears a tone as soon as our answer has reached them, and what they say from its end on is kept. **Planned:** before it a greeting of our own, or the one of the person.
 - The message ends when the caller hangs up or presses `#`, after 3 minutes, or after a minute without any sound arriving. One under 2 seconds is not kept, because then somebody has hung up at the tone.
 - For the record nobody has answered such a call: it has no `Answered`, and its `Ended` says why nobody took it.
 - If the engine is stopped while somebody speaks, what was said so far is kept as a message.

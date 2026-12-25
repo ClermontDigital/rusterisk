@@ -263,11 +263,14 @@ fn both_get_an_offer_if_they_need_one() {
             id,
             sdp: sdp.clone(),
         });
-        assert_eq!(
-            out,
-            [Output::Sound(SoundOrder::TakeAnswer { leg, id, sdp })]
-        );
+        let mut expected = vec![Output::Sound(SoundOrder::TakeAnswer { leg, id, sdp })];
+        if leg == C {
+            // What it has said last can be news for the other one.
+            expected.push(makes_offer(A, U1, C));
+        }
+        assert_eq!(out, expected);
     }
+    assert_eq!(bench.no_news(A, U1), []);
     assert!(bench.is_connected(A, C));
 }
 
@@ -872,7 +875,9 @@ impl Bench {
         let out = self.refuse(phone, Refusal::Busy);
         assert!(out.contains(&begins(SECOND, "102")), "{out:?}");
         self.handle(Input::Message(MessageEvent::Go { leg: SECOND }));
-        assert_eq!(self.ours(SECOND, T0)[0], records(SECOND));
+        assert_eq!(self.ours(SECOND, T0).len(), 1);
+        let confirmed = SignalEvent::Confirmed { leg: SECOND };
+        assert_eq!(self.signal(confirmed), [records(SECOND)]);
     }
 }
 
@@ -888,7 +893,9 @@ fn what_ends_in_the_same_moment_ends_in_one_step() {
     assert_eq!(bench.ours(B, id).len(), 1);
     bench.wait(98);
     bench.gives(A, "105");
-    assert!(bench.refuse(C, Refusal::Busy).contains(&begins(A, "102")));
+    let out = bench.refuse(C, Refusal::Busy);
+    let begins = |it: &Output| matches!(it, Output::Message(MessageOrder::Begin { leg: B, .. }));
+    assert!(out.iter().any(begins), "{out:?}");
     let out = bench.wait(2);
     let back = open(D, place("101", 1).address);
     assert!(out.contains(&back), "{out:?}");
