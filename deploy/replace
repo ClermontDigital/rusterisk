@@ -33,7 +33,7 @@ read -rp "${hour}Type yes: " answer; test "$answer" = yes
 lock; next="Nothing was changed. .env names another image for $service now than at the question. Begin again, so that the way back is right."; test "$(sed -n "s/^$name=//p" .env)" = "$old"
 ask; next='Nothing was changed. Nothing is replaced while a call to 000 is up.'; ! held || false
 next='Nothing was changed. The server or the engine has gone or come back since the question. Begin again, so that the question says what is known now.'
-test "$site" = "$known"
+test "$cuts" = no || test "$site" = "$known"                     # the question about one that does not run says nothing of what is known
 next="Nothing was changed. Something of $service runs now, and the question said that nothing does. Begin again, so that the question says what is so now."; test "$cuts" = yes || ! runs || false
 next="$service may be down. Type now: $back"
 if use "$new"; then ok=yes; else ok=no; fi

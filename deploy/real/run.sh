@@ -1218,6 +1218,14 @@ if [ "$part" = replace ]; then
   swap yes phones "$I"
   want 'a call to 000 comes during the question: the new phones run' "$? $(phones)" '0 yes i i'
   has 'one sentence says what that cuts' "$W/out" 'Nothing of phones runs, so starting it cuts no call.'
+  for x in '0 1' '1 0' '11 0'; do
+    fresh
+    docker compose stop phones > /dev/null 2>&1
+    # shellcheck disable=SC2086
+    calls $x
+    swap yes phones "$I"
+    want "calls says ${x% *}, and ${x#* } after the question: the new phones run" "$? $(phones)" '0 yes i i'
+  done
   fresh
   docker compose stop phones > /dev/null 2>&1
   during 'docker compose start phones' phones "$I"
