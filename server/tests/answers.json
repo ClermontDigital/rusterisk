@@ -12,6 +12,10 @@
     "applied": true,
     "lines": "not_used_yet"
   },
+  "DELETE lines/1/proof": {
+    "applied": true,
+    "lines": "used"
+  },
   "DELETE numbers": {
     "applied": true,
     "lines": "not_used_yet"
@@ -416,10 +420,12 @@
           "203.0.113.0/24",
           "198.51.100.20/32"
         ],
+        "now": null,
         "office": 1,
         "our_port": 5062,
         "place": 1,
         "port": null,
+        "proof": null,
         "sends": "national",
         "server": "sip.provider.example",
         "shown_in": "asserted_identity",
@@ -432,6 +438,7 @@
       }
     ],
     "lines": "not_used_yet",
+    "minutes_used": null,
     "most_minutes_a_day": 2000,
     "next_port": 5063,
     "our_address": "198.51.100.7",
@@ -458,10 +465,12 @@
           "203.0.113.0/24",
           "198.51.100.20/32"
         ],
+        "now": null,
         "office": 1,
         "our_port": 5062,
         "place": 1,
         "port": null,
+        "proof": null,
         "sends": "national",
         "server": "sip.provider.example",
         "shown_in": "asserted_identity",
@@ -474,6 +483,67 @@
       }
     ],
     "lines": "not_used_yet",
+    "minutes_used": null,
+    "most_minutes_a_day": 2000,
+    "next_port": 5063,
+    "our_address": "198.51.100.7",
+    "settings_missing": []
+  },
+  "GET lines, one in trouble": {
+    "items": [
+      {
+        "callback": "102",
+        "calls": 4,
+        "domain": null,
+        "emergency_missing": [
+          "held_back",
+          "signed_in_elsewhere",
+          "proof"
+        ],
+        "from_user": null,
+        "id": 1,
+        "inside": false,
+        "main_number": "+61755501234",
+        "minutes_a_day": 500,
+        "name": "Reception",
+        "networks": [
+          "203.0.113.0/24",
+          "198.51.100.20/32"
+        ],
+        "now": {
+          "calls": 2,
+          "held_back": true,
+          "minutes": 31,
+          "seen_at": "198.51.100.7",
+          "seen_port": 5062,
+          "signed_in_elsewhere": true,
+          "since": "2026-01-31T09:30:00Z",
+          "unknown": [
+            "0755509999"
+          ],
+          "unlisted": [
+            "192.0.2.77"
+          ],
+          "why_failed": "The provider says 403."
+        },
+        "office": 1,
+        "our_port": 5062,
+        "place": 1,
+        "port": null,
+        "proof": null,
+        "sends": "national",
+        "server": "sip.provider.example",
+        "shown_in": "asserted_identity",
+        "sign_in": null,
+        "state": "ready",
+        "target": {
+          "extension": "101",
+          "kind": "extension"
+        }
+      }
+    ],
+    "lines": "used",
+    "minutes_used": 31,
     "most_minutes_a_day": 2000,
     "next_port": 5063,
     "our_address": "198.51.100.7",
@@ -499,10 +569,12 @@
           "203.0.113.0/24",
           "198.51.100.20/32"
         ],
+        "now": null,
         "office": 1,
         "our_port": 5062,
         "place": 1,
         "port": null,
+        "proof": null,
         "sends": "national",
         "server": "sip.provider.example",
         "shown_in": "asserted_identity",
@@ -520,6 +592,62 @@
       }
     ],
     "lines": "not_used_yet",
+    "minutes_used": null,
+    "most_minutes_a_day": 2000,
+    "next_port": 5063,
+    "our_address": "198.51.100.7",
+    "settings_missing": []
+  },
+  "GET lines, one that was tried": {
+    "items": [
+      {
+        "callback": "102",
+        "calls": 4,
+        "domain": null,
+        "emergency_missing": [],
+        "from_user": null,
+        "id": 1,
+        "inside": false,
+        "main_number": "+61755501234",
+        "minutes_a_day": 500,
+        "name": "Reception",
+        "networks": [
+          "203.0.113.0/24",
+          "198.51.100.20/32"
+        ],
+        "now": {
+          "calls": 2,
+          "held_back": false,
+          "minutes": 31,
+          "seen_at": null,
+          "seen_port": null,
+          "signed_in_elsewhere": false,
+          "since": "2026-01-31T09:30:00Z",
+          "unknown": [],
+          "unlisted": [],
+          "why_failed": null
+        },
+        "office": 1,
+        "our_port": 5062,
+        "place": 1,
+        "port": null,
+        "proof": {
+          "at": "2026-01-31T09:30:00Z",
+          "by": "alice"
+        },
+        "sends": "national",
+        "server": "sip.provider.example",
+        "shown_in": "asserted_identity",
+        "sign_in": null,
+        "state": "ready",
+        "target": {
+          "extension": "101",
+          "kind": "extension"
+        }
+      }
+    ],
+    "lines": "used",
+    "minutes_used": 31,
     "most_minutes_a_day": 2000,
     "next_port": 5063,
     "our_address": "198.51.100.7",
@@ -545,10 +673,12 @@
           "203.0.113.0/24",
           "198.51.100.20/32"
         ],
+        "now": null,
         "office": 1,
         "our_port": 5062,
         "place": 1,
         "port": null,
+        "proof": null,
         "sends": "national",
         "server": "sip.provider.example",
         "shown_in": "asserted_identity",
@@ -566,6 +696,7 @@
       }
     ],
     "lines": "not_used_yet",
+    "minutes_used": null,
     "most_minutes_a_day": 2000,
     "next_port": 5063,
     "our_address": "198.51.100.7",
@@ -592,10 +723,12 @@
           "203.0.113.0/24",
           "198.51.100.20/32"
         ],
+        "now": null,
         "office": 1,
         "our_port": 5062,
         "place": 1,
         "port": null,
+        "proof": null,
         "sends": "national",
         "server": "sip.provider.example",
         "shown_in": "asserted_identity",
@@ -608,6 +741,7 @@
       }
     ],
     "lines": "not_used_yet",
+    "minutes_used": null,
     "most_minutes_a_day": 2000,
     "next_port": 5063,
     "our_address": "198.51.100.7",
@@ -616,6 +750,7 @@
   "GET lines, without the settings": {
     "items": [],
     "lines": "not_used_yet",
+    "minutes_used": null,
     "most_minutes_a_day": null,
     "next_port": 5062,
     "our_address": null,
@@ -713,7 +848,7 @@
       "desk_phones": 0,
       "id": 1,
       "lines": [
-        1
+        2
       ],
       "name": "Office",
       "networks": [
@@ -725,7 +860,7 @@
       "desk_phones": 1,
       "id": 2,
       "lines": [
-        2
+        1
       ],
       "name": "North",
       "networks": [
@@ -761,21 +896,25 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "line_answers"
         },
         {
           "name": null,
           "office": 2,
+          "ready": false,
           "state": "other_office"
         },
         {
           "name": null,
           "office": 3,
+          "ready": false,
           "state": "no_line_answers"
         },
         {
           "name": null,
           "office": 4,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -785,6 +924,7 @@
         "emergency_legs": 0,
         "legs": 2,
         "memory_kb": 300000,
+        "phones": 0,
         "processor_ms": 5000,
         "takes_apps": true,
         "version": "0.1.0",
@@ -829,6 +969,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -843,6 +984,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -879,6 +1021,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -893,6 +1036,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -939,6 +1083,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -953,6 +1098,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -991,6 +1137,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1005,6 +1152,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1041,6 +1189,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1055,6 +1204,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1099,6 +1249,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1113,6 +1264,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1153,6 +1305,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1167,6 +1320,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1208,6 +1362,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1222,6 +1377,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1254,6 +1410,110 @@
         "state": "ready"
       }
     },
+    "line_tried": {
+      "callback_without_phone": [],
+      "disk": {
+        "free_percent": 50
+      },
+      "emergency": [
+        {
+          "name": "Office",
+          "office": 1,
+          "ready": true,
+          "state": "line_answers"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_kb": 40000,
+        "phones": 0,
+        "processor_ms": 1500,
+        "takes_apps": false,
+        "version": "0.1.0",
+        "warnings": []
+      },
+      "engine_trouble": null,
+      "ignored_settings": [],
+      "journal": "ready",
+      "line_password": [],
+      "mail": "failing",
+      "older_copy": null,
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "second_places": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
+    "line_untried": {
+      "callback_without_phone": [],
+      "disk": {
+        "free_percent": 50
+      },
+      "emergency": [
+        {
+          "name": "Office",
+          "office": 1,
+          "ready": false,
+          "state": "line_answers"
+        }
+      ],
+      "engine": "connected",
+      "engine_status": {
+        "dropped": [
+          {
+            "address": "198.51.100.7",
+            "times": 12
+          }
+        ],
+        "emergency_legs": 0,
+        "legs": 0,
+        "memory_kb": 40000,
+        "phones": 0,
+        "processor_ms": 1500,
+        "takes_apps": false,
+        "version": "0.1.0",
+        "warnings": []
+      },
+      "engine_trouble": null,
+      "ignored_settings": [],
+      "journal": "ready",
+      "line_password": [],
+      "mail": "failing",
+      "older_copy": null,
+      "pending": null,
+      "pending_changes": false,
+      "problems": [],
+      "push": {
+        "apns": "not_configured",
+        "fcm": "not_configured"
+      },
+      "removed_phones": [],
+      "second_places": [],
+      "set_aside": null,
+      "voicemail": {
+        "bytes": 0,
+        "limit": 2000000000,
+        "state": "ready"
+      }
+    },
     "no_voicemail": {
       "callback_without_phone": [],
       "disk": {
@@ -1263,6 +1523,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1277,6 +1538,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1384,6 +1646,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1398,6 +1661,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1443,6 +1707,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1457,6 +1722,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1495,6 +1761,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1509,6 +1776,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1560,6 +1828,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1605,6 +1874,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1619,6 +1889,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 2,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1674,6 +1945,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1688,6 +1960,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 3,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1817,6 +2090,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1831,6 +2105,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -1867,6 +2142,7 @@
         {
           "name": "Office",
           "office": 1,
+          "ready": false,
           "state": "no_route"
         }
       ],
@@ -1881,6 +2157,7 @@
         "emergency_legs": 0,
         "legs": 0,
         "memory_kb": 40000,
+        "phones": 0,
         "processor_ms": 1500,
         "takes_apps": false,
         "version": "0.1.0",
@@ -2085,6 +2362,10 @@
   "PUT lines/1/emergency": {
     "applied": true,
     "lines": "not_used_yet"
+  },
+  "PUT lines/1/proof": {
+    "applied": true,
+    "lines": "used"
   },
   "PUT numbers/+61755501235/name": {
     "applied": true
@@ -2417,6 +2698,58 @@
       "who": {
         "kind": "account",
         "name": "anna"
+      }
+    }
+  ],
+  "audit entries of proofs": [
+    {
+      "account": null,
+      "action": "prove_line",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "id": 5,
+      "line": "Reception",
+      "line_id": 1,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "alice"
+      }
+    },
+    {
+      "account": null,
+      "action": "take_back_proof",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": null,
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "id": 6,
+      "line": "Reception",
+      "line_id": 1,
+      "number": null,
+      "numbers": null,
+      "office": null,
+      "office_id": null,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "alice"
       }
     }
   ],
@@ -2777,7 +3110,8 @@
             "Reception"
           ],
           "offices": [],
-          "phones": []
+          "phones": [],
+          "proofs": []
         },
         "message": "This needs your password and a code. Nothing was changed yet."
       }
@@ -2911,7 +3245,8 @@
               "name": "North",
               "phones": 1
             }
-          ]
+          ],
+          "proofs": []
         },
         "message": "This needs your password and a code. Nothing was changed yet."
       }
@@ -2923,7 +3258,7 @@
         "more": 0,
         "used_by": [
           {
-            "id": 2,
+            "id": 1,
             "kind": "line",
             "name": "Sales",
             "why": "office"
@@ -2935,6 +3270,37 @@
             "why": "desk_phone"
           }
         ]
+      }
+    }
+  ],
+  "errors about proofs": [
+    {
+      "error": {
+        "code": "not_proven",
+        "message": "A line is only proven if all three are so."
+      }
+    },
+    {
+      "error": {
+        "code": "no_test_call",
+        "message": "Since this line was changed last, and within 24 hours, nobody has called over it so that its main number was shown, somebody answered and was heard. Hang up first."
+      }
+    },
+    {
+      "error": {
+        "code": "confirm_needed",
+        "emergency": {
+          "lines": [
+            "Reception"
+          ],
+          "offices": [],
+          "phones": [],
+          "proofs": [
+            "Reception"
+          ]
+        },
+        "ends_calls": 2,
+        "message": "This needs your password and a code. Nothing was changed yet."
       }
     }
   ],
@@ -2954,7 +3320,8 @@
             "Reception"
           ],
           "offices": [],
-          "phones": []
+          "phones": [],
+          "proofs": []
         },
         "message": "This needs your password and a code. Nothing was changed yet."
       }
@@ -2967,7 +3334,8 @@
             "Reception"
           ],
           "offices": [],
-          "phones": []
+          "phones": [],
+          "proofs": []
         },
         "message": "This needs your password and a code. Nothing was changed yet."
       }
@@ -3022,7 +3390,8 @@
               }
             }
           ],
-          "phones": []
+          "phones": [],
+          "proofs": []
         },
         "message": "This needs your password and a code. Nothing was changed yet."
       }
@@ -3041,7 +3410,8 @@
               "shown": null
             }
           ],
-          "phones": []
+          "phones": [],
+          "proofs": []
         },
         "message": "This needs your password and a code. Nothing was changed yet."
       }

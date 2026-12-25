@@ -144,9 +144,9 @@ impl Setup {
             "BEGIN; \
              INSERT INTO lines (id, place, name, office, server, networks, inside, user, password, \
               password_since, register, shown_in, sends, our_port, main_number, calls, \
-              minutes_a_day) \
+              minutes_a_day, as_it_is_since) \
              VALUES (7, 1, 'Reception', 1, '{server}', '203.0.113.0/24', 0, '0755501234', \
-              x'{sealed}', 0, 1, 'from', 'national', 5062, '+61755501234', 4, 300); \
+              x'{sealed}', 0, 1, 'from', 'national', 5062, '+61755501234', 4, 300, 0); \
              INSERT INTO numbers (number, line, goes_to) VALUES ('+61755501234', 7, 'closed'); \
              COMMIT"
         ))
