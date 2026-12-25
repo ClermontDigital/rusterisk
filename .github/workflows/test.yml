@@ -34,7 +34,7 @@ jobs:
       # The fuzz targets are not in the workspace.
       - run: |
           bad=0
-          for part in front link preface sip sound; do
+          for part in front link preface sip sound types; do
             cargo fmt --manifest-path "crates/$part/fuzz/Cargo.toml" --check || bad=1
           done
           cargo fmt --manifest-path tests/stand_ins/rsip/Cargo.toml --check || bad=1
@@ -119,7 +119,7 @@ jobs:
       - if: ${{ !cancelled() }}
         run: |
           bad=0
-          for part in front link preface sip sound; do
+          for part in front link preface sip sound types; do
             cargo clippy --locked --manifest-path "crates/$part/fuzz/Cargo.toml" -- -D warnings || bad=1
           done
           cargo clippy --locked --manifest-path tests/stand_ins/rsip/Cargo.toml -- -D warnings || bad=1
@@ -477,7 +477,7 @@ jobs:
       # not have it. So only this check allows it.
       - run: |
           sed 's/^    "MIT",$/&\n    "NCSA",/' deny.toml > "$RUNNER_TEMP/deny.toml"
-          for part in front link preface sip sound; do
+          for part in front link preface sip sound types; do
             "$RUNNER_TEMP/cargo-deny" --manifest-path "crates/$part/fuzz/Cargo.toml" \
               --config "$RUNNER_TEMP/deny.toml" --locked check
           done
