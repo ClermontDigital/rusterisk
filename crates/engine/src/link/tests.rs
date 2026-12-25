@@ -866,8 +866,10 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
     let longest = "\u{10ffff}".repeat(1000);
     let devices = site.extensions.iter().flat_map(|it| &it.devices);
     let phones: Vec<_> = devices
-        .map(|device| PhoneStatus {
+        .enumerate()
+        .map(|(n, device)| PhoneStatus {
             address: anywhere,
+            also_at: (n < limits::SECOND_PLACES_TOLD).then_some(anywhere),
             since: "2026-12-25T01:02:03.123456789Z".parse().unwrap(),
             model: types::PhoneModel::of(&"m".repeat(limits::MODEL_CHARACTERS)),
             replies: Some(false),

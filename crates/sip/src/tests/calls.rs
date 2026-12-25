@@ -382,6 +382,7 @@ fn every_cause_has_a_reply_before_the_answer() {
         (Cause::NoAnswer, "480"),
         (Cause::Offline, "480"),
         (Cause::Full, "503"),
+        (Cause::DeviceFull, "503"),
         (Cause::NotAllowed, "403"),
         (Cause::NoCodec, "488"),
         (Cause::AnsweredElsewhere, "480"),
@@ -407,6 +408,18 @@ fn every_cause_has_a_reply_before_the_answer() {
         world.nothing_went_out();
         world.no_event();
         world.no_leg_is_left();
+    }
+}
+
+/// A phone may hold back every call until then, also one for help.
+#[test]
+fn only_an_ordinary_call_hears_when_to_try_again() {
+    for (number, code) in [("102", "500"), ("000", "503")] {
+        let mut world = World::new();
+        let caller = Caller::calls(&mut world, number);
+        world.end(caller.leg, Cause::Broken);
+        let no = world.got_one(ANNA_AT, code);
+        assert_eq!(no.all("Retry-After").len(), usize::from(code == "500"));
     }
 }
 

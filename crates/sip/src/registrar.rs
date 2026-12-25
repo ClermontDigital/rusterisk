@@ -241,6 +241,8 @@ impl Registrar {
                 device: device.clone(),
                 // A connection does not say yet from where it comes.
                 address: contact.path.remote()?.ip().to_canonical(),
+                // The registrar knows only where it is now.
+                also_at: None,
                 since: Timestamp::from_second(since.as_second()).unwrap_or(since),
                 encrypted: false,
                 model: contact.model.clone(),
@@ -456,6 +458,12 @@ impl Registrar {
     pub fn next_due(&self) -> Option<Duration> {
         self.next
     }
+}
+
+/// Whom a `REGISTER` is about. Nobody has proved it yet.
+pub fn named(request: &Request) -> Option<DeviceId> {
+    let to = Address::read(&request.echo.to).and_then(|to| Uri::read(to.uri))?;
+    DeviceId::parse(to.user.as_deref()?).ok()
 }
 
 /// The error says what is wrong.
