@@ -92,6 +92,8 @@ pub struct Seen {
     pub phones: Vec<PhoneStatus>,
     /// Who tries from where no phone can be, and how often.
     pub dropped: Vec<(IpAddr, u32)>,
+    /// The setting says that nobody can call for help without a sign-in, and that does not hold.
+    pub strangers_may_call_anyway: bool,
 }
 
 impl Message for Task {
@@ -121,8 +123,8 @@ pub struct Link {
     pub is_shut: bool,
     /// See `Settings::is_hidden`.
     pub is_hidden: bool,
-    /// See `Settings::without_sign_in`.
-    pub without_sign_in: Vec<Net>,
+    /// Where the phones are, as the settings say.
+    pub local: Vec<Net>,
 }
 
 pub struct LinkThread {
@@ -144,7 +146,7 @@ impl LinkThread {
             settings,
             is_shut,
             is_hidden,
-            without_sign_in,
+            local,
         } = self.link;
         let door = Door {
             path,
@@ -159,7 +161,7 @@ impl LinkThread {
                 settings,
                 is_shut,
                 is_hidden,
-                without_sign_in,
+                local,
                 to_exchange: self.to_exchange,
                 memory: self.memory,
                 disk: self.disk,
@@ -310,7 +312,7 @@ struct Desk {
     settings: Vec<Box<str>>,
     is_shut: bool,
     is_hidden: bool,
-    without_sign_in: Vec<Net>,
+    local: Vec<Net>,
     to_exchange: Sender<Task>,
     memory: Memory,
     disk: Disk,
@@ -641,7 +643,8 @@ impl Desk {
             settings: &self.settings,
             is_shut: self.is_shut,
             is_hidden: self.is_hidden,
-            without_sign_in: &self.without_sign_in,
+            local: &self.local,
+            strangers_may_call_anyway: seen.strangers_may_call_anyway,
             now,
         };
         let warnings = facts.warnings();
@@ -676,7 +679,8 @@ struct Facts<'a> {
     settings: &'a [Box<str>],
     is_shut: bool,
     is_hidden: bool,
-    without_sign_in: &'a [Net],
+    local: &'a [Net],
+    strangers_may_call_anyway: bool,
     now: Timestamp,
 }
 
@@ -684,15 +688,17 @@ impl Facts<'_> {
     /// Everything that somebody should look at.
     fn warnings(&self) -> Vec<Box<str>> {
         let Self { disk, journal, .. } = self;
+        let nobody_can_sign_in = self.site.is_none_or(Site::nobody_can_sign_in);
         let texts = [
             self.site.is_none().then(|| no_site(disk)),
+            nobody_can_sign_in.then_some(NOBODY_CAN_SIGN_IN),
+            self.strangers_may_call_anyway.then_some(STRANGERS_MAY_CALL),
             no_way_in(self.is_shut, self.site),
             self.level.warning(),
             disk.is_full.then_some(DISK_IS_FULL),
             disk.is_behind.then_some(DISK_IS_BEHIND),
             disk.is_slow.then_some(DISK_IS_SLOW),
             disk.reads_nothing.then_some(READS_NOTHING),
-            disk.has_no_list.then_some(NO_LIST),
             journal.is_server_wrong.then_some(SERVER_IS_WRONG),
             journal.is_in_memory.then_some(ONLY_IN_MEMORY),
             journal.leaves_some.then_some(LEAVES_SOME),
@@ -706,7 +712,7 @@ impl Facts<'_> {
         let without_office = first_names(without_office.unwrap_or_default());
         let small_lines = self.site.map(small_lines).unwrap_or_default();
         let small_lines = first_few(LINES_NAMED, small_lines);
-        let wide_lines = self.site.map(|site| wide_lines(site, self.without_sign_in));
+        let wide_lines = self.site.map(|site| wide_lines(site, self.local));
         let wide_lines = first_few(LINES_NAMED, wide_lines.unwrap_or_default());
         let hidden = self.site.filter(|_| self.is_hidden);
         let hidden = first_few(LINES_NAMED, hidden.map(lines_outside).unwrap_or_default());
@@ -750,10 +756,10 @@ fn small_lines(site: &Site) -> Vec<&DisplayName> {
     small.map(|line| &line.name).collect()
 }
 
-/// The lines that name so many addresses of these networks that none of them counts as theirs.
-fn wide_lines<'a>(site: &'a Site, networks: &[Net]) -> Vec<&'a DisplayName> {
+/// The lines that name so many addresses where phones are that none of them counts as theirs.
+fn wide_lines<'a>(site: &'a Site, local: &[Net]) -> Vec<&'a DisplayName> {
     let lines = site.trunks.iter();
-    let wide = lines.filter(|line| names_an_office(&line.networks, networks));
+    let wide = lines.filter(|line| names_an_office(&line.networks, local));
     wide.map(|line| &line.name).collect()
 }
 
@@ -831,7 +837,7 @@ const NO_OTHER_SITE: &str = "The engine has failed with its site and has no othe
 const TOO_EARLY: &str = "The engine does not know yet which site is on its disk, so it takes none \
      without phones. Send it again.";
 
-const IS_A_REST: &str = "A site with the revision 0 is only what was left of another one.";
+pub const IS_A_REST: &str = "A site with the revision 0 is only what was left of another one.";
 
 const DISK_IS_FULL: &str = "The disk is full, and the engine has no reserve left on it.";
 
@@ -844,8 +850,12 @@ const DISK_IS_BEHIND: &str = "The engine cannot write to its disk, and tries aga
 const READS_NOTHING: &str = "The engine has failed again and again while it was reading its disk, \
      so it reads as little as it can.";
 
-const NO_LIST: &str = "The engine cannot read its list of phones, so none can sign in until the \
-     server sends its site. Do not count on any of them for a call to emergency services.";
+const NOBODY_CAN_SIGN_IN: &str = "No phone can sign in until the server sends its site. Until \
+     then, do not count on any of them for a call to emergency services.";
+
+const STRANGERS_MAY_CALL: &str = "RUSTERISK_EMERGENCY_WITHOUT_SIGN_IN is `no`, but that does not \
+     hold until the server sends its site. Until then, a phone on a local network can call \
+     emergency services without a sign-in.";
 
 /// The way back to an older site has given them to somebody else.
 const RENUMBERED: &str = "Until the server sends its site, somebody else than before has these \
