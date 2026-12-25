@@ -6,6 +6,7 @@ use crate::{
     db::{
         audit::Keep,
         tests::{add, open},
+        unix_seconds,
     },
     types::{DeviceId, new_device_id},
 };
@@ -53,6 +54,20 @@ fn emergency(seq: u64, by: ::types::Caller, tried: Option<Tried>, connected: boo
     }
 }
 
+/// The same as if its entry had waited for so many seconds.
+fn later(mut call: JournalEntry, seconds: u32) -> JournalEntry {
+    if let Ok(Entry::Emergency {
+        more,
+        more_tried,
+        waited,
+        ..
+    }) = &mut call.entry
+    {
+        (*more, *more_tried, *waited) = (7, 2, seconds);
+    }
+    call
+}
+
 /// The numbers in this store, in the order in which they were saved.
 async fn saved(db: &Db, store: Store) -> Vec<(String, i64)> {
     let rows = sqlx::query("SELECT journal, seq FROM journal WHERE store = ? ORDER BY place")
@@ -77,17 +92,42 @@ async fn the_last_call_to_emergency_services_is_found() {
     let calls = [at(1, entry(Store::Calls, 1))];
     db.save_journal(journal(1), &calls).await.unwrap();
     assert_eq!(db.last_emergency().await.unwrap(), None);
+    let help = |seq| emergency(seq, STRANGER, None, false);
     let more = [
-        at(2, entry(Store::Emergency, 1)),
-        at(3, entry(Store::Emergency, 2)),
+        at(2, help(1)),
+        at(3, help(2)),
         at(4, entry(Store::Calls, 2)),
+        // This one was before them.
+        at(9, later(help(3), 8 * 60)),
     ];
     db.save_journal(journal(1), &more).await.unwrap();
     assert_eq!(db.last_emergency().await.unwrap(), Some(minute(3)));
     // The engine is back with the journal that it had before.
-    let older = [at(1, entry(Store::Emergency, 1))];
+    let older = [at(1, help(1))];
     db.save_journal(journal(2), &older).await.unwrap();
     assert_eq!(db.last_emergency().await.unwrap(), Some(minute(3)));
+}
+
+/// Whoever looks for a call knows when it was, and not when somebody wrote it down.
+#[tokio::test]
+async fn the_record_says_when_a_call_was_and_how_many_have_no_entry() {
+    let (_dir, db) = open().await;
+    let waits = [0, 20 * 60, 30 * 60, 30 * 60 + 1, u32::MAX];
+    let calls = waits.into_iter().zip(1..);
+    let calls = calls.map(|(seconds, seq)| later(emergency(seq, STRANGER, None, false), seconds));
+    let calls: Vec<_> = calls.collect();
+    db.save_journal(journal(1), &calls).await.unwrap();
+    let (mut record, _) = db.audit(None, 10).await.unwrap();
+    record.reverse();
+    let before = record.iter().map(|entry| {
+        assert_eq!(unix_seconds(entry.at), 1_798_065_060, "it was written then");
+        let call = entry.counted.unwrap();
+        assert_eq!((call.more, call.more_tried), (7, 2));
+        call.at.map(|at| 1_798_065_060 - unix_seconds(at))
+    });
+    let expected = [Some(0), Some(20 * 60), Some(30 * 60), None, None];
+    assert_eq!(before.collect::<Vec<_>>(), expected);
+    assert_eq!(called_at(SystemTime::UNIX_EPOCH, 1), None);
 }
 
 #[tokio::test]
