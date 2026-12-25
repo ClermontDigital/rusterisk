@@ -409,7 +409,8 @@ impl Leg {
     /// them out itself, because then it says so when it wants them again.
     ///
     /// A phone that holds the call is never asked because of keys. It could end that by its answer,
-    /// though nobody has pressed anything.
+    /// though nobody has pressed anything. And a line never has to give up its own: it can also say
+    /// no, or hang up, only so that nobody hears a tone that hardly any line sends.
     fn suits(&self, other: &Self) -> bool {
         let agreed = self.current();
         let agreed = agreed.filter(|round| round.is_agreed() && !round.is_left);
@@ -435,7 +436,7 @@ impl Leg {
         let has_sound = answer.are_heard_by(others) && (is_waiting || others.are_heard_by(answer));
         let has_keys = |formats: &Formats| formats.has(Codec::Digits);
         let keeps_keys = match (has_keys(answer), has_keys(others)) {
-            (true, false) => other.holds(),
+            (true, false) => self.is_line() || other.holds(),
             (false, true) => round.leaves_keys_out(),
             _ => true,
         };
