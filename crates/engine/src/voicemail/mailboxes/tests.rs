@@ -78,10 +78,12 @@ fn messages(files: &MadeUp) -> usize {
         let sheet = Sheet::read(&text).unwrap();
         let wav = name.replace(".json", ".wav");
         let bytes = files.read(&wav, usize::MAX).unwrap().unwrap();
-        let sound = bytes.len() - HEADER;
+        // A disk that takes no more can have taken half a sample, and nobody plays that.
+        let sound = (bytes.len() - HEADER) & !1;
         assert_eq!(bytes[..HEADER], header(sound as u32));
         assert!(bytes[HEADER..].iter().any(|byte| *byte != 0));
-        assert_eq!(sound as u64 / BYTES_PER_SECOND, u64::from(sheet.seconds));
+        let seconds = (sound as u64 + BYTES_PER_SECOND / 2) / BYTES_PER_SECOND;
+        assert_eq!(seconds, u64::from(sheet.seconds));
     }
     whole
 }

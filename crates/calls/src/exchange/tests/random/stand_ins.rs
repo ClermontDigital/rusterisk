@@ -741,7 +741,8 @@ impl Sound {
     }
 
     /// A line can say something before it answers, and something else when it does. What is of no
-    /// use changes nothing: our first offer stays open, and what was agreed still counts.
+    /// use changes nothing: our first offer stays open, and what was agreed still counts. If it was
+    /// they who began, nothing more comes, and that is the end of it.
     fn takes_from_line(&mut self, leg: LegId, id: OfferId, sdp: Sdp) -> bool {
         let it = self.legs.get_mut(&leg).unwrap();
         let has_agreed = it.has_agreed();
@@ -759,7 +760,7 @@ impl Sound {
         } else {
             if round.theirs.is_some() {
                 round.is_left = true;
-            } else if has_agreed {
+            } else if has_agreed || id.by == Side::Them {
                 it.withdraw(id);
                 if let Some(last) = &mut it.round {
                     last.is_left = true;

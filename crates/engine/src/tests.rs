@@ -330,8 +330,10 @@ fn everything_is_open_before_the_threads_start_and_the_network_is_the_last_one()
     assert!(net::UdpSocket::bind(port).is_err(), "it is not open");
     let work = engine.start(threads, runtime, LONG).unwrap();
     let all = names(&work.threads);
-    assert_eq!(all, ["disk", "exchange", "link", "sound", "network"]);
-    assert_eq!(all[1..], WATCHED);
+    // The first two may wait for a disk.
+    assert_eq!(all[..2], ["disk", "voicemail"]);
+    assert_eq!(all[2..], ["exchange", "link", "sound", "network"]);
+    assert_eq!(all[2..], WATCHED);
 
     let (ask, asked) = mpsc::channel(2);
     ask.try_send(()).unwrap();

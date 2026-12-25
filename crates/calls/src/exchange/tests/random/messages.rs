@@ -121,6 +121,8 @@ struct House {
     keeps: BTreeMap<LegId, Place>,
     /// What the exchange has asked for and not ended, and whether it has heard a yes.
     asked: BTreeMap<LegId, bool>,
+    /// Whoever hears no in this step, if something in it breaks.
+    refused: Option<LegId>,
     /// Those that sound records.
     recorded: BTreeSet<LegId>,
     last: u64,
@@ -144,6 +146,7 @@ impl House {
             keeper_says: VecDeque::new(),
             keeps: BTreeMap::new(),
             asked: BTreeMap::new(),
+            refused: None,
             recorded: BTreeSet::new(),
             last: 0,
             messages: 0,
@@ -331,6 +334,7 @@ impl House {
         let is_armed = self.bench.exchange.fuse.is_some();
         let caught = self.bench.exchange.caught();
         let was_left = self.left;
+        self.refused = None;
         match &input {
             Input::Message(MessageEvent::Go { leg }) => {
                 if let Some(has_yes) = self.asked.get_mut(leg) {
@@ -341,6 +345,7 @@ impl House {
             Input::Message(MessageEvent::No { leg }) => {
                 if self.asked.get(leg) == Some(&false) {
                     self.asked.remove(leg);
+                    self.refused = is_armed.then_some(*leg);
                 }
             }
             _ => {}
@@ -349,6 +354,9 @@ impl House {
         let has_broken = is_armed && self.bench.exchange.fuse.is_none();
         let caught = self.bench.exchange.caught() - caught;
         assert_eq!(caught, u64::from(has_broken), "{input:?}");
+        if !has_broken {
+            self.refused = None;
+        }
         for leg in mem::take(&mut self.bench.asked) {
             self.to_sip[index(leg.lane)].push_back(SignalOrder::Ask { leg });
         }
@@ -405,8 +413,11 @@ impl House {
                         assert!(self.journal.contains(record));
                         assert!(self.asked.insert(*leg, false).is_none(), "{leg:?}");
                     }
+                    // If the step with the no has broken, the call ends as if nobody had said it.
                     MessageOrder::End { leg } => {
-                        assert!(self.asked.remove(leg).is_some(), "{leg:?} has ended before");
+                        let is_open = self.asked.remove(leg).is_some();
+                        let is_told_again = self.refused.take() == Some(*leg);
+                        assert!(is_open || is_told_again, "{leg:?} has ended before");
                     }
                 }
                 self.to_keeper.push_back(order);
