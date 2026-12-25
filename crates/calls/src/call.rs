@@ -128,6 +128,15 @@ impl Call {
         self.go_on(office)
     }
 
+    /// No ordinary call goes out on a line yet. So a test makes one of a call in the office.
+    #[cfg(test)]
+    pub fn put_on_line(&mut self, trunk: types::TrunkId) {
+        for phone in self.ringing.iter_mut().chain(&mut self.first) {
+            let number = None;
+            phone.party.end.who = link::Party::Line { trunk, number };
+        }
+    }
+
     pub fn parties(&self) -> impl Iterator<Item = &Party> {
         let phones = self.ringing.iter().chain(&self.first);
         iter::once(&self.caller).chain(phones.map(|phone| &phone.party))

@@ -14,7 +14,7 @@ const TWO: LegId = line(2);
 const THREE: LegId = line(3);
 const U1: OfferId = OfferId { n: 1, ..U0 };
 
-const fn line(n: u64) -> LegId {
+pub const fn line(n: u64) -> LegId {
     LegId {
         lane: Lane::Emergency,
         ..ours(n)
@@ -64,7 +64,7 @@ fn opens(leg: LegId) -> Output {
 }
 
 /// What sound hears when this line is tried for that caller.
-fn tries(leg: LegId, caller: LegId) -> [Output; 2] {
+pub fn tries(leg: LegId, caller: LegId) -> [Output; 2] {
     let (id, like) = (U0, Some(caller));
     [
         opens(leg),
@@ -126,7 +126,7 @@ fn entries(out: &[Output]) -> Vec<(Option<u32>, bool)> {
 }
 
 /// The lines that begin to be called.
-fn called(out: &[Output]) -> Vec<u32> {
+pub fn called(out: &[Output]) -> Vec<u32> {
     let called = out.iter().filter_map(|output| match output {
         Output::Signal(SignalOrder::Call {
             to: Destination::Trunk { trunk, .. },
@@ -154,7 +154,7 @@ impl Bench {
     }
 
     /// Somebody dials 000 at an address of their own, away from home.
-    fn help_from(&mut self, n: u8, from: Caller) -> Vec<Output> {
+    pub fn help_from(&mut self, n: u8, from: Caller) -> Vec<Output> {
         let leg = urgent(n.into());
         self.signal(SignalEvent::Called {
             leg,
@@ -198,13 +198,13 @@ impl Bench {
         self.sound(SoundEvent::Failed { leg })
     }
 
-    fn refuses(&mut self, leg: LegId, code: u16) -> Vec<Output> {
+    pub fn refuses(&mut self, leg: LegId, code: u16) -> Vec<Output> {
         let why = Refusal::Unavailable;
         self.signal(SignalEvent::Refused { leg, code, why })
     }
 
     /// Somebody answers on this line with good sound, and the caller can be told.
-    fn takes(&mut self, leg: LegId) -> Vec<Output> {
+    pub fn takes(&mut self, leg: LegId) -> Vec<Output> {
         let mut out = self.answer(leg);
         out.extend(self.agreed(leg));
         out.extend(self.ours(HELP, T0));
@@ -227,7 +227,7 @@ impl Bench {
 
     /// 000 hangs up, and that is all.
     #[track_caller]
-    fn ends_with(&mut self, line: LegId) {
+    pub fn ends_with(&mut self, line: LegId) {
         assert!(self.is_connected_with(line), "{:?}", self.exchange.help);
         let expected = [end(HELP, Cause::HungUp), close(HELP), close(line)];
         assert_eq!(self.gone(line, Gone::HungUp), expected);
