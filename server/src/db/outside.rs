@@ -39,14 +39,11 @@ pub(super) async fn change_outside(
     extension: &ExtensionNumber,
     to: &Outside,
 ) -> Result<Changed, DbError> {
-    let row = sqlx::query(
-        "SELECT name, shows, minutes_a_day, (SELECT count(*) FROM devices d \
-         WHERE d.extension_id = e.id) AS phones FROM extensions e WHERE number = ?",
-    )
-    .bind(extension.as_str())
-    .fetch_optional(&mut *connection)
-    .await?
-    .ok_or(DbError::NotFound)?;
+    let row = sqlx::query("SELECT name, shows, minutes_a_day FROM extensions WHERE number = ?")
+        .bind(extension.as_str())
+        .fetch_optional(&mut *connection)
+        .await?
+        .ok_or(DbError::NotFound)?;
     let shown: Option<&[u8]> = row.try_get("shows")?;
     let shown = shown.map(|number| String::from_utf8_lossy(number).into_owned());
     let own: Option<i64> = row.try_get("minutes_a_day")?;
@@ -83,10 +80,6 @@ pub(super) async fn change_outside(
     let name = String::from_utf8_lossy(row.try_get("name")?).into_owned();
     changed.extension = Some((extension.to_string(), name));
     changed.has_more_minutes = is_more;
-    if minutes.before == 0 && is_more {
-        // Until now, nobody had to confirm a phone for it.
-        changed.can_call_outside = Some((1, row.try_get("phones")?));
-    }
     Ok(changed)
 }
 
@@ -115,6 +108,50 @@ async fn can_be_seen(
     Ok(())
 }
 
+/// Whoever can call people outside, once lines are used. There are no limits until the first line,
+/// and so nobody can.
+pub(super) struct Callers(HashSet<Vec<u8>>);
+
+impl Callers {
+    pub async fn read(connection: &mut SqliteConnection) -> Result<Self, DbError> {
+        let rows = sqlx::query(
+            "SELECT e.id FROM extensions e JOIN limits l \
+             WHERE l.minutes_a_day > 0 AND l.allowed <> '' \
+             AND coalesce(e.minutes_a_day, l.extension_minutes_a_day) > 0",
+        )
+        .fetch_all(connection)
+        .await?;
+        let ids = rows.iter().map(|row| row.try_get("id"));
+        Ok(Self(ids.collect::<Result<_, _>>()?))
+    }
+
+    /// How many can do it now who could not before, and how many phones they have. Nobody had to
+    /// confirm any of those, so somebody has to look at them. The same goes for a pairing code that
+    /// nobody has used yet, which nobody would see there. So it ends.
+    pub async fn news(
+        &self,
+        connection: &mut SqliteConnection,
+    ) -> Result<Option<(i64, i64)>, DbError> {
+        let now = Self::read(connection).await?;
+        let (mut extensions, mut phones) = (0, 0);
+        for id in now.0.difference(&self.0) {
+            let row = sqlx::query(
+                "SELECT count(*) AS phones FROM devices WHERE extension_id = CAST(? AS TEXT)",
+            )
+            .bind(id)
+            .fetch_one(&mut *connection)
+            .await?;
+            extensions += 1;
+            phones += row.try_get::<i64, _>("phones")?;
+            sqlx::query("DELETE FROM pairing_codes WHERE extension_id = CAST(? AS TEXT)")
+                .bind(id)
+                .execute(&mut *connection)
+                .await?;
+        }
+        Ok((extensions > 0).then_some((extensions, phones)))
+    }
+}
+
 /// The extensions that show a number which nobody can see: it is on no line, or on one that always
 /// shows its main number.
 pub(super) struct Unseen(Vec<(String, String)>);
@@ -129,12 +166,13 @@ impl Unseen {
         )
         .fetch_all(connection)
         .await?;
-        let rows = rows.iter().map(|row| {
-            let word =
-                |name| Ok(String::from_utf8_lossy(row.try_get::<&[u8], _>(name)?).into_owned());
-            Ok((word("number")?, word("name")?))
-        });
-        Ok(Self(rows.collect::<Result<_, sqlx::Error>>()?))
+        let mut unseen = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let (number, name): (&[u8], &[u8]) = (row.try_get("number")?, row.try_get("name")?);
+            let [number, name] = [number, name].map(|it| String::from_utf8_lossy(it).into_owned());
+            unseen.push((number, name));
+        }
+        Ok(Self(unseen))
     }
 
     /// Whoever takes a number away, or puts it somewhere else, has to say first what these show.

@@ -1,13 +1,17 @@
-use ::types::{OfficeId, TrunkId};
+use std::time::Duration;
+
+use ::types::{NumberKind, TrunkId};
 
 use super::*;
 use crate::{
     db::{
-        Change, Db, LineChange, LineRules, NewNumber, NewNumbers, NumberGoesTo, NumbersChange,
+        Caller, Change, Db, Limits, LineChange, LineRules, NewNumber, NewNumbers, NumberGoesTo,
+        NumbersChange,
         lines::tests::{
             add_new, another, by_hand, called, dialled, fields, first, make, number, remove,
             stored, why, with_two,
         },
+        tests::new_code,
     },
     site::describe_any,
 };
@@ -95,12 +99,9 @@ async fn an_extension_shows_a_number_and_calls_for_so_many_minutes() {
     assert_eq!(outside_of(&told.site.extensions[1]), (None, None));
 
     // Whoever comes to this place later has the same.
-    let new = db.new_person(
-        &crate::db::Caller::admin(),
-        &number("101"),
-        &called("Kitchen"),
-    );
-    new.await.unwrap();
+    db.new_person(&Caller::admin(), &number("101"), &called("Kitchen"))
+        .await
+        .unwrap();
     assert_eq!(now(&db).await, (Some(REPAIRS.into()), Some(300)));
 
     for (minutes, before, after, is_more) in [
@@ -292,7 +293,62 @@ async fn the_first_line_is_not_for_those_who_call_nobody() {
     assert_eq!(changed.can_call_outside, Some((1, 1)));
     let changed = make(&db, &outside(None, None)).await.unwrap();
     assert_eq!(changed.can_call_outside, Some((1, 1)));
-    assert_eq!(stored(&db).await.offices[0].id, OfficeId(1));
+
+    // When nobody can call for a while, it is news again.
+    let limits = |minutes_a_day, extension_minutes_a_day, allowed: &[NumberKind]| {
+        Change::Limits(Limits {
+            minutes_a_day,
+            extension_minutes_a_day,
+            allowed: allowed.to_vec(),
+        })
+    };
+    let mobile = &[NumberKind::Mobile][..];
+    for none in [
+        limits(0, 0, mobile),
+        limits(100, 0, mobile),
+        limits(100, 50, &[]),
+    ] {
+        assert_eq!(make(&db, &none).await.unwrap().can_call_outside, None);
+        let some = make(&db, &limits(100, 50, mobile)).await.unwrap();
+        assert_eq!(some.can_call_outside, Some((2, 2)));
+        let more = make(&db, &limits(200, 60, mobile)).await.unwrap();
+        assert_eq!(more.can_call_outside, None);
+    }
+    // Only one of them has minutes of its own.
+    make(&db, &outside(None, Some(10))).await.unwrap();
+    make(&db, &limits(100, 0, mobile)).await.unwrap();
+    let some = make(&db, &limits(100, 50, mobile)).await.unwrap();
+    assert_eq!(some.can_call_outside, Some((1, 1)));
+}
+
+/// Nobody would see it among the phones that they look through.
+#[tokio::test]
+async fn a_pairing_code_from_before_ends_when_its_extension_can_call() {
+    let (_dir, db) = with_two().await;
+    let offer = async |extension| new_code(&db, extension, Duration::from_secs(600)).await;
+    let codes = async || {
+        let sql = "SELECT count(*) FROM pairing_codes";
+        sqlx::query_scalar::<_, i64>(sql)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+    make(&db, &outside(None, Some(0))).await.unwrap();
+    offer("101").await;
+    offer("102").await;
+    make(&db, &Change::AddLine(Box::new(first())))
+        .await
+        .unwrap();
+    // That of the extension that can still call nobody is good.
+    assert_eq!(codes().await, 1);
+    make(&db, &outside(None, Some(0))).await.unwrap();
+    assert_eq!(codes().await, 1);
+    make(&db, &outside(None, Some(5))).await.unwrap();
+    assert_eq!(codes().await, 0);
+    // With each of these, somebody knew what it was for.
+    offer("101").await;
+    make(&db, &outside(None, Some(6))).await.unwrap();
+    assert_eq!(codes().await, 1);
 }
 
 #[tokio::test]
