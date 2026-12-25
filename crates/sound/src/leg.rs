@@ -16,7 +16,8 @@ use types::{
 };
 
 use crate::{
-    clip::{self, Convert, Playing},
+    clip::{self, Playing},
+    g711::Converter,
     rtcp,
     rtp::{Frame, HEADER, Header, Incoming, Outgoing},
     sdp::{self, Codec, Direction, Formats, Origin, Ours, Theirs},
@@ -146,6 +147,8 @@ pub struct Leg {
     /// The one before that. A phone may take back an offer after the exchange has already begun the
     /// next round, and then this one counts again and not the one between them.
     earlier: Option<Round>,
+    /// The phone has begun this round, nobody can use what it offers, and no other has begun since.
+    useless: Option<OfferId>,
     named: Option<Named>,
     /// What the phone does, as far as the exchange knows.
     direction: Direction,
@@ -193,6 +196,7 @@ impl Leg {
             round: None,
             before: None,
             earlier: None,
+            useless: None,
             named: None,
             direction: Direction::BOTH,
             sound: Way::default(),
@@ -286,7 +290,7 @@ impl Leg {
         let due = if due + CATCH_UP < now { now } else { due };
         self.play_at = Some(due + length);
         match playing.sound(clip::bytes(length), &mut self.silence) {
-            Some(sound) => (self.packet(due, &sound), false),
+            Some(sound) => (self.packet(due, sound), false),
             None => {
                 self.stop_playing();
                 (None, true)
@@ -295,10 +299,11 @@ impl Leg {
     }
 
     /// Lets this phone hear sound in A-law.
-    fn packet(&mut self, due: Duration, sound: &[u8]) -> Option<Packet> {
-        let (to, (number, convert)) = (self.hears_at()?, self.clip_format()?);
+    fn packet(&mut self, due: Duration, mut sound: Vec<u8>) -> Option<Packet> {
+        let (to, (number, converter)) = (self.hears_at()?, self.clip_format()?);
+        converter.convert(&mut sound);
         let mut packet = vec![0; HEADER];
-        packet.extend(sound.iter().map(|byte| convert(*byte)));
+        packet.append(&mut sound);
         let sound = HEADER..packet.len();
         let header = self.outgoing.play(due, number, sound.len());
         Some((self.port, to, header.write(&mut packet, &sound)?))
@@ -306,10 +311,19 @@ impl Leg {
 
     /// The number and the converter of the first codec that both have agreed on and that clips can
     /// be heard in.
-    fn clip_format(&self) -> Option<(u8, Convert)> {
+    fn clip_format(&self) -> Option<(u8, Converter)> {
         let agreed = self.current().filter(|round| round.is_agreed())?;
         let mut sounds = agreed.answer()?.sounds();
-        sounds.find_map(|(number, codec)| Some((number, clip::converter(codec)?)))
+        sounds.find_map(|(number, codec)| Some((number, Converter::new(Codec::Pcma, codec)?)))
+    }
+
+    /// The number and the converter for what the other phone says in this codec. As it is, if this
+    /// one takes that.
+    fn format(&self, codec: Codec) -> Option<(u8, Converter)> {
+        let takes = self.takes()?;
+        let same = takes.number_of(codec).map(|number| (number, codec));
+        let (number, heard) = same.or_else(|| takes.sounds().next())?;
+        Some((number, Converter::new(codec, heard)?))
     }
 
     pub fn make_offer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
@@ -352,7 +366,17 @@ impl Leg {
     /// Can come twice for one offer: for sound before the call is answered, and for the call. The
     /// answer stays the same if the phone at the other end allows it, and so does the codec in
     /// later rounds.
-    pub fn make_answer(&mut self, id: OfferId, like: Option<&Self>) -> Result<Sdp, Problem> {
+    ///
+    /// `None` if the round is over because nobody can use the offer. The exchange can have asked
+    /// before it heard so.
+    pub fn make_answer(
+        &mut self,
+        id: OfferId,
+        like: Option<&Self>,
+    ) -> Result<Option<Sdp>, Problem> {
+        if self.useless == Some(id) {
+            return Ok(None);
+        }
         let round = go_on(&mut self.round, id, Side::Them)?;
         let (_, offered) = round.formats();
         let offered = offered.ok_or(Problem::OutOfOrder)?;
@@ -360,7 +384,7 @@ impl Leg {
         let before = round.answer().or(before);
         let formats = Formats::to_answer(offered, like.and_then(Self::takes), before)
             .ok_or(Problem::Unusable(Unusable::NoCommonCodec))?;
-        self.say(formats, like)
+        self.say(formats, like).map(Some)
     }
 
     /// Can come twice for one offer as well, and the last one counts.
@@ -424,6 +448,14 @@ impl Leg {
         self.before = self.earlier.take();
     }
 
+    /// The same if a step in it has failed.
+    pub fn give_up(&mut self, id: OfferId) {
+        let round = self.round.as_ref().filter(|round| round.id == id);
+        let is_their_offer = round.is_some_and(|round| round.offer_by == Side::Them);
+        self.useless = is_their_offer.then_some(id);
+        self.withdraw(id);
+    }
+
     /// Belongs behind everything that changes a round.
     pub fn follow(&mut self) {
         let named = self.current().and_then(|round| {
@@ -471,6 +503,7 @@ impl Leg {
             return Err(Problem::OutOfOrder);
         }
         *next = id.n.saturating_add(1);
+        self.useless = None;
         if let Some(open) = open {
             self.withdraw(open);
             // Signalling refuses such an offer, so it is a mistake of ours that this one is here.
@@ -608,9 +641,10 @@ impl Leg {
             return None;
         }
         let to = self.hears_at()?;
-        let number = self.takes()?.number_of(frame.codec)?;
+        let (number, converter) = self.format(frame.codec)?;
         let header = self.outgoing.pass(now, frame, number)?;
-        let packet = header.write(packet, &frame.sound)?;
+        let mut packet = header.write(packet, &frame.sound)?;
+        converter.convert(packet.get_mut(HEADER..)?);
         self.silence = 0;
         Some((self.port, to, packet))
     }

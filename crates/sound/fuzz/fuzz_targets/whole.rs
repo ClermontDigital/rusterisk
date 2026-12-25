@@ -174,6 +174,8 @@ struct Leg {
     next: [u32; 2],
     /// The answer in the last round. It can come again.
     again: Option<(Verb, OfferId)>,
+    /// The last round, if the phone has offered something in it that nobody can use.
+    useless: Option<OfferId>,
     /// The last version of what we have said, and all of it.
     said: Option<(u32, String)>,
 
@@ -527,6 +529,7 @@ impl World {
             open: None,
             next: [0, 0],
             again: None,
+            useless: None,
             said: None,
             speaker: Speaker::new(port.into()),
             stream: Stream::default(),
@@ -711,7 +714,8 @@ impl World {
                 let offer = (Verb::TakeOffer, theirs);
                 // In the last one, the phone wants to hear our offer first.
                 let offers = [offer, (Verb::MakeOffer, ours), (Verb::MakeOffer, theirs)];
-                let again = leg.again.unwrap_or(offer);
+                let late = leg.useless.map(|round| (Verb::MakeAnswer, round));
+                let again = leg.again.or(late).unwrap_or(offer);
                 *input.choose(&[offers[0], offers[1], offers[2], again])?
             }
             Some((round, by)) => {
@@ -776,8 +780,14 @@ impl World {
         };
         let is_question = matches!(verb, Verb::MakeOffer | Verb::MakeAnswer) && self.lives(leg);
         let (is_kept, lives) = (self.is_kept(leg), self.lives(leg));
-        let fits = self.legs.get(&leg).is_none_or(|leg| leg.fits(verb, id));
+        let known = self.legs.get(&leg);
+        let fits = known.is_none_or(|leg| leg.fits(verb, id));
+        let is_late = known.is_some_and(|leg| leg.useless == Some(id));
         let mut events = self.order(order);
+        if is_late && matches!(verb, Verb::MakeAnswer) {
+            assert_eq!(events, [], "nobody needs an answer in {id:?}");
+            return Ok(());
+        }
         if lives && !fits {
             let why = Unusable::Malformed;
             let told = match is_kept {
@@ -816,6 +826,7 @@ impl World {
                 let old = leg.rounds.len().saturating_sub(3);
                 leg.rounds.drain(..old);
                 (leg.open, leg.again) = (Some((id, offer_by)), None);
+                leg.useless = None;
                 leg.next[usize::from(id.by == Side::Them)] = id.n.saturating_add(1);
             }
             // If it is open, the round ends below. What was agreed in it before stays.
@@ -832,6 +843,7 @@ impl World {
         }
         if has_failed && leg.open.is_some() {
             leg.end_round(id);
+            leg.useless = matches!(verb, Verb::TakeOffer | Verb::MakeAnswer).then_some(id);
         }
         Ok(())
     }

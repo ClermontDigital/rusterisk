@@ -63,6 +63,8 @@ pub struct Legs {
 pub enum LastEmergency {
     At(Timestamp),
     Never,
+    /// The call that came last is from a time that is still to come.
+    WrongClock,
     Unknown,
 }
 
@@ -84,8 +86,7 @@ pub async fn look(engine: &Engine, db: &Db) -> Answer {
         last_emergency: match last {
             // The newest one may be missing in the record.
             _ if !engine.saves_journal() => LastEmergency::Unknown,
-            Ok(Ok(Some(at))) => LastEmergency::At(at),
-            Ok(Ok(None)) => LastEmergency::Never,
+            Ok(Ok(last)) => last,
             Ok(Err(_)) | Err(_) => LastEmergency::Unknown,
         },
         is_old: false,
@@ -228,6 +229,11 @@ impl Answer {
         }
         lines.push(match self.last_emergency {
             LastEmergency::Never => "LAST CALL TO 000: there is none in the record.".into(),
+            LastEmergency::WrongClock => {
+                "LAST CALL TO 000: nobody knows when it was, because the clock was wrong then or \
+                 is wrong now."
+                    .into()
+            }
             LastEmergency::Unknown => {
                 "LAST CALL TO 000: nobody knows, because the server cannot read or save its record."
                     .into()
@@ -529,6 +535,10 @@ mod tests {
         assert!(lines[2].starts_with(last), "{text}");
         answer.last_emergency = LastEmergency::At("2026-12-20T03:03:00Z".parse().unwrap());
         let last = "LAST CALL TO 000: 5 days ago, on 20 Dec 2026, 14:03.";
+        assert_eq!(say(&answer).lines().last(), Some(last));
+        answer.last_emergency = LastEmergency::WrongClock;
+        let last = "LAST CALL TO 000: nobody knows when it was, because the clock was wrong then \
+                    or is wrong now.";
         assert_eq!(say(&answer).lines().last(), Some(last));
 
         answer.has_site = false;

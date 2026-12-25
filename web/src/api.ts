@@ -108,6 +108,8 @@ export interface Status {
   older_copy: { since: string } | null;
   /** Phones that are signed in although they were removed. Null while nobody knows. */
   removed_phones: { username: string; extension: string | null }[] | null;
+  /** Desk phones whose password is used at two addresses. Null while nobody knows. */
+  second_places?: SecondPlace[] | null;
   /** Whether the server can save what the engine writes down about calls. */
   journal: "ready" | "failing";
   /** What wakes iPhones, and what wakes Android phones. */
@@ -120,6 +122,14 @@ export interface Status {
   ignored_settings: string[];
   /** What the engine was not told, because it is not right. A row is such as "extension 101". */
   problems: Problem[];
+}
+
+export interface SecondPlace {
+  username: string;
+  extension: string;
+  /** Where it signed in last. The two addresses take turns. */
+  address: string;
+  also_at: string;
 }
 
 export interface Pending {
@@ -179,8 +189,18 @@ export interface RecoveryCodes {
   recovery_codes: string[];
 }
 
+/** A call to emergency services, or an attempt to make one. */
+export interface EmergencyCall {
+  /** Null when nobody can say when it was. */
+  at: string | null;
+  /** How many calls have no entry of their own, and for how many of those a line was tried. */
+  more: number;
+  more_tried: number;
+}
+
 export interface AuditEntry {
   id: number;
+  /** When it was written down. A call can have been up to 20 minutes before that. */
   at: string;
   refused: boolean;
   action: string;
@@ -190,6 +210,8 @@ export interface AuditEntry {
   device: string | null;
   account: string | null;
   number: string | null;
+  /** Null for all that is not about such a call, and when the server knows no more about one. */
+  call?: EmergencyCall | null;
 }
 
 export interface AuditPage {
