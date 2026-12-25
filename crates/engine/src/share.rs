@@ -357,7 +357,8 @@ mod tests {
         assert!(fit(STRANGER_LEGS, USUAL));
         // Without a list of phones there can be more of them, and the usual buffer is too small.
         assert!(!fit(STRANGER_LEGS_WITHOUT_LIST, USUAL));
-        assert!(fit(STRANGER_LEGS_WITHOUT_LIST, SEND_BUFFER));
+        // Linux gives twice what it is asked for.
+        assert!(fit(STRANGER_LEGS_WITHOUT_LIST, 2 * SEND_BUFFER));
         assert!(LITTLE_ROOM.contains(&format!(" {SEND_BUFFER} ")));
         assert!(LITTLE_ROOM.chars().count() <= WARNING_CHARACTERS);
     }
