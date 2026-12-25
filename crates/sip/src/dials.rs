@@ -761,11 +761,16 @@ mod tests {
     #[test]
     fn a_full_table_is_small() {
         let mut world = World::new();
-        for n in 0..2 * limits::STRANGERS_COUNTED {
+        for n in 0..limits::STRANGERS_COUNTED + 100 {
+            let whose = local(n);
             for _ in 0..=limits::CHALLENGES_PER_DEVICE {
-                world.dials_in_vain(&local(n));
+                let dial = world.take(&whose);
+                // Or its answer would not be looked at, and the place would not be full.
+                let is_looked_at = dial != Dial::TooManyOfAll;
+                assert!(is_looked_at || n >= limits::STRANGERS_COUNTED, "{n}");
+                world.in_vain(&whose, dial);
             }
-            world.wait(SECOND / 8);
+            world.wait(SECOND / 4);
         }
         let each = &world.dials.local.each;
         assert_eq!(each.len(), limits::STRANGERS_COUNTED);
