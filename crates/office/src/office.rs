@@ -987,6 +987,8 @@ impl Office {
                     }
                     self.journal.push((store, entry));
                 }
+                // Nobody takes messages here.
+                Output::Message(order) => self.say(format_args!("calls > nobody {order:?}")),
                 Output::Tell(event) => self.say(format_args!("calls > server {event:?}")),
             }
         }

@@ -63,6 +63,25 @@ pub enum Order {
         device: DeviceId,
         hash: KeyHash,
     },
+    /// Somebody has listened to it. The answer is `Done`, once that is on the disk. The same again
+    /// does nothing, and neither does one about a message that is gone.
+    MarkHeard {
+        request: RequestId,
+        extension: ExtensionId,
+        message: MessageId,
+    },
+    /// The same holds as for `MarkHeard`.
+    DeleteMessage {
+        request: RequestId,
+        extension: ExtensionId,
+        message: MessageId,
+    },
+    /// All messages of an extension, also those that somebody is leaving now. The same holds as for
+    /// `MarkHeard`.
+    EraseMessages {
+        request: RequestId,
+        extension: ExtensionId,
+    },
 }
 
 /// From the engine to the server.
@@ -343,6 +362,9 @@ pub struct EngineStatus {
     /// loses its connection and its password, whatever this says.
     #[serde(default)]
     pub takes_apps: bool,
+    /// Whether callers can leave messages. An engine that says nothing about it takes none.
+    #[serde(default)]
+    pub takes_messages: bool,
     pub legs: u16,
     pub emergency_legs: u16,
     pub memory_kb: u32,

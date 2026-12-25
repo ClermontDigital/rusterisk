@@ -325,7 +325,10 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<StatusView>, A
     let nobody_rings = state.db.callbacks_without_phone().await.ok();
     let callback_without_phone =
         nobody_rings.map(|lines| lines.into_iter().map(NobodyRingsView::from).collect());
-    let voicemail = state.voicemail.health();
+    let mut voicemail = state.voicemail.health();
+    if state.engine.takes_messages() == Some(false) {
+        voicemail.state = VoicemailState::Off;
+    }
     let problems = state.engine.problems().into_iter();
     let problems = problems.take(BROKEN_ROWS_TOLD).map(|broken| ProblemView {
         row: broken.row.into(),

@@ -1,9 +1,9 @@
 //! Makes the calls. Gives `calls`, `sip` and `sound` their sockets, clock and threads.
 //!
 //! Three threads do the work. The network speaks SIP, the exchange decides about calls, and the
-//! sound is passed on by a thread that does nothing else. A fourth one talks to the server, and a
-//! fifth one writes to the disk. They share nothing but queues. The main thread sees to it that all
-//! of them move on, except the one that may have to wait for a disk.
+//! sound is passed on by a thread that does nothing else. A fourth one talks to the server, a fifth
+//! one writes to the disk, and a sixth one takes messages down. They share nothing but queues. The
+//! main thread sees to it that all of them move on, except the two that may have to wait for a disk.
 
 // Tests have addresses of this machine, and no names.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
@@ -32,6 +32,7 @@ mod sockets;
 mod sound;
 #[cfg(test)]
 mod test_support;
+mod voicemail;
 mod watchdog;
 mod world;
 
@@ -467,6 +468,8 @@ struct Engine<R, S, B> {
     lookout: Lookout,
     /// The addresses of this machine that the settings name.
     own: Vec<IpAddr>,
+    /// The folder for messages, and how many bytes they may take.
+    voicemail: (PathBuf, u64),
 }
 
 impl Engine<Exchange, Sip, Sound> {
@@ -524,7 +527,8 @@ impl Engine<Exchange, Sip, Sound> {
                 Arc::clone(&site),
                 Box::new(random()?),
             )
-            .with_sentence(has_sentence(settings)),
+            .with_sentence(has_sentence(settings))
+            .with_messages(true),
             signalling: Sip::new(for_signalling(settings, office), site, Box::new(random()?)),
             bridge: Sound::new(for_sound(settings, office.ip()), Box::new(random()?)),
             sockets,
@@ -550,6 +554,7 @@ impl Engine<Exchange, Sip, Sound> {
             own: iter::once(office.ip())
                 .chain(settings.external.map(IpAddr::from))
                 .collect(),
+            voicemail: (settings.voicemail.clone(), settings.voicemail_bytes),
         })
     }
 }
@@ -562,7 +567,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
         goodbye: Duration,
     ) -> Result<Work, StartError> {
         let (bell, rung) = bell();
-        let [bell_for_sound, bell_for_link] = [bell.clone(), bell.clone()];
+        let [bell_for_sound, bell_for_link, bell_for_voicemail] = [(); 3].map(|()| bell.clone());
         let network_rung = Arc::new(Notify::new());
         let ring_network = Arc::clone(&network_rung);
         let waker = self.ports.waker();
@@ -571,11 +576,20 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
         let (to_exchange, from_network) = queue(&crowd, move || bell.ring());
         let (sound_to_exchange, from_sound) = queue(&crowd, move || bell_for_sound.ring());
         let (link_to_exchange, from_link) = queue(&crowd, move || bell_for_link.ring());
+        let (voicemail_to_exchange, from_voicemail) =
+            queue(&crowd, move || bell_for_voicemail.ring());
         let (to_network, network_orders) = queue(&crowd, move || ring_network.notify_one());
         let (to_sound, sound_orders) = queue(&crowd, move || {
             // It fails only if the thread is so far behind that it is awake anyway.
             let _ = waker.wake();
         });
+        let (voicemail, opening) = voicemail::begin();
+        let (folder, most) = self.voicemail;
+        let clock = self.clock;
+        threads.start_unwatched("voicemail", move || {
+            opening.run(&folder, most, clock, voicemail_to_exchange);
+            Ok(())
+        })?;
         let (stop, stopped) = oneshot::channel();
         // The link ends when the exchange has ended, also by a panic.
         let (keep_link, end_link) = oneshot::channel();
@@ -587,12 +601,14 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             from_network,
             from_sound,
             from_link,
+            from_voicemail,
             to_network,
             to_sound,
             memory: memory.clone(),
             journal: self.journal.clone(),
             disk: self.disk.clone(),
             hours: Hours::of(self.link.site.clone()),
+            voicemail: voicemail.clone(),
         };
         let sound = SoundThread {
             bridge: self.bridge,
@@ -601,6 +617,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             orders: sound_orders,
             to_exchange: sound_to_exchange,
             addresses: self.lookout.news(),
+            voicemail: voicemail.clone(),
         };
         // Without a port, no line needs to know where its server is.
         let site = self.link.site.as_deref();
@@ -639,6 +656,7 @@ impl<R: Rules, S: Signalling, B: Bridge> Engine<R, S, B> {
             memory: memory.clone(),
             disk: self.disk.clone(),
             journal: self.journal,
+            voicemail,
         };
         let meter = Meter {
             memory,

@@ -195,6 +195,7 @@ mod tests {
             revision: 1,
             saved: true,
             takes_apps: false,
+            takes_messages: false,
             legs: 0,
             emergency_legs: 0,
             memory_kb: 0,

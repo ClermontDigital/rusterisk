@@ -19,6 +19,7 @@ use super::*;
 use stand_ins::{Lanes, Reply, Sip, Sound, State, index, speaks};
 
 mod lines;
+mod messages;
 mod outside;
 mod reach;
 mod stand_ins;
