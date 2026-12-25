@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, iter, mem, time::Duration};
 use link::{Extension, Site, Target};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, ExtensionId, Gone, GroupId, Lane, LegId,
-    OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundOrder, Where,
-    limits,
+    OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundOrder, TrunkId,
+    Where, limits,
 };
 
 use crate::{
@@ -130,7 +130,7 @@ impl Call {
 
     /// No ordinary call goes out on a line yet. So a test makes one of a call in the office.
     #[cfg(test)]
-    pub fn put_on_line(&mut self, trunk: types::TrunkId) {
+    pub fn put_on_line(&mut self, trunk: TrunkId) {
         for phone in self.ringing.iter_mut().chain(&mut self.first) {
             let number = None;
             phone.party.end.who = link::Party::Line { trunk, number };
@@ -494,20 +494,28 @@ impl Call {
         Ok(())
     }
 
-    /// These phones can go on. Any other one can neither talk nor ring.
-    pub fn keep_only(&mut self, devices: &BTreeSet<&DeviceId>, office: &mut Office) -> Outcome {
-        let why = Cause::DeviceRemoved;
-        let is_removed = |party: &Party| {
-            let device = party.end.device();
-            device.is_some_and(|device| !devices.contains(device))
+    /// These phones and lines can go on. Any other one can neither talk nor ring. What a line says
+    /// that is not in the site any more is not heard, so its call would never end.
+    pub fn keep_only(
+        &mut self,
+        devices: &BTreeSet<&DeviceId>,
+        lines: &BTreeSet<TrunkId>,
+        office: &mut Office,
+    ) -> Outcome {
+        let removed = |party: &Party| match &party.end.who {
+            link::Party::Extension { device, .. } => {
+                (!devices.contains(device)).then_some(Cause::DeviceRemoved)
+            }
+            link::Party::Line { trunk, .. } => (!lines.contains(trunk)).then_some(Cause::NoTrunk),
+            link::Party::Stranger(_) => None,
         };
-        if is_removed(&self.caller) {
+        if let Some(why) = removed(&self.caller) {
             return Err(why);
         }
         let phones = self.ringing.iter().chain(&self.first);
-        let removed = phones.filter(|phone| is_removed(&phone.party));
-        let removed: Vec<_> = removed.map(|phone| phone.party.leg.id).collect();
-        for leg in removed {
+        let gone = phones.filter_map(|phone| Some((phone.party.leg.id, removed(&phone.party)?)));
+        let gone: Vec<_> = gone.collect();
+        for (leg, why) in gone {
             self.lost(leg, why, office)?;
         }
         Ok(())
