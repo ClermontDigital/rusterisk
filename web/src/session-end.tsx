@@ -1,6 +1,6 @@
 // Warns before a session ends, so that nobody loses what they were typing.
 
-import { useEffect, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 
 import { ApiError, api, type SessionState, UNREACHABLE } from "./api.ts";
 import { serverNow } from "./clock.ts";
@@ -80,6 +80,22 @@ function Warning({ expiresAt, onStay, onAccept, onEnd, onSignOut }: WarningProps
     if (!(await onStay())) setIsLast(true);
   });
   const signOut = useAction(onSignOut);
+  // Only what was pressed last has something to say.
+  const stayIn = (event?: FormEvent) => {
+    signOut.clear();
+    stay.submit(event);
+  };
+  const signOutNow = (
+    <Button
+      onClick={() => {
+        stay.clear();
+        signOut.submit();
+      }}
+      aria-disabled={signOut.busy}
+    >
+      {signOut.busy ? "Signing out" : "Sign out now"}
+    </Button>
+  );
   return isLast ? (
     <Dialog title="You have to sign in again soon" onClose={onAccept}>
       <p>
@@ -91,12 +107,12 @@ function Warning({ expiresAt, onStay, onAccept, onEnd, onSignOut }: WarningProps
         <Button look="main" onClick={onAccept}>
           Go on
         </Button>
-        <Button onClick={() => signOut.submit()}>Sign out now</Button>
+        {signOutNow}
       </div>
     </Dialog>
   ) : (
-    <Dialog title="Are you still there?" onClose={stay.submit} busy={stay.busy}>
-      <form onSubmit={stay.submit}>
+    <Dialog title="Are you still there?" onClose={stayIn} busy={stay.busy || signOut.busy}>
+      <form onSubmit={stayIn}>
         <p>
           You will be signed out in <span className="count">{left ?? "0:00"}</span>, because nothing
           was done here for a while.
@@ -106,7 +122,7 @@ function Warning({ expiresAt, onStay, onAccept, onEnd, onSignOut }: WarningProps
           <Submit action={stay} busy="Asking the server">
             Stay signed in
           </Submit>
-          <Button onClick={() => signOut.submit()}>Sign out now</Button>
+          {signOutNow}
         </div>
       </form>
     </Dialog>

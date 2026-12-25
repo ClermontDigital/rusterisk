@@ -109,18 +109,29 @@ impl Legs {
         self.iter().filter(is_open).count()
     }
 
-    /// Whether there is room for one more call for help of this one. `strangers` is how many all of
-    /// those together can have. The calls themselves are counted, so nobody has to be remembered
-    /// for it, and it holds for any number of addresses.
-    pub fn have_room_for(&self, whose: &Whose, strangers: usize) -> bool {
-        let is_stranger = |whose: &&Whose| matches!(whose, Whose::Stranger(_));
+    /// Whether there is room for one more call for help of this one. The calls themselves are
+    /// counted, so nobody has to be remembered for it, and it holds for any number of addresses.
+    ///
+    /// Strangers on local networks and those over TLS take no room from each other. While nobody
+    /// can sign in, a whole office are strangers on a local network, so there is more room for
+    /// those, and only for those.
+    pub fn have_room_for(&self, whose: &Whose, nobody_can_sign_in: bool) -> bool {
         let open = || self.iter().filter(|leg| leg.is_open());
         let all = || open().filter_map(|leg| leg.whose.as_ref());
         let own = all().filter(|it| *it == whose).count();
         match whose {
             Whose::Home(_) | Whose::Elsewhere(_) => own < limits::EMERGENCY_LEGS_PER_DEVICE,
-            Whose::Stranger(_) => {
-                own < limits::LEGS_PER_STRANGER && all().filter(is_stranger).count() < strangers
+            Whose::Local(_) => {
+                let local = all().filter(|it| matches!(it, Whose::Local(_))).count();
+                let most = match nobody_can_sign_in {
+                    true => limits::STRANGER_LEGS_WITHOUT_LIST,
+                    false => limits::STRANGER_LEGS,
+                };
+                own < limits::LEGS_PER_STRANGER && local < most
+            }
+            Whose::Tls(_) => {
+                let tls = all().filter(|it| matches!(it, Whose::Tls(_))).count();
+                own < limits::LEGS_PER_STRANGER && tls < limits::STRANGER_LEGS
             }
         }
     }

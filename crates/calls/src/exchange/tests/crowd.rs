@@ -76,7 +76,7 @@ fn use_up(bench: &mut Bench, first: u64, from: &Caller) -> [Short; 1] {
 
 #[test]
 fn whoever_dials_again_and_again_hides_nobody() {
-    let stranger = Caller::Stranger;
+    let stranger = STRANGER;
     for (floods, calls) in [
         ((phone("101"), AT_HOME), (phone("102"), [192, 168, 1, 2])),
         // Somebody else has the password of this phone.
@@ -120,7 +120,7 @@ fn whoever_dials_again_and_again_hides_nobody() {
 /// written at once. The entry about the last call comes later, and says when that call was.
 #[test]
 fn an_entry_that_is_written_later_says_when_the_call_was() {
-    for (from, at_once) in [(phone("101"), WHOLE), (Caller::Stranger, 5)] {
+    for (from, at_once) in [(phone("101"), WHOLE), (STRANGER, 5)] {
         let mut bench = Bench::new();
         let mut written = Vec::new();
         let last = at_once + 2;

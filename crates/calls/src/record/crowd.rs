@@ -293,7 +293,7 @@ impl Crowd {
             match by {
                 // Nobody knows yet where it signs in.
                 Caller::Device(id) => self.past.entry(id).or_default().push(past),
-                Caller::Stranger | Caller::Trunk(_) => self.strangers.remember(now, &past),
+                Caller::Stranger(_) | Caller::Trunk(_) => self.strangers.remember(now, &past),
             }
         }
     }
