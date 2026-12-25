@@ -552,7 +552,12 @@ fn whoever_is_no_device_asks_twenty_times_a_second_in_each_call() {
         };
         for n in 0..30 {
             let is_too_much = n >= limits::REQUESTS_PER_SECOND;
-            let code = if is_too_much { "500" } else { "200" };
+            let code = match peer {
+                _ if !is_too_much => "200",
+                // After a 500, a provider may leave the line alone for minutes.
+                Trunk(_) => "491",
+                _ => "500",
+            };
             ask(&mut world, &calls[0], "OPTIONS", code);
         }
         // Another call has its own room, and hanging up needs none.
