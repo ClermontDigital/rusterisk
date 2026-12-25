@@ -308,7 +308,7 @@ impl Sip {
         match message::parse(message, path.remote()) {
             Ok(Parsed::Request(request)) => {
                 let path = path.for_replies(&request.echo);
-                if is_only_for_calls && self.leg_of(path, &request).is_none() {
+                if is_only_for_calls && !self.belongs_to_a_call(path, &request) {
                     debug!(
                         ?path,
                         "a request on a line that is gone, and for no call of it"
@@ -910,13 +910,17 @@ impl Sip {
         let is_always_heard = match request.method {
             Method::Register => false,
             Method::Ack => true,
-            _ => {
-                let invite = Key::new(request, path);
-                self.leg_of(path, request).is_some() || self.legs.by_invite(&invite).is_some()
-            }
+            _ => self.belongs_to_a_call(path, request),
         };
         let is_register = request.method == Method::Register;
         is_always_heard || self.beside_calls.may_reply(now, path, is_register)
+    }
+
+    /// Whether this is about a call that is here, or has just ended. A `CANCEL` can say so by its
+    /// branch alone.
+    fn belongs_to_a_call(&self, path: Path, request: &Request) -> bool {
+        let invite = Key::new(request, path);
+        self.leg_of(path, request).is_some() || self.legs.by_invite(&invite).is_some()
     }
 
     fn leg_of(&self, path: Path, request: &Request) -> Option<&Leg> {
