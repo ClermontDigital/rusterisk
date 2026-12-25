@@ -5,7 +5,7 @@
 
 On most of its connections it asks for more than it takes, until nothing more goes either way. The
 others never finish their handshake. When one has gone, the next one comes, but not while newcomers
-do. Several times a second, it writes down how many it has. See the tests b14 and b16.
+do. Several times a second, it writes down how many it has. See b14, b16 and b17.
 """
 
 import json
