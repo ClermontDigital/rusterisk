@@ -126,12 +126,46 @@ pub struct Trunk {
     pub minutes_a_day: u32,
 }
 
+impl Trunk {
+    /// Whether the ordinary calls on this trunk end once `new`, which has the same ID, is in its
+    /// place. For them, a trunk that gets another provider counts as removed. A call to emergency
+    /// services goes on.
+    ///
+    /// A network that gets wider is still there. One that is cut in two is gone, even if both halves
+    /// are there. That is rare, and this way the rule stays simple.
+    pub fn loses_its_calls(&self, new: &Self) -> bool {
+        let is_there = |net: &Net| new.networks.iter().any(|it| net.is_inside(it));
+        !self.server.eq_ignore_ascii_case(&new.server)
+            || self.port != new.port
+            || self.inside != new.inside
+            || self.our_port != new.our_port
+            || !self.networks.iter().all(is_there)
+    }
+
+    /// Whether it has to sign in and nobody knows with what. It is no trunk without a sign-in: it
+    /// makes no ordinary calls, and one to emergency services is still tried.
+    pub fn lacks_password(&self) -> bool {
+        let sign_in = self.sign_in.as_ref();
+        sign_in.is_some_and(|it| it.password == TrunkPassword::Kept)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrunkSignIn {
     pub user: Box<str>,
-    pub password: Secret,
+    pub password: TrunkPassword,
     pub register: bool,
+}
+
+/// Always one of the two. A site that says nothing here is refused, or a mistake would look like
+/// `Kept`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrunkPassword {
+    This(Secret),
+    /// The one that the engine has. The server says this if it cannot read its own any more. In a
+    /// site that the engine uses, it means that the engine has none either.
+    Kept,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,6 +385,24 @@ impl Site {
             groups: Vec::new(),
             schedules: Vec::new(),
             origins: Vec::new(),
+        }
+    }
+
+    /// Puts in the passwords of `own` where this one says `Kept`. `own` is the site that the engine
+    /// uses, and never another one. A trunk without a match stays without a password.
+    ///
+    /// A password goes only to whom it went before, so ID, server and user have to be the same. It
+    /// has to be done before anybody checks this site, uses it or writes it to the disk.
+    pub fn keep_passwords(&mut self, own: &Self) {
+        for trunk in self.trunks.iter_mut().filter(|it| it.lacks_password()) {
+            let mut before = own.trunks.iter();
+            let before = before.find(|it| it.id == trunk.id && it.server == trunk.server);
+            let before = before.and_then(|it| it.sign_in.as_ref());
+            if let (Some(sign_in), Some(before)) = (&mut trunk.sign_in, before)
+                && sign_in.user == before.user
+            {
+                sign_in.password = before.password.clone();
+            }
         }
     }
 
