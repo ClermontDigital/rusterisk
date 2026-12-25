@@ -192,6 +192,7 @@ fn the_engine_greets_first_and_says_what_it_uses() {
         revision: 7,
         set_aside: None,
         journal: bench.journal.id(),
+        uses_lines: false,
     };
     let mut server = Server::connect(&bench.path);
     assert_eq!(server.hear().as_ref(), Some(&hello));
@@ -1032,6 +1033,7 @@ fn a_status_has_room_for_everything_that_can_go_wrong_at_once() {
             types::Dialled::parse(&"7".repeat(limits::DIALLED_CHARACTERS)).unwrap();
             limits::STRANGE_THINGS_TOLD
         ],
+        lacks_password: false,
     };
     let lines = 0..u32::try_from(limits::TRUNKS).unwrap();
     let status = Event::Status(Box::new(EngineStatus {
