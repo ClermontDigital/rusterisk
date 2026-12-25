@@ -326,7 +326,8 @@ fn status(phones: usize) -> EngineStatus {
         minutes: 1000,
         overseas_minutes: 2,
         dropped: vec![("2001:db8::1".parse().unwrap(), 9)],
-        warnings: vec!["There is no route for 000.".into()],
+        // As many characters as the contract allows.
+        warnings: vec!["w".repeat(200).into(); limits::WARNINGS_TOLD],
     }
 }
 
