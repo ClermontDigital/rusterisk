@@ -421,8 +421,8 @@ In `GET /api/v1/status`, `since` is when the oldest change that is still waiting
 |---|---|
 | `unreachable` | Nothing answers, or the engine has closed the connection. It is down or starts just now |
 | `silent` | The engine takes the connection and says nothing |
-| `wrong_user` | The engine runs, and lets only the user 10001 in. This server runs as another one |
-| `another_server` | The engine runs, and another server is connected to it |
+| `wrong_user` | The engine closes the connection without a word. It lets only the user 10001 in, and this server runs as another one. Or it ends while it starts |
+| `another_server` | The engine closes the connection without a word. Another server may be connected to it. Or it ends while it starts |
 | `other_version` | The engine runs, and is of a release that does not fit to this server |
 | `other_database` | The engine runs with the phones of another database, and keeps them |
 | `unknown` | The engine says something that makes no sense. The server's log has more |
