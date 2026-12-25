@@ -135,9 +135,9 @@ pub const STRANGERS_COUNTED: usize = DEVICES;
 pub const IN_VAIN_EVERY: Duration = Duration::from_secs(1);
 /// How often the log has a line about calls that could not be taken or read.
 pub const EMERGENCY_LOG_EVERY: Duration = MINUTE;
-/// How many addresses on local networks a line can name, all its networks together. Those are no
-/// phones, unless one has signed in from there. If there are more, they are most likely an office.
-pub const LOCAL_ADDRESSES_PER_TRUNK: usize = 16;
+/// How many addresses on local networks a line can name, all its networks together. If there are
+/// more, they are most likely an office. This is only about calls for help without a sign-in.
+pub const LOCAL_ADDRESSES_PER_TRUNK: usize = 4;
 
 // Which line gets such a call, and when.
 
@@ -378,6 +378,13 @@ pub const LINK_FAILURES_WITHIN: Duration = Duration::from_secs(10 * 60);
 pub const BROKEN_ROWS_TOLD: usize = 100;
 /// How many senders the status names that were dropped.
 pub const DROPPED_SENDERS_TOLD: usize = 10;
+/// Of how many phones the status names a second place where they sign in.
+pub const SECOND_PLACES_TOLD: usize = 20;
+/// A phone has a second place if it comes back twice within this time to an address that it had
+/// left, with the `Call-ID` that it had there.
+pub const SECOND_PLACE_WITHIN: Duration = DAY;
+/// The status names it until so long after the last time.
+pub const SECOND_PLACE_TOLD_FOR: Duration = DAY;
 /// How many addresses and how many numbers the status names for each line that are not in the site.
 pub const STRANGE_THINGS_TOLD: usize = 10;
 /// The server leaves out what is more than that.

@@ -250,6 +250,10 @@ impl Running {
         }
     }
 
+    pub fn has_ended(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_some()
+    }
+
     fn said(&self) -> String {
         self.said.lock().unwrap().clone()
     }

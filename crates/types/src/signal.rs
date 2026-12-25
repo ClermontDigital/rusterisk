@@ -8,8 +8,8 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CallId, ContactId, DeviceId, Dialled, FullNumber, Lane, LegId, OfferId, RecordId, Sdp, ToSend,
-    TrunkId,
+    CallId, ContactId, DeviceId, Dialled, DigestSum, FullNumber, Lane, LegId, OfferId, RecordId,
+    Sdp, ToSend, TrunkId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -361,7 +361,11 @@ pub enum Cause {
     Busy,
     NoAnswer,
     Offline,
+    /// The engine has no place for one more, or is about to stop.
     Full,
+    /// The phone that dials has as many calls as it may have. For the phone it is the same as
+    /// `Full`, and only the record tells them apart.
+    DeviceFull,
     NotAllowed,
     NoCodec,
     AnsweredElsewhere,
@@ -383,6 +387,9 @@ pub struct Registration {
     pub contact: Box<str>,
     pub address: SocketAddr,
     pub seconds_left: u32,
+    /// The digest that the phone has signed in with. `None`: nobody has written it down, so this
+    /// place does not count.
+    pub signed_with: Option<DigestSum>,
 }
 
 #[cfg(test)]
