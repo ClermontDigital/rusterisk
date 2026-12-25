@@ -1961,39 +1961,60 @@ if [ "$part" = compose ]; then
   # A machine of ours outside this one: a network of its own at the end of a cable, with a listener.
   # It knows no way back to a network that is not its own, as nobody on the internet knows one to
   # the networks of the bridges.
-  ip netns add outside
-  ip link add out0 type veth peer name out1 netns outside
-  ip addr add 192.0.2.1/30 dev out0
-  ip link set out0 up
-  ip -n outside addr add 192.0.2.2/30 dev out1
-  ip -n outside link set out1 up
-  install -d -m 0755 "$W/outside"
-  (cd "$W/outside" && exec ip netns exec outside python3 -m http.server 8080 --bind 192.0.2.2 > /dev/null 2>&1) &
-  listener=$!
-  for _ in $(seq 50); do
-    if curl --silent --output /dev/null --max-time 1 http://192.0.2.2:8080/; then break; fi
-    sleep 0.2
-  done
-  # SERVICE: whether a connection from its container to that machine gets an answer within 3 s.
-  # Only one that has waited for its 3 s counts as none. Whatever else went wrong is printed.
-  out() {
-    local said
-    if said=$(docker compose exec -T "$1" wget -q -T 3 -O /dev/null http://192.0.2.2:8080/ < /dev/null 2>&1); then
-      echo answer
-    else
-      case $said in *'timed out'*) echo none ;; *) echo "not asked: $said" ;; esac
-    fi
+  #
+  # Its names are ours. What is there already under one of them is not ours: then this look makes
+  # nothing more. It takes away only what it has made itself, and that after a stop as well.
+  outside_made=
+  listener=
+  outside_make() {
+    ip netns add rusterisk-outside || return 1
+    outside_made=network
+    ip link add rusterisk-out0 type veth peer name rusterisk-out1 netns rusterisk-outside || return 1
+    outside_made='network cable'
+    ip addr add 192.0.2.1/30 dev rusterisk-out0 && ip link set rusterisk-out0 up &&
+      ip -n rusterisk-outside addr add 192.0.2.2/30 dev rusterisk-out1 &&
+      ip -n rusterisk-outside link set rusterisk-out1 up
   }
-  want 'this machine gets an answer from the one outside' \
-    "$(curl --silent --output /dev/null --max-time 3 http://192.0.2.2:8080/ && echo answer || echo none)" answer
-  want 'a connection that the server opens to it gets an answer' "$(out server)" answer
-  want 'one that the front for pages opens gets none' "$(out web)" none
-  want 'one that the front for desk phones opens gets none' "$(out phones)" none
-  want 'and the machine outside still answers the server' "$(out server)" answer
-  kill "$listener" 2> /dev/null
-  ip link del out0
-  ip netns del outside
-
+  outside_away() {
+    [ -z "$listener" ] || kill "$listener" 2> /dev/null
+    case $outside_made in *cable) ip link del rusterisk-out0 2> /dev/null ;; esac
+    case $outside_made in network*) ip netns del rusterisk-outside 2> /dev/null ;; esac
+    outside_made=
+    listener=
+  }
+  trap outside_away EXIT
+  trap 'exit 1' INT TERM HUP
+  outside_make
+  outside_ready=$?
+  want 'a network of its own stands beside the machine, under names that nothing else here has' \
+    "$outside_ready $outside_made" '0 network cable'
+  if [ "$outside_ready" = 0 ]; then
+    install -d -m 0755 "$W/outside"
+    (cd "$W/outside" && exec ip netns exec rusterisk-outside python3 -m http.server 8080 --bind 192.0.2.2 > /dev/null 2>&1) &
+    listener=$!
+    for _ in $(seq 50); do
+      if curl --silent --output /dev/null --max-time 1 http://192.0.2.2:8080/; then break; fi
+      sleep 0.2
+    done
+    # SERVICE: whether a connection from its container to that machine gets an answer within 3 s.
+    # Only one that has waited for its 3 s counts as none. Whatever else went wrong is printed.
+    out() {
+      local said
+      if said=$(docker compose exec -T "$1" wget -q -T 3 -O /dev/null http://192.0.2.2:8080/ < /dev/null 2>&1); then
+        echo answer
+      else
+        case $said in *'timed out'*) echo none ;; *) echo "not asked: $said" ;; esac
+      fi
+    }
+    want 'this machine gets an answer from the one outside' \
+      "$(curl --silent --output /dev/null --max-time 3 http://192.0.2.2:8080/ && echo answer || echo none)" answer
+    want 'a connection that the server opens to it gets an answer' "$(out server)" answer
+    want 'one that the front for pages opens gets none' "$(out web)" none
+    want 'one that the front for desk phones opens gets none' "$(out phones)" none
+    want 'and the machine outside still answers the server' "$(out server)" answer
+  fi
+  outside_away
+  trap - EXIT INT TERM HUP
   section 'A folder or a file that is missing'
   docker compose rm -sf server > /dev/null 2>&1
   rmdir "$top/trial"
