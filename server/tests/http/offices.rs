@@ -515,6 +515,59 @@ async fn whoever_moves_phones_hears_what_emergency_services_see() {
         error["emergency"]["phones"] == moved
     })
     .await;
+    confirmed(&test, &mut alice, "PATCH", &path, &body).await;
+    let mails = mails(&test).await;
+    let (subject, text) = mails.last().unwrap();
+    assert_eq!(subject, "An office was changed: North");
+    assert!(text.contains("- Networks of its phones: 192.168.7.0/24. Before: not set\n"));
+    let whose = "a number of North after this, and not that of another office any more: 1.";
+    assert!(text.contains(whose), "{text}");
+}
+
+/// Those about changes that somebody has confirmed, with their subjects.
+async fn mails(test: &TestServer) -> Vec<(String, String)> {
+    let sql = "SELECT subject, text FROM mail_notices WHERE about_lines = 1 ORDER BY id";
+    let mut database = crate::people::database(test).await;
+    sqlx::query_as(sql).fetch_all(&mut database).await.unwrap()
+}
+
+/// Emergency services can go to another address after any of these.
+#[tokio::test]
+async fn whoever_looks_after_the_site_reads_of_its_offices() {
+    let (test, mut alice) = with_phones().await;
+    let body = json!({"area_code": "07"});
+    confirmed(&test, &mut alice, "PATCH", HOME, &body).await;
+    let north = json!({"name": "North", "area_code": "03", "networks": ["192.168.7.0/24"]});
+    let added = confirmed(&test, &mut alice, "POST", OFFICES, &north).await;
+    let path = format!("{OFFICES}/{}", added.json()["id"]);
+    let phones = desk_phones(&test, &mut alice).await;
+    let phone = &phones[0].1;
+    for office in [added.json()["id"].clone(), Value::Null] {
+        let body = json!({"office": office, "phones": [phone]});
+        confirmed(&test, &mut alice, "PUT", DESK_PHONES, &body).await;
+    }
+    confirmed(&test, &mut alice, "DELETE", &path, &json!({})).await;
+
+    let mails = mails(&test).await;
+    let subjects: Vec<_> = mails.iter().map(|(subject, _)| &**subject).collect();
+    let expected = [
+        "An office was changed: Office",
+        "An office was added: North",
+        "Desk phones stand in another office",
+        "Desk phones stand in another office",
+        "An office was removed: North",
+    ];
+    assert_eq!(subjects, expected);
+    let there = format!("- Desk phones: 101 ({phone})\n");
+    for (mail, part) in [
+        (1, "- Networks of its phones: 192.168.7.0/24\n"),
+        (2, &there),
+        (2, "- Office where they stand: North. Before: not known\n"),
+        (3, "- Office where they stand: not known. Before: North\n"),
+        (4, "It had no line and no desk phone."),
+    ] {
+        assert!(mails[mail].1.contains(part), "{}", mails[mail].1);
+    }
 }
 
 fn id_of(phone: &str) -> ::types::DeviceId {
