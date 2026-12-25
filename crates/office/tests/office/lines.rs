@@ -295,7 +295,8 @@ fn somebody_outside_leaves_a_message(kind: Kind) {
         if is_good {
             office.hang_up(OUTSIDE);
             let left = has_left_a_message(&mut office, OUTSIDE, weather);
-            assert_eq!(left.number.as_deref(), Some(CALLER));
+            // As people dial it here, and as the phones show it.
+            assert_eq!(left.number.as_deref(), Some("0491570157"));
         }
         close(office);
         is_good

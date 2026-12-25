@@ -47,15 +47,16 @@ fn makes_answer(like: Option<LegId>) -> Output {
     Output::Sound(SoundOrder::MakeAnswer { leg, id, like })
 }
 
-fn takes() -> [Output; 2] {
-    [
-        Output::Sound(SoundOrder::TakeMessage { leg: A }),
-        Output::Signal(SignalOrder::Answer {
-            leg: A,
-            shown: None,
-            sdp: sdp("ours"),
-        }),
-    ]
+fn answers() -> Output {
+    Output::Signal(SignalOrder::Answer {
+        leg: A,
+        shown: None,
+        sdp: sdp("ours"),
+    })
+}
+
+fn takes() -> Output {
+    Output::Sound(SoundOrder::TakeMessage { leg: A })
 }
 
 /// All who have the caller hear that it is over.
@@ -72,6 +73,13 @@ impl Bench {
         }))
     }
 
+    /// The greeting begins when the caller has our answer, or they could miss the tone.
+    #[track_caller]
+    fn is_answered(&mut self) {
+        assert_eq!(self.ours(A, T0), [answers()]);
+        assert_eq!(self.signal(SignalEvent::Confirmed { leg: A }), [takes()]);
+    }
+
     /// 102 has refused, and the caller hears the greeting.
     fn greets() -> Self {
         let mut bench = with(|_| {});
@@ -79,7 +87,7 @@ impl Bench {
         bench.ours(B, U0);
         assert!(bench.refuse(B, Refusal::Busy).contains(&begin()));
         assert_eq!(bench.says(true), [makes_answer(None)]);
-        assert_eq!(bench.ours(A, T0), takes());
+        bench.is_answered();
         bench
     }
 
@@ -111,8 +119,7 @@ fn whoever_calls_leaves_a_message() {
     let out = bench.wait(1);
     assert_eq!(out, [end(B, Cause::NoAnswer), close(B), begin()]);
     assert_eq!(bench.says(true), [makes_answer(None)]);
-    assert_eq!(bench.ours(A, T0), takes());
-    assert_eq!(bench.signal(SignalEvent::Confirmed { leg: A }), []);
+    bench.is_answered();
     // Keys count only after the tone.
     let key = |digit| SoundEvent::Digit { leg: A, digit };
     assert_eq!(bench.sound(key(b'#')), []);
@@ -182,6 +189,42 @@ fn what_ends_a_message() {
     }
 }
 
+/// The network has lost what the phone says after our answer, or the answer itself.
+#[test]
+fn the_greeting_waits_until_somebody_can_hear_it() {
+    let asks = || {
+        let mut bench = with(|_| {});
+        bench.call("102");
+        bench.ours(B, U0);
+        bench.refuse(B, Refusal::Busy);
+        bench.says(true);
+        bench
+    };
+    let sounds = || SoundEvent::FirstSound { leg: A };
+    let confirmed = || SignalEvent::Confirmed { leg: A };
+
+    let mut bench = asks();
+    assert_eq!(bench.ours(A, T0), [answers()]);
+    assert_eq!(bench.wait(3), []);
+    assert_eq!(bench.sound(sounds()), [takes()]);
+    assert_eq!(bench.signal(confirmed()), []);
+    assert_eq!(bench.sound(SoundEvent::Played { leg: A }), []);
+
+    // It has sent sound before there was an answer, so that says nothing.
+    let mut bench = asks();
+    assert_eq!(bench.sound(sounds()), []);
+    assert_eq!(bench.ours(A, T0), [answers()]);
+    assert_eq!(bench.wait(3), []);
+    assert_eq!(bench.signal(confirmed()), [takes()]);
+
+    // Signalling gives up long before that.
+    let mut bench = asks();
+    assert_eq!(bench.ours(A, T0), [answers()]);
+    assert_eq!(bench.wait(99), []);
+    let out = bench.wait(1);
+    bench.has_ended(&out, Cause::Busy, 0, Cause::Busy);
+}
+
 /// A greeting that never ends, and a phone that is not there before it begins.
 #[test]
 fn before_the_tone() {
@@ -248,7 +291,7 @@ fn a_message_without_ringing() {
         let out = bench.call("102");
         assert_eq!(out.last(), Some(&begin()));
         assert_eq!(bench.says(true), [makes_answer(None)]);
-        assert_eq!(bench.ours(A, T0), takes());
+        bench.is_answered();
         assert_eq!(bench.sound(SoundEvent::Played { leg: A }), []);
         let out = bench.gone(A, Gone::HungUp);
         assert_eq!(bench.record(&out).3, why);
@@ -267,7 +310,7 @@ fn an_answer_that_was_meant_for_a_phone() {
     assert_eq!(out, [close(B), begin()]);
     assert_eq!(bench.says(true), []);
     assert_eq!(bench.ours(A, T0), [makes_answer(None)]);
-    assert_eq!(bench.ours(A, T0), takes());
+    bench.is_answered();
 
     // The same if sound was faster than whoever keeps the messages.
     let mut bench = with(|_| {});
@@ -277,7 +320,7 @@ fn an_answer_that_was_meant_for_a_phone() {
     bench.gone(B, Gone::HungUp);
     assert_eq!(bench.ours(A, T0), []);
     assert_eq!(bench.says(true), [makes_answer(None)]);
-    assert_eq!(bench.ours(A, T0), takes());
+    bench.is_answered();
 }
 
 /// The caller has made no offer, so it gets ours with the answer.
@@ -320,7 +363,7 @@ fn a_phone_that_wants_our_offer() {
     begins(&mut bench);
     bench.refuse(B, Refusal::Busy);
     assert_eq!(bench.says(true), [makes_offer(None)]);
-    assert_eq!(bench.ours(A, T0), takes());
+    bench.is_answered();
     answers(&mut bench);
 
     // Sound makes only one offer, whoever it was made for.
@@ -331,10 +374,11 @@ fn a_phone_that_wants_our_offer() {
         bench.refuse(B, Refusal::Busy);
         if is_early {
             assert_eq!(bench.ours(A, T0), []);
-            assert_eq!(bench.says(true), takes());
+            assert_eq!(bench.says(true), [answers()]);
+            assert_eq!(bench.signal(SignalEvent::Confirmed { leg: A }), [takes()]);
         } else {
             assert_eq!(bench.says(true), []);
-            assert_eq!(bench.ours(A, T0), takes());
+            bench.is_answered();
         }
         answers(&mut bench);
     }
@@ -404,9 +448,10 @@ fn a_message_ends_with_everything_else() {
 /// Whatever step breaks, whoever keeps the messages hears that this one is over.
 #[test]
 fn a_fault_ends_the_message_as_well() {
-    let steps: [fn(&mut Bench) -> Vec<Output>; 3] = [
+    let steps: [fn(&mut Bench) -> Vec<Output>; 4] = [
         |bench| bench.says(true),
         |bench| bench.ours(A, T0),
+        |bench| bench.signal(SignalEvent::Confirmed { leg: A }),
         |bench| {
             bench.sound(SoundEvent::Digit {
                 leg: A,
@@ -421,7 +466,7 @@ fn a_fault_ends_the_message_as_well() {
             bench.ours(B, U0);
             bench.refuse(B, Refusal::Busy);
             for (n, step) in steps.iter().enumerate() {
-                if n == 2 {
+                if n == 3 {
                     bench.sound(SoundEvent::Played { leg: A });
                 }
                 if n < broken {
