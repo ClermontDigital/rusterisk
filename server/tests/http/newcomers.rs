@@ -72,7 +72,7 @@ async fn a_phone_that_can_call_outside_needs_the_password_and_a_code() {
         (of("102", "pairing"), Value::Null, 201),
         (of("102", "new-person"), json!({"name": "Sam"}), 200),
         (EXTENSIONS.to_owned(), with_minutes("105", Value::Null), 201),
-        (EXTENSIONS.to_owned(), with_minutes("106", json!(30)), 201),
+        (EXTENSIONS.to_owned(), with_minutes("107", json!(30)), 201),
     ];
     for (path, body, _) in &asked {
         let refused = alice.call(&test, "POST", path, body.clone()).await;
@@ -100,7 +100,7 @@ async fn a_phone_that_can_call_outside_needs_the_password_and_a_code() {
         json!(["103", "Hall", null, 1]),
         json!(["104", "Alex", 0, 2]),
         json!(["105", "Kitchen", null, 1]),
-        json!(["106", "Kitchen", 30, 1]),
+        json!(["107", "Kitchen", 30, 1]),
     ];
     assert_eq!(list(&test, &mut alice).await, after);
 }
