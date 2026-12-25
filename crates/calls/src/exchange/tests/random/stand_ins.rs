@@ -514,7 +514,8 @@ impl Sound {
             && !it.has_failed
         {
             // A phone hears nothing before both have agreed.
-            let was_ready = std::mem::replace(&mut it.is_ready, it.has_agreed());
+            let has_agreed = it.has_agreed();
+            let was_ready = std::mem::replace(&mut it.is_ready, has_agreed);
             if it.is_ready && !was_ready {
                 self.says[lane(leg)].push_back(SoundEvent::Ready { leg });
             }
