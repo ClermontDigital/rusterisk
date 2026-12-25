@@ -61,6 +61,20 @@ impl Dialled {
     }
 }
 
+/// Text from an address, where signs can stand as `%2B`. `None` if a percent sign has no two digits
+/// behind it, or if that gives no text.
+pub fn without_percent(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.bytes();
+    while let Some(byte) = rest.next() {
+        bytes.push(match byte {
+            b'%' => hex_digit(rest.next()?)? << 4 | hex_digit(rest.next()?)?,
+            byte => byte,
+        });
+    }
+    String::from_utf8(bytes).ok()
+}
+
 fn hex_digit(byte: u8) -> Option<u8> {
     let digit = char::from(byte).to_digit(16)?;
     u8::try_from(digit).ok()
@@ -292,6 +306,25 @@ mod tests {
 
     fn parsed(user_part: &str) -> Option<String> {
         Dialled::parse(user_part).map(|number| number.as_str().to_owned())
+    }
+
+    #[test]
+    fn signs_behind_a_percent_sign() {
+        let read = |text| without_percent(text);
+        for (text, expected) in [
+            ("", Some("")),
+            ("a%40b%3a5060%3B", Some("a@b:5060;")),
+            ("caf%C3%A9", Some("caf\u{e9}")),
+            // It is read once only.
+            ("%2540", Some("%40")),
+            ("%", None),
+            ("%4", None),
+            ("%4g", None),
+            ("%+4", None),
+            ("%C3", None),
+        ] {
+            assert_eq!(read(text).as_deref(), expected, "{text}");
+        }
     }
 
     #[test]
