@@ -869,7 +869,7 @@ fn a_stranger_in_a_call_is_written_as_in_a_call_to_000() {
         let json = format!(
             r#"{{"Began":{{"record":"{}","from":{by},"dialled":"{}"}}}}"#,
             record(),
-            dialled()
+            dialled().as_str()
         );
         let entry = began(Party::Stranger(way));
         assert_eq!(serde_json::to_string(&entry).unwrap(), json);
