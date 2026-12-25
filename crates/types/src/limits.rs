@@ -377,6 +377,8 @@ pub const LINK_FAILURES_WITHIN: Duration = Duration::from_secs(10 * 60);
 pub const BROKEN_ROWS_TOLD: usize = 100;
 /// How many senders the status names that were dropped.
 pub const DROPPED_SENDERS_TOLD: usize = 10;
+/// Of how many phones the status names a second place where they sign in.
+pub const SECOND_PLACES_TOLD: usize = 20;
 /// How many addresses and how many numbers the status names for each line that are not in the site.
 pub const STRANGE_THINGS_TOLD: usize = 10;
 /// The server leaves out what is more than that.
@@ -394,6 +396,19 @@ pub const MEMORY_BYTES: usize = 512 * MB;
 /// Between two threads, one queue for each lane. Every phone can sign in at once after a power cut.
 pub const QUEUE_MESSAGES: usize = 2048;
 pub const EMERGENCY_QUEUE_MESSAGES: usize = 512;
+
+// Orders for certificates.
+
+/// Of `state.json`.
+pub const CERTIFICATE_STATE_BYTES: usize = 4 * KB;
+/// After the first orders that bring no certificate.
+pub const CERTIFICATE_PAUSES: [Duration; 3] = [
+    MINUTE,
+    Duration::from_secs(10 * 60),
+    Duration::from_secs(100 * 60),
+];
+/// And after each one from then on.
+pub const CERTIFICATE_PAUSE: Duration = DAY;
 
 pub const PHONE_PORT: u16 = 5060;
 /// Each trunk has one of its own as long as it exists.

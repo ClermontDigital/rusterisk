@@ -41,12 +41,12 @@ Rusterisk is not ready for production. An office also needs these:
 - Rebuild the images on a schedule, and watch for security advisories of what is in them.
 - Sign the list of image digests of each release, and check it before an update.
 - Put a file with the licences of everything in the images into them before the first release. Generate the part for the crates from `Cargo.lock` in the build. Several licences ask for their text to go with the program, and CDLA-Permissive-2.0 asks for its text to go with Mozilla's list of certificates.
-- Say in the guide what to do after a break-in at the proxy for desk phones: its certificate needs a new key, and each of these phones a new name as well as a new password.
+- Say in the guide what to do after a break-in at the front for desk phones: its certificate needs a new key, and each of these phones a new name as well as a new password.
 
 ## Waking mobile phones
 
 - Run a relay for pushes, so that several sites can share one app without sharing its keys. Until then, each publisher needs its own build of the app.
-- Test with real pushes, real phones, mobile networks and the TLS proxy.
+- Test with real pushes, real phones, mobile networks and the front.
 - Let one caller use only a part of the 10 pushes a minute that a phone can get. Someone who redials all the time can use them up, and other calls then do not wake that phone.
 - Take missed calls in the app from call records.
 - When the first engine takes apps, let the status say so, and let the pages go by that instead of `APPS` in `web/src/engine.ts`. An older engine may run beside newer pages.
@@ -80,6 +80,6 @@ Rusterisk is not ready for production. An office also needs these:
 - Tell another system of events with a signed request, so that it does not have to ask.
 - Add accounts that can look but not change anything.
 - Test the pages in Firefox and Safari on every change, and with a screen reader before the first release.
-- When the proxy for web pages exists, run `web/browser/pages.mjs` through it, at an `https://` address with a name. Add what cannot be seen before: `Strict-Transport-Security`, a change from another address refused, and the limit for one address.
+- When the front for web pages runs, run `web/browser/pages.mjs` through it, at an `https://` address with a name. Add what cannot be seen before: `Strict-Transport-Security`, a change from another address refused, and the limit for one address.
 - Cover what is shown once when the session has ended that showed it, such as the password of a phone, a setup code or recovery codes. The dialog hides it behind one button, "Show it again", and says why it is still there: "You were signed out. This is still here because it can be shown only once." It is never removed, and no clock runs. This helps against eyes and cameras, and not against somebody at the keyboard.
 - Translate the pages.

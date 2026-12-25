@@ -43,7 +43,7 @@ pub fn emergency<'a>(
     dialled: &'a Dialled,
 ) -> Result<EmergencyNumber, Ordinary<'a>> {
     let number = match from {
-        Caller::Device(_) | Caller::Stranger => dialled.emergency(),
+        Caller::Device(_) | Caller::Stranger(_) => dialled.emergency(),
         Caller::Trunk(_) => None,
     };
     number.ok_or(Ordinary { from, dialled })
