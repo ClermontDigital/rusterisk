@@ -113,6 +113,21 @@ struct Named {
     reports: Option<SocketAddr>,
 }
 
+/// An address where a line wants its sound, although it is not in its networks.
+#[derive(Debug, Clone, Copy)]
+pub struct Stray {
+    pub address: IpAddr,
+    /// It counts all the same.
+    pub is_used: bool,
+}
+
+impl Stray {
+    fn unused(address: IpAddr) -> Self {
+        let is_used = false;
+        Self { address, is_used }
+    }
+}
+
 /// The port to send from, where to, and what.
 pub type Packet = (u16, SocketAddr, Vec<u8>);
 
@@ -168,6 +183,8 @@ pub struct Leg {
     /// The phone has begun this round, nobody can use what it offers, and no other has begun since.
     useless: Option<OfferId>,
     named: Option<Named>,
+    /// The last one, until the log has it.
+    pub stray: Option<Stray>,
     /// What the phone does, as far as the exchange knows.
     direction: Direction,
     sound: Way,
@@ -217,6 +234,7 @@ impl Leg {
             earlier: None,
             useless: None,
             named: None,
+            stray: None,
             direction: Direction::BOTH,
             sound: Way::default(),
             reports: Way::default(),
@@ -452,7 +470,7 @@ impl Leg {
         let is_up = self.before.as_ref().is_some_and(Round::is_agreed);
         let is_found = is_up || self.sound.found().is_some();
         if !self.peer.may_say(theirs.address, is_up, is_found) {
-            tell_of(self.id, theirs.address);
+            self.stray = theirs.address.map(Stray::unused);
             return Err(Problem::Unusable(Unusable::Malformed));
         }
         if let Some(round) = &mut self.round {
@@ -504,7 +522,7 @@ impl Leg {
                 return Err(Unusable::NoCommonCodec);
             }
             if !self.peer.may_say(theirs.address, is_up, is_found) {
-                tell_of(self.id, theirs.address);
+                self.stray = theirs.address.map(Stray::unused);
                 return Err(Unusable::Malformed);
             }
             Ok(theirs)
@@ -590,10 +608,10 @@ impl Leg {
         if named != self.named {
             self.named = named;
             let theirs = self.theirs().filter(|it| it.direction.hears);
-            if named.is_some_and(|named| named.sound.is_none())
-                && let Some(theirs) = theirs
-            {
-                tell_of(self.id, theirs.address);
+            let address = theirs.and_then(|theirs| theirs.address);
+            if let Some(address) = address.filter(|it| !self.peer.is_listed(*it)) {
+                let is_used = named.is_some_and(|named| named.sound.is_some());
+                self.stray = Some(Stray { address, is_used });
             }
             self.sound.begin(named.and_then(|named| named.sound));
             self.reports.begin(named.and_then(|named| named.reports));
@@ -834,17 +852,6 @@ impl Leg {
         let us = (self.outgoing.source(), self.name);
         let packet = rtcp::write(now, us, sent, heard, is_last);
         Some((self.port + 1, to, packet))
-    }
-}
-
-/// The networks of a line that somebody has forgotten to write down are found by this.
-fn tell_of(leg: LegId, address: Option<IpAddr>) {
-    if let Some(address) = address {
-        tracing::warn!(
-            ?leg,
-            %address,
-            "a line wants its sound at an address that is not in its networks"
-        );
     }
 }
 
