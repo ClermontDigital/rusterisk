@@ -205,6 +205,7 @@
           "created_at": "2026-01-31T09:30:00Z",
           "kind": "desk",
           "name": null,
+          "office": null,
           "platform": null,
           "username": "d2"
         },
@@ -212,6 +213,7 @@
           "created_at": "2026-01-31T09:30:00Z",
           "kind": "mobile",
           "name": "Sam’s iPhone",
+          "office": null,
           "platform": "ios",
           "username": "d3"
         }
@@ -232,6 +234,7 @@
           "created_at": "2026-01-31T09:30:00Z",
           "kind": "desk",
           "name": null,
+          "office": null,
           "platform": null,
           "username": "d4"
         }
@@ -253,8 +256,49 @@
           "created_at": "2026-01-31T09:30:00Z",
           "kind": "desk",
           "name": null,
+          "office": null,
           "platform": null,
           "username": "d5"
+        }
+      ],
+      "minutes_a_day": null,
+      "name": "Reception",
+      "nearly_full": false,
+      "next": null,
+      "number": "102",
+      "seconds": 30,
+      "shows": null
+    }
+  ],
+  "GET extensions, one in another office": [
+    {
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "office": 2,
+          "platform": null,
+          "username": "d6"
+        }
+      ],
+      "minutes_a_day": null,
+      "name": "Reception",
+      "nearly_full": false,
+      "next": null,
+      "number": "101",
+      "seconds": 30,
+      "shows": null
+    },
+    {
+      "devices": [
+        {
+          "created_at": "2026-01-31T09:30:00Z",
+          "kind": "desk",
+          "name": null,
+          "office": null,
+          "platform": null,
+          "username": "d7"
         }
       ],
       "minutes_a_day": null,
@@ -273,8 +317,9 @@
           "created_at": "2026-01-31T09:30:00Z",
           "kind": "desk",
           "name": null,
+          "office": null,
           "platform": null,
-          "username": "d6"
+          "username": "d8"
         }
       ],
       "minutes_a_day": 0,
@@ -291,8 +336,9 @@
           "created_at": "2026-01-31T09:30:00Z",
           "kind": "desk",
           "name": null,
+          "office": null,
           "platform": null,
-          "username": "d7"
+          "username": "d9"
         }
       ],
       "minutes_a_day": null,
@@ -642,19 +688,49 @@
   "GET offices": [
     {
       "area_code": "07",
+      "desk_phones": 0,
       "id": 1,
       "lines": [],
-      "name": "Office"
+      "name": "Office",
+      "networks": []
     }
   ],
   "GET offices, one with a line": [
     {
       "area_code": "07",
+      "desk_phones": 0,
       "id": 1,
       "lines": [
         1
       ],
-      "name": "Office"
+      "name": "Office",
+      "networks": []
+    }
+  ],
+  "GET offices, several": [
+    {
+      "area_code": "07",
+      "desk_phones": 0,
+      "id": 1,
+      "lines": [
+        1
+      ],
+      "name": "Office",
+      "networks": [
+        "192.168.1.0/24"
+      ]
+    },
+    {
+      "area_code": "03",
+      "desk_phones": 1,
+      "id": 2,
+      "lines": [
+        2
+      ],
+      "name": "North",
+      "networks": [
+        "192.168.7.0/24"
+      ]
     }
   ],
   "GET session": {
@@ -1570,11 +1646,11 @@
       "removed_phones": [
         {
           "extension": "102",
-          "username": "d8"
+          "username": "d10"
         },
         {
           "extension": null,
-          "username": "d9"
+          "username": "d11"
         }
       ],
       "second_places": [],
@@ -1636,19 +1712,19 @@
           "address": "203.0.113.9",
           "also_at": "198.51.100.7",
           "extension": "101",
-          "username": "d10"
+          "username": "d12"
         },
         {
           "address": "198.51.100.7",
           "also_at": "203.0.113.9",
           "extension": "102",
-          "username": "d11"
+          "username": "d13"
         },
         {
           "address": "192.0.2.20",
           "also_at": "2001:db8::7",
           "extension": "103",
-          "username": "d12"
+          "username": "d14"
         }
       ],
       "set_aside": null,
@@ -1956,7 +2032,7 @@
     "device": {
       "password": "secret",
       "realm": "rusterisk",
-      "username": "d13"
+      "username": "d15"
     },
     "name": "Kitchen",
     "number": "103"
@@ -1966,7 +2042,7 @@
     "device": {
       "password": "secret",
       "realm": "rusterisk",
-      "username": "d14"
+      "username": "d16"
     }
   },
   "POST extensions/101/new-person": {
@@ -1987,6 +2063,15 @@
     "our_port": 5062
   },
   "POST numbers": {
+    "applied": true,
+    "lines": "not_used_yet"
+  },
+  "POST offices": {
+    "applied": true,
+    "id": 2,
+    "lines": "not_used_yet"
+  },
+  "PUT desk-phones/office": {
     "applied": true,
     "lines": "not_used_yet"
   },
@@ -2203,6 +2288,80 @@
       }
     }
   ],
+  "audit entries of offices": [
+    {
+      "account": null,
+      "action": "add_office",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "03",
+          "what": "area_code"
+        },
+        {
+          "from": null,
+          "to": "192.168.7.0/24",
+          "what": "phone_networks"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "id": 6,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": "North",
+      "office_id": 2,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    },
+    {
+      "account": null,
+      "action": "place_desk_phones",
+      "address": "127.0.0.1",
+      "at": "2026-01-31T09:30:00Z",
+      "call": null,
+      "changes": [
+        {
+          "from": null,
+          "to": "101 (d1)",
+          "what": "desk_phones"
+        },
+        {
+          "from": null,
+          "to": "North",
+          "what": "office_of_phones"
+        }
+      ],
+      "clock_wrong": false,
+      "device": null,
+      "extension": null,
+      "group": null,
+      "group_id": null,
+      "id": 8,
+      "line": null,
+      "line_id": null,
+      "number": null,
+      "numbers": null,
+      "office": "North",
+      "office_id": 2,
+      "refused": false,
+      "who": {
+        "kind": "account",
+        "name": "anna"
+      }
+    }
+  ],
   "audit entries of phones that call outside": [
     {
       "account": null,
@@ -2218,7 +2377,7 @@
         }
       ],
       "clock_wrong": false,
-      "device": "d13",
+      "device": "d15",
       "extension": "103",
       "group": null,
       "group_id": null,
@@ -2243,7 +2402,7 @@
       "call": null,
       "changes": null,
       "clock_wrong": false,
-      "device": "d15",
+      "device": "d17",
       "extension": "103",
       "group": null,
       "group_id": null,
@@ -2617,7 +2776,8 @@
           "lines": [
             "Reception"
           ],
-          "offices": []
+          "offices": [],
+          "phones": []
         },
         "message": "This needs your password and a code. Nothing was changed yet."
       }
@@ -2702,6 +2862,82 @@
       }
     }
   ],
+  "errors about offices": [
+    {
+      "error": {
+        "code": "office_without_area_code",
+        "message": "With several offices, each needs an area code. Without one, nobody knows where a number with eight digits is that somebody dials there.",
+        "office": {
+          "id": 1,
+          "name": "Office"
+        }
+      }
+    },
+    {
+      "error": {
+        "at": 1,
+        "code": "network_taken",
+        "field": "networks",
+        "message": "Some of this network belongs to another office already.",
+        "office": {
+          "id": 1,
+          "name": "Office"
+        }
+      }
+    },
+    {
+      "error": {
+        "at": 0,
+        "code": "public_network",
+        "field": "networks",
+        "message": "This is on the internet and not in an office. Phones are known by the address that they have in their own network, such as 192.168.1.0/24."
+      }
+    },
+    {
+      "error": {
+        "code": "last_office",
+        "message": "This is the only office, and a site has to have one."
+      }
+    },
+    {
+      "error": {
+        "code": "confirm_needed",
+        "emergency": {
+          "lines": [],
+          "offices": [],
+          "phones": [
+            {
+              "id": 2,
+              "name": "North",
+              "phones": 1
+            }
+          ]
+        },
+        "message": "This needs your password and a code. Nothing was changed yet."
+      }
+    },
+    {
+      "error": {
+        "code": "in_use",
+        "message": "Something else still needs this. Change that first.",
+        "more": 0,
+        "used_by": [
+          {
+            "id": 2,
+            "kind": "line",
+            "name": "Sales",
+            "why": "office"
+          },
+          {
+            "id": "101",
+            "kind": "extension",
+            "name": "Reception",
+            "why": "desk_phone"
+          }
+        ]
+      }
+    }
+  ],
   "errors about routes": [
     {
       "error": {
@@ -2717,7 +2953,8 @@
           "lines": [
             "Reception"
           ],
-          "offices": []
+          "offices": [],
+          "phones": []
         },
         "message": "This needs your password and a code. Nothing was changed yet."
       }
@@ -2729,7 +2966,8 @@
           "lines": [
             "Reception"
           ],
-          "offices": []
+          "offices": [],
+          "phones": []
         },
         "message": "This needs your password and a code. Nothing was changed yet."
       }
@@ -2783,7 +3021,8 @@
                 "name": "Office"
               }
             }
-          ]
+          ],
+          "phones": []
         },
         "message": "This needs your password and a code. Nothing was changed yet."
       }
@@ -2801,7 +3040,8 @@
               "name": "Office",
               "shown": null
             }
-          ]
+          ],
+          "phones": []
         },
         "message": "This needs your password and a code. Nothing was changed yet."
       }

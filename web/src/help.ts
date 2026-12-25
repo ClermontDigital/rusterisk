@@ -54,7 +54,7 @@ export function whatThen({ id, name, shown }: NoRoute): string {
 }
 
 /** Phones that show emergency services a number of this office after a change, and not before. */
-interface Elsewhere {
+export interface Elsewhere {
   id: number;
   name: string;
   phones: number;
