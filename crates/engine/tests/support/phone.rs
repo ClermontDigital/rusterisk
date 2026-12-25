@@ -131,12 +131,17 @@ impl Phone {
     /// It can dial anything, so the site of that engine must not have a line. `calls::phone` looks
     /// at that first.
     pub fn new(number: &str, engine: SocketAddr) -> Self {
-        let [sound, reports] = open_two(HERE);
+        Self::at(HERE, number, engine)
+    }
+
+    /// With another address of this machine.
+    pub fn at(address: Ipv4Addr, number: &str, engine: SocketAddr) -> Self {
+        let [sound, reports] = open_two(address);
         Self {
             number: number.into(),
             id: id_of(number),
             password: password_of(number),
-            sip: open(HERE, 0).unwrap(),
+            sip: open(address, 0).unwrap(),
             sound,
             reports,
             engine,
