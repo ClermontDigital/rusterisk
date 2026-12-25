@@ -344,7 +344,7 @@ fn a_phone_that_wants_our_offer() {
         });
         bench.ours(B, U0);
     };
-    let answers = |bench: &mut Bench| {
+    let they_answer = |bench: &mut Bench| {
         let (leg, id, sdp) = (A, T0, sdp("their answer"));
         let out = bench.signal(SignalEvent::Accepted {
             leg,
@@ -364,7 +364,7 @@ fn a_phone_that_wants_our_offer() {
     bench.refuse(B, Refusal::Busy);
     assert_eq!(bench.says(true), [makes_offer(None)]);
     bench.is_answered();
-    answers(&mut bench);
+    they_answer(&mut bench);
 
     // Sound makes only one offer, whoever it was made for.
     for is_early in [true, false] {
@@ -380,7 +380,7 @@ fn a_phone_that_wants_our_offer() {
             assert_eq!(bench.says(true), []);
             bench.is_answered();
         }
-        answers(&mut bench);
+        they_answer(&mut bench);
     }
 }
 
