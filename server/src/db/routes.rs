@@ -10,7 +10,7 @@ use std::{
 };
 
 use ::types::{FullNumber, Net, OfficeId, TrunkId};
-use link::{NumberFormat, ShownIn};
+use link::{NumberFormat, ShownIn, Trunk};
 use sqlx::{Row, SqliteConnection};
 
 use super::{
@@ -21,6 +21,7 @@ use super::{
 };
 use crate::{
     signin::vault::SealedPassword,
+    site::line_for_engine,
     types::{ExtensionNumber, Host, LineUser},
 };
 
@@ -35,10 +36,55 @@ pub struct Emergency {
     /// How many phones show emergency services a number of these offices from now on, and until now
     /// that of another one. So these can go to another address.
     pub phones: Vec<(OfficeId, String, usize)>,
+    /// The names of lines that somebody had tried as they were. They have to be tried again.
+    pub proofs: Vec<String>,
 }
 
 /// Where phones on our own networks are, by their usernames, as the call engine has said it last.
 pub type PhonesAt = HashMap<String, IpAddr>;
+
+/// What a change goes by that only the call engine knows, as it has said it last.
+#[derive(Debug, Clone, Default)]
+pub struct EngineSays {
+    pub phones_at: PhonesAt,
+    pub calls: CallsNow,
+}
+
+/// How many calls are on each line.
+#[derive(Debug, Clone, Default)]
+pub enum CallsNow {
+    /// The engine does not use any line.
+    #[default]
+    NoLines,
+    /// It is away, or does not have the newest change.
+    NotKnown,
+    On(HashMap<TrunkId, u16>),
+}
+
+impl CallsNow {
+    /// Those on these lines, if there is any line.
+    pub fn that_end(&self, lines: &[TrunkId]) -> Option<EndsCalls> {
+        if lines.is_empty() {
+            return None;
+        }
+        let calls = match self {
+            Self::NoLines => return None,
+            Self::NotKnown => None,
+            Self::On(calls) => {
+                let calls = lines.iter().map(|line| calls.get(line).copied());
+                calls.sum()
+            }
+        };
+        Some(calls.map_or(EndsCalls::NotKnown, EndsCalls::Now))
+    }
+}
+
+/// So many calls end with a change. One to emergency services goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndsCalls {
+    Now(u16),
+    NotKnown,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoRoute {
@@ -70,8 +116,15 @@ struct OnALine {
     name: String,
     office: (OfficeId, String),
     has_route: bool,
+    is_proven: bool,
     /// `None` if the line is not valid.
-    way: Option<Way>,
+    is: Option<Is>,
+}
+
+struct Is {
+    way: Way,
+    /// The same, as the engine gets it.
+    trunk: Trunk,
 }
 
 /// What decides whether a call gets through, and what the other side sees of it.
@@ -90,6 +143,12 @@ struct Way {
     sign_in: Option<(LineUser, SealedPassword, bool)>,
 }
 
+impl OnALine {
+    fn way(&self) -> Option<&Way> {
+        self.is.as_ref().map(|is| &is.way)
+    }
+}
+
 impl Way {
     /// Whoever gives a line another field decides here whether it belongs to this.
     fn of(line: Line) -> Self {
@@ -104,6 +163,7 @@ impl Way {
             calls: _,
             minutes_a_day: _,
             callback: _,
+            proven: _,
         } = line;
         let Provider {
             server,
@@ -149,7 +209,7 @@ impl Routes {
         let mut valid = read_lines(connection, &mut Vec::new()).await?;
         let rows = sqlx::query(
             "SELECT l.id, l.name, l.office, o.name AS office_name, l.callback IS NOT NULL AS \
-             has_route FROM lines l JOIN offices o ON o.id = l.office ORDER BY l.place, l.id",
+             has_route, l.proven_at IS NOT NULL AS is_proven FROM lines l JOIN offices o ON o.id = l.office ORDER BY l.place, l.id",
         )
         .fetch_all(&mut *connection)
         .await?;
@@ -170,7 +230,15 @@ impl Routes {
                 name: text("name")?,
                 office: (OfficeId(office), text("office_name")?),
                 has_route: row.try_get("has_route")?,
-                way: place.map(|place| Way::of(valid.swap_remove(place))),
+                is_proven: row.try_get("is_proven")?,
+                is: place.map(|place| {
+                    let line = valid.swap_remove(place);
+                    let trunk = line_for_engine(line.clone());
+                    Is {
+                        way: Way::of(line),
+                        trunk,
+                    }
+                }),
             });
         }
         let homes = if lines.is_empty() {
@@ -197,6 +265,29 @@ impl Routes {
         self.lines.iter().find(|line| line.id == id)
     }
 
+    /// The lines that are new, or over which calls go another way afterwards.
+    pub fn new_ways(&self, after: &Self) -> Vec<TrunkId> {
+        let is_new = |line: &&OnALine| {
+            let was = self.line(line.id);
+            was.is_none_or(|was| was.way() != line.way())
+        };
+        let lines = after.lines.iter().filter(is_new);
+        lines.map(|line| line.id).collect()
+    }
+
+    /// The lines whose ordinary calls the engine ends with this.
+    pub fn ended_by(&self, after: &Self) -> Vec<TrunkId> {
+        let ends = |line: &&OnALine| {
+            let Some(is) = after.line(line.id) else {
+                return true;
+            };
+            let both = line.is.as_ref().zip(is.is.as_ref());
+            both.is_some_and(|(was, is)| was.trunk.loses_its_calls(&is.trunk))
+        };
+        let lines = self.lines.iter().filter(ends);
+        lines.map(|line| line.id).collect()
+    }
+
     /// What is different afterwards. `None` if nothing is that matters for such a call.
     pub fn until(&self, after: &Self) -> Option<Emergency> {
         let in_both = |line: &&OnALine| {
@@ -211,7 +302,7 @@ impl Routes {
         let is_new = |line: &&OnALine| match (self.line(line.id), after.line(line.id)) {
             (Some(was), Some(is)) => {
                 let has_one = was.has_route || is.has_route;
-                let is_same = was.has_route == is.has_route && was.way == is.way;
+                let is_same = was.has_route == is.has_route && was.way() == is.way();
                 has_one && (is_other_order || !is_same)
             }
             _ => line.has_route,
@@ -233,11 +324,24 @@ impl Routes {
                 })
                 .collect(),
             phones: self.phones_until(after),
+            proofs: self.proofs_until(after),
         };
         let is_nothing = emergency.lines.is_empty()
             && emergency.offices.is_empty()
-            && emergency.phones.is_empty();
+            && emergency.phones.is_empty()
+            && emergency.proofs.is_empty();
         (!is_nothing).then_some(emergency)
+    }
+
+    /// The lines that somebody had tried, and that are not as they were then.
+    fn proofs_until(&self, after: &Self) -> Vec<String> {
+        let new = self.new_ways(after);
+        let had_one = |line: &&OnALine| {
+            let was = self.line(line.id);
+            was.is_some_and(|was| was.is_proven) && new.contains(&line.id)
+        };
+        let lines = after.lines.iter().filter(had_one);
+        lines.map(|line| line.name.clone()).collect()
     }
 
     /// The office of the line that the engine tries first for a call from this one.

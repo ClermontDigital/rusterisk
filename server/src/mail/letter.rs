@@ -6,17 +6,21 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use ::types::TrunkState;
 use jiff::tz::TimeZone;
 
 use crate::{
     certificates::{Front, Refusal, Trouble},
     config::Config,
-    db::{Action, Changed, Emergency, Field, Message, NoRoute, NobodyRings, Removed, What},
+    db::{
+        Action, Changed, Emergency, EndsCalls, Field, Message, NoRoute, NobodyRings, Removed,
+        Spent, What, Whose,
+    },
     engine::{InUse, LinkTrouble, SetAside, Sign},
     shut::{NO_FOLDER, Waits},
     time::{local_date, local_day, local_minute},
     types::{AccountName, DisplayName, ExtensionNumber, LinkKey, MailAddress},
-    warnings::Warning,
+    warnings::{Down, Warning},
 };
 
 /// So many extensions are named in a mail about desk phones.
@@ -338,8 +342,122 @@ impl Caretaker {
                     ),
                 )
             }
+            Warning::LineDown(lines) => self.lines_down(lines),
+            Warning::LineHeldBack(lines) => (
+                "Calls to your phone numbers may not get here",
+                format!(
+                    "These phone lines do not sign in at their provider, because this machine may \
+                     be a copy of the one that does: {}. So nobody can call in on them here. Calls \
+                     to the outside go on, also those to emergency services, but emergency \
+                     services cannot call back.\n\n\
+                     Once the other machine is off for good, somebody on this one sets \
+                     RUSTERISK_MACHINE, and makes the call engine anew. The guide says how. Never do \
+                     that while the other one still runs, because then each takes the calls of the \
+                     other.\n\n",
+                    names(lines)
+                ),
+            ),
+            Warning::LineElsewhere(lines) => (
+                "Somebody else is signed in on a phone line",
+                format!(
+                    "The provider says that somebody else is signed in with the name of these phone \
+                     lines: {}. Calls to their numbers ring there too, or only there.\n\n\
+                     That can be the phone system from before, or a phone with the same name and \
+                     password. Switch it off. If you know of none, somebody else may have the \
+                     password: ask the provider for a new one, and enter it on the page of the \
+                     line.\n\n",
+                    names(lines)
+                ),
+            ),
+            Warning::LineUnlisted(lines) => {
+                let line = |(name, addresses): &(DisplayName, Vec<IpAddr>)| {
+                    let addresses: Vec<_> = addresses.iter().map(IpAddr::to_string).collect();
+                    format!("- {name}: {}\n", addresses.join(", "))
+                };
+                let lines: String = lines.iter().map(line).collect();
+                (
+                    "A phone provider uses addresses that are not on your list",
+                    format!(
+                        "These phone lines have to do with addresses that are not among the \
+                         networks of their provider:\n\n{lines}\n\
+                         Calls from there do not get in, and calls with their sound there end. \
+                         Compare them with the letter of your provider, or ask there. Only if the \
+                         provider says that they are its own, add them on the page of the line. \
+                         Never add one only because it is in this mail.\n\n"
+                    ),
+                )
+            }
+            Warning::Spent(spent) => return self.spent(spent),
         };
         text += "This mail comes once a day until then.\n";
+        Letter {
+            subject: subject.into(),
+            text,
+            recording: None,
+        }
+    }
+
+    fn lines_down(&self, lines: &[Down]) -> (&'static str, String) {
+        let line = |down: &Down| {
+            let what = match down.state {
+                TrunkState::Ready => "it works",
+                TrunkState::SignInFailed => "the provider does not let it sign in",
+                TrunkState::NoReply => "the provider does not answer",
+                TrunkState::NoAddress => "the name of the provider's server leads nowhere",
+            };
+            let since = local_minute(down.since, &self.zone);
+            let why = down.why.as_ref();
+            let why = why.map_or_else(String::new, |why| format!(". {why}"));
+            format!("- {}: {what}, since {since}{why}\n", down.line)
+        };
+        let lines: String = lines.iter().map(line).collect();
+        (
+            "A phone line does not work",
+            format!(
+                "Something is wrong with these phone lines:\n\n{lines}\n\
+                 Until it is repaired, calls to their numbers do not get here, and calls to the \
+                 outside may fail, also those to emergency services. In an emergency, call from a \
+                 mobile phone.\n\n\
+                 If nobody has changed the line, and the internet works here, ask the provider. The \
+                 page \"Lines\" says when it works again.\n\n"
+            ),
+        )
+    }
+
+    /// Minutes for calls to the outside that are used up.
+    fn spent(&self, spent: &[Spent]) -> Letter {
+        let line = |Spent { whose, percent, at }: &Spent| {
+            let whose = match whose {
+                Whose::Site => "All calls to the outside together".into(),
+                Whose::Overseas => "All calls overseas together".into(),
+                Whose::Line(name) => format!("The phone line {name}"),
+                Whose::Extension(number) => format!("Extension {number}"),
+                Whose::Diversion(number) => {
+                    format!("Calls to {number} that are passed on to the outside")
+                }
+            };
+            let at = local_minute(*at, &self.zone);
+            format!("- {whose}: {percent} percent, on {at}\n")
+        };
+        let lines: String = spent.iter().map(line).collect();
+        let is_over = spent.iter().any(|spent| spent.percent >= 100);
+        let subject = if is_over {
+            "Minutes for calls to the outside are used up"
+        } else {
+            "Most of the minutes for calls to the outside are used up"
+        };
+        let mut text = format!(
+            "So much of the minutes for calls to the outside was used up within 24 hours:\n\n{lines}\n\
+             What has reached 100 percent makes no new calls to the outside, until enough of its \
+             calls are older than 24 hours. Calls that were up went on. Calls to emergency services \
+             are not limited by this.\n\n\
+             If nobody here calls that much, somebody else may be calling at your cost. Then look \
+             for phones that you do not know, and remove them. If it is right, you can allow more \
+             minutes on the page \"Lines\", or on that of the extension.\n"
+        );
+        if let Some(url) = &self.url {
+            text += &format!("\nThe pages: {url}\n");
+        }
         Letter {
             subject: subject.into(),
             text,
@@ -556,6 +674,10 @@ impl Caretaker {
             Action::RemoveLine | Action::RemoveNumbers => "This is gone:",
             Action::AddNumbers => "These are new:",
             Action::ChangeNumbers => "This is about:",
+            Action::ProveLine => {
+                "Both sides heard each other, the mobile phone showed the main number of the line, \
+                 and the provider has the right address of the office for that number."
+            }
             action if action.is_about_a_newcomer() => {
                 "This extension has minutes for calls to the outside."
             }
@@ -567,11 +689,22 @@ impl Caretaker {
         }
         // People can have given it any name.
         let which = match (&changed.line, changed.action) {
-            (Some(line), Action::ChangeLine) => format!(
+            (Some(line), Action::ChangeLine | Action::ProveLine) => format!(
                 "The line goes to {}, and its main number is {}.\n\n",
                 line.server, line.main_number
             ),
             _ => String::new(),
+        };
+        let ended = match changed.ends_calls {
+            None | Some(EndsCalls::Now(0)) => String::new(),
+            Some(EndsCalls::Now(calls)) => format!(
+                "So many calls were on it, and ended with this: {calls}. A call to emergency \
+                 services goes on.\n\n"
+            ),
+            Some(EndsCalls::NotKnown) => String::from(
+                "If calls were on it, they ended with this. How many there were is not known. A \
+                 call to emergency services goes on.\n\n",
+            ),
         };
         let who = changed.can_call_outside.map(|(extensions, phones)| {
             if changed.action != Action::AddLine {
@@ -591,7 +724,7 @@ impl Caretaker {
         let emergency = about_emergency(changed);
         let mut text = format!(
             "The account {by} has {what} on {now}, from the address {address}. {introduced}\n\n\
-             {list}{which}{emergency}{who}\
+             {list}{which}{ended}{emergency}{who}\
              It was confirmed with the password and a code. If you did not expect this, ask the \
              person with this account. If it was not them, somebody else can sign in as them. Then \
              somebody on the machine runs the command \"rusterisk-server reset-account {by}\", \
@@ -628,12 +761,18 @@ impl Caretaker {
     }
 }
 
+fn names(lines: &[DisplayName]) -> String {
+    let names: Vec<_> = lines.iter().map(DisplayName::as_str).collect();
+    names.join(", ")
+}
+
 /// What it means for calls to emergency services.
 fn about_emergency(changed: &Changed) -> String {
     let Some(Emergency {
         lines,
         offices,
         phones,
+        proofs,
     }) = &changed.emergency
     else {
         return String::new();
@@ -660,6 +799,14 @@ fn about_emergency(changed: &Changed) -> String {
             "Phones that show emergency services a number of {name} after this, and not that of \
              another office any more: {many}. Emergency services go to the address of that number.\
              \n\n"
+        );
+    }
+    if !proofs.is_empty() {
+        text += &format!(
+            "Somebody had tried these phone lines with a call to a mobile phone: {}. That does not \
+             count any more, because calls over them go another way now. Try them again in the same \
+             way, and say so on the pages.\n\n",
+            proofs.join(", ")
         );
     }
     let is_gone = matches!(
@@ -740,6 +887,13 @@ fn what_was_done(changed: &Changed) -> (String, String) {
         Action::RemoveEmergencyRoute => (
             format!("A route for calls to emergency services was removed: {line}"),
             format!("removed the route for calls to emergency services of the phone line {line}"),
+        ),
+        Action::ProveLine => (
+            format!("A phone line was tried for calls to emergency services: {line}"),
+            format!(
+                "said that somebody tried the phone line {line} with a call to a mobile phone, and \
+                 that all was as it should be"
+            ),
         ),
         Action::OrderLines => (
             "The order of the phone lines was changed".into(),
@@ -1068,6 +1222,120 @@ mod tests {
         ] {
             assert!(letter.text.contains(part), "{part:?}: {}", letter.text);
         }
+    }
+
+    fn about_lines(warning: &Warning) -> Letter {
+        let caretaker = Caretaker {
+            address: MailAddress::parse("sam@office.example").unwrap(),
+            url: Some("https://pbx.example".into()),
+            zone: TimeZone::get("Australia/Melbourne").unwrap(),
+        };
+        caretaker.warning(warning)
+    }
+
+    fn has(letter: &Letter, parts: &[&str]) {
+        for part in parts {
+            assert!(letter.text.contains(part), "{part:?}: {}", letter.text);
+        }
+    }
+
+    #[test]
+    fn a_line_that_does_not_work() {
+        let since = UNIX_EPOCH + Duration::from_secs(1_798_065_060);
+        let down = |line: &str, state, why: Option<&str>| Down {
+            line: DisplayName::parse(line).unwrap(),
+            state,
+            since,
+            why: why.map(Into::into),
+        };
+        let letter = about_lines(&Warning::LineDown(vec![
+            down(
+                "Reception",
+                TrunkState::SignInFailed,
+                Some("The provider answers with 403."),
+            ),
+            down("Sales", TrunkState::NoReply, None),
+            down("Workshop", TrunkState::NoAddress, None),
+        ]));
+        let parts = [
+            "\n- Reception: the provider does not let it sign in, since 24 Dec 2026, 09:31. The \
+             provider answers with 403.\n",
+            "\n- Sales: the provider does not answer, since 24 Dec 2026, 09:31\n",
+            "\n- Workshop: the name of the provider's server leads nowhere, since ",
+            "may fail, also those to emergency services. In an emergency, call from a mobile phone",
+            "once a day",
+        ];
+        has(&letter, &parts);
+    }
+
+    #[test]
+    fn what_else_can_be_wrong_with_a_line() {
+        let sales = DisplayName::parse("Sales").unwrap();
+        let copy = about_lines(&Warning::LineHeldBack(vec![sales.clone()]));
+        has(
+            &copy,
+            &[
+                "the one that does: Sales. ",
+                "RUSTERISK_MACHINE",
+                "Never do that while the other one still runs",
+                "emergency services cannot call back",
+            ],
+        );
+        let elsewhere = about_lines(&Warning::LineElsewhere(vec![sales.clone()]));
+        has(
+            &elsewhere,
+            &["lines: Sales. ", "Switch it off", "for a new one"],
+        );
+        let addresses = ["198.51.100.7", "2001:db8::7"].map(|it| it.parse().unwrap());
+        let unlisted = vec![(sales, addresses.to_vec())];
+        let unlisted = about_lines(&Warning::LineUnlisted(unlisted));
+        has(
+            &unlisted,
+            &[
+                "\n- Sales: 198.51.100.7, 2001:db8::7\n",
+                "Compare them with the letter of your provider",
+                "Never add one only because it is in this mail.",
+            ],
+        );
+    }
+
+    #[test]
+    fn minutes_that_are_used_up() {
+        let spent = |whose, percent| Spent {
+            whose,
+            percent,
+            at: UNIX_EPOCH + Duration::from_secs(1_798_065_060),
+        };
+        let mut all = vec![
+            spent(Whose::Extension("102".into()), 80),
+            spent(Whose::Line("Sales".into()), 80),
+        ];
+        let letter = about_lines(&Warning::Spent(all.clone()));
+        assert!(letter.subject.starts_with("Most of the minutes"));
+        let parts = [
+            "\n- Extension 102: 80 percent, on 24 Dec 2026, 09:31\n",
+            "\n- The phone line Sales: 80 percent, on ",
+            "Calls to emergency services are not limited by this.",
+            "somebody else may be calling at your cost",
+            "\nThe pages: https://pbx.example\n",
+        ];
+        has(&letter, &parts);
+        // It comes when something happens, and not each day.
+        assert!(!letter.text.contains("once a day"));
+
+        all.extend([
+            spent(Whose::Site, 100),
+            spent(Whose::Overseas, 120),
+            spent(Whose::Diversion("+61755501234".into()), 80),
+        ]);
+        let letter = about_lines(&Warning::Spent(all));
+        assert!(letter.subject.starts_with("Minutes for calls"));
+        let parts = [
+            "\n- All calls to the outside together: 100 percent, ",
+            "\n- All calls overseas together: 120 percent, ",
+            "\n- Calls to +61755501234 that are passed on to the outside: 80 percent, ",
+        ];
+        has(&letter, &parts);
     }
 
     /// Whoever reads it has to know what stops, and what to do on the machine.

@@ -1,14 +1,17 @@
-//! Tells whoever looks after the site what only somebody on the machine can repair: a call engine
-//! that is gone, a certificate that is wrong or about to end, pages that are shut, and a disk that
-//! is nearly full. These mails do not wait in the database, because its disk can be what is wrong.
+//! Tells whoever looks after the site what nobody sees by themselves: a call engine that is gone, a
+//! phone line that does not work, minutes that are used up, a certificate that is wrong or about to
+//! end, pages that are shut, and a disk that is nearly full. These mails do not wait in the database, because its disk can be what is wrong.
 
 use std::{
     collections::{HashMap, hash_map::Entry},
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
 };
 
+use ::types::TrunkState;
+use link::LineStatus;
 use tokio::{
     task::spawn_blocking,
     time::{Instant, sleep},
@@ -17,7 +20,7 @@ use tracing::{debug, warn};
 
 use crate::{
     certificates::{Front, Fronts, Trouble},
-    db::{Db, NobodyRings, from_unix_seconds, unix_seconds},
+    db::{Db, NobodyRings, Spent, from_unix_seconds, unix_seconds},
     engine::{Engine, Link, LinkTrouble, Sign},
     files,
     mail::{Caretaker, Letter, Mailer},
@@ -47,6 +50,13 @@ const MAILS_BEFORE_BACK_WAITS: usize = 4;
 /// What comes after that on the same day is something new.
 const BACK_FOR_GOOD: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// Something new about minutes that are used up waits for so long after the last mail about that.
+/// Each mail names all of them.
+const SPENT_WAITS: Duration = Duration::from_secs(15 * 60);
+
+/// The same for a line that fails once more on the same day.
+const DOWN_WAITS: Duration = Duration::from_secs(60 * 60);
+
 /// Between two tries for the same mail.
 const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
 
@@ -66,6 +76,8 @@ pub struct WarningRules {
     /// For how long it has to be there before it counts as back, so that one that comes and goes
     /// brings no mail each time.
     pub back_after: Duration,
+    /// For how long the provider of a line has to be without an answer before somebody hears of it.
+    pub down_after: Duration,
 }
 
 impl Default for WarningRules {
@@ -77,6 +89,7 @@ impl Default for WarningRules {
             least_free: 10,
             gone_after: Duration::from_secs(60),
             back_after: Duration::from_secs(10 * 60),
+            down_after: Duration::from_secs(10 * 60),
         }
     }
 }
@@ -105,6 +118,26 @@ pub enum Warning {
     LinePassword(Vec<DisplayName>),
     /// The extension that is to be rung on these lines when emergency services call back has none.
     CallbackWithoutPhone(Vec<NobodyRings>),
+    /// Nobody can call in on these lines, and perhaps nobody can call out.
+    LineDown(Vec<Down>),
+    /// These do not sign in, because this machine may be a copy.
+    LineHeldBack(Vec<DisplayName>),
+    /// Somebody else is signed in with the name of these.
+    LineElsewhere(Vec<DisplayName>),
+    /// The provider uses these addresses, and they are not among its networks.
+    LineUnlisted(Vec<(DisplayName, Vec<IpAddr>)>),
+    /// Minutes that are used up. The first one is the newest.
+    Spent(Vec<Spent>),
+}
+
+/// A line that does not work, and since when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Down {
+    pub line: DisplayName,
+    pub state: TrunkState,
+    pub since: SystemTime,
+    /// Words of the engine.
+    pub why: Option<Box<str>>,
 }
 
 impl Warning {
@@ -134,6 +167,29 @@ impl Warning {
             Self::Disk(_) => "disk",
             Self::LinePassword(_) => "line_password",
             Self::CallbackWithoutPhone(_) => "callback_without_phone",
+            Self::LineDown(_) => "line_down",
+            Self::LineHeldBack(_) => "line_held_back",
+            Self::LineElsewhere(_) => "line_elsewhere",
+            Self::LineUnlisted(_) => "line_unlisted",
+            Self::Spent(_) => "spent",
+        }
+    }
+
+    /// For how long something new of the same kind waits after a mail.
+    fn waits(&self) -> Duration {
+        match self {
+            Self::LineDown(_) => DOWN_WAITS,
+            Self::Spent(_) => SPENT_WAITS,
+            _ => Duration::ZERO,
+        }
+    }
+
+    /// Whether this is what somebody knows from the mail about `said`. Where there are several, the
+    /// newest of them can be over, and then the others are nothing new.
+    fn is_known_from(&self, said: i64) -> bool {
+        match self {
+            Self::LineDown(_) | Self::Spent(_) => self.about() <= said,
+            _ => self.about() == said,
         }
     }
 
@@ -141,11 +197,19 @@ impl Warning {
         matches!(self, Self::Engine { .. } | Self::EngineComesAndGoes)
     }
 
-    /// The next update is something new, also on the same day.
+    /// The next update is something new, also on the same day. So is the next line that fails.
     fn about(&self) -> i64 {
         match self {
             Self::Engine { since, .. } => unix_seconds(*since),
             Self::Trial { file, .. } => unix_seconds(*file),
+            Self::LineDown(lines) => {
+                let since = lines.iter().map(|line| unix_seconds(line.since));
+                since.max().unwrap_or_default()
+            }
+            Self::Spent(spent) => {
+                let at = spent.iter().map(|spent| unix_seconds(spent.at));
+                at.max().unwrap_or_default()
+            }
             _ => 0,
         }
     }
@@ -309,7 +373,56 @@ impl Warnings {
         if !lines.is_empty() {
             found.push(Warning::CallbackWithoutPhone(lines));
         }
+        if let Some(now) = self.engine.lines() {
+            found.extend(self.look_at_lines(now.lines).await);
+            let spent = self.db.spent_lately(SystemTime::now()).await;
+            let spent = spent.unwrap_or_default();
+            if !spent.is_empty() {
+                found.push(Warning::Spent(spent));
+            }
+        }
         found
+    }
+
+    async fn look_at_lines(&self, lines: Vec<LineStatus>) -> Vec<Warning> {
+        let known = self.db.lines().await.unwrap_or_default();
+        let mut lines: Vec<_> = lines
+            .into_iter()
+            .filter_map(|status| {
+                let line = known.iter().find(|line| line.id == status.trunk)?;
+                Some((line.name.clone(), status))
+            })
+            .collect();
+        let names = |is_so: fn(&LineStatus) -> bool| -> Vec<_> {
+            let lines = lines.iter().filter(|(_, status)| is_so(status));
+            lines.map(|(name, _)| name.clone()).collect()
+        };
+        let (held_back, elsewhere) = (names(|it| it.held_back), names(|it| it.signed_in_elsewhere));
+        let unlisted: Vec<_> = lines
+            .iter_mut()
+            .filter(|(_, status)| !status.unlisted.is_empty())
+            .map(|(name, status)| (name.clone(), std::mem::take(&mut status.unlisted)))
+            .collect();
+        let down = lines.into_iter().filter_map(|(line, status)| {
+            let since = SystemTime::from(status.since);
+            let lasts = since.elapsed().unwrap_or_default();
+            // One that is held back has a mail of its own.
+            let is_down = status.state != TrunkState::Ready && !status.held_back;
+            (is_down && lasts >= self.rules.down_after).then_some(Down {
+                line,
+                state: status.state,
+                since,
+                why: status.why_failed,
+            })
+        });
+        let down: Vec<_> = down.collect();
+        let all = [
+            (!down.is_empty()).then_some(Warning::LineDown(down)),
+            (!held_back.is_empty()).then_some(Warning::LineHeldBack(held_back)),
+            (!elsewhere.is_empty()).then_some(Warning::LineElsewhere(elsewhere)),
+            (!unlisted.is_empty()).then_some(Warning::LineUnlisted(unlisted)),
+        ];
+        all.into_iter().flatten().collect()
     }
 
     async fn tell(&self, mut warning: Warning, past: &mut Past) {
@@ -321,19 +434,19 @@ impl Warnings {
         let (word, about) = (warning.word(), warning.about());
         let now = SystemTime::now();
         // A clock that was wrong must not keep it quiet for years.
-        let is_recent = |at: SystemTime| {
+        let is_within = |at: SystemTime, time: Duration| {
             let ago = now.duration_since(at);
-            ago.is_ok_and(|ago| ago < self.rules.again)
+            ago.is_ok_and(|ago| ago < time)
         };
-        if known
-            .said
-            .is_some_and(|(it, at)| it == about && is_recent(at))
-        {
+        if known.said.is_some_and(|(it, at)| {
+            let is_known = warning.is_known_from(it) && is_within(at, self.rules.again);
+            is_known || is_within(at, warning.waits())
+        }) {
             return;
         }
         let was_logged = known.logged.is_some_and(|(it, at)| {
             // Also when no mail gets through.
-            it == about && at.elapsed() < self.rules.again
+            warning.is_known_from(it) && at.elapsed() < self.rules.again
         });
         if !was_logged {
             warn!("{}", self.line(&warning));
@@ -430,6 +543,30 @@ impl Warnings {
                  on so many phone lines: {}",
                 lines.len()
             ),
+            Warning::LineDown(lines) => format!(
+                "the provider does not answer as it should, on so many phone lines: {}",
+                lines.len()
+            ),
+            Warning::LineHeldBack(lines) => format!(
+                "this machine may be a copy, so {} phone lines do not sign in and get no calls",
+                lines.len()
+            ),
+            Warning::LineElsewhere(lines) => format!(
+                "somebody else is signed in at the provider with the names of {} phone lines",
+                lines.len()
+            ),
+            Warning::LineUnlisted(lines) => format!(
+                "providers use addresses that are not in the networks of their lines, on so many \
+                 phone lines: {}",
+                lines.len()
+            ),
+            Warning::Spent(spent) => {
+                let most = spent.iter().map(|spent| spent.percent).max();
+                format!(
+                    "minutes for calls to the outside are used up: {} percent of one of the limits",
+                    most.unwrap_or_default()
+                )
+            }
             Warning::NoFolder => self.gate.why(Shut::Trial(Trial::NoFolder)),
             Warning::Waits(waits) => self.gate.why(Shut::Data(*waits)),
             Warning::Certificate(front, trouble) => {
@@ -475,10 +612,16 @@ mod tests {
     use sqlx::{ConnectOptions, sqlite::SqliteConnectOptions};
     use tempfile::TempDir;
 
+    use ::types::{Dialled, JournalId, Timestamp, TrunkId};
+    use link::{Budget, Store};
+
     use super::*;
     use crate::{
         certificates::Refusal,
-        db::{Caller, NewDevice},
+        db::{
+            Caller, JournalEntry, NewDevice, Whose,
+            test_lines::{add_new, another, called, first, two_in},
+        },
         fake_engine::phone,
         mail::{
             MailTiming,
@@ -501,6 +644,7 @@ mod tests {
         least_free: 0,
         gone_after: MINUTE,
         back_after: Duration::from_secs(10 * 60),
+        down_after: Duration::from_secs(10 * 60),
     };
 
     struct Site {
@@ -617,6 +761,7 @@ mod tests {
         assert_eq!(rules.least_free, 10);
         assert_eq!(rules.gone_after, Duration::from_secs(60));
         assert_eq!(rules.back_after, Duration::from_secs(600));
+        assert_eq!(rules.down_after, Duration::from_secs(600));
         // So the mail goes out well within the second minute.
         assert!(rules.look_every <= Duration::from_secs(20));
     }
@@ -1084,6 +1229,187 @@ mod tests {
         a_while().await;
         running.abort();
         assert_eq!(site.mails.subjects(), [""; 0], "it knows this one");
+    }
+
+    impl Site {
+        /// With the lines "Reception" and "Sales".
+        async fn with_lines() -> (Self, [TrunkId; 2]) {
+            let mut site = Self::new().await;
+            site.db = two_in(site.db).await;
+            let reception = add_new(&site.db, first()).await.unwrap().id;
+            let sales = add_new(&site.db, another("Sales", "07 5550 0002")).await;
+            let sales = sales.unwrap().id;
+            (site, [reception, sales])
+        }
+
+        /// As if the last mail about this had gone out so much earlier.
+        async fn time_goes_on(&self, word: &str, by: Duration) {
+            let by = by.as_secs();
+            let sql = format!("UPDATE warned SET at = at - {by} WHERE word = '{word}'");
+            self.sql(&sql).await;
+        }
+
+        async fn has_spent(&self, seq: u64, ago: Duration, what: Budget, percent: u8) {
+            let entry = JournalEntry {
+                store: Store::Lines,
+                seq,
+                at: Timestamp::try_from(SystemTime::now() - ago).unwrap(),
+                entry: Ok(link::Entry::Spent { what, percent }),
+            };
+            let journal = JournalId::parse(&"a".repeat(32)).unwrap();
+            self.db.save_journal(journal, &[entry]).await.unwrap();
+        }
+    }
+
+    /// It has been like this for so long.
+    fn line_is(trunk: TrunkId, state: TrunkState, lasts: Duration) -> LineStatus {
+        LineStatus {
+            trunk,
+            state,
+            since: Timestamp::try_from(SystemTime::now() - lasts).unwrap(),
+            calls: 0,
+            minutes: 0,
+            seen_at: None,
+            seen_port: None,
+            unlisted: Vec::new(),
+            unknown: Vec::new(),
+            lacks_password: false,
+            signed_in_elsewhere: false,
+            held_back: false,
+            why_failed: None,
+        }
+    }
+
+    const DOWN: &str = "A phone line does not work";
+    const SOME: &str = "Most of the minutes for calls to the outside are used up";
+    const ALL: &str = "Minutes for calls to the outside are used up";
+
+    #[tokio::test]
+    async fn each_trouble_of_a_line_is_told_with_its_name() {
+        let (site, [reception, sales]) = Site::with_lines().await;
+        let mut warnings = site.warnings(None, QUICK);
+        let mut look = async |lines: Vec<LineStatus>| {
+            site.engine.has_lines(lines);
+            warnings.look(SystemTime::now()).await
+        };
+        let ready = |line| line_is(line, TrunkState::Ready, 60 * MINUTE);
+        assert_eq!(look(vec![ready(reception), ready(sales)]).await, []);
+        // What was changed a moment ago has some time to sign in.
+        let fresh = line_is(sales, TrunkState::NoReply, 9 * MINUTE);
+        assert_eq!(look(vec![ready(reception), fresh]).await, []);
+        // The engine can still have one that is gone here.
+        let gone = line_is(TrunkId(7), TrunkState::NoReply, 60 * MINUTE);
+        assert_eq!(look(vec![gone]).await, []);
+
+        let failed = LineStatus {
+            why_failed: Some("The provider answers with 403.".into()),
+            ..line_is(sales, TrunkState::SignInFailed, 10 * MINUTE)
+        };
+        let down = Down {
+            line: called("Sales"),
+            state: TrunkState::SignInFailed,
+            since: failed.since.into(),
+            why: failed.why_failed.clone(),
+        };
+        let found = look(vec![ready(reception), failed]).await;
+        assert_eq!(found, [Warning::LineDown(vec![down])]);
+
+        let held_back = LineStatus {
+            held_back: true,
+            ..line_is(reception, TrunkState::NoReply, 60 * MINUTE)
+        };
+        let provider = "198.51.100.7".parse().unwrap();
+        let odd = LineStatus {
+            signed_in_elsewhere: true,
+            unlisted: vec![provider],
+            // Strangers can call any number.
+            unknown: vec![Dialled::parse("0755509999").unwrap()],
+            ..ready(sales)
+        };
+        let expected = [
+            Warning::LineHeldBack(vec![called("Reception")]),
+            Warning::LineElsewhere(vec![called("Sales")]),
+            Warning::LineUnlisted(vec![(called("Sales"), vec![provider])]),
+        ];
+        assert_eq!(look(vec![held_back, odd]).await, expected);
+    }
+
+    #[tokio::test]
+    async fn the_next_line_that_fails_waits_for_an_hour_after_a_mail() {
+        let (site, [reception, sales]) = Site::with_lines().await;
+        let after = async |mails, known: &[&str]| {
+            let mails = site.after(site.warnings(None, QUICK), mails, known).await;
+            assert!(mails.iter().all(|subject| subject == DOWN), "{mails:?}");
+            mails.len()
+        };
+        let fails = |line, lasts| line_is(line, TrunkState::NoReply, lasts);
+        let older = fails(reception, 90 * MINUTE);
+        site.engine.has_lines(vec![older.clone()]);
+        assert_eq!(after(1, &["line_down"]).await, 1);
+        let both = vec![older.clone(), fails(sales, 11 * MINUTE)];
+        site.engine.has_lines(both.clone());
+        assert_eq!(after(1, &[]).await, 1);
+        site.time_goes_on("line_down", 59 * MINUTE).await;
+        assert_eq!(after(1, &[]).await, 1);
+        site.time_goes_on("line_down", MINUTE).await;
+        assert_eq!(after(2, &["line_down"]).await, 2);
+        let text = site.mails.received()[1].text.replace("=\r\n", "");
+        assert!(text.contains("Reception: ") && text.contains("Sales: "));
+
+        // That one of them works again is nothing new, but the day after the other one is told
+        // again.
+        site.engine.has_lines(vec![older]);
+        site.time_goes_on("line_down", 23 * 60 * MINUTE).await;
+        assert_eq!(after(2, &[]).await, 2);
+        site.time_goes_on("line_down", 60 * MINUTE).await;
+        assert_eq!(after(3, &["line_down"]).await, 3);
+    }
+
+    #[tokio::test]
+    async fn minutes_that_are_used_up_bring_a_mail_each_time_but_not_at_once() {
+        let (site, [reception, _]) = Site::with_lines().await;
+        site.engine.has_lines(Vec::new());
+        let after = async |mails, known: &[&str]| {
+            site.after(site.warnings(None, QUICK), mails, known).await
+        };
+        assert_eq!(after(0, &[]).await, [""; 0]);
+        let line = Budget::Line(reception);
+        site.has_spent(1, 9 * MINUTE, line.clone(), 80).await;
+        assert_eq!(after(1, &["spent"]).await, [SOME]);
+        site.has_spent(2, 5 * MINUTE, line, 100).await;
+        assert_eq!(after(1, &[]).await, [SOME]);
+        site.time_goes_on("spent", 14 * MINUTE).await;
+        assert_eq!(after(1, &[]).await, [SOME]);
+        site.time_goes_on("spent", MINUTE).await;
+        assert_eq!(after(2, &["spent"]).await, [SOME, ALL]);
+        // Nothing has happened since then.
+        site.time_goes_on("spent", 60 * MINUTE).await;
+        assert_eq!(after(2, &[]).await, [SOME, ALL]);
+        // An engine without lines spends nothing, so what is there is from before.
+        site.has_spent(3, Duration::ZERO, Budget::Site, 100).await;
+        site.engine.has_phones(Vec::new());
+        assert_eq!(after(2, &[]).await, [SOME, ALL]);
+    }
+
+    #[test]
+    fn only_the_mails_about_what_can_happen_again_and_again_wait() {
+        let down = Warning::LineDown(Vec::new());
+        assert_eq!(down.waits(), Duration::from_secs(3_600));
+        let spent = Warning::Spent(vec![Spent {
+            whose: Whose::Site,
+            percent: 80,
+            at: from_unix_seconds(7),
+        }]);
+        assert_eq!(spent.waits(), Duration::from_secs(900));
+        let known: Vec<_> = (6..9).map(|said| spent.is_known_from(said)).collect();
+        assert_eq!(known, [false, true, true]);
+        let trial = Warning::Trial {
+            file: from_unix_seconds(7),
+            since: from_unix_seconds(7),
+        };
+        assert_eq!(trial.waits(), Duration::ZERO);
+        let known: Vec<_> = (6..9).map(|said| trial.is_known_from(said)).collect();
+        assert_eq!(known, [false, true, false]);
     }
 
     /// Then this mail is what somebody needs most.

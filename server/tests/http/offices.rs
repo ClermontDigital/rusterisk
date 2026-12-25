@@ -429,7 +429,7 @@ async fn what_is_wrong_with_an_office_is_said_at_its_place() {
             field("invalid_office", "office"),
         ),
         (
-            json!({"office": 1, "phones": []}),
+            json!({"office": 1, "phones": [], "proofs": []}),
             field("invalid_phones", "phones"),
         ),
         (

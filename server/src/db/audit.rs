@@ -60,6 +60,11 @@ pub enum Who {
 }
 
 impl Who {
+    /// Nothing for somebody without one.
+    pub fn name(&self) -> &str {
+        self.kind_and_name().1.unwrap_or_default()
+    }
+
     /// The kind keeps names apart: an account can be called "unknown", or like a device.
     fn kind_and_name(&self) -> (&'static str, Option<&str>) {
         match self {
@@ -130,6 +135,10 @@ pub enum Action {
     /// Who is rung when emergency services call back.
     SetEmergencyRoute,
     RemoveEmergencyRoute,
+    /// Somebody says that they have tried it with a call to a mobile phone.
+    ProveLine,
+    /// Nobody has to confirm that either.
+    TakeBackProof,
     OrderLines,
     /// What can be called, and for how long.
     ChangeLimits,
@@ -187,6 +196,8 @@ impl Action {
             Self::RemoveLine => "remove_line",
             Self::SetEmergencyRoute => "set_emergency_route",
             Self::RemoveEmergencyRoute => "remove_emergency_route",
+            Self::ProveLine => "prove_line",
+            Self::TakeBackProof => "take_back_proof",
             Self::OrderLines => "order_lines",
             Self::ChangeLimits => "change_limits",
             Self::ChangeOutside => "change_outside",
@@ -223,6 +234,7 @@ impl Action {
             | Self::RemoveLine
             | Self::SetEmergencyRoute
             | Self::RemoveEmergencyRoute
+            | Self::ProveLine
             | Self::OrderLines
             | Self::ChangeLimits
             | Self::ChangeOutside

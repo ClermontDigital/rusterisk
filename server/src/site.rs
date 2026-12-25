@@ -395,7 +395,7 @@ fn whole_site(database: DatabaseId, stored: Stored, facts: &Facts) -> Site {
     }
 }
 
-fn line_for_engine(line: Line) -> link::Trunk {
+pub fn line_for_engine(line: Line) -> link::Trunk {
     let Provider {
         server,
         port,

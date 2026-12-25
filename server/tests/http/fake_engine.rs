@@ -3,7 +3,7 @@
 //! fails when the server says something that it should not.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -12,12 +12,13 @@ use std::{
 };
 
 use ::types::{
-    CallId, DeviceId, ExtensionId, JournalId, OfficeId, PhoneModel, Timestamp, Where,
+    CallId, DeviceId, ExtensionId, JournalId, OfficeId, PhoneModel, Timestamp, TrunkId, TrunkState,
+    Where,
     limits::{BROKEN_ROWS_TOLD, SILENT_AFTER},
 };
 use link::{
-    Allow, Broken, EmergencyState, EngineStatus, Entry, Event, FORMAT, OfficeStatus, Order,
-    PROTOCOL, PhoneStatus, Reader, Site, Store, Trunk, check,
+    Allow, Broken, EmergencyState, EngineStatus, Entry, Event, FORMAT, LineStatus, OfficeStatus,
+    Order, PROTOCOL, PhoneStatus, Reader, Site, Store, Trunk, check,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -121,6 +122,8 @@ struct State {
     protocol: u16,
     formats: Vec<u16>,
     uses_lines: bool,
+    /// How they are, by their names. One that is not here has no answer from its provider.
+    lines: HashMap<String, LineStatus>,
     /// Rows that this engine does not take, although they follow the rules of the link. Tests name
     /// an extension by its number.
     dislikes: HashSet<String>,
@@ -173,6 +176,7 @@ impl FakeEngine {
                     protocol: PROTOCOL,
                     formats: vec![FORMAT],
                     uses_lines: false,
+                    lines: HashMap::new(),
                     dislikes: HashSet::new(),
                     names: BROKEN_ROWS_TOLD,
                     only_phones: None,
@@ -237,6 +241,13 @@ impl FakeEngine {
     /// Whether it says that it makes and takes calls on lines.
     pub fn uses_lines(&self, uses_them: bool) {
         lock(&self.shared.state).uses_lines = uses_them;
+    }
+
+    /// The line of this name is like this from now on. Its ID is put in later.
+    #[allow(dead_code)]
+    pub fn has_line(&self, name: &str, status: LineStatus) {
+        let mut state = lock(&self.shared.state);
+        state.lines.insert(name.into(), status);
     }
 
     pub fn dislikes(&self, rows: &[&str]) {
@@ -696,6 +707,8 @@ impl State {
         self.is_saved |= self.fault != Fault::CannotSave;
         let site = self.site.as_ref();
         let offices = site.into_iter().flat_map(|site| &site.offices);
+        let lines = self.lines();
+        let answers = |office| self.answers(&lines, office);
         EngineStatus {
             version: "0.1.0".into(),
             revision: site.map_or(0, |site| site.revision),
@@ -706,18 +719,48 @@ impl State {
             memory_kb: 40_000,
             processor_ms: 1_500,
             phones: self.signed_in.clone(),
-            lines: Vec::new(),
             offices: offices
                 .map(|office| OfficeStatus {
                     office: office.id,
-                    emergency: EmergencyState::NoRoute,
+                    emergency: if answers(office.id) {
+                        EmergencyState::LineAnswers
+                    } else {
+                        EmergencyState::NoRoute
+                    },
                 })
                 .collect(),
-            minutes: 0,
+            minutes: lines.iter().map(|line| line.minutes).sum(),
+            lines,
             overseas_minutes: 0,
             dropped: vec![([198, 51, 100, 7].into(), 12)],
             warnings: self.warnings(),
         }
+    }
+
+    fn lines(&self) -> Vec<LineStatus> {
+        let site = self.site.iter().filter(|_| self.uses_lines);
+        let lines = site.flat_map(|site| &site.trunks);
+        let status = |line: &Trunk| LineStatus {
+            trunk: line.id,
+            ..self
+                .lines
+                .get(line.name.as_str())
+                .cloned()
+                .unwrap_or_else(|| line_that_is(TrunkState::NoReply))
+        };
+        lines.map(status).collect()
+    }
+
+    /// The real one says more than this about the others.
+    fn answers(&self, lines: &[LineStatus], office: OfficeId) -> bool {
+        let site = self.site.iter();
+        let mut its = site
+            .flat_map(|site| &site.trunks)
+            .filter(|it| it.office == office);
+        its.any(|line| {
+            let mut lines = lines.iter();
+            lines.any(|it| it.trunk == line.id && it.state == TrunkState::Ready)
+        })
     }
 
     /// Everything that somebody should look at.
@@ -813,6 +856,25 @@ fn with_route(site: &Site) -> BTreeSet<OfficeId> {
     let has_one = |line: &&Trunk| site.emergency.iter().any(|it| it.trunk == line.id);
     let lines = site.trunks.iter().filter(has_one);
     lines.map(|line| line.office).collect()
+}
+
+/// One without a call.
+pub fn line_that_is(state: TrunkState) -> LineStatus {
+    LineStatus {
+        trunk: TrunkId(0),
+        state,
+        since: Timestamp::UNIX_EPOCH,
+        calls: 0,
+        minutes: 0,
+        seen_at: None,
+        seen_port: None,
+        unlisted: Vec::new(),
+        unknown: Vec::new(),
+        lacks_password: false,
+        signed_in_elsewhere: false,
+        held_back: false,
+        why_failed: None,
+    }
 }
 
 /// Where a phone is that is signed in.
