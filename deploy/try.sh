@@ -2,14 +2,19 @@
 # ./try.sh          Tries the three scripts beside it with stand-ins for docker, flock, sync, ln, cp and sleep, in a new empty folder.
 #                   All is right here does not mean that they may be used: they have never run with the real server and the real engine.
 # ./try.sh breaks   Takes each rule out once, in a copy, and expects that the same checks notice it.
+# ./try.sh breaks replace       Only the rules of one file: update-server, back-server, replace or real/run.sh.
+# ./try.sh breaks replace 2/3   Of those, every third one from the second on, so that several machines can share the work.
 # shellcheck disable=SC2012,SC2016,SC2030,SC2031
 # They run in the bash that runs this. Says WRONG if the way that a script names does not lead to a good end.
 here=$(cd "$(dirname "$0")" && pwd); from=${FROM:-$here}
 exec < /dev/null; top=$(mktemp -d "${TMPDIR:-/tmp}/try.XXXXXX") || exit 1; test -n "$top" || exit 1; trap 'rm -rf "${top:?}"' EXIT; bad=0; ok=0
 
 if [ "${1:-}" = breaks ]; then
-  n=0
+  n=0; met=0; whose=${2:-}; share=${3:-1/1}
+  case $share in [1-9]/[1-9]) ;; *) echo 'Which share of them: 1/1, 1/2, 2/2, 1/3 ...'; exit 2 ;; esac
   broken() {   # WHAT SCRIPT SED
+    if [ -n "$whose" ] && [ "$2" != "$whose" ]; then return; fi
+    met=$((met+1)); if [ $(((met - 1) % ${share#*/})) != $((${share%/*} - 1)) ]; then return; fi
     n=$((n+1)); c=$top/b$n; mkdir -p "$c/real"; cp "$here/update-server" "$here/back-server" "$here/replace" "$c"; cp "$here/real/run.sh" "$c/real"
     sed -e "$3" "$here/$2" > "$c/$2"
     if cmp -s "$here/$2" "$c/$2"; then echo "WRONG  nothing was broken: $1"; bad=1; return; fi
@@ -462,7 +467,6 @@ if only replace; then
 for s in nobody server Server SERVER '.*' ''; do fresh; swap yes "$s" "$F"; want "replace $s" $? 1; want 'and nothing happened' "$(engine) $(grep -c compose "$W/log")" 'r/e r/e 0'; want 'and the line of the stop names no command' "$(grep -c '^STOPPED at line [0-9]*\.$' "$W/out")" 1; has 'and it says what there is' "$W/out" ./update-server; done
 for i in r/f:latest r/f 'r/f@sha256:12' ''; do fresh; swap yes engine "$i"; want "replace engine '$i'" $? 1; want 'and nothing happened' "$(engine)" 'r/e r/e'; done
 fresh; swap no engine "$F"; want 'without yes' "$? $(engine)" '1 r/e r/e'; has 'the way back is named before' "$W/out" "For going back: ./replace engine $E"; has 'and the hour in the question' "$from/replace" "if runs; then cuts=yes; hour='Not within an hour after a call to 000. '"; want 'which asks for a yes, and waits 5 minutes for it' "$(grep -c '^began=$SECONDS; read -t 300 -rp "${hour}Type yes: " answer || { test $((SECONDS - began)) -lt 300 || next=.*; false; }; test "$answer" = yes$' "$from/replace")" 1
-fresh; late replace engine "$F"; want 'a yes that comes after the time of the question: nothing is replaced, and the lock is free' "$? $(engine) $(grep -c 'compose up' "$W/log") $(cat "$W/lock" 2> /dev/null)" '1 r/e r/e 0 '; want 'and its last line says how long the question waits' "$(tail -1 "$W/out")" 'Nothing was changed. The question waits for 5 minutes, and no answer came. Begin again, so that it says what is so now.'
 fresh; "$BASH" "$W/replace" engine "$F" < /dev/null > "$W/out" 2>&1; want 'a question that nobody can answer: nothing is replaced, and nothing is said about 5 minutes' "$? $(engine) $(tail -1 "$W/out")" '1 r/e r/e Nothing was changed.'
 fresh; swap yes engine "$F"; want 'with yes' "$? $(engine)" '0 r/f r/f'; has 'the way back is named after' "$W/out" "Let two phones call each other. If they do not hear each other: ./replace engine $E"
 has 'and it says what that ends' "$W/out" 'This ends every call that is up.'; want 'and nothing about desk phones or pages' "$(grep -c 'desk phone\|page' "$W/out")" 0
@@ -550,6 +554,7 @@ swap yes engine "$E"; want 'then what it says, at once, while nobody knows about
 later; want 'and the old engine runs' "$(engine) $(cat "$W/engine.up")" 'r/e r/e yes'
 fresh; export SLOW=1; swap yes phones "$I"; want 'replace phones, stopped by hand while Docker stops the old ones' $? 1; has 'the way back is named' "$W/out" "Type now: ./replace phones $H"; unset SLOW
 swap yes phones "$H"; want 'then what it says, at once, with the server there: it ends well' "$? $(grep -c 'It does not run yet. It is started once more.' "$W/out")" '0 1'; later; want 'and the old phones run' "$(phones) $(cat "$W/phones.up")" 'r/h r/h yes'
+fresh; late replace engine "$F"; want 'a yes that comes after the time of the question: nothing is replaced, and the lock is free' "$? $(engine) $(grep -c 'compose up' "$W/log") $(cat "$W/lock" 2> /dev/null)" '1 r/e r/e 0 '; want 'and its last line says how long the question waits' "$(tail -1 "$W/out")" 'Nothing was changed. The question waits for 5 minutes, and no answer came. Begin again, so that it says what is so now.'
 for n in $(seq 3 "$(lines replace)"); do
   fresh; part "$n" replace engine "$F"; if [ "$(engine)" != 'r/f r/f' ]; then swap yes engine "$F"; fi; want "replace, power cut after line $n, then again" "$(engine)" 'r/f r/f'
   swap yes engine "$E"; want 'and back' "$(engine)" 'r/e r/e'; done

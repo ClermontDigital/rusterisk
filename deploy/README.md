@@ -32,6 +32,7 @@ that it is on trial, and the commands `calls`, `check-database` and `restored`.
 
     deploy/try.sh           every way through the three scripts
     deploy/try.sh breaks    takes each rule out once, in a copy, and expects the checks to notice
+    deploy/try.sh breaks replace 1/2    the same for the rules of one file, and for a share of them
 
 `try.sh` needs bash and nothing else. It puts stand-ins for `docker`, `flock`, `sync`, `ln`, `cp` and
 `sleep` in front of the real ones, so nothing is started and nothing outside a new folder below `$TMPDIR` is
