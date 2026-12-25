@@ -7,7 +7,9 @@
 //! is in use. If it is more, they ask again.
 //!
 //! Our own questions whether a phone is still there go to phones that may be gone. So each has that
-//! half once, and its repeats go with the others.
+//! half once, and its repeats go with the others. They have a count of their own: at one address
+//! there can be an adapter with many phones, and while all of them are asked, one can call for
+//! help.
 //!
 //! It goes by the address and not by what is in a packet, because a call for help can begin without
 //! a signature.
@@ -24,9 +26,9 @@ use types::limits::{EMERGENCY_LEGS, LEGS, PHONES_SIGNED_IN};
 /// as well, and at most twice `net.core.wmem_max`. If it was much more, half of it would be enough
 /// for more addresses than Linux looks for at once, which are about 1,000.
 const SEND_BUFFER: usize = 1024 * 1024;
-/// So many packets for one address are in the half that is kept free, within this time. That is a
-/// little longer than Linux looks for an address. So nobody can fill it from one address, also not
-/// with the password of a phone.
+/// So many packets for one address are in the half that is kept free, within this time, and as many
+/// questions of ours. That is a little longer than Linux looks for an address. So nobody can fill
+/// it from one address, also not with the password of a phone.
 const PACKETS: usize = 10;
 const WITHIN: Duration = Duration::from_secs(4);
 /// What fits into one packet of an Ethernet. A longer message leaves in several, and Linux counts
@@ -38,17 +40,28 @@ const ADDRESSES: usize = PHONES_SIGNED_IN + LEGS + EMERGENCY_LEGS;
 const QUESTION: &[u8] = b"OPTIONS ";
 /// Longer than any question is repeated.
 const ASKED: Duration = Duration::from_secs(40);
-/// So many of them are noted. In that time, each phone and each call has two at most.
-const QUESTIONS: usize = 2 * ADDRESSES;
+/// So many of them are noted, which is more than there can be: in that time, a phone has two, and a
+/// call for help without a sound ten at most.
+const QUESTIONS: usize = 4 * ADDRESSES;
 
 pub const LITTLE_ROOM: &str = "Linux gives the engine little room for what waits to leave for \
      phones, so a flood of messages could keep answers from them. Set net.core.wmem_max to 1048576 \
      on this machine.";
 
+/// When the last ones have left, the oldest first.
+type Times = [Option<Duration>; PACKETS];
+
+/// What has left for one address.
+#[derive(Debug, Default)]
+struct Left {
+    questions: Times,
+    others: Times,
+}
+
 #[derive(Debug, Default)]
 pub struct Shares {
-    /// When the last packets for each known address have left, the oldest first.
-    left: HashMap<IpAddr, [Option<Duration>; PACKETS]>,
+    /// For each known address.
+    left: HashMap<IpAddr, Left>,
     /// When each question has left. One that is repeated is the same again, byte for byte.
     asked: HashMap<u64, Duration>,
     /// When those that are too old were last taken out.
@@ -61,9 +74,9 @@ impl Shares {
     pub fn takes(&mut self, now: Duration, address: IpAddr, packet: &[u8]) -> bool {
         let is_old = |at: Option<Duration>| at.is_none_or(|at| now >= at.saturating_add(WITHIN));
         if now >= self.cleaned.saturating_add(WITHIN) {
-            let is_recent = |at: &Option<Duration>| !is_old(*at);
+            let is_recent = |times: &Times| times.last().is_some_and(|at| !is_old(*at));
             self.left
-                .retain(|_, times| times.last().is_some_and(is_recent));
+                .retain(|_, left| is_recent(&left.questions) || is_recent(&left.others));
             self.asked.retain(|_, at| now < at.saturating_add(ASKED));
             self.cleaned = now;
         }
@@ -78,7 +91,11 @@ impl Shares {
             return false;
         }
         let count = packet.len().div_ceil(PACKET_BYTES).max(1);
-        let times = self.left.entry(address).or_default();
+        let left = self.left.entry(address).or_default();
+        let times = match question {
+            Some(_) => &mut left.questions,
+            None => &mut left.others,
+        };
         // If this one is old, those before it are as well.
         let has_room = times.get(count - 1).is_some_and(|at| is_old(*at));
         if has_room {
@@ -213,18 +230,32 @@ mod tests {
         assert!(shares.takes(SECOND, THERE, &question(1)));
         assert!(!shares.takes(SECOND, THERE, &question(1)));
         // One in a call and one outside of it leave together, and several phones can be there.
-        assert!(shares.takes(SECOND, THERE, &question(2)));
-        assert_eq!(count(&mut shares, SECOND, THERE), PACKETS - 2);
-
+        for n in 2..=PACKETS {
+            assert!(shares.takes(SECOND, THERE, &question(n)), "{n}");
+        }
         // One that finds no place there has not had it.
-        assert!(!shares.takes(SECOND, THERE, &question(3)));
-        assert!(shares.takes(SECOND + WITHIN, THERE, &question(3)));
+        let last = question(PACKETS + 1);
+        assert!(!shares.takes(SECOND, THERE, &last));
+        assert!(shares.takes(SECOND + WITHIN, THERE, &last));
         // The first one is repeated for as long as this.
         let last = SECOND + Duration::from_secs(32);
         assert!(!shares.takes(last, THERE, &question(1)));
-        assert_eq!(shares.asked.len(), 3);
+        assert_eq!(shares.asked.len(), PACKETS + 1);
         assert!(shares.takes(last + ASKED, THERE, b"x"));
         assert!(shares.asked.is_empty());
+    }
+
+    /// Eight phones at one address, and one of them calls for help.
+    #[test]
+    fn our_questions_take_nothing_from_the_rest() {
+        let mut shares = Shares::default();
+        for n in 0..8 {
+            assert!(shares.takes(WITHIN - SECOND, THERE, &question(n)), "{n}");
+        }
+        // By now those that are too old have been taken out.
+        assert_eq!(count(&mut shares, WITHIN, THERE), PACKETS);
+        let more = (8..100).take_while(|n| shares.takes(WITHIN, THERE, &question(*n)));
+        assert_eq!(more.count(), PACKETS - 8);
     }
 
     #[test]
@@ -314,14 +345,15 @@ mod tests {
 
     /// As many strangers as can call for help at once, each from an address that nobody has. All
     /// others can have used their half already. This counts legs that are open at the same time,
-    /// and not those that follow each other.
+    /// and not those that follow each other. Each of them is asked once at most in this time.
     #[test]
     fn strangers_who_call_for_help_leave_room_for_others() {
         /// Linux counts at most this for a packet of 1,500 bytes.
         const LARGEST: usize = 2304;
         /// What it gives as long as nobody has changed `net.core.wmem_max`.
         const USUAL: usize = 2 * 212_992;
-        let fit = |strangers: usize, buffer: usize| strangers * PACKETS * LARGEST <= buffer / 2;
+        let fit =
+            |strangers: usize, buffer: usize| strangers * (PACKETS + 1) * LARGEST <= buffer / 2;
         assert!(fit(STRANGER_LEGS, USUAL));
         // Without a list of phones there can be more of them, and the usual buffer is too small.
         assert!(!fit(STRANGER_LEGS_WITHOUT_LIST, USUAL));
