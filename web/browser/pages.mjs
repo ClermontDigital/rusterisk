@@ -581,9 +581,12 @@ async function run() {
       );
       const places = JSON.stringify({ band, masthead, notice, words });
       assert.ok(band.bottom <= height / 4, `the band takes more than a quarter: ${places}`);
-      // The band and the notices have the same colour, so something else has to be between them.
       assert.ok(masthead.top >= band.bottom && notice.top >= masthead.bottom, places);
-      assert.ok(notice.bottom <= height, `nobody sees that there are notices: ${places}`);
+      assert.ok(words.bottom <= height, `the title of the page is not to be seen: ${places}`);
+      const heights = await page
+        .locator(".notice summary")
+        .evaluateAll((all) => all.map((one) => one.getBoundingClientRect().height));
+      assert.ok(Math.min(...heights) >= 44, `too low for a finger: ${heights}`);
       await page.screenshot({ path: `${PICTURES}notices-at-first-${colorScheme}.png` });
       await fits(`notices-${colorScheme}`);
       console.log(`   In ${colorScheme}, the page itself begins at ${words.top} of ${height}.`);
@@ -591,6 +594,13 @@ async function run() {
       await fits(`notices-wide-${colorScheme}`);
       await page.setViewportSize({ width: 360, height });
     }
+    const states = () =>
+      page.locator(".notice details").evaluateAll((all) => all.map((one) => one.open));
+    assert.deepEqual(await states(), [true, false, false, false]);
+    await page.getByText("Email from the server may not arrive").click();
+    await sees("The server tries an email again for up to 24 hours.");
+    await nextLook();
+    assert.deepEqual(await states(), [true, false, false, true]);
     await page.unrouteAll({ behavior: "wait" });
   });
 
