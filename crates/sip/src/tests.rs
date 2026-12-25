@@ -10,6 +10,7 @@ mod log;
 mod odd;
 mod ports;
 mod registering;
+mod room;
 mod rounds;
 mod upkeep;
 
