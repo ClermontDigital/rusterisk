@@ -378,6 +378,13 @@ pub const LINK_FAILURES_WITHIN: Duration = Duration::from_secs(10 * 60);
 pub const BROKEN_ROWS_TOLD: usize = 100;
 /// How many senders the status names that were dropped.
 pub const DROPPED_SENDERS_TOLD: usize = 10;
+/// Of how many phones the status names a second place where they sign in.
+pub const SECOND_PLACES_TOLD: usize = 20;
+/// A phone has a second place if it comes back twice within this time to an address that it had
+/// left, with the `Call-ID` that it had there.
+pub const SECOND_PLACE_WITHIN: Duration = DAY;
+/// The status names it until so long after the last time.
+pub const SECOND_PLACE_TOLD_FOR: Duration = DAY;
 /// How many addresses and how many numbers the status names for each line that are not in the site.
 pub const STRANGE_THINGS_TOLD: usize = 10;
 /// The server leaves out what is more than that.

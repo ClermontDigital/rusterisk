@@ -107,6 +107,7 @@ pub fn signed_in(device: DeviceId) -> PhoneStatus {
     PhoneStatus {
         device,
         address: HERE.into(),
+        also_at: None,
         since: Timestamp::UNIX_EPOCH,
         encrypted: false,
         model: None,
