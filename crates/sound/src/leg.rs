@@ -118,8 +118,9 @@ pub struct Leg {
     silence: usize,
     /// Nothing has come yet, or not since the exchange was told that it is quiet.
     pub is_quiet: bool,
-    /// When the last packet of sound came, or when both had agreed if that was later.
-    sound_at: Duration,
+    /// When the last packet of sound or the last report came, or when both had agreed if that was
+    /// later.
+    heard_at: Duration,
     /// When to look whether it is quiet. `None` until both have agreed.
     listen_at: Option<Duration>,
     /// A test sets it, and then no report can be made.
@@ -180,7 +181,7 @@ impl Leg {
             is_ready: false,
             silence: clip::first_silence(),
             is_quiet: true,
-            sound_at: now,
+            heard_at: now,
             listen_at: None,
             #[cfg(test)]
             is_faulty: false,
@@ -230,7 +231,7 @@ impl Leg {
     /// From the moment when both have agreed, sound should come.
     pub fn begins_to_listen(&mut self, now: Duration) {
         if self.listen_at.is_none() && self.has_agreed() {
-            self.sound_at = now;
+            self.heard_at = now;
             self.listen_at = Some(now + self.patience());
         }
     }
@@ -245,11 +246,11 @@ impl Leg {
     /// Since when it is quiet, if that is long enough. As long as it stays so, this comes again
     /// after the same time.
     pub fn listen(&mut self, now: Duration) -> Option<Duration> {
-        let is_quiet = self.sound_at + self.patience() <= now;
-        let from = if is_quiet { now } else { self.sound_at };
+        let is_quiet = self.heard_at + self.patience() <= now;
+        let from = if is_quiet { now } else { self.heard_at };
         self.listen_at = Some(from + self.patience());
         self.is_quiet |= is_quiet;
-        is_quiet.then_some(self.sound_at)
+        is_quiet.then_some(self.heard_at)
     }
 
     /// In place of the clip that it hears now, if there is one, and of the other phone.
@@ -599,7 +600,7 @@ impl Leg {
             return None;
         }
         // Whatever is in it, the phone is there.
-        (self.is_quiet, self.sound_at) = (false, now);
+        (self.is_quiet, self.heard_at) = (false, now);
         let codec = self.codec_of(header.number)?;
         let is_silent = self.theirs().is_some_and(|it| !it.direction.sends);
         if is_silent || sound.is_empty() {
@@ -650,14 +651,17 @@ impl Leg {
         Some((self.port, to, packet))
     }
 
-    /// Takes a report from the network. It came to the port after ours.
+    /// Takes a report from the network. It came to the port after ours. On hold or with the
+    /// microphone off, some phones send nothing else, and so this shows as well that one is there.
     pub fn take_report(&mut self, now: Duration, from: SocketAddr, packet: &[u8]) {
         if let Some(from) = self.sender(from, packet)
             && let Some(clock) = rtcp::read(packet)
             && self.reports.takes(now, from)
-            && let Some(clock) = clock
         {
-            self.incoming.take_clock(now, clock);
+            self.heard_at = now;
+            if let Some(clock) = clock {
+                self.incoming.take_clock(now, clock);
+            }
         }
     }
 
