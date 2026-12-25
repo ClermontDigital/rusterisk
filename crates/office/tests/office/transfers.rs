@@ -129,10 +129,6 @@ pub fn waits_and_talks(
     }
     let before = office.heard_recording(left);
     office.run(3 * SECOND);
-    if has_ended(office, left) {
-        return false;
-    }
-    let heard = office.heard_recording(left) - before;
     let least = match (left, weather) {
         // Between two tones there is silence, and at the end of a line that counts as nothing.
         (Who::Outside(_), Weather::Storm) => 0,
@@ -141,6 +137,20 @@ pub fn waits_and_talks(
         (_, Weather::EveryThird) => 90,
         (_, Weather::Storm) => 30,
     };
+    if weather == Weather::Storm {
+        // The office may not know yet where this phone listens, if that was in what got lost.
+        office.wait("some music", patience, |office| {
+            let has_heard = office.heard_recording(left) - before >= least;
+            has_heard || has_ended(office, left) || !is(office, next, State::Ringing)
+        });
+        if !is(office, next, State::Ringing) {
+            return false;
+        }
+    }
+    if has_ended(office, left) {
+        return false;
+    }
+    let heard = office.heard_recording(left) - before;
     assert!(heard >= least, "{left:?} has heard {heard} of 150 packets");
     office.answer(next);
     hear_each_other(office, left, next)
