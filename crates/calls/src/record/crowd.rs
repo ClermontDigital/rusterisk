@@ -57,6 +57,24 @@ pub struct Crowd {
     next: Option<Duration>,
 }
 
+/// What is written down now. Whoever asks has this list, and each thing is in it as soon as it is
+/// taken out. So nothing of it is lost if something breaks before the end.
+#[derive(Debug, Default)]
+pub struct Written {
+    pub attempts: Vec<Attempt>,
+    /// After how many more of them something breaks.
+    #[cfg(test)]
+    pub fuse: Option<u32>,
+}
+
+impl Written {
+    fn add(&mut self, attempt: Attempt) {
+        self.attempts.push(attempt);
+        #[cfg(test)]
+        crate::leg::burn(&mut self.fuse);
+    }
+}
+
 /// Apart, so that somebody who has the password uses up nothing of the phone itself.
 #[derive(Debug, Default)]
 struct Device {
@@ -183,8 +201,8 @@ impl Crowd {
         self.devices.contains_key(id) || self.devices.len() < DEVICES
     }
 
-    /// Something about a call. Gives it back if it is written now. If not, it waits.
-    pub fn hear(&mut self, now: Duration, whose: &Whose, attempt: Attempt) -> Option<Entry> {
+    /// Something about a call. If it is not written now, it waits.
+    pub fn hear(&mut self, now: Duration, whose: &Whose, attempt: Attempt, out: &mut Written) {
         let at = clock(now);
         let result = match whose {
             Whose::Here(id) => self.device(id).here.hear(at, Kind::Device, attempt),
@@ -193,11 +211,8 @@ impl Crowd {
             Whose::OverTls(given) => self.over_tls.hear(at, given.as_ref(), attempt),
         };
         match result {
-            Ok(attempt) => Some(attempt.entry(now)),
-            Err(until) => {
-                self.next = Some(self.next.map_or(until, |next| next.min(until)));
-                None
-            }
+            Ok(attempt) => out.add(attempt),
+            Err(until) => self.next = Some(self.next.map_or(until, |next| next.min(until))),
         }
     }
 
@@ -250,30 +265,27 @@ impl Crowd {
     }
 
     /// What has waited long enough.
-    pub fn due(&mut self, now: Duration) -> Vec<Entry> {
-        if self.next_due().is_none_or(|due| due > now) {
-            return Vec::new();
+    pub fn due(&mut self, now: Duration, out: &mut Written) {
+        if self.next_due().is_some_and(|due| due <= now) {
+            self.let_go(now, false, out);
         }
-        self.let_go(now, false)
     }
 
     /// The program is about to end, so nothing can wait any more.
-    pub fn flush(&mut self, now: Duration) -> Vec<Entry> {
-        self.let_go(now, true)
+    pub fn flush(&mut self, now: Duration, out: &mut Written) {
+        self.let_go(now, true, out);
     }
 
-    fn let_go(&mut self, now: Duration, all_of_it: bool) -> Vec<Entry> {
-        let at = clock(now);
-        let mut attempts = self.local.let_go(at, all_of_it);
-        attempts.extend(self.over_tls.let_go(at, all_of_it));
+    fn let_go(&mut self, now: Duration, all_of_it: bool, out: &mut Written) {
+        let now = clock(now);
+        self.local.let_go(now, all_of_it, out);
+        self.over_tls.let_go(now, all_of_it, out);
         for group in self.groups() {
-            while let Some((attempt, _)) = group.count.due(at, all_of_it) {
-                attempts.push(attempt);
+            while let Some((attempt, _)) = group.count.due(now, all_of_it) {
+                out.add(attempt);
             }
         }
         self.look_ahead();
-        let entries = attempts.into_iter().map(|attempt| attempt.entry(now));
-        entries.collect()
     }
 
     fn look_ahead(&mut self) {
@@ -292,9 +304,9 @@ impl Crowd {
         now: Duration,
         devices: &BTreeSet<&DeviceId>,
         lines: &BTreeSet<TrunkId>,
-    ) -> Vec<Entry> {
-        let at = clock(now);
-        let mut out = Vec::new();
+        out: &mut Written,
+    ) {
+        let now = clock(now);
         self.devices.retain(|id, device| {
             let groups = [&mut device.here, &mut device.elsewhere];
             let is_calling = groups.iter().any(|group| !group.count.open.is_empty());
@@ -302,8 +314,8 @@ impl Crowd {
                 return true;
             }
             for group in groups {
-                while let Some((attempt, _)) = group.count.due(at, true) {
-                    out.push(attempt.entry(now));
+                while let Some((attempt, _)) = group.count.due(now, true) {
+                    out.add(attempt);
                 }
             }
             false
@@ -314,10 +326,8 @@ impl Crowd {
         }
         let names: BTreeSet<_> = devices.iter().map(|id| id.as_str()).collect();
         let is_there = |given: &GivenName| names.contains(given.as_str());
-        let attempts = self.over_tls.keep_only(at, is_there);
-        out.extend(attempts.into_iter().map(|attempt| attempt.entry(now)));
+        self.over_tls.keep_only(now, is_there, out);
         self.look_ahead();
-        out
     }
 
     /// What the disk has from before the start, the oldest first. Without it, everybody would begin
@@ -407,11 +417,10 @@ impl<K: Ord + Clone> Strangers<K> {
         self.all.count.over(record);
     }
 
-    fn let_go(&mut self, now: Duration, all_of_it: bool) -> Vec<Attempt> {
-        let Self { single, all } = self;
-        let counts = single.values_mut();
-        let attempts = counts.map(|count| count.pass_on(now, all_of_it, &mut all.count));
-        attempts.flatten().collect()
+    fn let_go(&mut self, now: Duration, all_of_it: bool, out: &mut Written) {
+        for count in self.single.values_mut() {
+            count.pass_on(now, all_of_it, &mut self.all.count, out);
+        }
     }
 
     /// Of the single ones.
@@ -419,17 +428,15 @@ impl<K: Ord + Clone> Strangers<K> {
         self.single.values().filter_map(Count::next_due).min()
     }
 
-    fn keep_only(&mut self, now: Duration, is_there: impl Fn(&K) -> bool) -> Vec<Attempt> {
+    fn keep_only(&mut self, now: Duration, is_there: impl Fn(&K) -> bool, out: &mut Written) {
         let Self { single, all } = self;
-        let mut out = Vec::new();
         single.retain(|who, count| {
             if !count.open.is_empty() || is_there(who) {
                 return true;
             }
-            out.extend(count.pass_on(now, true, &mut all.count));
+            count.pass_on(now, true, &mut all.count, out);
             false
         });
-        out
     }
 
     /// `None`: there is no place for whoever that was.
@@ -568,16 +575,16 @@ impl Count {
 
     /// Gives `all` what one of them lets through now, or `any`. Some of it can still have to wait
     /// there, and the rest is to be written.
-    fn pass_on(&mut self, now: Duration, any: bool, all: &mut Self) -> Vec<Attempt> {
-        let mut out = Vec::new();
+    fn pass_on(&mut self, now: Duration, any: bool, all: &mut Self, out: &mut Written) {
         while let Some((attempt, is_over)) = self.due(now, any) {
             let record = attempt.record;
-            out.extend(all.hear(now, Kind::AllStrangers, false, attempt).ok());
+            if let Ok(attempt) = all.hear(now, Kind::AllStrangers, false, attempt) {
+                out.add(attempt);
+            }
             if is_over {
                 all.over(record);
             }
         }
-        out
     }
 
     fn next_due(&self) -> Option<Duration> {
