@@ -27,12 +27,18 @@ use crate::{
 /// at once.
 const CATCH_UP: Duration = Duration::from_millis(100);
 
+/// After this long without a packet for it, a line hears silence, if it may not be left without
+/// any. It is longer than the time between two packets of any phone.
+const GAP: Duration = Duration::from_millis(200);
+
 /// What a leg does by the clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Task {
     Report,
     /// The next packet of a clip.
     Play,
+    /// The next packet of silence, or to look whether one is needed.
+    Fill,
     /// To look whether it is quiet.
     Listen,
 }
@@ -123,6 +129,11 @@ pub struct Leg {
     is_ready: bool,
     /// So many bytes of silence are still to come before the first clip.
     silence: usize,
+    /// When a line hears silence next, unless something else has come for it. `None` if it does not
+    /// need any.
+    fill_at: Option<Duration>,
+    /// When the last packet of the other phone was passed on to it.
+    passed_at: Option<Duration>,
     /// Nothing has come yet, or not since the exchange was told that it is quiet.
     pub is_quiet: bool,
     /// When the last packet of sound or the last report came, or when both had agreed if that was
@@ -186,6 +197,8 @@ impl Leg {
             playing: None,
             is_ready: false,
             silence: clip::first_silence(),
+            fill_at: None,
+            passed_at: None,
             is_quiet: true,
             heard_at: now,
             listen_at: None,
@@ -230,6 +243,7 @@ impl Leg {
         let due = |at: Option<Duration>, task| (at.unwrap_or(Duration::MAX), task);
         (self.report_at, Task::Report)
             .min(due(self.play_at, Task::Play))
+            .min(due(self.fill_at, Task::Fill))
             .min(due(self.listen_at, Task::Listen))
     }
 
@@ -288,12 +302,11 @@ impl Leg {
     /// The next packet of the clip, and whether that is over. While the phone is on hold, the clip
     /// goes on without it.
     pub fn play_on(&mut self, now: Duration) -> (Option<Packet>, bool) {
-        let length = self.theirs().map_or(sdp::USUAL_LENGTH, |it| it.length);
-        let length = Duration::from_millis(length.into());
+        let length = self.packet_length();
         let (Some(due), Some(playing)) = (self.play_at, &mut self.playing) else {
             return (None, false);
         };
-        let due = if due + CATCH_UP < now { now } else { due };
+        let due = caught_up(due, now);
         self.play_at = Some(due + length);
         match playing.sound(clip::bytes(length), &mut self.silence) {
             Some(sound) => (self.packet(due, sound), false),
@@ -302,6 +315,46 @@ impl Leg {
                 (None, true)
             }
         }
+    }
+
+    /// How much sound it wants in a packet.
+    fn packet_length(&self) -> Duration {
+        let length = self.theirs().map_or(sdp::USUAL_LENGTH, |it| it.length);
+        Duration::from_millis(length.into())
+    }
+
+    /// Whether it hears silence when there is nothing else for it. Each line does until the phone
+    /// has said something, because a firewall in front of us lets its sound in only from where we
+    /// have sent some. In a call to 000 a line does all the time, also while the caller is on hold:
+    /// whoever has answered must not take the silence for the end of the call.
+    fn needs_silence(&self) -> bool {
+        match self.peer {
+            Peer::Desk { .. } => false,
+            Peer::Line { is_emergency, .. } => is_emergency || self.passed_at.is_none(),
+        }
+    }
+
+    /// From the moment when both have agreed, which can be before somebody is there.
+    pub fn begins_to_fill(&mut self, now: Duration) {
+        if self.fill_at.is_none() && self.needs_silence() && self.has_agreed() {
+            self.fill_at = Some(now);
+        }
+    }
+
+    /// The next packet of silence. `None` if something else came for it a moment ago, if it hears a
+    /// clip, or if it is on hold.
+    pub fn fill(&mut self, now: Duration) -> Option<Packet> {
+        let due = caught_up(self.fill_at?, now);
+        let passed = self.passed_at.map(|at| at + GAP);
+        let passed = passed.filter(|until| *until > due);
+        self.fill_at = Some(passed.unwrap_or(due + GAP));
+        if passed.is_some() || self.play_at.is_some() {
+            return None;
+        }
+        let length = self.packet_length();
+        let packet = self.packet(due, clip::silence(length))?;
+        self.fill_at = Some(due + length);
+        Some(packet)
     }
 
     /// Lets this phone hear sound in A-law.
@@ -693,6 +746,8 @@ impl Leg {
         let mut packet = header.write(packet, &frame.sound)?;
         converter.convert(packet.get_mut(HEADER..)?);
         self.silence = 0;
+        self.passed_at = Some(now);
+        self.fill_at = self.fill_at.filter(|_| self.needs_silence());
         Some((self.port, to, packet))
     }
 
@@ -738,6 +793,11 @@ impl Leg {
         let packet = rtcp::write(now, us, sent, heard, is_last);
         Some((self.port + 1, to, packet))
     }
+}
+
+/// When something that was due then counts as due now.
+fn caught_up(due: Duration, now: Duration) -> Duration {
+    if due + CATCH_UP < now { now } else { due }
 }
 
 /// The newest round, if it is this one and the offer in it came from this side.

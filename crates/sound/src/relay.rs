@@ -133,6 +133,7 @@ impl Sound {
         if let Some(leg) = about {
             self.step(leg, None, out, |leg, _, out| {
                 leg.begins_to_listen(now.since_start);
+                leg.begins_to_fill(now.since_start);
                 if leg.begins_to_play(now.since_start) {
                     out.events.push(SoundEvent::Ready { leg: leg.id });
                 }
@@ -206,6 +207,7 @@ impl Sound {
             match self.legs.get(&id).map(|leg| leg.next_task().1) {
                 Some(Task::Report) => self.report(now, id, out),
                 Some(Task::Play) => self.play_on(now, id, out),
+                Some(Task::Fill) => self.fill(now, id, out),
                 Some(Task::Listen) => self.listen(now, id, out),
                 None => {
                     self.timers.pop_first();
@@ -231,6 +233,12 @@ impl Sound {
             if is_over {
                 out.events.push(SoundEvent::Played { leg: leg.id });
             }
+        });
+    }
+
+    fn fill(&mut self, now: Now, leg: LegId, out: &mut Out) {
+        self.step(leg, None, out, |leg, _, out| {
+            out.packets.extend(leg.fill(now.since_start));
         });
     }
 
