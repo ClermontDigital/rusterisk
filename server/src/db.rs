@@ -46,7 +46,7 @@ pub use self::{
         DamagedAccount, ListedAccount, NewAuthenticator, NewSession, Proof, SecondFactor, Session,
         SetUp, SetupFor, StoredAccount,
     },
-    audit::{AuditEntry, Caller, Refusal, Who},
+    audit::{AuditEntry, Caller, Counted, Refusal, Who},
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
     journal::{JournalEntry, Seen},
     mail::{Claim, DueMail, DueNotice, Patience},
