@@ -833,6 +833,31 @@ fn nobody_can_say_that_an_answered_call_was_not() {
     diary.check();
 }
 
+/// A line can break after somebody has answered on it, and then there is something new about the
+/// call that does not say so.
+#[test]
+fn an_answer_counts_also_if_something_comes_after_it() {
+    for (by, whole) in [
+        (phone(1), RECORD_WHOLE_OF_DEVICE),
+        (STRANGER, RECORD_WHOLE_OF_ADDRESS),
+        (over_tls(1), RECORD_WHOLE_OF_ADDRESS),
+    ] {
+        for line in [1, 2] {
+            let mut diary = Diary::new();
+            diary.flood(&by, HOME, &[1], whole as u32, Duration::ZERO);
+            let call = diary.begin(&by, HOME);
+            assert!(!diary.hear(&call, Some(1), true, 0));
+            // Line 2 is new.
+            assert_eq!(diary.hear(&call, Some(line), false, 0), line == 2);
+            diary.over(&call);
+            diary.wait(60 * SECOND);
+            let (_, entry) = diary.written.last().unwrap();
+            assert_eq!(parts(entry), (call.record, false, 0, 0, 1), "{by:?} {line}");
+            diary.check();
+        }
+    }
+}
+
 /// Signalling says in one message that it could not take several calls.
 #[test]
 fn an_entry_can_speak_for_several_calls() {
@@ -1157,10 +1182,9 @@ proptest! {
                 }
                 Action::GoesOn { call, line, connected } if !open.is_empty() => {
                     let call = call.get(&open);
-                    // After an answer, there is nothing new before the end.
-                    if !diary.answered.contains(&call.record) {
-                        diary.hear(call, Some(line), connected, 0);
-                    }
+                    // Somebody answers only once.
+                    let is_answer = connected && !diary.answered.contains(&call.record);
+                    diary.hear(call, Some(line), is_answer, 0);
                 }
                 Action::Over { call } if !open.is_empty() => {
                     let call = open.swap_remove(call.index(open.len()));
