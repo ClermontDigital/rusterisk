@@ -461,7 +461,7 @@ impl Town {
                     record: record_of(theirs(self.last_leg)),
                     from: anyone(who),
                     address: place("101", 1).address,
-                    is_at_home: true,
+                    is_at_home: self.last_leg.is_multiple_of(2),
                     dialled: Dialled::parse(number).unwrap(),
                     count,
                 };
@@ -799,7 +799,7 @@ impl Town {
             Input::Signal(SignalEvent::Called {
                 leg,
                 from,
-                address,
+                is_at_home,
                 dialled,
                 sdp,
                 ..
@@ -810,7 +810,7 @@ impl Town {
                 };
                 let first = match (self.expected_of(leg.lane, from, dialled), from) {
                     (Err(Must::Emergency { .. }), _) => Some(Must::Emergency {
-                        is_first: self.asks_for_help(from, *address, 1),
+                        is_first: self.asks_for_help(from, *is_at_home, 1),
                     }),
                     (Ok(target), Caller::Device(device)) => {
                         new.call = self.began + 1;
@@ -828,7 +828,7 @@ impl Town {
             }
             Input::Signal(SignalEvent::InVain {
                 from,
-                address,
+                is_at_home,
                 count,
                 ..
             }) => {
@@ -836,7 +836,7 @@ impl Town {
                     Caller::Trunk(_) => Must::Nothing,
                     Caller::Device(_) | Caller::Stranger => Must::WriteDown {
                         count: *count,
-                        is_first: self.asks_for_help(from, *address, *count),
+                        is_first: self.asks_for_help(from, *is_at_home, *count),
                     },
                 };
             }
@@ -895,14 +895,10 @@ impl Town {
     }
 
     /// So many calls for help. Says whether they are the first ones of whoever that is.
-    fn asks_for_help(&mut self, from: &Caller, address: IpAddr, count: u32) -> bool {
+    fn asks_for_help(&mut self, from: &Caller, is_at_home: bool, count: u32) -> bool {
         self.for_help += count;
         let who = match from {
-            Caller::Device(id) => {
-                let place = self.bench.exchange.places.get(id);
-                let is_here = place.is_some_and(|place| place.address == address);
-                (Some(id.clone()), is_here)
-            }
+            Caller::Device(id) => (Some(id.clone()), is_at_home),
             Caller::Stranger | Caller::Trunk(_) => (None, false),
         };
         self.have_called.insert(who)
