@@ -304,6 +304,7 @@ fn questions_outside_of_a_call() {
         ("BYE", "481"),
         ("SUBSCRIBE", "405"),
         ("NOTIFY", "405"),
+        ("REFER", "403"),
         // [intmeth, esc02] Any sign that a method can have, and one that only looks like another.
         ("!interesting-Method0123456789_*+`.%indeed'~", "405"),
         ("RE%47IST%45R", "405"),
@@ -312,7 +313,8 @@ fn questions_outside_of_a_call() {
         let request = anna.request(method, "sip:192.168.1.2", "<sip:a@b>", "");
         world.send(ANNA_AT, &request);
         let reply = world.got_one(ANNA_AT, code);
-        assert_eq!(reply.all("Allow").len(), usize::from(code != "481"));
+        let has_all = matches!(code, "200" | "405");
+        assert_eq!(reply.all("Allow").len(), usize::from(has_all));
         world.send(ANNA_AT, &request);
         assert_eq!(world.got_one(ANNA_AT, code), reply);
         // The same in a call that does not exist.

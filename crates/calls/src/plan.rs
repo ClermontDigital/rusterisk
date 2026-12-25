@@ -569,14 +569,37 @@ fn from_outside(
 /// stands which of our numbers was called, if that has a name. Phones show either the name or both.
 fn shown_from_outside(called: &OutsideNumber, shown: Option<&Shown>) -> Shown {
     let number = shown.and_then(|shown| shown.number.as_deref());
-    let number = number.map(|number| match FullNumber::parse(number) {
-        Ok(number) => number.national(),
-        Err(_) => number.to_owned(),
-    });
+    let number = number.map(as_people_dial);
     let name = called.name.as_ref().map(|name| match &number {
         Some(number) => format!("{} {number}", name.as_str()),
         None => name.as_str().to_owned(),
     });
+    Shown {
+        number: number.map(Into::into),
+        name: name.map(Into::into),
+    }
+}
+
+fn as_people_dial(number: &str) -> String {
+    match FullNumber::parse(number) {
+        Ok(number) => number.national(),
+        Err(_) => number.to_owned(),
+    }
+}
+
+/// What a phone shows of somebody who was called and whom a transfer brings there.
+pub fn shown_of(site: &Site, who: &link::Party) -> Shown {
+    let (number, name) = match who {
+        link::Party::Extension { id, number, .. } => {
+            let name = extension(site, *id).map(|it| it.name.as_str().to_owned());
+            (Some(number.as_str().to_owned()), name)
+        }
+        link::Party::Line { number, .. } => {
+            let number = number.as_ref().map(|it| as_people_dial(it.as_str()));
+            (number, None)
+        }
+        link::Party::Stranger(_) => (None, None),
+    };
     Shown {
         number: number.map(Into::into),
         name: name.map(Into::into),
