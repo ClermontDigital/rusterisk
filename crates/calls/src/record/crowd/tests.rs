@@ -7,7 +7,7 @@ use types::{Dialled, FullNumber, OfficeId, limits::TRUNKS};
 use super::*;
 
 const SECOND: Duration = Duration::from_secs(1);
-/// Where every phone has signed in, and another place.
+/// Where every phone is at home, and another place.
 const HOME: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1));
 const AWAY: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
 
@@ -38,7 +38,7 @@ struct Call {
     whose: Whose,
 }
 
-/// Who counts together: a device where it is signed in, the same one elsewhere, or all strangers.
+/// Who counts together: a device at home, the same one elsewhere, or all strangers.
 type Who = (Option<DeviceId>, bool);
 
 fn who(whose: &Whose) -> Who {
@@ -137,12 +137,14 @@ impl Diary {
 
     fn begin(&mut self, by: &Caller, address: IpAddr) -> Call {
         self.calls += 1;
-        let home = self.home.filter(|_| matches!(by, Caller::Device(_)));
+        let is_at_home = matches!(by, Caller::Device(_)) && self.home == Some(address);
         Call {
             record: name(self.calls),
             by: by.clone(),
             address,
-            whose: self.crowd.whose(self.since_start(), by, address, home),
+            whose: self
+                .crowd
+                .whose(self.since_start(), by, address, is_at_home),
         }
     }
 
@@ -231,7 +233,11 @@ impl Diary {
             Timestamp::from_millisecond(milliseconds).unwrap()
         };
         let entries = self.written.iter();
-        let entries = entries.map(|(at, entry)| (time(*at), entry.clone()));
+        let entries = entries.map(|(at, entry)| Earlier {
+            at: time(*at),
+            entry: entry.clone(),
+            is_at_home: self.who[&parts(entry).0].1,
+        });
         let entries = entries.collect();
         let wall = if clock_is_right {
             time(self.now)
@@ -610,7 +616,7 @@ fn whoever_leaves_the_site_gives_the_place_back() {
 /// After a restart nobody begins with a clean sheet, and nobody has what others have used up.
 #[test]
 fn the_counts_go_on_after_a_restart() {
-    for (by, address, is_signed_in) in [
+    for (by, address, has_home) in [
         (phone(1), HOME, true),
         (phone(1), HOME, false),
         (phone(1), AWAY, true),
@@ -618,13 +624,13 @@ fn the_counts_go_on_after_a_restart() {
     ] {
         for clock_is_right in [true, false] {
             let mut diary = Diary::new();
-            diary.home = diary.home.filter(|_| is_signed_in);
+            diary.home = diary.home.filter(|_| has_home);
             // So many that there is only one entry in 10 minutes.
             diary.flood(&by, address, &[1], 300, 60 * SECOND);
             diary.restart(10 * SECOND, clock_is_right);
             let written = diary.written.len();
             assert!(diary.call(&phone(2), HOME, &[1]));
-            if by == phone(1) && is_signed_in {
+            if by == phone(1) && has_home {
                 let other = if address == HOME { AWAY } else { HOME };
                 assert!(diary.call(&by, other, &[1]));
             }
