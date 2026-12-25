@@ -1114,9 +1114,10 @@ mod tests {
         assert!(answers.is_empty(), "{answers:?}");
     }
 
-    /// Its leg is open by the time when the answer leaves.
+    /// The first answer asks for a signature, and waits for room like all others. This is the one
+    /// after it, and the leg is open by the time when it leaves.
     #[tokio::test]
-    async fn a_stranger_who_calls_for_help_gets_an_answer_without_room() {
+    async fn a_stranger_whose_call_for_help_has_begun_gets_an_answer_without_room() {
         let answers = answers_without_room(|it| it.knows_callers = true, &[b"xx", b"000"]).await;
         assert_eq!(answers, [b"3"]);
     }
@@ -1130,7 +1131,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_known_phone_that_says_very_much_waits_for_room_as_well() {
-        let answers = answers_without_room(knows_the_phone, &[b"x"; 15]).await;
+        let answers = answers_without_room(knows_the_phone, &[&b"x"[..]; 15]).await;
         assert_eq!(answers, [b"1"; 10]);
         // With room, there is an answer to everything.
         let (mut bench, _orders) = bench(false).await;
