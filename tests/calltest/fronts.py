@@ -220,6 +220,19 @@ def newcomers_at_once(office, again):
             f"{median_and_most(beside)}")
 
 
+def newcomers_on_a_slow_machine(office, again):
+    """The server gives a front one second to say whose connection it is, and ends it otherwise. So
+    whoever is not served in time gets no page, and then b21 fails.
+    """
+    with a_full_front(office, again, "unasked"):
+        share = {who: host("slow", who) for who in ("busy-front", "server")}
+        host("clients", "newcomers", str(CROWD), "busy-front", str(UNFINISHED // CROWD))
+        # No other test has these numbers, and the files of b16 may still be there.
+        took = [burst(turn) for turn in range(2 * BURSTS, 3 * BURSTS)]
+    return (f"the front had {share['busy-front']}, and the server {share['server']}\n{UNFINISHED} came "
+            f"{BURSTS} times, and the last of them had its page after {median_and_most(took)}")
+
+
 def median_and_most(seconds):
     return f"{statistics.median(seconds) * 1000:.0f} ms, once {max(seconds) * 1000:.0f} ms"
 

@@ -16,7 +16,8 @@ from contextlib import closing, contextmanager
 
 from .audio import TONE_A, TONE_B
 from .fronts import (clients_hang_up, every_place_is_taken, full_front_is_killed, newcomers_at_once,
-                     nobody_reads, phones_without_engine, server_is_away)
+                     newcomers_on_a_slow_machine, nobody_reads, phones_without_engine,
+                     server_is_away)
 from .host import host, kill, start, stop
 from .link import Server
 from .office import Changes, Office, is_well
@@ -68,6 +69,7 @@ def everything():
     run("b18", server_is_away, office, AGAIN)
     run("b19", nobody_reads, office)
     run("b20", full_front_is_killed, office, AGAIN)
+    run("b21", newcomers_on_a_slow_machine, office, AGAIN)
 
 
 def run_and_put_back(test, function, office, *others):
