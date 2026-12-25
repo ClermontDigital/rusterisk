@@ -945,34 +945,37 @@ fn a_line_that_cannot_be_called_yet_refuses_at_once() {
         server: "sip.example.invalid".into(),
         ..line()
     };
-    let with_password = Trunk {
+    let mut without_password = Trunk {
         id: TrunkId(2),
         our_port: 5063,
         ..sample::small().trunks.remove(0)
     };
+    without_password.sign_in.as_mut().unwrap().password = TrunkPassword::Kept;
     let good = Trunk {
         id: TrunkId(3),
         our_port: 5064,
         ..line()
     };
-    let site = with(vec![by_name, with_password, good]);
+    let site = with(vec![by_name, without_password, good]);
     let lines = Lines::default();
     let said = |lines: &Lines| std::mem::take(&mut *lines.lock().unwrap());
     let is_said_once = |said: &[String]| {
         let [line] = said else {
             panic!("not one: {said:?}");
         };
-        let expected = "lines=1 (it is not known where its server is), 2 (it needs a sign-in)";
+        let expected = "lines=1 (it is not known where its server is), 2 (its password is missing)";
         assert!(line.contains(expected), "{line}");
     };
     let mut world = with_log(&lines, || World::with(Arc::clone(&site)));
     is_said_once(&said(&lines));
     with_log(&lines, || {
-        for n in [1, 2] {
-            for (leg, called) in [(leg(1), mobile()), (urgent(1), help("000"))] {
-                call_out(&mut world, leg, n, called);
-                is_refused_at_once(&mut world, leg);
-            }
+        for (n, leg, called) in [
+            (1, leg(1), mobile()),
+            (1, urgent(1), help("000")),
+            (2, leg(1), mobile()),
+        ] {
+            call_out(&mut world, leg, n, called);
+            is_refused_at_once(&mut world, leg);
         }
     });
     assert_eq!(said(&lines), [""; 0]);

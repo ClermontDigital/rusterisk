@@ -202,3 +202,34 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_request_goes_out_again_as_a_new_one() {
+    let sdp = Sdp::new("v=0\r\ns=a: b\r\n\r\nm=x\r\n").unwrap();
+    let draft = |branch: &str, cseq: u32| {
+        Draft::request(&Method::Invite, "sip:0491570156@a")
+            .header("Via", format_args!("SIP/2.0/UDP a;rport;branch={branch}"))
+            .header("CSeq", format_args!("{cseq} INVITE"))
+    };
+    let first = draft("one", 1).header("To", "<sip:b@a>").finish(Some(&sdp));
+    let read = Written::read(&first).unwrap();
+    assert_eq!((read.uri, read.cseq), ("sip:0491570156@a", 1));
+    assert_eq!(read.again("one", 1, &[]), first);
+    let signed = |a: &str, b: &str| {
+        let draft = draft("two", 2).header("Authorization", a).header("More", b);
+        draft.header("To", "<sip:b@a>").finish(Some(&sdp))
+    };
+    let second = read.again("two", 2, &[("Authorization", "x"), ("More", "y")]);
+    assert_eq!(second, signed("x", "y"));
+    // What it had by these names goes.
+    let read = Written::read(&second).unwrap();
+    let third = read.again("two", 2, &[("Authorization", "z"), ("More", "y")]);
+    assert_eq!(third, signed("z", "y"));
+    for not_ours in [
+        &b""[..],
+        b"INVITE\r\n\r\n",
+        b"INVITE sip:a SIP/2.0\r\nTo: a\r\n\r\n",
+    ] {
+        assert!(Written::read(not_ours).is_none());
+    }
+}
