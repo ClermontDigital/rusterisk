@@ -11,7 +11,7 @@ use tokio::{
     io::AsyncWriteExt,
     time::{Instant, sleep, timeout},
 };
-use types::{Caller, Cause, Dialled, RecordId, WayIn};
+use types::{Caller, Cause, Dialled, RecordId, WayIn, Where};
 
 use crate::{
     fake_engine::FakeEngine,
@@ -86,13 +86,14 @@ async fn the_server_is_light_and_starts_quickly() {
         let emergency = Entry::Emergency {
             record: RecordId::parse(&"b".repeat(32)).unwrap(),
             by: Caller::Stranger(WayIn::LocalNetwork),
-            address: [192, 0, 2, 7].into(),
+            address: Where::Direct([192, 0, 2, 7].into()),
             dialled: Dialled::parse("000").unwrap(),
             office: None,
             tried: None,
             connected: false,
             more: 0,
             more_tried: 0,
+            more_connected: 0,
             waited: 0,
         };
         engine.writes(Store::Emergency, emergency);

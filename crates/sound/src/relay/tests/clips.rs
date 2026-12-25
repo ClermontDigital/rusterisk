@@ -3,10 +3,7 @@
 use types::limits::{SENTENCE_LENGTH, SENTENCE_PAUSE, SILENCE_BEFORE_SENTENCE};
 
 use super::*;
-use crate::{
-    clip::{bytes, converter, recording},
-    sdp::Codec,
-};
+use crate::clip::{bytes, recording};
 
 const SECOND: Duration = Duration::from_secs(1);
 const READY: SoundEvent = SoundEvent::Ready { leg: A };
@@ -25,6 +22,13 @@ fn play(clips: &[Clip], repeat: bool) -> SoundOrder {
 
 fn sentence() -> SoundOrder {
     play(&[Clip::NoEmergency], true)
+}
+
+/// The same in another codec.
+fn heard_in(codec: Codec, mut sound: Vec<u8>) -> Vec<u8> {
+    let converter = Converter::new(Codec::Pcma, codec).unwrap();
+    converter.convert(&mut sound);
+    sound
 }
 
 fn silence(time: Duration) -> Vec<u8> {
@@ -84,8 +88,7 @@ fn a_phone_hears_the_sentence_again_and_again() {
         assert_eq!((first.port, first.to.as_str()), (10000, A_AT));
         assert_eq!((first.number, first.sound.len()), (number, length));
         let sound = in_a_row(&heard);
-        let convert = converter(codec).unwrap();
-        let expected: Vec<u8> = expected.iter().map(|byte| convert(*byte)).collect();
+        let expected = heard_in(codec, expected.clone());
         // The last packet can be longer than what is left.
         assert!(sound.starts_with(&expected), "{formats}");
         assert!(sound.len() < expected.len() + length, "{formats}");
@@ -143,8 +146,7 @@ fn a_clip_waits_until_both_have_agreed() {
     );
     bench.ours(A, their(1), None);
     let heard = bench.listen(PACKET);
-    let convert = converter(Codec::Pcmu).unwrap();
-    let next: Vec<u8> = expected[4000..4160].iter().map(|it| convert(*it)).collect();
+    let next = heard_in(Codec::Pcmu, expected[4000..4160].to_vec());
     assert_eq!((heard[0].number, &heard[0].sound), (0, &next));
 }
 

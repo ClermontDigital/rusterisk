@@ -35,7 +35,7 @@ const EXPECTED: Record<Name, { ids: string[]; says: string[]; first?: string }> 
   not_known_yet: { ids: ["engine", "pending"], says: ["It is not known yet whether calls work"] },
   unreachable: {
     ids: ["engine", "pending"],
-    says: ["Calls may not work", "Changes are waiting since"],
+    says: ["Calls may not work", "Changes since"],
   },
   silent: { ids: ["engine", "pending"], says: ["The call engine does not answer the server."] },
   wrong_user: {
@@ -162,10 +162,14 @@ test("the pages can show every real answer", async () => {
     [
       "/activity",
       "added extension 101 with the desk phone",
-      "Extension 101 called 000, and the call connected",
-      "A phone line was tried. If it answered, another entry says so.",
-      "An unknown phone called 000. There was no phone line to try",
-      "It is not known here if the call connected",
+      "Extension 101 called 000, and the call was answered",
+      "A phone line was tried. If it was answered, another entry says so, or an entry counts it.",
+      "3 more calls from this phone have no entry of their own. For 1 of them a phone line",
+      "An unknown phone called 000. No phone line was tried",
+      "Somebody called an emergency number. The server could not read who it was",
+      "The time shown is when this was written down. The call can have been earlier.",
+      "At least 1 call from this phone was answered and has no entry that says so.",
+      "It is not known when this was, because the clock was wrong then or is wrong now.",
     ],
   ];
   for (const [path, ...texts] of pages) {
@@ -294,6 +298,129 @@ test("the question goes on when what it is about has gone meanwhile", async () =
   await page.click("Not now");
   await until("it is closed", () => !page.dialog());
   await focusOn("H1");
+});
+
+/** Each notice, and whether what it says can be seen. */
+const shownNotices = () =>
+  [...document.querySelectorAll(".notice")].map((notice) => {
+    const details = notice.querySelector("details");
+    const how = details === null ? "never folds" : details.open ? "open" : "folded";
+    return `${words(notice.querySelector("h2"))}: ${how}`;
+  });
+const titleOf = (title: string) =>
+  [...document.querySelectorAll("summary")].find((summary) => words(summary) === title);
+const JOURNAL = "The page Activity may miss calls to emergency services";
+const MAIL = "Email from the server may not arrive";
+const OLDER = "Phones and accounts that were removed may work again";
+const HELP = "Emergency services may send help to the wrong address";
+
+test("the first notice is open, and the others until somebody closes them again", async () => {
+  const FULL = "Callers may not be able to leave messages";
+  const voicemail = { state: "full", bytes: 0, limit: 2_000_000_000 } as const;
+  const some: Status = { ...FINE, journal: "failing", voicemail, mail: "failing" };
+  let status = some;
+  const page = open("/", server({ "GET status": () => status }));
+  await page.sees(MAIL);
+  assert.deepEqual(shownNotices(), [`${JOURNAL}: open`, `${FULL}: folded`, `${MAIL}: folded`]);
+  titleOf(MAIL)?.click();
+  await until("it is open", () => shownNotices()[2] === `${MAIL}: open`);
+  await page.later();
+  assert.deepEqual(shownNotices(), [`${JOURNAL}: open`, `${FULL}: folded`, `${MAIL}: open`]);
+
+  // Nothing folds under the eyes of somebody because a worse one comes.
+  status = { ...some, older_copy: real("older_copy").older_copy };
+  await page.later();
+  await page.sees(OLDER);
+  const below = [`${FULL}: folded`, `${MAIL}: open`];
+  assert.deepEqual(shownNotices(), [`${OLDER}: open`, `${JOURNAL}: open`, ...below]);
+  titleOf(JOURNAL)?.click();
+  await until("it is folded", () => shownNotices()[1] === `${JOURNAL}: folded`);
+  await page.later();
+  assert.deepEqual(shownNotices(), [`${OLDER}: open`, `${JOURNAL}: folded`, ...below]);
+  // Now it is the worst again.
+  status = some;
+  await page.later();
+  await until("it opens", () => shownNotices()[0] === `${JOURNAL}: open`);
+});
+
+test("what the call engine warns of never folds, because it can be that nobody can call 000", async () => {
+  const NO_WAY_IN =
+    "No desk phone can connect, and none can call 000: RUSTERISK_LOCAL_NETS names no IPv4 network.";
+  const status: Status = {
+    ...FINE,
+    emergency: [
+      { office: 1, state: "line_answers" },
+      { office: 2, state: "other_office" },
+    ],
+    older_copy: real("older_copy").older_copy,
+    engine_status: { version: "0.1.0", legs: 0, emergency_legs: 0, warnings: [NO_WAY_IN] },
+  };
+  const page = open("/", server({ "GET status": () => status }));
+  await page.sees(NO_WAY_IN);
+  assert.deepEqual(shownNotices(), [
+    `${HELP}: never folds`,
+    `${OLDER}: folded`,
+    "The call engine warns: never folds",
+  ]);
+});
+
+test("the focus is not lost when a notice goes whose title has it, or does not fold any more", async () => {
+  let status: Status = { ...FINE, journal: "failing", mail: "failing" };
+  let answers = true;
+  const page = open(
+    "/",
+    server({ "GET status": () => (answers ? status : new Refused(502, "bad_gateway")) }),
+  );
+  const focus = (title: string) => {
+    titleOf(title)?.focus();
+    assert.equal(words(document.activeElement), title);
+  };
+  await page.sees(MAIL);
+  focus(MAIL);
+  status = { ...FINE, journal: "failing" };
+  await page.later();
+  await until("the notice is gone", () => !page.says(MAIL));
+  await focusOn("H1");
+
+  // Without a server there is nobody to try it, so the button is not there.
+  const ASIDE = "The last change does not work";
+  status = real("previous");
+  await page.later();
+  await page.sees(ASIDE);
+  answers = false;
+  await page.later();
+  await page.later();
+  await until("it can fold", () => titleOf(ASIDE));
+  focus(ASIDE);
+  answers = true;
+  await page.later();
+  await until("it cannot fold", () => !titleOf(ASIDE));
+  await focusOn("H1");
+});
+
+test("what is about help, a removed phone or a button never folds", async () => {
+  const status: Status = {
+    ...real("previous"),
+    emergency: [
+      { office: 1, state: "line_answers" },
+      { office: 2, state: "other_office" },
+    ],
+    removed_phones: [{ username: "d1", extension: "101" }],
+    journal: "failing",
+  };
+  const page = open("/", server({ "GET status": () => status }));
+  await page.sees("The last change does not work");
+  assert.deepEqual(shownNotices().slice(0, 3), [
+    `${HELP}: never folds`,
+    "A phone that was removed can still make calls: never folds",
+    "The last change does not work: never folds",
+  ]);
+  assert.equal(shownNotices().at(-1)?.split(": ")[1], "folded");
+  // Nothing else has the colour of the first words of the page.
+  assert.deepEqual(
+    [...document.querySelectorAll(".notice.help h2")].map((title) => words(title)),
+    [HELP],
+  );
 });
 
 test("a list that changes all the time is not read out each time", async () => {
