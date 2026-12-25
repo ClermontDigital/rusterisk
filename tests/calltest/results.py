@@ -52,6 +52,7 @@ BOTH = {
     "b11": "The engine stands still. The server says so, and both agree once it goes on",
     "b12": "Several changes while the engine is away. It has them soon after it is back",
     "b13": "The engine fails with a change again and again. It gets it three times and no more",
+    "b14": "Every place of the front is taken and nobody reads. Its memory stays small",
     "b15": "Without the engine, the front for desk phones is well, and lets phones go in 5 seconds",
 }
 DISKS = {
