@@ -19,7 +19,7 @@ use tracing::info;
 use types::{DeviceId, DeviceKind, REALM, Random, SipDigest, limits};
 
 use crate::{
-    complaints::{Complaints, clean},
+    complaints::{Complaints, short},
     message::{Echo, Name, Request, Uri, split},
 };
 
@@ -153,6 +153,19 @@ impl Auth {
         device.is_some_and(|device| device.digest.is_some())
     }
 
+    /// What a desk phone of the site signs in with.
+    pub fn desk_phone(&self, device: &DeviceId) -> Option<&SipDigest> {
+        let device = self.devices.get(device);
+        let device = device.filter(|device| device.kind == DeviceKind::Desk);
+        device.and_then(|device| device.digest.as_ref())
+    }
+
+    /// Whether this is an app or a browser of the site.
+    pub fn is_app(&self, device: &DeviceId) -> bool {
+        let device = self.devices.get(device);
+        device.is_some_and(|device| device.kind != DeviceKind::Desk)
+    }
+
     /// The value of `WWW-Authenticate`.
     pub fn challenge(&mut self, now: Duration, address: IpAddr, is_stale: bool) -> String {
         self.made = self.made.saturating_add(1);
@@ -202,7 +215,7 @@ impl Auth {
         // Or someone could take the signature of one call for a call to another number.
         if !signed.is_for(request) {
             if let Some(unsaid) = self.for_others.add(now) {
-                let (device, method) = (&pair.0, request.method.as_str());
+                let (device, method) = (short(pair.0.as_str()), request.method.as_str());
                 info!(
                     unsaid, %address, %device, method,
                     "a phone cannot sign in: the uri that it signed is not the one of its request"
@@ -302,14 +315,15 @@ impl Auth {
     }
 }
 
-/// What the log may say of a username. Some people put the password into the wrong field, so
-/// whatever does not look like the ID of a device is cut short.
+/// What the log may say of a username. Some people put the password into the wrong field. So of
+/// what does not look like the ID of a device, it also says how long it is.
 fn shown(user: &str) -> String {
+    let start = short(user);
     if DeviceId::parse(user).is_ok() {
-        return user.to_owned();
+        return start;
     }
-    let (start, length) = (clean(user, 4), user.chars().count());
-    format!("{start}... ({length} characters, an ID has {USERNAME})")
+    let length = user.chars().count();
+    format!("{start} ({length} characters, an ID has {USERNAME})")
 }
 
 fn whole_seconds(now: Duration) -> u32 {
@@ -509,9 +523,14 @@ impl Signed {
         ))
     }
 
-    /// Whether the address that was signed is the one of the request.
+    /// Whether the address that was signed is the one of the request. All addresses of emergency
+    /// services are the same one, in whatever form a phone writes them.
     fn is_for(&self, request: &Request) -> bool {
-        Uri::read(&self.uri).is_some_and(|uri| uri.is_same_place(&request.uri))
+        let is_for = |uri: Uri| {
+            let are_for_help = uri.is_for_help() && request.uri.is_for_help();
+            are_for_help || uri.is_same_place(&request.uri)
+        };
+        Uri::read(&self.uri).is_some_and(is_for)
     }
 }
 

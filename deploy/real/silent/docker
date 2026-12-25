@@ -1,0 +1,15 @@
+#!/bin/bash
+# The real docker, but the first "compose up --wait" after run.sh has left its mark does not wait:
+# it ends with 0 and without a word as soon as the container is started, as Compose can when the
+# time of its wait is over. Only for run.sh beside this folder.
+if [ -e "${SILENT:?}" ] && [[ " $* " == *' compose up '*' --wait '* ]]; then
+  rm -f "$SILENT"
+  args=()
+  while [ $# -gt 0 ]; do
+    case $1 in --wait) ;; --wait-timeout) shift ;; *) args+=("$1") ;; esac
+    shift
+  done
+  "${REAL_DOCKER:?}" "${args[@]}" > /dev/null 2>&1 || exit 1
+  exit 0
+fi
+exec "${REAL_DOCKER:?}" "$@"

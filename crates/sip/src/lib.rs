@@ -11,6 +11,7 @@ mod auth;
 mod complaints;
 mod dialog;
 mod gate;
+mod home;
 mod leg;
 mod legs;
 mod message;
@@ -19,7 +20,7 @@ mod transaction;
 
 use std::{
     borrow::Cow,
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     net::{IpAddr, SocketAddr},
     sync::Arc,
     time::Duration,
@@ -33,11 +34,14 @@ use types::{
     SignalOrder, limits,
 };
 
+pub use crate::home::Home;
 use crate::{
+    asking::Outside,
     auth::{Auth, NotSignedIn, Wish},
-    complaints::{Complaints, Strangers, clean},
+    complaints::{Complaints, Strangers, clean, short},
     dialog::tag_of_branch,
     gate::{Dropped, Gate},
+    home::Homes,
     leg::{Context, Leg, NewCall, Party},
     legs::Legs,
     message::{
@@ -139,12 +143,16 @@ pub struct Sip {
     gate: Gate,
     auth: Auth,
     registrar: Registrar,
+    homes: Homes,
     replies: Replies,
     legs: Legs,
+    /// The last legs that the exchange has ended and that were not here.
+    ended_early: VecDeque<LegId>,
     begun: Option<Begun>,
     cannot_register: Complaints,
     ran_out: Complaints,
     cannot_read: Complaints,
+    cannot_help: Complaints,
     strangers: Strangers,
     breaks: Complaints,
     refuses_ordinary: bool,
@@ -158,12 +166,15 @@ impl Sip {
             gate: Gate::new(settings.local.clone()),
             auth: Auth::new(&site, &mut *random),
             registrar: Registrar::default(),
+            homes: Homes::default(),
             replies: Replies::default(),
             legs: Legs::default(),
+            ended_early: VecDeque::new(),
             begun: None,
             cannot_register: Complaints::default(),
             ran_out: Complaints::default(),
             cannot_read: Complaints::default(),
+            cannot_help: Complaints::every(limits::EMERGENCY_LOG_EVERY),
             strangers: Strangers::default(),
             breaks: Complaints::default(),
             refuses_ordinary: false,
@@ -226,7 +237,7 @@ impl Sip {
             Ok(message) => message,
             Err(why) => {
                 debug!(?path, ?why, "dropped a packet");
-                self.turned_away(now, path, why);
+                self.turned_away(now, path, why, bytes);
                 return;
             }
         };
@@ -237,21 +248,23 @@ impl Sip {
             }
             Ok(Parsed::Response(response)) => self.response(now, path, &response, out),
             Ok(Parsed::Refused { code, echo, why }) => {
-                self.unreadable(now, path, why);
+                self.cannot_read(now, path, why, bytes);
                 let draft = echo.reply(code, &self.auth.tag(&echo));
                 reply_to_stranger(path.for_replies(&echo), &echo, draft, out);
             }
-            Err(why) => self.unreadable(now, path, why.0),
+            Err(why) => self.cannot_read(now, path, why.0, bytes),
         }
     }
 
     // A phone that is refused shows only that it does not work. The log says why.
 
-    fn turned_away(&mut self, now: Duration, path: Path, why: Dropped) {
+    fn turned_away(&mut self, now: Duration, path: Path, why: Dropped, bytes: &[u8]) {
         match why {
             Dropped::Nothing => {}
-            Dropped::TooLong => self.unreadable(now, path, "it is too long"),
-            Dropped::TooManyHeaders => self.unreadable(now, path, "it has too many headers"),
+            Dropped::TooLong => self.cannot_read(now, path, "it is too long", bytes),
+            Dropped::TooManyHeaders => {
+                self.cannot_read(now, path, "it has too many headers", bytes);
+            }
             Dropped::Stranger => {
                 let address = path.remote().map(|remote| remote.ip().to_canonical());
                 let said = address.and_then(|it| Some((it, self.strangers.add(now, it)?)));
@@ -264,6 +277,20 @@ impl Sip {
                     );
                 }
             }
+        }
+    }
+
+    /// A call for help among these has no entry anywhere, because nobody knows who has sent it. So
+    /// it has a line of its own.
+    fn cannot_read(&mut self, now: Duration, path: Path, why: &str, bytes: &[u8]) {
+        if !message::seems_for_help(bytes) {
+            self.unreadable(now, path, why);
+        } else if let Some(unsaid) = self.cannot_help.add(now) {
+            let address = path.remote().map(|remote| display(remote.ip()));
+            error!(
+                unsaid,
+                address, "a call to emergency services cannot be read, so nobody is called: {why}"
+            );
         }
     }
 
@@ -280,6 +307,9 @@ impl Sip {
         self.begin(out);
         let now = now.since_start;
         match order {
+            SignalOrder::Call { leg, .. } if self.ended_early.contains(&leg) => {
+                debug!(?leg, "a leg has ended before it began");
+            }
             SignalOrder::Call {
                 leg,
                 record,
@@ -307,6 +337,7 @@ impl Sip {
                 self.step(now, leg, out, |leg, cx| leg.answer(&sdp, cx));
             }
             SignalOrder::End { leg, why } => {
+                self.remember_end(leg);
                 self.step_or(None, now, leg, out, |leg, cx| leg.end(why, cx));
             }
             SignalOrder::Offer { leg, id, sdp } => {
@@ -330,7 +361,11 @@ impl Sip {
                 // If it breaks, that says nothing about the phone.
                 let phone = Presence::Replied;
                 let instead = only(SignalEvent::Asked { leg, phone });
-                self.step_or(Some(instead), now, leg, out, |leg, _| leg.ask());
+                let mut is_new = false;
+                self.step_or(Some(instead), now, leg, out, |leg, _| is_new = leg.ask(now));
+                if is_new {
+                    self.ask_outside(now, leg, out);
+                }
             }
             // No call comes from a trunk yet.
             SignalOrder::LetThrough { .. } => {}
@@ -346,7 +381,10 @@ impl Sip {
     pub fn site(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
         self.begin(out);
         let devices = self.auth.set_site(&site);
+        self.homes
+            .set_site(false, |device| self.auth.desk_phone(device));
         for (device, path) in self.registrar.sign_out(&devices) {
+            self.homes.signed_out(&device);
             if let Path::App { connection } = path {
                 out.close.push(connection);
             }
@@ -361,6 +399,22 @@ impl Sip {
             self.step_or(None, now.since_start, leg, out, |leg, cx| leg.sign_out(cx));
         }
         self.forget_removed();
+    }
+
+    /// The same for a site that comes from the server and not from the disk. Only that one says for
+    /// sure which phones there are, and which passwords are new. So only that one can end the home of
+    /// a phone.
+    pub fn site_from_server(&mut self, now: Now, site: Arc<Site>, out: &mut Out) {
+        self.site(now, site, out);
+        self.homes
+            .set_site(true, |device| self.auth.desk_phone(device));
+    }
+
+    /// Whether this device is at home at this address. What it may do at emergency services is
+    /// counted once for its home and once for all other addresses together. An app or a browser has
+    /// no address that stays, so everything counts together for it.
+    pub fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool {
+        self.auth.is_app(device) || self.homes.is_at_home(device, address)
     }
 
     /// A device that is in no site any more can go on with a call for help, and has to keep to the
@@ -399,6 +453,21 @@ impl Sip {
         self.registrar.phones(now)
     }
 
+    /// Where the phones are at home, to keep for a restart.
+    pub fn homes(&self, now: Now) -> Vec<Home> {
+        self.homes.to_keep(now.since_start)
+    }
+
+    /// These are the homes, also if they come late and a phone has signed in somewhere else by then.
+    /// One that is not among them gets the place that `restore` has for it, so a file from before
+    /// there were homes needs only that.
+    pub fn restore_homes(&mut self, now: Now, kept: Vec<Home>) {
+        for home in kept {
+            let digest = self.auth.desk_phone(&home.device);
+            self.homes.restore(now.since_start, home, digest);
+        }
+    }
+
     /// Everything to keep for a restart.
     pub fn registrations(&self, now: Now) -> Vec<Registration> {
         self.registrar.to_keep(now.since_start)
@@ -412,11 +481,15 @@ impl Sip {
             let (device, address) = (kept.device.clone(), kept.address.ip());
             let is_ours = self.auth.is_phone(&device) && self.gate.is_local(address);
             let (now, random) = (now.since_start, &mut *self.random);
+            if let Some(digest) = self.auth.desk_phone(&device).filter(|_| is_ours) {
+                self.homes.was_signed_in(now, &device, digest, address);
+            }
             let contact = match is_ours {
                 true => self.registrar.restore(now, kept, random),
                 false => None,
             };
             let Some(contact) = contact else {
+                let device = short(device.as_str());
                 debug!(%device, "did not restore where a phone is");
                 continue;
             };
@@ -432,22 +505,48 @@ impl Sip {
         self.begin(out);
         let now = now.since_start;
         for leg in self.legs.due(now) {
-            self.step(now, leg, out, |leg, cx| leg.due(cx));
+            let outside = self.outside(leg);
+            self.step(now, leg, out, |leg, cx| leg.due(outside, cx));
         }
         self.expire(now, out);
         self.begin(out);
-        self.registrar.ask(now, self.settings.office, out);
+        for (device, path) in self.registrar.ask(now, self.settings.office, out) {
+            for leg in self.legs.of_device(&device) {
+                leg.phone_is_late(path);
+            }
+        }
         // Whoever has just stopped replying may have stayed only because it did.
         self.expire(now, out);
         self.replies.forget(now);
         self.forget_removed();
     }
 
+    // Some phones reply to a question in a call, and some only to one outside of it. So a phone in
+    // a call gets both.
+
+    fn ask_outside(&mut self, now: Duration, leg: LegId, out: &mut Out) {
+        let leg = self.legs.get(leg);
+        if let Some((device, path)) = leg.and_then(|leg| Some((leg.device()?, leg.path))) {
+            let office = self.settings.office;
+            self.registrar.ask_now(now, device, path, office, out);
+        }
+    }
+
+    fn outside(&self, leg: LegId) -> Outside {
+        let outside = |leg: &Leg| {
+            let (device, since) = (leg.device()?, leg.asked_at);
+            Some(self.registrar.outside(device, leg.path, since))
+        };
+        let leg = self.legs.get(leg);
+        leg.and_then(outside).unwrap_or(Outside::Unknown)
+    }
+
     fn expire(&mut self, now: Duration, out: &mut Out) {
         for (device, path) in self.registrar.expire(now) {
+            self.homes.signed_out(&device);
             if let Some(unsaid) = self.ran_out.add(now) {
-                let address = path.remote().map(display);
-                info!(unsaid, %device, address, "a phone did not sign in again in time");
+                let (name, address) = (short(device.as_str()), path.remote().map(display));
+                info!(unsaid, device = %name, address, "a phone did not sign in again in time");
             }
             out.events.push(unregistered(device));
         }
@@ -505,6 +604,19 @@ impl Sip {
         self.begin(out);
     }
 
+    /// An end that makes room for a call for help overtakes the order to call. That leg must not
+    /// begin any more. No two legs have the same name, so it does not matter for how long it is
+    /// kept here.
+    fn remember_end(&mut self, leg: LegId) {
+        if self.legs.has(leg) {
+            return;
+        }
+        if self.ended_early.len() >= limits::ENDED_CALLS {
+            self.ended_early.pop_front();
+        }
+        self.ended_early.push_back(leg);
+    }
+
     /// In case a message about a leg got lost between the exchange and us. `theirs` are the legs
     /// that the exchange has in this lane.
     fn compare(&mut self, now: Duration, lane: Lane, theirs: &[LegId], out: &mut Out) {
@@ -520,8 +632,10 @@ impl Sip {
             error!(?leg, "the exchange does not know this leg");
             self.step_or(None, now, leg, out, |leg, cx| leg.end(Cause::Broken, cx));
         }
-        // One that is still finishing its messages has been reported already.
-        for leg in theirs.into_iter().filter(|leg| !self.legs.has(*leg)) {
+        // One that is still finishing its messages has been reported already. And the end of one
+        // that never began can have overtaken this.
+        let is_missing = |leg: &LegId| !self.legs.has(*leg) && !self.ended_early.contains(leg);
+        for leg in theirs.into_iter().filter(is_missing) {
             error!(?leg, "the exchange has a leg that is not here");
             out.events.push(broken(leg));
         }
@@ -661,7 +775,7 @@ impl Sip {
             }
             None => match self.auth.check(now, remote.ip(), request, is_emergency) {
                 Ok(device) => {
-                    self.registrar.heard(&device, path, out);
+                    self.registrar.heard(now, &device, path, out);
                     return Some((device, remote));
                 }
                 Err(NotSignedIn::TooOften) => return None,
@@ -687,11 +801,14 @@ impl Sip {
             return;
         };
         if !self.auth.may_ask(now, &device, Wish::Ordinary) {
+            // Its signature still says that it is there.
+            self.look_for_home(now, &device, remote.ip());
             self.reply(500, path, request, out);
             return;
         }
         let random = &mut *self.random;
         let change = self.registrar.register(now, &device, path, request, random);
+        self.look_for_home(now, &device, remote.ip());
         let code = change.as_ref().map_or_else(|(code, _)| *code, |_| 200);
         let contact = self.registrar.find(&device);
         let mut draft = request.echo.reply(code, &self.auth.tag(&request.echo));
@@ -704,9 +821,9 @@ impl Sip {
         let reply = draft.finish(None);
         out.packets.push((path, reply.clone()));
         match (change, contact.map(|contact| contact.id)) {
-            (Ok(Change::Here { same_phone, anew }), Some(contact)) => {
+            (Ok(Change::Here { was_at, anew }), Some(contact)) => {
                 for leg in self.legs.of_device(&device) {
-                    leg.phone_is_at(path, same_phone, anew);
+                    leg.phone_is_at(path, was_at, anew);
                 }
                 let address = remote.ip();
                 out.events.push(SignalEvent::Registered {
@@ -719,12 +836,31 @@ impl Sip {
             (Ok(_), _) => {}
             (Err((code, why)), _) => {
                 if let Some(unsaid) = self.cannot_register.add(now) {
-                    info!(unsaid, %device, code, "a phone could not register: {why}");
+                    let (device, address) = (short(device.as_str()), display(remote.ip()));
+                    info!(unsaid, %device, address, code, "a phone could not register: {why}");
                 }
             }
         }
         // Last of all. Whoever gets this reply again would not be looked at again.
         self.replies.keep(now, key, reply);
+    }
+
+    /// The device has signed a `REGISTER` at this address, whatever has come of it.
+    fn look_for_home(&mut self, now: Duration, device: &DeviceId, address: IpAddr) {
+        let Some(digest) = self.auth.desk_phone(device) else {
+            return;
+        };
+        let contact = self.registrar.find(device);
+        let remote = contact.and_then(|contact| contact.path.remote());
+        let is_here = remote.is_some_and(|it| it.ip().to_canonical() == address.to_canonical());
+        if self.homes.signed(now, device, digest, address, is_here) {
+            let device = short(device.as_str());
+            info!(
+                %device, %address,
+                "a phone has not signed in at its old address for 30 days, so its home is this \
+                 one now"
+            );
+        }
     }
 
     fn invite(&mut self, now: Duration, path: Path, request: &Request, out: &mut Out) {
@@ -773,6 +909,7 @@ impl Sip {
             lane,
             n: self.next(),
         };
+        let is_at_home = self.is_at_home(&device, remote.ip());
         let from = Caller::Device(device);
         let peer = from.clone();
         #[cfg(any(test, feature = "faults"))]
@@ -783,6 +920,7 @@ impl Sip {
             record,
             from,
             address: remote.ip(),
+            is_at_home,
             dialled,
             unknown: None,
             shown: None,
@@ -830,9 +968,16 @@ impl Sip {
     fn response(&mut self, now: Duration, path: Path, response: &Response, out: &mut Out) {
         let leg = tag_of_branch(&response.branch).and_then(|tag| self.legs.by_tag(tag));
         let leg = leg.filter(|leg| self.is_from_phone(leg, path));
-        if let Some(id) = leg.map(|leg| leg.id) {
+        if let Some(leg) = leg {
+            let is_yes = (200..300).contains(&response.code);
+            let answers = is_yes && response.method == Method::Invite;
+            let (id, device) = (leg.id, leg.device().filter(|_| answers).cloned());
             self.step(now, id, out, |leg, cx| leg.response(response, cx));
-        } else if !self.registrar.replied(path, response, out) {
+            // Emergency services can call back a phone that was silent. If it answers, it is there.
+            if let Some(device) = device {
+                self.registrar.heard(now, &device, path, out);
+            }
+        } else if !self.registrar.replied(now, path, response, out) {
             debug!(?path, "dropped a response that nobody waits for");
         }
     }

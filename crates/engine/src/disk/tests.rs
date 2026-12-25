@@ -1,6 +1,7 @@
 use std::{thread, time::Instant};
 
 use link::{Entry, Store};
+use sip::Home;
 use tokio::runtime::Runtime;
 
 use super::*;
@@ -198,6 +199,71 @@ fn a_start_waits_only_for_a_while() {
         thread.join().unwrap().unwrap();
     }
     assert_eq!(found(&files), Some(1));
+}
+
+/// The network does not know it before that, and what it says would take the place of the homes.
+#[test]
+fn what_comes_too_late_stays_until_somebody_has_it() {
+    let files = with_reserve();
+    let homes = vec![Home {
+        device: types::DeviceId::parse("d3f9c2a81b7e4d605").unwrap(),
+        address: [192, 168, 1, 5].into(),
+        missing: Duration::from_secs(7),
+    }];
+    let now = Clock::start().now();
+    let was_here = types::Registration {
+        device: homes[0].device.clone(),
+        contact: "sip:phone@192.168.1.5".into(),
+        address: ([192, 168, 1, 5], 5060).into(),
+        seconds_left: 60,
+    };
+    let with_them = Places {
+        phones: vec![was_here],
+        homes: homes.clone(),
+    };
+    let (journal, disk, thread) = with_journal(&files);
+    journal.add(Store::Emergency, Entry::Started, now.wall);
+    drop((journal, disk));
+    thread.run();
+    let mut kept = Kept::open_somewhere(files.clone());
+    kept.uses(Duration::ZERO, sent(numbered(1)));
+    kept.set_phones(now, with_them);
+    kept.end(Duration::ZERO);
+
+    let hangs = files.hang();
+    let (disk, opening, at_start) = begin(Duration::from_millis(50));
+    let on_it = files.clone();
+    let thread = thread::spawn(|| opening.run(|| Ok(on_it), || RELEASE.into()));
+    let runtime = crate::new_runtime().unwrap();
+    let found = runtime.block_on(at_start.read(Clock::start(), true));
+    assert!(found.is_none());
+    // With a site from the server, it counts again where the phones are.
+    let (say, _answer) = oneshot::channel();
+    disk.want(|wanted| wanted.uses = Some((sent(numbered(2)), say)));
+    disk.phones(now, Places::default());
+    drop(hangs);
+    // Not a start. The third one that nobody ends would leave the phones out.
+    let known = || {
+        let kept = Kept::open_uncounted(files.clone(), now);
+        kept.read_phones(now.wall).homes
+    };
+    wait_until(|| is_idle(&disk));
+    assert_eq!(known(), homes);
+    disk.phones(now, Places::default());
+    wait_until(|| is_idle(&disk));
+    assert_eq!(known(), homes);
+
+    let late = disk.late().unwrap();
+    assert_eq!(late.places.homes, homes);
+    // The phones sign in again, as whoever has their password now.
+    assert_eq!(late.places.phones, []);
+    assert_eq!(late.attempts, [(now.wall, Entry::Started)]);
+    assert_eq!(disk.late(), None);
+    disk.phones(now, Places::default());
+    wait_until(|| is_idle(&disk));
+    assert_eq!(known(), []);
+    drop(disk);
+    thread.join().unwrap().unwrap();
 }
 
 /// The engine has begun another one, and the next start still has to find this one.

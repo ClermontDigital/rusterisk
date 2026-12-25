@@ -136,11 +136,13 @@ impl Sip {
             agreed: None,
         };
         self.legs.insert(leg, new);
+        let is_at_home = matches!(from, Caller::Device(_)) && !leg.n.is_multiple_of(3);
         let event = SignalEvent::Called {
             leg,
             record: record_of(leg),
             from,
             address: place("101", 1).address,
+            is_at_home,
             dialled,
             unknown: None,
             shown: None,

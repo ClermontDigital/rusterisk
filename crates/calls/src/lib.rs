@@ -8,10 +8,11 @@
 //! and want to hold the call or change its sound.
 
 mod call;
+mod complaints;
 mod exchange;
 mod leg;
 mod plan;
 mod record;
 mod round;
 
-pub use exchange::{Exchange, Input, Output, Settings};
+pub use exchange::{Earlier, Exchange, Input, Output, Settings};

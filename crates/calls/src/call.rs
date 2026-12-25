@@ -4,13 +4,12 @@ use std::{collections::BTreeSet, iter, mem, net::IpAddr, time::Duration};
 
 use link::{Extension, Site, Target};
 use types::{
-    CallId, Caller, Cause, ContactId, Destination, DeviceId, DeviceKind, Dialled, ExtensionId,
-    ExtensionNumber, Gone, GroupId, Lane, LegId, OfferId, RecordId, Refusal, Rejection, Sdp, Shown,
-    Side, SignalOrder, SoundOrder, limits,
+    CallId, Caller, Cause, Destination, DeviceId, Dialled, ExtensionId, Gone, GroupId, Lane, LegId,
+    OfferId, RecordId, Refusal, Rejection, Sdp, Shown, Side, SignalOrder, SoundOrder, limits,
 };
 
 use crate::{
-    leg::{Leg, Office},
+    leg::{End, Leg, Office},
     plan::{OrdinaryPlan, Step},
     record::Record,
     round::{Party, ROUND_TIME},
@@ -35,6 +34,7 @@ pub struct Arrival {
     pub record: RecordId,
     pub from: Caller,
     pub address: IpAddr,
+    pub is_at_home: bool,
     pub dialled: Dialled,
     pub shown: Option<Shown>,
     pub sdp: Option<Sdp>,
@@ -52,7 +52,7 @@ pub struct Call {
     /// How many more it can take. The rules allow no longer way, but a site from the disk is used
     /// even if it does not follow them, and nobody may ring in a circle.
     steps: usize,
-    ringing: Vec<Phone>,
+    ringing: Vec<Called>,
     /// How long they ring once the first one of them says that it does. `None`: one has.
     ring_for: Option<Duration>,
     ring_until: Duration,
@@ -61,7 +61,7 @@ pub struct Call {
     hears_ringing: bool,
     /// Has answered. The others go on ringing until the caller can be told, because the sound of
     /// this one may turn out to be of no use.
-    first: Option<Phone>,
+    first: Option<Called>,
     /// What the caller will be told, which sound makes for each `first`.
     reply: Reply,
     /// The caller has been told, and the two phones are joined.
@@ -71,13 +71,9 @@ pub struct Call {
 
 /// Rings, or is going to as soon as its offer is ready.
 #[derive(Debug)]
-struct Phone {
+struct Called {
     party: Party,
-    extension: ExtensionId,
-    /// That of the extension, as it was when this began to ring.
-    number: ExtensionNumber,
-    device: DeviceId,
-    contact: ContactId,
+    to: Destination,
     call: CallId,
     /// What it said about its sound while it rang.
     early: Option<Sdp>,
@@ -95,11 +91,11 @@ enum Reply {
 }
 
 impl Call {
-    pub fn new(record: Record, caller: Leg, plan: OrdinaryPlan) -> Self {
+    pub fn new(record: Record, caller: Party, plan: OrdinaryPlan) -> Self {
         Self {
             record,
             shown: plan.shown,
-            caller: Party::new(caller, 0),
+            caller,
             has_offered: false,
             next: Some(plan.first),
             steps: limits::TARGET_STEPS,
@@ -115,13 +111,8 @@ impl Call {
         }
     }
 
-    pub fn begin(
-        &mut self,
-        (kind, address): (DeviceKind, IpAddr),
-        sdp: Option<Sdp>,
-        office: &mut Office,
-    ) -> Outcome {
-        self.caller.leg.open(kind, address, office);
+    pub fn begin(&mut self, sdp: Option<Sdp>, office: &mut Office) -> Outcome {
+        self.caller.open(office);
         if let Some(sdp) = sdp {
             self.has_offered = true;
             office.sound(SoundOrder::TakeOffer {
@@ -245,7 +236,7 @@ impl Call {
     }
 
     fn is_caller(&self, device: &DeviceId) -> bool {
-        matches!(&self.record.from, Caller::Device(id) if id == device)
+        self.caller.end.device() == Some(device)
     }
 
     /// Rings as many of their phones as can ring, all at once, and never the one that calls.
@@ -278,19 +269,25 @@ impl Call {
         let who = first.map(|(_, _, extension, ..)| extension.id);
         office.journal(self.record.rings(who.collect()));
         for (_, place, extension, device, call) in phones {
-            let mut leg = Leg::of_called(self.lane(), office);
-            leg.open(device.kind, place.address, office);
+            let who = link::Party::Extension {
+                id: extension.id,
+                number: extension.number.clone(),
+                device: device.id.clone(),
+            };
+            let end = End::of_device(who, device.kind, place.address);
+            let mut party = Party::new(Leg::of_called(self.lane(), office), end, 1);
+            party.open(office);
             office.sound(SoundOrder::MakeOffer {
-                leg: leg.id,
+                leg: party.leg.id,
                 id: OURS,
                 like: Some(self.caller.leg.id),
             });
-            self.ringing.push(Phone {
-                party: Party::new(leg, 1),
-                extension: extension.id,
-                number: extension.number.clone(),
-                device: device.id.clone(),
-                contact: place.contact,
+            self.ringing.push(Called {
+                party,
+                to: Destination::Contact {
+                    device: device.id.clone(),
+                    contact: place.contact,
+                },
                 call,
                 early: None,
                 answer: None,
@@ -317,10 +314,7 @@ impl Call {
             && id == OURS
         {
             phone.party.leg.in_signalling = true;
-            let to = Destination::Contact {
-                device: phone.device.clone(),
-                contact: phone.contact,
-            };
+            let to = phone.to.clone();
             let call = Some(phone.call);
             let shown = self.shown.clone();
             let record = self.record.id;
@@ -436,11 +430,7 @@ impl Call {
             phone.party.has_agreed(OURS, None);
             self.caller.has_offer(THEIRS, tells, office.now);
         }
-        let by = link::Party::Extension {
-            id: phone.extension,
-            number: phone.number.clone(),
-            device: phone.device.clone(),
-        };
+        let by = phone.party.end.who.clone();
         office.journal(self.record.answered(office.now, by));
         self.is_joined = true;
         self.ends = office.now.saturating_add(office.settings.longest_call);
@@ -490,13 +480,15 @@ impl Call {
     /// These phones can go on. Any other one can neither talk nor ring.
     pub fn keep_only(&mut self, devices: &BTreeSet<&DeviceId>, office: &mut Office) -> Outcome {
         let why = Cause::DeviceRemoved;
-        if let Caller::Device(caller) = &self.record.from
-            && !devices.contains(caller)
-        {
+        let is_removed = |party: &Party| {
+            let device = party.end.device();
+            device.is_some_and(|device| !devices.contains(device))
+        };
+        if is_removed(&self.caller) {
             return Err(why);
         }
         let phones = self.ringing.iter().chain(&self.first);
-        let removed = phones.filter(|phone| !devices.contains(&phone.device));
+        let removed = phones.filter(|phone| is_removed(&phone.party));
         let removed: Vec<_> = removed.map(|phone| phone.party.leg.id).collect();
         for leg in removed {
             self.lost(leg, why, office)?;
@@ -588,7 +580,7 @@ impl Call {
         office: &mut Office,
         event: impl FnOnce(&mut Party, &Party, &mut Office),
     ) -> Outcome {
-        if let Some(Phone { party, .. }) = &mut self.first {
+        if let Some(Called { party, .. }) = &mut self.first {
             if leg == self.caller.leg.id {
                 event(&mut self.caller, party, office);
             } else {
@@ -601,7 +593,7 @@ impl Call {
     /// Goes on with everything that two phones that talk have to agree on.
     fn agree(&mut self, office: &mut Office) -> Outcome {
         let first = self.first.as_mut().filter(|_| self.is_joined);
-        let Some(Phone { party, .. }) = first else {
+        let Some(Called { party, .. }) = first else {
             return Ok(());
         };
         if self.caller.is_silent() || party.is_silent() {
@@ -612,7 +604,7 @@ impl Call {
     }
 
     /// One that rings, or whose answer has to wait.
-    fn phone(&mut self, leg: LegId) -> Option<&mut Phone> {
+    fn phone(&mut self, leg: LegId) -> Option<&mut Called> {
         let mut ringing = self.ringing.iter_mut();
         ringing.find(|phone| phone.party.leg.id == leg)
     }
