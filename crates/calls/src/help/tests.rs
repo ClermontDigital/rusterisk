@@ -537,10 +537,11 @@ fn there_are_six_more_rounds() {
 }
 
 /// A new engine has no site yet, or too many others call for help. However long that takes, a line
-/// is tried in the next round, and as often as for anybody else.
+/// is tried in the next round, and as often as for anybody else. Whoever had no place has not even
+/// had the first turn.
 #[test]
 fn a_round_without_anything_to_try_does_not_count() {
-    for has_place in [true, false] {
+    for (has_place, last) in [(true, 12), (false, 13)] {
         let all = vec![line(A, HOME)];
         let lines = if has_place { Vec::new() } else { all.clone() };
         let now = Duration::ZERO;
@@ -549,7 +550,7 @@ fn a_round_without_anything_to_try_does_not_count() {
         assert_eq!(bench.until(69.0), []);
         bench.lines = all;
         bench.search.has_place = true;
-        for round in 7..=12 {
+        for round in 7..=last {
             let when = 10.0 * f64::from(round);
             let expected = [(when, begins(A, Why::NewRound))];
             assert_eq!(bench.until(when), expected, "{has_place}");

@@ -813,7 +813,8 @@ fn a_provider_that_is_gone_is_noticed_soon() {
     provider.there.clear();
     let (since, ..) = *world.states.last().unwrap();
     let is_silent_until = since + Duration::from_millis(308_100);
-    provider.goes_on(&mut world, (is_silent_until - world.now).as_secs_f64());
+    let left = is_silent_until - world.now;
+    provider.goes_on(&mut world, left.as_secs_f64());
     provider.there.push(PROVIDER);
     provider.goes_on(&mut world, 60.0);
     assert_eq!(states(&world), [Ready, NoReply, Ready]);

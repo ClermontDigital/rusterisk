@@ -594,11 +594,18 @@ mod tests {
     const OF_THEIR_OWN: [(&str, &[&str]); 4] = [
         (
             "calls",
-            &["CHECK_EVERY", "COMPLAIN_EVERY", "ROUND_TIME", "TRIES"],
+            &[
+                "CHECK_EVERY",
+                "COMPLAIN_EVERY",
+                "ROUND_TIME",
+                "SILENT_FOR",
+                "TRIES",
+            ],
         ),
         (
             "sip",
             &[
+                "APART",
                 "AT_LEAST",
                 "COMPLAIN_EVERY",
                 "COUNT_STRANGERS_FOR",
@@ -611,13 +618,17 @@ mod tests {
                 "MOST_ADDRESSES",
                 "MOST_ANSWERS",
                 "MOST_ON_THE_WAY",
+                "MOST_SIGNED",
                 "MOST_STRANGERS",
+                "NONCES",
+                "OUR_CONTACTS",
                 "REST",
                 "RETRY_AFTER",
                 "RINGING",
                 "ROUND_TRIP",
                 "SAY_EVERY",
                 "SELDOM",
+                "SHORT",
                 "SIP_PORT",
                 "SOON",
                 "USERNAME",
