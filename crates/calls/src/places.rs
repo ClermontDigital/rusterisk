@@ -10,7 +10,7 @@ use types::{
     Caller, DeviceId, GivenName, WayIn,
     limits::{
         CALLS_PER_STRANGER, EMERGENCY_CALLS, EMERGENCY_CALLS_PER_DEVICE, SENTENCE_HEARD_AFTER,
-        STRANGER_CALLS, STRANGER_CALLS_WITHOUT_LIST,
+        SENTENCE_PROTECTED, STRANGER_CALLS, STRANGER_CALLS_WITHOUT_LIST,
     },
 };
 
@@ -68,7 +68,7 @@ pub struct Listener {
 /// How easily somebody gives way when all places are taken. The first one goes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Hears {
-    /// They have heard the sentence whole.
+    /// They have heard the sentence whole, or have had enough time for that.
     Again,
     /// Their time was used up when it began.
     WithoutTime,
@@ -77,8 +77,12 @@ enum Hears {
 
 impl Listener {
     fn hears(&self, now: Duration) -> Hears {
-        let is_whole = |since: Duration| since.saturating_add(SENTENCE_HEARD_AFTER) <= now;
-        if self.heard_since.is_some_and(is_whole) {
+        let is_whole = match self.heard_since {
+            Some(since) => since.saturating_add(SENTENCE_HEARD_AFTER) <= now,
+            // The phone has not said yet where it listens, and may never do so.
+            None => self.since.saturating_add(SENTENCE_PROTECTED) <= now,
+        };
+        if is_whole {
             Hears::Again
         } else if self.is_protected {
             Hears::Protected
