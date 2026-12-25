@@ -20,9 +20,9 @@ use types::{
 
 use crate::{
     line::{Line, Provider},
-    message::Message,
+    message::{Message, Start},
     network::{Network, Packet, Weather},
-    phone::{Call, Login, Phone, State},
+    phone::{Call, GIVE_UP, Login, Phone, State},
     referee::Referee,
 };
 
@@ -38,8 +38,9 @@ const GOODBYE: Duration = Duration::from_secs(1);
 /// Longer than anything that a call can leave behind. The last message of a call is repeated for
 /// 32 seconds at most, and what is left of it stays for another 32.
 const EVERYTHING_IS_OVER: Duration = Duration::from_secs(70);
-/// In a storm, a phone can miss that its call is over. It stops ringing after a minute.
-const EVERYTHING_IS_OVER_IN_A_STORM: Duration = Duration::from_secs(140);
+/// In a storm, a phone can miss that its call is over. It stops ringing after a minute. The same can
+/// happen on a line: if all that it says gets lost, nobody may take the call back (RFC 3261, 9.1).
+const EVERYTHING_IS_OVER_AFTER_RINGING: Duration = Duration::from_secs(140);
 
 /// Which phone, counted from 0 in the order of `Setup::extensions`.
 pub type PhoneId = usize;
@@ -206,6 +207,9 @@ pub struct Office {
     /// Each `INVITE` and `BYE` of which a storm or a test has lost a copy, a reply or the `ACK`.
     /// See `Phone::unheard`.
     lost: BTreeSet<String>,
+    /// Until when each `INVITE` of the engine waits for a first reply, or `None` once the engine has
+    /// heard one. A refusal that comes later finds nobody (RFC 3261, 17.1.1.2), so it gets no `ACK`.
+    waits: BTreeMap<String, Option<Duration>>,
 }
 
 impl Setup {
@@ -346,6 +350,7 @@ impl Setup {
             offers_may_cross: false,
             loses: None,
             lost: BTreeSet::new(),
+            waits: BTreeMap::new(),
         };
         office.look_up_names();
         office
@@ -435,6 +440,9 @@ impl Office {
         (self.sip, self.exchange, self.sound) = self.engine.start();
         self.started = self.now;
         self.referee.begin_anew();
+        for line in &mut self.lines {
+            line.engine_begins_anew();
+        }
         self.with_sip(|sip, now, out| {
             sip.restore_homes(now, homes);
             sip.restore(now, phones, out);
@@ -673,7 +681,8 @@ impl Office {
     /// Everyone has hung up. Fails if something is left of a call, or if anyone complains.
     pub fn close(mut self) {
         self.run(match self.network.weather() {
-            Weather::Storm => EVERYTHING_IS_OVER_IN_A_STORM,
+            Weather::Storm => EVERYTHING_IS_OVER_AFTER_RINGING,
+            Weather::EveryThird if !self.lines.is_empty() => EVERYTHING_IS_OVER_AFTER_RINGING,
             _ => EVERYTHING_IS_OVER,
         });
         self.look_for_leftovers();
@@ -743,7 +752,9 @@ impl Office {
         let jumps = self.all_phones().flat_map(|phone| &phone.jumps);
         let jumps = jumps.filter(|_| !self.offers_may_cross);
         let unheard = self.all_phones().flat_map(|phone| &phone.unheard);
-        let unheard = unheard.filter(|(which, _)| !self.lost.contains(which));
+        let is_too_late = |which: &String| matches!(self.waits.get(which), Some(Some(_)));
+        let unheard =
+            unheard.filter(|(which, _)| !self.lost.contains(which) && !is_too_late(which));
         // No test here asks for that, and to a phone it can look like an ordinary refusal.
         let caught = match self.exchange.caught() {
             0 => None,
@@ -1099,10 +1110,11 @@ impl Office {
                 self.lost
                     .extend(message.iter().filter_map(Message::handshake));
             }
-            if let Ok(message) = &message
-                && is_from_us
-            {
-                self.referee.engine_sends(message);
+            if let Ok(message) = &message {
+                self.look_for_replies(message, is_from_us, arrivals.iter().min());
+                if is_from_us {
+                    self.referee.engine_sends(message);
+                }
             }
             let what = message.map_or_else(|e| e, |m| m.summary());
             let fate = match arrivals.len() {
@@ -1118,6 +1130,23 @@ impl Office {
         }
         for delay in arrivals {
             self.at(self.now + delay, Event::Arrives(packet.clone()));
+        }
+    }
+
+    /// See `waits`.
+    fn look_for_replies(&mut self, message: &Message, is_from_us: bool, delay: Option<&Duration>) {
+        let Some(which) = message.handshake().filter(|_| message.method() == "INVITE") else {
+            return;
+        };
+        let is_reply = matches!(message.start, Start::Reply { .. });
+        if is_from_us && !is_reply {
+            self.waits.entry(which).or_insert(Some(self.now + GIVE_UP));
+        } else if !is_from_us
+            && is_reply
+            && let Some(delay) = delay
+            && let Some(until) = self.waits.get_mut(&which)
+        {
+            *until = until.filter(|until| self.now + *delay >= *until);
         }
     }
 

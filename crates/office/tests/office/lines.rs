@@ -161,12 +161,46 @@ fn open(setup: Setup) -> Office {
     })
 }
 
-/// With one line, once for each kind and all weathers.
-fn with_each_kind(test: impl Fn(Setup, Kind) -> bool) {
-    for kind in KINDS {
-        println!("{kind:?}");
-        in_all_weathers(|given| test(setup(given, vec![provider(0, kind)]), kind));
-    }
+/// With one line of this kind, in all weathers.
+fn with_a_line(kind: Kind, test: impl Fn(Setup) -> bool) {
+    in_all_weathers(|given| test(setup(given, vec![provider(0, kind)])));
+}
+
+/// Each of these once for every kind of line. As tests of their own they run side by side.
+macro_rules! for_each_kind {
+    ($($test:ident)*) => {
+        $(mod $test {
+            use super::Kind;
+
+            #[test]
+            fn on_a_line_that_signs_in() {
+                super::$test(Kind::SignsIn);
+            }
+
+            #[test]
+            fn on_a_line_known_by_its_address() {
+                super::$test(Kind::ByAddress);
+            }
+
+            #[test]
+            fn on_a_line_in_the_office() {
+                super::$test(Kind::Inside);
+            }
+
+            #[test]
+            fn on_a_line_that_signs_each_call() {
+                super::$test(Kind::SignsCalls);
+            }
+        })*
+    };
+}
+
+for_each_kind! {
+    somebody_outside_is_called
+    somebody_outside_calls
+    a_line_takes_a_call_for_help
+    a_phone_without_a_password_reaches_help
+    help_calls_back
 }
 
 /// Whether an entry for emergency services says that somebody has answered, and on which line.
@@ -192,9 +226,8 @@ fn ends(office: &mut Office, a: impl Into<Who>, b: impl Into<Who>) {
     });
 }
 
-#[test]
-fn somebody_outside_is_called() {
-    with_each_kind(|setup, _| {
+fn somebody_outside_is_called(kind: Kind) {
+    with_a_line(kind, |setup| {
         let (weather, seed) = (setup.weather, setup.seed);
         let mut office = open(setup);
         let is_good = connect(&mut office, 0, MOBILE, OUTSIDE);
@@ -218,9 +251,8 @@ fn somebody_outside_is_called() {
     });
 }
 
-#[test]
-fn somebody_outside_calls() {
-    with_each_kind(|setup, _| {
+fn somebody_outside_calls(kind: Kind) {
+    with_a_line(kind, |setup| {
         let (weather, seed) = (setup.weather, setup.seed);
         let mut office = open(setup);
         office.call_in(0, Some(CALLER), &main_number(0));
@@ -243,9 +275,8 @@ fn somebody_outside_calls() {
 }
 
 /// The sentence that nobody can be reached never comes, and the journal has both entries.
-#[test]
-fn a_line_takes_a_call_for_help() {
-    with_each_kind(|setup, _| {
+fn a_line_takes_a_call_for_help(kind: Kind) {
+    with_a_line(kind, |setup| {
         let weather = setup.weather;
         let mut office = open(setup);
         office.call_for_help_on_line(0, "000");
@@ -267,9 +298,8 @@ fn a_line_takes_a_call_for_help() {
 }
 
 /// Nobody has signed in at this phone, and it has a wrong password.
-#[test]
-fn a_phone_without_a_password_reaches_help() {
-    with_each_kind(|setup, _| {
+fn a_phone_without_a_password_reaches_help(kind: Kind) {
+    with_a_line(kind, |setup| {
         let mut office = open(setup);
         office.phones[1].password = "wrong".into();
         office.do_with(1, |phone, now| phone.unregister(now));
@@ -343,9 +373,8 @@ fn no_line_takes_a_call_for_help() {
 
 /// Emergency services call back, and the phone that has called them rings, not only the one that the
 /// number leads to.
-#[test]
-fn help_calls_back() {
-    with_each_kind(|setup, _| {
+fn help_calls_back(kind: Kind) {
+    with_a_line(kind, |setup| {
         let mut office = open(setup);
         office.call_for_help_on_line(1, "000");
         let mut is_good = pick_up(&mut office, 1, OUTSIDE);
@@ -424,6 +453,7 @@ fn providers_differ() {
             "two realms",
             Moods {
                 realms: vec!["one.example", "two.example"],
+                nonces: Nonces::Kept,
                 ..usual()
             },
         ),

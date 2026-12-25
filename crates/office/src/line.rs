@@ -61,14 +61,15 @@ pub enum Asks {
 /// How long one of its challenges is good for (RFC 7616, 3.3 and 5.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nonces {
-    /// For every request of the line, as long as the count goes up.
+    /// For every request of the line, as long as the count goes up. A call can sign with the count of
+    /// another one, and then this asks once more with a new one and says that the old one is over.
     Kept,
     /// For one request. The next one gets a new challenge.
     Once,
     /// It never takes any, and says each time that it was too old. Supposed: two servers behind one
     /// address that do not know each other's.
     AlwaysStale,
-    /// It asks once more in the same words. So the password is wrong.
+    /// It asks once more as if nothing was signed. So the password is wrong.
     Refused,
 }
 
@@ -90,8 +91,8 @@ pub struct Moods {
     /// 407 like a proxy, or 401 like a server that takes the call itself (RFC 3261, 22.2, 22.3).
     pub asks_with: u16,
     pub nonces: Nonces,
-    /// One challenge for each of these. A call that passes two servers can have two (RFC 3261,
-    /// 22.3), and both want to be answered.
+    /// Each of these wants a signature of its own, and asks for it once the one before has got its.
+    /// A call that passes two servers can meet two (RFC 3261, 22.3).
     pub realms: Vec<&'static str>,
     /// 100 before its challenge, so that the call does not come again meanwhile (RFC 3261, 16.2).
     pub tries_first: bool,
@@ -187,8 +188,8 @@ pub struct Line {
     /// `Call-ID` and number of the last `REGISTER`.
     last_sign_in: Option<(String, u64)>,
     got: Vec<Got>,
-    /// The new calls that people have got from here.
-    passed_on: Vec<String>,
+    /// What people have got from here once it was signed: the branch and the kind of request.
+    passed_on: Vec<(String, String)>,
     pub called: Vec<Called>,
     /// How often it was asked for a sign-in, or whether it is there.
     pub sign_ins: u32,
@@ -210,10 +211,10 @@ enum Fate {
 /// What the signature of a request is worth.
 enum Signature {
     Good,
-    /// There is none, or not one for each realm.
-    Missing,
-    /// It is right, but for a challenge that is over.
-    Stale,
+    /// There is none for this realm.
+    Missing(&'static str),
+    /// It is right, but for a challenge of this realm that is over.
+    Stale(&'static str),
 }
 
 impl Line {
@@ -318,7 +319,7 @@ impl Line {
             self.complain(now, &what, bytes);
         }
         if self.moods.is_silent {
-            return;
+            return self.says_nothing(bytes);
         }
         let message = match Message::read(bytes) {
             Ok(message) => message,
@@ -336,6 +337,19 @@ impl Line {
             Ok(Fate::Done) => {}
             Ok(Fate::PassOn) => self.people.received(now, from, bytes),
             Err(why) => self.complain(now, &why, bytes),
+        }
+    }
+
+    /// Counts all the same how often it was asked for a sign-in, each with all its copies once.
+    fn says_nothing(&mut self, bytes: &[u8]) {
+        let Ok(message) = Message::read(bytes) else {
+            return;
+        };
+        let number = message.cseq().map_or(0, |(number, _)| number);
+        let sign_in = Some((message.need("Call-ID").to_owned(), number));
+        if message.method() == "REGISTER" && sign_in != self.last_sign_in {
+            self.last_sign_in = sign_in;
+            self.sign_ins += 1;
         }
     }
 
@@ -384,7 +398,15 @@ impl Line {
 
     fn asked(&mut self, now: Duration, message: &Message, bytes: usize) -> Result<Fate, String> {
         let is_later = tag(message.need("To")).is_some();
-        match message.method() {
+        let which = (
+            message.branch().unwrap_or_default().to_owned(),
+            message.method().to_owned(),
+        );
+        // It comes again because the reply was lost. The signature was good before.
+        if self.passed_on.contains(&which) {
+            return Ok(Fate::PassOn);
+        }
+        let fate = match message.method() {
             "REGISTER" => self.signs_in(now, message),
             "OPTIONS" if !is_later => {
                 self.questions += 1;
@@ -393,17 +415,7 @@ impl Line {
                 }
                 Ok(Fate::Done)
             }
-            "INVITE" if !is_later => {
-                let branch = message.branch().unwrap_or_default().to_owned();
-                if self.passed_on.contains(&branch) {
-                    return Ok(Fate::PassOn);
-                }
-                let fate = self.is_called(now, message, bytes)?;
-                if matches!(fate, Fate::PassOn) {
-                    self.passed_on.push(branch);
-                }
-                Ok(fate)
-            }
+            "INVITE" if !is_later => self.is_called(now, message, bytes),
             // Never an `ACK` or a `CANCEL`: nobody can ask for a signature there (RFC 3261, 22.1).
             "INVITE" | "BYE" if self.moods.asks == Asks::Everything => {
                 self.is_let_through(now, message)
@@ -419,7 +431,16 @@ impl Line {
                 Ok(Fate::PassOn)
             }
             _ => Ok(Fate::PassOn),
+        }?;
+        if matches!(fate, Fate::PassOn) {
+            self.passed_on.push(which);
         }
+        Ok(fate)
+    }
+
+    /// The engine has begun anew. Then its `REGISTER` has another `Call-ID` (RFC 3261, 10.2).
+    pub fn engine_begins_anew(&mut self) {
+        self.last_sign_in = None;
     }
 
     // --- Signing in ---
@@ -461,7 +482,7 @@ impl Line {
         match self.signature(message, "Authorization")? {
             Signature::Good => {}
             missing => {
-                self.challenge(now, message, 401, matches!(missing, Signature::Stale));
+                self.challenge(now, message, 401, &missing);
                 return Ok(Fate::Done);
             }
         }
@@ -610,43 +631,39 @@ impl Line {
             let trying = message.reply(100, "Trying");
             self.post(trying.write());
         }
-        self.challenge(now, message, code, matches!(signature, Signature::Stale));
+        self.challenge(now, message, code, &signature);
         Ok(Fate::Done)
     }
 
-    fn challenge(&mut self, now: Duration, message: &Message, code: u16, is_stale: bool) {
+    fn challenge(&mut self, now: Duration, message: &Message, code: u16, signature: &Signature) {
         let name = match code {
             401 => "WWW-Authenticate",
             _ => "Proxy-Authenticate",
         };
-        let is_stale = is_stale || self.moods.nonces == Nonces::AlwaysStale && self.has_asked();
-        let mut challenges = Vec::new();
-        for realm in self.moods.realms.clone() {
-            let nonce = match self.nonces.iter().find(|it| it.realm == realm) {
-                Some(kept) if self.moods.nonces == Nonces::Refused => kept.text.clone(),
-                _ => {
-                    let text = word(&mut self.random);
-                    let nonce = Nonce {
-                        text: text.clone(),
-                        realm,
-                        count: 0,
-                        is_over: false,
-                    };
-                    self.nonces.push(nonce);
-                    text
-                }
-            };
-            let stale = if is_stale { ", stale=true" } else { "" };
-            let value = format!(
-                "Digest realm=\"{realm}\", nonce=\"{nonce}\", algorithm=MD5, qop=\"auth\"{stale}"
-            );
-            challenges.push((name.to_owned(), value));
-        }
-        self.reply(now, message, code, challenges);
-    }
-
-    fn has_asked(&self) -> bool {
-        !self.nonces.is_empty()
+        let (realm, stale) = match signature {
+            Signature::Good => return,
+            Signature::Missing(realm) => (*realm, ""),
+            Signature::Stale(realm) => (*realm, ", stale=true"),
+        };
+        let keeps = self.moods.nonces == Nonces::Kept;
+        let mut kept = self.nonces.iter().filter(|_| keeps);
+        let nonce = match kept.find(|it| it.realm == realm && !it.is_over) {
+            Some(kept) => kept.text.clone(),
+            None => {
+                let text = word(&mut self.random);
+                self.nonces.push(Nonce {
+                    text: text.clone(),
+                    realm,
+                    count: 0,
+                    is_over: false,
+                });
+                text
+            }
+        };
+        let value = format!(
+            "Digest realm=\"{realm}\", nonce=\"{nonce}\", algorithm=MD5, qop=\"auth\"{stale}"
+        );
+        self.reply(now, message, code, vec![(name.to_owned(), value)]);
     }
 
     /// Whether the request has the right signature for each realm. A wrong one is an error, because
@@ -656,12 +673,11 @@ impl Line {
             return Err("there is no password for this line, and this asks for one".into());
         };
         let (user, password) = (sign_in.user.to_string(), password(sign_in));
-        let mut worth = Signature::Good;
         let given: Vec<String> = message.all(header).map(str::to_owned).collect();
         for realm in self.moods.realms.clone() {
             let of_realm = |it: &&String| in_challenge(it, "realm").as_deref() == Some(realm);
             let Some(value) = given.iter().find(of_realm) else {
-                return Ok(Signature::Missing);
+                return Ok(Signature::Missing(realm));
             };
             let part = |name: &str| in_challenge(value, name).ok_or(format!("no {name}: {value}"));
             let uri = part("uri")?;
@@ -677,18 +693,21 @@ impl Line {
             let mut nonces = self.nonces.iter_mut();
             let known = nonces.find(|it| it.text == nonce && it.realm == realm);
             let known = known.ok_or(format!("nobody has given out the nonce {nonce}"))?;
-            if number <= known.count {
+            let is_counted = known.count < number;
+            // Only one that was given out more than once can be signed by two calls at once.
+            if !is_counted && self.moods.nonces != Nonces::Kept {
                 return Err(format!("nc={count} after {}", known.count));
             }
-            known.count = number;
+            known.count = known.count.max(number);
+            let was_over = known.is_over;
+            known.is_over |= !is_counted || self.moods.nonces != Nonces::Kept;
             match self.moods.nonces {
-                Nonces::Kept if !known.is_over => {}
-                Nonces::Once if !known.is_over => known.is_over = true,
-                Nonces::Refused => return Ok(Signature::Missing),
-                _ => worth = Signature::Stale,
+                Nonces::Refused => return Ok(Signature::Missing(realm)),
+                Nonces::Kept | Nonces::Once if is_counted && !was_over => {}
+                _ => return Ok(Signature::Stale(realm)),
             }
         }
-        Ok(worth)
+        Ok(Signature::Good)
     }
 
     // --- Small things ---
@@ -856,3 +875,6 @@ fn write(format: NumberFormat, number: &str) -> String {
         (NumberFormat::National, Some(national)) => format!("0{national}"),
     }
 }
+
+#[cfg(test)]
+mod tests;
