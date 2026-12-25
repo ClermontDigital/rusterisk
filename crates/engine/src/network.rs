@@ -10,8 +10,8 @@ use std::{
     time::Duration,
 };
 
-use calls::Input;
-use link::{PhoneStatus, Site};
+use calls::{Earlier, Input};
+use link::{Entry, PhoneStatus, Site};
 use sip::{Out, Path, Sip};
 use tokio::{
     net::UdpSocket,
@@ -20,13 +20,13 @@ use tokio::{
 };
 use tracing::{error, info, warn};
 use types::{
-    Cause, ContactId, DeviceId, Gone, Lane, LegId, Now, SignalEvent, SignalOrder,
+    Caller, Cause, ContactId, DeviceId, Gone, Lane, LegId, Now, SignalEvent, SignalOrder,
     limits::{self, SIP_BYTES_UDP},
 };
 
 use crate::{
     complaints::Complaints,
-    disk::Disk,
+    disk::{Before, Disk},
     kept::Places,
     link::{ComesFrom, Seen},
     queue::{Crowd, Full, Message, Receiver, Sender},
@@ -88,6 +88,8 @@ pub trait Signalling: Send + 'static {
     fn places(&self, now: Now) -> Places;
     /// What an earlier engine has said about its phones.
     fn restore(&mut self, now: Now, kept: Places, out: &mut Out);
+    /// Whether the calls for help of this device from this address count as those of its home.
+    fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool;
     /// Who has sent something from where no phone can be, and how often.
     fn dropped(&self) -> Vec<(IpAddr, u32)>;
     /// How many legs there are, also those that only finish their last messages.
@@ -141,6 +143,10 @@ impl Signalling for Sip {
         Sip::restore(self, now, kept.phones, out);
     }
 
+    fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool {
+        Sip::is_at_home(self, device, address)
+    }
+
     fn dropped(&self) -> Vec<(IpAddr, u32)> {
         Sip::dropped(self)
     }
@@ -174,8 +180,8 @@ pub struct NetworkThread<S> {
     pub crowd: Crowd,
     /// `GOODBYE`, except in tests.
     pub goodbye: Duration,
-    /// Where the last engine has seen phones.
-    pub were_here: Places,
+    /// What the last engine has left.
+    pub before: Before,
     pub disk: Disk,
     pub state: State,
 }
@@ -204,10 +210,8 @@ impl<S: Signalling> NetworkThread<S> {
         let mut end = None;
         // One byte more than allowed, so that `Sip` sees which messages are too long.
         let mut bytes = vec![0; SIP_BYTES_UDP + 1];
-        let were_here = mem::take(&mut self.were_here);
-        if were_here != Places::default() {
-            self.step(|signalling, now, out| signalling.restore(now, were_here, out));
-        }
+        let before = mem::take(&mut self.before);
+        self.take_up(before);
         while !self.orders.is_over() && !self.has_come(end) {
             pulse.beat();
             let next = self.signalling.next_due().into_iter().chain(end).min();
@@ -242,11 +246,38 @@ impl<S: Signalling> NetworkThread<S> {
         self.say_goodbye(end, pulse).await;
     }
 
+    fn take_up(&mut self, Before { places, attempts }: Before) {
+        if places != Places::default() {
+            self.step(|signalling, now, out| signalling.restore(now, places, out));
+        }
+        // With whom they count goes by the homes, so those have to be there.
+        let earlier = |(at, entry)| Earlier {
+            is_at_home: self.was_at_home(&entry),
+            at,
+            entry,
+        };
+        let attempts: Vec<_> = attempts.into_iter().map(earlier).collect();
+        // All at once, because the entries of one call belong together. There are not many: the disk
+        // has only so many entries.
+        if !attempts.is_empty() && self.to_exchange.send(Input::Attempts(attempts)).is_err() {
+            warn!("the calls for help from before the start do not count, for want of room");
+        }
+    }
+
+    fn was_at_home(&self, entry: &Entry) -> bool {
+        match entry {
+            Entry::Emergency {
+                by: Caller::Device(device),
+                address,
+                ..
+            } => self.signalling.is_at_home(device, *address),
+            _ => false,
+        }
+    }
+
     fn tell_the_disk(&mut self) {
-        if let Some(homes) = self.disk.late_homes() {
-            let phones = Vec::new();
-            let late = Places { phones, homes };
-            self.step(|signalling, now, out| signalling.restore(now, late, out));
+        if let Some(late) = self.disk.late() {
+            self.take_up(late);
         }
         let now = self.clock.now();
         self.disk.phones(now, self.signalling.places(now));
@@ -490,7 +521,7 @@ mod tests {
     use std::future::{pending, ready};
 
     use sip::Home;
-    use types::{Caller, ContactState, Dialled, Registration};
+    use types::{ContactState, Dialled, Registration, Timestamp};
 
     use super::*;
     use crate::{
@@ -525,6 +556,7 @@ mod tests {
         /// Each timer ends one.
         legs: usize,
         open: Vec<LegId>,
+        homes: Vec<Home>,
     }
 
     impl Signalling for StandIn {
@@ -580,7 +612,13 @@ mod tests {
         fn restore(&mut self, _: Now, kept: Places, _: &mut Out) {
             let (phones, homes) = (kept.phones.len(), kept.homes.len());
             self.told.add(Told::Restored(phones, homes));
+            self.homes = kept.homes;
             assert!(phones != 2, "on purpose");
+        }
+
+        fn is_at_home(&self, device: &DeviceId, address: IpAddr) -> bool {
+            let is_there = |home: &Home| home.device == *device && home.address == address;
+            self.homes.iter().any(is_there)
         }
 
         fn dropped(&self) -> Vec<(IpAddr, u32)> {
@@ -656,6 +694,38 @@ mod tests {
         }
     }
 
+    /// A call for help, and how the exchange has to hear of it: from a phone at home, from the same
+    /// one elsewhere, and from somebody who has not signed in.
+    fn attempts() -> [((Timestamp, Entry), Earlier); 3] {
+        let there = [192, 168, 1, 6];
+        let from = [
+            (Caller::Device(device(1)), [192, 168, 1, 5], true),
+            (Caller::Device(device(1)), there, false),
+            (Caller::Stranger, there, false),
+        ];
+        from.map(|(by, address, is_at_home)| {
+            let entry = Entry::Emergency {
+                record: record(),
+                by,
+                address: address.into(),
+                dialled: Dialled::parse("000").unwrap(),
+                office: None,
+                tried: None,
+                connected: false,
+                more: 0,
+                more_tried: 0,
+                waited: 0,
+            };
+            let at = Timestamp::UNIX_EPOCH;
+            let earlier = Earlier {
+                at,
+                entry: entry.clone(),
+                is_at_home,
+            };
+            ((at, entry), earlier)
+        })
+    }
+
     struct Bench {
         told: Diary<Told>,
         address: SocketAddr,
@@ -690,6 +760,7 @@ mod tests {
                 due: None,
                 legs: 0,
                 open: Vec::new(),
+                homes: Vec::new(),
             },
             clock: Clock::start(),
             socket,
@@ -698,7 +769,7 @@ mod tests {
             to_exchange,
             crowd,
             goodbye: Duration::from_millis(40),
-            were_here: Places::default(),
+            before: Before::default(),
             disk,
             state: State::default(),
         };
@@ -768,7 +839,7 @@ mod tests {
         let pulse = Pulse::default();
         for (phones, homes) in [(1, 0), (0, 1), (2, 1)] {
             let (mut bench, orders) = bench(false).await;
-            bench.thread.were_here = Places {
+            bench.thread.before.places = Places {
                 phones: vec![was_here(1); phones],
                 homes: vec![home(1); homes],
             };
@@ -1069,16 +1140,41 @@ mod tests {
         assert!(!use_site(BROKEN.into(), ComesFrom::Server));
     }
 
-    /// The disk was so slow that the engine has begun without them.
+    /// Also if the disk was so slow that the engine has begun without them.
     #[tokio::test]
-    async fn homes_that_come_late_come_before_the_next_word_to_the_disk() {
-        let (mut bench, _orders) = bench(false).await;
-        bench.thread.tell_the_disk();
-        assert_eq!(bench.told.take(), []);
-        bench.thread.disk.homes_come_late(vec![home(1); 3]);
-        for expected in [vec![Told::Restored(0, 3)], vec![]] {
-            bench.thread.tell_the_disk();
-            assert_eq!(bench.told.take(), expected);
+    async fn the_exchange_hears_of_earlier_calls_for_help_and_who_was_at_home() {
+        for is_late in [false, true] {
+            let (mut bench, orders) = bench(false).await;
+            let (attempts, expected): (Vec<_>, Vec<_>) = attempts().into_iter().unzip();
+            let places = Places {
+                phones: vec![was_here(1)],
+                homes: vec![home(1); 3],
+            };
+            let before = Before { places, attempts };
+            if is_late {
+                bench.thread.tell_the_disk();
+                assert_eq!((bench.told.take(), bench.events.next()), (vec![], None));
+                bench.thread.disk.comes_late(before);
+                bench.thread.tell_the_disk();
+                bench.thread.tell_the_disk();
+            } else {
+                bench.thread.before = before;
+                // It comes before all that a phone says.
+                let (phone, _) = phone();
+                phone.send_to(b"x", bench.address).unwrap();
+                let calls = async {
+                    while bench.told.0.lock().unwrap().len() < 2 {
+                        time::sleep(Duration::from_millis(1)).await;
+                    }
+                    drop(orders);
+                };
+                let pulse = Pulse::default();
+                tokio::join!(bench.thread.run(pending(), &pulse), calls);
+            }
+            assert_eq!(bench.told.take()[0], Told::Restored(1, 3));
+            let events: Vec<_> = std::iter::from_fn(|| bench.events.next()).collect();
+            assert_eq!(events[0], Input::Attempts(expected));
+            assert_eq!(events.len(), if is_late { 1 } else { 2 });
         }
     }
 

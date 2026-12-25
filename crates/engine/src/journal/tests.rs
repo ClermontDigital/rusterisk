@@ -4,7 +4,8 @@ use std::{
     time::Duration,
 };
 
-use types::{Cause, Repeatable};
+use calls::{Earlier, Exchange, Input, Output};
+use types::{Caller, Cause, Dialled, Gone, Lane, Now, Repeatable, Sdp, SignalEvent};
 
 use super::{shelf::Shelf, *};
 use crate::{
@@ -58,6 +59,83 @@ impl Database {
         }
         (store, seq)
     }
+}
+
+/// A phone has called for help 300 times in 15 hours, and calls once more after the start. The
+/// server has all of it already.
+#[test]
+fn the_next_engine_goes_on_counting_calls_for_help() {
+    let phone = types::DeviceId::parse("d3f9c2a81b7e4d605").unwrap();
+    let new_exchange = || {
+        let site = Arc::new(test_support::site());
+        Exchange::new(calls::Settings::default(), site, Box::new(Repeatable::new(1)))
+    };
+    let now = |seconds, since_start| Now {
+        since_start: Duration::from_secs(since_start),
+        wall: at(seconds),
+    };
+    let entries = |out: Vec<Output>| {
+        let entry = |output| match output {
+            Output::Journal(Store::Emergency, entry) => Some(entry),
+            _ => None,
+        };
+        out.into_iter().filter_map(entry).collect::<Vec<_>>()
+    };
+    // Gives what is written at once.
+    let dial = |exchange: &mut Exchange, n: u64, now: Now| {
+        let (leg, why) = (test_support::leg(Lane::Emergency, n), Gone::HungUp);
+        let called = SignalEvent::Called {
+            leg,
+            record: types::RecordId::generate(&mut Repeatable::new(n)),
+            from: Caller::Device(phone.clone()),
+            address: [192, 168, 1, 5].into(),
+            is_at_home: true,
+            dialled: Dialled::parse("000").unwrap(),
+            unknown: None,
+            shown: None,
+            sdp: Sdp::new("an offer"),
+        };
+        let mut out = Vec::new();
+        for event in [called, SignalEvent::Gone { leg, why }] {
+            exchange.handle(now, Input::Signal(event), &mut out);
+        }
+        entries(out)
+    };
+    let files = MadeUp::default();
+    let (mut shelf, book) = start(&files);
+    let mut exchange = new_exchange();
+    for n in 1..=300 {
+        let now = now(180 * n as i64, 180 * n);
+        let mut out = Vec::new();
+        exchange.handle(now, Input::Due, &mut out);
+        for entry in [entries(out), dial(&mut exchange, n, now)].concat() {
+            open(&book).add(Store::Emergency, entry, now.wall);
+        }
+    }
+    let last = open(&book).last().emergency;
+    assert!((200..250).contains(&last), "{last}");
+    let id = open(&book).id();
+    open(&book).hello(id, None, &Each::default());
+    while open(&book).next().is_some() {
+        let sent = open(&book).talk.as_ref().unwrap().sent.emergency;
+        open(&book).seen(Store::Emergency, sent);
+    }
+    shelf.catch_up(&book, Duration::ZERO);
+
+    let (_, past) = Shelf::open(files, &mut Repeatable::new(2));
+    assert_eq!(past.attempts.len() as u64, last);
+    let earlier = |(at, entry)| Earlier {
+        at,
+        entry,
+        is_at_home: true,
+    };
+    let attempts = past.attempts.into_iter().map(earlier).collect();
+    let now = now(180 * 300 + 1, 1);
+    // Without them, it would be the first one of the day.
+    let [mut knows, mut knows_nothing] = [new_exchange(), new_exchange()];
+    knows.handle(now, Input::Attempts(attempts), &mut Vec::new());
+    assert_eq!(dial(&mut knows, 301, now), []);
+    assert_eq!(dial(&mut knows_nothing, 301, now).len(), 1);
 }
 
 /// An engine and its server, without threads.
