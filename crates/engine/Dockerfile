@@ -19,6 +19,7 @@ COPY crates/engine/Cargo.toml crates/engine/
 COPY crates/front/Cargo.toml crates/front/
 COPY crates/link/Cargo.toml crates/link/
 COPY crates/messages/Cargo.toml crates/messages/
+COPY crates/names/Cargo.toml crates/names/
 COPY crates/office/Cargo.toml crates/office/
 COPY crates/preface/Cargo.toml crates/preface/
 COPY crates/sip/Cargo.toml crates/sip/

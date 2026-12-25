@@ -54,6 +54,7 @@ The first release has none of these: phones that ring in turn, calls to satellit
 | `crates/sip` | SIP, written from the RFCs |
 | `crates/sound` | SDP, RTP, and the way of the sound from one phone to the other |
 | `crates/messages` | Voicemail files and prompts |
+| `crates/names` | One question to a name server, and what its answer says. It uses nothing else |
 | `crates/preface` | The line in front of a connection that the front passes on, and the form of the front's file `problem`, see "The front". The server reads both |
 | `crates/front` | The program `rusterisk-front`: ends TLS for desk phones and for pages, and passes the bytes on |
 | `crates/certificates` | **Planned.** The program `rusterisk-certificates`: orders certificates from Let's Encrypt |

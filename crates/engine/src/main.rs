@@ -20,6 +20,8 @@ mod kept;
 mod link;
 mod log;
 mod memory;
+#[cfg_attr(not(test), expect(dead_code, reason = "no line has a name yet"))]
+mod names;
 mod network;
 mod panics;
 mod queue;
