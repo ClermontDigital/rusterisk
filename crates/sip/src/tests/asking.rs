@@ -848,6 +848,7 @@ fn a_phone_that_was_switched_off_has_forgotten_its_call() {
     ] {
         let mut world = World::new();
         let contact = Phone::ben().register(&mut world);
+        replies_after(&mut world, 0.0);
         if starts_before {
             // What was before the call does not count.
             replies_after(&mut world, 8.0);
@@ -872,6 +873,28 @@ fn a_phone_that_was_switched_off_has_forgotten_its_call() {
     }
 }
 
+/// It says nothing to the usual question, so that one does not show whether it is there.
+#[test]
+fn a_phone_that_replies_only_in_a_call_was_not_away() {
+    let mut world = new_world();
+    let contact = Phone::ben().register(&mut world);
+    let leg = leg(1);
+    ben_answers(&mut world, leg, contact);
+    // It has a new name each time that it signs in.
+    for starts in 2..10 {
+        world.wait(200.0);
+        world.packets.clear();
+        let mut ben = Phone::ben();
+        ben.starts = starts;
+        ben.register(&mut world);
+        world.order(SignalOrder::Ask { leg });
+        let questions = world.got(BEN_AT);
+        assert!(!questions[0].is_question());
+        world.send(BEN_AT, &questions[0].reply("481 Unknown", "", ""));
+        assert_eq!(world.event(), asked(leg, Presence::Replied));
+    }
+}
+
 /// Another phone with the same password was away, and not the one that has this call.
 #[test]
 fn only_a_phone_at_the_address_of_the_call_can_have_been_away() {
@@ -883,9 +906,11 @@ fn only_a_phone_at_the_address_of_the_call_can_have_been_away() {
     let mut other = Phone::new(BEN, "ben's", elsewhere);
     other.starts = 2;
     other.register(&mut world);
+    world.wait(70.0);
     world.phones_say_yes = false;
     world.wait(70.0);
     world.packets.clear();
+    world.events.clear();
     world.phones_say_yes = true;
     // It has begun anew, and that is not enough.
     let mut ben = Phone::ben();
@@ -902,6 +927,7 @@ fn a_phone_has_begun_anew_only_with_a_new_name_at_the_same_address() {
     let (mut world, mut ben, leg) = (World::new(), Phone::ben(), leg(1));
     let contact = ben.register(&mut world);
     ben_answers(&mut world, leg, contact);
+    replies_after(&mut world, 0.0);
     replies_after(&mut world, 8.0);
     let mut other = Phone::new(BEN, "ben's", "192.168.1.99:5060");
     other.starts = 3;
@@ -928,6 +954,7 @@ fn a_phone_that_signs_in_after_our_restart_still_knows_its_call() {
     let contact = restore_ben(&mut world);
     let leg = leg(1);
     ben_answers(&mut world, leg, contact);
+    replies_after(&mut world, 0.0);
     replies_after(&mut world, 8.0);
     assert_eq!(Phone::ben().register(&mut world), contact);
     does_not_know_the_call(&mut world, leg, Presence::Replied);
