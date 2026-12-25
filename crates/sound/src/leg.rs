@@ -715,7 +715,10 @@ impl Leg {
     /// Gives the usual form of the sender. `None` if the packet is not from this phone or line.
     fn sender(&self, from: SocketAddr, packet: &[u8]) -> Option<SocketAddr> {
         let address = from.ip().to_canonical();
-        let is_known = self.peer.may_be_at(address, self.named_address());
+        // Ours still goes to where a line was, so that is also from where it is heard.
+        let before = || self.sound.before().map(|before| before.ip());
+        let named = self.named_address().or_else(before);
+        let is_known = self.peer.may_be_at(address, named);
         let is_good = is_known && from.port() != 0 && packet.len() <= SOUND_PACKET_BYTES;
         is_good.then(|| SocketAddr::new(address, from.port()))
     }

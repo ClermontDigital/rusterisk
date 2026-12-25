@@ -260,6 +260,38 @@ fn a_line_that_moves_to_such_an_address_gets_no_sound_there() {
     }
 }
 
+/// Our sound still goes there, and whoever calls for help hears the line as before. It can also hold
+/// the call like that, and play something meanwhile.
+#[test]
+fn a_line_is_heard_where_it_was_until_it_names_a_place_that_counts() {
+    for address in ["10.1.2.3", "0.0.0.0", "sound.example"] {
+        for has_spoken in [false, true] {
+            let mut call = Outside::new(true, ELSEWHERE_IP);
+            if has_spoken {
+                assert!(call.is_heard(ELSEWHERE_AT));
+            }
+            // It can also say so twice.
+            for n in 0..2 {
+                call.changes(n, &sdp(address, 9000, "8"));
+                assert!(call.is_heard(ELSEWHERE_AT), "{address}");
+                assert!(!call.is_heard("10.1.2.3:9000"), "{address}");
+                assert!(!call.is_heard("192.0.2.8:9000"), "{address}");
+            }
+            call.changes(2, &sdp(LINE_IP, 9000, "8"));
+            assert!(!call.is_heard(ELSEWHERE_AT), "{address}");
+            assert!(call.is_heard(LINE_AT), "{address}");
+            assert_eq!(call.to().as_deref(), Some(LINE_AT), "{address}");
+        }
+    }
+    // Sound from another place that counts says where it is now.
+    let mut call = Outside::new(true, ELSEWHERE_IP);
+    call.changes(0, &sdp("10.1.2.3", 9000, "8"));
+    assert_eq!(call.to().as_deref(), Some(ELSEWHERE_AT));
+    assert!(call.is_heard(LINE_AT));
+    assert_eq!(call.to().as_deref(), Some(LINE_AT));
+    assert!(!call.is_heard(ELSEWHERE_AT));
+}
+
 /// Such as a recording of the provider, or the tone while it rings.
 #[test]
 fn a_line_is_heard_before_it_has_answered() {

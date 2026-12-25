@@ -114,8 +114,13 @@ impl Way {
     /// `None` as long as nothing has come in this round. But if nobody knows where a line is now,
     /// this is where it was before.
     pub fn found(&self) -> Option<SocketAddr> {
-        let before = || self.left.filter(|_| self.named.is_none());
-        self.found.or_else(before)
+        self.found.or_else(|| self.before())
+    }
+
+    /// Where a line was before it named an address that does not count. `None` if its last one
+    /// does.
+    pub fn before(&self) -> Option<SocketAddr> {
+        self.left.filter(|_| self.named.is_none())
     }
 
     /// Whether a packet from there is one of the phone.
