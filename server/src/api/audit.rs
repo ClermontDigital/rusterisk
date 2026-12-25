@@ -7,12 +7,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{AppState, error::ApiError};
 use crate::{
-    db::{AuditEntry, Counted},
+    db::{AuditEntry, Counted, Only},
     time::rfc3339,
 };
 
 #[derive(Deserialize)]
 pub struct Page {
+    only: Option<Only>,
     before: Option<i64>,
     limit: Option<u32>,
 }
@@ -27,6 +28,7 @@ pub struct AuditView {
 struct EntryView {
     id: i64,
     at: String,
+    clock_wrong: bool,
     refused: bool,
     action: String,
     who: WhoView,
@@ -45,6 +47,8 @@ struct CallView {
     at: Option<String>,
     more: u32,
     more_tried: u32,
+    /// Not a part of `more`, and it can be the larger one.
+    more_connected: u32,
 }
 
 #[derive(Serialize)]
@@ -58,6 +62,7 @@ impl From<AuditEntry> for EntryView {
         Self {
             id: entry.id,
             at: rfc3339(entry.at),
+            clock_wrong: entry.clock_wrong,
             refused: entry.refused,
             action: entry.action,
             who: WhoView {
@@ -80,6 +85,7 @@ impl From<Counted> for CallView {
             at: call.at.map(rfc3339),
             more: call.more,
             more_tried: call.more_tried,
+            more_connected: call.more_connected,
         }
     }
 }
@@ -93,10 +99,10 @@ pub async fn list(
     let page = page.ok_or(ApiError::new(
         StatusCode::BAD_REQUEST,
         "invalid_query",
-        "\"before\" is the ID of an entry, and \"limit\" is 1 to 100.",
+        "\"before\" is the ID of an entry, \"limit\" is 1 to 100, and \"only\" is \"emergencies\".",
     ))?;
     let limit = page.limit.unwrap_or(50);
-    let (entries, more) = state.db.audit(page.before, limit).await?;
+    let (entries, more) = state.db.audit(page.only, page.before, limit).await?;
     Ok(Json(AuditView {
         entries: entries.into_iter().map(Into::into).collect(),
         more,

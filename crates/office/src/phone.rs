@@ -207,6 +207,8 @@ pub struct Call {
     /// until our BYE is there.
     both_know_the_end: Option<Duration>,
     pub ear: Ear,
+    /// The engine itself speaks here, and nobody else.
+    pub is_for_help: bool,
     pub voice: Option<Voice>,
     /// Where its sound comes from, and where the phone listens to it.
     pub sound_port: u16,
@@ -434,6 +436,7 @@ impl Phone {
             changed: now,
             both_know_the_end: None,
             ear: Ear::default(),
+            is_for_help: false,
             voice: None,
             sound_port,
             moves_to: None,
@@ -613,9 +616,11 @@ impl Phone {
                 } else if let Some(agreed) = codecs.first() {
                     let kind = packet.get(1).map(|kind| kind & 0x7f);
                     let codec = codecs.iter().find(|codec| Some(**codec) == kind);
+                    let codec = *codec.unwrap_or(agreed);
                     match kind {
+                        _ if call.is_for_help => call.ear.recording(now, codec, packet),
                         Some(talk::KEYS) => call.ear.key(packet),
-                        _ => call.ear.packet(now, *codec.unwrap_or(agreed), packet),
+                        _ => call.ear.packet(now, codec, packet),
                     }
                 } else {
                     Err("sound for a phone that does not listen".into())
@@ -843,6 +848,7 @@ impl Phone {
             changed: now,
             both_know_the_end: None,
             ear: Ear::default(),
+            is_for_help: false,
             voice: None,
             sound_port,
             moves_to: None,

@@ -20,8 +20,10 @@ use types::limits;
 pub struct Places {
     /// The last one comes first, and no address comes twice.
     lately: [Option<Place>; 4],
+    /// When a phone has come back the last time, to an address that another one had left.
     came_back: Option<Duration>,
-    second: Option<Second>,
+    /// Where it came back to then, and where the other phone was, if that was the second time.
+    second: Option<[IpAddr; 2]>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -30,18 +32,12 @@ struct Place {
     /// Of the last sign-in from here. `None`: there were only calls.
     call_id: Option<u64>,
     cseq: u32,
+    /// The number of its last `REGISTER` since then that was not signed and got a challenge.
+    asked: Option<u32>,
     /// It has the Call-ID of a phone at another address, and is not that phone.
     is_another: bool,
     /// Where another phone has signed since the last sign-in from here.
     other: Option<IpAddr>,
-}
-
-/// A phone has come back twice, the last time then, to the first of these. The other phone was at
-/// the second one.
-#[derive(Debug, Clone, Copy)]
-struct Second {
-    places: [IpAddr; 2],
-    seen: Duration,
 }
 
 impl Places {
@@ -69,14 +65,21 @@ impl Places {
         if sign_in.is_none() {
             return;
         }
-        let is_recent = |at| now.saturating_sub(at) <= limits::SECOND_PLACE_WITHIN;
-        if let Some(other) = here.other.take()
-            && self.came_back.replace(now).is_some_and(is_recent)
-        {
-            self.second = Some(Second {
-                places: [address, other],
-                seen: now,
-            });
+        if let Some(other) = here.other.take() {
+            let before = self.came_back.replace(now);
+            let is_second = before.is_some_and(|before| is_recent(now, before));
+            self.second = is_second.then_some([address, other]);
+        }
+    }
+
+    /// A `REGISTER` from this address has got a challenge.
+    pub fn asked(&mut self, address: IpAddr, call_id: &str, cseq: u32) {
+        let mut places = self.lately.iter_mut().flatten();
+        let is_from_here = |place: &&mut Place| {
+            place.address == address && place.call_id == Some(hash(call_id)) && cseq > place.cseq
+        };
+        if let Some(place) = places.find(is_from_here) {
+            place.asked = Some(cseq);
         }
     }
 
@@ -98,12 +101,14 @@ impl Places {
 
     /// The other place of a phone that is signed in at this address, and when it was seen last.
     pub fn second(&self, now: Duration, address: IpAddr) -> Option<(Duration, IpAddr)> {
-        let Second { places, seen } = self.second?;
-        let [one, other] = places;
+        let (seen, [one, other]) = self.came_back.zip(self.second)?;
         let other = if one == address { other } else { one };
-        let is_over = now.saturating_sub(seen) >= limits::SECOND_PLACE_TOLD_FOR;
-        (!is_over).then_some((seen, other))
+        is_recent(now, seen).then_some((seen, other))
     }
+}
+
+fn is_recent(now: Duration, at: Duration) -> bool {
+    now.saturating_sub(at) <= limits::SECOND_PLACE_WITHIN
 }
 
 impl Place {
@@ -112,6 +117,7 @@ impl Place {
             address,
             call_id: None,
             cseq: 0,
+            asked: None,
             is_another: false,
             other: None,
         }
@@ -128,9 +134,12 @@ impl Place {
             self.call_id = Some(call_id);
         }
         self.cseq = cseq;
+        // Nobody has signed the number of a question, so it can only be the lower one.
+        let asked = self.asked.take();
+        let first = asked.map_or(cseq, |asked| asked.min(cseq));
         for place in others.iter_mut().flatten() {
-            // One phone counts up, wherever it is.
-            if place.is_same_phone(self) && place.cseq >= cseq {
+            // One phone counts up, wherever it is, and also if it gets a challenge.
+            if place.is_same_phone(self) && place.cseq >= first {
                 if comes_back {
                     place.is_another = true;
                     self.other = Some(place.address);
@@ -279,7 +288,8 @@ mod tests {
 
     #[test]
     fn one_call_id_that_does_not_count_up_is_two_phones() {
-        // At home or there, with the number of the sign-in. Without one it is a call.
+        // At home or there, with the number of the sign-in. Without one it is a call. With "?" it
+        // gets a challenge, and small letters are another Call-ID.
         for (all, is_two) in [
             ("H10 T11 H12 T13 H14 T H15", false),
             ("H10 T99 H11 H12", false),
@@ -289,12 +299,25 @@ mod tests {
             ("H10 T99 H11 T H12", true),
             ("H10 T11 H11 T H12", true),
             ("T99 H10 T H11 T H12", true),
+            ("H10 T11 H11? H12 T13 H13? H14", true),
+            ("H10 T11 H11? H12 T H13? H14", true),
+            ("H10 T11 H9? H12 T13 H9? H14", false),
+            ("H10 T11 h11? H12 T13 h13? H14", false),
+            ("H10 T11 T99? T5 H11? H12 T99? T5 H13? H14", true),
+            // It moves, once before it has got a challenge and once after that.
+            ("H10 T11? T12 H13? H14 T15? T16 H17? H18", false),
+            ("H10 H11? T12? T13 H14? H15 T16? T17 H18? H19", false),
         ] {
             let mut places = Places::default();
             for word in all.split(' ') {
                 let (at, cseq) = word.split_at(1);
-                let at = if at == "H" { HOME } else { THERE };
-                let call_id = if cseq.is_empty() { CALL } else { "a" };
+                let id = if at < "a" { "a" } else { "b" };
+                let at = if matches!(at, "H" | "h") { HOME } else { THERE };
+                if let Some(cseq) = cseq.strip_suffix('?') {
+                    places.asked(ip(at), id, cseq.parse().unwrap());
+                    continue;
+                }
+                let call_id = if cseq.is_empty() { CALL } else { id };
                 sign(&mut places, (1, at, call_id), cseq.parse().unwrap_or(0));
             }
             let expected = is_two.then(|| ip(THERE));
@@ -332,13 +355,13 @@ mod tests {
         for signed in all {
             sign(&mut places, signed, signed.0);
         }
-        assert_eq!(other(&places, 6 + DAY, THERE), Some(ip(HOME)));
-        assert_eq!(other(&places, 7 + DAY, THERE), None);
+        assert_eq!(other(&places, 7 + DAY, THERE), Some(ip(HOME)));
+        assert_eq!(other(&places, 8 + DAY, THERE), None);
         // It comes back once more. The other place is always the one where it is not.
         sign(&mut places, (20, HOME, "a"), 20);
-        assert_eq!(other(&places, 19 + DAY, HOME), Some(ip(THERE)));
-        assert_eq!(other(&places, 19 + DAY, THERE), Some(ip(HOME)));
-        assert_eq!(other(&places, 20 + DAY, HOME), None);
+        assert_eq!(other(&places, 20 + DAY, HOME), Some(ip(THERE)));
+        assert_eq!(other(&places, 20 + DAY, THERE), Some(ip(HOME)));
+        assert_eq!(other(&places, 21 + DAY, HOME), None);
         // After that it begins again.
         sign(&mut places, (30 + DAY, THERE, "b"), 30);
         assert_eq!(other(&places, 30 + DAY, THERE), None);

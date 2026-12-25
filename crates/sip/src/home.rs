@@ -96,6 +96,13 @@ impl Homes {
         }
     }
 
+    /// A `REGISTER` in the name of this device has got a challenge.
+    pub fn asked(&mut self, device: &DeviceId, address: IpAddr, call_id: &str, cseq: u32) {
+        if let Some(home) = self.0.get_mut(device) {
+            home.places.asked(address.to_canonical(), call_id, cseq);
+        }
+    }
+
     /// Where another phone signs in as this device, which is at `address`, and when that was seen
     /// last.
     pub fn second_place(

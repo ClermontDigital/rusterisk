@@ -10,11 +10,13 @@ mod asking;
 mod auth;
 mod complaints;
 mod dialog;
+mod dials;
 mod gate;
 mod home;
 mod leg;
 mod legs;
 mod message;
+mod pace;
 mod places;
 mod registrar;
 mod transaction;
@@ -33,7 +35,7 @@ use tracing::{debug, error, field::display, info};
 use types::{
     CallId, Caller, Cause, Destination, DeviceId, Dialled, Gone, Lane, LegId, Maker, Net, Now,
     Presence, Random, RecordId, Refusal, Registration, Rejection, Sdp, Shown, SignalEvent,
-    SignalOrder, limits,
+    SignalOrder, WayIn, limits,
 };
 
 use crate::{
@@ -41,6 +43,7 @@ use crate::{
     auth::{Auth, NotSignedIn, Wish},
     complaints::{Complaints, Strangers, clean, short},
     dialog::tag_of_branch,
+    dials::{Dial, Dials, InVain},
     gate::{Dropped, Gate},
     home::Homes,
     leg::{Context, Leg, NewCall, Party},
@@ -135,6 +138,8 @@ struct Begun {
     spare: Option<(Duration, Leg)>,
     /// Comes out in place of what was begun.
     instead: Out,
+    /// If a call for help begins: what the exchange hears of it if it comes to nothing.
+    in_vain: Option<(Duration, InVain)>,
     packets: usize,
     events: usize,
     close: usize,
@@ -147,15 +152,18 @@ pub struct Sip {
     auth: Auth,
     registrar: Registrar,
     homes: Homes,
+    dials: Dials,
     replies: Replies,
     legs: Legs,
     /// The last legs that the exchange has ended and that were not here.
     ended_early: VecDeque<LegId>,
     begun: Option<Begun>,
     cannot_register: Complaints,
+    no_list: Complaints,
     ran_out: Complaints,
     cannot_read: Complaints,
     cannot_help: Complaints,
+    not_taken: Complaints,
     strangers: Strangers,
     breaks: Complaints,
     refuses_ordinary: bool,
@@ -172,14 +180,17 @@ impl Sip {
             auth: Auth::new(&site, &mut *random),
             registrar: Registrar::default(),
             homes: Homes::default(),
+            dials: Dials::default(),
             replies: Replies::default(),
             legs: Legs::default(),
             ended_early: VecDeque::new(),
             begun: None,
             cannot_register: Complaints::default(),
+            no_list: Complaints::every(limits::EMERGENCY_LOG_EVERY),
             ran_out: Complaints::default(),
             cannot_read: Complaints::default(),
             cannot_help: Complaints::every(limits::EMERGENCY_LOG_EVERY),
+            not_taken: Complaints::every(limits::EMERGENCY_LOG_EVERY),
             strangers: Strangers::default(),
             breaks: Complaints::default(),
             refuses_ordinary: false,
@@ -212,6 +223,9 @@ impl Sip {
         out.close.truncate(begun.close);
         out.packets.extend(begun.instead.packets);
         out.events.extend(begun.instead.events);
+        if let Some((now, call)) = begun.in_vain {
+            self.in_vain(now, "something broke", call, out);
+        }
         if let Some((now, leg)) = begun.spare {
             if let Some(unsaid) = self.breaks.add(now) {
                 error!(unsaid, leg = ?leg.id, "a step broke, and the leg is as it was before");
@@ -229,6 +243,7 @@ impl Sip {
         self.begun = Some(Begun {
             spare,
             instead,
+            in_vain: None,
             packets: out.packets.len(),
             events: out.events.len(),
             close: out.close.len(),
@@ -242,7 +257,7 @@ impl Sip {
             Ok(message) => message,
             Err(why) => {
                 debug!(?path, ?why, "dropped a packet");
-                self.turned_away(now, path, why, bytes);
+                self.turned_away(now, path, why, bytes, out);
                 return;
             }
         };
@@ -253,22 +268,34 @@ impl Sip {
             }
             Ok(Parsed::Response(response)) => self.response(now, path, &response, out),
             Ok(Parsed::Refused { code, echo, why }) => {
-                self.cannot_read(now, path, why, bytes);
-                let draft = echo.reply(code, &self.auth.tag(&echo));
-                reply_to_stranger(path.for_replies(&echo), &echo, draft, out);
+                if !self.cannot_read(now, path, why, bytes, out) {
+                    let draft = echo.reply(code, &self.auth.tag(&echo));
+                    reply_to_stranger(path.for_replies(&echo), &echo, draft, out);
+                }
             }
-            Err(why) => self.cannot_read(now, path, why.0, bytes),
+            Err(why) => {
+                self.cannot_read(now, path, why.0, bytes, out);
+            }
         }
     }
 
     // A phone that is refused shows only that it does not work. The log says why.
 
-    fn turned_away(&mut self, now: Duration, path: Path, why: Dropped, bytes: &[u8]) {
+    fn turned_away(
+        &mut self,
+        now: Duration,
+        path: Path,
+        why: Dropped,
+        bytes: &[u8],
+        out: &mut Out,
+    ) {
         match why {
             Dropped::Nothing => {}
-            Dropped::TooLong => self.cannot_read(now, path, "it is too long", bytes),
+            Dropped::TooLong => {
+                self.cannot_read(now, path, "it is too long", bytes, out);
+            }
             Dropped::TooManyHeaders => {
-                self.cannot_read(now, path, "it has too many headers", bytes);
+                self.cannot_read(now, path, "it has too many headers", bytes, out);
             }
             Dropped::Stranger => {
                 let address = path.remote().map(|remote| remote.ip().to_canonical());
@@ -286,17 +313,35 @@ impl Sip {
     }
 
     /// A call for help among these has no entry anywhere, because nobody knows who has sent it. So
-    /// it has a line of its own.
-    fn cannot_read(&mut self, now: Duration, path: Path, why: &str, bytes: &[u8]) {
+    /// it has a line of its own, and the phone gets 503 if that is possible. `false` for everything
+    /// else, which has had no reply yet.
+    fn cannot_read(
+        &mut self,
+        now: Duration,
+        path: Path,
+        why: &str,
+        bytes: &[u8],
+        out: &mut Out,
+    ) -> bool {
         if !message::seems_for_help(bytes) {
             self.unreadable(now, path, why);
-        } else if let Some(unsaid) = self.cannot_help.add(now) {
+            return false;
+        }
+        if let Some(unsaid) = self.cannot_help.add(now) {
             let address = path.remote().map(|remote| display(remote.ip()));
             error!(
                 unsaid,
                 address, "a call to emergency services cannot be read, so nobody is called: {why}"
             );
         }
+        if let Some(echo) = message::whom_to_tell(bytes, path.remote()) {
+            let reply = echo.reply(503, &self.auth.tag(&echo)).finish(None);
+            // Anyone can write the address of someone else on it.
+            if reply.len() <= bytes.len() {
+                out.packets.push((path.for_replies(&echo), reply));
+            }
+        }
+        true
     }
 
     fn unreadable(&mut self, now: Duration, path: Path, why: &str) {
@@ -376,6 +421,40 @@ impl Sip {
             SignalOrder::LetThrough { .. } => {}
             SignalOrder::Check { lane, legs } => self.compare(now, lane, &legs, out),
         }
+    }
+
+    /// The exchange had no room for this event. If it is about a call for help, the exchange hears
+    /// of it within a second, as of a call that is refused here. Its leg has to end all the same.
+    pub fn not_heard(&mut self, now: Now, event: SignalEvent, out: &mut Out) {
+        self.begin(out);
+        let now = now.since_start;
+        let is_call = matches!(event, SignalEvent::Called { .. });
+        let Some(event) = event.in_vain() else { return };
+        let SignalEvent::InVain {
+            from,
+            address,
+            is_at_home,
+            ..
+        } = &event
+        else {
+            return;
+        };
+        let Some(whose) = Whose::new(from, *address, *is_at_home) else {
+            return;
+        };
+        // The others are in the log already.
+        if is_call {
+            let why = "the queue to the exchange has no room";
+            self.log_in_vain(now, why, &whose, &event);
+        }
+        self.dials.not_heard(now, whose, event);
+    }
+
+    /// The exchange hears of every call for help that it has not heard of yet. Has to be called
+    /// before it is told to stop.
+    pub fn tell_all(&mut self, now: Now, out: &mut Out) {
+        self.begin(out);
+        self.dials.tell_all(now.since_start, &mut out.events);
     }
 
     /// Phones that are not in the new site any more, that have a new password, or that are of another
@@ -521,6 +600,8 @@ impl Sip {
     pub fn due(&mut self, now: Now, out: &mut Out) {
         self.begin(out);
         let now = now.since_start;
+        self.dials.due(now, &mut out.events);
+        self.begin(out);
         for leg in self.legs.due(now) {
             let outside = self.outside(leg);
             self.step(now, leg, out, |leg, cx| leg.due(outside, cx));
@@ -572,8 +653,9 @@ impl Sip {
     /// When to call `due`, counted from the start.
     pub fn next_due(&self) -> Option<Duration> {
         let legs = self.legs.next_due();
-        let others = [self.registrar.next_due(), self.replies.next_due()];
-        others.into_iter().chain([legs]).flatten().min()
+        let (registrar, dials) = (self.registrar.next_due(), self.dials.next_due());
+        let all = [legs, registrar, dials, self.replies.next_due()];
+        all.into_iter().flatten().min()
     }
 
     fn step(
@@ -715,13 +797,17 @@ impl Sip {
             self.reply(481, path, request, out);
             return;
         };
-        let (id, device) = (leg.id, leg.device().cloned());
+        let (id, peer) = (leg.id, leg.peer.clone());
         let wish = match id.lane {
             Lane::Ordinary => Wish::Ordinary,
             Lane::Emergency => Wish::InCallForHelp,
         };
         let may_ask = request.method == Method::Bye
-            || device.is_none_or(|it| self.auth.may_ask(now, &it, wish));
+            || match peer {
+                Caller::Device(device) => self.auth.may_ask(now, &device, wish),
+                Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => self.legs.may_ask(now, id),
+                Caller::Trunk(_) => true,
+            };
         if !may_ask {
             self.reply(500, path, request, out);
             return;
@@ -796,9 +882,38 @@ impl Sip {
                     return Some((device, remote));
                 }
                 Err(NotSignedIn::TooOften) => return None,
+                Err(NotSignedIn::NoList) => {
+                    if is_emergency && let Some(unsaid) = self.not_taken.add(now) {
+                        let address = display(remote.ip());
+                        error!(
+                            unsaid,
+                            address,
+                            "a call to emergency services was not taken: the engine knows of no \
+                             phone that may sign in"
+                        );
+                    }
+                    if let Some(unsaid) = self.no_list.add(now) {
+                        error!(
+                            unsaid,
+                            "nobody can sign in, because the engine knows of no phone that may"
+                        );
+                    }
+                    // After a refusal some phones wait for 20 minutes. Without a reply they ask
+                    // again soon, and once there is a list, that signs them in.
+                    if request.method == Method::Register {
+                        return None;
+                    }
+                    echo.reply(503, &self.auth.tag(echo))
+                }
                 Err(why) => {
                     let is_stale = why == NotSignedIn::Stale;
                     let challenge = self.auth.challenge(now, remote.ip(), is_stale);
+                    if request.method == Method::Register
+                        && let Some(device) = registrar::named(request)
+                    {
+                        let (call_id, cseq) = (&request.call_id, request.cseq);
+                        self.homes.asked(&device, remote.ip(), call_id, cseq);
+                    }
                     let draft = echo.reply(401, &self.auth.tag(echo));
                     draft.header("WWW-Authenticate", challenge)
                 }
@@ -912,50 +1027,65 @@ impl Sip {
             self.reply(503, path, request, out);
             return;
         }
+        // If something breaks from here on, nothing is left of the call. The phone must not wait for
+        // it.
+        let mut instead = Out::default();
+        let no = leg::code_for(Cause::Broken, lane);
+        self.reply(no, path, request, &mut instead);
+        self.begin_with(None, instead, out);
         let Some((device, remote)) = self.sign_in(now, path, request, is_emergency, out) else {
             return;
         };
-        self.homes.saw(now, &device, remote.ip(), None);
+        // That a phone is back is said only once, so it is said also if its call breaks.
+        if let Some(begun) = &mut self.begun {
+            begun.events = out.events.len();
+        }
+        let address = remote.ip();
+        self.homes.saw(now, &device, address, None);
         // Far more than a person can dial.
-        let wish = match is_emergency {
-            true => Wish::CallForHelp,
-            false => Wish::Ordinary,
-        };
-        if !self.auth.may_ask(now, &device, wish) {
+        if !is_emergency && !self.auth.may_ask(now, &device, Wish::Ordinary) {
             self.reply(500, path, request, out);
             return;
         }
-        // If this breaks, nothing is left of the call. The phone must not wait for it.
-        let mut instead = Out::default();
-        self.reply(500, path, request, &mut instead);
-        self.begin_with(None, instead, out);
         let id = LegId {
             maker: Maker::Signalling,
             lane,
             n: self.next(),
         };
-        let address = remote.ip();
         let is_at_home = self.is_at_home(&device, address);
         let from = Caller::Device(device);
         let peer = from.clone();
         let whose = Whose::new(&from, address, is_at_home).filter(|_| is_emergency);
+        let record = RecordId::generate(&mut *self.random);
+        let dial = whose.as_ref().map(|whose| self.dials.take(now, whose));
+        let dial = dial.unwrap_or(Dial::Taken);
+        // The exchange writes down each call for help, also one that has to be refused here.
+        let in_vain = whose.clone().zip(dialled.clone());
+        let in_vain = in_vain.map(|(whose, dialled)| InVain {
+            whose,
+            dial,
+            event: SignalEvent::InVain {
+                record,
+                from: from.clone(),
+                address,
+                is_at_home,
+                dialled,
+                count: 1,
+            },
+        });
+        if let Some(begun) = &mut self.begun {
+            begun.in_vain = in_vain.clone().map(|call| (now, call));
+        }
+        if dial != Dial::Taken {
+            self.reply(503, path, request, out);
+            if let Some(call) = in_vain {
+                self.in_vain(now, "there are too many within a second", call, out);
+            }
+            return;
+        }
         let has_room = self.has_room(lane, whose.as_ref());
         #[cfg(any(test, feature = "faults"))]
         let faults = dialled.iter().filter(|it| it.as_str() == FAULT).count();
-        let record = RecordId::generate(&mut *self.random);
-        // The exchange writes down each call for help, also one that has to be refused here.
-        let in_vain = dialled.clone().filter(|_| is_emergency);
-        let in_vain = in_vain.map(|dialled| SignalEvent::InVain {
-            record,
-            from: from.clone(),
-            address,
-            is_at_home,
-            dialled,
-            count: 1,
-        });
-        if let Some(begun) = &mut self.begun {
-            begun.instead.events.extend(in_vain.clone());
-        }
         let called = dialled.map(|dialled| SignalEvent::Called {
             leg: id,
             record,
@@ -988,10 +1118,7 @@ impl Sip {
         };
         match called {
             None => leg.refuse(404, cx),
-            Some(_) if !has_room => {
-                leg.refuse(503, cx);
-                cx.out.events.extend(in_vain);
-            }
+            Some(_) if !has_room => leg.refuse(503, cx),
             Some(_) if matches!(request.content, Content::Other(_)) => leg.refuse(415, cx),
             Some(called) => {
                 leg.trying(cx);
@@ -999,6 +1126,38 @@ impl Sip {
             }
         }
         self.legs.put(now, leg);
+        if let Some(call) = in_vain.filter(|_| !has_room) {
+            self.in_vain(now, "there is no room for it", call, out);
+        }
+    }
+
+    /// A call for help that is not taken has an entry all the same, or is a number in one.
+    fn in_vain(&mut self, now: Duration, why: &str, call: InVain, out: &mut Out) {
+        // If this breaks, `recover` must not do it again.
+        if let Some(begun) = &mut self.begun {
+            begun.in_vain = None;
+        }
+        self.log_in_vain(now, why, &call.whose, &call.event);
+        self.dials.in_vain(now, call, &mut out.events);
+    }
+
+    fn log_in_vain(&mut self, now: Duration, why: &str, whose: &Whose, event: &SignalEvent) {
+        if let Some(unsaid) = self.not_taken.add(now) {
+            let (device, gave_name) = match whose {
+                Whose::Home(id) | Whose::Elsewhere(id) => (Some(short(id.as_str())), None),
+                Whose::Local(_) => (None, None),
+                Whose::Tls(given) => (None, Some(short(given.as_str()))),
+            };
+            let (device, gave_name) = (device.map(display), gave_name.map(display));
+            let address = match event {
+                SignalEvent::InVain { address, .. } => Some(display(address)),
+                _ => None,
+            };
+            error!(
+                unsaid,
+                device, gave_name, address, "a call to emergency services was not taken: {why}"
+            );
+        }
     }
 
     /// Whether one more leg fits. For help there are a few more than the exchange has places for, so

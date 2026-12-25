@@ -7,7 +7,8 @@ use office::{End, Office, Phone, Setup, State, Weather};
 use types::{Caller, Random, Repeatable, WayIn};
 
 use crate::common::{
-    SECOND, both_talk, check_sound, close, connect, has_ended, in_all_weathers, is, open,
+    SECOND, both_talk, check_sound, close, connect, has_ended, hears_that_there_is_no_line,
+    in_all_weathers, is, open,
 };
 
 const SIP: u16 = 5060;
@@ -91,19 +92,17 @@ fn a5_nobody_calls_without_the_password() {
     });
 }
 
-/// A phone that somebody has set up wrongly has to get through as well. There is no line yet, so it
-/// hears that, and not that its password is wrong.
+/// A phone that somebody has set up wrongly has to get through as well. There is no line yet, so a
+/// voice says that, and not a code that its password is wrong.
 #[test]
 #[ignore = "waits for the stage in which 000 works without a sign-in"]
 fn a5_emergency_calls_need_no_password() {
     in_all_weathers(|setup| {
+        let weather = setup.weather;
         let Some(mut office) = with_a_wrong_password(setup) else {
             return false;
         };
-        let patience = office.patience();
-        office.dial(2, "000");
-        office.wait("the call to end", patience, |o| has_ended(o, 2));
-        let is_good = is(&office, 2, State::Ended(End::Refused(503)));
+        let is_good = hears_that_there_is_no_line(&mut office, 2, "sip:000@192.168.1.2", weather);
         let Some((Store::Emergency, Entry::Emergency { by, address, .. })) = office.journal.first()
         else {
             panic!("{:?}", office.journal);

@@ -57,9 +57,9 @@ pub fn site(revision: u64, numbers: &[&str]) -> Site {
 
 /// Without a site, and with ports that are free.
 pub fn settings() -> Settings {
-    let (ports, sound_ports) = free_ports(8);
+    let (ports, all) = free_ports(9);
     drop(ports);
-    let free = Socket::bind((HERE, 0)).unwrap();
+    let (first, phone_port) = all.into_inner();
     Settings {
         site_file: None,
         address: Some(HERE),
@@ -68,8 +68,8 @@ pub fn settings() -> Settings {
         local: vec!["127.0.0.0/8".parse().unwrap()],
         emergency_without_sign_in: true,
         log: "off".parse().unwrap(),
-        phone_port: free.local_addr().unwrap().port(),
-        sound_ports,
+        phone_port,
+        sound_ports: first..=phone_port - 1,
         socket: "/nowhere/engine.sock".into(),
         data: "/nowhere".into(),
         calls: calls::Settings::default(),
@@ -305,7 +305,12 @@ fn an_office_without_a_file_works_as_soon_as_the_server_has_sent_a_site() {
     let (mut server, _) = office.server();
     assert_eq!(status(&mut server), (vec![], 1));
     let [mut first, mut second] = ["101", "102"].map(|number| Phone::new(number, office.phones));
-    first.is_refused();
+    // After a refusal some phones wait for long. Without a reply they soon ask again.
+    first.register();
+    for _ in 0..2 {
+        status(&mut server);
+    }
+    first.hears_nothing();
 
     // Everyone begins with a site without phones.
     for (revision, numbers) in [(1, &[][..]), (2, &["101", "102"])] {
@@ -617,7 +622,13 @@ fn whoever_calls_for_help_while_the_disk_does_not_answer_waits_in_the_port() {
         if error.kind() != io::ErrorKind::ConnectionRefused {
             break;
         }
-        assert!(start.elapsed() < LONG, "the port stays shut");
+        if start.elapsed() > LONG {
+            // An engine that has not got its ports ends once the disk has answered.
+            drop(answers);
+            thread::sleep(LONG / 10);
+            let ended = office.engine.is_finished().then(|| office.engine.join());
+            panic!("the port stays shut: {ended:?}");
+        }
         thread::sleep(Duration::from_millis(10));
     }
     for _ in 0..30 {
@@ -1108,7 +1119,8 @@ fn phones_hear_that_their_call_is_over_when_the_exchange_hangs() {
     // Nobody has noticed it by then, so this call is taken in, and nobody hears of it.
     thread::sleep(Duration::from_secs(2));
     fourth.call("000");
-    fourth.expect("SIP/2.0 500");
+    // With any other code, some phones hold back the next call for help.
+    fourth.expect("SIP/2.0 503");
     third.expect("SIP/2.0 500");
     first.is_hung_up();
     second.is_hung_up();

@@ -46,7 +46,7 @@ pub use self::{
         DamagedAccount, ListedAccount, NewAuthenticator, NewSession, Proof, SecondFactor, Session,
         SetUp, SetupFor, StoredAccount,
     },
-    audit::{AuditEntry, Caller, Counted, Refusal, Who},
+    audit::{AuditEntry, Caller, Counted, Only, Refusal, Who},
     files::{Followed, Found, FoundMessage, NEARLY_FULL, Task},
     journal::{JournalEntry, Seen},
     mail::{Claim, DueMail, DueNotice, Patience},
@@ -882,7 +882,7 @@ pub(crate) fn unix_seconds(time: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
-fn from_unix_seconds(seconds: i64) -> SystemTime {
+pub(crate) fn from_unix_seconds(seconds: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(u64::try_from(seconds).unwrap_or(0))
 }
 

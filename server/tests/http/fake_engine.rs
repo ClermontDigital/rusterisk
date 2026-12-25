@@ -285,9 +285,13 @@ impl FakeEngine {
     }
 
     pub fn writes(&self, store: Store, entry: Entry) {
+        self.writes_at(Timestamp::UNIX_EPOCH, store, entry);
+    }
+
+    /// The same if its clock says this.
+    pub fn writes_at(&self, at: Timestamp, store: Store, entry: Entry) {
         let journal = &mut lock(&self.shared.state).journal;
         let seq = journal.next(store);
-        let at = Timestamp::UNIX_EPOCH;
         let message = link::write(&Event::Journal {
             store,
             seq,

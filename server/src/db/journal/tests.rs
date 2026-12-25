@@ -48,22 +48,24 @@ fn emergency(seq: u64, by: ::types::Caller, tried: Option<Tried>, connected: boo
             connected,
             more: 0,
             more_tried: 0,
+            more_connected: 0,
             waited: 0,
         }),
         ..entry(Store::Emergency, seq)
     }
 }
 
-/// The same as if its entry had waited for so many seconds.
+/// The same as if its entry had waited for so many seconds. It speaks for others too.
 fn later(mut call: JournalEntry, seconds: u32) -> JournalEntry {
     if let Ok(Entry::Emergency {
         more,
         more_tried,
+        more_connected,
         waited,
         ..
     }) = &mut call.entry
     {
-        (*more, *more_tried, *waited) = (7, 2, seconds);
+        (*more, *more_tried, *more_connected, *waited) = (7, 2, 9, seconds);
     }
     call
 }
@@ -91,8 +93,15 @@ async fn the_last_call_to_emergency_services_is_found() {
     };
     let calls = [at(1, entry(Store::Calls, 1))];
     db.save_journal(journal(1), &calls).await.unwrap();
-    assert_eq!(db.last_emergency().await.unwrap(), None);
+    assert_eq!(db.last_emergency().await.unwrap(), LastEmergency::Never);
     let help = |seq| emergency(seq, STRANGER, None, false);
+    let ahead = |seq| JournalEntry {
+        at: Timestamp::now() + Duration::from_secs(120),
+        ..help(seq)
+    };
+    db.save_journal(journal(3), &[ahead(1)]).await.unwrap();
+    let last = db.last_emergency().await.unwrap();
+    assert_eq!(last, LastEmergency::WrongClock);
     let more = [
         at(2, help(1)),
         at(3, help(2)),
@@ -101,11 +110,16 @@ async fn the_last_call_to_emergency_services_is_found() {
         at(9, later(help(3), 8 * 60)),
     ];
     db.save_journal(journal(1), &more).await.unwrap();
-    assert_eq!(db.last_emergency().await.unwrap(), Some(minute(3)));
+    let expected = LastEmergency::At(minute(3));
+    assert_eq!(db.last_emergency().await.unwrap(), expected);
     // The engine is back with the journal that it had before.
     let older = [at(1, help(1))];
     db.save_journal(journal(2), &older).await.unwrap();
-    assert_eq!(db.last_emergency().await.unwrap(), Some(minute(3)));
+    assert_eq!(db.last_emergency().await.unwrap(), expected);
+    // An older call would hide that somebody may have called just now.
+    db.save_journal(journal(3), &[ahead(2)]).await.unwrap();
+    let last = db.last_emergency().await.unwrap();
+    assert_eq!(last, LastEmergency::WrongClock);
 }
 
 /// Whoever looks for a call knows when it was, and not when somebody wrote it down.
@@ -117,17 +131,34 @@ async fn the_record_says_when_a_call_was_and_how_many_have_no_entry() {
     let calls = calls.map(|(seconds, seq)| later(emergency(seq, STRANGER, None, false), seconds));
     let calls: Vec<_> = calls.collect();
     db.save_journal(journal(1), &calls).await.unwrap();
-    let (mut record, _) = db.audit(None, 10).await.unwrap();
+    let (mut record, _) = db.audit(None, None, 10).await.unwrap();
     record.reverse();
     let before = record.iter().map(|entry| {
         assert_eq!(unix_seconds(entry.at), 1_798_065_060, "it was written then");
         let call = entry.counted.unwrap();
-        assert_eq!((call.more, call.more_tried), (7, 2));
+        assert_eq!(call.more, 7);
+        assert_eq!((call.more_tried, call.more_connected), (2, 9));
         call.at.map(|at| 1_798_065_060 - unix_seconds(at))
     });
     let expected = [Some(0), Some(20 * 60), Some(30 * 60), None, None];
     assert_eq!(before.collect::<Vec<_>>(), expected);
     assert_eq!(called_at(SystemTime::UNIX_EPOCH, 1), None);
+}
+
+#[tokio::test]
+async fn no_more_calls_have_reached_a_line_than_there_were() {
+    let (_dir, db) = open().await;
+    let mut call = emergency(1, STRANGER, None, false);
+    if let Ok(Entry::Emergency {
+        more, more_tried, ..
+    }) = &mut call.entry
+    {
+        (*more, *more_tried) = (3, 7);
+    }
+    db.save_journal(journal(1), &[call]).await.unwrap();
+    let (record, _) = db.audit(None, None, 1).await.unwrap();
+    let call = record[0].counted.unwrap();
+    assert_eq!((call.more, call.more_tried), (3, 3));
 }
 
 #[tokio::test]
@@ -199,7 +230,7 @@ async fn a_journal_that_was_forgotten_is_not_saved_twice() {
     assert_eq!(again, [(Calls, 1), (Emergency, 1)]);
     assert_eq!(saved(&db, Calls).await.len(), 4);
     assert_eq!(saved(&db, Emergency).await.len(), 1);
-    let (audit, _) = db.audit(None, 10).await.unwrap();
+    let (audit, _) = db.audit(None, None, 10).await.unwrap();
     assert_eq!(audit.len(), 1);
 }
 
@@ -270,7 +301,7 @@ async fn an_emergency_call_and_its_line_in_the_audit_record_are_saved_together()
     repair.await.unwrap();
     db.save_journal(journal(1), &call).await.unwrap();
     assert_eq!(saved(&db, Store::Emergency).await.len(), 1);
-    let (entries, _) = db.audit(None, 20).await.unwrap();
+    let (entries, _) = db.audit(None, None, 20).await.unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].action, "emergency_call_failed");
 }
@@ -302,7 +333,7 @@ async fn every_attempt_to_reach_emergency_services_is_in_the_audit_record() {
     ];
     db.save_journal(journal(1), &calls).await.unwrap();
     db.save_journal(journal(1), &calls).await.unwrap();
-    let (entries, _) = db.audit(None, 20).await.unwrap();
+    let (entries, _) = db.audit(None, None, 20).await.unwrap();
     let oldest_first = entries.iter().rev();
     let shown: Vec<_> = oldest_first
         .filter(|entry| entry.action.starts_with("emergency"))
@@ -344,7 +375,7 @@ async fn an_emergency_call_from_a_damaged_extension_is_recorded() {
         .unwrap();
     let call = emergency(1, ::types::Caller::Device(phone), None, false);
     db.save_journal(journal(1), &[call]).await.unwrap();
-    let (entries, _) = db.audit(None, 1).await.unwrap();
+    let (entries, _) = db.audit(None, None, 1).await.unwrap();
     assert_eq!(entries[0].number.as_deref(), Some("112"));
     assert_eq!(entries[0].extension.as_deref(), Some("\u{fffd}1"));
 }

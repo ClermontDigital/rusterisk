@@ -31,6 +31,7 @@ fn emergency_call() -> Entry {
         connected: false,
         more: 0,
         more_tried: 0,
+        more_connected: 0,
         waited: 0,
     }
 }
@@ -111,7 +112,7 @@ async fn nothing_is_lost_or_saved_twice_wherever_one_side_stops() {
     for store in ["calls", "emergency", "lines"] {
         assert_eq!(setup.saved(store).await, all(1..=120), "{store}");
     }
-    let (audit, _) = setup.db.audit(None, 1_000).await.unwrap();
+    let (audit, _) = setup.db.audit(None, None, 1_000).await.unwrap();
     let calls = audit.iter().filter(|e| e.action == "emergency_call_failed");
     assert_eq!(calls.count(), 120);
 }
@@ -130,7 +131,7 @@ async fn what_was_saved_comes_again_if_the_engine_has_not_heard_it() {
     setup.fake.writes(Store::Emergency, emergency_call());
     setup.until_confirmed().await;
     assert_eq!(setup.saved("emergency").await, all(1..=2));
-    assert_eq!(setup.db.audit(None, 1_000).await.unwrap().0.len(), 3);
+    assert_eq!(setup.db.audit(None, None, 1_000).await.unwrap().0.len(), 3);
 }
 
 /// It has a journal of its own for as long as its disk is broken.

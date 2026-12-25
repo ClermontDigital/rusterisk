@@ -295,6 +295,34 @@ fn what_comes_too_late_stays_until_somebody_has_it() {
     thread.join().unwrap().unwrap();
 }
 
+/// The first site can come hours later, and then somebody else can be at that address.
+#[test]
+fn the_time_of_a_phone_goes_on_while_its_place_waits() {
+    let (disk, _thread) = disk(Kept::open_somewhere(MadeUp::default()), Clock::start());
+    let phones = [1, 60].map(|seconds_left| Registration {
+        seconds_left,
+        ..desk_phone_was_here()
+    });
+    let homes = vec![Home {
+        device: phones[0].device.clone(),
+        address: phones[0].address.ip(),
+        missing: Duration::from_secs(7),
+    }];
+    let places = Places {
+        phones: phones.into(),
+        homes: homes.clone(),
+    };
+    let attempts = Vec::new();
+    disk.comes_late(Before { places, attempts });
+    let waited = Duration::from_secs(10);
+    disk.shared.state().late.as_mut().unwrap().0 -= waited;
+    let Places { phones, homes: at } = disk.late().unwrap().places;
+    let left: Vec<_> = phones.iter().map(|phone| phone.seconds_left).collect();
+    // The test itself can take a while.
+    assert!(matches!(left[..], [40..=50]), "{left:?}");
+    assert_eq!(at, homes);
+}
+
 /// Whenever the last engine has ended, and whichever file it could not write.
 #[test]
 fn a_place_from_before_a_new_password_does_not_count_with_the_site_that_has_it() {
