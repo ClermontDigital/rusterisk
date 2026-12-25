@@ -1,13 +1,16 @@
 //! What happens to a call, by who calls and what they dialled. The order of the rules is here, and
 //! the site only fills it in.
 
-use link::{Device, Extension, Site, Target, Trunk};
+use link::{Device, Extension, OutsideNumber, Site, Target, Trunk};
 use types::{
-    Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, GivenName, OfficeId, Shown,
-    TrunkId, WayIn, Where,
+    Caller, Cause, DeviceId, DeviceKind, Dialled, EmergencyNumber, FullNumber, GivenName, OfficeId,
+    Shown, SoundKind, TrunkId, WayIn, Where,
 };
 
-use crate::help::{Line, Room};
+use crate::{
+    help::{Line, Room},
+    leg::sound_of,
+};
 
 /// A call that is not for help. Only `emergency` makes one, so nobody can forget to ask it first.
 #[derive(Debug, Clone, Copy)]
@@ -18,8 +21,8 @@ pub struct Ordinary<'a> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct OrdinaryPlan {
-    /// The caller's phone.
-    pub kind: DeviceKind,
+    /// Of whoever calls.
+    pub sound: SoundKind,
     /// What the other phones show.
     pub shown: Shown,
     pub first: Step,
@@ -118,26 +121,73 @@ pub fn not_connected(site: &Site, number: EmergencyNumber) -> Option<Shown> {
     })
 }
 
-/// The error is why nobody rings.
-pub fn plan(site: &Site, call: Ordinary<'_>) -> Result<OrdinaryPlan, Cause> {
+/// `shown` is what a line says about whoever calls. The error is why nobody rings.
+pub fn plan(
+    site: &Site,
+    call: Ordinary<'_>,
+    address: Where,
+    shown: Option<&Shown>,
+) -> Result<OrdinaryPlan, Cause> {
     let Ordinary { from, dialled } = call;
     let id = match from {
         Caller::Device(id) => id,
-        Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) | Caller::Trunk(_) => {
-            return Err(Cause::NotAllowed);
-        }
+        Caller::Trunk(trunk) => return from_outside(site, *trunk, dialled, shown),
+        Caller::Stranger(WayIn::LocalNetwork | WayIn::Tls(_)) => return Err(Cause::NotAllowed),
     };
     // It may have been removed since it signed in.
     let (own, device) = owner(site, id).ok_or(Cause::NotAllowed)?;
     let first = fault(dialled).or_else(|| inside(site, dialled).map(Step::To));
     Ok(OrdinaryPlan {
-        kind: device.kind,
+        sound: sound_of(device.kind, address.ip()),
         shown: Shown {
             number: Some(own.number.as_str().into()),
             name: Some(own.name.as_str().into()),
         },
         first: first.ok_or(Cause::NotFound)?,
     })
+}
+
+/// A call comes in on this line for one of our numbers. Which line that is does not matter, because
+/// a provider can send the calls for a number on any of them. If the number is not in the site any
+/// more, it has gone since the call came.
+fn from_outside(
+    site: &Site,
+    trunk: TrunkId,
+    dialled: &Dialled,
+    shown: Option<&Shown>,
+) -> Result<OrdinaryPlan, Cause> {
+    let mut lines = site.trunks.iter();
+    let line = lines.find(|line| line.id == trunk).ok_or(Cause::NoTrunk)?;
+    let mut numbers = site.numbers.iter();
+    let number = numbers.find(|it| it.number.as_str() == dialled.as_str());
+    let number = number.ok_or(Cause::NotFound)?;
+    Ok(OrdinaryPlan {
+        sound: SoundKind::Trunk {
+            networks: line.networks.clone(),
+            emergency: false,
+            inside: line.inside,
+        },
+        shown: shown_from_outside(number, shown),
+        first: Step::To(number.target.clone()),
+    })
+}
+
+/// The number of whoever calls, as people dial it, so that a phone can call back. In front of it
+/// stands which of our numbers was called, if that has a name. Phones show either the name or both.
+fn shown_from_outside(called: &OutsideNumber, shown: Option<&Shown>) -> Shown {
+    let number = shown.and_then(|shown| shown.number.as_deref());
+    let number = number.map(|number| match FullNumber::parse(number) {
+        Some(number) => number.national(),
+        None => number.to_owned(),
+    });
+    let name = called.name.as_ref().map(|name| match &number {
+        Some(number) => format!("{} {number}", name.as_str()),
+        None => name.as_str().to_owned(),
+    });
+    Shown {
+        number: number.map(Into::into),
+        name: name.map(Into::into),
+    }
 }
 
 /// Who has this number in the office.

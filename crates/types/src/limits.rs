@@ -59,6 +59,8 @@ pub const REMOVED_WITHIN: Duration = Duration::from_secs(5);
 // Calls. A leg is one phone in one call.
 
 pub const LEGS: usize = 200;
+/// Of those, for all calls on lines together that have not confirmed our answer yet.
+pub const UNCONFIRMED_LEGS: usize = 120;
 /// Beyond `LEGS`, for calls to emergency services only: 20 calls that each try two trunks.
 pub const EMERGENCY_LEGS: usize = 60;
 pub const EMERGENCY_CALLS: usize = 20;
