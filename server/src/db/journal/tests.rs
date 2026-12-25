@@ -241,6 +241,7 @@ async fn every_attempt_to_reach_emergency_services_is_in_the_audit_record() {
     let phone = add(&db, "101").await.unwrap();
     let removed = new_device_id();
     let by = |device: &DeviceId| ::types::Caller::Device(device.clone());
+    let over_tls = ::types::Caller::Stranger(::types::WayIn::Tls(phone.clone()));
     let line = Tried {
         trunk: TrunkId(3),
         shown: FullNumber::parse("+61733334444").unwrap(),
@@ -255,6 +256,8 @@ async fn every_attempt_to_reach_emergency_services_is_in_the_audit_record() {
         emergency(3, by(&removed), None, false),
         emergency(4, STRANGER, None, false),
         unreadable,
+        // It gave the name of 101, and nobody proved it.
+        emergency(6, over_tls, None, false),
     ];
     db.save_journal(journal(1), &calls).await.unwrap();
     db.save_journal(journal(1), &calls).await.unwrap();
@@ -284,6 +287,7 @@ async fn every_attempt_to_reach_emergency_services_is_in_the_audit_record() {
         (failed, "device", removed, None, number, address),
         (failed, "unknown", None, None, number, address),
         ("emergency_call_unread", "unknown", None, None, None, None),
+        (failed, "unknown", None, None, number, address),
     ];
     assert_eq!(shown, expected);
 }
