@@ -337,6 +337,7 @@ impl Call {
                 to,
                 shown,
                 call,
+                may_be_help: false,
                 sdp,
             });
         }

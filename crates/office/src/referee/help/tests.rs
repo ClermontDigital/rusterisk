@@ -1,7 +1,7 @@
 use link::Tried;
 use types::{
-    Destination, DeviceId, FullNumber, Lane, Maker, Rejection, Repeatable, Sdp, Shown, ToSend,
-    TrunkId,
+    Destination, DeviceId, FullNumber, Lane, Maker, OfferId, Rejection, Repeatable, Sdp, Shown,
+    Side, ToSend, TrunkId,
 };
 
 use super::*;
@@ -15,6 +15,11 @@ fn leg(n: u64) -> LegId {
         lane: Lane::Emergency,
         n,
     }
+}
+
+fn on_a_line(n: u64) -> LegId {
+    let maker = Maker::Exchange;
+    LegId { maker, ..leg(n) }
 }
 
 fn record(n: u64) -> RecordId {
@@ -103,6 +108,20 @@ impl World {
         });
     }
 
+    /// The leg on a line is for this caller.
+    fn tries(&mut self, n: u64, line: u64) {
+        self.help.calls_order_sound(&SoundOrder::MakeOffer {
+            leg: on_a_line(line),
+            id: OfferId { by: Side::Us, n: 0 },
+            like: Some(leg(n)),
+        });
+    }
+
+    fn gives_up(&mut self, line: u64) {
+        let leg = on_a_line(line);
+        self.help.calls_order_sound(&SoundOrder::Close { leg });
+    }
+
     fn is_ready(&mut self, n: u64) {
         let ready = SoundEvent::Ready { leg: leg(n) };
         self.help.calls_hear_sound(self.now, &ready);
@@ -183,10 +202,29 @@ fn message(start: &str, number: u32) -> Message {
     Message::read_any(format!("{start}\r\n{head}CSeq: {number} INVITE\r\n\r\n").as_bytes()).unwrap()
 }
 
+/// What it is about, and what happens.
+type Case = (&'static str, fn(&mut World));
+
 /// Nobody is to blame for any of this.
 #[test]
 fn what_may_happen_to_a_call_for_help() {
-    let good: [(&str, fn(&mut World)); 14] = [
+    let good: [Case; 15] = [
+        ("two lines are tried first", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.tries(1, 1);
+            world.wait(SECOND);
+            world.gives_up(1);
+            world.tries(1, 2);
+            world.wait(SECOND);
+            world.gives_up(2);
+            world.plays(1);
+            world.is_written(1, &phone(1), 0);
+            world.wait(6 * MILLISECOND);
+            world.is_ready(1);
+            world.answers(1);
+            world.wait(SENTENCE_TIME - 6 * MILLISECOND);
+            world.ends(1, Cause::NoTrunk);
+        }),
         ("somebody hangs up", |world| {
             world.listens(1, &phone(1));
             world.wait(20 * SECOND);
@@ -315,7 +353,23 @@ fn what_may_happen_to_a_call_for_help() {
 /// Each part of the rule, broken once.
 #[test]
 fn names_whoever_breaks_a_part_of_the_rule() {
-    let bad: [(&str, fn(&mut World)); 29] = [
+    let bad: [Case; 31] = [
+        ("calls: neither the sentence nor a 503", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.tries(1, 1);
+            world.wait(SECOND);
+            world.is_written(1, &phone(1), 0);
+            world.gives_up(1);
+        }),
+        ("calls: the first call has no entry", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.tries(1, 1);
+            world.wait(SECOND);
+            world.gives_up(1);
+            world.plays(1);
+            world.look();
+            world.is_written(1, &phone(1), 0);
+        }),
         ("calls: neither the sentence nor a 503", |world| {
             world.comes(1, &phone(1), "000", Some(sdp()));
             world.is_written(1, &phone(1), 0);
@@ -516,6 +570,7 @@ fn names_whoever_breaks_a_part_of_the_rule() {
                 to,
                 shown: nobody,
                 call: None,
+                may_be_help: false,
                 sdp: sdp(),
             };
             world.help.calls_order(world.now, &call);

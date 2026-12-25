@@ -1,0 +1,43 @@
+[package]
+name = "certificates"
+description = "Orders the certificates of a site, and renews them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "rusterisk-certificates"
+path = "src/main.rs"
+
+# Each name here is a decision, and crates.txt lists what comes with it.
+[dependencies]
+# Says what a front would say to a certificate, and begins a program as the front begins.
+front = { path = "../front" }
+types.workspace = true
+
+# What an authority is asked, and in which order. It brings a way to ask of its own, which wants the
+# machine's list of roots. That is left out, and `asking` takes its place with the next six.
+instant-acme.workspace = true
+http-body-util = { version = "0.1", default-features = false }
+hyper = { version = "1.13", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1.22", default-features = false, features = ["tokio"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false }
+webpki-roots.workspace = true
+
+# Makes the keys, the request for a certificate and the proof.
+rcgen.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1.55", features = ["macros", "net", "rt", "signal", "time"] }
+
+[dev-dependencies]
+base64 = "0.22"
+rustix.workspace = true
+sha2.workspace = true
+tempfile.workspace = true

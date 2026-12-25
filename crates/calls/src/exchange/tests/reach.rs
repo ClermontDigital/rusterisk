@@ -78,6 +78,8 @@ pub struct Ends {
     ends: Vec<End>,
     /// When one of them was there for the last time.
     seen: Duration,
+    /// When sound or a report came from one of them for the last time.
+    heard: Duration,
     /// When one of them was there again after such a long time that the call could have been over.
     back: Option<Duration>,
     /// How often each end was asked.
@@ -122,6 +124,7 @@ impl Ends {
             bench,
             ends,
             seen: now,
+            heard: now,
             back: None,
             asked: BTreeMap::new(),
             out: Vec::new(),
@@ -182,6 +185,10 @@ impl Ends {
         }
         if self.ends.iter().any(End::is_heard) {
             self.sees();
+            if self.heard + limits::LONGEST_CALL <= now {
+                self.back = Some(now);
+            }
+            self.heard = now;
         }
         for event in news {
             self.hears(Input::Sound(event));
@@ -241,6 +248,7 @@ impl Ends {
     fn compare(&self) {
         let now = self.bench.now;
         let over = self.seen + limits::EMERGENCY_UNREACHABLE;
+        let over = over.min(self.heard + limits::LONGEST_CALL);
         if self.is_over() {
             let was_over = self.back.is_some_and(|back| now <= back + AT_LAST);
             assert!(over <= now || was_over, "somebody was there");
@@ -409,25 +417,105 @@ fn whoever_calls_is_asked_while_a_line_rings() {
     assert!(ends.bench.is_empty());
 }
 
+/// A machine can say for ever that it is there, and a phone that has started again says so too.
 #[test]
-fn both_ends_are_asked_every_thirty_seconds() {
+fn replies_alone_keep_a_call_for_four_hours() {
+    let replies = [Presence::Replied, Presence::Outside].map(|says| is(Sends::Nothing, says));
+    let minute = Duration::from_secs(60);
+    for stage in ALL {
+        for there in replies {
+            for n in 0..Ends::new(stage).count() {
+                for other in [GONE, MUTE, there] {
+                    let mut ends = Ends::new(stage);
+                    ends.all_become(other);
+                    ends.becomes(n, there);
+                    ends.pass(limits::LONGEST_CALL - minute);
+                    assert!(!ends.is_over(), "{stage:?} {there:?} {other:?}");
+                    ends.pass(minute + AT_LAST);
+                    assert!(ends.is_over(), "{stage:?} {there:?} {other:?}");
+                    assert!(ends.bench.is_empty());
+                }
+            }
+        }
+    }
+}
+
+/// Somebody who cannot speak, with a phone that sends nothing as long as it is mute.
+#[test]
+fn one_report_an_hour_from_either_end_keeps_the_call() {
+    for stage in [Stage::Talks, Stage::HasBroken] {
+        for n in [0, 1] {
+            let mut ends = Ends::new(stage);
+            for _ in 0..24 {
+                ends.all_become(is(Sends::Nothing, Presence::Replied));
+                ends.pass(HOUR);
+                ends.becomes(n, is(Sends::Reports, Presence::Replied));
+                ends.pass(Duration::from_secs(1));
+            }
+            assert!(!ends.is_over(), "{stage:?}");
+        }
+    }
+}
+
+/// Nobody can try out what a line makes of a question in a call to 000. So it gets none as long as
+/// it is heard.
+#[test]
+fn only_an_end_from_which_nothing_comes_is_asked() {
+    for stage in [Stage::Talks, Stage::HasBroken] {
+        for sends in [Sends::Sound, Sends::Reports] {
+            let mut ends = Ends::new(stage);
+            ends.all_become(is(sends, Presence::Replied));
+            ends.pass(HOUR);
+            assert_eq!(ends.asked, BTreeMap::new(), "{stage:?} {sends:?}");
+            for (n, leg) in [(0, HELP), (1, LINE)] {
+                ends.asked.clear();
+                ends.becomes(n, is(Sends::Nothing, Presence::Replied));
+                ends.pass(HOUR);
+                let asked = ends.asked.remove(&leg).unwrap();
+                assert!((119..=120).contains(&asked), "{stage:?} {sends:?}: {asked}");
+                assert_eq!(ends.asked, BTreeMap::new());
+                ends.becomes(n, is(sends, Presence::Replied));
+                ends.pass(Duration::from_secs(60));
+            }
+        }
+    }
+    // Sound does not know yet where this phone is, so it cannot say whether anything comes.
+    let mut ends = Ends::new(Stage::TalksToNobody);
+    ends.pass(HOUR);
+    assert_eq!(ends.asked, BTreeMap::from([(HELP, 120)]));
+}
+
+#[test]
+fn silent_ends_are_asked_every_thirty_seconds() {
     let mut bench = Bench::one_tried(1);
     let ask = |bench: &mut Bench, seconds| {
         assert_eq!(bench.wait(seconds), []);
         std::mem::take(&mut bench.asked)
+    };
+    let quiet = |bench: &mut Bench| {
+        for leg in [HELP, LINE] {
+            let since = bench.now - limits::EMERGENCY_QUIET_BEFORE_ASKING;
+            assert_eq!(bench.sound(SoundEvent::Quiet { leg, since }), []);
+        }
     };
     bench.signal(rings(LINE));
     assert_eq!(ask(&mut bench, 29), []);
     assert_eq!(ask(&mut bench, 1), [HELP]);
     assert_eq!(ask(&mut bench, 20), []);
     bench.takes(LINE);
+    // Sound has not said yet that nothing comes.
+    assert_eq!(ask(&mut bench, 10), []);
+    assert_eq!(ask(&mut bench, 20), []);
     for _ in 0..100 {
+        quiet(&mut bench);
         assert_eq!(ask(&mut bench, 9), []);
         assert_eq!(ask(&mut bench, 1), [HELP, LINE]);
         assert_eq!(ask(&mut bench, 20), []);
     }
     // Once is enough if we were late.
-    assert_eq!(ask(&mut bench, 3600), [HELP, LINE]);
+    bench.now += HOUR;
+    quiet(&mut bench);
+    assert_eq!(ask(&mut bench, 0), [HELP, LINE]);
     bench.ends_with(LINE);
 }
 

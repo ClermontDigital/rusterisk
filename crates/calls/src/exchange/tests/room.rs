@@ -63,20 +63,20 @@ impl Bench {
     }
 
     /// The leg of the line that is tried for this caller.
-    fn line_of(&self, caller: LegId) -> LegId {
+    pub fn line_of(&self, caller: LegId) -> LegId {
         let call = self.exchange.legs[&caller].call;
         let legs = self.exchange.legs.iter();
         let legs = legs.filter(|(leg, known)| known.call == call && **leg != caller);
         *legs.map(|(leg, _)| leg).max().unwrap()
     }
 
-    fn milliseconds(&mut self, count: u64) -> Vec<Output> {
+    pub fn milliseconds(&mut self, count: u64) -> Vec<Output> {
         self.now += Duration::from_millis(count);
         self.wait(0)
     }
 
     /// Whether a line is tried for this caller.
-    fn is_tried(&self, caller: LegId) -> bool {
+    pub fn is_tried(&self, caller: LegId) -> bool {
         let help = |known: &Known| self.exchange.help[&known.call].parties().count() > 1;
         self.exchange.legs.get(&caller).is_some_and(help)
     }
@@ -180,7 +180,8 @@ fn whoever_dials_again_and_again_ends_one_call() {
             assert!(!bench.has_room(ONE), "{most}: call {n}");
             bench.gone(urgent(n), Gone::Cancelled);
             assert!(!bench.has_room(ONE), "{most}: call {n}");
-            bench.wait(5);
+            // Whoever dials more often than this has to wait.
+            bench.wait(11);
         }
         assert_eq!(ended, [(1010, Cause::MadeRoom)], "{most}");
         assert_eq!(bench.ordinary_calls(), 9);
@@ -220,6 +221,57 @@ fn the_place_stays_closed_until_ten_minutes_after_the_last_call_for_help() {
     bench.handle(Input::Site(Arc::new(without)));
     bench.handle(Input::Site(site));
     assert!(bench.has_room(ONE));
+}
+
+/// The line is to be tried once more in a moment, and then there is none. Whoever has called hears
+/// so when that would have been, and not when nobody has been called for two minutes.
+#[test]
+fn if_the_last_line_goes_between_two_tries_the_caller_hears_so() {
+    for (kind, says) in [
+        (DeviceKind::Desk, play(HELP)),
+        (DeviceKind::App, end(HELP, Cause::NoTrunk)),
+    ] {
+        for goes_first in [false, true] {
+            for rings_elsewhere in [false, true] {
+                let mut bench = Bench::busy(2, 3, 3);
+                let mut site = Site::clone(&bench.exchange.site);
+                site.extensions[0].devices[0].kind = kind;
+                // Without a second line in the office, room is made on the first one.
+                site.trunks[1].office = OfficeId(2);
+                bench.handle(Input::Site(Arc::new(site.clone())));
+                site.trunks.clear();
+                site.emergency.clear();
+
+                bench.call_from(HELP, Caller::Device(device("101", 1)), "000");
+                let first = bench.line_of(HELP);
+                bench.ours(first, U0);
+                let mut other = None;
+                if rings_elsewhere {
+                    bench.wait(4);
+                    let line = bench.line_of(HELP);
+                    assert_eq!(called(&bench.ours(line, U0)), [2]);
+                    bench.signal(rings(line));
+                    other = Some(line);
+                }
+                if goes_first {
+                    bench.handle(Input::Site(Arc::new(site.clone())));
+                }
+                assert_eq!(bench.refuses(first, 486), [close(first)]);
+                if !goes_first {
+                    let out = bench.handle(Input::Site(Arc::new(site)));
+                    assert!(!out.contains(&says), "{out:?}");
+                }
+                if let Some(line) = other {
+                    let out = bench.refuses(line, 480);
+                    assert_eq!(out[0], close(line));
+                    assert!(!out.contains(&says), "{out:?}");
+                }
+                assert!(!bench.milliseconds(499).contains(&says));
+                let out = bench.milliseconds(1);
+                assert!(out.contains(&says), "{kind:?} {goes_first}: {out:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -283,6 +335,95 @@ fn a_guess_ends_one_call_in_ten_minutes_whoever_dials() {
     bench.wait(limits::ROOM_GUESSED_EVERY.as_secs());
     let from = Caller::Device(device("101", 1));
     assert_eq!(bench.dials(5, &from, 0).0, [(1009, Cause::MadeRoom)]);
+}
+
+/// The provider needs a moment to see that the last call is over. Until then it refuses the next
+/// one, although the line is free by our count.
+#[test]
+fn whoever_hangs_up_and_dials_again_finds_their_place() {
+    let caller = || Caller::Device(device("101", 1));
+    let next = urgent(2);
+    // The phone has hung up, and dials again so much later.
+    let dialled_again = |ordinary: u16, milliseconds: u64| {
+        let mut bench = Bench::busy(1, ordinary + 1, ordinary.into());
+        assert_eq!(bench.dials(1, &caller(), usize::MAX), (vec![], true));
+        bench.gone(HELP, Gone::HungUp);
+        bench.milliseconds(milliseconds);
+        bench.call_from(next, caller(), "000");
+        bench
+    };
+    let refuses = |bench: &mut Bench| {
+        let line = bench.line_of(next);
+        assert_eq!(called(&bench.ours(line, U0)), [1]);
+        bench.refuses(line, 486)
+    };
+    for ordinary in [0, 1] {
+        for refused in [1, 2] {
+            let mut bench = dialled_again(ordinary, 999);
+            for _ in 0..refused {
+                assert_eq!(refuses(&mut bench).len(), 1);
+                assert_eq!(bench.milliseconds(499), []);
+                assert_eq!(bench.milliseconds(1).len(), 2);
+            }
+            let line = bench.line_of(next);
+            assert_eq!(called(&bench.ours(line, U0)), [1]);
+            let progress = SignalOrder::Progress {
+                leg: next,
+                early: None,
+            };
+            assert_eq!(bench.signal(rings(line)), [Output::Signal(progress)]);
+            assert_eq!(bench.ordinary_calls(), usize::from(ordinary));
+        }
+
+        // It does not help, or was too long ago.
+        for (milliseconds, more) in [(999, 2), (2000, 0)] {
+            let mut bench = dialled_again(ordinary, milliseconds);
+            for _ in 0..more {
+                refuses(&mut bench);
+                bench.milliseconds(500);
+            }
+            let out = refuses(&mut bench);
+            assert_eq!(out.contains(&play(next)), ordinary == 0, "{milliseconds}");
+            let ended = [(1001, Cause::MadeRoom)];
+            assert_eq!(ends(&out), ended[..ordinary.into()], "{milliseconds}");
+        }
+    }
+}
+
+/// Only what we have ended can still be there. It does not matter whose call it was, or which round
+/// it is.
+#[test]
+fn a_line_that_has_ended_a_call_itself_does_not_count_it() {
+    let other = urgent(2);
+    for ends_itself in [false, true] {
+        let mut bench = Bench::busy(1, 2, 0);
+        bench.call_from(HELP, Caller::Device(device("101", 1)), "000");
+        let line = bench.line_of(HELP);
+        bench.ours(line, U0);
+        assert!(bench.refuses(line, 404).contains(&play(HELP)));
+        bench.ours(HELP, T0);
+        bench.ready(HELP);
+        bench.call_from(other, Caller::Device(device("102", 1)), "000");
+        let line = bench.line_of(other);
+        bench.ours(line, U0);
+        bench.signal(rings(line));
+        bench.wait(9);
+        if ends_itself {
+            bench.gone(line, Gone::HungUp);
+        }
+        bench.gone(other, Gone::Cancelled);
+        bench.wait(1);
+        for n in 1..=3 {
+            assert_eq!(bench.is_tried(HELP), n == 1 || !ends_itself, "{n}");
+            if bench.is_tried(HELP) {
+                let line = bench.line_of(HELP);
+                assert_eq!(called(&bench.ours(line, U0)), [1]);
+                bench.refuses(line, 486);
+            }
+            bench.milliseconds(500);
+        }
+        assert!(!bench.is_tried(HELP));
+    }
 }
 
 /// It is about the number or about our message, so room would not help.
@@ -374,7 +515,9 @@ fn whatever_breaks_while_room_is_made_the_others_go_on() {
         let is_over = bench.exchange.help.is_empty();
         assert!(bench.ordinary_calls() >= 2, "{fuse}");
         assert!(!is_over || bench.ordinary_calls() == 3, "{fuse}");
-        assert_eq!(bench.exchange.calls_on(ONE).count(), 3, "{fuse}");
+        // If nobody can say how to make room, it is called without any.
+        let count = bench.exchange.calls_on(ONE).count();
+        assert!(count == 3 || (count == 4 && !is_over), "{fuse}");
         if is_over {
             told_no += 1;
         }
