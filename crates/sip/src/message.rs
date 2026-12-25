@@ -367,9 +367,14 @@ pub fn seems_for_help(bytes: &[u8]) -> bool {
     if let Some(uri) = Uri::read(address) {
         return uri.is_for_help();
     }
-    let (_, rest) = address.split_once(':').unwrap_or_default();
-    let user = rest.split(['@', ':', ';', '?', '>']).next();
-    is_number_for_help(user.unwrap_or_default())
+    // Also without `sip:` in front.
+    let address = address.trim_start_matches('<');
+    let behind_colon = address.split_once(':').map(|(_, rest)| rest);
+    let texts = [Some(address), behind_colon];
+    texts.into_iter().flatten().any(|text| {
+        let user = text.split(['@', ':', ';', '?', '>']).next();
+        is_number_for_help(user.unwrap_or_default())
+    })
 }
 
 /// `source` is where the message really came from. The reply names it.

@@ -4,6 +4,7 @@
 mod asking;
 mod calls;
 mod help;
+mod home;
 mod hostile;
 mod log;
 mod odd;
@@ -708,7 +709,7 @@ impl tracing::Subscriber for Log {
     }
 
     fn event(&self, event: &tracing::Event<'_>) {
-        let mut line = Line(String::new());
+        let mut line = Line(format!("{} ", event.metadata().level()));
         event.record(&mut line);
         assert!(!line.has_the_name_of_a_phone(), "{}", line.0);
         let is_shown = *event.metadata().level() <= tracing::Level::INFO;
