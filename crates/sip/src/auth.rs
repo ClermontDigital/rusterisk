@@ -16,11 +16,12 @@ use md5::{Digest, Md5};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use tracing::info;
-use types::{DeviceId, DeviceKind, REALM, Random, SipDigest, limits};
+use types::{DeviceId, DeviceKind, DigestSum, REALM, Random, SipDigest, limits};
 
 use crate::{
     complaints::{Complaints, short},
     message::{Echo, Name, Request, Uri, split},
+    pace::Pace,
 };
 
 /// How long the ID of a device is. It is the username of a phone.
@@ -29,6 +30,10 @@ const USERNAME: usize = 17;
 /// The number of a site that breaks while it is put to use.
 #[cfg(test)]
 pub const FAULTY_SITE: u64 = u64::MAX;
+
+/// Looking for this username breaks.
+#[cfg(test)]
+pub const FAULTY_NAME: &str = "faulty-name";
 
 pub struct Auth {
     key: [u8; 64],
@@ -39,6 +44,8 @@ pub struct Auth {
     /// Those that are not in the site any more and still have a call for help, or the last messages
     /// of another call.
     removed: BTreeMap<DeviceId, Asks>,
+    /// Neither the server nor the disk has had one.
+    has_no_list: bool,
     /// Stands in for a device that does not exist or has no password, so that all take the same way.
     nobody: String,
     brake: Brake,
@@ -60,17 +67,15 @@ struct Device {
 
 #[derive(Debug, Clone, Default)]
 struct Asks {
-    ordinary: Asked,
-    calls_for_help: Asked,
-    in_calls_for_help: Asked,
+    ordinary: Pace,
+    in_calls_for_help: Pace,
 }
 
 /// What a device can ask for. Each has a count of its own, so that nothing else can use up the room
-/// of a call for help.
+/// of a call for help. How often it can begin one, `dials` says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wish {
     Ordinary,
-    CallForHelp,
     InCallForHelp,
 }
 
@@ -83,6 +88,8 @@ pub enum NotSignedIn {
     Stale,
     /// After too many wrong passwords. This one was not even looked at, and it gets no reply.
     TooOften,
+    /// It has answered a good challenge, and there is no list to look for its name.
+    NoList,
 }
 
 impl Auth {
@@ -96,6 +103,7 @@ impl Auth {
             made: 0,
             devices: BTreeMap::new(),
             removed: BTreeMap::new(),
+            has_no_list: true,
             nobody: hex(&nobody),
             brake: Brake::default(),
             wrong_names: Complaints::default(),
@@ -128,6 +136,7 @@ impl Auth {
         }
         #[cfg(test)]
         assert!(site.revision != FAULTY_SITE, "a site that breaks");
+        self.has_no_list = site.revision == 0 && devices.is_empty();
         let mut old = std::mem::replace(&mut self.devices, devices);
         old.retain(|id, before| {
             let now = self.devices.get(id);
@@ -147,10 +156,21 @@ impl Auth {
         self.removed.retain(|id, _| has_leg(id));
     }
 
+    /// Whether nobody has told us yet which phones there are. A list without any phone is one too.
+    pub fn nobody_can_sign_in(&self) -> bool {
+        self.has_no_list
+    }
+
     /// Whether this device is in the site and signs in with a password.
     pub fn is_phone(&self, device: &DeviceId) -> bool {
         let device = self.devices.get(device);
         device.is_some_and(|device| device.digest.is_some())
+    }
+
+    /// Which digest a device of the site signs in with. `None`: it cannot sign in.
+    pub fn signs_in_with(&self, device: &DeviceId) -> Option<DigestSum> {
+        let device = self.devices.get(device)?;
+        device.digest.as_ref().map(DigestSum::of)
     }
 
     /// What a desk phone of the site signs in with.
@@ -185,7 +205,7 @@ impl Auth {
         request: &Request,
         is_emergency: bool,
     ) -> Result<DeviceId, NotSignedIn> {
-        use NotSignedIn::{Stale, TooOften, Unproven};
+        use NotSignedIn::{NoList, Stale, TooOften, Unproven};
         let signed = match signature(request) {
             Ok(signed) => signed.ok_or(Unproven)?,
             Err(why) => {
@@ -195,10 +215,16 @@ impl Auth {
                 return Err(Unproven);
             }
         };
+        #[cfg(test)]
+        assert!(signed.user != FAULTY_NAME, "a name that breaks");
         // This comes first. It proves that the sender is where the request says, so nothing is kept
         // of an address that somebody made up. And nobody finds out about a password past the brake
         // by answering a challenge that they made up.
         let serial = self.serial(now, address, &signed.nonce).ok_or(Stale)?;
+        // Every name and every password looks the same then, and none counts as a wrong one.
+        if self.nobody_can_sign_in() {
+            return Err(NoList);
+        }
         let Ok(id) = DeviceId::parse(&signed.user) else {
             self.wrong_name(now, address, &signed.user);
             return Err(Unproven);
@@ -262,10 +288,9 @@ impl Auth {
         };
         let asked = match wish {
             Wish::Ordinary => &mut asks.ordinary,
-            Wish::CallForHelp => &mut asks.calls_for_help,
             Wish::InCallForHelp => &mut asks.in_calls_for_help,
         };
-        asked.take(now)
+        asked.take(now, limits::REQUESTS_PER_SECOND)
     }
 
     fn nonce(&self, made_at: u32, serial: u64, address: IpAddr) -> String {
@@ -332,25 +357,6 @@ fn whole_seconds(now: Duration) -> u32 {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// When a device has begun something within the last second.
-#[derive(Debug, Clone, Default)]
-struct Asked(VecDeque<Duration>);
-
-impl Asked {
-    fn take(&mut self, now: Duration) -> bool {
-        const WITHIN: Duration = Duration::from_secs(1);
-        let is_over = |time: &Duration| time.saturating_add(WITHIN) <= now;
-        while self.0.front().is_some_and(is_over) {
-            self.0.pop_front();
-        }
-        let has_room = self.0.len() < limits::REQUESTS_PER_SECOND;
-        if has_room {
-            self.0.push_back(now);
-        }
-        has_room
-    }
 }
 
 /// A device, and an address that has answered a challenge in its name.

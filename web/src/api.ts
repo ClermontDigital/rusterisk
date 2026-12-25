@@ -108,6 +108,8 @@ export interface Status {
   older_copy: { since: string } | null;
   /** Phones that are signed in although they were removed. Null while nobody knows. */
   removed_phones: { username: string; extension: string | null }[] | null;
+  /** Desk phones whose password is used at two addresses. Null while nobody knows. */
+  second_places?: SecondPlace[] | null;
   /** Whether the server can save what the engine writes down about calls. */
   journal: "ready" | "failing";
   /** What wakes iPhones, and what wakes Android phones. */
@@ -120,6 +122,14 @@ export interface Status {
   ignored_settings: string[];
   /** What the engine was not told, because it is not right. A row is such as "extension 101". */
   problems: Problem[];
+}
+
+export interface SecondPlace {
+  username: string;
+  extension: string;
+  /** Where it signed in last. The two addresses take turns. */
+  address: string;
+  also_at: string;
 }
 
 export interface Pending {

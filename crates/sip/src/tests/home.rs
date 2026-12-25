@@ -174,6 +174,31 @@ fn a_home_is_kept_for_a_restart() {
     is_at_home(&world, THERE);
 }
 
+#[test]
+fn a_place_counts_only_with_the_password_that_the_phone_has_signed_in_with() {
+    let mut world = World::new();
+    signs_in(&mut world, "192.168.1.12:5060");
+    let (_, phones) = kept(&mut world);
+    let other = [PEOPLE[0], (BEN, "another")];
+    for (site, home) in [(site(&other), "nowhere"), (site(PEOPLE), HOME)] {
+        let mut world = World::with(site);
+        let kept = phones.clone();
+        world.act(|sip, now, out| sip.restore(now, kept, out));
+        assert_eq!(world.phones().is_empty(), home == "nowhere");
+        is_at_home(&world, home);
+    }
+    // The same place, with the new one.
+    world.act(|sip, now, out| sip.site(now, site(&other), out));
+    assert_eq!(kept(&mut world).1, []);
+    world.events.clear();
+    // The disk can be slow at a start.
+    world.act(|sip, now, out| sip.restore(now, phones, out));
+    assert_eq!(kept(&mut world).1, []);
+    Phone::new(BEN, "another", BEN_AT).register(&mut world);
+    let (_, phones) = kept(&mut world);
+    assert_eq!(phones[0].signed_with, signed_with(BEN, "another"));
+}
+
 /// The disk can be slow at a start.
 #[test]
 fn a_home_that_was_kept_may_come_after_the_first_sign_in() {

@@ -72,16 +72,18 @@ fn rings(office: &mut Office, phone: PhoneId) {
     });
 }
 
-/// How many calls to 000 of this phone are written down at once, before one has to wait. Each of
-/// them hears that there is no line.
+/// How many calls to 000 of this phone are written down at once, before one has to wait. In each of
+/// them somebody hears that there is no line, and hangs up.
 #[track_caller]
 fn whole(office: &mut Office, phone: PhoneId) -> usize {
     let is_whole = |_: &usize| {
         let before = office.journal.len();
-        office.dial(phone, "000");
-        office.wait("the call to end", SECOND, |o| has_ended(o, phone));
-        assert!(is(office, phone, State::Ended(End::Refused(503))));
+        office.call_for_help(phone, "sip:000@192.168.1.2");
+        office.wait("the voice", SECOND, |o| o.heard_recording(phone) > 0);
+        assert!(is(office, phone, State::Talking));
+        office.hang_up(phone);
         office.run(SECOND / 10);
+        assert!(is(office, phone, State::Ended(End::HungUpHere)));
         let phone = office.phone(phone);
         let written = &office.journal[before..];
         assert!(written.len() <= 1, "{written:?}");
