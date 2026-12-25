@@ -1,0 +1,536 @@
+use link::Tried;
+use types::{
+    Destination, DeviceId, FullNumber, Lane, Maker, Rejection, Repeatable, Sdp, Shown, ToSend,
+    TrunkId,
+};
+
+use super::*;
+
+const MILLISECOND: Duration = Duration::from_millis(1);
+const SECOND: Duration = Duration::from_secs(1);
+
+fn leg(n: u64) -> LegId {
+    LegId {
+        maker: Maker::Signalling,
+        lane: Lane::Emergency,
+        n,
+    }
+}
+
+fn record(n: u64) -> RecordId {
+    RecordId::generate(&mut Repeatable::new(n))
+}
+
+fn phone(n: u64) -> Caller {
+    Caller::Device(DeviceId::parse(&format!("d{n:016x}")).unwrap())
+}
+
+fn stranger() -> Caller {
+    Caller::Stranger(WayIn::LocalNetwork)
+}
+
+/// The parts as they should be, unless a test leaves something out or says something else.
+#[derive(Default)]
+struct World {
+    help: Help,
+    now: Duration,
+    /// Where the next call comes from: the last part of the address.
+    place: u8,
+    /// What was dialled last.
+    number: &'static str,
+    fouls: Vec<String>,
+}
+
+impl World {
+    fn wait(&mut self, time: Duration) {
+        self.look();
+        self.now += time;
+        self.look();
+    }
+
+    fn look(&mut self) {
+        self.fouls.append(&mut self.help.look(self.now));
+    }
+
+    fn hears(&mut self, event: &SignalEvent) {
+        self.help.calls_hear(self.now, event);
+    }
+
+    fn address(&self) -> IpAddr {
+        [192, 168, 1, self.place].into()
+    }
+
+    fn comes(&mut self, n: u64, from: &Caller, number: &'static str, sdp: Option<Sdp>) {
+        self.number = number;
+        self.hears(&SignalEvent::Called {
+            leg: leg(n),
+            record: record(n),
+            from: from.clone(),
+            address: self.address(),
+            is_at_home: is_device(from),
+            dialled: Dialled::parse(number).unwrap(),
+            unknown: None,
+            shown: None,
+            sdp,
+        });
+    }
+
+    fn is_written(&mut self, n: u64, by: &Caller, more: u32) {
+        self.writes(n, by, more, None);
+    }
+
+    fn writes(&mut self, n: u64, by: &Caller, more: u32, tried: Option<Tried>) {
+        self.help.written(&Entry::Emergency {
+            record: record(n),
+            by: by.clone(),
+            address: self.address(),
+            dialled: Dialled::parse(self.number).unwrap(),
+            office: None,
+            connected: tried.is_some(),
+            tried,
+            more,
+            more_tried: 0,
+            waited: 0,
+        });
+    }
+
+    fn plays(&mut self, n: u64) {
+        self.help.calls_order_sound(&SoundOrder::Play {
+            leg: leg(n),
+            clips: vec![Clip::NoEmergency],
+            repeat: true,
+        });
+    }
+
+    fn is_ready(&mut self, n: u64) {
+        let ready = SoundEvent::Ready { leg: leg(n) };
+        self.help.calls_hear_sound(self.now, &ready);
+    }
+
+    fn answers(&mut self, n: u64) {
+        let (leg, sdp) = (leg(n), sdp());
+        let answer = SignalOrder::Answer { leg, sdp };
+        self.help.calls_order(self.now, &answer);
+    }
+
+    fn ends(&mut self, n: u64, why: Cause) {
+        let end = SignalOrder::End { leg: leg(n), why };
+        self.help.calls_order(self.now, &end);
+    }
+
+    fn is_gone(&mut self, n: u64, why: Gone) {
+        self.hears(&SignalEvent::Gone { leg: leg(n), why });
+    }
+
+    /// Everything until the caller hears the sentence.
+    fn listens(&mut self, n: u64, from: &Caller) {
+        self.comes(n, from, "000", Some(sdp()));
+        self.plays(n);
+        self.is_written(n, from, 0);
+        self.wait(6 * MILLISECOND);
+        self.is_ready(n);
+        self.answers(n);
+        self.hears(&SignalEvent::Confirmed { leg: leg(n) });
+        self.look();
+    }
+
+    /// Signalling has refused so many calls of the first phone. The name of one of them is 99.
+    fn refuses(&mut self, count: u32) {
+        self.number = "000";
+        self.hears(&SignalEvent::InVain {
+            record: record(99),
+            from: phone(1),
+            address: self.address(),
+            is_at_home: true,
+            dialled: Dialled::parse(self.number).unwrap(),
+            count,
+        });
+    }
+
+    fn all(mut self) -> Vec<String> {
+        self.look();
+        self.fouls.extend(self.help.left());
+        self.fouls
+    }
+}
+
+fn sdp() -> Sdp {
+    Sdp::new("v=0").unwrap()
+}
+
+fn message(start: &str, number: u32) -> Message {
+    let head = "Via: SIP/2.0/UDP 192.168.1.2;branch=z9hG4bK1\r\nMax-Forwards: 70\r\n\
+                From: <sip:101@192.168.1.2>;tag=a\r\nTo: <sip:000@192.168.1.2>\r\n\
+                Contact: <sip:192.168.1.2>\r\nCall-ID: 1\r\nContent-Length: 0\r\n";
+    Message::read_any(format!("{start}\r\n{head}CSeq: {number} INVITE\r\n\r\n").as_bytes()).unwrap()
+}
+
+/// Nobody is to blame for any of this.
+#[test]
+fn what_may_happen_to_a_call_for_help() {
+    let good: [(&str, fn(&mut World)); 13] = [
+        ("somebody hangs up", |world| {
+            world.listens(1, &phone(1));
+            world.wait(20 * SECOND);
+            world.is_gone(1, Gone::HungUp);
+        }),
+        ("two minutes", |world| {
+            world.listens(1, &phone(1));
+            world.wait(SENTENCE_TIME - 6 * MILLISECOND);
+            world.ends(1, Cause::NoTrunk);
+        }),
+        ("the engine ends", |world| {
+            world.listens(1, &phone(1));
+            world.help.stops();
+            world.ends(1, Cause::NoTrunk);
+            world.comes(2, &phone(1), "000", Some(sdp()));
+            world.ends(2, Cause::NoTrunk);
+            world.is_written(2, &phone(1), 0);
+        }),
+        ("a text phone", |world| {
+            world.comes(1, &phone(1), "106", Some(sdp()));
+            world.ends(1, Cause::NoTrunk);
+            world.is_written(1, &phone(1), 0);
+        }),
+        ("it wants our offer", |world| {
+            world.comes(1, &phone(1), "000", None);
+            world.plays(1);
+            world.is_written(1, &phone(1), 0);
+            world.answers(1);
+            // The phone takes its time with the `ACK`.
+            world.wait(5 * SECOND);
+            let (leg, id, sdp) = (leg(1), FIRST, sdp());
+            world.hears(&SignalEvent::Accepted { leg, id, sdp });
+            world.wait(SENTENCE_READY_WITHIN);
+            world.is_ready(1);
+            world.wait(SECOND);
+            world.is_gone(1, Gone::HungUp);
+        }),
+        ("it does not want our offer", |world| {
+            world.comes(1, &phone(1), "000", None);
+            world.plays(1);
+            world.is_written(1, &phone(1), 0);
+            world.answers(1);
+            world.wait(SECOND);
+            let (leg, id, why) = (leg(1), FIRST, Rejection::NotAcceptable);
+            world.hears(&SignalEvent::Rejected { leg, id, why });
+            world.ends(1, Cause::NoTrunk);
+        }),
+        ("sound has no port", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.plays(1);
+            world.is_written(1, &phone(1), 0);
+            world.wait(MILLISECOND);
+            let failed = SoundEvent::Failed { leg: leg(1) };
+            world.help.calls_hear_sound(world.now, &failed);
+            world.ends(1, Cause::NoTrunk);
+        }),
+        ("a phone that never says that it got our answer", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.plays(1);
+            world.is_written(1, &phone(1), 0);
+            world.is_ready(1);
+            world.answers(1);
+            world.wait(32 * SECOND);
+            world.is_gone(1, Gone::Lost);
+        }),
+        ("the oldest of three", |world| {
+            for n in 1..=2 {
+                world.listens(n, &phone(1));
+            }
+            world.comes(3, &phone(1), "000", Some(sdp()));
+            world.ends(1, Cause::MadeRoom);
+            world.plays(3);
+            world.is_written(3, &phone(1), 0);
+        }),
+        ("somebody else after the sentence was heard", |world| {
+            for n in 1..=20 {
+                world.listens(n, &phone(n / 2));
+            }
+            world.wait(SENTENCE_HEARD_AFTER);
+            world.comes(21, &phone(77), "000", Some(sdp()));
+            world.ends(4, Cause::MadeRoom);
+            world.plays(21);
+            world.is_written(21, &phone(77), 0);
+        }),
+        ("everybody has a place", |world| {
+            for n in 1..=20 {
+                world.listens(n, &phone(n));
+            }
+            world.comes(21, &phone(77), "000", Some(sdp()));
+            world.ends(21, Cause::Full);
+            world.is_written(21, &phone(77), 0);
+        }),
+        ("a number of calls in one entry", |world| {
+            world.listens(1, &phone(1));
+            world.refuses(7);
+            world.is_written(99, &phone(1), 6);
+        }),
+        ("the phone signs its call and hears of it", |world| {
+            let call = "INVITE sip:000@192.168.1.2 SIP/2.0";
+            for (number, answer) in [(1, "SIP/2.0 401 Unauthorized"), (2, "SIP/2.0 200 OK")] {
+                world.help.engine_gets(world.now, &message(call, number));
+                world.wait(ANSWER_WITHIN);
+                let answer = message(answer, number);
+                world.help.engine_sends(&answer);
+                world.help.engine_gets(world.now, &message(call, number));
+                world.help.engine_sends(&answer);
+                world.wait(SECOND);
+            }
+            world.listens(1, &phone(1));
+        }),
+    ];
+    for (what, happens) in good {
+        let mut world = World::default();
+        happens(&mut world);
+        assert_eq!(world.all(), [""; 0], "{what}");
+    }
+}
+
+/// Each part of the rule, broken once.
+#[test]
+fn names_whoever_breaks_a_part_of_the_rule() {
+    let bad: [(&str, fn(&mut World)); 27] = [
+        ("calls: neither the sentence nor a 503", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.is_written(1, &phone(1), 0);
+        }),
+        ("calls: this is not the sentence", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.is_written(1, &phone(1), 0);
+            world.help.calls_order_sound(&SoundOrder::Play {
+                leg: leg(1),
+                clips: vec![Clip::NoEmergency],
+                repeat: false,
+            });
+        }),
+        ("calls: neither the sentence nor a 503", |world| {
+            world.listens(1, &phone(1));
+            let silence = SoundOrder::Silence { leg: leg(1) };
+            world.help.calls_order_sound(&silence);
+        }),
+        ("calls: the sentence has not begun in time", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.plays(1);
+            world.is_written(1, &phone(1), 0);
+            world.wait(SENTENCE_READY_WITHIN + MILLISECOND);
+        }),
+        ("calls: the sentence has not begun in time", |world| {
+            world.comes(1, &phone(1), "000", None);
+            world.plays(1);
+            world.is_written(1, &phone(1), 0);
+            world.answers(1);
+            let (leg, id, sdp) = (leg(1), FIRST, sdp());
+            world.hears(&SignalEvent::Accepted { leg, id, sdp });
+            world.wait(SENTENCE_READY_WITHIN + MILLISECOND);
+        }),
+        ("calls: an answer without the sentence", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.plays(1);
+            world.is_written(1, &phone(1), 0);
+            world.answers(1);
+        }),
+        ("calls: no reason to end this call", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.is_written(1, &phone(1), 0);
+            world.ends(1, Cause::NoTrunk);
+        }),
+        ("calls: no reason to end this call", |world| {
+            world.listens(1, &phone(1));
+            world.wait(SENTENCE_TIME - 7 * MILLISECOND);
+            world.ends(1, Cause::NoTrunk);
+        }),
+        ("calls: no reason to end this call", |world| {
+            world.listens(1, &phone(1));
+            let failed = SoundEvent::Failed { leg: leg(1) };
+            world.help.calls_hear_sound(world.now, &failed);
+            world.ends(1, Cause::NoTrunk);
+        }),
+        ("calls: no reason to end this call", |world| {
+            world.listens(1, &phone(1));
+            world.wait(60 * SECOND);
+            world.ends(1, Cause::Broken);
+        }),
+        (
+            "calls: the sentence goes on for more than two minutes",
+            |world| {
+                world.listens(1, &phone(1));
+                world.wait(SENTENCE_TIME);
+            },
+        ),
+        ("sip: nobody has hung up", |world| {
+            world.listens(1, &phone(1));
+            world.is_gone(1, Gone::Lost);
+        }),
+        ("sip: nobody has hung up", |world| {
+            world.listens(1, &phone(1));
+            world.is_gone(1, Gone::Broken);
+        }),
+        // The second one, and not the oldest.
+        ("calls: no reason to end this call", |world| {
+            for n in 1..=2 {
+                world.listens(n, &phone(1));
+            }
+            world.comes(3, &phone(1), "000", Some(sdp()));
+            world.ends(2, Cause::MadeRoom);
+            world.plays(3);
+            world.is_written(3, &phone(1), 0);
+        }),
+        ("calls: nobody has given way", |world| {
+            for n in 1..=3 {
+                world.listens(n, &phone(1));
+            }
+        }),
+        // Both, for one call.
+        ("calls: no reason to end this call", |world| {
+            for n in 1..=2 {
+                world.listens(n, &phone(1));
+            }
+            world.comes(3, &phone(1), "000", Some(sdp()));
+            world.ends(1, Cause::MadeRoom);
+            world.ends(2, Cause::MadeRoom);
+            world.plays(3);
+            world.is_written(3, &phone(1), 0);
+        }),
+        // There is a place.
+        ("calls: no reason to end this call", |world| {
+            for n in 1..=19 {
+                world.listens(n, &phone(n));
+            }
+            world.wait(SENTENCE_HEARD_AFTER);
+            world.comes(20, &phone(20), "000", Some(sdp()));
+            world.ends(1, Cause::MadeRoom);
+            world.plays(20);
+            world.is_written(20, &phone(20), 0);
+        }),
+        // It has not heard the sentence yet.
+        ("calls: no reason to end this call", |world| {
+            for n in 1..=20 {
+                world.listens(n, &phone(n));
+            }
+            world.comes(21, &phone(21), "000", Some(sdp()));
+            world.ends(20, Cause::MadeRoom);
+            world.plays(21);
+            world.is_written(21, &phone(21), 0);
+        }),
+        ("calls: no reason to end this call", |world| {
+            for n in 1..=19 {
+                world.listens(n, &phone(n));
+            }
+            world.comes(20, &phone(20), "000", Some(sdp()));
+            world.is_written(20, &phone(20), 0);
+            world.ends(20, Cause::Full);
+        }),
+        // It has heard the sentence, but it is signed in, and the new one is not.
+        ("calls: no reason to end this call", |world| {
+            world.listens(1, &phone(1));
+            for n in 2..=5 {
+                world.place += 1;
+                world.listens(n, &stranger());
+            }
+            world.wait(SENTENCE_HEARD_AFTER);
+            world.place += 1;
+            world.comes(6, &stranger(), "000", Some(sdp()));
+            world.ends(1, Cause::MadeRoom);
+            world.plays(6);
+            world.is_written(6, &stranger(), 0);
+        }),
+        ("calls: the first call has no entry", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.plays(1);
+            world.look();
+            world.is_written(1, &phone(1), 0);
+        }),
+        (
+            "2 calls for help, and 1 of them are in the journal",
+            |world| {
+                world.listens(1, &phone(1));
+                world.comes(2, &phone(1), "000", Some(sdp()));
+                world.plays(2);
+            },
+        ),
+        ("calls: nobody has called for help like this", |world| {
+            world.listens(1, &phone(1));
+            world.comes(2, &phone(1), "000", Some(sdp()));
+            world.plays(2);
+            world.is_written(1, &phone(1), 0);
+        }),
+        ("calls: there is no line", |world| {
+            world.comes(1, &phone(1), "000", Some(sdp()));
+            world.plays(1);
+            let tried = Tried {
+                trunk: TrunkId(1),
+                shown: FullNumber::parse("+61733334444").unwrap(),
+            };
+            world.writes(1, &phone(1), 0, Some(tried));
+        }),
+        ("calls: nobody waits for this call", |world| {
+            world.refuses(1);
+            world.is_written(99, &phone(1), 0);
+            let number = Dialled::parse("000").unwrap().emergency().unwrap();
+            let to = Destination::Trunk {
+                trunk: TrunkId(1),
+                number: ToSend::Emergency(number),
+            };
+            let nobody = Shown {
+                number: None,
+                name: None,
+            };
+            let call = SignalOrder::Call {
+                leg: leg(1),
+                record: record(99),
+                to,
+                shown: nobody,
+                call: None,
+                sdp: sdp(),
+            };
+            world.help.calls_order(world.now, &call);
+        }),
+        ("sip: a call for help without an answer", |world| {
+            let call = message("INVITE sip:000@192.168.1.2 SIP/2.0", 1);
+            world.help.engine_gets(world.now, &call);
+            world.wait(ANSWER_WITHIN + MILLISECOND);
+        }),
+        ("sip: no answer for a call for help", |world| {
+            let call = message("INVITE sip:%2b61000@192.168.1.2 SIP/2.0", 1);
+            world.help.engine_gets(world.now, &call);
+            world.help.engine_sends(&message("SIP/2.0 100 Trying", 1));
+            world
+                .help
+                .engine_sends(&message("SIP/2.0 404 Not Found", 1));
+        }),
+    ];
+    for (n, (what, happens)) in bad.into_iter().enumerate() {
+        let mut world = World::default();
+        happens(&mut world);
+        let fouls = world.all();
+        assert_eq!(fouls.len(), 1, "{n}: {what}: {fouls:?}");
+        assert!(fouls[0].starts_with(what), "{n}: {what}: {fouls:?}");
+    }
+}
+
+/// Signalling refuses a call and says nothing.
+#[test]
+fn a_503_that_the_exchange_does_not_know_of() {
+    let mut world = World::default();
+    let call = message("INVITE urn:service:sos SIP/2.0", 1);
+    world.help.engine_gets(world.now, &call);
+    let answer = message("SIP/2.0 503 Service Unavailable", 1);
+    world.help.engine_sends(&answer);
+    let left = world.all();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].starts_with("1 calls for help were answered"));
+}
+
+/// Its counts are those of one engine. Whose first call it was is in the journal of all.
+#[test]
+fn a_new_start() {
+    let mut world = World::default();
+    world.listens(1, &phone(1));
+    world.help.begin_anew();
+    world.comes(1, &phone(1), "000", Some(sdp()));
+    world.plays(1);
+    world.look();
+    world.is_written(1, &phone(1), 0);
+    assert_eq!(world.all(), [""; 0]);
+}
