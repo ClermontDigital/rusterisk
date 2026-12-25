@@ -73,9 +73,13 @@ const isUse = (one: unknown): one is Use =>
 export function whatNeedsIt({ details }: ApiError): string {
   const { used_by: all, more } = details;
   const uses = (Array.isArray(all) ? all : []).filter(isUse).map(({ kind, id, name, why }) => {
-    const whose = kind === "extension" ? `extension ${id}` : `the ${kind} ${apart(name)}`;
+    const isNumbered = kind === "extension" || kind === "number";
+    const whose = isNumbered ? `${kind} ${id}` : `the ${kind} ${apart(name)}`;
     if (why === "member") return `it is in ${whose}`;
     if (why === "next") return `calls that nobody takes at ${whose} go to it`;
+    if (why === "target") return `calls to ${whose} go to it`;
+    if (why === "callback") return `it is rung when emergency services call back on ${whose}`;
+    if (why === "line") return `${whose} is on it`;
     return `${whose} uses it`;
   });
   if (typeof more === "number" && more > 0) uses.push(`${more} more need it`);

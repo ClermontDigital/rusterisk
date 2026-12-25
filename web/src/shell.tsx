@@ -6,9 +6,12 @@ import { api, type SessionState } from "./api.ts";
 import { notices } from "./notices.ts";
 import { AccountPage } from "./pages/account.tsx";
 import { ActivityPage } from "./pages/activity.tsx";
+import { AddLinePage } from "./pages/add-line.tsx";
 import { ExtensionPage } from "./pages/extension.tsx";
 import { ExtensionsPage } from "./pages/extensions.tsx";
 import { GroupsPage } from "./pages/groups.tsx";
+import { LinePage } from "./pages/line.tsx";
+import { LinesPage } from "./pages/lines.tsx";
 import { UnknownPage } from "./pages/unknown.tsx";
 import type { Route } from "./route.ts";
 import { SessionEnd } from "./session-end.tsx";
@@ -38,14 +41,21 @@ interface Message {
 const PAGES = [
   { path: "/", label: "Extensions", pages: ["extensions", "extension"] },
   { path: "/groups", label: "Groups", pages: ["groups"] },
+  { path: "/lines", label: "Lines", pages: ["lines", "line", "add-line"] },
   { path: "/activity", label: "Activity", pages: ["activity"] },
   { path: "/account", label: "Account", pages: ["account"] },
 ];
 
+/** Each extension and each line has a page of its own, which begins anew. */
+function keyOf(route: Route): string {
+  if (route.page === "extension") return route.number;
+  return route.page === "line" ? `line ${route.id}` : route.page;
+}
+
 export function Shell({ route, session, onAsk, onLeave }: Props) {
   const { status, answers, removals, paired, refresh, watchRemoval } = useStatus();
   const [message, setMessage] = useState<Message | null>(null);
-  const page = route.page === "extension" ? route.number : route.page;
+  const page = keyOf(route);
   const account = session.account.name;
 
   const say = useCallback((text: string, isInUse = false) => {
@@ -159,6 +169,12 @@ function Page({ route }: { route: Route }) {
       return <ExtensionPage number={route.number} />;
     case "groups":
       return <GroupsPage />;
+    case "lines":
+      return <LinesPage />;
+    case "line":
+      return <LinePage id={route.id} />;
+    case "add-line":
+      return <AddLinePage />;
     case "activity":
       return <ActivityPage />;
     case "account":

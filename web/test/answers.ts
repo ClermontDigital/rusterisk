@@ -4,6 +4,7 @@
 import real from "../../server/tests/answers.json" with { type: "json" };
 import type {
   Account,
+  AddedLine,
   Applied,
   AuditEntry,
   AuditPage,
@@ -11,6 +12,8 @@ import type {
   Extension,
   Group,
   Invitation,
+  Limits,
+  LineList,
   LinesApplied,
   LinkedMessage,
   NewExtension,
@@ -61,6 +64,9 @@ interface Details {
   at?: number;
   used_by?: { kind: string; id: string | number; name: string; why: string }[];
   more?: number;
+  can_call_outside?: { extensions: number; phones: number };
+  settings?: string[];
+  most?: number;
   row?: string;
   rule?: string;
 }
@@ -97,11 +103,19 @@ interface Answers {
   "DELETE groups/1": Applied;
   "PUT extensions/101/unanswered": Applied;
   "audit entry of groups/1": Written<AuditEntry>;
+  "POST lines": Written<AddedLine>;
+  "PATCH lines/1": Written<LinesApplied>;
+  "GET lines": Written<LineList>;
+  "GET lines, without the settings": Written<LineList>;
+  "GET limits": Written<Limits>;
+  "GET offices, one with a line": Written<Office[]>;
+  "audit entry of lines/1": Written<AuditEntry>;
   /** The form of every refusal. */
   error: { error: { code: string; message: string } };
   /** `field` is there when one field of the request is wrong. */
   "errors of offices/1": { error: { code: string; message: string; field?: string } }[];
   "errors about groups": { error: { code: string; message: string } & Details }[];
+  "errors about lines": { error: { code: string; message: string } & Details }[];
 }
 
 export const REAL: Answers = real;

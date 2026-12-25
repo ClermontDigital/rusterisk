@@ -5,6 +5,9 @@ export type Route =
   | { page: "extensions" }
   | { page: "extension"; number: string }
   | { page: "groups" }
+  | { page: "lines" }
+  | { page: "add-line" }
+  | { page: "line"; id: number }
   | { page: "activity" }
   | { page: "account" }
   | { page: "setup" }
@@ -12,12 +15,18 @@ export type Route =
   | { page: "voicemail" }
   | { page: "unknown" };
 
+export const ADD_LINE = "/lines/add";
+
 export function parseRoute(path: string): Route {
   switch (path) {
     case "/":
       return { page: "extensions" };
     case "/groups":
       return { page: "groups" };
+    case "/lines":
+      return { page: "lines" };
+    case ADD_LINE:
+      return { page: "add-line" };
     case "/activity":
       return { page: "activity" };
     case "/account":
@@ -29,12 +38,18 @@ export function parseRoute(path: string): Route {
     case "/voicemail":
       return { page: "voicemail" };
   }
+  const line = /^\/lines\/([1-9][0-9]{0,9})$/.exec(path)?.[1];
+  if (line !== undefined) return { page: "line", id: Number(line) };
   const number = /^\/extensions\/([1-9][0-9]{1,5})$/.exec(path)?.[1];
   return number === undefined ? { page: "unknown" } : { page: "extension", number };
 }
 
 export function extensionPath(number: string): string {
   return `/extensions/${encodeURIComponent(number)}`;
+}
+
+export function linePath(id: number): string {
+  return `/lines/${id}`;
 }
 
 /** What a pairing QR code says. The code is after the "#", so that no server ever logs it. */

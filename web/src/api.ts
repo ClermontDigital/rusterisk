@@ -246,6 +246,9 @@ export interface AuditEntry {
   /** The same for a group. */
   group?: string | null;
   group_id?: number | null;
+  /** And for a line. */
+  line?: string | null;
+  line_id?: number | null;
   /** Null unless this is a change that somebody has confirmed with their password. */
   changes?: { what: string; from: string | null; to: string | null }[] | null;
   number: string | null;
@@ -259,12 +262,102 @@ export interface Office {
   name: string;
   /** Null while nobody has said it. */
   area_code: string | null;
+  /** Its phone lines, in the order in which calls try them. */
+  lines: number[];
 }
+
+/** Whether the engine uses lines. Null while nobody knows. */
+export type LinesState = "used" | "not_used_yet" | null;
 
 /** The answer to a change that is about lines. */
 export interface LinesApplied extends Applied {
-  /** Whether the engine uses lines. Null while nobody knows. */
-  lines: "used" | "not_used_yet" | null;
+  lines: LinesState;
+}
+
+/** Where calls to one of our numbers in the public network go. */
+export type NumberTarget =
+  Target | { kind: "messages"; extension: string } | { kind: "closed" } | { kind: "not_in_use" };
+
+/** Where a provider looks for the number that we show. */
+export type ShownIn = "nowhere" | "from" | "asserted_identity" | "remote_party_id";
+
+/** How a provider wants numbers to be written. */
+export type NumberForm =
+  "national" | "national_without_zero" | "international" | "international_with_plus";
+
+/** What people can call. The last two are 13 and 1300, and 1800. */
+export type NumberKind = "landline" | "mobile" | "shared" | "free";
+
+/** What of a line can be changed with a confirmation. */
+export interface LineSettings {
+  office: number;
+  server: string;
+  /** Null: the name server of the provider says which. */
+  port: number | null;
+  networks: string[];
+  /** Whether the provider is reached through a network of the office. */
+  inside: boolean;
+  domain: string | null;
+  from_user: string | null;
+  shown_in: ShownIn;
+  sends: NumberForm;
+  /** How many it takes at once. */
+  calls: number;
+  minutes_a_day: number;
+  main_number: string;
+}
+
+/** A line to a phone provider. */
+export interface PhoneLine extends LineSettings {
+  id: number;
+  /** Counted from 1. */
+  place: number;
+  name: string;
+  /** The port of this machine that is only for this line. */
+  our_port: number;
+  /** No line can sign in to a provider yet. */
+  sign_in: null;
+  target: NumberTarget;
+  /** Which extension is rung when emergency services call back. */
+  callback: string | null;
+  state: "not_used_yet" | null;
+  /** Why calls to emergency services over it are not certain. A server may know more reasons. */
+  emergency_missing: string[];
+}
+
+export interface LineList {
+  lines: LinesState;
+  /** Settings of the machine without which nothing can be added that can cost money. */
+  settings_missing: string[];
+  most_minutes_a_day: number | null;
+  /** The address of this phone system, as a provider sees it. */
+  our_address: string | null;
+  /** The port that the next line gets. Null: there is no room for one. */
+  next_port: number | null;
+  items: PhoneLine[];
+}
+
+/** What people can call, and for how long in 24 hours. */
+export interface Limits {
+  minutes_a_day: number;
+  extension_minutes_a_day: number;
+  allowed: NumberKind[];
+}
+
+export interface NewLine extends LineSettings {
+  name: string;
+  /** Only if the office has none yet, and the main number does not say it. */
+  area_code?: string;
+  sign_in: null;
+  target: NumberTarget;
+  callback: string | null;
+  /** With the first line, and with no other. */
+  limits?: Limits;
+}
+
+export interface AddedLine extends LinesApplied {
+  id: number;
+  our_port: number;
 }
 
 /** Which entries of the record: these, or all. */
@@ -529,7 +622,25 @@ const seg = encodeURIComponent;
 /** Where the list of extensions and their phones is, and the voicemail of one of them. */
 const LIST = "extensions";
 const GROUPS = "groups";
+const LINES = "lines";
+const LIMITS = "limits";
+const OFFICES = "offices";
 const voicemailOf = (number: string) => `extensions/${seg(number)}/voicemail`;
+
+/**
+ * A change that counts only with the password and a code. Without them the server looks whether it
+ * could make it, and refuses with "confirm_needed" if so.
+ */
+function asked<T>(
+  method: string,
+  path: string,
+  body: object,
+  confirm: Confirmation | null,
+  shownBy: string,
+): Promise<T> {
+  if (confirm === null) return request<T>(method, path, { body, shownBy });
+  return proving(confirm, request<T>(method, path, { body: { ...body, confirm }, shownBy }));
+}
 
 const SESSION_STATES = ["setup", "signed_out", "off", "signed_in"];
 
@@ -595,6 +706,31 @@ export const api = {
   changeGroup: (id: number, change: Partial<Omit<Group, "id">>) =>
     request<Applied>("PATCH", `${GROUPS}/${id}`, { body: change, shownBy: GROUPS }),
   removeGroup: (id: number) => request<Applied>("DELETE", `${GROUPS}/${id}`, { shownBy: GROUPS }),
+
+  lines: (background: boolean, signal?: AbortSignal) =>
+    request<LineList>("GET", LINES, { background, signal }),
+  addLine: (line: NewLine, confirm: Confirmation | null) =>
+    asked<AddedLine>("POST", LINES, line, confirm, LINES),
+  changeLine: (id: number, change: Partial<LineSettings>, confirm: Confirmation | null) =>
+    asked<LinesApplied>("PATCH", `${LINES}/${id}`, change, confirm, LINES),
+  removeLine: (id: number, confirm: Confirmation | null) =>
+    asked<LinesApplied>("DELETE", `${LINES}/${id}`, {}, confirm, LINES),
+  orderLines: (lines: number[], confirm: Confirmation | null) =>
+    asked<LinesApplied>("PUT", `${LINES}/order`, { lines }, confirm, LINES),
+  renameLine: (id: number, name: string) =>
+    request<Applied>("PUT", `${LINES}/${id}/name`, { body: { name }, shownBy: LINES }),
+  /** Null until there is a line. */
+  limits: (background: boolean, signal?: AbortSignal) =>
+    request<Limits | null>("GET", LIMITS, { background, signal }),
+  changeLimits: (limits: Limits, confirm: Confirmation | null) =>
+    asked<LinesApplied>("PUT", LIMITS, limits, confirm, LIMITS),
+
+  offices: (background: boolean, signal?: AbortSignal) =>
+    request<Office[]>("GET", OFFICES, { background, signal }),
+  changeAreaCode: (id: number, area_code: string | null, confirm: Confirmation | null) =>
+    asked<LinesApplied>("PATCH", `${OFFICES}/${id}`, { area_code }, confirm, OFFICES),
+  renameOffice: (id: number, name: string) =>
+    request<Applied>("PUT", `${OFFICES}/${id}/name`, { body: { name }, shownBy: OFFICES }),
 
   voicemail: (number: string, background: boolean, signal?: AbortSignal) =>
     request<Voicemail>("GET", voicemailOf(number), { background, signal }),
