@@ -105,7 +105,7 @@ pub struct Link {
     pub site: Option<Arc<Site>>,
     /// What is wrong with the settings.
     pub settings: Vec<Box<str>>,
-    /// No network is local. This only happens in a data centre.
+    /// See `Settings::is_shut`.
     pub is_shut: bool,
 }
 
@@ -742,8 +742,10 @@ pub fn no_way_in(is_shut: bool, site: Option<&Site>) -> Option<&'static str> {
     (is_shut && has_desk_phone).then_some(NO_WAY_IN)
 }
 
-const NO_WAY_IN: &str = "No desk phone can connect, and none can call 000: RUSTERISK_PLACE is \
-     cloud, and RUSTERISK_LOCAL_NETS names no network.";
+/// Not true any more once desk phones can connect over 5061 from anywhere.
+const NO_WAY_IN: &str = "No desk phone can connect, and none can call 000: RUSTERISK_LOCAL_NETS \
+     names no IPv4 network. Name there those of the phones. With RUSTERISK_PLACE=cloud, they have \
+     to be behind a VPN.";
 
 const NO_SITE: &str =
     "The engine has no site yet, so there are no phones. It waits for the server.";
